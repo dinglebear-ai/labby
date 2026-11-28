@@ -122,7 +122,7 @@ pub(super) fn hidden() -> ErrorData {
     ErrorData::invalid_params("messages is unavailable for this connection", None)
 }
 
-pub(crate) fn tool_error(error: NoticeError) -> ErrorData {
+pub(super) fn tool_error(error: NoticeError) -> ErrorData {
     let message = match error {
         NoticeError::Invalid => "invalid message action or parameters",
         NoticeError::NotFound => "message or active session unavailable",

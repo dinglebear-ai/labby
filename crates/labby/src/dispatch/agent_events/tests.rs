@@ -183,12 +183,11 @@ fn is_contended_store_reply(body: &serde_json::Value) -> bool {
         .into_iter()
         .any(|error| {
             let (kind, message) = (error.kind(), error.to_string());
-            // The messages tool rewords these errors (mcp::session_messages::tool_error).
-            let tool_message = crate::mcp::session_messages::tool_error(error).message;
+            // A JSON-RPC error is matched by kind alone: the messages tool
+            // rewords these errors, and dispatch may not import its wording.
+            // `rate_limited` also covers Full, which a retry simply re-reports.
             (body["kind"] == kind && body["message"] == message)
-                || (body["error"]["data"]["kind"] == kind
-                    && (body["error"]["message"] == message
-                        || body["error"]["message"] == *tool_message))
+                || body["error"]["data"]["kind"] == kind
         })
 }
 
