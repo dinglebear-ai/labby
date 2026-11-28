@@ -236,17 +236,23 @@ async fn eight_leases_globally_across_store_handles() {
     let first = NoticeStore::open_at(directory.path()).unwrap();
     let second = NoticeStore::open_at(directory.path()).unwrap();
     let now = now_ms();
+    // Setup only: on a loaded runner these calls can miss the store's bound,
+    // and the store's contract is to repeat them with the same arguments.
+    use crate::dispatch::codemode_notices::retry_contended;
     for i in 0..9 {
         let who = owner(&format!("claim-owner-{i}"));
-        let mut spec = input("ci", i);
-        spec.expires = now + 3_600_000;
-        first
-            .activate_event_subscription(who.clone(), spec, now)
+        retry_contended(|| {
+            let mut spec = input("ci", i);
+            spec.expires = now + 3_600_000;
+            first.activate_event_subscription(who.clone(), spec, now)
+        })
+        .await
+        .unwrap();
+        let inbox = retry_contended(|| first.register(who.recipient.clone()))
             .await
-            .unwrap();
-        let inbox = first.register(who.recipient.clone()).await.unwrap().id;
-        first
-            .publish(producer(), message(inbox, "ci", "global"))
+            .unwrap()
+            .id;
+        retry_contended(|| first.publish(producer(), message(inbox.clone(), "ci", "global")))
             .await
             .unwrap();
     }
