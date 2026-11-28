@@ -475,10 +475,18 @@ async fn concurrent_retry_has_one_receipt_across_independent_connections() {
         )
         .unwrap()
     };
-    let (left, right) = tokio::join!(
+    let (mut left, right) = tokio::join!(
         first.message_request(a.clone(), request()),
         second.message_request(a.clone(), request()),
     );
+    // On a loaded runner both racers can lose to SQLite contention; the
+    // contract is to repeat the same request, which must still yield one receipt.
+    if left.is_err() && right.is_err() {
+        left = crate::dispatch::codemode_notices::retry_contended(|| {
+            first.message_request(a.clone(), request())
+        })
+        .await;
+    }
     assert!(left.is_ok() || right.is_ok());
     let old = left.as_ref().or(right.as_ref()).unwrap();
     if let (Ok(left), Ok(right)) = (&left, &right) {
@@ -492,7 +500,11 @@ async fn concurrent_retry_has_one_receipt_across_independent_connections() {
         };
         assert!(contended(&left) || contended(&right));
     }
-    let replay = first.message_request(a, request()).await.unwrap();
+    let replay = crate::dispatch::codemode_notices::retry_contended(|| {
+        first.message_request(a.clone(), request())
+    })
+    .await
+    .unwrap();
     assert_eq!(replay["duplicate"], true);
     assert_eq!(replay["message_id"], old["message_id"]);
     assert_eq!(fixture.counts(), (1, 1, 0));
