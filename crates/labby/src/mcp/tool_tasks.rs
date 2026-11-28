@@ -16,7 +16,6 @@ use rmcp::model::{
 use rmcp::service::RequestContext;
 use rmcp::task_manager::{TaskExit, TaskManager, TaskOptions};
 use rmcp::{ErrorData, RoleServer};
-use serde_json::json;
 use tokio_util::sync::CancellationToken;
 
 use crate::mcp::native_tasks::{POLL_INTERVAL_MS, TASK_TTL_MS};
@@ -63,17 +62,14 @@ fn prefixed(mut detailed: DetailedTask) -> DetailedTask {
 }
 
 impl LabMcpServer {
-    /// Caller and route identity a tool task is bound to. Another subject,
-    /// issuer, actor, or route authority (including a bound Team) cannot see it.
+    /// Caller, credential and route identity a tool task is bound to: the same owner Code Mode
+    /// history uses, so another credential of the same principal, subject, issuer, actor, or route
+    /// authority (including a bound Team) cannot see it.
     fn tool_task_owner(&self, context: &RequestContext<RoleServer>) -> String {
-        let auth = crate::mcp::context::auth_context_from_extensions(&context.extensions);
-        json!([
-            self.route_scope.notification_authority_key(),
-            auth.map(|auth| auth.issuer.as_str()),
-            auth.map(|auth| auth.sub.as_str()),
-            auth.and_then(|auth| auth.actor_key.as_deref()),
-        ])
-        .to_string()
+        self.code_mode_history_owner(context)
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect()
     }
 
     /// Run `run` in the background. If it finishes within `after`, return its

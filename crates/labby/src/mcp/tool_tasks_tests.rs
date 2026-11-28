@@ -27,6 +27,25 @@ fn as_subject(mut context: RequestContext<RoleServer>, sub: &str) -> RequestCont
     context
 }
 
+/// The same subject, issuer and actor, through another verified credential.
+fn as_credential(
+    mut context: RequestContext<RoleServer>,
+    credential: &str,
+) -> RequestContext<RoleServer> {
+    let identity = labby_auth::VerifiedIdentity::local_credential(
+        labby_auth::Authenticator::StaticBearer,
+        credential,
+    )
+    .expect("static bearer identity");
+    context
+        .extensions
+        .get_mut::<axum::http::request::Parts>()
+        .unwrap()
+        .extensions
+        .insert(identity);
+    context
+}
+
 fn ok(value: u64) -> CallToolResult {
     CallToolResult::structured(json!({"value": value}))
 }
@@ -98,6 +117,20 @@ async fn tool_task_slow_run_becomes_task_and_completes_with_same_result() {
     let denied = running
         .service()
         .cancel_task(CancelTaskParams::new(&id), stranger())
+        .await
+        .unwrap_err();
+    assert_eq!(denied.code, rmcp::model::ErrorCode::INVALID_PARAMS);
+    // Another credential of the same principal is another owner.
+    let other_credential = || as_credential(ctx(), "static-bearer:secondary");
+    let denied = running
+        .service()
+        .get_task(GetTaskParams::new(&id), other_credential())
+        .await
+        .unwrap_err();
+    assert_eq!(denied.code, rmcp::model::ErrorCode::INVALID_PARAMS);
+    let denied = running
+        .service()
+        .cancel_task(CancelTaskParams::new(&id), other_credential())
         .await
         .unwrap_err();
     assert_eq!(denied.code, rmcp::model::ErrorCode::INVALID_PARAMS);
