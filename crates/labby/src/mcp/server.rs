@@ -200,12 +200,38 @@ fn notification_cancellation_key(
     )
 }
 
+/// Labby-owned MCP Task id families; anything else belongs to an upstream.
+/// `tasks/list` is not served for either family.
+enum LabTaskFamily {
+    /// Durable Agent Task ledger projection (`native_tasks.rs`).
+    Native,
+    /// Process-scoped Code Mode tool task (`tool_tasks.rs`).
+    Tool,
+}
+
+impl LabTaskFamily {
+    fn of(task_id: &str) -> Option<Self> {
+        if task_id.starts_with(crate::mcp::native_tasks::NATIVE_TASK_PREFIX) {
+            Some(Self::Native)
+        } else if task_id.starts_with(crate::mcp::tool_tasks::TOOL_TASK_PREFIX) {
+            Some(Self::Tool)
+        } else {
+            None
+        }
+    }
+}
+
 #[derive(Clone)]
 pub(crate) struct LabRequestCancellation(Arc<ActiveRequestCancellation>);
 
 impl LabRequestCancellation {
     pub(crate) fn token(&self) -> CancellationToken {
         self.0.token.clone()
+    }
+
+    /// Cancellation owned by a background run rather than a tracked request.
+    pub(crate) fn detached(token: CancellationToken) -> Self {
+        Self(Arc::new(ActiveRequestCancellation { token }))
     }
 }
 
@@ -1239,21 +1265,18 @@ impl ServerHandler for LabMcpServer {
         request: GetTaskParams,
         context: RequestContext<RoleServer>,
     ) -> Result<GetTaskResult, ErrorData> {
-        if request
-            .task_id
-            .starts_with(crate::mcp::native_tasks::NATIVE_TASK_PREFIX)
-        {
-            return Box::pin(self.get_native_task(&request.task_id, &context))
-                .await
-                .map(provenance::stamp_get_task_result);
-        }
-        if request
-            .task_id
-            .starts_with(crate::mcp::tool_tasks::TOOL_TASK_PREFIX)
-        {
-            return self
-                .get_tool_task(&request.task_id, &context)
-                .map(provenance::stamp_get_task_result);
+        match LabTaskFamily::of(&request.task_id) {
+            Some(LabTaskFamily::Native) => {
+                return Box::pin(self.get_native_task(&request.task_id, &context))
+                    .await
+                    .map(provenance::stamp_get_task_result);
+            }
+            Some(LabTaskFamily::Tool) => {
+                return self
+                    .get_tool_task(&request.task_id, &context)
+                    .map(provenance::stamp_get_task_result);
+            }
+            None => {}
         }
         #[cfg(feature = "gateway")]
         let cancellation_guard = track_request_cancellation(&context, self.relay_session_id);
@@ -1284,21 +1307,12 @@ impl ServerHandler for LabMcpServer {
         request: UpdateTaskParams,
         context: RequestContext<RoleServer>,
     ) -> Result<(), ErrorData> {
-        if request
-            .task_id
-            .starts_with(crate::mcp::native_tasks::NATIVE_TASK_PREFIX)
-        {
-            return Box::pin(self.update_native_task(&request.task_id, &context)).await;
-        }
-        if request
-            .task_id
-            .starts_with(crate::mcp::tool_tasks::TOOL_TASK_PREFIX)
-        {
-            return self.update_tool_task(
-                &request.task_id,
-                request.input_responses.clone(),
-                &context,
-            );
+        match LabTaskFamily::of(&request.task_id) {
+            Some(LabTaskFamily::Native) => {
+                return Box::pin(self.update_native_task(&request.task_id, &context)).await;
+            }
+            Some(LabTaskFamily::Tool) => return self.update_tool_task(&request.task_id, &context),
+            None => {}
         }
         let gateway_task_id = request.task_id.clone();
         #[cfg(feature = "gateway")]
@@ -1330,17 +1344,12 @@ impl ServerHandler for LabMcpServer {
         request: CancelTaskParams,
         context: RequestContext<RoleServer>,
     ) -> Result<(), ErrorData> {
-        if request
-            .task_id
-            .starts_with(crate::mcp::native_tasks::NATIVE_TASK_PREFIX)
-        {
-            return Box::pin(self.cancel_native_task(&request.task_id, &context)).await;
-        }
-        if request
-            .task_id
-            .starts_with(crate::mcp::tool_tasks::TOOL_TASK_PREFIX)
-        {
-            return self.cancel_tool_task(&request.task_id, &context);
+        match LabTaskFamily::of(&request.task_id) {
+            Some(LabTaskFamily::Native) => {
+                return Box::pin(self.cancel_native_task(&request.task_id, &context)).await;
+            }
+            Some(LabTaskFamily::Tool) => return self.cancel_tool_task(&request.task_id, &context),
+            None => {}
         }
         let gateway_task_id = request.task_id.clone();
         #[cfg(feature = "gateway")]

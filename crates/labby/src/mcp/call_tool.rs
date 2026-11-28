@@ -1553,11 +1553,11 @@ impl LabMcpServer {
                     return Ok(error_result_from_envelope(envelope).into());
                 }
                 if crate::mcp::native_tasks::native_tasks_negotiated(&context) {
-                    // The run owns its own cancellation: the request token
-                    // fires when this response is sent, the task's on cancel.
+                    // The run owns its own cancellation. Before promotion a
+                    // request cancel is forwarded to it; after promotion only
+                    // tasks/cancel (or the task TTL) stops it.
                     let cancel = tokio_util::sync::CancellationToken::new();
-                    let mut run_context = context.clone();
-                    run_context.ct = cancel.clone();
+                    let run_context = crate::mcp::tool_tasks::run_context(&context, &cancel);
                     let server = self.clone();
                     let run_service = service.clone();
                     let run_args = args.clone();
