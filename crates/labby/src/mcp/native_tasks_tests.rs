@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 use crate::dispatch::agents::test_support::{agent_context, agent_params, fixture};
 use crate::mcp::server::LabMcpServer;
 
-pub(super) async fn server_fixture() -> (
+pub(crate) async fn server_fixture() -> (
     tempfile::TempDir,
     LabMcpServer,
     crate::access::AccessStore,
@@ -48,7 +48,7 @@ pub(super) async fn server_fixture() -> (
     (directory, server, store, owner)
 }
 
-pub(super) fn context(
+pub(crate) fn context(
     peer: rmcp::service::Peer<RoleServer>,
     identity: &labby_auth::VerifiedIdentity,
     tasks: bool,

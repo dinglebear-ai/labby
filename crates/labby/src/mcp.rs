@@ -64,6 +64,7 @@ pub mod skills;
 pub(crate) mod skills_directory;
 #[cfg(feature = "gateway")]
 pub(crate) mod tool_execution;
+pub(crate) mod tool_tasks;
 #[cfg(feature = "gateway")]
 pub(crate) mod trace_context;
 #[cfg(feature = "gateway")]

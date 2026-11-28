@@ -1552,6 +1552,29 @@ impl LabMcpServer {
                     );
                     return Ok(error_result_from_envelope(envelope).into());
                 }
+                if crate::mcp::native_tasks::native_tasks_negotiated(&context) {
+                    // The run owns its own cancellation: the request token
+                    // fires when this response is sent, the task's on cancel.
+                    let cancel = tokio_util::sync::CancellationToken::new();
+                    let mut run_context = context.clone();
+                    run_context.ct = cancel.clone();
+                    let server = self.clone();
+                    let run_service = service.clone();
+                    let run_args = args.clone();
+                    let run = async move {
+                        server
+                            .call_tool_codemode_impl(&run_service, &run_args, &run_context)
+                            .await
+                    };
+                    return self
+                        .complete_or_promote_to_task(
+                            &context,
+                            cancel,
+                            crate::mcp::tool_tasks::CODEMODE_TASK_AFTER,
+                            run,
+                        )
+                        .await;
+                }
                 return self
                     .call_tool_codemode_impl(&service, &args, &context)
                     .await

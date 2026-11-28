@@ -356,6 +356,7 @@ impl ToolContractBaselineStore {
 pub(crate) type ToolContractBaselines = Arc<RwLock<ToolContractBaselineStore>>;
 
 /// MCP server handler — one tool per registered service.
+#[derive(Clone)]
 pub struct LabMcpServer {
     pub registry: Arc<ToolRegistry>,
     /// Process-scoped access-control lifecycle owner shared by every MCP
@@ -1246,6 +1247,14 @@ impl ServerHandler for LabMcpServer {
                 .await
                 .map(provenance::stamp_get_task_result);
         }
+        if request
+            .task_id
+            .starts_with(crate::mcp::tool_tasks::TOOL_TASK_PREFIX)
+        {
+            return self
+                .get_tool_task(&request.task_id, &context)
+                .map(provenance::stamp_get_task_result);
+        }
         #[cfg(feature = "gateway")]
         let cancellation_guard = track_request_cancellation(&context, self.relay_session_id);
         #[cfg(feature = "gateway")]
@@ -1280,6 +1289,12 @@ impl ServerHandler for LabMcpServer {
             .starts_with(crate::mcp::native_tasks::NATIVE_TASK_PREFIX)
         {
             return Box::pin(self.update_native_task(&request.task_id, &context)).await;
+        }
+        if request
+            .task_id
+            .starts_with(crate::mcp::tool_tasks::TOOL_TASK_PREFIX)
+        {
+            return self.update_tool_task(&request.task_id, &context);
         }
         let gateway_task_id = request.task_id.clone();
         #[cfg(feature = "gateway")]
@@ -1316,6 +1331,12 @@ impl ServerHandler for LabMcpServer {
             .starts_with(crate::mcp::native_tasks::NATIVE_TASK_PREFIX)
         {
             return Box::pin(self.cancel_native_task(&request.task_id, &context)).await;
+        }
+        if request
+            .task_id
+            .starts_with(crate::mcp::tool_tasks::TOOL_TASK_PREFIX)
+        {
+            return self.cancel_tool_task(&request.task_id, &context);
         }
         let gateway_task_id = request.task_id.clone();
         #[cfg(feature = "gateway")]
