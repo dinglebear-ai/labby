@@ -514,7 +514,7 @@ fn connected_client_from_discovery(
 #[cfg(feature = "gateway")]
 impl LabMcpServer {
     #[cfg(feature = "gateway")]
-    async fn finish_stateless_relay_session(&self) {
+    pub(crate) async fn finish_stateless_relay_session(&self) {
         if self.transport_label == "http"
             && let Some(pool) = self.current_upstream_pool().await
         {
@@ -1294,7 +1294,11 @@ impl ServerHandler for LabMcpServer {
             .task_id
             .starts_with(crate::mcp::tool_tasks::TOOL_TASK_PREFIX)
         {
-            return self.update_tool_task(&request.task_id, &context);
+            return self.update_tool_task(
+                &request.task_id,
+                request.input_responses.clone(),
+                &context,
+            );
         }
         let gateway_task_id = request.task_id.clone();
         #[cfg(feature = "gateway")]

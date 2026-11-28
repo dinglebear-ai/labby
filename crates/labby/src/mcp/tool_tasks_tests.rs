@@ -1,5 +1,5 @@
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use rmcp::model::{
@@ -152,7 +152,7 @@ async fn tool_task_owner_cancel_stops_the_run() {
         .cancel_task(CancelTaskParams::new(&created.task.task_id), ctx())
         .await
         .unwrap();
-    tokio::task::yield_now().await;
+    tokio::time::sleep(Duration::from_millis(10)).await;
     assert!(observed.load(Ordering::SeqCst));
     let cancelled = running
         .service()
@@ -187,5 +187,85 @@ async fn tool_task_codemode_entrypoint_completes_inline_when_fast_or_not_opted_i
             "{response:?}"
         );
     }
+    running.cancel().await.unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn tool_task_runs_keep_inline_usage_attribution() {
+    use labby_runtime::usage_actor::{UsageAttribution, attribution, scope_attributed};
+    let (_directory, server, _store, owner) = server_fixture().await;
+    let (transport, _client) = tokio::io::duplex(4096);
+    let running = rmcp::service::serve_directly::<RoleServer, _, _, std::io::Error, _>(
+        server, transport, None,
+    );
+    let ctx = context(running.peer().clone(), &owner, true);
+    let expected = UsageAttribution::inbound(Some("sub:verified".into()), "mcp", None);
+    for delay in [Duration::ZERO, CODEMODE_TASK_AFTER * 2] {
+        let seen = Arc::new(Mutex::new(None));
+        let run = {
+            let seen = Arc::clone(&seen);
+            async move {
+                tokio::time::sleep(delay).await;
+                *seen.lock().unwrap() = Some(attribution());
+                Ok(ok(0))
+            }
+        };
+        scope_attributed(
+            expected.clone(),
+            running.service().complete_or_promote_to_task(
+                &ctx,
+                CancellationToken::new(),
+                CODEMODE_TASK_AFTER,
+                run,
+            ),
+        )
+        .await
+        .unwrap();
+        tokio::time::sleep(CODEMODE_TASK_AFTER * 2).await;
+        assert_eq!(
+            *seen.lock().unwrap(),
+            Some(Some(expected.clone())),
+            "{delay:?}"
+        );
+    }
+    running.cancel().await.unwrap();
+}
+
+/// stateless HTTP tears the relay session down when the response is sent;
+/// a promoted run must outlive that and stay readable.
+#[cfg(feature = "gateway")]
+#[tokio::test(start_paused = true)]
+async fn tool_task_survives_stateless_relay_teardown() {
+    let (_directory, server, _store, owner) = server_fixture().await;
+    let (transport, _client) = tokio::io::duplex(4096);
+    let running = rmcp::service::serve_directly::<RoleServer, _, _, std::io::Error, _>(
+        server, transport, None,
+    );
+    let ctx = || context(running.peer().clone(), &owner, true);
+    let CallToolResponse::Task(created) = running
+        .service()
+        .complete_or_promote_to_task(
+            &ctx(),
+            CancellationToken::new(),
+            CODEMODE_TASK_AFTER,
+            slow(9),
+        )
+        .await
+        .unwrap()
+    else {
+        panic!("slow run must become a task")
+    };
+    running.service().finish_stateless_relay_session().await;
+    tokio::time::sleep(CODEMODE_TASK_AFTER * 3).await;
+    let done = running
+        .service()
+        .get_task(GetTaskParams::new(&created.task.task_id), ctx())
+        .await
+        .unwrap();
+    assert_eq!(done.task.status(), TaskStatus::Completed);
+    assert_eq!(
+        serde_json::to_value(&done).unwrap()["result"],
+        serde_json::to_value(ok(9)).unwrap()
+    );
     running.cancel().await.unwrap();
 }

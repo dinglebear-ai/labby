@@ -7,14 +7,14 @@
 
 use std::collections::HashMap;
 use std::future::Future;
-use std::sync::{Arc, Mutex};
+use std::sync::Mutex;
 use std::time::Duration;
 
 use rmcp::model::{
-    CallToolResponse, CallToolResult, CreateTaskResult, DetailedTask, GetTaskResult, Task,
-    TaskPayload, TaskStatus,
+    CallToolResponse, CallToolResult, CreateTaskResult, DetailedTask, GetTaskResult,
 };
 use rmcp::service::RequestContext;
+use rmcp::task_manager::{TaskExit, TaskManager, TaskOptions};
 use rmcp::{ErrorData, RoleServer};
 use serde_json::json;
 use tokio_util::sync::CancellationToken;
@@ -28,48 +28,16 @@ pub(crate) const CODEMODE_TASK_AFTER: Duration = Duration::from_secs(2);
 
 type Outcome = Result<CallToolResult, ErrorData>;
 
-struct State {
-    outcome: Option<Outcome>,
-    cancelled: bool,
-    updated_ms: u64,
-}
-
-struct Entry {
-    owner: String,
-    created_ms: u64,
-    cancel: CancellationToken,
-    state: Arc<Mutex<State>>,
-}
-
-/// Running and recently finished tool-call tasks for one MCP route.
+/// rmcp's [`TaskManager`] owns status, results, TTL, and cancellation; this
+/// adds only the caller binding Labby enforces on every task id.
 #[derive(Default)]
 pub(crate) struct ToolTaskRegistry {
-    entries: Mutex<HashMap<String, Entry>>,
-}
-
-fn now_ms() -> u64 {
-    labby_runtime::agent_runtime::system_now_millis()
+    manager: TaskManager,
+    owners: Mutex<HashMap<String, String>>,
 }
 
 fn not_found() -> ErrorData {
     ErrorData::invalid_params("task not found", None)
-}
-
-fn timestamp(millis: u64) -> String {
-    i64::try_from(millis)
-        .ok()
-        .and_then(|millis| jiff::Timestamp::from_millisecond(millis).ok())
-        .map(|value| value.to_string())
-        .unwrap_or_default()
-}
-
-fn to_object<T: serde::Serialize>(
-    value: &T,
-) -> Result<serde_json::Map<String, serde_json::Value>, ErrorData> {
-    serde_json::to_value(value)
-        .ok()
-        .and_then(|value| value.as_object().cloned())
-        .ok_or_else(|| ErrorData::internal_error("Task result unavailable", None))
 }
 
 fn joined(result: Result<Outcome, tokio::task::JoinError>) -> Outcome {
@@ -77,20 +45,21 @@ fn joined(result: Result<Outcome, tokio::task::JoinError>) -> Outcome {
 }
 
 impl ToolTaskRegistry {
-    fn lookup<R>(
-        &self,
-        task_id: &str,
-        owner: &str,
-        read: impl FnOnce(&Entry) -> R,
-    ) -> Result<R, ErrorData> {
-        let entries = self.entries.lock().unwrap_or_else(|e| e.into_inner());
-        entries
-            .get(task_id)
-            .filter(|entry| entry.owner == owner)
-            .filter(|entry| now_ms().saturating_sub(entry.created_ms) < TASK_TTL_MS)
-            .map(read)
+    /// TaskManager id for a prefixed wire id the caller owns.
+    fn owned(&self, task_id: &str, owner: &str) -> Result<String, ErrorData> {
+        let id = task_id
+            .strip_prefix(TOOL_TASK_PREFIX)
+            .ok_or_else(not_found)?;
+        let owners = self.owners.lock().unwrap_or_else(|e| e.into_inner());
+        (owners.get(id).map(String::as_str) == Some(owner))
+            .then(|| id.to_owned())
             .ok_or_else(not_found)
     }
+}
+
+fn prefixed(mut detailed: DetailedTask) -> DetailedTask {
+    detailed.task.task_id = format!("{TOOL_TASK_PREFIX}{}", detailed.task.task_id);
+    detailed
 }
 
 impl LabMcpServer {
@@ -108,7 +77,9 @@ impl LabMcpServer {
     }
 
     /// Run `run` in the background. If it finishes within `after`, return its
-    /// result unchanged; otherwise register it as a task and return the handle.
+    /// result unchanged; otherwise hand it to the TaskManager and return the
+    /// handle. TaskManager can only start work, not adopt a running future,
+    /// so the registered task awaits the already-running run.
     /// `cancel` must be the token the run honors (not the request token).
     pub(crate) async fn complete_or_promote_to_task<F>(
         &self,
@@ -120,7 +91,17 @@ impl LabMcpServer {
     where
         F: Future<Output = Outcome> + Send + 'static,
     {
-        let mut handle = tokio::spawn(run);
+        // Task-locals do not cross tokio::spawn; carry usage attribution in.
+        let attribution = labby_runtime::usage_actor::attribution();
+        let actor = labby_runtime::usage_actor::current();
+        let mut handle = tokio::spawn(async move {
+            match attribution {
+                Some(attribution) => {
+                    labby_runtime::usage_actor::scope_attributed(attribution, run).await
+                }
+                None => labby_runtime::usage_actor::scope(actor, run).await,
+            }
+        });
         tokio::select! {
             result = &mut handle => return joined(result).map(Into::into),
             () = context.ct.cancelled() => {
@@ -129,45 +110,26 @@ impl LabMcpServer {
             }
             () = tokio::time::sleep(after) => {}
         }
-        let created_ms = now_ms();
-        let task_id = format!("{TOOL_TASK_PREFIX}{}", uuid::Uuid::new_v4());
-        let state = Arc::new(Mutex::new(State {
-            outcome: None,
-            cancelled: false,
-            updated_ms: created_ms,
-        }));
-        {
-            let mut entries = self
-                .route_runtime
-                .tool_tasks
-                .entries
-                .lock()
-                .unwrap_or_else(|e| e.into_inner());
-            entries.retain(|_, entry| created_ms.saturating_sub(entry.created_ms) < TASK_TTL_MS);
-            entries.insert(
-                task_id.clone(),
-                Entry {
-                    owner: self.tool_task_owner(context),
-                    created_ms,
-                    cancel,
-                    state: Arc::clone(&state),
-                },
-            );
-        }
-        tokio::spawn(async move {
-            let outcome = joined(handle.await);
-            let mut state = state.lock().unwrap_or_else(|e| e.into_inner());
-            state.outcome = Some(outcome);
-            state.updated_ms = now_ms();
+        let registry = &self.route_runtime.tool_tasks;
+        let options = TaskOptions::new()
+            .with_ttl_ms(TASK_TTL_MS)
+            .with_poll_interval_ms(POLL_INTERVAL_MS);
+        let mut owners = registry.owners.lock().unwrap_or_else(|e| e.into_inner());
+        owners.retain(|id, _| registry.manager.get_task(id).is_ok());
+        let mut task = registry.manager.spawn(options, |task| {
+            Box::pin(async move {
+                tokio::select! {
+                    result = &mut handle => joined(result).map_err(TaskExit::Error),
+                    () = task.cancelled() => {
+                        cancel.cancel();
+                        drop(handle.await);
+                        Err(TaskExit::Cancelled)
+                    }
+                }
+            })
         });
-        let task = Task::new(
-            task_id,
-            TaskStatus::Working,
-            timestamp(created_ms),
-            timestamp(created_ms),
-        )
-        .with_ttl_ms(TASK_TTL_MS)
-        .with_poll_interval_ms(POLL_INTERVAL_MS);
+        owners.insert(task.task_id.clone(), self.tool_task_owner(context));
+        task.task_id = format!("{TOOL_TASK_PREFIX}{}", task.task_id);
         Ok(CallToolResponse::Task(CreateTaskResult::new(task)))
     }
 
@@ -176,33 +138,10 @@ impl LabMcpServer {
         task_id: &str,
         context: &RequestContext<RoleServer>,
     ) -> Result<GetTaskResult, ErrorData> {
-        let owner = self.tool_task_owner(context);
-        let (created_ms, state) =
-            self.route_runtime
-                .tool_tasks
-                .lookup(task_id, &owner, |entry| {
-                    (entry.created_ms, Arc::clone(&entry.state))
-                })?;
-        let state = state.lock().unwrap_or_else(|e| e.into_inner());
-        let payload = match (&state.outcome, state.cancelled) {
-            (_, true) => TaskPayload::Cancelled,
-            (None, false) => TaskPayload::Working,
-            (Some(Ok(result)), false) => TaskPayload::Completed {
-                result: to_object(result)?,
-            },
-            (Some(Err(error)), false) => TaskPayload::Failed {
-                error: to_object(error)?,
-            },
-        };
-        let task = Task::new(
-            task_id.to_owned(),
-            TaskStatus::Working,
-            timestamp(created_ms),
-            timestamp(state.updated_ms),
-        )
-        .with_ttl_ms(TASK_TTL_MS)
-        .with_poll_interval_ms(POLL_INTERVAL_MS);
-        Ok(GetTaskResult::new(DetailedTask::new(task, payload)))
+        let registry = &self.route_runtime.tool_tasks;
+        let id = registry.owned(task_id, &self.tool_task_owner(context))?;
+        let detailed = registry.manager.get_task(&id).map_err(|_| not_found())?;
+        Ok(GetTaskResult::new(prefixed(detailed)))
     }
 
     pub(crate) fn cancel_tool_task(
@@ -210,36 +149,23 @@ impl LabMcpServer {
         task_id: &str,
         context: &RequestContext<RoleServer>,
     ) -> Result<(), ErrorData> {
-        let owner = self.tool_task_owner(context);
-        let (cancel, state) = self
-            .route_runtime
-            .tool_tasks
-            .lookup(task_id, &owner, |entry| {
-                (entry.cancel.clone(), Arc::clone(&entry.state))
-            })?;
-        let mut state = state.lock().unwrap_or_else(|e| e.into_inner());
-        if state.outcome.is_some() || state.cancelled {
-            return Err(ErrorData::invalid_params("Task is already terminal", None));
-        }
-        state.cancelled = true;
-        state.updated_ms = now_ms();
-        cancel.cancel();
-        Ok(())
+        let registry = &self.route_runtime.tool_tasks;
+        let id = registry.owned(task_id, &self.tool_task_owner(context))?;
+        registry.manager.cancel_task(&id).map_err(|_| not_found())
     }
 
     pub(crate) fn update_tool_task(
         &self,
         task_id: &str,
+        input_responses: impl IntoIterator<Item = (String, serde_json::Value)>,
         context: &RequestContext<RoleServer>,
     ) -> Result<(), ErrorData> {
-        let owner = self.tool_task_owner(context);
-        self.route_runtime
-            .tool_tasks
-            .lookup(task_id, &owner, |_| ())?;
-        Err(ErrorData::invalid_params(
-            "Native Agent Tasks have no outstanding input requests",
-            None,
-        ))
+        let registry = &self.route_runtime.tool_tasks;
+        let id = registry.owned(task_id, &self.tool_task_owner(context))?;
+        registry
+            .manager
+            .update_task(&id, input_responses)
+            .map_err(|_| not_found())
     }
 }
 
