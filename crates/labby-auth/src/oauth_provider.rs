@@ -146,6 +146,20 @@ impl InboundProviderRuntime {
         }
     }
 
+    /// The issuer an RFC 9207 `iss` callback parameter must name. It differs
+    /// from [`Self::issuer`] only when Linear sign-in runs through an MCP
+    /// upstream, whose own authorization server answers the callback.
+    #[must_use]
+    pub fn response_issuer(&self) -> &str {
+        #[cfg(all(feature = "http-axum", feature = "upstream-oauth-rmcp"))]
+        if let Self::Linear(provider) = self
+            && let Some(mcp) = &provider.mcp
+        {
+            return mcp.issuer().unwrap_or_default();
+        }
+        self.issuer()
+    }
+
     #[cfg(feature = "http-axum")]
     pub async fn authorize_url(&self, request: &AuthorizeUrlRequest) -> Result<Url, AuthError> {
         match self {

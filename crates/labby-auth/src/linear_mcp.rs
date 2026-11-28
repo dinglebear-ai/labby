@@ -126,6 +126,14 @@ impl McpLogin {
             .await
     }
 
+    /// The upstream's issuer once registration has run; the callback can only
+    /// arrive after it has.
+    pub(crate) fn issuer(&self) -> Option<&str> {
+        self.client
+            .get()
+            .and_then(|registration| registration.issuer.as_deref())
+    }
+
     pub(crate) async fn authorize_url(
         &self,
         request: &AuthorizeUrlRequest,

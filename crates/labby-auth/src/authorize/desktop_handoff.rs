@@ -39,7 +39,7 @@ pub(super) async fn complete_provider_callback(
     if query
         .iss
         .as_deref()
-        .is_some_and(|issuer| issuer != state.inbound_provider.issuer())
+        .is_some_and(|issuer| issuer != state.inbound_provider.response_issuer())
     {
         return Err(AuthError::AuthFailed(
             "upstream authorization issuer mismatch".into(),
