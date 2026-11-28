@@ -424,7 +424,7 @@ pub async fn callback(
         if query
             .iss
             .as_deref()
-            .is_some_and(|issuer| issuer != state.inbound_provider.issuer())
+            .is_some_and(|issuer| issuer != state.inbound_provider.response_issuer())
         {
             return Err(AuthError::AuthFailed(
                 "upstream authorization issuer mismatch".into(),
@@ -513,7 +513,7 @@ pub async fn callback(
     if query
         .iss
         .as_deref()
-        .is_some_and(|issuer| issuer != state.inbound_provider.issuer())
+        .is_some_and(|issuer| issuer != state.inbound_provider.response_issuer())
     {
         return response::authorization_callback_error_redirect(
             &state,
@@ -2835,6 +2835,21 @@ pub mod tests {
         } else {
             crate::linear::mock_provider(&server.uri())
         };
+        // Real sign-ins always reach /authorize first, which registers with the
+        // upstream and so learns the issuer its callback carries.
+        if via_mcp {
+            provider
+                .authorize_url(&crate::google::AuthorizeUrlRequest {
+                    scope: scope.into(),
+                    state: upstream_state.into(),
+                    code_challenge: "challenge".into(),
+                    code_challenge_method: "S256".into(),
+                    offline_access: false,
+                    force_consent: false,
+                })
+                .await
+                .unwrap();
+        }
         let base = test_auth_state_with_registered_client().await;
         if allowed {
             base.store
@@ -2916,13 +2931,22 @@ pub mod tests {
                 .await
                 .unwrap();
         }
+        // A Linear MCP upstream answers with its own RFC 9207 issuer.
+        let iss = if via_mcp {
+            format!(
+                "&iss={}",
+                url::form_urlencoded::byte_serialize(server.uri().as_bytes()).collect::<String>()
+            )
+        } else {
+            String::new()
+        };
         let app = router(state.clone());
         let callback = app
             .clone()
             .oneshot(
                 Request::builder()
                     .uri(format!(
-                        "/auth/linear/callback?state={upstream_state}&code=provider-code"
+                        "/auth/linear/callback?state={upstream_state}&code=provider-code{iss}"
                     ))
                     .body(Body::empty())
                     .unwrap(),
@@ -2970,7 +2994,7 @@ pub mod tests {
             .oneshot(
                 Request::builder()
                     .uri(format!(
-                        "/auth/linear/callback?state={upstream_state}&code=provider-code"
+                        "/auth/linear/callback?state={upstream_state}&code=provider-code{iss}"
                     ))
                     .body(Body::empty())
                     .unwrap(),
@@ -3004,7 +3028,9 @@ pub mod tests {
         let browser = app
             .oneshot(
                 Request::builder()
-                    .uri("/auth/linear/callback?state=linear-browser-state&code=provider-code")
+                    .uri(format!(
+                        "/auth/linear/callback?state=linear-browser-state&code=provider-code{iss}"
+                    ))
                     .body(Body::empty())
                     .unwrap(),
             )
