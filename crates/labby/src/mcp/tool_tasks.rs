@@ -98,13 +98,19 @@ impl LabMcpServer {
                 None => labby_runtime::usage_actor::scope(actor, run).await,
             }
         });
+        // A task handle is only usable if a later request can prove it is the same owner:
+        // without an AuthContext on stateless HTTP every request gets a new relay session,
+        // so the owner changes and the handle could never be read. Those runs stay inline.
+        let promotable = crate::mcp::context::auth_context_from_extensions(&context.extensions)
+            .is_some()
+            || self.transport_label != "http";
         tokio::select! {
             result = &mut handle => return joined(result).map(Into::into),
             () = context.ct.cancelled() => {
                 cancel.cancel();
                 return joined(handle.await).map(Into::into);
             }
-            () = tokio::time::sleep(after) => {}
+            () = tokio::time::sleep(after), if promotable => {}
         }
         let registry = &self.route_runtime.tool_tasks;
         let options = TaskOptions::new()

@@ -302,3 +302,30 @@ async fn tool_task_survives_stateless_relay_teardown() {
     );
     running.cancel().await.unwrap();
 }
+
+#[tokio::test(start_paused = true)]
+async fn tool_task_unauthenticated_stateless_http_run_stays_inline() {
+    let (_directory, mut server, _store, owner) = server_fixture().await;
+    server.transport_label = "http";
+    let (transport, _client) = tokio::io::duplex(4096);
+    let running = rmcp::service::serve_directly::<RoleServer, _, _, std::io::Error, _>(
+        server, transport, None,
+    );
+    let mut ctx = context(running.peer().clone(), &owner, true);
+    ctx.extensions
+        .get_mut::<axum::http::request::Parts>()
+        .unwrap()
+        .extensions
+        .remove::<labby_auth::auth_context::AuthContext>();
+    // No caller binding a later tasks/get could prove: the slow run completes inline.
+    let response = running
+        .service()
+        .complete_or_promote_to_task(&ctx, CancellationToken::new(), CODEMODE_TASK_AFTER, slow(9))
+        .await
+        .unwrap();
+    let CallToolResponse::Complete(result) = response else {
+        panic!("an unauthenticated stateless HTTP run must not become an unreadable task")
+    };
+    assert_eq!(result, ok(9));
+    running.cancel().await.unwrap();
+}
