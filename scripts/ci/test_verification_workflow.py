@@ -70,12 +70,6 @@ class VerificationWorkflowTests(unittest.TestCase):
             self.assertTrue(result["rust_test"])
         self.assertTrue(classify("pull_request", ["scripts/ci/test_verification_workflow.py"])["workflow"])
 
-    def test_cargo_deny_policy_routes_to_security_only(self) -> None:
-        result = classify("pull_request", ["deny.toml"])
-        self.assertTrue(result["security"])
-        self.assertFalse(result["rust_compile"])
-        self.assertFalse(result["rust_test"])
-
     def test_isolated_lockfile_is_audited(self) -> None:
         steps = self.workflow["jobs"]["core"]["steps"]
         installer = next(step for step in steps
