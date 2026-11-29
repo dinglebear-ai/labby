@@ -3,8 +3,8 @@ use rmcp::service::RequestContext;
 use rmcp::{RoleServer, ServerHandler};
 use serde_json::json;
 
-use super::tests::{context, request, server_fixture};
 use crate::mcp::server::LabMcpServer;
+use crate::mcp::tasks_test_support::{context, request, server_fixture};
 
 struct AuthenticatedServer {
     server: LabMcpServer,

@@ -8916,3 +8916,6 @@ async fn http_callers_keep_gateway_access_store_authority() {
             .contains("seeded")
     );
 }
+
+#[cfg(feature = "gateway")]
+mod codemode_tool_tasks;

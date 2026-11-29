@@ -117,7 +117,9 @@ over `config.toml` with mode `0600`, and restarting before running doctor again.
 - `[workspace]`: root for the optional filesystem browser. Default:
   `~/.labby/workspace`.
 - `[gateway]`: upstream recovery, stdio spawn guard, and extra allowed commands.
-- `[code_mode]`: sandbox execution and result-envelope limits.
+- `[code_mode]`: sandbox execution and result-envelope limits, plus
+  `task_promotion` (default `true`) and `task_after_ms` (default `2000`) for
+  returning long runs to Tasks-capable clients as MCP Tasks.
 - `[[openapi.specs]]`: allowlisted local Code Mode OpenAPI providers. Each spec
   may use a process-global static `OPENAPI_<LABEL>_TOKEN`/`_API_KEY`, or
   `oauth_upstream = "<gateway-upstream>"` for caller-subject-scoped OAuth.

@@ -711,6 +711,12 @@ async fn handle_tool_actions(
             if let Some(read_tool_enabled) = params.read_tool_enabled {
                 next.read_tool_enabled = read_tool_enabled;
             }
+            if let Some(task_promotion) = params.task_promotion {
+                next.task_promotion = task_promotion;
+            }
+            if let Some(task_after_ms) = params.task_after_ms {
+                next.task_after_ms = task_after_ms;
+            }
             if let Some(trace_params) = params.trace_params {
                 next.trace_params = trace_params;
             }
