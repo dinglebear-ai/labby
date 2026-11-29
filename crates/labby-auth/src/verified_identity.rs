@@ -333,6 +333,34 @@ pub(crate) fn verified_linear_identity(
     )
 }
 
+/// Derive the verified identity of an OAuth browser session from the inbound
+/// provider issuer it is bound to and its subject.
+///
+/// The one derivation for every browser-session path (the auth middleware,
+/// `/auth/session`, and viewer-domain authority), so one human maps to one
+/// principal however the request arrives. Linear sessions are checked against
+/// the configured workspace; other providers use the built-in issuer registry.
+pub fn verified_browser_session_identity(
+    identity_issuer: &str,
+    subject: &str,
+    config: &crate::config::AuthConfig,
+) -> Result<VerifiedIdentity, VerifiedIdentityError> {
+    if identity_issuer == crate::linear::LINEAR_ISSUER {
+        verified_linear_identity(
+            Authenticator::BrowserSession,
+            "browser-session",
+            subject,
+            config,
+        )
+    } else {
+        VerifiedIdentity::external(
+            Authenticator::BrowserSession,
+            identity_issuer,
+            subject.to_string(),
+        )
+    }
+}
+
 /// Derive verified transport identity solely from already validated access-token claims.
 pub fn verified_identity_from_access_claims(
     claims: &crate::jwt::AccessClaims,
@@ -496,6 +524,64 @@ mod tests {
         ] {
             assert!(validate(invalid).is_err());
         }
+    }
+
+    #[test]
+    fn browser_session_identity_accepts_linear_sessions_like_the_middleware() {
+        let linear = crate::config::AuthConfig {
+            mode: crate::config::AuthMode::OAuth,
+            inbound_provider: Some(crate::config::InboundProviderKind::Linear),
+            linear: Some(crate::config::LinearConfig {
+                client_id: "test-client".into(),
+                mcp: None,
+                workspace_id: "2a5332a8-b7a7-465e-aaae-fc59f8e65566".parse().unwrap(),
+            }),
+            ..Default::default()
+        };
+        let subject = "2a5332a8-b7a7-465e-aaae-fc59f8e65566:c71908ed-cbbe-4563-accb-ad5cd0fe26ea";
+        // A Linear session resolves through the Linear workspace check, not the Google registry.
+        let identity =
+            verified_browser_session_identity(crate::linear::LINEAR_ISSUER, subject, &linear)
+                .expect("a Linear browser session in the configured workspace is valid");
+        assert_eq!(
+            identity,
+            verified_linear_identity(
+                Authenticator::BrowserSession,
+                "browser-session",
+                subject,
+                &linear,
+            )
+            .unwrap()
+        );
+        // Another workspace, or Linear sessions while Linear is not the inbound provider, fail closed.
+        assert!(
+            verified_browser_session_identity(
+                crate::linear::LINEAR_ISSUER,
+                "66b3c2d5-8cbd-453c-b271-d6da422baa2d:c71908ed-cbbe-4563-accb-ad5cd0fe26ea",
+                &linear,
+            )
+            .is_err()
+        );
+        let google = crate::config::AuthConfig::default();
+        assert!(
+            verified_browser_session_identity(crate::linear::LINEAR_ISSUER, subject, &google)
+                .is_err()
+        );
+        // Google sessions keep the built-in issuer registry.
+        assert_eq!(
+            verified_browser_session_identity(
+                crate::google::GOOGLE_ISSUER,
+                "google-subject",
+                &google
+            )
+            .unwrap(),
+            VerifiedIdentity::external(
+                Authenticator::BrowserSession,
+                crate::google::GOOGLE_ISSUER,
+                "google-subject",
+            )
+            .unwrap()
+        );
     }
 
     #[test]

@@ -841,22 +841,12 @@ async fn authenticate(
                 if !session_csrf_valid(&request, &session) {
                     return Err(csrf_error_response("missing or invalid csrf token"));
                 }
-                let identity =
-                    if bound_session.binding.identity_issuer == crate::linear::LINEAR_ISSUER {
-                        crate::verified_identity::verified_linear_identity(
-                            Authenticator::BrowserSession,
-                            "browser-session",
-                            &session.subject,
-                            &auth_state.config,
-                        )
-                    } else {
-                        VerifiedIdentity::external(
-                            Authenticator::BrowserSession,
-                            &bound_session.binding.identity_issuer,
-                            session.subject.clone(),
-                        )
-                    }
-                    .map_err(|_| auth_error_response("invalid authenticated identity", layer))?;
+                let identity = crate::verified_browser_session_identity(
+                    &bound_session.binding.identity_issuer,
+                    &session.subject,
+                    &auth_state.config,
+                )
+                .map_err(|_| auth_error_response("invalid authenticated identity", layer))?;
                 let actor_key =
                     derive_actor_key(layer.actor_key_deriver.as_deref(), &session.subject);
                 let auth = AuthContext {
