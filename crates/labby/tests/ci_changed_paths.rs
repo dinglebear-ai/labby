@@ -590,10 +590,11 @@ fn explicit_policy_files_route_to_the_right_checks() {
     let labeler = classify("pull_request", &[".github/labeler.yml"]);
     assert_eq!(labeler["workflow"], "true");
 
+    // Cargo Deny's policy changes no compile or test input: it runs Cargo Deny only.
     let deny = classify("pull_request", &["deny.toml"]);
     assert_eq!(deny["security"], "true");
-    assert_eq!(deny["rust_compile"], "true");
-    assert_eq!(deny["rust_test"], "true");
+    assert_eq!(deny["rust_compile"], "false");
+    assert_eq!(deny["rust_test"], "false");
 
     let generated_doc = classify("pull_request", &["docs/generated/cli-help.md"]);
     assert_eq!(generated_doc["docs_check"], "true");
