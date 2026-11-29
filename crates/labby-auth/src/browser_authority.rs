@@ -269,10 +269,10 @@ impl BrowserAuthority {
         else {
             return Ok(None);
         };
-        let identity = crate::VerifiedIdentity::external(
-            crate::Authenticator::BrowserSession,
+        let identity = crate::verified_browser_session_identity(
             &session.binding.identity_issuer,
-            session.value.subject,
+            &session.value.subject,
+            &state.config,
         )
         .map_err(|_| AuthorityError::Denied)?;
         Ok(Some(VerifiedViewerDomain {

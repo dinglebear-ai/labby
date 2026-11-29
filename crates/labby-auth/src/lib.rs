@@ -72,7 +72,7 @@ mod viewer_domain_tests;
 
 pub use verified_identity::{
     Authenticator, PrincipalLink, VerifiedIdentity, VerifiedIdentityError,
-    verified_identity_from_access_claims,
+    verified_browser_session_identity, verified_identity_from_access_claims,
 };
 
 #[cfg(feature = "http-axum")]

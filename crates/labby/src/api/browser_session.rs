@@ -393,10 +393,10 @@ fn oauth_browser_session_identity(
     auth_state: &labby_auth::state::AuthState,
     session: &labby_auth::types::BrowserSessionRow,
 ) -> Result<labby_auth::VerifiedIdentity, ToolError> {
-    labby_auth::VerifiedIdentity::external(
-        labby_auth::Authenticator::BrowserSession,
+    labby_auth::verified_browser_session_identity(
         &auth_state.inbound_provider_binding().identity_issuer,
-        session.subject.clone(),
+        &session.subject,
+        &auth_state.config,
     )
     .map_err(|_| ToolError::internal_message("authenticated identity is invalid"))
 }
