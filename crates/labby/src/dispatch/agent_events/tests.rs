@@ -183,8 +183,11 @@ fn is_contended_store_reply(body: &serde_json::Value) -> bool {
         .into_iter()
         .any(|error| {
             let (kind, message) = (error.kind(), error.to_string());
+            // A JSON-RPC error is matched by kind alone: the messages tool
+            // rewords these errors, and dispatch may not import its wording.
+            // `rate_limited` also covers Full, which a retry simply re-reports.
             (body["kind"] == kind && body["message"] == message)
-                || (body["error"]["data"]["kind"] == kind && body["error"]["message"] == message)
+                || body["error"]["data"]["kind"] == kind
         })
 }
 
@@ -700,18 +703,22 @@ async fn unsubscribe_cancels_in_flight_request_and_joins_worker() {
         )
         .await
         .unwrap();
-    let inbox = publisher.register(who.recipient.clone()).await.unwrap();
+    // Repeat-safe store calls retry on contention, per the store's contract.
+    use super::super::codemode_notices::retry_contended as retry;
+    let inbox = retry(|| publisher.register(who.recipient.clone()))
+        .await
+        .unwrap();
     let cancel = tokio_util::sync::CancellationToken::new();
     let guard = cancel.clone().drop_guard();
     let worker = tokio::spawn(events.clone().run(cancel));
-    publisher
-        .publish(
+    retry(|| {
+        publisher.publish(
             super::super::codemode_notices::NoticeProducer {
                 actor: "fixture".into(),
                 admin: true,
             },
             super::super::codemode_notices::PublishNotice {
-                inbox_id: inbox.id,
+                inbox_id: inbox.id.clone(),
                 source: "ci".into(),
                 level: super::super::codemode_notices::NoticeLevel::Info,
                 message: "CI ready.".into(),
@@ -719,8 +726,9 @@ async fn unsubscribe_cancels_in_flight_request_and_joins_worker() {
                 ttl_seconds: 3600,
             },
         )
-        .await
-        .unwrap();
+    })
+    .await
+    .unwrap();
     tokio::time::timeout(Duration::from_secs(3), sender.started.notified())
         .await
         .unwrap();

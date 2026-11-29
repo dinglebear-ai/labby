@@ -227,6 +227,8 @@ pub(crate) struct McpRouteRuntime {
     resource_templates: RwLock<CatalogSnapshotStore<ResourceTemplate>>,
     prompts: RwLock<CatalogSnapshotStore<Prompt>>,
     depot: std::sync::OnceLock<Arc<crate::dispatch::depot::DepotClient>>,
+    /// In-process MCP Task handles for long-running Code Mode calls.
+    pub(crate) tool_tasks: super::tool_tasks::ToolTaskRegistry,
 }
 
 impl McpRouteRuntime {

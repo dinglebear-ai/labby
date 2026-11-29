@@ -326,6 +326,18 @@ Viewers may discover, read, and publish Team Library artifacts, but Viewer membe
 
 The project must already exist and be active. Admission does not bootstrap an organization, create a project, consume owner-link approval, or manufacture an identity for an email address before sign-in.
 
+## Background Code Mode runs
+
+A `codemode` run returned to a Tasks-capable client as an MCP Task keeps the
+authority it was admitted with. Labby re-checks the route's Team credential
+binding and the project transport binding at promotion, and refuses the
+handle (cancelling the run) if either has lapsed. After promotion, upstream
+calls made by that run are not re-authorized individually: a credential
+revoked mid-run stops new requests at once but not the run already in flight,
+which is bounded by `code_mode.timeout_ms` (180 s by default). Cancel the task
+with `tasks/cancel`, or set `code_mode.task_promotion = false`, to avoid this
+window.
+
 ## Related docs
 
 - [Access-control specification](../access-control/SPEC.md)

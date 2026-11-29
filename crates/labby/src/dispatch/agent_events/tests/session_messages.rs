@@ -486,7 +486,7 @@ async fn message_session_over_real_http_and_https() {
         .timeout(Duration::from_secs(5))
         .build()
         .unwrap();
-    let rpc = |method: &'static str, key: Option<&'static str>, mut params: Value| {
+    let call = |method: &'static str, key: Option<&'static str>, mut params: Value| {
         let mut request = client
             .post(&url)
             .bearer_auth(TOKEN)
@@ -513,6 +513,20 @@ async fn message_session_over_real_http_and_https() {
                 .unwrap();
             assert_eq!(response.status(), reqwest::StatusCode::OK);
             response.json::<Value>().await.unwrap()
+        }
+    };
+    // The events worker holds its own store handle, so a call that overlaps
+    // one of its passes can draw a contended reply on a loaded runner; the
+    // contract is to repeat it with the same arguments.
+    let rpc = |method: &'static str, key: Option<&'static str>, params: Value| {
+        let call = &call;
+        async move {
+            retry_contended_store(|| {
+                let reply = call(method, key, params.clone());
+                async move { (axum::http::StatusCode::OK, reply.await) }
+            })
+            .await
+            .1
         }
     };
     let tool = |key, action, params| {
