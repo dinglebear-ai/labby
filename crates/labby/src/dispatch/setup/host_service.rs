@@ -12,6 +12,8 @@ use tokio::process::Command;
 
 use crate::dispatch::error::ToolError;
 
+#[cfg(target_os = "macos")]
+mod launchd;
 mod microsandbox_image;
 
 const SERVICE_NAME: &str = "labby.service";
@@ -1709,6 +1711,14 @@ fn host_transaction_failure(primary: &ToolError, rollback: Option<&ToolError>) -
 }
 
 pub(crate) async fn status() -> Result<HostServiceStatus, ToolError> {
+    #[cfg(target_os = "macos")]
+    return launchd::status().await;
+    #[cfg(not(target_os = "macos"))]
+    systemd_status().await
+}
+
+#[cfg_attr(target_os = "macos", allow(dead_code))]
+async fn systemd_status() -> Result<HostServiceStatus, ToolError> {
     let path = unit_path();
     let port = configured_local_port()?;
     let installed = path.is_file();
@@ -2395,10 +2405,14 @@ async fn systemctl_service_identity() -> Result<(Option<String>, Option<u32>), T
 }
 
 async fn check_ready(port: u16) -> Result<bool, String> {
+    check_ready_at("127.0.0.1", port).await
+}
+
+async fn check_ready_at(host: &str, port: u16) -> Result<bool, String> {
     // See api/state.rs::build_protected_mcp_http_client for why this call is
     // needed under "rustls-no-provider" -- idempotent, safe to ignore Err.
     drop(rustls::crypto::ring::default_provider().install_default());
-    let url = format!("http://127.0.0.1:{port}/ready");
+    let url = format!("http://{host}:{port}/ready");
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(2))
         .build()
@@ -2443,7 +2457,8 @@ async fn run_systemctl(args: &[&str]) -> Result<CommandCapture, ToolError> {
     run_command("systemctl", args).await
 }
 
-async fn run_command(program: &str, args: &[&str]) -> Result<CommandCapture, ToolError> {
+/// Run a command and return its output whatever its exit status.
+async fn run_command_capture(program: &str, args: &[&str]) -> Result<CommandCapture, ToolError> {
     let command_display = command_display(program, args);
     let mut command = Command::new(program);
     command
@@ -2473,11 +2488,16 @@ async fn run_command(program: &str, args: &[&str]) -> Result<CommandCapture, Too
     let stderr = stderr
         .await
         .unwrap_or_else(|err| format!("failed to join command output reader: {err}"));
-    let captured = CommandCapture {
+    Ok(CommandCapture {
         status,
         stdout,
         stderr,
-    };
+    })
+}
+
+async fn run_command(program: &str, args: &[&str]) -> Result<CommandCapture, ToolError> {
+    let command_display = command_display(program, args);
+    let captured = run_command_capture(program, args).await?;
     if captured.status.success() {
         Ok(captured)
     } else {
