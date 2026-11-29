@@ -134,6 +134,13 @@ identifiers were removed. Commit links remain the authoritative historical recor
 
 - Relicense Dinglebear-owned original work under AGPL-3.0-only and document separate commercial licensing; third-party material retains its original terms.
 
+## [2.8.1](https://github.com/dinglebear-ai/labby/compare/v2.8.0...v2.8.1) (2026-11-29)
+
+
+### Fixed
+
+* **auth:** accept Linear browser sessions at /auth/session ([#1006](https://github.com/dinglebear-ai/labby/issues/1006)) ([73a1424](https://github.com/dinglebear-ai/labby/commit/73a1424929459280e997f356fa2c524bcdf530fc))
+
 ## [2.8.0](https://github.com/dinglebear-ai/labby/compare/v2.7.0...v2.8.0) (2026-11-29)
 
 
