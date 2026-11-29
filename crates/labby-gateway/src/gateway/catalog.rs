@@ -388,6 +388,18 @@ pub const ACTIONS: &[ActionSpec] = &[
                 description: "Whether the gateway advertises and accepts the read-only codemode_read tool",
             },
             ParamSpec {
+                name: "task_promotion",
+                ty: "boolean",
+                required: false,
+                description: "Whether long codemode runs from Tasks-capable clients are returned as MCP Tasks",
+            },
+            ParamSpec {
+                name: "task_after_ms",
+                ty: "integer",
+                required: false,
+                description: "Milliseconds a Tasks-capable codemode run stays inline before it becomes an MCP Task",
+            },
+            ParamSpec {
                 name: "trace_params",
                 ty: "boolean",
                 required: false,
@@ -2071,6 +2083,8 @@ mod tests {
             "enabled",
             "mcp_ui_enabled",
             "read_tool_enabled",
+            "task_promotion",
+            "task_after_ms",
             "trace_params",
             "result_shape_policy",
             "timeout_ms",

@@ -62,6 +62,8 @@ pub(crate) mod session_messages;
 pub mod skills;
 #[cfg(feature = "skills")]
 pub(crate) mod skills_directory;
+#[cfg(test)]
+mod tasks_test_support;
 #[cfg(feature = "gateway")]
 pub(crate) mod tool_execution;
 pub(crate) mod tool_tasks;

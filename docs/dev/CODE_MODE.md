@@ -680,6 +680,32 @@ built-in helper or a sanitized key. `codemode.search()` results include each
 tool's `helper`, and `codemode.describe()` accepts a returned `path`, `id`, or
 `helper` exactly.
 
+## Long runs as MCP Tasks
+
+A client that uses MCP `2026-07-28` or later and declares the
+`io.modelcontextprotocol/tasks` extension may receive a `CreateTaskResult`
+from `codemode` instead of a `CallToolResult`:
+
+- A run that finishes within `code_mode.task_after_ms` (default 2000) returns
+  its ordinary result, byte-identical to a client without Tasks.
+- A longer run returns a Task whose id starts with `labby:tooltask:`. Poll it
+  with `tasks/get`; the completed payload is the same `CallToolResult` the
+  inline call would have returned, including errors and the response budget.
+- Before promotion, a request cancel stops the run. After promotion only
+  `tasks/cancel` (or the TTL) stops it; cancelling a finished task returns
+  `task already terminal`. `tasks/update` is rejected because Code Mode never
+  requests client input mid-task.
+- Handles are bound to the creating credential and route, advertise a
+  10-minute TTL with a one-second poll interval, and live only in the gateway
+  process: a restart drops them. They are not listed by `tasks/list`.
+- One owner may hold four promoted runs at once; further slow runs complete
+  inline. Unauthenticated stateless HTTP runs always complete inline, because
+  no later request could prove ownership of the handle.
+- The caller's route Team credential and project transport binding are
+  checked again at promotion; a lapsed caller gets a `forbidden` result and
+  the run is cancelled.
+- Set `code_mode.task_promotion = false` to keep every run inline.
+
 ## Result Contract
 
 Ordinary upstream helpers and `callTool` resolve to the convenient payload.

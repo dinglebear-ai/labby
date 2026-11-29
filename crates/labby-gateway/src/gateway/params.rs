@@ -520,6 +520,10 @@ pub(crate) struct CodeModeSetParams {
     #[serde(default)]
     pub read_tool_enabled: Option<bool>,
     #[serde(default)]
+    pub task_promotion: Option<bool>,
+    #[serde(default)]
+    pub task_after_ms: Option<u64>,
+    #[serde(default)]
     pub trace_params: Option<bool>,
     #[serde(default)]
     pub result_shape_policy: Option<CodeModeResultShapePolicy>,

@@ -82,7 +82,9 @@ Terminal result details remain creator-only, including for Team administrators.
 The protocol status becomes `completed`, `failed`, or `cancelled` when the
 existing runtime settles the job. Native jobs have no outstanding input
 requests, so `tasks/update` rejects them. Upstream MCP tasks retain their
-existing proxy handles and routing.
+existing proxy handles and routing. Long `codemode` runs use a separate,
+process-scoped and non-durable `labby:tooltask:` handle described in
+[Code Mode](../dev/CODE_MODE.md#long-runs-as-mcp-tasks).
 
 ## Create a schedule
 

@@ -1,6 +1,7 @@
 //! Code Mode tool tasks through the real `codemode` entrypoint and runner.
 use super::{
-    code_mode_manager_with_test_runner, completion_test_registry, scoped_context, test_server,
+    UpstreamPool, code_mode_manager_with_test_runner, completion_test_registry,
+    fixture_upstream_config, scoped_context, test_server,
 };
 use rmcp::model::{
     CallToolRequestParams, CallToolResponse, ClientCapabilities, GetTaskParams, Implementation,
@@ -9,6 +10,7 @@ use rmcp::model::{
 use rmcp::service::RequestContext;
 use rmcp::{RoleServer, ServerHandler};
 use serde_json::json;
+use std::sync::Arc;
 use std::time::Duration;
 
 const SLOW: &str =
@@ -217,4 +219,93 @@ async fn tool_tasks_sdk_transport_roundtrip_promote_get_cancel() {
         .await
         .expect("server shuts down")
         .unwrap();
+}
+
+#[tokio::test]
+async fn tool_task_promotion_can_be_disabled_in_config() {
+    let manager = code_mode_manager_with_test_runner(true, Vec::new(), None).await;
+    let mut config = manager.current_config().await;
+    config.code_mode.task_promotion = false;
+    manager.seed_config_unchecked_for_tests(config).await;
+    let server = test_server(
+        completion_test_registry(),
+        Some(manager),
+        crate::mcp::route_scope::McpRouteScope::Root,
+    );
+    let (transport, _client) = tokio::io::duplex(256 * 1024);
+    let running = rmcp::service::serve_directly::<RoleServer, _, _, std::io::Error, _>(
+        server, transport, None,
+    );
+    let response = running
+        .service()
+        .call_tool(call(SLOW), tasks_context(running.peer().clone(), true))
+        .await
+        .unwrap();
+    assert!(
+        matches!(response, CallToolResponse::Complete(_)),
+        "{response:?}"
+    );
+    running.cancel().await.unwrap();
+}
+
+/// Stateless HTTP tears down the request's relay session once the Task is
+/// returned; the promoted run's later upstream call must still be served.
+#[tokio::test]
+async fn tool_task_upstream_call_after_stateless_relay_teardown() {
+    let pool = Arc::new(UpstreamPool::new());
+    pool.insert_live_tool_server_for_tests(
+        "apps",
+        Arc::new(tokio::sync::RwLock::new(vec!["probe".to_string()])),
+    )
+    .await;
+    let manager = code_mode_manager_with_test_runner(
+        true,
+        vec![fixture_upstream_config("apps")],
+        Some(Arc::clone(&pool)),
+    )
+    .await;
+    let mut server = test_server(
+        completion_test_registry(),
+        Some(manager),
+        crate::mcp::route_scope::McpRouteScope::Root,
+    );
+    server.transport_label = "http";
+    server.relay_session_id = crate::mcp::server::next_relay_session_id();
+    let (transport, _client) = tokio::io::duplex(256 * 1024);
+    let running = rmcp::service::serve_directly::<RoleServer, _, _, std::io::Error, _>(
+        server, transport, None,
+    );
+    let peer = running.peer().clone();
+    let code = "async () => { const t = Date.now(); while (Date.now() - t < 3500) {} \
+        try { return JSON.stringify(await callTool('apps::probe', {})); } \
+        catch (error) { return String(error && error.message || error); } }";
+    // ServerHandler::call_tool runs finish_stateless_relay_session after the
+    // handler returns, exactly as for a real stateless HTTP POST.
+    let response = running
+        .service()
+        .call_tool(call(code), tasks_context(peer.clone(), true))
+        .await
+        .unwrap();
+    let CallToolResponse::Task(created) = response else {
+        panic!("slow opted-in run must become a task, got {response:?}")
+    };
+    let id = created.task.task_id;
+    let done = settle(|| async {
+        running
+            .service()
+            .get_task(GetTaskParams::new(&id), tasks_context(peer.clone(), true))
+            .await
+            .unwrap()
+    })
+    .await;
+    assert_eq!(done.task.status(), TaskStatus::Completed, "{done:?}");
+    let text = serde_json::to_string(&done).unwrap();
+    // The fixture upstream answers tools/call with method-not-found, so that
+    // error text proves the call reached it after the relay session ended.
+    assert!(text.contains("tools/call"), "{text}");
+    assert!(
+        !text.contains("cancelled") && !text.contains("not_connected"),
+        "{text}"
+    );
+    running.cancel().await.unwrap();
 }

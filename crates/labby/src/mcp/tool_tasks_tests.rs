@@ -12,7 +12,7 @@ use serde_json::json;
 use tokio_util::sync::CancellationToken;
 
 use super::CODEMODE_TASK_AFTER;
-use crate::mcp::native_tasks::tests::{context, server_fixture};
+use crate::mcp::tasks_test_support::{context, server_fixture};
 
 fn as_subject(mut context: RequestContext<RoleServer>, sub: &str) -> RequestContext<RoleServer> {
     let parts = context
@@ -539,5 +539,40 @@ async fn tool_task_run_context_detaches_upstream_cancellation_from_the_request()
     assert!(!upstream.is_cancelled() && !run_ctx.ct.is_cancelled());
     cancel.cancel();
     assert!(upstream.is_cancelled() && run_ctx.ct.is_cancelled());
+    running.cancel().await.unwrap();
+}
+
+#[cfg(feature = "gateway")]
+#[tokio::test(start_paused = true)]
+async fn tool_task_promotion_rechecks_caller_authority() {
+    let (_directory, running, owner) = serve().await;
+    let mut ctx = context(running.peer().clone(), &owner, true);
+    // The project transport binding is no longer usable when promotion is due.
+    ctx.extensions
+        .get_mut::<axum::http::request::Parts>()
+        .unwrap()
+        .extensions
+        .insert(crate::mcp::bound_access::ProjectAccessObservation::Unavailable);
+    let cancel = CancellationToken::new();
+    let observed = Arc::new(AtomicBool::new(false));
+    let run = {
+        let (cancel, observed) = (cancel.clone(), Arc::clone(&observed));
+        async move {
+            cancel.cancelled().await;
+            observed.store(true, Ordering::SeqCst);
+            Ok(ok(0))
+        }
+    };
+    let CallToolResponse::Complete(result) = promote(&running, &ctx, cancel, run).await else {
+        panic!("a caller whose authority lapsed must not get a task handle")
+    };
+    assert_eq!(result.is_error, Some(true));
+    assert!(
+        serde_json::to_string(&result)
+            .unwrap()
+            .contains("forbidden")
+    );
+    assert!(observed.load(Ordering::SeqCst));
+    assert_eq!(running.service().route_runtime.tool_tasks.owner_count(), 0);
     running.cancel().await.unwrap();
 }

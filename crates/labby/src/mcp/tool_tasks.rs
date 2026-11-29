@@ -8,7 +8,7 @@
 
 use std::collections::HashMap;
 use std::sync::Mutex;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use rmcp::model::{DetailedTask, GetTaskResult, TaskStatus};
 use rmcp::service::RequestContext;
@@ -17,13 +17,16 @@ use rmcp::{ErrorData, RoleServer};
 use crate::mcp::server::LabMcpServer;
 
 pub(crate) const TOOL_TASK_PREFIX: &str = "labby:tooltask:";
-/// A Code Mode run still going after this long becomes an MCP Task.
-#[cfg(feature = "gateway")]
-pub(crate) const CODEMODE_TASK_AFTER: Duration = Duration::from_secs(2);
+/// Default inline window (`code_mode.task_after_ms`); configured per gateway.
+#[cfg(all(test, feature = "gateway"))]
+pub(crate) const CODEMODE_TASK_AFTER: std::time::Duration = std::time::Duration::from_millis(
+    labby_runtime::gateway_config::DEFAULT_CODE_MODE_TASK_AFTER_MS,
+);
 /// Lifetime advertised for a tool task. Ten minutes is several times the
 /// default 180 s Code Mode run limit, leaving time to read the result, while
 /// keeping retained results short-lived (rmcp keeps a terminal task for one
 /// more TTL window as a polling grace period, so at most ~20 minutes).
+#[cfg(feature = "gateway")]
 pub(crate) const TOOL_TASK_TTL_MS: u64 = 10 * 60 * 1000;
 /// Promoted runs one owner may have in flight; further slow runs stay inline,
 /// so the request itself keeps bounding that caller's concurrency.
@@ -73,7 +76,7 @@ impl ToolTaskRegistry {
         Ok(detailed)
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, feature = "gateway"))]
     pub(crate) fn owner_count(&self) -> usize {
         lock(&self.owners).len()
     }
@@ -156,6 +159,18 @@ mod promote {
     }
 
     impl LabMcpServer {
+        /// The existing request-path authority checks, evaluated again now.
+        async fn authority_still_current(&self, context: &RequestContext<RoleServer>) -> bool {
+            self.route_team_credentials_current().await
+                && !matches!(
+                    crate::mcp::bound_access::project_execution_binding(
+                        &context.extensions,
+                        std::time::SystemTime::now(),
+                    ),
+                    crate::mcp::bound_access::ProjectExecutionBinding::Unavailable
+                )
+        }
+
         /// Poll `run` inline. If it finishes within `after`, return its result
         /// unchanged; otherwise move the same future into rmcp's TaskManager
         /// and return the handle. `cancel` must be the token the run honors.
@@ -195,6 +210,29 @@ mod promote {
                     return run.await.map(Into::into);
                 }
                 () = tokio::time::sleep(after), if promotable => {}
+            }
+            // The run keeps the authority captured at request time. Re-check the
+            // route's Team credential and the project transport binding before
+            // handing it a handle that outlives the request.
+            if !self.authority_still_current(context).await {
+                cancel.cancel();
+                drop(run.await);
+                tracing::warn!(
+                    surface = "mcp",
+                    service = "codemode",
+                    action = "tool_task.denied",
+                    kind = "forbidden",
+                    "caller authority changed before promotion; run cancelled"
+                );
+                return Ok(crate::mcp::result_format::error_result_from_envelope(
+                    crate::mcp::envelope::build_error(
+                        "codemode",
+                        "call_tool",
+                        "forbidden",
+                        "Gateway credential is unavailable",
+                    ),
+                )
+                .into());
             }
             let owner = self.tool_task_owner(context);
             let Some(slot) = Slot::reserve(&self.route_runtime, &owner) else {
@@ -294,11 +332,18 @@ impl LabMcpServer {
     /// Caller, credential and route identity a tool task is bound to: the same owner Code Mode
     /// history uses, so another credential of the same principal, subject, issuer, actor, or route
     /// authority (including a bound Team) cannot see it.
+    #[cfg(feature = "gateway")]
     fn tool_task_owner(&self, context: &RequestContext<RoleServer>) -> String {
         self.code_mode_history_owner(context)
             .iter()
             .map(|byte| format!("{byte:02x}"))
             .collect()
+    }
+
+    /// Without the gateway no tool task can be created, so nothing matches.
+    #[cfg(not(feature = "gateway"))]
+    fn tool_task_owner(&self, _context: &RequestContext<RoleServer>) -> String {
+        String::new()
     }
 
     pub(crate) fn get_tool_task(
@@ -346,6 +391,6 @@ impl LabMcpServer {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "gateway"))]
 #[path = "tool_tasks_tests.rs"]
 mod tests;

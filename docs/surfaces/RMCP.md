@@ -109,6 +109,8 @@ network servers.
   current route and owner checks, and creator-only result authorization. Handles
   expire 24 hours after job creation and recommend polling no faster than once
   per second. Native tasks have no interactive input requests, so update rejects.
+  Long `codemode` runs can also become process-scoped, non-durable
+  `labby:tooltask:` Tasks backed by rmcp's `TaskManager` (see Code Mode).
 - Immutable embedded contract resources carry a 60-second private cache lifetime.
   Dynamic catalogs, application resources, and authorization-dependent state keep
   their existing cache policy.

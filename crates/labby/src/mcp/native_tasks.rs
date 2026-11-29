@@ -279,7 +279,7 @@ impl LabMcpServer {
 
 #[cfg(test)]
 #[path = "native_tasks_tests.rs"]
-pub(crate) mod tests;
+mod tests;
 
 #[cfg(test)]
 #[path = "native_tasks_wire_tests.rs"]

@@ -1552,7 +1552,18 @@ impl LabMcpServer {
                     );
                     return Ok(error_result_from_envelope(envelope).into());
                 }
-                if crate::mcp::native_tasks::native_tasks_negotiated(&context) {
+                let promote_after = match &self.gateway_manager {
+                    Some(manager)
+                        if crate::mcp::native_tasks::native_tasks_negotiated(&context) =>
+                    {
+                        let config = manager.code_mode_config().await;
+                        config
+                            .task_promotion
+                            .then(|| std::time::Duration::from_millis(config.task_after_ms))
+                    }
+                    _ => None,
+                };
+                if let Some(promote_after) = promote_after {
                     // The run owns its own cancellation. Before promotion a
                     // request cancel is forwarded to it; after promotion only
                     // tasks/cancel (or the task TTL) stops it.
@@ -1567,12 +1578,7 @@ impl LabMcpServer {
                             .await
                     };
                     return self
-                        .complete_or_promote_to_task(
-                            &context,
-                            cancel,
-                            crate::mcp::tool_tasks::CODEMODE_TASK_AFTER,
-                            run,
-                        )
+                        .complete_or_promote_to_task(&context, cancel, promote_after, run)
                         .await;
                 }
                 return self
