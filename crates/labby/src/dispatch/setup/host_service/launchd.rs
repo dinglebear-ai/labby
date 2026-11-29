@@ -1,16 +1,17 @@
 //! macOS status for the per-user LaunchAgent that `labby setup --role server
 //! --deployment native` installs through `scripts/install-macos-service.sh`.
 //!
-//! The label honors the script's `LABBY_LAUNCHD_LABEL` override. The port and `LABBY_HOME` come
-//! from the installed plist, because the script passes `--port` explicitly and
-//! that flag overrides the configuration files.
+//! The label honors the script's `LABBY_LAUNCHD_LABEL` override. The host,
+//! port and `LABBY_HOME` come from the installed plist, because the script
+//! passes `--host` and `--port` explicitly and those flags override the
+//! configuration files.
 
 use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 
 use super::{
-    HostServiceStatus, check_ready, configured_local_port_at, run_command, run_command_capture,
+    HostServiceStatus, check_ready_at, configured_local_port_at, run_command, run_command_capture,
 };
 use crate::dispatch::error::ToolError;
 
@@ -38,16 +39,36 @@ fn active_state(loaded: bool, state: Option<&str>, last_exit: Option<i32>) -> &'
     }
 }
 
-/// The port and `LABBY_HOME` the installed agent runs with, when present.
-fn plist_settings(plist: &Value) -> (Option<u16>, Option<PathBuf>) {
-    let port = plist["ProgramArguments"].as_array().and_then(|args| {
-        let index = args.iter().position(|arg| arg == "--port")?;
-        args.get(index + 1)?.as_str()?.parse().ok()
-    });
-    let home = plist["EnvironmentVariables"]["LABBY_HOME"]
-        .as_str()
-        .map(PathBuf::from);
-    (port, home)
+/// Settings the installed agent runs with, read from its plist.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct PlistSettings {
+    host: Option<String>,
+    port: Option<u16>,
+    labby_home: Option<PathBuf>,
+}
+
+fn plist_settings(plist: &Value) -> PlistSettings {
+    let arg = |flag: &str| {
+        let args = plist["ProgramArguments"].as_array()?;
+        let index = args.iter().position(|arg| arg == flag)?;
+        args.get(index + 1)?.as_str().map(str::to_string)
+    };
+    PlistSettings {
+        host: arg("--host"),
+        port: arg("--port").and_then(|port| port.parse().ok()),
+        labby_home: plist["EnvironmentVariables"]["LABBY_HOME"]
+            .as_str()
+            .map(PathBuf::from),
+    }
+}
+
+/// A reachable address for the readiness probe: loopback for wildcard binds.
+fn probe_host(bind: Option<&str>) -> String {
+    match bind.map(str::trim) {
+        None | Some("" | "0.0.0.0" | "::" | "[::]") => "127.0.0.1".to_string(),
+        Some(host) if host.contains(':') && !host.starts_with('[') => format!("[{host}]"),
+        Some(host) => host.to_string(),
+    }
 }
 
 async fn read_plist(path: &Path) -> Result<Value, ToolError> {
@@ -82,12 +103,14 @@ pub(super) async fn status() -> Result<HostServiceStatus, ToolError> {
         .join("Library/LaunchAgents")
         .join(format!("{label}.plist"));
     let installed = plist.is_file();
-    let (plist_port, plist_home) = if installed {
+    let settings = if installed {
         plist_settings(&read_plist(&plist).await?)
     } else {
-        (None, None)
+        PlistSettings::default()
     };
-    let labby_home = plist_home
+    let labby_home = settings
+        .labby_home
+        .clone()
         .or_else(|| std::env::var_os("LABBY_HOME").map(PathBuf::from))
         .unwrap_or_else(|| home.join(".labby"));
 
@@ -111,12 +134,12 @@ pub(super) async fn status() -> Result<HostServiceStatus, ToolError> {
         // A job killed by a signal reports it on its own line, not as an exit code.
         .or_else(|| print_field(stdout, "last terminating signal").map(|_| -1));
 
-    let port = match plist_port {
+    let port = match settings.port {
         Some(port) => Ok(port),
         None => configured_local_port_at(&labby_home),
     };
     let (local_ready, local_ready_error) = match port {
-        Ok(port) => match check_ready(port).await {
+        Ok(port) => match check_ready_at(&probe_host(settings.host.as_deref()), port).await {
             Ok(value) => (Some(value), None),
             Err(err) => (None, Some(err)),
         },
@@ -182,15 +205,31 @@ mod tests {
     }
 
     #[test]
-    fn plist_port_and_home_come_from_the_installed_agent() {
+    fn plist_settings_come_from_the_installed_agent() {
         let plist = serde_json::json!({
-            "ProgramArguments": ["/bin/labby", "serve", "--host", "127.0.0.1", "--port", "9000"],
+            "ProgramArguments": ["/bin/labby", "serve", "--host", "10.0.0.5", "--port", "9000"],
             "EnvironmentVariables": {"LABBY_HOME": "/Users/a/.labby-alt"}
         });
         assert_eq!(
             plist_settings(&plist),
-            (Some(9000), Some(PathBuf::from("/Users/a/.labby-alt")))
+            PlistSettings {
+                host: Some("10.0.0.5".into()),
+                port: Some(9000),
+                labby_home: Some(PathBuf::from("/Users/a/.labby-alt")),
+            }
         );
-        assert_eq!(plist_settings(&serde_json::json!({})), (None, None));
+        assert_eq!(
+            plist_settings(&serde_json::json!({})),
+            PlistSettings::default()
+        );
+    }
+
+    #[test]
+    fn probe_host_uses_loopback_for_wildcard_binds() {
+        assert_eq!(probe_host(None), "127.0.0.1");
+        assert_eq!(probe_host(Some("0.0.0.0")), "127.0.0.1");
+        assert_eq!(probe_host(Some("::")), "127.0.0.1");
+        assert_eq!(probe_host(Some("10.0.0.5")), "10.0.0.5");
+        assert_eq!(probe_host(Some("fd00::1")), "[fd00::1]");
     }
 }
