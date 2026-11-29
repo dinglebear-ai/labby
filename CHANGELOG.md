@@ -13,6 +13,12 @@ identifiers were removed. Commit links remain the authoritative historical recor
 
 ### Added
 
+- **mcp/codemode:** for clients that declare MCP Tasks, a `codemode` run longer
+  than `code_mode.task_after_ms` (default 2 s) returns a process-scoped
+  `labby:tooltask:` Task that is polled with `tasks/get` and stopped with
+  `tasks/cancel`. Faster runs, clients without Tasks, and
+  `code_mode.task_promotion = false` keep the ordinary result.
+
 - **gateway/mcp:** a standalone stdio `labby mcp`, spawned by the user who owns
   `LABBY_HOME`, is the local owner: it may add, update, enable, disable, remove,
   list, and authorize gateway upstreams without a set-up access store. HTTP

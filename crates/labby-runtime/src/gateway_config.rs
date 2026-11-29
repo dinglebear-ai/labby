@@ -370,6 +370,22 @@ pub struct CodeModeConfig {
     /// `LABBY_CODE_MODE_CALLTOOL_RESULT_MAX_MIB` env var.
     #[serde(default)]
     pub calltool_result_max_mib: Option<usize>,
+    /// Whether a `codemode` run from a client that negotiated MCP Tasks is
+    /// returned as a Task once it outlives `task_after_ms`. When false every
+    /// run completes inline, as for clients without Tasks.
+    #[serde(default = "default_true")]
+    pub task_promotion: bool,
+    /// How long a tasks-negotiated `codemode` run may run inline before it is
+    /// returned as an MCP Task.
+    #[serde(default = "default_code_mode_task_after_ms")]
+    pub task_after_ms: u64,
+}
+
+/// Default inline window before a tasks-negotiated Code Mode run becomes a Task.
+pub const DEFAULT_CODE_MODE_TASK_AFTER_MS: u64 = 2_000;
+
+fn default_code_mode_task_after_ms() -> u64 {
+    DEFAULT_CODE_MODE_TASK_AFTER_MS
 }
 
 impl Default for CodeModeConfig {
@@ -397,6 +413,8 @@ impl Default for CodeModeConfig {
             artifact_max_store_mib: None,
             max_calls_per_run: None,
             calltool_result_max_mib: None,
+            task_promotion: true,
+            task_after_ms: DEFAULT_CODE_MODE_TASK_AFTER_MS,
         }
     }
 }

@@ -39,7 +39,7 @@ pub(super) async fn complete_provider_callback(
     if query
         .iss
         .as_deref()
-        .is_some_and(|issuer| issuer != state.inbound_provider.issuer())
+        .is_some_and(|issuer| issuer != state.inbound_provider.response_issuer())
     {
         return Err(AuthError::AuthFailed(
             "upstream authorization issuer mismatch".into(),
@@ -187,14 +187,17 @@ pub async fn desktop_authorize(
             "desktop login state is invalid or expired".into(),
         ));
     };
-    let location = state.inbound_provider.authorize_url(&AuthorizeUrlRequest {
-        state: provider_state,
-        scope: state.config.default_scope.clone(),
-        code_challenge: challenge,
-        code_challenge_method: "S256".into(),
-        offline_access: false,
-        force_consent: false,
-    })?;
+    let location = state
+        .inbound_provider
+        .authorize_url(&AuthorizeUrlRequest {
+            state: provider_state,
+            scope: state.config.default_scope.clone(),
+            code_challenge: challenge,
+            code_challenge_method: "S256".into(),
+            offline_access: false,
+            force_consent: false,
+        })
+        .await?;
     Ok(no_store(Redirect::to(location.as_str()).into_response()))
 }
 

@@ -17,8 +17,8 @@ use crate::dispatch::error::ToolError;
 use crate::mcp::server::LabMcpServer;
 
 pub(crate) const NATIVE_TASK_PREFIX: &str = "labby:task:";
-const TASK_TTL_MS: u64 = 24 * 60 * 60 * 1000;
-const POLL_INTERVAL_MS: u64 = 1000;
+pub(crate) const TASK_TTL_MS: u64 = 24 * 60 * 60 * 1000;
+pub(crate) const POLL_INTERVAL_MS: u64 = 1000;
 
 pub(crate) fn native_tasks_negotiated(context: &RequestContext<RoleServer>) -> bool {
     context

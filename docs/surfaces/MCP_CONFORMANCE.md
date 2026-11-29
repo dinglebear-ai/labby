@@ -152,7 +152,7 @@ unroutable.
 | Request envelopes | Metadata, input responses, request state, cancellation, and progress association survive proxy routes | request-envelope tests and relay module |
 | Cache hints | Dynamic Labby lists/reads emit `ttlMs: 0` with private scope; immutable embedded contracts use 60 seconds, private scope | tool, prompt, resource, and server serialization tests |
 | MRTR | Tool, prompt, and resource intermediate results remain first-class | relay tests and multi-hop driver |
-| Tasks | Native Agent Tasks and upstream tasks use distinct durable handles; current owner/route authorization on get/cancel; native result access remains creator-only; retained upstream relay still required | task routing, durable-store, registration-race, and relay task-status regressions |
+| Tasks | Native Agent Tasks and upstream tasks use distinct durable handles; Code Mode tool tasks (`labby:tooltask:`) are a third, process-scoped, non-durable kind; current owner/route authorization on get/cancel; native result access remains creator-only; retained upstream relay still required | task routing, durable-store, registration-race, and relay task-status regressions |
 | Subscriptions | Labby consumes upstream listen streams and forwards subscribed list/resource notifications | upstream subscription and peer fanout tests |
 | Resource subscriptions | Labby acknowledges only exact URIs an upstream accepted | subscription filter tests |
 | Progress and cancellation | Request IDs and progress tokens are translated per relay connection; cancellation targets the actual upstream request | relay connector/route tests plus the multi-hop driver |
@@ -173,7 +173,17 @@ Destructive actions return an MRTR `input_required` result with an elicitation
 form. The client resubmits normal MCP input responses; Labby does not replace
 this with a private confirmation protocol.
 
-Labby does not create a second task scheduler. An upstream task receives an
+Code Mode tool tasks are the one exception to durable handles. A
+tasks-negotiated `codemode` run that outlives `code_mode.task_after_ms` is
+moved into rmcp's in-process `TaskManager` and returned as a
+`labby:tooltask:<uuid>` handle bound to the creating credential and route.
+These handles are not persisted: a restart, deploy, or crash drops them and
+cancels their runs, after which `tasks/get` returns the ordinary not-found
+error. They advertise a 10-minute TTL; see
+[Code Mode](../dev/CODE_MODE.md#long-runs-as-mcp-tasks). The rest of this
+section describes upstream task handles.
+
+For upstream tasks, Labby does not create a second task scheduler. An upstream task receives an
 opaque, UUIDv4-backed gateway handle. Before returning `CreateTaskResult`, Labby
 commits its native-task mapping and authorization metadata to
 `$LABBY_HOME/task-routes.db`, then installs the live relay companion. Native-to-public
