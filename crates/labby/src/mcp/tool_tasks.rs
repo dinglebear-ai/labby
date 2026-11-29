@@ -1,6 +1,6 @@
 //! MCP Task handles for long-running Labby tool calls (Code Mode).
 //!
-//! A tasks-negotiated `codemode` call that outlives [`CODEMODE_TASK_AFTER`] is
+//! A tasks-negotiated `codemode` call that outlives the `code_mode.task_after_ms` setting (2 s by default) is
 //! returned as a `CreateTaskResult`; the run keeps going in this process and
 //! its result is read with `tasks/get`. Handles are process-scoped and not
 //! durable: a restart drops them. They are owned by the creating credential
