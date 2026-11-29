@@ -398,7 +398,6 @@ def classify(event: str, paths: list[str]) -> dict[str, bool]:
             "rust-toolchain.toml",
             "build.rs",
             "clippy.toml",
-            "deny.toml",
             "tools/verification/Cargo.toml",
             ".config/nextest.toml",
         },
@@ -428,6 +427,8 @@ def classify(event: str, paths: list[str]) -> dict[str, bool]:
     ))
     rust_test = rust_test or any_match(paths, is_auth_conformance_input)
     rust_test = rust_test or any_match(paths, is_skills_conformance_input)
+    # deny.toml is Cargo Deny's policy only: it changes no compile or test input, so it routes here and not
+    # to rust_compile or rust_test.
     security = any_match(
         paths,
         lambda p: p in {"Cargo.lock", "deny.toml"} or starts(p, ".cargo/"),
