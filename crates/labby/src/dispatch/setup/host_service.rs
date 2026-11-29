@@ -2453,7 +2453,8 @@ async fn run_systemctl(args: &[&str]) -> Result<CommandCapture, ToolError> {
     run_command("systemctl", args).await
 }
 
-async fn run_command(program: &str, args: &[&str]) -> Result<CommandCapture, ToolError> {
+/// Run a command and return its output whatever its exit status.
+async fn run_command_capture(program: &str, args: &[&str]) -> Result<CommandCapture, ToolError> {
     let command_display = command_display(program, args);
     let mut command = Command::new(program);
     command
@@ -2483,11 +2484,16 @@ async fn run_command(program: &str, args: &[&str]) -> Result<CommandCapture, Too
     let stderr = stderr
         .await
         .unwrap_or_else(|err| format!("failed to join command output reader: {err}"));
-    let captured = CommandCapture {
+    Ok(CommandCapture {
         status,
         stdout,
         stderr,
-    };
+    })
+}
+
+async fn run_command(program: &str, args: &[&str]) -> Result<CommandCapture, ToolError> {
+    let command_display = command_display(program, args);
+    let captured = run_command_capture(program, args).await?;
     if captured.status.success() {
         Ok(captured)
     } else {
