@@ -1,7 +1,7 @@
 //! macOS status for the per-user LaunchAgent that `labby setup --role server
 //! --deployment native` installs through `scripts/install-macos-service.sh`.
 //!
-//! Status assumes the script's default label. The port and `LABBY_HOME` come
+//! The label honors the script's `LABBY_LAUNCHD_LABEL` override. The port and `LABBY_HOME` come
 //! from the installed plist, because the script passes `--port` explicitly and
 //! that flag overrides the configuration files.
 
@@ -14,7 +14,7 @@ use super::{
 };
 use crate::dispatch::error::ToolError;
 
-/// Must match `service_label` in `scripts/install-macos-service.sh`.
+/// Must match the `service_label` default in `scripts/install-macos-service.sh`.
 const LABEL: &str = "ai.dinglebear.labby";
 /// `launchctl print` exit status for "Could not find service".
 const LAUNCHCTL_NOT_FOUND: i32 = 113;
@@ -52,7 +52,7 @@ fn plist_settings(plist: &Value) -> (Option<u16>, Option<PathBuf>) {
 
 async fn read_plist(path: &Path) -> Result<Value, ToolError> {
     let path = path.to_string_lossy();
-    let output = run_command("plutil", &["-convert", "json", "-o", "-", &path]).await?;
+    let output = run_command_capture("plutil", &["-convert", "json", "-o", "-", &path]).await?;
     if !output.status.success() {
         return Err(ToolError::Sdk {
             sdk_kind: "host_service_plist_invalid".into(),
@@ -65,14 +65,22 @@ async fn read_plist(path: &Path) -> Result<Value, ToolError> {
     })
 }
 
+/// The installer's label: its `LABBY_LAUNCHD_LABEL` override, else the default.
+fn label_from(value: Option<String>) -> String {
+    value
+        .filter(|label| !label.trim().is_empty())
+        .unwrap_or_else(|| LABEL.to_string())
+}
+
 pub(super) async fn status() -> Result<HostServiceStatus, ToolError> {
+    let label = label_from(std::env::var("LABBY_LAUNCHD_LABEL").ok());
     let home = PathBuf::from(std::env::var_os("HOME").ok_or_else(|| ToolError::Sdk {
         sdk_kind: "host_service_home_unset".into(),
         message: "HOME is not set".into(),
     })?);
     let plist = home
         .join("Library/LaunchAgents")
-        .join(format!("{LABEL}.plist"));
+        .join(format!("{label}.plist"));
     let installed = plist.is_file();
     let (plist_port, plist_home) = if installed {
         plist_settings(&read_plist(&plist).await?)
@@ -86,7 +94,7 @@ pub(super) async fn status() -> Result<HostServiceStatus, ToolError> {
     let uid = run_command("id", &["-u"]).await?;
     let output = run_command_capture(
         "launchctl",
-        &["print", &format!("gui/{}/{LABEL}", uid.stdout.trim())],
+        &["print", &format!("gui/{}/{label}", uid.stdout.trim())],
     )
     .await?;
     let loaded = output.status.success();
@@ -98,7 +106,10 @@ pub(super) async fn status() -> Result<HostServiceStatus, ToolError> {
     }
     let stdout = if loaded { output.stdout.as_str() } else { "" };
     let state = print_field(stdout, "state").map(str::to_string);
-    let exec_main_status = print_field(stdout, "last exit code").and_then(|v| v.parse().ok());
+    let exec_main_status = print_field(stdout, "last exit code")
+        .and_then(|value| value.parse().ok())
+        // A job killed by a signal reports it on its own line, not as an exit code.
+        .or_else(|| print_field(stdout, "last terminating signal").map(|_| -1));
 
     let port = match plist_port {
         Some(port) => Ok(port),
@@ -137,6 +148,13 @@ mod tests {
     }
 
     #[test]
+    fn label_honors_the_installer_override() {
+        assert_eq!(label_from(None), LABEL);
+        assert_eq!(label_from(Some(" ".into())), LABEL);
+        assert_eq!(label_from(Some("ai.example.n1".into())), "ai.example.n1");
+    }
+
+    #[test]
     fn reads_only_top_level_launchctl_print_fields() {
         let out = "gui/501/ai.dinglebear.labby = {\n\tactive count = 1\n\tstate = running\n\n\tendpoints = {\n\t\tpid = 7\n\t\tstate = active\n\t}\n\tpid = 42\n\tlast exit code = (never exited)\n}";
         assert_eq!(print_field(out, "state"), Some("running"));
@@ -144,6 +162,11 @@ mod tests {
         assert_eq!(print_field(out, "last exit code"), Some("(never exited)"));
         let not_running = "x = {\n\tstate = not running\n\tendpoints = {\n\t\tpid = 7\n\t}\n}";
         assert_eq!(print_field(not_running, "pid"), None);
+        let killed = "x = {\n\tstate = not running\n\tlast terminating signal = Killed: 9\n}";
+        assert_eq!(
+            print_field(killed, "last terminating signal"),
+            Some("Killed: 9")
+        );
     }
 
     #[test]
