@@ -12,6 +12,8 @@ use tokio::process::Command;
 
 use crate::dispatch::error::ToolError;
 
+#[cfg(target_os = "macos")]
+mod launchd;
 mod microsandbox_image;
 
 const SERVICE_NAME: &str = "labby.service";
@@ -1709,6 +1711,14 @@ fn host_transaction_failure(primary: &ToolError, rollback: Option<&ToolError>) -
 }
 
 pub(crate) async fn status() -> Result<HostServiceStatus, ToolError> {
+    #[cfg(target_os = "macos")]
+    return launchd::status().await;
+    #[cfg(not(target_os = "macos"))]
+    systemd_status().await
+}
+
+#[cfg_attr(target_os = "macos", allow(dead_code))]
+async fn systemd_status() -> Result<HostServiceStatus, ToolError> {
     let path = unit_path();
     let port = configured_local_port()?;
     let installed = path.is_file();
