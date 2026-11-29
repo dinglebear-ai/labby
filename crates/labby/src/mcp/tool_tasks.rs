@@ -243,7 +243,14 @@ mod promote {
                     max_in_flight = MAX_TOOL_TASKS_PER_OWNER,
                     "tool task cap reached; run stays inline"
                 );
-                return run.await.map(Into::into);
+                // Inline again, so the request's cancellation reaches the run as before promotion.
+                return tokio::select! {
+                    result = &mut run => result.map(Into::into),
+                    () = context.ct.cancelled() => {
+                        cancel.cancel();
+                        run.await.map(Into::into)
+                    }
+                };
             };
             let evidence = (
                 Arc::clone(&self.access_runtime),

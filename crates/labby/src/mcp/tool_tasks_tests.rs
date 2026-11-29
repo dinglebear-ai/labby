@@ -523,6 +523,43 @@ async fn tool_task_per_owner_cap_keeps_extra_runs_inline() {
     running.cancel().await.unwrap();
 }
 
+#[tokio::test(start_paused = true)]
+async fn tool_task_over_cap_inline_run_still_follows_request_cancellation() {
+    let (_directory, running, owner) = serve().await;
+    let ctx = || context(running.peer().clone(), &owner, true);
+    let pending = || async {
+        std::future::pending::<()>().await;
+        Ok(ok(0))
+    };
+    for _ in 0..super::MAX_TOOL_TASKS_PER_OWNER {
+        task_id(promote(&running, &ctx(), CancellationToken::new(), pending()).await);
+    }
+    // Over the cap the run stays inline; cancelling the request must still reach it.
+    let over = ctx();
+    let request = over.ct.clone();
+    let cancel = CancellationToken::new();
+    let seen = cancel.clone();
+    let run = async move {
+        seen.cancelled().await;
+        Ok(ok(9))
+    };
+    let stop = tokio::spawn(async move {
+        tokio::time::sleep(CODEMODE_TASK_AFTER * 3).await;
+        request.cancel();
+    });
+    let response = promote(&running, &over, cancel.clone(), run).await;
+    stop.await.unwrap();
+    assert!(
+        cancel.is_cancelled(),
+        "the request's cancellation reached the run"
+    );
+    let CallToolResponse::Complete(result) = response else {
+        panic!("over the cap the run stays inline, got {response:?}")
+    };
+    assert_eq!(result, ok(9));
+    running.cancel().await.unwrap();
+}
+
 #[cfg(feature = "gateway")]
 #[tokio::test]
 async fn tool_task_run_context_detaches_upstream_cancellation_from_the_request() {
