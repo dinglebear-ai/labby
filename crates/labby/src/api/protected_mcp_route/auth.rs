@@ -77,6 +77,8 @@ pub(super) async fn authenticate_protected_route_request(
     auth_state: Option<&labby_auth::state::AuthState>,
     product_adapter: Option<&crate::access::AccessCredentialAdapter>,
     actor_key_deriver: Option<&crate::observability::activity::ActorKeyDeriver>,
+    static_token: Option<&str>,
+    static_token_scopes: &[String],
 ) -> Result<AuthenticatedProtectedRoute, Box<axum::response::Response>> {
     let resource = route.public_resource();
     let auth_header = request
@@ -200,6 +202,52 @@ pub(super) async fn authenticate_protected_route_request(
         }
         ProductCredentialSelection::NotProductCredential => {}
     }
+    let requires_project_binding = matches!(
+        route.effective_target(),
+        ProtectedMcpRouteEffectiveTarget::GatewaySubset(target)
+            if target.project_id.is_some()
+    );
+    // The static bearer authenticates a project-less route the same way it does
+    // root /mcp, under the same OAuth policy switch; Project routes need a user.
+    let static_token_blocked = auth_state.is_some_and(|state| {
+        state.config.disable_static_token_with_oauth
+            && matches!(state.config.mode, labby_auth::config::AuthMode::OAuth)
+    });
+    // Like the OAuth path below: the key's scopes must cover the route's, or include lab:admin.
+    let static_scopes_cover_route = static_token_scopes.iter().any(|s| s == "lab:admin")
+        || route
+            .scopes
+            .iter()
+            .all(|required| static_token_scopes.iter().any(|s| s == required));
+    if !requires_project_binding
+        && !static_token_blocked
+        && static_scopes_cover_route
+        && let Some(expected) = static_token
+        && labby_auth::tokens_equal(&token, expected)
+    {
+        let sub = "static-bearer".to_string();
+        let identity = labby_auth::VerifiedIdentity::local_credential(
+            labby_auth::Authenticator::StaticBearer,
+            "static-bearer:primary",
+        )
+        .expect("the configured static bearer slot has a stable non-empty identity");
+        request.extensions_mut().insert(identity);
+        request.extensions_mut().insert(labby_auth::AuthContext {
+            actor_key: derive_actor_key(actor_key_deriver, &sub),
+            sub,
+            scopes: static_token_scopes.to_vec(),
+            issuer: "local".to_string(),
+            via_session: false,
+            csrf_token: None,
+            email: None,
+        });
+        return Ok(AuthenticatedProtectedRoute {
+            identity: None,
+            transport: None,
+            product_bound: None,
+            oauth_delegation: None,
+        });
+    }
     let Some(auth_state) = auth_state else {
         tracing::error!(
             route = %route.name,
@@ -310,11 +358,6 @@ pub(super) async fn authenticate_protected_route_request(
         issuer = %issuer,
         granted_scopes = ?granted,
         "protected MCP route bearer and scope validation accepted"
-    );
-    let requires_project_binding = matches!(
-        route.effective_target(),
-        ProtectedMcpRouteEffectiveTarget::GatewaySubset(target)
-            if target.project_id.is_some()
     );
     let identity = requires_project_binding
         .then(|| labby_auth::verified_identity_from_access_claims(&claims, &auth_state.config))
