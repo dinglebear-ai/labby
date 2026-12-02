@@ -93,6 +93,8 @@ pub(crate) async fn protected_mcp_route_entry(
         state.oauth_state.as_deref(),
         state.access_credential_adapter.as_deref(),
         state.actor_key_deriver.as_deref(),
+        state.bearer_token.as_deref(),
+        &state.static_token_scopes(),
     )
     .await
     {
@@ -333,6 +335,8 @@ async fn revalidate_depot_publish_request(
         state.oauth_state.as_deref(),
         state.access_credential_adapter.as_deref(),
         state.actor_key_deriver.as_deref(),
+        state.bearer_token.as_deref(),
+        &state.static_token_scopes(),
     )
     .await
     .map_err(|_| denied())?;
@@ -520,11 +524,18 @@ mod depot_publish_revalidation_tests {
             .header(axum::http::header::AUTHORIZATION, credential.clone())
             .body(Body::empty())
             .unwrap();
-        let authenticated =
-            authenticate_protected_route_request(&mut initial, &route, Some(&auth), None, None)
-                .await
-                .ok()
-                .unwrap();
+        let authenticated = authenticate_protected_route_request(
+            &mut initial,
+            &route,
+            Some(&auth),
+            None,
+            None,
+            None,
+            &[],
+        )
+        .await
+        .ok()
+        .unwrap();
         let core = bind_access_context(
             state.access_runtime.as_ref(),
             &manager,
