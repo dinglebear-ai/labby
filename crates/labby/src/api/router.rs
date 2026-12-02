@@ -5267,6 +5267,7 @@ mod tests {
     async fn protected_gateway_subset_static_bearer_status(
         project_id: Option<&str>,
         disable_static_token_with_oauth: bool,
+        static_token_scopes: Option<Vec<String>>,
     ) -> StatusCode {
         let tempdir = tempfile::tempdir().unwrap();
         let manager = Arc::new(
@@ -5298,6 +5299,9 @@ mod tests {
         let mut auth_state = test_lab_auth_state().await;
         Arc::make_mut(&mut auth_state.config).disable_static_token_with_oauth =
             disable_static_token_with_oauth;
+        if let Some(scopes) = static_token_scopes {
+            Arc::make_mut(&mut auth_state.config).static_token_scopes = scopes;
+        }
         let app = build_router(
             state,
             Some("static-token".to_string()),
@@ -5326,12 +5330,35 @@ mod tests {
     #[tokio::test]
     async fn protected_gateway_subset_accepts_static_bearer_without_project() {
         assert_eq!(
-            protected_gateway_subset_static_bearer_status(None, false).await,
+            protected_gateway_subset_static_bearer_status(None, false, None).await,
             StatusCode::OK
         );
         assert_eq!(
-            protected_gateway_subset_static_bearer_status(None, true).await,
+            protected_gateway_subset_static_bearer_status(None, true, None).await,
             StatusCode::UNAUTHORIZED
+        );
+    }
+
+    #[cfg(feature = "gateway")]
+    #[tokio::test]
+    async fn protected_gateway_subset_rejects_static_bearer_without_route_scopes() {
+        assert_eq!(
+            protected_gateway_subset_static_bearer_status(
+                None,
+                false,
+                Some(vec!["lab:read".to_string()])
+            )
+            .await,
+            StatusCode::UNAUTHORIZED
+        );
+        assert_eq!(
+            protected_gateway_subset_static_bearer_status(
+                None,
+                false,
+                Some(vec!["mcp:ops".to_string()])
+            )
+            .await,
+            StatusCode::OK
         );
     }
 
@@ -5339,7 +5366,8 @@ mod tests {
     #[tokio::test]
     async fn protected_gateway_subset_rejects_static_bearer_on_project_route() {
         assert_eq!(
-            protected_gateway_subset_static_bearer_status(Some("bootstrap-default"), false).await,
+            protected_gateway_subset_static_bearer_status(Some("bootstrap-default"), false, None)
+                .await,
             StatusCode::UNAUTHORIZED
         );
     }

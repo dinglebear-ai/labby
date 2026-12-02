@@ -213,8 +213,15 @@ pub(super) async fn authenticate_protected_route_request(
         state.config.disable_static_token_with_oauth
             && matches!(state.config.mode, labby_auth::config::AuthMode::OAuth)
     });
+    // Like the OAuth path below: the key's scopes must cover the route's, or include lab:admin.
+    let static_scopes_cover_route = static_token_scopes.iter().any(|s| s == "lab:admin")
+        || route
+            .scopes
+            .iter()
+            .all(|required| static_token_scopes.iter().any(|s| s == required));
     if !requires_project_binding
         && !static_token_blocked
+        && static_scopes_cover_route
         && let Some(expected) = static_token
         && labby_auth::tokens_equal(&token, expected)
     {
