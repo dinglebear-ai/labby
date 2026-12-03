@@ -38,7 +38,6 @@ Use configured MCP upstreams for external capabilities. Built-ins are for Labby 
 - Fence late connection/catalog publication with the OAuth lifecycle epoch and publication guard. Subject, relay, and task-peer invalidation must not permit stale results to republish.
 - Preserve typed error kinds, causes, `side_effects`, and recovery until surface mapping. Code Mode uses the [tool-error contract](docs/contracts/code-mode-tool-errors.md); traces use `cli`, `mcp`, and `api` surface names. Keep SSRF, redirect, spawn-guard, filesystem, and response-budget enforcement in the owning runtime.
 - Configuration loading owns env/.env/TOML precedence. An explicit remote target must not silently fall back to local state: see [Remote gateway authority](docs/design/REMOTE_GATEWAY_TARGET.md). Access-store changes require migration/integrity checks; current-schema validation must use one snapshot to avoid bootstrap races.
-- Cross-process file locks use `labby_auth::util::open_restricted_lock_file` plus `File::lock`, as `cli_session.rs` does; don't hand-roll `flock`. A SQLite store's first-open schema setup and WAL switch run under its `<db>.lock` file, because SQLite ignores `busy_timeout` for the WAL switch (see `task_route_schema.rs`).
 
 ## Build and verification
 
