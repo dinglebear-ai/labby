@@ -1211,7 +1211,10 @@ fn open_connections(path: &Path, count: usize) -> Result<Vec<Connection>, AuthEr
         .map_err(|_| AuthError::Storage("sqlite open lock poisoned".to_string()))?;
     // SQLite ignores busy_timeout when switching into WAL mode, so concurrent
     // first opens hold this lock file until the connection is configured.
-    let mut lock_path = path.as_os_str().to_os_string();
+    // Relative store paths are allowed; the lock helper needs an absolute one.
+    let mut lock_path = std::path::absolute(path)
+        .map_err(|error| AuthError::Storage(format!("resolve auth database path: {error}")))?
+        .into_os_string();
     lock_path.push(".lock");
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|error| {
@@ -3795,6 +3798,15 @@ mod tests {
                 "third@example.com"
             ]
         );
+    }
+
+    #[tokio::test]
+    async fn relative_database_path_opens() {
+        // LABBY_AUTH_SQLITE_PATH may be relative, such as data/auth.db.
+        let dir = tempfile::tempdir_in(".").unwrap();
+        let name = dir.path().file_name().unwrap();
+        let store = SqliteStore::open(std::path::Path::new(name).join("auth.db")).await;
+        assert!(store.is_ok(), "{:?}", store.err());
     }
 
     #[tokio::test]

@@ -294,7 +294,10 @@ fn open_connection(path: &Path) -> Result<Connection, ToolError> {
     }
     // SQLite ignores busy_timeout when switching into WAL mode, so concurrent
     // first opens hold this lock file until the connection is configured.
-    let mut lock_path = path.as_os_str().to_os_string();
+    // Relative store paths are allowed; the lock helper needs an absolute one.
+    let mut lock_path = std::path::absolute(path)
+        .map_err(|error| storage_error(format!("resolve usage database path: {error}")))?
+        .into_os_string();
     lock_path.push(".lock");
     let init_lock = labby_auth::util::open_restricted_lock_file(Path::new(&lock_path))
         .map_err(|error| storage_error(format!("lock usage database: {error}")))?;
@@ -1226,6 +1229,14 @@ mod tests {
             elapsed_ms: 42,
             response_bytes: Some(512),
         }
+    }
+
+    #[tokio::test]
+    async fn relative_database_path_opens() {
+        let dir = tempfile::tempdir_in(".").unwrap();
+        let name = dir.path().file_name().unwrap();
+        let store = UsageStore::open(std::path::Path::new(name).join("usage.db")).await;
+        assert!(store.is_ok(), "{:?}", store.err());
     }
 
     #[tokio::test]
