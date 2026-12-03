@@ -160,6 +160,14 @@ impl AgentExecutionStore {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent).map_err(storage_error)?;
         }
+        // SQLite ignores busy_timeout when switching into WAL mode, so concurrent
+        // first opens hold this lock file until the connection is configured.
+        let mut lock_path = path.as_os_str().to_os_string();
+        lock_path.push(".lock");
+        let init_lock =
+            labby_auth::util::open_restricted_lock_file(std::path::Path::new(&lock_path))
+                .map_err(|error| storage_error(error))?;
+        init_lock.lock().map_err(|error| storage_error(error))?;
         let mut connection = Connection::open(path).map_err(storage_error)?;
         #[cfg(unix)]
         {

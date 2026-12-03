@@ -1209,6 +1209,19 @@ fn open_connections(path: &Path, count: usize) -> Result<Vec<Connection>, AuthEr
     let _open_guard = SQLITE_OPEN_LOCK
         .lock()
         .map_err(|_| AuthError::Storage("sqlite open lock poisoned".to_string()))?;
+    // SQLite ignores busy_timeout when switching into WAL mode, so concurrent
+    // first opens hold this lock file until the connection is configured.
+    let mut lock_path = path.as_os_str().to_os_string();
+    lock_path.push(".lock");
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|error| {
+            AuthError::Storage(format!("create auth database directory: {error}"))
+        })?;
+    }
+    let init_lock = crate::util::open_restricted_lock_file(Path::new(&lock_path))?;
+    init_lock
+        .lock()
+        .map_err(|error| AuthError::Storage(format!("lock auth database: {error}")))?;
     (0..count).map(|_| open_connection(path)).collect()
 }
 

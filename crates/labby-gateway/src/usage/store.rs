@@ -292,6 +292,15 @@ fn open_connection(path: &Path) -> Result<Connection, ToolError> {
             ))
         })?;
     }
+    // SQLite ignores busy_timeout when switching into WAL mode, so concurrent
+    // first opens hold this lock file until the connection is configured.
+    let mut lock_path = path.as_os_str().to_os_string();
+    lock_path.push(".lock");
+    let init_lock = labby_auth::util::open_restricted_lock_file(Path::new(&lock_path))
+        .map_err(|error| storage_error(format!("lock usage database: {error}")))?;
+    init_lock
+        .lock()
+        .map_err(|error| storage_error(format!("lock usage database: {error}")))?;
     prepare_usage_database_file(path)?;
     let conn = Connection::open(path).map_err(sqlite_error)?;
     let version: i64 = conn

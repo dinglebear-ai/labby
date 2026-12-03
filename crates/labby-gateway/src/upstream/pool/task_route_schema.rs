@@ -27,24 +27,15 @@ pub(super) fn open(path: &Path) -> Result<Connection, String> {
         .map_err(|_| "cannot resolve task database directory".to_string())?
         .join(name);
     let path = resolved.as_path();
-    // SQLite skips busy_timeout when switching a database into WAL mode, so a
-    // concurrent first open got SQLITE_BUSY at that switch. Serialize openers
-    // with a lock file beside the database (as spawn_lock.rs does); a lock on
-    // the database file itself would conflict with SQLite's own locks.
+    // SQLite ignores busy_timeout when switching into WAL mode, so concurrent
+    // first opens hold this lock file until the connection is configured.
     let mut lock_path = path.as_os_str().to_os_string();
     lock_path.push(".lock");
-    let mut options = std::fs::OpenOptions::new();
-    options.read(true).write(true).create(true).truncate(false);
-    #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-    let mut init_lock = fd_lock::RwLock::new(
-        options
-            .open(lock_path)
-            .map_err(|_| "cannot open task route database lock".to_string())?,
-    );
-    let _initializing = init_lock
-        .write()
-        .map_err(|_| "cannot lock task route database".to_string())?;
+    let init_lock = labby_auth::util::open_restricted_lock_file(Path::new(&lock_path))
+        .map_err(|error| format!("cannot lock task route database: {error}"))?;
+    init_lock
+        .lock()
+        .map_err(|error| format!("cannot lock task route database: {error}"))?;
     prepare_file(path)?;
     // NOFOLLOW must apply to SQLite's actual open, not only the preparatory chmod.
     let mut connection =
