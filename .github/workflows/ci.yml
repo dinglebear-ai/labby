@@ -418,7 +418,7 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: apps/web/out
-          key: gateway-admin-out-${{ hashFiles('apps/web/**', '!apps/web/out/**', '!apps/web/node_modules/**', '!apps/web/.next/**', '.github/actions/build-gateway-admin/**') }}
+          key: gateway-admin-out-${{ hashFiles('apps/web/**', '!apps/web/out/**', '!apps/web/node_modules/**', '!apps/web/.next/**', '.github/actions/build-gateway-admin/**', 'docs/**/*.md', 'scripts/install.sh') }}
       - uses: ./.github/actions/build-gateway-admin
       - name: Upload gateway-admin export
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
@@ -1345,7 +1345,7 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: apps/web/out
-          key: gateway-admin-out-${{ hashFiles('apps/web/**', '!apps/web/out/**', '!apps/web/node_modules/**', '!apps/web/.next/**', '.github/actions/build-gateway-admin/**') }}
+          key: gateway-admin-out-${{ hashFiles('apps/web/**', '!apps/web/out/**', '!apps/web/node_modules/**', '!apps/web/.next/**', '.github/actions/build-gateway-admin/**', 'docs/**/*.md', 'scripts/install.sh') }}
       - name: Build gateway-admin export on cache miss
         if: steps.web-out.outputs.cache-hit != 'true'
         uses: ./.github/actions/build-gateway-admin
