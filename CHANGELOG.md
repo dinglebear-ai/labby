@@ -134,6 +134,15 @@ identifiers were removed. Commit links remain the authoritative historical recor
 
 - Relicense Dinglebear-owned original work under AGPL-3.0-only and document separate commercial licensing; third-party material retains its original terms.
 
+## [2.8.2](https://github.com/dinglebear-ai/labby/compare/v2.8.1...v2.8.2) (2026-12-03)
+
+
+### Fixed
+
+* **access:** let the installation owner manage gateway routes and Loadouts without a Team ([#1013](https://github.com/dinglebear-ai/labby/issues/1013)) ([662b8c6](https://github.com/dinglebear-ai/labby/commit/662b8c6d39d33010d56a3a80739540e2d868f889))
+* **auth:** accept the static bearer on protected routes without a Project ([#1014](https://github.com/dinglebear-ai/labby/issues/1014)) ([0bbcc17](https://github.com/dinglebear-ai/labby/commit/0bbcc17a731eb1837673fffa4f4a6b66b3bc3ad0))
+* **deps:** patch cross-spawn and ws advisories ([#1017](https://github.com/dinglebear-ai/labby/issues/1017)) ([71d3ef2](https://github.com/dinglebear-ai/labby/commit/71d3ef275f8a293b7d4de48d6c3018dd02eb15a5))
+
 ## [2.8.1](https://github.com/dinglebear-ai/labby/compare/v2.8.0...v2.8.1) (2026-11-29)
 
 
