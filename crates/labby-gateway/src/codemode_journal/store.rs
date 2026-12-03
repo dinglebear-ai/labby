@@ -270,6 +270,23 @@ impl StepJournalStore {
 }
 
 fn open_connections(path: &Path, count: usize) -> Result<(Vec<Connection>, bool), ToolError> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|error| {
+            storage_error(format!("create journal database directory: {error}"))
+        })?;
+    }
+    // SQLite ignores busy_timeout when switching into WAL mode, so concurrent
+    // first opens hold this lock file until the connection is configured.
+    // Relative store paths are allowed; the lock helper needs an absolute one.
+    let mut lock_path = std::path::absolute(path)
+        .map_err(|error| storage_error(format!("resolve journal database path: {error}")))?
+        .into_os_string();
+    lock_path.push(".lock");
+    let init_lock = labby_auth::util::open_restricted_lock_file(Path::new(&lock_path))
+        .map_err(|error| storage_error(format!("lock journal database: {error}")))?;
+    init_lock
+        .lock()
+        .map_err(|error| storage_error(format!("lock journal database: {error}")))?;
     if path.exists() {
         validate_existing_database(path)?;
     } else {

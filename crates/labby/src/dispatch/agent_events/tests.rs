@@ -693,18 +693,28 @@ async fn unsubscribe_cancels_in_flight_request_and_joins_worker() {
     ));
     let who = owner("cancel-owner");
     let url = "https://example.com/callback";
-    let params = serde_json::from_value(subscribe_request(url)).unwrap();
-    events
-        .subscribe(
-            who.recipient.clone(),
-            Arc::new(EventAuthority::StaticBearer),
-            params,
-            None,
-        )
-        .await
-        .unwrap();
     // Repeat-safe store calls retry on contention, per the store's contract.
     use super::super::codemode_notices::retry_contended as retry;
+    // Retry only store outcomes; any other event error still fails the test.
+    let store_only = |result: Result<serde_json::Value, EventError>| match result {
+        Err(EventError::Store(error)) => Err(error),
+        other => Ok(other),
+    };
+    retry(|| async {
+        store_only(
+            events
+                .subscribe(
+                    who.recipient.clone(),
+                    Arc::new(EventAuthority::StaticBearer),
+                    serde_json::from_value(subscribe_request(url)).unwrap(),
+                    None,
+                )
+                .await,
+        )
+    })
+    .await
+    .unwrap()
+    .unwrap();
     let inbox = retry(|| publisher.register(who.recipient.clone()))
         .await
         .unwrap();
@@ -732,9 +742,22 @@ async fn unsubscribe_cancels_in_flight_request_and_joins_worker() {
     tokio::time::timeout(Duration::from_secs(3), sender.started.notified())
         .await
         .unwrap();
-    events.unsubscribe(who.recipient, serde_json::from_value(serde_json::json!({
-        "name":EVENT_NAME, "arguments":{"source":"ci"}, "delivery":{"mode":"webhook","url":url}
-    })).unwrap()).await.unwrap();
+    retry(|| async {
+        store_only(
+            events
+                .unsubscribe(
+                    who.recipient.clone(),
+                    serde_json::from_value(serde_json::json!({
+                        "name":EVENT_NAME, "arguments":{"source":"ci"}, "delivery":{"mode":"webhook","url":url}
+                    }))
+                    .unwrap(),
+                )
+                .await,
+        )
+    })
+    .await
+    .unwrap()
+    .unwrap();
     tokio::time::timeout(Duration::from_secs(3), sender.dropped.notified())
         .await
         .unwrap();

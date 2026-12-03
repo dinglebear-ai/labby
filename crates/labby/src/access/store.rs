@@ -1647,6 +1647,15 @@ fn open_connection(
         })?;
     prepare_parent(parent)?;
     validate_existing_store_files(path)?;
+    // SQLite ignores busy_timeout when switching into WAL mode, so concurrent
+    // first opens hold this lock file until the connection is configured.
+    let mut lock_path = path.as_os_str().to_os_string();
+    lock_path.push(".lock");
+    let init_lock = labby_auth::util::open_restricted_lock_file(Path::new(&lock_path))
+        .map_err(|error| AccessStoreError::Unavailable(error.to_string()))?;
+    init_lock
+        .lock()
+        .map_err(|error| AccessStoreError::Unavailable(error.to_string()))?;
 
     let existed = path.exists();
     if !existed {

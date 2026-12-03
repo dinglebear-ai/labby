@@ -44,6 +44,11 @@ The matching `rust-version` in `Cargo.toml` is the minimum version Cargo will ac
 `url::Url` is the canonical URL type once an endpoint has been parsed and
 validated. Do not carry validated service endpoints as raw strings.
 
+Cross-process lock files use `labby_auth::util::open_restricted_lock_file`
+plus `File::lock`; don't hand-roll `flock`. A SQLite store's first-open schema
+setup and WAL switch run under its `<db>.lock` file, because SQLite ignores
+`busy_timeout` for the WAL switch (see `task_route_schema.rs`).
+
 ## Product Surfaces
 
 | Concern | Current choice |
