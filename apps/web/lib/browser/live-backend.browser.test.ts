@@ -66,9 +66,17 @@ async function exerciseSnippetReplayThroughUi(page: Page, csrfToken: string, nam
     assert.equal(seed.body.receipt_status, 'persisted')
     const seedId = seed.body.execution_id
     assert.equal(typeof seedId, 'string')
+    // Rows toggle on click and the first listed snippet starts expanded, so
+    // only click when this row is not already the selected one.
+    const openSnippetRow = async () => {
+      await page.getByLabel('Search snippets', { exact: true }).fill(name)
+      const row = page.getByRole('button').filter({ has: page.getByText(name, { exact: true }) }).first()
+      await row.waitFor({ state: 'visible', timeout: 10_000 })
+      if (await row.getAttribute('aria-pressed') !== 'true') await row.click()
+      await page.getByRole('button', { pressed: true }).filter({ has: page.getByText(name, { exact: true }) }).first().waitFor({ state: 'visible', timeout: 10_000 })
+    }
     await page.goto('/snippets/', { waitUntil: 'domcontentloaded', timeout: 15_000 })
-    await page.getByLabel('Search snippets', { exact: true }).fill(name)
-    await page.getByText(name, { exact: true }).first().click()
+    await openSnippetRow()
     const history = page.getByRole('region', { name: `Run history for ${name}`, exact: true })
     await history.getByRole('button').filter({ hasText: seedId }).click()
     await history.getByRole('button', { name: 'Preview replay', exact: true }).click()
@@ -108,8 +116,7 @@ async function exerciseSnippetReplayThroughUi(page: Page, csrfToken: string, nam
     assert.equal(bytes.toString('utf8'), contents)
     assert.equal(createHash('sha256').update(bytes).digest('hex'), digest)
     await page.reload({ waitUntil: 'domcontentloaded', timeout: 15_000 })
-    await page.getByLabel('Search snippets', { exact: true }).fill(name)
-    await page.getByText(name, { exact: true }).first().click()
+    await openSnippetRow()
     await history.getByRole('button').filter({ hasText: replay.execution_id }).waitFor({ state: 'visible', timeout: 10_000 })
     progress('snippet-native-replay-history-download-reload')
   } finally {
