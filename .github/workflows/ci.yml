@@ -1360,6 +1360,16 @@ jobs:
         run: |
           df -h /
           sudo nohup rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL >/dev/null 2>&1 &
+      - name: Add swap for the full test link
+        # Linking every workspace test binary at once exceeds the hosted
+        # runner's RAM; systemd-oomd then SIGTERMs cargo (exit 143) mid-build.
+        run: |
+          sudo systemctl stop systemd-oomd || true
+          sudo fallocate -l 16G /swapfile-build
+          sudo chmod 600 /swapfile-build
+          sudo mkswap /swapfile-build >/dev/null
+          sudo swapon /swapfile-build
+          free -h
       - name: Install Rust and kache
         uses: ./.github/actions/setup-rust-kache
         with:
