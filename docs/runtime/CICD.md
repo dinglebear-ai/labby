@@ -320,7 +320,7 @@ jobs when their changed-path category is enabled:
 | Live E2E | separate push-to-main, weekly, or manual workflow | hermetic browser/product shards and evidence uploads run beside required CI; pull requests do not run it, and a manual dispatch on a branch qualifies one before merge |
 | Rust coverage | separate nightly or manual workflow | LCOV run with project and critical auth/gateway/dispatch/config floors; its own workflow reports failures without delaying the main CI run that triggers Release Please |
 | CodeQL | separate advanced-setup workflow | `actions`, `go`, `javascript-typescript`, and `python` on every pull request and main push; `rust` on main pushes, weekly, and manual dispatch only. Default setup must stay disabled because GitHub rejects advanced-setup uploads while it is enabled |
-| Test archive | `rust_test` | required by `ci-gate`; `test-build` warms normal `labby` lib/bins, links the gateway and Labby lib-test harnesses one at a time, then `cargo nextest archive --workspace --all-features` and uploads the archive |
+| Test archive | `rust_test` | required by `ci-gate`; `test-build` warms normal `labby` lib/bins, links the gateway and Labby lib-test harnesses one at a time, then `cargo nextest archive --workspace --all-features` and uploads the archive; it restores `apps/web/out` from the Actions cache that `frontend-assets` saves (building it in-job on a miss) instead of waiting for that job |
 | Tests (Linux) | `rust_test` | required by `ci-gate`; ten shards download the archive and run `scripts/ci/run-test-shard.sh <shard> archive` without compiling: four hash partitions of every lib/bin harness, five hash partitions of `crates/labby/tests`, and the extracted crates' integration tests. The archive is extracted into the checkout so compile-time `CARGO_BIN_EXE_*` paths stay valid |
 | Workspace doctests | `rust_test` | required by `ci-gate`; `scripts/ci/run-test-shard.sh doctests` |
 | Tests (Linux fork PR fallback) | fork PRs with `rust_test` | credentialless all-feature workspace nextest; `changes` runs on every event, and `ci-gate` requires this job when a fork PR routes Rust tests |
@@ -412,7 +412,7 @@ land the required code/tests and the baseline update together.
   stays fresh and every duplicated suite runs at least daily
 - **Job split:**
   - `changes` classifies paths first and exports category booleans, forcing any gated key the trusted base-branch classifier cannot emit to `true`
-  - Frontend assets build once when required, then Rust compile/lint/test jobs download the exported `apps/web/out` artifact
+  - Frontend assets build once when required, then Rust compile/lint/test jobs download the exported `apps/web/out` artifact (`test-build` restores the same export from the Actions cache so its compile does not wait)
   - Every artifact download uses the single reviewed `actions/download-artifact` revision enforced by `scripts/ci/check_workflow_policy.py`
   - Gateway Admin declares Node `22.x` in its package manifest; the shared build action consumes Node 22 and `scripts/ci/check_node_toolchain_sync.py` rejects drift
   - Required fast jobs run only when their category is enabled on GitHub-hosted runners; `ci-gate` is the stable required check for branch protection
@@ -473,7 +473,10 @@ GitHub Actions cache mode. Do not configure `KACHE_S3_ACCESS_KEY` or
 `KACHE_S3_SECRET_KEY` as repository secrets: same-repository pull requests can
 edit branch-controlled workflow files and therefore cannot safely coexist with
 repository-level shared-cache credentials. Remove any legacy copies of those
-secrets from repository settings. A future shared writer must use a separately
+secrets from repository settings. The fallback uses Swatinem/rust-cache: the
+heavy `test-build`, `clippy`, `doctests`, and `rustdoc` jobs pass their own
+`cache-key`, every other job shares `labby-credentialless-fallback`, and caches
+are saved only on `main`, so pull requests restore but never write. A future shared writer must use a separately
 protected environment whose deployment-branch policy permits only `main`, plus
 server-enforced least-privilege credentials; a client-side prefix is not an
 authorization boundary.
