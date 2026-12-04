@@ -78,7 +78,7 @@ const CONSOLE_SPACE_SOURCE: ConsoleSpaceSource[] = [
     items: [
       {
         id: 'Gateway',
-        label: 'Gateway',
+        label: 'Servers',
         href: '/gateways',
         icon: Cable,
         tooltipDetail: 'upstream MCP servers',

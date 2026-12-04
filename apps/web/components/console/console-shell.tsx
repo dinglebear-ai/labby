@@ -117,7 +117,7 @@ function ConsoleShellFrame({
       data-screen-label="Gateway Console"
       data-phoenix-docked={phoenixDocked ? 'right' : 'float'}
     >
-      <OrbitBackdrop />
+      <OrbitBackdrop pulse={mapAvailable} />
       {mapAvailable ? <HomeMap /> : null}
       <ConsoleTopbar />
 

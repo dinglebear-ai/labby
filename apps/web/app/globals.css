@@ -1638,6 +1638,25 @@ nav[data-collapsed='1'] [data-navitem]:hover::after {
   }
 }
 
+/* Inside the dark sheet, page panels and controls take the prototype's
+   translucent glass values, so existing pages read as part of the sheet
+   instead of solid slabs stacked on glass. Portalled menus and dialogs live
+   outside the sheet and keep the solid tokens. */
+html:not(.light) .orbit-sheet {
+  --aurora-panel-medium: rgba(12, 26, 36, 0.45);
+  --aurora-panel-medium-top: rgba(20, 44, 60, 0.12);
+  --aurora-panel-strong: rgba(12, 26, 36, 0.5);
+  --aurora-panel-strong-top: rgba(23, 50, 69, 0.42);
+  --aurora-control-surface: rgba(12, 26, 36, 0.6);
+  --aurora-control-surface-top: rgba(18, 40, 56, 0.55);
+  --console-chrome-bg: transparent;
+}
+
+/* The pills already say where you are; a one-level breadcrumb only repeats them. */
+.orbit-crumbs:not(:has([data-crumb-parent])) {
+  display: none;
+}
+
 /* ── Orbit backdrop ─────────────────────────────────────────────────────────
    Values from the Orbit prototype's bg-* layers, renamed with the orbit- prefix. */
 .orbit-backdrop {
