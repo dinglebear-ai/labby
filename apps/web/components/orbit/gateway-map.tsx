@@ -50,13 +50,14 @@ function useArrivals(servers: ReadonlyArray<{ id: string; calls: number }>): Set
  */
 export function GatewayMap({ data, width, height }: { data: GatewayMapData; width?: number; height?: number }) {
   const [ref, measured] = useMapSize()
-  const size = { width: width ?? measured.width, height: height ?? measured.height }
+  const mapWidth = width ?? measured.width
+  const mapHeight = height ?? measured.height
   const shell = useOptionalConsoleShell()
   const [selected, setSelected] = React.useState<string | null>(null)
   const [hovered, setHovered] = React.useState<string | null>(null)
   const layout = React.useMemo(
-    () => layoutGatewayMap({ servers: data.servers, clients: data.clients, ...size }),
-    [data.servers, data.clients, size.width, size.height],
+    () => layoutGatewayMap({ servers: data.servers, clients: data.clients, width: mapWidth, height: mapHeight }),
+    [data.servers, data.clients, mapWidth, mapHeight],
   )
   const arrivals = useArrivals(data.servers)
   const total = data.servers.reduce((sum, server) => sum + server.calls, 0)
@@ -72,7 +73,7 @@ export function GatewayMap({ data, width, height }: { data: GatewayMapData; widt
 
   return (
     <div ref={ref} className="orbit-map" data-orbit-map="gateway">
-      <svg className="orbit-map-svg" width={size.width} height={size.height} aria-hidden="true">
+      <svg className="orbit-map-svg" width={mapWidth} height={mapHeight} aria-hidden="true">
         {layout.rings.map((ring) => {
           const label = polar(layout.core, ring.r, RING_LABEL_ANGLE)
           return (

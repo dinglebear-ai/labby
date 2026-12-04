@@ -32,11 +32,12 @@ function edgeLit(edge: FleetEdge, lit: ReturnType<typeof fleetHighlight>): boole
  */
 export function FleetMap({ data, width, height }: { data: FleetMapData; width?: number; height?: number }) {
   const [ref, measured] = useMapSize()
-  const size = { width: width ?? measured.width, height: height ?? measured.height }
+  const mapWidth = width ?? measured.width
+  const mapHeight = height ?? measured.height
   const shell = useOptionalConsoleShell()
   const [layers, setLayers] = React.useState<FleetLayers>({ devices: true, agents: true, servers: true })
   const [selection, setSelection] = React.useState<FleetSelection | null>(null)
-  const layout = React.useMemo(() => layoutFleetMap(data.model, { ...size, layers }), [data.model, size.width, size.height, layers])
+  const layout = React.useMemo(() => layoutFleetMap(data.model, { width: mapWidth, height: mapHeight, layers }), [data.model, mapWidth, mapHeight, layers])
   const lit = React.useMemo(() => fleetHighlight(data.model, selection), [data.model, selection])
 
   const close = () => {
@@ -60,7 +61,7 @@ export function FleetMap({ data, width, height }: { data: FleetMapData; width?: 
 
   return (
     <div ref={ref} className="orbit-map" data-orbit-map="fleet">
-      <svg className="orbit-map-svg" width={size.width} height={size.height} aria-hidden="true">
+      <svg className="orbit-map-svg" width={mapWidth} height={mapHeight} aria-hidden="true">
         {layout.edges.map((edge) => (
           <path
             key={edge.id}

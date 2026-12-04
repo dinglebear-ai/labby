@@ -42,12 +42,12 @@ export function ConsoleTopbar() {
         type="button"
         data-searchbar="1"
         onClick={openPalette}
-        aria-label="Search or run a command"
+        aria-label="Search and filter"
         className="orbit-glass orbit-command"
       >
         <Search size={16} strokeWidth={1.7} aria-hidden="true" style={{ flexShrink: 0 }} />
         <span data-search-label="1" style={{ flex: 1, textAlign: 'left', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
-          Ask, search, or run an action
+          Search
         </span>
         <kbd data-search-shortcut="1" aria-hidden="true" className="orbit-kbd max-[520px]:!hidden">
           {modKey}K

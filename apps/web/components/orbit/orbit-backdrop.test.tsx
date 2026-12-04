@@ -16,6 +16,6 @@ test('all backdrop motion is CSS, reduced motion stops it, and the light theme h
   const source = readFileSync(new URL('./orbit-backdrop.tsx', import.meta.url), 'utf8')
   assert.doesNotMatch(source, /<animate/)
   const css = readFileSync(new URL('../../app/globals.css', import.meta.url), 'utf8')
-  assert.match(css, /@media \(prefers-reduced-motion: reduce\) \{\n  \.orbit-backdrop \* \{\n    animation: none !important;/)
-  assert.match(css, /\.light \.orbit-backdrop \{\n  display: none;/)
+  assert.match(css, /@media \(prefers-reduced-motion: reduce\) \{\n {2}\.orbit-backdrop \* \{\n {4}animation: none !important;/)
+  assert.match(css, /\.light \.orbit-backdrop \{\n {2}display: none;/)
 })

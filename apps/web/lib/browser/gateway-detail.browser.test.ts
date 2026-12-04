@@ -9,7 +9,7 @@ import path from 'node:path'
 import os from 'node:os'
 import { publishPreviewExport, exportPath, cleanupPreviewExport } from './preview-export.ts'
 
-import { chromium } from 'playwright'
+import { chromium, type Page } from 'playwright'
 
 const APP_DIR = new URL('../../', import.meta.url)
 let baseUrl = ''
@@ -263,6 +263,13 @@ test('gateway detail uses a compact summary and endpoint control in mock preview
   assert.equal(hasHorizontalOverflow, false)
 })
 
+/** Home opens on the live map on desktop; the Overview dashboard is in the sheet behind the dock's Home button. */
+async function openHomeSheet(page: Page) {
+  if (await page.locator('[data-orbit-sheet]').count()) return
+  await page.getByRole('navigation', { name: 'Spaces' }).getByRole('link', { name: 'Home' }).click()
+  await page.locator('[data-orbit-sheet]').waitFor()
+}
+
 test('desktop shell exposes the full palette trigger, Settings, and Discover vocabulary', { concurrency: false }, async (t) => {
   await startPreviewServer()
 
@@ -280,7 +287,8 @@ test('desktop shell exposes the full palette trigger, Settings, and Discover voc
   await assert.doesNotReject(() => paletteTrigger.getByText('Search', { exact: true }).waitFor())
 
   await page.getByRole('button', { name: 'Account menu' }).click()
-  const settingsLink = page.getByRole('link', { name: 'Settings', exact: true })
+  // The dock carries its own Settings button; this checks the account menu's link.
+  const settingsLink = page.locator('[data-accountmenu]').getByRole('link', { name: 'Settings', exact: true })
   await assert.doesNotReject(() => settingsLink.waitFor())
   assert.equal(await settingsLink.getAttribute('href'), '/settings/')
   await settingsLink.click()
@@ -523,6 +531,7 @@ test('overview metrics and volume bars drill into exact Usage slices', { concurr
     }) })
   })
   await page.goto(`${baseUrl}/`, { waitUntil: 'networkidle' })
+  await openHomeSheet(page)
   assert.equal(await page.getByRole('tab', { name: '1h', exact: true }).getAttribute('aria-selected'), 'true')
   assert.equal(summaryRequests.length, 0, 'the default volume chart needs no optional server request')
   await page.getByRole('tab', { name: '24h', exact: true }).click()
@@ -548,6 +557,7 @@ test('overview metrics and volume bars drill into exact Usage slices', { concurr
   assert.equal(to - from, 3_599_000, '24h buckets should stop one stored second before the next inclusive bucket')
 
   await page.goto(`${baseUrl}/`, { waitUntil: 'networkidle' })
+  await openHomeSheet(page)
   await page.getByRole('tab', { name: '24h', exact: true }).click()
   await page.getByTitle('Upstream calls — open details').click()
   await page.waitForURL((url) => url.pathname === '/usage/' && url.searchParams.get('window') === '24h')
@@ -1257,6 +1267,7 @@ test('Overview pointer drag reorders both directions within lanes and persists a
   t.after(() => browser.close())
   const page = await browser.newPage({ viewport: { width: 1512, height: 1800 } })
   await page.goto(baseUrl, { waitUntil: 'networkidle' })
+  await openHomeSheet(page)
   await page.locator('[data-overview-card="Call outcomes"]').waitFor()
   const order = (lane: string) => page.locator(`[data-overview-lane="${lane}"] > [data-overview-card]`).evaluateAll(elements => elements.map(element => element.getAttribute('data-overview-card')))
   const defaultTelemetry = ['Chart', 'Top Tools', 'Call outcomes', 'Least Used Tools']
@@ -1310,12 +1321,14 @@ test('Overview pointer drag reorders both directions within lanes and persists a
   // Persist an in-lane move and width preference across a full reload.
   await drag('Call outcomes', 'Least Used Tools', 'after')
   await page.reload({ waitUntil: 'networkidle' })
+  await openHomeSheet(page)
   assert.equal((await order('telemetry')).at(-1), 'Call outcomes')
   assert.deepEqual(await order('insights'), defaultInsights)
   await assertCompact()
   const widthToggle = page.locator('[data-overview-card="Call outcomes"] button[aria-label="Toggle width"]')
   await widthToggle.click()
   await page.reload({ waitUntil: 'networkidle' })
+  await openHomeSheet(page)
   assert.equal(await page.locator('[data-overview-card="Call outcomes"] button[aria-label="Toggle width"]').getAttribute('aria-pressed'), 'true')
   assert.equal((await order('telemetry')).at(-1), 'Call outcomes')
 
