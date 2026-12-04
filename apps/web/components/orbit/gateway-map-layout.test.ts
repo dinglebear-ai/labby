@@ -1,0 +1,55 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+
+import { MAX_MAP_CLIENTS, layoutGatewayMap, type MapServer } from './gateway-map-layout.ts'
+
+const server = (name: string, overrides: Partial<MapServer> = {}): MapServer => ({
+  id: name, name, connected: true, healthy: true, calls: 0, failed: 0, ...overrides,
+})
+
+function numbers(value: unknown): number[] {
+  if (typeof value === 'number') return [value]
+  if (Array.isArray(value)) return value.flatMap(numbers)
+  if (value && typeof value === 'object') return Object.values(value).flatMap(numbers)
+  return []
+}
+
+test('no NaN for empty input, zero traffic, or every server offline', () => {
+  for (const input of [
+    { servers: [], clients: [], width: 1360, height: 900 },
+    { servers: [server('a'), server('b')], clients: [], width: 1360, height: 900 },
+    { servers: [server('a', { connected: false }), server('b', { connected: false })], clients: [{ key: 'k', name: 'c' }], width: 0, height: 0 },
+  ]) {
+    const layout = layoutGatewayMap(input)
+    assert.ok(numbers(layout).every(Number.isFinite), JSON.stringify(layout))
+  }
+})
+
+test('disconnected servers orbit at 372 and the busiest server has the largest orb', () => {
+  const layout = layoutGatewayMap({
+    servers: [server('github', { calls: 40, avgMs: 120 }), server('plex', { connected: false }), server('linear', { calls: 10, avgMs: 30 })],
+    clients: [],
+    width: 1360,
+    height: 900,
+  })
+  const byName = Object.fromEntries(layout.servers.map((entry) => [entry.name, entry]))
+  assert.equal(byName.plex.orbit, 372)
+  assert.equal(byName.linear.orbit, 150)
+  assert.equal(byName.github.r, 20)
+  assert.ok(byName.linear.r < byName.github.r)
+})
+
+test('positions are stable when input order changes', () => {
+  const servers = [server('a', { calls: 1 }), server('b', { calls: 2 }), server('c', { calls: 3 })]
+  const one = layoutGatewayMap({ servers, clients: [], width: 1200, height: 800 })
+  const two = layoutGatewayMap({ servers: [...servers].reverse(), clients: [], width: 1200, height: 800 })
+  assert.deepEqual(one.servers, two.servers)
+})
+
+test('clients form a column at 14% of the width and report overflow past eight', () => {
+  const clients = Array.from({ length: MAX_MAP_CLIENTS + 3 }, (_, index) => ({ key: `k${index}`, name: `client ${index}` }))
+  const layout = layoutGatewayMap({ servers: [], clients, width: 1000, height: 800 })
+  assert.equal(layout.clients.length, MAX_MAP_CLIENTS)
+  assert.equal(layout.overflow, 3)
+  assert.ok(layout.clients.every((client) => Math.abs(client.x - 140) < 1e-9))
+})

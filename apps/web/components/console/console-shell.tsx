@@ -16,6 +16,9 @@ import { OPEN_PHOENIX_EVENT } from '@/lib/command-palette-events'
 import { useBrowserSession } from '@/lib/auth/session'
 import { OrbitBackdrop } from '@/components/orbit/orbit-backdrop'
 
+/** The live map loads only where it shows, so its code never counts toward a route's initial JS. */
+const HomeMap = dynamic(() => import('@/components/orbit/home-map'), { ssr: false })
+
 const ConsoleGlobalTools = dynamic(
   () => import('@/components/console/console-global-tools').then((module) => module.ConsoleGlobalTools),
   { ssr: false },
@@ -115,6 +118,7 @@ function ConsoleShellFrame({
       data-phoenix-docked={phoenixDocked ? 'right' : 'float'}
     >
       <OrbitBackdrop />
+      {mapAvailable ? <HomeMap /> : null}
       <ConsoleTopbar />
 
       {sheetOpen ? (
