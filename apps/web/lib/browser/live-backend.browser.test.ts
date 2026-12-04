@@ -188,7 +188,8 @@ async function removeProtectedRouteThroughUi(page: Page, name: string) {
 
 async function exerciseArtifactLibraryThroughUi(page: Page, csrfToken: string, name: string) {
   await page.goto('/skills/', { waitUntil: 'domcontentloaded', timeout: 15_000 })
-  await page.getByRole('button', { name: 'Create skill', exact: true }).click()
+  // New skill opens the skill library sheet straight into the editor.
+  await page.getByRole('button', { name: 'New skill', exact: true }).click()
   await page.getByLabel('Skill name').fill(name)
   await page.getByLabel('Contents').fill(`---\nname: ${name}\ndescription: Live browser Artifact lifecycle\n---\n\n# First revision\n`)
   await page.getByRole('button', { name: 'Validate', exact: true }).click()

@@ -1,8 +1,9 @@
 'use client'
 
 import { Suspense } from 'react'
-import { DepotPageContent } from '@/components/depot/depot-page-content'
+
+import { CatalogDiscoverPage } from '@/components/orbit/pages/catalog/discover-page'
 
 export default function DepotPage() {
-  return <Suspense fallback={<div className="p-6">Loading Labby…</div>}><DepotPageContent /></Suspense>
+  return <Suspense fallback={null}><CatalogDiscoverPage /></Suspense>
 }

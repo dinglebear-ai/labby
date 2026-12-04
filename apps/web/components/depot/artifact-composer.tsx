@@ -3,20 +3,16 @@
 import * as React from 'react'
 import {
   Clipboard, Download, ShieldCheck, Upload, CirclePlus,
-  MoreHorizontal, RotateCcw, Settings2, CircleHelp, PencilLine, X, Code2, Eye,
+  MoreHorizontal, RotateCcw, Settings2, CircleHelp, X, Code2, Eye,
 } from 'lucide-react'
 
-import { Button } from '@/components/ui/button'
 import { Textarea } from '@/components/ui/textarea'
 import { Badge } from '@/components/ui/badge'
-import { AppHeader } from '@/components/app-header'
-import { ConsoleHero } from '@/components/console/console-hero'
-import { AURORA_PAGE_FRAME, AURORA_PAGE_SHELL } from '@/components/aurora/tokens'
+import { OrbitButton, type OrbitTone } from '@/components/orbit/orbit-page'
 import {
   DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel,
   DropdownMenuSeparator, DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
-import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import {
   composeArtifactSource, artifactPath, artifactFrontmatterFields, artifactFrontmatterValue,
   ARTIFACT_KINDS, type ArtifactKind, type ArtifactMetadata, validateArtifactDraft,
@@ -34,7 +30,6 @@ import { ArtifactFormattingToolbar } from './artifact-formatting-toolbar'
 import { formatArtifactSelection } from '@/lib/editor/artifact-formatting'
 import { artifactLanguage } from '@/lib/editor/artifact-standards'
 import { SafeMarkdown } from '@/components/markdown/safe-markdown'
-import { ArtifactWorkspaceSwitch } from './artifact-workspace-switch'
 import { ArtifactKindPicker } from './artifact-kind-picker'
 import { ArtifactDescriptionField } from './artifact-description-field'
 import { ArtifactFieldIndicator } from './artifact-field-indicator'
@@ -74,7 +69,7 @@ const STARTER_METADATA: ArtifactMetadata = {
   allowedTools: '',
 }
 
-type WorkspaceMode = 'artifact' | 'bundle'
+export type WorkspaceMode = 'artifact' | 'bundle'
 type DraftStatus = 'draft' | 'unsaved' | 'saved' | 'credential' | 'error' | 'session'
 type StoredCreateDraft = {
   version: 1
@@ -159,7 +154,17 @@ type CreatePageWebMcpRuntime = {
 type PublishAttempt =
   | { ok: true; receipt: CreatePagePublishReceipt }
   | { ok: false; error: string }
-export function ArtifactComposer() {
+/** What the Create page needs from the composer to draw its own head and cards. */
+export type ArtifactComposerHead = {
+  actions: React.ReactNode
+  badge: { tone: OrbitTone; label: string }
+  workspaceMode: WorkspaceMode
+  selectWorkspace: (mode: WorkspaceMode) => void
+  kind: ArtifactKind
+  sourceFormat: string
+}
+
+export function ArtifactComposer({ renderHead }: { renderHead?: (head: ArtifactComposerHead) => React.ReactNode } = {}) {
   const [kind, setKind] = React.useState<ArtifactKind>('Skill')
   const [metadata, setMetadata] = React.useState<ArtifactMetadata>(STARTER_METADATA)
   const [content, setContent] = React.useState(STARTER_BODY)
@@ -483,11 +488,19 @@ export function ArtifactComposer() {
           : draftStatus === 'session' ? 'Not saved — authenticated workspace required'
             : 'Local draft'
 
-  const headerActions = <div className="flex flex-wrap items-center gap-[7px]">
-        <Tooltip><TooltipTrigger asChild><Button type="button" size="icon" variant="outline" className="size-9 rounded-[10px]" aria-label="Create new artifact" onClick={newArtifact}><CirclePlus className="size-[15px]" /></Button></TooltipTrigger><TooltipContent sideOffset={7}>New artifact</TooltipContent></Tooltip>
-        <Tooltip><TooltipTrigger asChild><Button asChild size="icon" variant="outline" className="size-9 rounded-[10px]"><a href="/administration/" aria-label="Catalog operations" title="Catalog operations — Administration"><ShieldCheck className="size-[15px]" /></a></Button></TooltipTrigger><TooltipContent sideOffset={7}>Catalog operations</TooltipContent></Tooltip>
+  const sourceFormat = artifactLanguage(kind) === 'markdown' ? 'Markdown' : artifactLanguage(kind) === 'bash' ? 'Shell' : 'JSON'
+  const validationBadge: { tone: OrbitTone; label: string } = workspaceMode === 'bundle'
+    ? { tone: 'neutral', label: 'Bundle draft' }
+    : authoringValidation.passing < authoringValidation.total
+      ? { tone: 'warn', label: `Needs work · ${authoringValidation.passing}/${authoringValidation.total} checks` }
+      : { tone: 'success', label: `Passing · ${authoringValidation.passing}/${authoringValidation.total} checks` }
+  const selectWorkspace = (value: WorkspaceMode) => { if (value !== workspaceMode) { markDraftDirty(); setWorkspaceMode(value) } }
+
+  const headerActions = <>
+        <OrbitButton icon={<CirclePlus />} aria-label="Create new artifact" title="New artifact" onClick={newArtifact}>New</OrbitButton>
+        <a href="/administration/" className="orbit-btn orbit-btn-outline" aria-label="Catalog operations" title="Catalog operations — Administration"><ShieldCheck aria-hidden="true" />Operations</a>
         <DropdownMenu>
-          <Tooltip><TooltipTrigger asChild><DropdownMenuTrigger asChild><Button size="icon" variant="outline" className="size-9 rounded-[10px]" aria-label="More artifact actions"><MoreHorizontal className="size-[15px]" /></Button></DropdownMenuTrigger></TooltipTrigger><TooltipContent sideOffset={7}>More actions</TooltipContent></Tooltip>
+          <DropdownMenuTrigger asChild><button type="button" className="orbit-icon-btn" aria-label="More artifact actions" title="More actions"><MoreHorizontal size={16} aria-hidden="true" /></button></DropdownMenuTrigger>
           <DropdownMenuContent align="end" className="min-w-52 border-aurora-border-strong bg-aurora-panel-strong">
             <DropdownMenuLabel>Artifact actions</DropdownMenuLabel><DropdownMenuSeparator />
             <DropdownMenuItem onSelect={() => void copySource()}><Clipboard />Copy complete source</DropdownMenuItem>
@@ -498,32 +511,18 @@ export function ArtifactComposer() {
             <DropdownMenuItem onSelect={reset}><RotateCcw />Restore starter</DropdownMenuItem>
           </DropdownMenuContent>
         </DropdownMenu>
-        <Tooltip><TooltipTrigger asChild><Button size="icon" aria-label={publishing ? 'Publishing skill' : 'Publish skill'} className="size-9 rounded-[10px] border border-[color-mix(in_srgb,var(--aurora-accent-pink)_70%,#0b2233)] bg-aurora-accent-pink text-[#2a0f18] shadow-[0_0_0_1px_color-mix(in_srgb,var(--aurora-accent-pink)_30%,transparent),inset_0_1px_0_rgba(255,255,255,0.25)] hover:bg-[color-mix(in_srgb,#fff_8%,var(--aurora-accent-pink))] hover:text-[#2a0f18]" disabled={!canPublish || publishing} onClick={() => void publish()}><Upload className={cn('size-[15px]', publishing && 'animate-pulse')} /></Button></TooltipTrigger><TooltipContent sideOffset={7}>{publishing ? 'Publishing…' : 'Publish skill'}</TooltipContent></Tooltip>
-      </div>
+        <OrbitButton tone="primary" icon={<Upload className={cn(publishing && 'animate-pulse')} />} aria-label={publishing ? 'Publishing skill' : 'Publish skill'} title={publishing ? 'Publishing…' : 'Publish skill'} disabled={!canPublish || publishing} onClick={() => void publish()}>{publishing ? 'Publishing…' : 'Publish'}</OrbitButton>
+      </>
 
   const bundleGroups = ['Agent', 'Command', 'Skill', 'Hook', 'MCP', 'Prompt'] as const
   return <>
-    {publishError || ownerLinkPending || publishMessage || unavailableReason ? (
-      <div className="px-space-5 py-space-2 text-sm text-aurora-text-muted" aria-live="polite">
-        {publishError ? <p role="alert" className="text-aurora-error">{publishError}</p> : ownerLinkPending ? <div className="flex flex-wrap items-center gap-space-4"><p>An operator approved linking this signed-in account to the existing team owner. Existing owner logins will be preserved.</p><Button variant="outline" size="sm" disabled={linkingOwner} onClick={() => void confirmOwnerLink()}>{linkingOwner ? 'Confirming owner link…' : 'Confirm owner link'}</Button></div> : publishMessage ? <p>{publishMessage} <a className="underline" href="/administration/">Open catalog operations</a></p> : <p>{unavailableReason}</p>}
-      </div>
-    ) : null}
-    <AppHeader icon={<PencilLine className="size-[18px] text-aurora-accent-pink" />} breadcrumbs={[{ label: 'Create' }]} />
-    <div className={cn(AURORA_PAGE_SHELL, 'flex-1')}><div className={cn(AURORA_PAGE_FRAME, 'min-h-[calc(100vh-5.5rem)] gap-3.5')}>
-      <ConsoleHero
-        variant="authoring"
-        eyebrow="Labby · Authoring"
-        title="Create"
-        icon={<PencilLine className="size-[21px] text-aurora-accent-pink" />}
-        description="Author an artifact in one document. Validation updates as you type. Skill publishing is available when your session permits it."
-        actions={headerActions}
-        pulse={{ color: 'var(--aurora-success)', label: 'local draft' }}
-        stats={[
-          { label: 'Kind', value: workspaceMode === 'artifact' ? kind : 'Bundle', suffix: workspaceMode === 'artifact' ? 'artifact' : 'preview' },
-          { label: 'Validation', value: workspaceMode === 'bundle' ? '—' : authoringValidation.passing < authoringValidation.total ? 'Needs work' : 'Passing', suffix: workspaceMode === 'bundle' ? 'bundle validation unavailable' : `${authoringValidation.passing}/${authoringValidation.total} checks`, tone: authoringValidation.passing < authoringValidation.total ? 'var(--aurora-warn)' : 'var(--aurora-success)' },
-          { label: 'Formats', value: workspaceMode === 'artifact' ? '1' : '0', suffix: workspaceMode === 'artifact' ? `${artifactLanguage(kind) === 'markdown' ? 'Markdown' : artifactLanguage(kind) === 'bash' ? 'Shell' : 'JSON'} source` : 'bundle export unavailable', tone: 'var(--aurora-accent-strong)' },
-        ]}
-      ><ArtifactWorkspaceSwitch value={workspaceMode} onChange={value => { markDraftDirty(); setWorkspaceMode(value) }} tabs /></ConsoleHero>
+    <div className="orbit-page" data-catalog-page="create">
+      {renderHead?.({ actions: headerActions, badge: validationBadge, workspaceMode, selectWorkspace, kind, sourceFormat })}
+      {publishError || ownerLinkPending || publishMessage || unavailableReason ? (
+        <div className="orbit-banner text-aurora-text-muted" aria-live="polite">
+          {publishError ? <p role="alert" className="text-aurora-error">{publishError}</p> : ownerLinkPending ? <div className="flex flex-wrap items-center gap-space-4"><p>An operator approved linking this signed-in account to the existing team owner. Existing owner logins will be preserved.</p><OrbitButton disabled={linkingOwner} onClick={() => void confirmOwnerLink()}>{linkingOwner ? 'Confirming owner link…' : 'Confirm owner link'}</OrbitButton></div> : publishMessage ? <p>{publishMessage} <a className="underline" href="/administration/">Open catalog operations</a></p> : <p>{unavailableReason}</p>}
+        </div>
+      ) : null}
       <div className="w-full min-w-0">
         {workspaceMode==='artifact'?<div className={cn('grid items-start gap-3', tipsOpen && 'lg:grid-cols-[minmax(0,1fr)_272px]')}>
           <section className="min-w-0 overflow-hidden rounded-aurora-3 border border-[color-mix(in_srgb,var(--aurora-border-default)_45%,var(--aurora-page-bg))] bg-[linear-gradient(180deg,var(--aurora-panel-strong-top),var(--aurora-panel-strong))] shadow-aurora-strong">
@@ -606,6 +605,6 @@ export function ArtifactComposer() {
           <div className="mt-3.5 grid grid-cols-[repeat(auto-fill,minmax(min(100%,224px),1fr))] gap-[11px] border-t border-aurora-border-default/50 pt-3.5">{bundleGroups.map(group => <label key={group} className="flex min-w-0 flex-col gap-[7px] rounded-xl border border-dashed border-aurora-border-default bg-aurora-control-surface p-3"><span className="flex justify-between text-[10.5px] font-bold uppercase tracking-wide text-aurora-accent-primary"><span>{group}</span><span>{(bundleEntries[group] ?? '').split('\n').filter(value => value.trim()).length}</span></span><Textarea aria-label={`${group} bundle references`} value={bundleEntries[group] ?? ''} onChange={event => { markDraftDirty(); setBundleEntries(current => ({ ...current, [group]: event.target.value })) }} placeholder="Add artifact references…" className="aurora-scrollbar min-h-20 w-full resize-y rounded-lg border border-aurora-border-default/55 bg-aurora-page-bg p-2 text-xs outline-none focus-visible:ring-2 focus-visible:ring-aurora-accent-primary" /></label>)}</div>
         </section>}
       </div>
-    </div></div>
+    </div>
   </>
 }
