@@ -46,10 +46,12 @@ test('positions are stable when input order changes', () => {
   assert.deepEqual(one.servers, two.servers)
 })
 
-test('clients form a column 20% of the width left of the core and report overflow past eight', () => {
-  const clients = Array.from({ length: MAX_MAP_CLIENTS + 3 }, (_, index) => ({ key: `k${index}`, name: `client ${index}` }))
+test('clients sit on an arc left of the core and report overflow past eight', () => {
+  const clients = Array.from({ length: MAX_MAP_CLIENTS + 3 }, (_, index) => ({ key: `k${index}`, name: `client ${index}`, sessions: 1 }))
   const layout = layoutGatewayMap({ servers: [], clients, width: 1000, height: 800 })
   assert.equal(layout.clients.length, MAX_MAP_CLIENTS)
   assert.equal(layout.overflow, 3)
-  assert.ok(layout.clients.every((client) => Math.abs(client.x - 300) < 1e-9))
+  assert.ok(layout.clients.every((client) => client.x < layout.core.x))
+  const distances = layout.clients.map((client) => Math.hypot(client.x - layout.core.x, client.y - layout.core.y))
+  assert.ok(distances.every((distance) => Math.abs(distance - distances[0]) < 1e-6))
 })

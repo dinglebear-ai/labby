@@ -68,6 +68,7 @@ export function layoutFleetMap(model: FleetModel, options: { width: number; heig
 
   return {
     core: center,
+    scale,
     devices,
     agents,
     servers,

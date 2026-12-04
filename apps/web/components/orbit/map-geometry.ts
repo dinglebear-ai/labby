@@ -38,12 +38,26 @@ export function orbRadius(calls: number, maxCalls: number): number {
   return 8 + 12 * Math.sqrt(Math.min(1, calls / maxCalls))
 }
 
+/** The prototype's three latency rings. */
 export function latencyRings(): Array<{ ms: number; r: number; label: string }> {
-  return [30, 100, 300, 1000, 2000].map((ms) => ({
-    ms,
-    r: orbitRadius(ms, true),
-    label: ms >= 1000 ? `${ms / 1000} s` : `${ms} ms`,
-  }))
+  return [100, 500, 2000].map((ms) => ({ ms, r: orbitRadius(ms, true), label: formatLatency(ms) }))
+}
+
+/** `180 ms` below a second, `1.9 s` from a second up. */
+export function formatLatency(ms: number): string {
+  if (!Number.isFinite(ms) || ms < 0) return '—'
+  return ms >= 1000 ? `${Number((ms / 1000).toFixed(1))} s` : `${Math.round(ms)} ms`
+}
+
+/** Edge stroke by traffic share: 0.9 idle up to 3.5 for the busiest server. */
+export function edgeWidth(calls: number, maxCalls: number): number {
+  if (!(maxCalls > 0) || !(calls > 0)) return 0.9
+  return 0.9 + 2.6 * Math.sqrt(Math.min(1, calls / maxCalls))
+}
+
+/** Clients on an arc left of the core, 20° apart and centred on 180°. */
+export function clientArc(count: number, center: Point, radius: number): Point[] {
+  return Array.from({ length: count }, (_, index) => polar(center, radius, 180 + ((count - 1) / 2 - index) * 20))
 }
 
 /** Label angle for the rings, clear of the right-hand server arc. */
@@ -78,26 +92,10 @@ export function polar(center: Point, radius: number, degrees: number): Point {
   return { x: center.x + radius * Math.cos(radians), y: center.y + radius * Math.sin(radians) }
 }
 
-/** Gentle quadratic curve between two points, bowed perpendicular to the line. */
+/** The prototype's edge: a quadratic that leaves `from` level and bends into `to`. */
 export function curvePath(from: Point, to: Point): string {
-  const mx = (from.x + to.x) / 2
-  const my = (from.y + to.y) / 2
-  const dx = to.x - from.x
-  const dy = to.y - from.y
-  const bow = 0.12
-  const cx = mx - dy * bow
-  const cy = my + dx * bow
-  const f = (value: number) => (Number.isFinite(value) ? value.toFixed(1) : '0')
-  return `M${f(from.x)} ${f(from.y)} Q${f(cx)} ${f(cy)} ${f(to.x)} ${f(to.y)}`
-}
-
-/** SVG arc path for a donut segment. */
-export function arcPath(center: Point, radius: number, start: number, end: number): string {
-  const sweep = Math.min(end - start, Math.PI * 2 - 0.0001)
-  const a = { x: center.x + radius * Math.sin(start), y: center.y - radius * Math.cos(start) }
-  const b = { x: center.x + radius * Math.sin(start + sweep), y: center.y - radius * Math.cos(start + sweep) }
-  const large = sweep > Math.PI ? 1 : 0
-  return `M${a.x.toFixed(1)} ${a.y.toFixed(1)} A${radius} ${radius} 0 ${large} 1 ${b.x.toFixed(1)} ${b.y.toFixed(1)}`
+  const f = (value: number) => (Number.isFinite(value) ? String(Math.round(value)) : '0')
+  return `M${f(from.x)} ${f(from.y)} Q${f((from.x + to.x) / 2)} ${f(from.y)} ${f(to.x)} ${f(to.y)}`
 }
 
 /** Evenly spaced column positions, centred on `centerY`. */

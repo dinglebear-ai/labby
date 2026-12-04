@@ -1,16 +1,30 @@
 'use client'
 
 import type { MapKind } from '@/components/console/nav-model'
+import { useGatewayNotifications } from '@/lib/notification-acknowledgements'
 
 import { ActivityMap } from './activity-map'
 import { DiscoverGalaxy } from './discover-galaxy'
 import { FleetMap } from './fleet-map'
-import { GatewayMap } from './gateway-map'
+import { GatewayMap, type MapNote } from './gateway-map'
+import { gatewaysNeedingAttention } from './pages/home/attention-model'
 import { useFleetMapData } from './use-fleet-map-data'
 import { useGatewayMapData } from './use-gateway-map-data'
 
+/** Up to three servers that need a look, as the prototype's Home cards. */
+const MAX_NOTES = 3
+
 function GatewayMode() {
-  return <GatewayMap data={useGatewayMapData()} />
+  const data = useGatewayMapData()
+  const { isDismissed } = useGatewayNotifications()
+  const notes: MapNote[] = gatewaysNeedingAttention(data.gateways, isDismissed).slice(0, MAX_NOTES).map(({ gateway, operational }) => ({
+    id: gateway.id,
+    title: `${gateway.name} ${operational.kind === 'disconnected' ? 'is offline' : 'needs attention'}`,
+    meta: operational.reason,
+    tone: operational.kind === 'disconnected' ? 'error' : 'warn',
+    href: `/gateway?id=${encodeURIComponent(gateway.id)}`,
+  }))
+  return <GatewayMap data={data} notes={notes} />
 }
 
 function FleetMode() {

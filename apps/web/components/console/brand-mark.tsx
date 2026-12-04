@@ -17,7 +17,7 @@ export function BrandMark() {
         <LabbyIcon size={34} />
       </Link>
       <div className="orbit-brand-text">
-        <Link href="/" className="orbit-brand-name">labby</Link>
+        <Link href="/" className="orbit-brand-name" aria-label="labby">lab<span>by</span></Link>
         <WorkspaceSwitcher variant="brand" suffix={space?.label ?? (pathname.startsWith('/settings') ? 'Settings' : undefined)} />
       </div>
     </div>

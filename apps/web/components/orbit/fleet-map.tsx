@@ -6,12 +6,15 @@ import { Bot, MonitorSmartphone, Server } from 'lucide-react'
 import { useOptionalConsoleShell } from '@/components/console/console-shell-context'
 import { devicePlatform, fleetHighlight, type FleetSelection } from '@/lib/fleet/fleet-model'
 import { layoutFleetMap, type FleetEdge, type FleetLayers } from './fleet-map-layout'
-import { DONUT_COLORS, serverLabel, serverTone } from './gateway-map'
-import { DONUT_RADIUS, arcPath, curvePath } from './map-geometry'
+import { DONUT_COLORS, MapCoreBackdrop, MapCoreDisc, MapParticle, callsPerMinute, serverLabel, serverTone, useGlowId } from './gateway-map'
+import { curvePath } from './map-geometry'
 import { AgentInspector, DeviceInspector, ServerInspector } from './map-inspector'
 import type { FleetMapData } from './use-fleet-map-data'
 import { useMapSize } from './use-map-size'
 import { CoreHeartbeat } from './orbit-backdrop'
+
+/** The prototype's fleet ring is wider than the gateway's. */
+const FLEET_RING = 430
 
 const LAYER_CHIPS: Array<{ id: keyof FleetLayers; label: string; icon: typeof Bot }> = [
   { id: 'devices', label: 'Devices', icon: MonitorSmartphone },
@@ -59,29 +62,41 @@ export function FleetMap({ data, width, height }: { data: FleetMapData; width?: 
   const selectedDevice = selection?.kind === 'device' ? layout.devices.find((device) => device.id === selection.id) : undefined
   const selectedAgent = selection?.kind === 'agent' ? layout.agents.find((agent) => agent.id === selection.id) : undefined
   const totalCalls = data.model.agents.reduce((sum, agent) => sum + agent.calls, 0)
+  const glow = useGlowId()
+  const edgeTone = (edge: FleetEdge) => (edge.kind === 'server' ? serverTone(layout.servers.find((server) => server.id === edge.ends.server) ?? { connected: false, healthy: false }) : 'client')
 
   return (
     <div ref={ref} className="orbit-map" data-orbit-map="fleet">
       <svg className="orbit-map-svg" width={mapWidth} height={mapHeight} aria-hidden="true">
-        {layout.edges.map((edge) => (
-          <path
-            key={edge.id}
-            d={curvePath(edge.from, edge.to)}
-            className={`orbit-edge ${edge.kind === 'server' ? serverTone(layout.servers.find((server) => server.id === edge.ends.server) ?? { connected: false, healthy: false }) : 'client'}${edge.weight > 0 ? ' flow' : ''}`}
-            style={{ strokeWidth: (1 + Math.min(edge.weight, 200) / 70).toFixed(2) }}
-            data-dim={edgeLit(edge, lit) ? undefined : '1'}
-          />
-        ))}
-        {layout.donut.map((arc, index) => (
-          <path key={arc.id} d={arcPath(layout.core, DONUT_RADIUS, arc.start, arc.end)} className="orbit-donut" style={{ stroke: DONUT_COLORS[index % DONUT_COLORS.length], strokeWidth: lit?.agents.has(arc.id) ? 8 : 5 }} />
-        ))}
+        <MapCoreBackdrop glow={glow} core={layout.core} scale={layout.scale} ringRadius={FLEET_RING} />
+        <g filter={`url(#${glow})`}>
+          {layout.edges.map((edge) => (
+            <path
+              key={edge.id}
+              d={curvePath(edge.from, edge.to)}
+              className={`orbit-edge ${edgeTone(edge)}`}
+              style={{ strokeWidth: (1 + Math.min(edge.weight, 200) / 70).toFixed(2) }}
+              data-dim={edgeLit(edge, lit) ? undefined : '1'}
+            />
+          ))}
+        </g>
+        {layout.edges.map((edge, index) => {
+          const tone = edgeTone(edge)
+          if (!(edge.weight > 0) || tone === 'off' || !edgeLit(edge, lit)) return null
+          return <MapParticle key={edge.id} path={curvePath(edge.from, edge.to)} tone={tone} kind={edge.kind} dur={1.5 + (index % 3) * 0.3} begin={index * 0.27} glow={glow} />
+        })}
+        <MapCoreDisc
+          glow={glow}
+          core={layout.core}
+          arcs={layout.donut}
+          colorOf={(_, index) => DONUT_COLORS[index % DONUT_COLORS.length]}
+          emphasized={lit ? new Set(layout.donut.filter((arc) => lit.agents.has(arc.id)).map((arc) => arc.id)) : undefined}
+        />
       </svg>
 
       <CoreHeartbeat x={layout.core.x} y={layout.core.y} />
-      <div className="orbit-core" style={{ left: layout.core.x, top: layout.core.y }}>
-        <span className="orbit-core-dot" />
-        <span className="orbit-core-label">labby-gateway</span>
-      </div>
+      <span className="orbit-core-label" style={{ left: layout.core.x, top: layout.core.y + 66 }}>labby-gateway</span>
+      <span className="orbit-core-meta" style={{ left: layout.core.x, top: layout.core.y + 82 }}>{callsPerMinute(totalCalls)} calls/min</span>
 
       {layout.devices.length ? <span className="orbit-column-label" style={{ left: layout.devices[0].x, top: layout.devices[0].y - 56 }}>Devices</span> : null}
       {layout.agents.length ? <span className="orbit-column-label" style={{ left: layout.agents[0].x, top: layout.agents[0].y - 44 }}>Agents</span> : null}

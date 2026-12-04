@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 
-import { curvePath, donutArcs, latencyRings, orbRadius, orbitRadius, serverAngles } from './map-geometry.ts'
+import { clientArc, curvePath, donutArcs, edgeWidth, formatLatency, latencyRings, orbRadius, orbitRadius, serverAngles } from './map-geometry.ts'
 
 test('orbit radius is 150 at 30ms and 360 at 2000ms', () => {
   assert.equal(orbitRadius(30, true), 150)
@@ -37,8 +37,31 @@ test('donut arcs sum to 2π with traffic and are empty without', () => {
   assert.deepEqual(donutArcs([]), [])
 })
 
-test('rings sit at the five latency marks', () => {
-  assert.deepEqual(latencyRings().map((ring) => ring.label), ['30 ms', '100 ms', '300 ms', '1 s', '2 s'])
+test('rings sit at the three prototype latency marks', () => {
+  assert.deepEqual(latencyRings().map((ring) => ring.label), ['100 ms', '500 ms', '2 s'])
+})
+
+test('edges leave the start point level, as the prototype draws them', () => {
+  assert.equal(curvePath({ x: 0, y: 0 }, { x: 100, y: 100 }), 'M0 0 Q50 0 100 100')
+})
+
+test('edge width grows with traffic share: 0.9 idle, 3.5 for the busiest', () => {
+  assert.equal(edgeWidth(0, 0), 0.9)
+  assert.equal(edgeWidth(50, 50), 3.5)
+  assert.ok(Math.abs(edgeWidth(25, 100) - 2.2) < 1e-9)
+})
+
+test('clients sit on an arc left of the core, 20 degrees apart around 180', () => {
+  const [top, middle, bottom] = clientArc(3, { x: 0, y: 0 }, 250)
+  assert.ok(Math.abs(middle.x + 250) < 1e-9 && Math.abs(middle.y) < 1e-9)
+  assert.ok(top.y < 0 && bottom.y > 0)
+  assert.ok(Math.abs(Math.atan2(bottom.y, bottom.x) * 180 / Math.PI - 160) < 1e-9)
+})
+
+test('latency reads in ms below a second and in seconds above', () => {
+  assert.equal(formatLatency(180), '180 ms')
+  assert.equal(formatLatency(1900), '1.9 s')
+  assert.equal(formatLatency(2000), '2 s')
 })
 
 test('server angles span -80..80 and are stable for any input order', () => {

@@ -13,6 +13,8 @@ export type GatewayMapData = {
   servers: MapServer[]
   clients: MapClient[]
   slowest: SlowTool[]
+  /** Gateway-wide p50 over the window, in milliseconds. */
+  p50Ms?: number
   /** Gateway views by id, for the inspector's status fields. */
   gateways: Gateway[]
   loading: boolean
@@ -32,6 +34,7 @@ export function joinServers(gateways: readonly Gateway[], upstreams: readonly Up
       calls: row?.calls ?? 0,
       failed: row?.failed ?? 0,
       ...(typeof row?.avgMs === 'number' ? { avgMs: row.avgMs } : {}),
+      ...(typeof row?.p50Ms === 'number' ? { p50Ms: row.p50Ms } : {}),
     }
   })
 }
@@ -43,8 +46,11 @@ export function clientNodes(clients: readonly ConnectedClient[]): MapClient[] {
     const key = [client.subject, client.client_name, client.client_version, client.authorized_client_id].join('|')
     const lastSeenAt = client.last_seen_at ?? client.connected_at
     const existing = byKey.get(key)
+    const sessions = (existing?.sessions ?? 0) + 1
     if (!existing || (existing.lastSeenAt ?? '') < lastSeenAt) {
-      byKey.set(key, { key, name: client.client_name ?? 'Unknown client', lastSeenAt })
+      byKey.set(key, { key, name: client.client_name ?? 'Unknown client', lastSeenAt, sessions })
+    } else {
+      existing.sessions = sessions
     }
   }
   return [...byKey.values()].sort((a, b) => (b.lastSeenAt ?? '').localeCompare(a.lastSeenAt ?? ''))
@@ -70,6 +76,7 @@ export function useGatewayMapData(): GatewayMapData {
     servers: joinServers(views, metrics.data?.upstreams ?? []),
     clients: clientNodes(clients.data ?? []),
     slowest: parseSlowTools(metrics.data?.latency.slowest ?? []),
+    ...(typeof metrics.data?.latency.p50 === 'number' ? { p50Ms: metrics.data.latency.p50 } : {}),
     gateways: views,
     loading: Boolean(gateways.isLoading && !gateways.data),
     error: (gateways.error as Error | undefined) ?? undefined,

@@ -62,6 +62,16 @@ test('one node per device, agent and server', async () => {
   await view.unmount()
 })
 
+test('the fleet core and edges are drawn as the gateway map draws them', async () => {
+  const { view } = await mount(fleet())
+  assert.ok(view.container.querySelector('.orbit-core-disc'))
+  assert.equal(view.container.querySelectorAll('.orbit-spin').length, 3)
+  assert.equal(view.container.querySelectorAll('.orbit-edge.flow').length, 0)
+  assert.ok(view.container.querySelectorAll('[data-particle]').length > 0)
+  assert.equal(view.container.querySelector('.orbit-core-label')?.textContent, 'labby-gateway')
+  await view.unmount()
+})
+
 test('selecting a device dims what it does not reach and shows its agents', async () => {
   const { view } = await mount(fleet())
   await click(view.container.querySelector('[data-device="100.64.0.7"]'))

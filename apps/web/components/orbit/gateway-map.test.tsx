@@ -65,12 +65,38 @@ test('edges run from each client to the core and from the core to each server', 
   await view.unmount()
 })
 
-test('a ripple appears when a server receives new calls', async () => {
-  const first = data()
-  const { view, rerender } = await mount(first)
-  assert.equal(view.container.querySelector('[data-ripple]'), null)
-  await rerender(data({ servers: [{ ...first.servers[0], calls: 44 }, first.servers[1]] }))
-  assert.ok(view.container.querySelector('[data-server="gh"] [data-ripple]'))
+test('servers label their p50 and pulse continuously, as in the prototype', async () => {
+  const { view } = await mount(data({ servers: [{ id: 'gh', name: 'github', connected: true, healthy: true, calls: 41, failed: 0, avgMs: 120, p50Ms: 180 }] }))
+  const github = view.container.querySelector('[data-server="gh"]')
+  assert.equal(github?.getAttribute('aria-label'), 'github, 41 calls, 180 ms')
+  assert.equal(github?.querySelector('small')?.textContent, '180 ms')
+  assert.ok(github?.querySelector('[data-ripple]'))
+  await view.unmount()
+})
+
+test('packets travel every live edge, one per client session, and never an offline one', async () => {
+  const { view } = await mount(data({ clients: [{ key: 'a', name: 'Claude Code', sessions: 2 }] }))
+  assert.equal(view.container.querySelectorAll('[data-particle="server"]').length, 1)
+  assert.equal(view.container.querySelectorAll('[data-particle="client"]').length, 2)
+  assert.equal(view.container.querySelector('[data-client]')?.querySelector('small')?.textContent, '2')
+  await view.unmount()
+})
+
+test('the core reads calls per minute and the gateway p50', async () => {
+  const { view } = await mount(data({ p50Ms: 142 }))
+  assert.equal(view.container.querySelector('[data-core-meta]')?.textContent, '0.7 calls/min · p50 142 ms')
+  assert.equal(view.container.querySelector('.orbit-map-hint')?.textContent, 'Closer = faster · bigger = busier · click any node')
+  await view.unmount()
+})
+
+test('attention notes stack on the map and link to their page', async () => {
+  const { GatewayMap } = await import('./gateway-map.tsx')
+  const { renderClient } = await import('@/lib/testing/dom-test-utils.tsx')
+  document.body.replaceChildren()
+  const view = await renderClient(<GatewayMap data={data()} width={1360} height={900} notes={[{ id: 'px', title: 'plex is offline', meta: 'disconnected', tone: 'error', href: '/attention' }]} />)
+  const note = view.container.querySelector<HTMLAnchorElement>('[data-map-note="px"]')
+  assert.equal(note?.getAttribute('href'), '/attention')
+  assert.match(note?.textContent ?? '', /plex is offline/)
   await view.unmount()
 })
 

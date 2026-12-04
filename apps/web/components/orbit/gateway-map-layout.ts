@@ -1,5 +1,5 @@
 import {
-  column,
+  clientArc,
   core,
   donutArcs,
   latencyRings,
@@ -11,16 +11,21 @@ import {
   type Point,
 } from './map-geometry'
 
-export type MapServer = { id: string; name: string; connected: boolean; healthy: boolean; calls: number; failed: number; avgMs?: number }
-export type MapClient = { key: string; name: string; lastSeenAt?: string }
+export type MapServer = { id: string; name: string; connected: boolean; healthy: boolean; calls: number; failed: number; avgMs?: number; p50Ms?: number }
+/** One client identity; `sessions` counts its live connections (default 1). */
+export type MapClient = { key: string; name: string; lastSeenAt?: string; sessions?: number }
 
 export type LaidOutServer = MapServer & Point & { orbit: number; r: number; angle: number }
 export type LaidOutClient = MapClient & Point
 
 export const MAX_MAP_CLIENTS = 8
+/** Radius of the client arc, as in the prototype. */
+export const CLIENT_ORBIT = 250
 
 export function layoutGatewayMap(input: { servers: MapServer[]; clients: MapClient[]; width: number; height: number; coreAt?: [number, number]; reserveBottom?: number }): {
   core: Point
+  /** Orbit scale applied to every radius so the offline ring fits the free space. */
+  scale: number
   servers: LaidOutServer[]
   clients: LaidOutClient[]
   overflow: number
@@ -39,9 +44,10 @@ export function layoutGatewayMap(input: { servers: MapServer[]; clients: MapClie
       return { ...server, ...polar(center, orbit, angle), orbit, angle, r: orbRadius(server.calls, maxCalls) }
     })
   const shown = input.clients.slice(0, MAX_MAP_CLIENTS)
-  const positions = column(shown.length, center.x - (input.width > 0 ? input.width * 0.2 : 0), center.y, 64)
+  const positions = clientArc(shown.length, center, CLIENT_ORBIT * scale)
   return {
     core: center,
+    scale,
     servers,
     clients: shown.map((client, index) => ({ ...client, ...positions[index] })),
     overflow: Math.max(0, input.clients.length - shown.length),

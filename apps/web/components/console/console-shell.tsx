@@ -150,6 +150,7 @@ function ConsoleShellFrame({
               <Link key={item.id} href={item.href} className="orbit-pill" aria-current={active ? 'page' : undefined} title={item.tooltip}>
                 {active ? <Icon size={15} strokeWidth={1.8} aria-hidden="true" /> : null}
                 {item.label}
+                {pillCounts[item.id as keyof typeof pillCounts] ? <sup>{pillCounts[item.id as keyof typeof pillCounts]}</sup> : null}
               </Link>
             )
           })}

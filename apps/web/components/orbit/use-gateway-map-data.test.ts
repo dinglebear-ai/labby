@@ -17,13 +17,13 @@ test('servers join to usage by name and disabled servers count as offline', () =
   assert.equal('avgMs' in servers[1], false)
 })
 
-test('client rows fold into one node per identity, newest first', () => {
+test('client rows fold into one node per identity, newest first, counting sessions', () => {
   const nodes = clientNodes([
     { subject: 's', authorized_client_id: null, client_name: 'Claude Code', client_version: '2', transport: 'http', connected_at: '2026-01-01T00:00:00Z', last_seen_at: '2026-01-01T01:00:00Z', network_origin: '100.64.0.7' },
     { subject: 's', authorized_client_id: null, client_name: 'Claude Code', client_version: '2', transport: 'http', connected_at: '2026-01-01T00:00:00Z', last_seen_at: '2026-01-01T03:00:00Z', network_origin: '100.64.0.8' },
     { subject: 't', authorized_client_id: null, client_name: null, client_version: null, transport: 'stdio', connected_at: '2026-01-01T02:00:00Z' },
   ])
-  assert.deepEqual(nodes.map((node) => [node.name, node.lastSeenAt]), [['Claude Code', '2026-01-01T03:00:00Z'], ['Unknown client', '2026-01-01T02:00:00Z']])
+  assert.deepEqual(nodes.map((node) => [node.name, node.lastSeenAt, node.sessions]), [['Claude Code', '2026-01-01T03:00:00Z', 2], ['Unknown client', '2026-01-01T02:00:00Z', 1]])
 })
 
 test('slowest rows split into upstream and tool, dropping qualifiers', () => {
