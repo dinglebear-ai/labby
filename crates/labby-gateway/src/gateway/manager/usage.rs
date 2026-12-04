@@ -16,9 +16,10 @@ use crate::gateway::params::{
 };
 use crate::gateway::types::{
     GatewayUsageActorCount, GatewayUsageAttributionFilters, GatewayUsageCallView,
-    GatewayUsageCallsView, GatewayUsageClientEdge, GatewayUsageErrorCount, GatewayUsageFacets, GatewayUsageHourCount,
-    GatewayUsageLatencyStat, GatewayUsageMetricsView, GatewayUsageTimeBucket,
-    GatewayUsageToolCount, GatewayUsageToolFacet, GatewayUsageUpstreamCount,
+    GatewayUsageCallsView, GatewayUsageClientEdge, GatewayUsageErrorCount, GatewayUsageFacets,
+    GatewayUsageHourCount, GatewayUsageLatencyStat, GatewayUsageMetricsView,
+    GatewayUsageTimeBucket, GatewayUsageToolCount, GatewayUsageToolFacet,
+    GatewayUsageUpstreamCount,
 };
 
 impl GatewayManager {
@@ -134,6 +135,7 @@ impl GatewayManager {
                     calls: u.calls,
                     failed: u.failed,
                     avg_elapsed_ms: u.avg_elapsed_ms,
+                    p50_elapsed_ms: u.p50_elapsed_ms,
                 })
                 .collect(),
             hourly: metrics
@@ -187,7 +189,10 @@ impl GatewayManager {
                     })
                     .collect()
             }),
-            client_edges_truncated: metrics.client_edges.as_ref().map(|(_, truncated)| *truncated),
+            client_edges_truncated: metrics
+                .client_edges
+                .as_ref()
+                .map(|(_, truncated)| *truncated),
             client_edges: metrics.client_edges.map(|(edges, _)| {
                 edges
                     .into_iter()

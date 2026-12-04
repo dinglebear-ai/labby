@@ -339,7 +339,8 @@ fn open_connection(path: &Path) -> Result<Connection, ToolError> {
         .map_err(sqlite_error)?;
     if let Err(error) = migrate_v2(&conn)
         .and_then(|()| migrate_v3(&conn))
-        .and_then(|()| migrate_v4(&conn)) {
+        .and_then(|()| migrate_v4(&conn))
+    {
         drop(conn.execute_batch("ROLLBACK;"));
         return Err(error);
     }
@@ -457,8 +458,16 @@ fn read_attribution_columns(
         task_id: row.get(start + 6)?,
         harness_id: row.get(start + 7)?,
         upstream_subject_tag: row.get(start + 8)?,
-        network_origin: if with_origin { row.get(start + 9)? } else { None },
-        authorized_client_id: if with_origin { row.get(start + 10)? } else { None },
+        network_origin: if with_origin {
+            row.get(start + 9)?
+        } else {
+            None
+        },
+        authorized_client_id: if with_origin {
+            row.get(start + 10)?
+        } else {
+            None
+        },
     };
     Ok((value != Default::default()).then_some(value))
 }
@@ -781,7 +790,12 @@ impl UsageStore {
             let errors = errors_stmt.query_map(rusqlite::params_from_iter(bind.iter()), |row| Ok(super::query::UsageErrorCount { kind: row.get(0)?, calls: row.get(1)? })).map_err(sqlite_error)?.collect::<rusqlite::Result<Vec<_>>>().map_err(sqlite_error)?;
 
             let mut upstreams_stmt = conn.prepare(&format!("SELECT upstream_name, COUNT(*) AS calls, SUM(CASE WHEN outcome != 'ok' THEN 1 ELSE 0 END) AS failed, TOTAL(elapsed_ms) / COUNT(*) AS avg_elapsed_ms FROM upstream_calls {where_clause} GROUP BY upstream_name ORDER BY calls DESC, upstream_name ASC")).map_err(sqlite_error)?;
-            let upstreams = upstreams_stmt.query_map(rusqlite::params_from_iter(bind.iter()), |row| Ok(super::query::UsageUpstreamCount { upstream: row.get(0)?, calls: row.get(1)?, failed: row.get(2)?, avg_elapsed_ms: row.get(3)? })).map_err(sqlite_error)?.collect::<rusqlite::Result<Vec<_>>>().map_err(sqlite_error)?;
+            let upstreams = upstreams_stmt.query_map(rusqlite::params_from_iter(bind.iter()), |row| Ok(super::query::UsageUpstreamCount { upstream: row.get(0)?, calls: row.get(1)?, failed: row.get(2)?, avg_elapsed_ms: row.get(3)?, p50_elapsed_ms: 0 })).map_err(sqlite_error)?.collect::<rusqlite::Result<Vec<_>>>().map_err(sqlite_error)?;
+            // Per-upstream median with the window-wide nearest-rank rule:
+            // 1-based rank ceil(n * 50 / 100) inside each upstream's ordered calls.
+            let mut upstream_p50_stmt = conn.prepare(&format!("SELECT upstream_name, elapsed_ms FROM (SELECT upstream_name, elapsed_ms, ROW_NUMBER() OVER (PARTITION BY upstream_name ORDER BY elapsed_ms ASC) AS call_rank, COUNT(*) OVER (PARTITION BY upstream_name) AS upstream_calls_n FROM upstream_calls {where_clause}) WHERE call_rank = (upstream_calls_n * 50 + 99) / 100")).map_err(sqlite_error)?;
+            let upstream_p50: std::collections::HashMap<String, i64> = upstream_p50_stmt.query_map(rusqlite::params_from_iter(bind.iter()), |row| Ok((row.get(0)?, row.get(1)?))).map_err(sqlite_error)?.collect::<rusqlite::Result<_>>().map_err(sqlite_error)?;
+            let upstreams = upstreams.into_iter().map(|mut upstream| { upstream.p50_elapsed_ms = upstream_p50.get(&upstream.upstream).copied().unwrap_or_default(); upstream }).collect::<Vec<_>>();
 
             let client_edges = if query.include_client_edges {
                 // One bounded grouping inside the same read transaction, under the
@@ -1422,7 +1436,10 @@ mod tests {
             .unwrap();
         let attribution = rows[0].attribution.as_ref().unwrap();
         assert_eq!(attribution.network_origin.as_deref(), Some("100.64.0.7"));
-        assert_eq!(attribution.authorized_client_id.as_deref(), Some("oauth-client"));
+        assert_eq!(
+            attribution.authorized_client_id.as_deref(),
+            Some("oauth-client")
+        );
     }
 
     #[tokio::test]
@@ -1983,7 +2000,11 @@ mod tests {
 
         let dir = tempfile::tempdir().unwrap();
         let store = UsageStore::open(dir.path().join("usage.db")).await.unwrap();
-        for (ts, upstream, elapsed) in [(1_000, "github", 100), (1_001, "github", 300), (1_002, "linear", 50)] {
+        for (ts, upstream, elapsed) in [
+            (1_000, "github", 100),
+            (1_001, "github", 300),
+            (1_002, "linear", 50),
+        ] {
             let mut record = sample_record(ts);
             record.upstream_name = upstream.to_string();
             record.elapsed_ms = elapsed;
@@ -1991,14 +2012,63 @@ mod tests {
         }
 
         let metrics = store.metrics(UsageMetricsQuery::default()).await.unwrap();
-        let github = metrics.upstreams.iter().find(|u| u.upstream == "github").unwrap();
-        let linear = metrics.upstreams.iter().find(|u| u.upstream == "linear").unwrap();
+        let github = metrics
+            .upstreams
+            .iter()
+            .find(|u| u.upstream == "github")
+            .unwrap();
+        let linear = metrics
+            .upstreams
+            .iter()
+            .find(|u| u.upstream == "linear")
+            .unwrap();
         assert_eq!(github.calls, 2);
         assert!((github.avg_elapsed_ms - 200.0).abs() < f64::EPSILON);
         assert!((linear.avg_elapsed_ms - 50.0).abs() < f64::EPSILON);
     }
 
-    fn edge_record(ts: i64, upstream: &str, origin: &str, elapsed: i64, outcome: &str) -> UpstreamCallRecord {
+    #[tokio::test]
+    async fn metrics_upstreams_report_median_elapsed_ms() {
+        use super::super::query::UsageMetricsQuery;
+
+        let dir = tempfile::tempdir().unwrap();
+        let store = UsageStore::open(dir.path().join("usage.db")).await.unwrap();
+        for (ts, upstream, elapsed) in [
+            (1_000, "github", 1_000),
+            (1_001, "github", 10),
+            (1_002, "github", 30),
+            (1_003, "github", 20),
+            (1_004, "linear", 50),
+        ] {
+            let mut record = sample_record(ts);
+            record.upstream_name = upstream.to_string();
+            record.elapsed_ms = elapsed;
+            store.record_call(record).await.unwrap();
+        }
+
+        let metrics = store.metrics(UsageMetricsQuery::default()).await.unwrap();
+        let github = metrics
+            .upstreams
+            .iter()
+            .find(|u| u.upstream == "github")
+            .unwrap();
+        let linear = metrics
+            .upstreams
+            .iter()
+            .find(|u| u.upstream == "linear")
+            .unwrap();
+        // Same nearest-rank rule as the window-wide p50: ceil(n * 0.5).
+        assert_eq!(github.p50_elapsed_ms, 20);
+        assert_eq!(linear.p50_elapsed_ms, 50);
+    }
+
+    fn edge_record(
+        ts: i64,
+        upstream: &str,
+        origin: &str,
+        elapsed: i64,
+        outcome: &str,
+    ) -> UpstreamCallRecord {
         let mut record = sample_record(ts);
         record.upstream_name = upstream.to_string();
         record.elapsed_ms = elapsed;
@@ -2018,7 +2088,10 @@ mod tests {
         use super::super::query::UsageMetricsQuery;
         let dir = tempfile::tempdir().unwrap();
         let store = UsageStore::open(dir.path().join("usage.db")).await.unwrap();
-        store.record_call(edge_record(1_000, "github", "100.64.0.7", 10, "ok")).await.unwrap();
+        store
+            .record_call(edge_record(1_000, "github", "100.64.0.7", 10, "ok"))
+            .await
+            .unwrap();
         let metrics = store.metrics(UsageMetricsQuery::default()).await.unwrap();
         assert_eq!(metrics.client_edges, None);
     }
@@ -2036,7 +2109,10 @@ mod tests {
             store.record_call(record).await.unwrap();
         }
         let metrics = store
-            .metrics(UsageMetricsQuery { include_client_edges: true, ..Default::default() })
+            .metrics(UsageMetricsQuery {
+                include_client_edges: true,
+                ..Default::default()
+            })
             .await
             .unwrap();
         let (edges, truncated) = metrics.client_edges.unwrap();
@@ -2057,8 +2133,14 @@ mod tests {
         use super::super::query::UsageMetricsQuery;
         let dir = tempfile::tempdir().unwrap();
         let store = UsageStore::open(dir.path().join("usage.db")).await.unwrap();
-        store.record_call(edge_record(1_000, "github", "100.64.0.7", 10, "ok")).await.unwrap();
-        store.record_call(edge_record(1_001, "linear", "100.64.0.7", 10, "ok")).await.unwrap();
+        store
+            .record_call(edge_record(1_000, "github", "100.64.0.7", 10, "ok"))
+            .await
+            .unwrap();
+        store
+            .record_call(edge_record(1_001, "linear", "100.64.0.7", 10, "ok"))
+            .await
+            .unwrap();
         let metrics = store
             .metrics(UsageMetricsQuery {
                 include_client_edges: true,
@@ -2080,12 +2162,21 @@ mod tests {
         for index in 0..=MAX_CLIENT_EDGES {
             let upstream = format!("server-{index}");
             store
-                .record_call(edge_record(1_000 + index as i64, &upstream, "100.64.0.7", 10, "ok"))
+                .record_call(edge_record(
+                    1_000 + index as i64,
+                    &upstream,
+                    "100.64.0.7",
+                    10,
+                    "ok",
+                ))
                 .await
                 .unwrap();
         }
         let metrics = store
-            .metrics(UsageMetricsQuery { include_client_edges: true, ..Default::default() })
+            .metrics(UsageMetricsQuery {
+                include_client_edges: true,
+                ..Default::default()
+            })
             .await
             .unwrap();
         let (edges, truncated) = metrics.client_edges.unwrap();

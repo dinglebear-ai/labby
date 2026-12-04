@@ -100,7 +100,7 @@ export interface GatewayUsageMetrics {
     avg_elapsed_ms: number
   }>
   errors: Array<{ kind: string; calls: number }>
-  upstreams: Array<{ upstream: string; calls: number; failed: number; avg_elapsed_ms?: number }>
+  upstreams: Array<{ upstream: string; calls: number; failed: number; avg_elapsed_ms?: number; p50_elapsed_ms?: number }>
   /** Present only when `include_client_edges` was requested. */
   client_edges?: Array<{
     inbound_actor: string | null
@@ -218,6 +218,7 @@ export function aggregateGatewayUsage(
     calls: upstream.calls,
     failed: upstream.failed,
     ...(typeof upstream.avg_elapsed_ms === 'number' ? { avgMs: Math.round(upstream.avg_elapsed_ms) } : {}),
+    ...(typeof upstream.p50_elapsed_ms === 'number' ? { p50Ms: upstream.p50_elapsed_ms } : {}),
   }))
   const slowest: LatencyStat[] = summary.slowest_tools.map((tool) => ({
     // Drill-down identity stays the stable upstream::tool target even when the

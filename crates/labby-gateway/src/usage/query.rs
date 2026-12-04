@@ -114,6 +114,8 @@ pub struct UsageUpstreamCount {
     pub failed: i64,
     /// Mean `elapsed_ms` over this upstream's calls in the window.
     pub avg_elapsed_ms: f64,
+    /// Nearest-rank median `elapsed_ms` over this upstream's calls in the window.
+    pub p50_elapsed_ms: i64,
 }
 
 /// One (client identity, network origin, upstream) aggregate in the window.

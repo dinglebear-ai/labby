@@ -195,3 +195,10 @@ test('maps upstream avg_elapsed_ms to avgMs and omits it when absent', () => {
   assert.deepEqual(withoutAvg.upstreams, [{ name: 'github', calls: 2, failed: 0 }])
   assert.equal('avgMs' in withoutAvg.upstreams[0], false)
 })
+
+test('maps upstream p50_elapsed_ms to p50Ms and omits it when an older gateway leaves it out', () => {
+  const withP50 = aggregateGatewayUsage('1h', 1_800_000_000_000, summary({ upstreams: [{ upstream: 'github', calls: 4, failed: 0, avg_elapsed_ms: 265, p50_elapsed_ms: 20 }] }))
+  assert.deepEqual(withP50.upstreams, [{ name: 'github', calls: 4, failed: 0, avgMs: 265, p50Ms: 20 }])
+  const withoutP50 = aggregateGatewayUsage('1h', 1_800_000_000_000, summary({ upstreams: [{ upstream: 'github', calls: 4, failed: 0, avg_elapsed_ms: 265 }] }))
+  assert.equal('p50Ms' in withoutP50.upstreams[0], false)
+})

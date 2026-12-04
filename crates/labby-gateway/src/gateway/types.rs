@@ -413,6 +413,9 @@ pub struct GatewayUsageUpstreamCount {
     /// Mean latency of this upstream's calls in the window, in milliseconds.
     #[serde(default)]
     pub avg_elapsed_ms: f64,
+    /// Median latency of this upstream's calls in the window, in milliseconds.
+    #[serde(default)]
+    pub p50_elapsed_ms: i64,
 }
 
 #[derive(Debug, Clone, Serialize, JsonSchema, Deserialize, PartialEq)]

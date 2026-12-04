@@ -251,6 +251,8 @@ export interface UpstreamUsage {
   failed: number
   /** Mean latency of this upstream's calls in the window; absent when the backend omits it. */
   avgMs?: number
+  /** Median latency of this upstream's calls in the window; absent from older gateways. */
+  p50Ms?: number
 }
 
 export interface HourBucket {

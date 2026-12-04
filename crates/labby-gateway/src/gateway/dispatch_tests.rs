@@ -627,7 +627,10 @@ async fn gateway_usage_metrics_returns_client_edges_only_when_requested() {
     .expect("dispatch succeeds");
     assert_eq!(with_edges["client_edges_truncated"], false);
     assert_eq!(with_edges["client_edges"][0]["upstream"], "github");
-    assert_eq!(with_edges["client_edges"][0]["network_origin"], "100.64.0.7");
+    assert_eq!(
+        with_edges["client_edges"][0]["network_origin"],
+        "100.64.0.7"
+    );
     assert_eq!(with_edges["client_edges"][0]["calls"], 1);
 
     let action = ACTIONS

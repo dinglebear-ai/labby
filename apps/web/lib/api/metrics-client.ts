@@ -391,17 +391,20 @@ function aggregateDashboard(
     .slice(0, 5)
 
   // Upstreams.
-  const upstreamMap = new Map<string, { calls: number; failed: number; elapsed: number }>()
+  const upstreamMap = new Map<string, { calls: number; failed: number; elapsed: number; samples: number[] }>()
   for (const r of stream) {
     const name = TOOL_UPSTREAM[r.tool] ?? r.tool
-    const e = upstreamMap.get(name) ?? { calls: 0, failed: 0, elapsed: 0 }
+    const e = upstreamMap.get(name) ?? { calls: 0, failed: 0, elapsed: 0, samples: [] }
     e.calls += 1
     e.elapsed += r.elapsed_ms
+    e.samples.push(r.elapsed_ms)
     if (r.outcome === 'failed') e.failed += 1
     upstreamMap.set(name, e)
   }
+  // Nearest-rank median, the rule the gateway uses for p50_elapsed_ms.
+  const median = (samples: number[]) => [...samples].sort((a, b) => a - b)[Math.ceil(samples.length / 2) - 1]
   const upstreams = [...upstreamMap.entries()]
-    .map(([name, v]) => ({ name, calls: v.calls, failed: v.failed, avgMs: Math.round(v.elapsed / v.calls) }))
+    .map(([name, v]) => ({ name, calls: v.calls, failed: v.failed, avgMs: Math.round(v.elapsed / v.calls), p50Ms: median(v.samples) }))
     .sort((a, b) => b.calls - a.calls)
 
   // Throughput + hourly rhythm.

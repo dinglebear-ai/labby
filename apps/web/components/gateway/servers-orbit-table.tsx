@@ -35,7 +35,7 @@ type CleanupSummary = { preview?: { label: string; occurredAt: string }; cleanup
 
 /**
  * The Servers table from the Orbit prototype: name, transport, status, tools
- * exposed of discovered, calls over the last hour, average latency and process
+ * exposed of discovered, calls over the last hour, median latency and process
  * age. Rows open the server; the trailing menu keeps every row action of the
  * detailed table, with the same disable and remove confirmations.
  */
@@ -89,7 +89,7 @@ export function ServersOrbitTable({
         <span className="orbit-muted">{row.usage?.calls ?? 0}</span>
       </span>
     ) },
-    { id: 'latency', label: 'Avg', width: '.7fr', render: (row) => (typeof row.usage?.avgMs === 'number' ? formatMs(row.usage.avgMs) : <span className="orbit-muted">—</span>) },
+    { id: 'latency', label: 'p50', width: '.7fr', render: (row) => (row.usage?.calls && typeof row.usage.p50Ms === 'number' ? formatMs(row.usage.p50Ms) : <span className="orbit-muted">—</span>) },
     { id: 'age', label: 'Up', width: '.7fr', render: (row) => (typeof row.gateway.status?.age_seconds === 'number' ? connectionAge(row.gateway.status.age_seconds) : <span className="orbit-muted">—</span>) },
   ]
 
