@@ -114,8 +114,8 @@ export function AccountMenu({ placement = 'sidebar' }: { placement?: 'sidebar' |
           data-anim="menu"
           style={{
             position: 'fixed',
-            top: placement === 'topbar' ? 48 : undefined,
-            right: placement === 'topbar' ? 12 : undefined,
+            top: placement === 'topbar' ? 76 : undefined,
+            right: placement === 'topbar' ? 24 : undefined,
             bottom: placement === 'sidebar' ? 64 : undefined,
             left: placement === 'sidebar' ? 10 : undefined,
             width: 236,

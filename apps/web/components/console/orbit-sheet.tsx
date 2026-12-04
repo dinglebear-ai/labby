@@ -1,0 +1,84 @@
+'use client'
+
+import * as React from 'react'
+import Link from 'next/link'
+import { usePathname } from 'next/navigation'
+import { X } from 'lucide-react'
+
+import { CapabilityHealthBanner } from '@/components/console/capability-health-banner'
+import { useConsoleShell } from '@/components/console/console-shell-context'
+import { isNavItemActive, type ConsoleSpace } from '@/components/console/nav-model'
+
+/** Right edge of the sheet and inspector while Phoenix is docked on the right. */
+export const PHOENIX_DOCKED_RIGHT = 'calc(min(420px, 36vw) + 24px)'
+
+/**
+ * The glass sheet every page renders in. Its header carries the space, the
+ * space's page pills and the AppHeader crumb/action slots; the body is the
+ * console's single scroll container and `main` landmark.
+ */
+export function OrbitSheet({
+  space,
+  title,
+  children,
+}: {
+  space: ConsoleSpace | null
+  title: string
+  children: React.ReactNode
+}) {
+  const pathname = usePathname() ?? '/'
+  const { setCrumbSlot, setActionSlot, setSheetOpen, mapAvailable, phoenixDocked } = useConsoleShell()
+  const Icon = space?.icon
+
+  return (
+    <section
+      data-orbit-sheet
+      aria-label={space?.label ?? title}
+      className="orbit-glass orbit-sheet"
+      style={{ right: phoenixDocked ? PHOENIX_DOCKED_RIGHT : undefined }}
+    >
+      <header data-topbar="1" data-sheet-head className="orbit-sheet-head">
+        <span className="orbit-sheet-title">
+          {Icon ? <Icon size={16} strokeWidth={1.8} aria-hidden="true" style={{ color: 'var(--aurora-accent-strong)' }} /> : null}
+          {space?.label ?? title}
+        </span>
+        {space && space.items.length > 1 ? (
+          <nav aria-label={`${space.label} pages`} className="orbit-pills">
+            {space.items.map((item) => {
+              const active = isNavItemActive(item.href, pathname)
+              return (
+                <Link
+                  key={item.id}
+                  href={item.href}
+                  className="orbit-pill"
+                  aria-current={active ? 'page' : undefined}
+                  title={item.tooltip}
+                >
+                  {item.label}
+                </Link>
+              )
+            })}
+          </nav>
+        ) : null}
+        <div ref={setCrumbSlot} data-crumb-slot className="orbit-crumbs" />
+        <div style={{ flex: 1 }} />
+        <div ref={setActionSlot} data-actioncluster="1" className="empty:!hidden" style={{ flexShrink: 0, display: 'flex', alignItems: 'center', gap: 5 }} />
+        {mapAvailable ? (
+          <button
+            type="button"
+            className="orbit-icon-btn"
+            aria-label="Back to the map"
+            title="Back to the map — Esc"
+            onClick={() => setSheetOpen(false)}
+          >
+            <X size={16} strokeWidth={1.8} aria-hidden="true" />
+          </button>
+        ) : null}
+      </header>
+      <main data-main-scroll="1" className="orbit-sheet-body">
+        <CapabilityHealthBanner />
+        {children}
+      </main>
+    </section>
+  )
+}

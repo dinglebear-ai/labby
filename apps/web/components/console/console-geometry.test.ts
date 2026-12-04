@@ -2,32 +2,52 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 
-test('console matches reference rail widths and centers global search without overlap', () => {
-  const sidebar = readFileSync(new URL('./console-sidebar.tsx', import.meta.url), 'utf8')
-  assert.match(sidebar, /SIDEBAR_WIDTH_EXPANDED = '224px'/)
-  assert.match(sidebar, /SIDEBAR_WIDTH_COLLAPSED = '58px'/)
-  const shellContext = readFileSync(new URL('./console-shell-context.tsx', import.meta.url), 'utf8')
-  assert.match(shellContext, /useState\(true\)/)
-  assert.match(shellContext, /saved === null \? true : saved === '1'/)
+const css = readFileSync(new URL('../../app/globals.css', import.meta.url), 'utf8')
+
+function rule(selector: string): string {
+  const start = css.indexOf(`\n${selector} {`)
+  assert.ok(start !== -1, `${selector} rule exists`)
+  return css.slice(start, css.indexOf('}', start))
+}
+
+test('the sheet floats between the chrome and the dock with token radii', () => {
+  const sheet = rule('.orbit-sheet')
+  assert.match(sheet, /top: 84px;/)
+  assert.match(sheet, /bottom: 96px;/)
+  assert.match(sheet, /left: 24px;/)
+  assert.match(sheet, /right: 24px;/)
+  assert.match(sheet, /border-radius: var\(--radius-3\);/)
+  assert.match(sheet, /transition: right 500ms var\(--motion-ease-out\)/)
+  const sheetSource = readFileSync(new URL('./orbit-sheet.tsx', import.meta.url), 'utf8')
+  assert.match(sheetSource, /PHOENIX_DOCKED_RIGHT = 'calc\(min\(420px, 36vw\) \+ 24px\)'/)
+})
+
+test('the dock is centred above the bottom edge with 44px buttons', () => {
+  const dock = rule('.orbit-dock')
+  assert.match(dock, /bottom: 24px;/)
+  assert.match(dock, /transform: translateX\(-50%\);/)
+  assert.match(dock, /border-radius: var\(--radius-2\);/)
+  assert.match(dock, /z-index: var\(--z-popover\);/)
+  const button = rule('.orbit-dock-btn')
+  assert.match(button, /height: 44px;/)
+  assert.match(button, /min-width: 44px;/)
+})
+
+test('the command pill is centred by equal rails and opens the palette', () => {
+  const chrome = rule('.orbit-chrome')
+  assert.match(chrome, /grid-template-columns: minmax\(0, 1fr\) auto minmax\(0, 1fr\);/)
+  assert.match(rule('.orbit-command'), /height: 46px;/)
   const topbar = readFileSync(new URL('./console-topbar.tsx', import.meta.url), 'utf8')
-  const search = topbar.slice(topbar.indexOf('data-searchbar="1"'), topbar.indexOf('data-topbar-rail="right"'))
-  assert.match(search, /flex: '0 1 auto'/)
-  // The pill is centred by two equal-basis rails, in flow: an absolutely
-  // positioned pill let a wide status/action cluster slide underneath it.
-  assert.doesNotMatch(search, /position: 'absolute'/)
-  assert.doesNotMatch(search, /translateX\(-50%\)/)
-  const left = topbar.indexOf('data-topbar-rail="left"')
+  const left = topbar.indexOf('data-chrome-rail="left"')
   const pill = topbar.indexOf('data-searchbar="1"')
-  const right = topbar.indexOf('data-topbar-rail="right"')
-  assert.ok(left !== -1 && left < pill && pill < right, 'search pill sits between the two rails')
-  for (const rail of ['left', 'right']) {
-    const start = topbar.indexOf(`data-topbar-rail="${rail}"`)
-    assert.match(topbar.slice(start, start + 200), /flex: '1 1 0'/)
-  }
-  const rightRail = topbar.slice(right)
-  assert.match(rightRail, /ref={setActionSlot}/)
-  assert.match(rightRail, /<ConsoleStatusStrip/)
-  assert.match(search, /data-search-shortcut="1"/)
-  assert.doesNotMatch(search, /Notifications|<Bell/)
-  assert.match(search, /onClick={openPalette}/)
+  const right = topbar.indexOf('data-chrome-rail="right"')
+  assert.ok(left !== -1 && left < pill && pill < right, 'command pill sits between the two rails')
+  assert.match(topbar.slice(pill, right), /onClick={openPalette}/)
+  assert.match(topbar.slice(right), /<ConsoleStatusStrip/)
+})
+
+test('no sidebar geometry or persisted rail state survives', () => {
+  const shellContext = readFileSync(new URL('./console-shell-context.tsx', import.meta.url), 'utf8')
+  assert.doesNotMatch(shellContext, /labby-sidebar-collapsed/)
+  assert.doesNotMatch(css, /SIDEBAR_WIDTH|aside\[data-console-sidebar\]/)
 })

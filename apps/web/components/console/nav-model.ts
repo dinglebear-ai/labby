@@ -33,8 +33,6 @@ export type ConsoleNavItem = {
   label: string
   href: string
   icon: LucideIcon
-  /** Accelerator of the item's flat position; only the legacy sidebar reads it. */
-  kbd: string
   tooltip: string
   /** Sub-label rendered under the label while the item is the active route. */
   contextLine?: string
@@ -51,13 +49,7 @@ export type ConsoleSpace = {
   items: ConsoleNavItem[]
 }
 
-export type ConsoleNavSection = {
-  id: string
-  label: string
-  items: ConsoleNavItem[]
-}
-
-type ConsoleNavItemSource = Omit<ConsoleNavItem, 'kbd' | 'tooltip'> & {
+type ConsoleNavItemSource = Omit<ConsoleNavItem, 'tooltip'> & {
   /** Text appended after the label in the tooltip, e.g. "upstream MCP servers". */
   tooltipDetail?: string
 }
@@ -191,40 +183,23 @@ const CONSOLE_SPACE_SOURCE: ConsoleSpaceSource[] = [
   },
 ]
 
-let flatIndex = 0
 export const consoleSpaces: ConsoleSpace[] = CONSOLE_SPACE_SOURCE.map((space) => ({
   id: space.id,
   label: space.label,
   icon: space.icon,
   key: space.key,
-  items: space.items.map((item) => {
-    flatIndex += 1
-    return {
-      id: item.id,
-      label: item.label,
-      href: item.href,
-      icon: item.icon,
-      capability: item.capability,
-      contextLine: item.contextLine,
-      kbd: `⌘${flatIndex}`,
-      tooltip: item.tooltipDetail ? `${item.label} · ${item.tooltipDetail}` : item.label,
-    }
-  }),
+  items: space.items.map((item) => ({
+    id: item.id,
+    label: item.label,
+    href: item.href,
+    icon: item.icon,
+    capability: item.capability,
+    contextLine: item.contextLine,
+    tooltip: item.tooltipDetail ? `${item.label} · ${item.tooltipDetail}` : item.label,
+  })),
 }))
 
 export const consoleNavItems: ConsoleNavItem[] = consoleSpaces.flatMap((space) => space.items)
-
-/** Legacy section view for the sidebar, removed together with it. */
-export const consoleNavSections: ConsoleNavSection[] = consoleSpaces.map((space) => ({
-  id: space.id,
-  label: space.label,
-  items: space.items,
-}))
-
-/** Legacy filtered sections for the sidebar, removed together with it. */
-export function capabilityAwareNavSections(capabilities: readonly string[], stashSupported = true): ConsoleNavSection[] {
-  return visibleSpaces(capabilities, stashSupported, false).map((space) => ({ id: space.id, label: space.label, items: space.items }))
-}
 
 /**
  * Spaces the caller may open. Mock data shows everything unfiltered, as the

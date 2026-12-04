@@ -2,22 +2,35 @@
 
 import * as React from 'react'
 import dynamic from 'next/dynamic'
+import { usePathname } from 'next/navigation'
 
 import { ConsoleShellProvider, useConsoleShell } from '@/components/console/console-shell-context'
-import { ConsoleSidebar } from '@/components/console/console-sidebar'
 import { ConsoleTopbar } from '@/components/console/console-topbar'
-import { CapabilityHealthBanner } from '@/components/console/capability-health-banner'
+import { ORBIT_DOCK_TOOLS, OrbitDock } from '@/components/console/orbit-dock'
+import { OrbitSheet, PHOENIX_DOCKED_RIGHT } from '@/components/console/orbit-sheet'
+import { consoleSpaces, spaceForPath, visibleSpaces } from '@/components/console/nav-model'
+import { useStashSupported } from '@/components/console/use-stash-supported'
+import { useBrowserSession } from '@/lib/auth/session'
 
 const ConsoleGlobalTools = dynamic(
   () => import('@/components/console/console-global-tools').then((module) => module.ConsoleGlobalTools),
   { ssr: false },
 )
 
+/** Sheet titles for routes that belong to no space. */
+const SPACELESS_TITLES: ReadonlyArray<readonly [prefix: string, title: string]> = [
+  ['/settings', 'Settings'],
+  ['/docs', 'Docs'],
+  ['/design-system', 'Design system'],
+]
+
+function spacelessTitle(pathname: string): string {
+  return SPACELESS_TITLES.find(([prefix]) => pathname === prefix || pathname.startsWith(`${prefix}/`))?.[1] ?? 'Labby'
+}
+
 /**
- * The Gateway Console frame: a full-viewport flex row of sidebar + main column,
- * where the main column owns the page's aurora wash, the single topbar, and the
- * only vertical scroll container. Screens render inside the scroll body and are
- * centred on the mock's 1740px measure.
+ * The Orbit console frame: floating chrome and a bottom dock over the
+ * backdrop, with every page rendered inside one glass sheet.
  */
 export function ConsoleShell({
   children,
@@ -36,64 +49,49 @@ function ConsoleShellFrame({
 }: {
   children: React.ReactNode
 }) {
-  const { phoenixDocked } = useConsoleShell()
+  const pathname = usePathname() ?? '/'
+  const session = useBrowserSession()
+  const authority = session.status === 'authenticated' ? session.authority : undefined
+  const mock = process.env.NEXT_PUBLIC_MOCK_DATA === 'true'
+  const stashSupported = useStashSupported(authority)
+  const { phoenixDocked, sheetOpen, inspector } = useConsoleShell()
+
+  const spaces = React.useMemo(
+    () => visibleSpaces(authority?.capabilities ?? [], stashSupported, mock),
+    [authority?.capabilities, stashSupported, mock],
+  )
+  const activeSpaceId = spaceForPath(pathname)
+  const activeSpace = consoleSpaces.find((space) => space.id === activeSpaceId) ?? null
+  const sheetSpace = activeSpace ? spaces.find((space) => space.id === activeSpace.id) ?? activeSpace : null
+  const tools = mock || authority?.capabilities.includes('platform.manage') ? ORBIT_DOCK_TOOLS : []
 
   return (
-      <div
-        className="console-root"
-        data-screen-label="Gateway Console"
-        style={{
-          display: 'flex',
-          height: '100vh',
-          overflow: 'hidden',
-          background: 'var(--aurora-page-bg)',
-          color: 'var(--aurora-text-primary)',
-          fontFamily: 'var(--font-sans)',
-          fontSize: 14,
-        }}
-      >
-        <ConsoleSidebar />
+    <div
+      className="console-root orbit-root"
+      data-screen-label="Gateway Console"
+      data-phoenix-docked={phoenixDocked ? 'right' : 'float'}
+    >
+      <ConsoleTopbar />
 
-        <div
-          data-console-main-column="1"
-          data-phoenix-docked={phoenixDocked ? 'right' : 'float'}
-          style={{
-            flex: 1,
-            minWidth: 0,
-            display: 'flex',
-            flexDirection: 'column',
-            background:
-              'radial-gradient(circle at 12% -4%, rgba(41,182,246,0.09), transparent 30%), radial-gradient(circle at 88% -6%, rgba(103,203,250,0.06), transparent 24%), var(--aurora-page-bg)',
-          }}
+      {sheetOpen ? (
+        <OrbitSheet space={sheetSpace} title={spacelessTitle(pathname)}>
+          {children}
+        </OrbitSheet>
+      ) : null}
+
+      {inspector ? (
+        <aside
+          data-orbit-inspector
+          aria-label="Inspector"
+          className="orbit-glass orbit-inspector"
+          style={{ right: phoenixDocked ? PHOENIX_DOCKED_RIGHT : undefined }}
         >
-          <ConsoleTopbar />
+          {inspector}
+        </aside>
+      ) : null}
 
-          <main style={{ flex: 1, overflowY: 'auto', overflowX: 'hidden', minHeight: 0 }}>
-            <div
-              data-main-scroll="1"
-              style={{
-                width: '100%',
-                maxWidth: 'none',
-                margin: 0,
-                padding: '12px 22px 40px 11px',
-                display: 'flex',
-                flexDirection: 'column',
-                gap: 16,
-              }}
-            >
-              <CapabilityHealthBanner />
-              {children}
-            </div>
-          </main>
-          <ConsoleGlobalTools />
-        </div>
-        {phoenixDocked ? (
-          <div
-            aria-hidden="true"
-            data-phoenix-dock-spacer="right"
-            className="hidden w-[min(420px,36vw)] shrink-0 sm:block"
-          />
-        ) : null}
-      </div>
+      <OrbitDock spaces={spaces} activeSpace={activeSpaceId} tools={tools} />
+      <ConsoleGlobalTools />
+    </div>
   )
 }
