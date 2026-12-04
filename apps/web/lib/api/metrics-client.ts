@@ -26,6 +26,7 @@ import type {
   AgentDetail,
   AgentUsageEntry,
   CallSurface,
+  ClientEdge,
   DashboardMetrics,
   MetricsBucket,
   MetricsWindow,
@@ -689,6 +690,63 @@ function mockConnectedClients(now: number): ConnectedClient[] {
 export async function fetchConnectedClients(signal?: AbortSignal): Promise<ConnectedClient[]> {
   if (USE_MOCK_DATA) return mockConnectedClients(Date.now())
   return postGatewayUsageAction<ConnectedClient[]>('gateway.clients.list', {}, { signal })
+}
+
+/** Mock client edges derived from the mock call stream, keyed like the mock clients. */
+function mockClientEdges(window: MetricsWindow, now: number): ClientEdge[] {
+  const agents = new Map(MOCK_AGENTS.map((agent) => [agent.id, agent]))
+  const edges = new Map<string, ClientEdge & { elapsed: number }>()
+  for (const record of buildCallStream(window, now)) {
+    const agent = agents.get(record.agent_id)
+    if (!agent || agent.kind !== 'agent') continue
+    const upstream = TOOL_UPSTREAM[record.tool] ?? record.tool
+    const key = `${agent.id}|${record.ip}|${upstream}`
+    const edge = edges.get(key) ?? {
+      inboundActor: `sub:${agent.id}`,
+      clientName: agent.label,
+      clientVersion: '1.0.0',
+      networkOrigin: record.ip,
+      upstream,
+      calls: 0,
+      failed: 0,
+      avgMs: 0,
+      elapsed: 0,
+    }
+    edge.calls += 1
+    edge.elapsed += record.elapsed_ms
+    if (record.outcome === 'failed') edge.failed += 1
+    edges.set(key, edge)
+  }
+  return [...edges.values()]
+    .map(({ elapsed, ...edge }) => ({ ...edge, avgMs: Math.round(elapsed / edge.calls) }))
+    .sort((a, b) => b.calls - a.calls)
+}
+
+/** Calls grouped by client identity, network origin and upstream (busiest first, at most 500). */
+export async function fetchClientEdges(window: MetricsWindow, signal?: AbortSignal, now = Date.now()): Promise<{ edges: ClientEdge[]; truncated: boolean }> {
+  if (USE_MOCK_DATA) return { edges: mockClientEdges(window, now), truncated: false }
+  const bounds = usageTimeBounds(window, now)
+  const result = await postGatewayUsageAction<GatewayUsageMetrics>(
+    'gateway.usage.metrics',
+    { since_unix: bounds.since_unix, until_unix: bounds.until_unix, include_client_edges: true },
+    { signal },
+  )
+  const optional = (value: string | null | undefined) => value ?? undefined
+  return {
+    edges: (result.client_edges ?? []).map((edge) => ({
+      inboundActor: optional(edge.inbound_actor),
+      clientName: optional(edge.client_name),
+      clientVersion: optional(edge.client_version),
+      authorizedClientId: optional(edge.authorized_client_id),
+      networkOrigin: optional(edge.network_origin),
+      agentId: optional(edge.agent_id),
+      upstream: edge.upstream,
+      calls: edge.calls,
+      failed: edge.failed,
+      avgMs: Math.round(edge.avg_elapsed_ms),
+    })),
+    truncated: Boolean(result.client_edges_truncated),
+  }
 }
 
 export async function fetchDashboardChangeToken(

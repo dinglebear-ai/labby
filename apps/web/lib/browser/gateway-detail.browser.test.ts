@@ -344,6 +344,14 @@ test('gateway list stays compact without horizontal overflow in mock preview', {
   if (process.env.LABBY_UI_SCREENSHOT_DIR) await page.screenshot({ path: path.join(process.env.LABBY_UI_SCREENSHOT_DIR, 'labby-gateway-polish-mobile.png') })
   await page.setViewportSize({ width: 1360, height: 960 })
   await page.goto(`${baseUrl}/`, { waitUntil: 'networkidle' })
+  // Home on desktop shows the live map behind a closed sheet, and ?map=fleet its fleet mode.
+  await assert.doesNotReject(() => page.locator('[data-orbit-map="gateway"] [data-server]').first().waitFor())
+  await page.getByRole('group', { name: 'Map mode' }).getByRole('button', { name: 'Fleet' }).click()
+  await page.waitForURL(/\?map=fleet/)
+  await assert.doesNotReject(() => page.locator('[data-orbit-map="fleet"] [data-device]').first().waitFor())
+  await assert.doesNotReject(() => page.locator('[data-orbit-map="fleet"] [data-agent]').first().waitFor())
+  if (process.env.LABBY_UI_SCREENSHOT_DIR) await page.screenshot({ path: path.join(process.env.LABBY_UI_SCREENSHOT_DIR, 'labby-fleet-map.png') })
+  await page.goto(`${baseUrl}/`, { waitUntil: 'networkidle' })
   for (const theme of ['dark', 'light']) {
     await page.evaluate((value) => { document.documentElement.classList.remove('dark', 'light'); document.documentElement.classList.add(value) }, theme)
     if (process.env.LABBY_UI_SCREENSHOT_DIR) await page.screenshot({ path: path.join(process.env.LABBY_UI_SCREENSHOT_DIR, `labby-overview-polish-${theme}.png`) })

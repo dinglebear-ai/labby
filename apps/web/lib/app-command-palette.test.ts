@@ -326,3 +326,8 @@ test('togglePaletteFilter flips membership without mutating the input', () => {
     transport: [],
   })
 })
+
+test('the fleet map is a searchable destination', () => {
+  const state = buildAppCommandState('fleet')
+  assert.equal(state.groups[0]?.items[0]?.href, '/?map=fleet')
+})

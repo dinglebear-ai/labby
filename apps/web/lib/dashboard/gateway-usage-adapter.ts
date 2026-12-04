@@ -101,6 +101,20 @@ export interface GatewayUsageMetrics {
   }>
   errors: Array<{ kind: string; calls: number }>
   upstreams: Array<{ upstream: string; calls: number; failed: number; avg_elapsed_ms?: number }>
+  /** Present only when `include_client_edges` was requested. */
+  client_edges?: Array<{
+    inbound_actor: string | null
+    client_name: string | null
+    client_version: string | null
+    authorized_client_id: string | null
+    network_origin: string | null
+    agent_id: string | null
+    upstream: string
+    calls: number
+    failed: number
+    avg_elapsed_ms: number
+  }>
+  client_edges_truncated?: boolean
   hourly: Array<{ hour: number; calls: number }>
   timeseries: Array<{
     ts_unix: number

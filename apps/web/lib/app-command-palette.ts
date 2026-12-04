@@ -72,6 +72,18 @@ export const appCommandItems: AppCommandItem[] = [
     priority: 98,
   },
   {
+    id: 'destination-fleet-map',
+    kind: 'destination',
+    title: 'Fleet map',
+    description: 'See which devices and agents are calling which servers over the last hour.',
+    keywords: ['fleet', 'devices', 'device', 'agents', 'clients', 'map', 'who is calling'],
+    group: 'destinations',
+    icon: 'overview',
+    href: '/?map=fleet',
+    actionHint: 'Open',
+    priority: 97,
+  },
+  {
     id: 'destination-snippets',
     kind: 'destination',
     title: 'Snippets',
