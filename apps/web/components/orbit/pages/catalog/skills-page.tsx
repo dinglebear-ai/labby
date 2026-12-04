@@ -89,7 +89,7 @@ export function CatalogSkillsPage() {
           search={filter}
           onSearch={setFilter}
           placeholder="Filter skills"
-          chips={[{ id: 'all', label: 'All', count: items.length }, { id: 'active', label: 'Active', count: count('active') }, { id: 'update', label: 'Update', count: count('update') }]}
+          chips={[{ id: 'all', label: 'All', count: items.length }, { id: 'active', label: 'Installed', count: count('active') }, { id: 'update', label: 'Update', count: count('update') }]}
           active={chip}
           onChip={id => setChip(id as SkillChip)}
         />

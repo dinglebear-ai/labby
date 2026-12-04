@@ -16,6 +16,9 @@ import { OrbitShortcutsDialog } from '@/components/console/orbit-shortcuts-dialo
 import { OPEN_PHOENIX_EVENT } from '@/lib/command-palette-events'
 import { useBrowserSession } from '@/lib/auth/session'
 import { OrbitBackdrop } from '@/components/orbit/orbit-backdrop'
+import { activeSettingsPage, settingsPagesFor } from '@/components/orbit/pages/settings/settings-nav'
+import { Settings as SettingsIcon } from 'lucide-react'
+import type { ConsoleSpace } from '@/components/console/nav-model'
 import { useConsoleStatus } from '@/components/console/console-status-strip'
 
 /** The live map loads only where it shows, so its code never counts toward a route's initial JS. */
@@ -72,12 +75,24 @@ function ConsoleShellFrame({
   )
   const activeSpaceId = spaceForPath(pathname)
   const activeSpace = consoleSpaces.find((space) => space.id === activeSpaceId) ?? null
-  const sheetSpace = activeSpace ? spaces.find((space) => space.id === activeSpace.id) ?? activeSpace : null
+  const settingsPages = settingsPagesFor(session)
+  const settingsSpace: ConsoleSpace | null = pathname === '/settings' || pathname.startsWith('/settings/')
+    ? {
+        id: 'settings',
+        label: 'Settings',
+        icon: SettingsIcon,
+        key: ',',
+        items: settingsPages.filter((page) => !page.unlisted).map((page) => ({ id: page.id, label: page.label, href: page.href, icon: page.icon, tooltip: page.sub })),
+      }
+    : null
+  const sheetSpace = settingsSpace ?? (activeSpace ? spaces.find((space) => space.id === activeSpace.id) ?? activeSpace : null)
+  const activeSettingsId = settingsSpace ? activeSettingsPage(pathname, settingsPages)?.id : undefined
   const tools = mock || authority?.capabilities.includes('platform.manage') ? ORBIT_DOCK_TOOLS : []
   // One status poller for the whole chrome: the bell and the dock's attention dots.
   const status = useConsoleStatus(true)
   const attention = status.kind === 'ready' && ((status.attention?.length ?? 0) > 0 || (status.alerts?.length ?? 0) > 0)
   const pips = { home: attention, gateway: attention }
+  const pillCounts = { Attention: status.kind === 'ready' ? status.attention?.length ?? 0 : 0 }
 
   // One keydown listener for the dock, Phoenix, Logs, `?` and Esc. Bubble
   // phase, so a field, menu or dialog that handles a key first wins.
@@ -143,7 +158,7 @@ function ConsoleShellFrame({
       <ConsoleTopbar status={status} />
 
       {sheetOpen ? (
-        <OrbitSheet space={sheetSpace} title={spacelessTitle(pathname)}>
+        <OrbitSheet space={sheetSpace} title={spacelessTitle(pathname)} activeItemId={activeSettingsId} counts={pillCounts}>
           {children}
         </OrbitSheet>
       ) : null}

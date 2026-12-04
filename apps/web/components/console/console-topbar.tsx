@@ -8,6 +8,7 @@ import { ConsoleNotifications } from '@/components/console/console-notifications
 import { AccountMenu } from '@/components/console/account-menu'
 import { BrandMark } from '@/components/console/brand-mark'
 import { OPEN_COMMAND_PALETTE_EVENT } from '@/lib/command-palette-events'
+import { useCommandCatalog } from '@/lib/hooks/use-command-catalog'
 
 function isMacOS() {
   if (typeof navigator === 'undefined') return false
@@ -21,6 +22,9 @@ function isMacOS() {
  * live in the sheet header, not here.
  */
 export function ConsoleTopbar({ status }: { status: ConsoleStatusState }) {
+  // Shares the palette's cached catalog request, so the count costs no extra fetch.
+  const catalog = useCommandCatalog()
+  const actionCount = catalog.data.reduce((sum, service) => sum + service.actions.length, 0)
   const [modKey, setModKey] = React.useState('⌘')
 
   React.useEffect(() => {
@@ -46,7 +50,7 @@ export function ConsoleTopbar({ status }: { status: ConsoleStatusState }) {
       >
         <Search size={16} strokeWidth={1.7} aria-hidden="true" style={{ flexShrink: 0 }} />
         <span data-search-label="1" style={{ flex: 1, textAlign: 'left', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
-          Ask, search, or run any action
+          {actionCount > 0 ? `Ask, search, or run any of ${actionCount} actions` : 'Ask, search, or run any action'}
         </span>
         <kbd data-search-shortcut="1" aria-hidden="true" className="orbit-kbd max-[520px]:!hidden">
           {modKey}K

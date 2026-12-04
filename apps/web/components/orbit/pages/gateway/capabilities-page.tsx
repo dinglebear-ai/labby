@@ -199,7 +199,6 @@ export function CapabilitiesPage({ initialQuery = '' }: { initialQuery?: string 
         title="Capabilities"
         sub="Every tool your servers expose to Code Mode callers, with its safety hints and signature."
         badge={executedQuery !== null && !error ? { tone: 'success', label: 'Catalog live' } : undefined}
-        actions={<OrbitButton icon={<RefreshCw className={loading ? 'animate-spin' : undefined} />} aria-label="Refresh tools" title="Refresh tools" disabled={loading} onClick={() => void runSearch(executedQuery ?? query)}>Refresh</OrbitButton>}
       />
       <form onSubmit={(event: FormEvent) => { event.preventDefault(); void runSearch(query) }}>
         <OrbitToolbar
@@ -214,6 +213,7 @@ export function CapabilitiesPage({ initialQuery = '' }: { initialQuery?: string 
           active={chip}
           onChip={(id) => setChip(id as SafetyChip)}
         >
+          <OrbitButton tone="ghost" icon={<RefreshCw className={loading ? 'animate-spin' : undefined} />} aria-label="Refresh tools" title="Refresh tools" disabled={loading} onClick={() => void runSearch(executedQuery ?? query)} />
           <OrbitButton type="submit" icon={<Search />} aria-label={query.trim() ? 'Search tools' : 'Browse all tools'} title={query.trim() ? 'Search tools' : 'Browse all tools'} disabled={loading}>{query.trim() ? 'Search' : 'Browse all'}</OrbitButton>
           <CollectionViewToggle value={view} onChange={setView} ariaLabel="Tool view" />
         </OrbitToolbar>

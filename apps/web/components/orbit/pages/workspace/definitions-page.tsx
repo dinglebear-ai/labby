@@ -183,7 +183,7 @@ export function DefinitionsPage() {
       <OrbitPageHead
         eyebrow="Workspace"
         title="Definitions"
-        sub="Agents you can run on demand or on a schedule, each pinned to a provider model and a tool catalog."
+        sub="Agents you can run on demand or on a schedule, each with a model and a tool catalog."
         actions={<OrbitButton tone="primary" icon={<Plus />} onClick={() => setCreating(true)} disabled={ownerChoices.length === 0}>New agent</OrbitButton>}
       />
       {providerModelCount === 0 ? <OrbitBanner title="Agent provider not verified.">The provider configured on the Labby server returned no models, so runs may fail.</OrbitBanner> : null}

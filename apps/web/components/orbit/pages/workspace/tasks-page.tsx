@@ -198,7 +198,7 @@ export function TaskWorkspace({ owner, capabilities }: { owner: AuthorityOwner; 
 }
 
 function TasksHead({ action }: { action?: React.ReactNode }) {
-  return <OrbitPageHead eyebrow="Workspace" title="Tasks" sub="Every schedule: cadence, timezone, retries, next and last run. Each run executes an active agent’s pinned revision." actions={action} />
+  return <OrbitPageHead eyebrow="Workspace" title="Tasks" sub="The queue and every schedule: cadence, timezone, retries, next and last run." actions={action} />
 }
 
 function Alert({ title, children }: { title: string; children: React.ReactNode }) {
@@ -211,7 +211,7 @@ export function TasksPage() {
   return <>
     <AppHeader breadcrumbs={[{ label: 'Workspace' }, { label: 'Tasks' }]} />
     <div className="orbit-page" data-workspace-page="tasks">
-      {authority ? <TaskWorkspace key={authorityIdentity(authority)} owner={authority.activeOwner} capabilities={authority.capabilities} /> : <><TasksHead /><OrbitCard><p className="orbit-empty">Select an authenticated workspace to manage tasks.</p></OrbitCard></>}
+      {authority ? <TaskWorkspace key={authorityIdentity(authority)} owner={authority.activeOwner} capabilities={authority.capabilities} /> : <><TasksHead action={<span title="Select an authenticated workspace to create tasks"><OrbitButton tone="primary" icon={<Plus />} disabled>New task</OrbitButton></span>} /><OrbitCard><p className="orbit-empty">Select an authenticated workspace to manage tasks.</p></OrbitCard></>}
     </div>
   </>
 }

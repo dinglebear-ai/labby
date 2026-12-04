@@ -121,7 +121,6 @@ export function CatalogPublishingPage() {
           eyebrow="Catalog · Manage"
           title="Publishing"
           sub="Publication, visibility, license and review for artifacts leaving your library."
-          actions={<OrbitButton icon={loading ? <Loader2 className="animate-spin" /> : <RefreshCw />} disabled={loading} onClick={() => void load()}>Refresh</OrbitButton>}
         />
         {error ? <OrbitBanner title="Library unavailable." action={<OrbitButton onClick={() => void load()}>Retry</OrbitButton>}>{error}</OrbitBanner> : null}
         <OrbitToolbar
@@ -130,8 +129,9 @@ export function CatalogPublishingPage() {
           placeholder="Filter artifacts"
           chips={[{ id: 'all', label: 'All', count: artifacts.length }, { id: 'review', label: 'Review', count: reviewCount }]}
           active={chip}
-          onChip={id => setChip(id as PublishingChip)}
-        />
+          onChip={id => setChip(id as PublishingChip)}>
+          <OrbitButton tone="ghost" aria-label="Refresh" title="Refresh" icon={loading ? <Loader2 className="animate-spin" /> : <RefreshCw />} disabled={loading} onClick={() => void load()} />
+        </OrbitToolbar>
         <OrbitTable
           columns={columns}
           rows={rows}

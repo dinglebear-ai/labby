@@ -119,10 +119,7 @@ export function CatalogSourcesPage() {
           eyebrow="Catalog · Manage"
           title="Sources"
           sub="Repositories and providers the catalog ingests from, with refresh cadence."
-          actions={<>
-            <OrbitButton icon={loading ? <Loader2 className="animate-spin" /> : <RefreshCw />} disabled={loading} onClick={() => void load()}>Refresh</OrbitButton>
-            <OrbitButton tone="primary" icon={<Plus />} onClick={() => setAdding(true)}>Add source</OrbitButton>
-          </>}
+          actions={<OrbitButton tone="primary" icon={<Plus />} onClick={() => setAdding(true)}>Add source</OrbitButton>}
         />
         {error ? <OrbitBanner title="Catalog sources are unavailable." action={<OrbitButton onClick={() => void load()}>Retry</OrbitButton>}>{error}</OrbitBanner> : null}
         <OrbitToolbar
@@ -131,8 +128,9 @@ export function CatalogSourcesPage() {
           placeholder="Filter sources"
           chips={[{ id: 'all', label: 'All', count: sources.length }, { id: 'stale', label: 'Stale', count: staleCount }]}
           active={chip}
-          onChip={id => setChip(id as SourceChip)}
-        />
+          onChip={id => setChip(id as SourceChip)}>
+          <OrbitButton tone="ghost" aria-label="Refresh" title="Refresh" icon={loading ? <Loader2 className="animate-spin" /> : <RefreshCw />} disabled={loading} onClick={() => void load()} />
+        </OrbitToolbar>
         <OrbitTable
           columns={columns}
           rows={rows}

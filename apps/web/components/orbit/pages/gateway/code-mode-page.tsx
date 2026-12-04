@@ -73,7 +73,7 @@ export function CodeModePage() {
         <OrbitPageHead
           eyebrow="Gateway"
           title="Code Mode"
-          sub="Script every server, skill and snippet from one sandbox. Save a good script as a snippet."
+          sub="Script every server, skill and snippet from one sandbox. Save a good run as a snippet."
           badge={config ? { tone: config.enabled ? 'success' : 'neutral', label: config.enabled ? 'Enabled' : 'Disabled' } : undefined}
           actions={<>
             <CodeModeHeaderToggle />

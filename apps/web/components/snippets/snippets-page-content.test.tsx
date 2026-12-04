@@ -257,9 +257,9 @@ test('snippets table filters by tag pill and search, and dashes out absent metri
   })
   await waitFor(() => assert.match(view.container.textContent ?? '', /2 of 2 snippets/))
 
-  const search = view.container.querySelector<HTMLInputElement>('input[aria-label="Search snippets"]')
+  const search = view.container.querySelector<HTMLInputElement>('input[aria-label="Filter snippets"]')
   assert.ok(search, 'expected a search input')
-  assert.equal(search.getAttribute('placeholder'), 'Search snippets')
+  assert.equal(search.getAttribute('placeholder'), 'Filter snippets')
 
   await view.unmount()
 })

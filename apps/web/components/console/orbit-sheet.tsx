@@ -21,10 +21,16 @@ export const PHOENIX_DOCKED_RIGHT = 'calc(min(420px, 36vw) + 24px)'
 export function OrbitSheet({
   space,
   title,
+  activeItemId,
+  counts = {},
   children,
 }: {
   space: ConsoleSpace | null
   title: string
+  /** Overrides route matching for the active pill (Settings matches by page). */
+  activeItemId?: string
+  /** Queue counts shown on a pill, keyed by nav item id; zero shows nothing. */
+  counts?: Partial<Record<string, number>>
   children: React.ReactNode
 }) {
   const pathname = usePathname() ?? '/'
@@ -47,7 +53,7 @@ export function OrbitSheet({
         {space && space.items.length > 1 ? (
           <nav aria-label={`${space.label} pages`} className="orbit-pills">
             {space.items.map((item) => {
-              const active = isNavItemActive(item.href, pathname)
+              const active = activeItemId !== undefined ? item.id === activeItemId : isNavItemActive(item.href, pathname)
               return (
                 <Link
                   key={item.id}
@@ -57,6 +63,7 @@ export function OrbitSheet({
                   title={item.tooltip}
                 >
                   {item.label}
+                  {counts[item.id] ? <sup>{counts[item.id]}</sup> : null}
                 </Link>
               )
             })}

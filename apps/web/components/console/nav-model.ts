@@ -45,7 +45,7 @@ import {
  * investigation apart from control-plane configuration.
  */
 
-export type SpaceId = 'home' | 'gateway' | 'catalog' | 'workspace' | 'observe'
+export type SpaceId = 'home' | 'gateway' | 'catalog' | 'workspace' | 'observe' | 'settings'
 
 export type MapKind = 'gateway' | 'fleet' | 'galaxy'
 
@@ -68,8 +68,8 @@ export type ConsoleSpace = {
   id: SpaceId
   label: string
   icon: LucideIcon
-  /** Bound as ⌘/Ctrl+key; fixed per space, so a hidden space leaves a gap. */
-  key: '1' | '2' | '3' | '4' | '5'
+  /** Bound as ⌘/Ctrl+key; fixed per space, so a hidden space leaves a gap. Settings is ⌘, in the dock. */
+  key: '1' | '2' | '3' | '4' | '5' | ','
   items: ConsoleNavItem[]
 }
 

@@ -62,6 +62,7 @@ export function BrowsersPage() {
   const [availability, setAvailability] = React.useState({ browsers: false, pairings: false, sessions: false })
   const [busyKey, setBusyKey] = React.useState<string>()
   const [pairingFingerprints, setPairingFingerprints] = React.useState<Record<string, string>>({})
+  const [pairHelp, setPairHelp] = React.useState(false)
   const [revokeTarget, setRevokeTarget] = React.useState<BrowserIdentity>()
   const [filter, setFilter] = React.useState('')
   const [chip, setChip] = React.useState<BrowserChip>('all')
@@ -207,10 +208,15 @@ export function BrowsersPage() {
         <OrbitPageHead
           eyebrow="Gateway"
           title="Browsers"
-          sub="Paired WebMCP browser bridges. Approve pairing with the fingerprint shown in the extension. Discovery is metadata-only; execution stays off until you enable the exact active page."
+          sub="Paired WebMCP browser bridges. Approve pairing with the fingerprint shown in the extension."
           badge={{ tone: availability.browsers && connected.length > 0 ? 'success' : 'warn', label: availability.browsers ? `${connected.length} connected` : 'browser state unavailable' }}
-          actions={<OrbitButton icon={<RefreshCw className={cn(refreshing && 'animate-spin')} />} aria-label="Refresh browser bridge" title="Refresh browser bridge" onClick={() => void load(undefined, true)} disabled={refreshing}>Refresh</OrbitButton>}
+          actions={<OrbitButton tone="primary" icon={<Globe2 />} aria-expanded={pairHelp} onClick={() => setPairHelp((open) => !open)}>Pair a browser</OrbitButton>}
         />
+        {pairHelp ? (
+          <OrbitCard title="Pair a browser">
+            <p className="orbit-muted">Open the Labby extension in Chrome, point it at this gateway and choose Pair. The request appears under Pending below; type the fingerprint the extension shows and approve it.</p>
+          </OrbitCard>
+        ) : null}
 
         {error ? <OrbitBanner title="Browser bridge unavailable" action={<OrbitButton onClick={() => void load(undefined, true)}>Try again</OrbitButton>}>{error}</OrbitBanner> : null}
         {warnings.length > 0 ? <OrbitBanner title="Browser bridge is partially degraded">Available browser data remains usable. {warnings.join('; ')}</OrbitBanner> : null}
@@ -225,8 +231,9 @@ export function BrowsersPage() {
             { id: 'pending', label: 'Pending', count: availability.pairings ? data.pairings.length : undefined },
           ]}
           active={chip}
-          onChip={(id) => setChip(id as BrowserChip)}
-        />
+          onChip={(id) => setChip(id as BrowserChip)}>
+          <OrbitButton tone="ghost" icon={<RefreshCw className={cn(refreshing && 'animate-spin')} />} aria-label="Refresh browser bridge" title="Refresh browser bridge" onClick={() => void load(undefined, true)} disabled={refreshing} />
+        </OrbitToolbar>
 
         {loading ? (
           <OrbitCard><LoadingPanel label="Loading paired browsers" /></OrbitCard>

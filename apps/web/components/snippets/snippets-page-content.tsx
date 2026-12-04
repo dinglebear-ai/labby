@@ -620,7 +620,7 @@ export function SnippetsPageContent() {
         <OrbitToolbar
           search={query}
           onSearch={setQuery}
-          placeholder="Search snippets"
+          placeholder="Filter snippets"
           chips={[{ id: 'all', label: 'All', count: snippets.length }, { id: 'ok', label: 'OK', count: statusCount('ok') }, { id: 'failed', label: 'Failed', count: statusCount('failed') }]}
           active={statusChip}
           onChip={(id) => setStatusChip(id as SnippetStatusChip)}

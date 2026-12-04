@@ -103,16 +103,14 @@ export function LoadoutsPage() {
       <OrbitPageHead
         eyebrow="Gateway"
         title="Loadouts"
-        sub="Named tool sets you hand to a caller instead of everything. Export them to Claude Code, Codex, Gemini CLI or APM."
+        sub="Named tool sets you hand to a caller instead of everything. Export them to Claude Code, Codex, Gemini or APM."
         badge={loadouts.length ? { tone: 'success', label: loadouts.length + ' configured' } : undefined}
-        actions={<>
-          <OrbitButton icon={<RefreshCw className={cn(isValidating && 'animate-spin')} />} aria-label="Refresh loadouts" title="Refresh loadouts" disabled={isValidating} onClick={() => void refreshLoadouts()}>Refresh</OrbitButton>
-          {canManage ? <OrbitButton tone="primary" icon={<Plus />} aria-label="New loadout" onClick={() => { setEditing(null); setFormOpen(true) }}>New loadout</OrbitButton> : null}
-        </>}
+        actions={canManage ? <OrbitButton tone="primary" icon={<Plus />} aria-label="New loadout" onClick={() => { setEditing(null); setFormOpen(true) }}>New loadout</OrbitButton> : null}
       />
       {protectedRoutesError ? <OrbitBanner title="Could not verify protected route mounts.">Editing and removal are disabled to prevent applying the wrong update mode. {getErrorMessage(protectedRoutesError, 'Protected routes failed to load')}</OrbitBanner> : null}
       {pendingRestartCount > 0 ? <OrbitBanner title={`${pendingRestartCount} Loadout change${pendingRestartCount === 1 ? ' is' : 's are'} saved for restart.`}>Running protected routes still use their startup projections.</OrbitBanner> : null}
       <OrbitToolbar search={query} onSearch={setQuery} placeholder="Filter loadouts">
+        <OrbitButton tone="ghost" icon={<RefreshCw className={cn(isValidating && 'animate-spin')} />} aria-label="Refresh loadouts" title="Refresh loadouts" disabled={isValidating} onClick={() => void refreshLoadouts()} />
         <CollectionViewToggle value={view} onChange={selectView} ariaLabel="Loadout view" />
       </OrbitToolbar>
       {isLoading ? <OrbitCard><p className="orbit-empty"><Loader2 className="mr-2 inline size-4 animate-spin" />Loading Loadouts…</p></OrbitCard>

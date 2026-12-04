@@ -1463,7 +1463,7 @@ nav[data-collapsed='1'] [data-navitem]:hover::after {
   z-index: 10;
   top: 84px;
   bottom: 96px;
-  left: 24px;
+  left: clamp(24px, 15vw, 240px);
   right: 24px;
   display: flex;
   flex-direction: column;
@@ -1531,6 +1531,11 @@ nav[data-collapsed='1'] [data-navitem]:hover::after {
   color: var(--aurora-text-primary);
   background: color-mix(in srgb, var(--aurora-accent-primary) 16%, transparent);
   box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--aurora-accent-primary) 35%, transparent);
+}
+
+.orbit-pill sup {
+  font: 700 10px/1 var(--font-sans);
+  color: var(--aurora-accent-strong);
 }
 
 .orbit-crumbs {
@@ -2536,3 +2541,19 @@ html:not(.light) .orbit-sheet {
 
 .orbit-device-text { display: grid; gap: 3px; text-align: left; line-height: 1.1; }
 .orbit-device-text > span { font: 600 13px/1.1 var(--font-sans); }
+
+.orbit-avatar {
+  display: grid;
+  place-items: center;
+  width: 38px;
+  height: 38px;
+  border-radius: var(--radius-pill);
+  border: 1px solid color-mix(in srgb, var(--aurora-accent-primary) 35%, transparent);
+  background: color-mix(in srgb, var(--aurora-accent-primary) 14%, var(--aurora-panel-medium));
+  color: var(--aurora-text-primary);
+  font: 700 12.5px/1 var(--font-sans);
+  letter-spacing: 0.02em;
+  cursor: pointer;
+}
+
+.orbit-avatar:hover { border-color: var(--aurora-accent-strong); }

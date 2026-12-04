@@ -90,7 +90,7 @@ export function DevContainersPage() {
     <OrbitPageHead
       eyebrow="Workspace"
       title="Dev containers"
-      sub="Sandboxes agents build and test in, from approved templates. Desired versus observed state."
+      sub="Incus sandboxes agents build and test in, from approved templates. Desired versus observed state."
       actions={<>
         <span title={canOperate ? 'Reconcile every listed container' : 'This workspace does not grant container operations'}><OrbitButton icon={<RefreshCw />} onClick={() => void reconcileAll(shown)} disabled={!canOperate || loading || Boolean(busy) || shown.length === 0}>Reconcile</OrbitButton></span>
         <span title={canCreate ? undefined : 'This workspace does not grant container creation'}><OrbitButton tone="primary" icon={<Plus />} disabled={!canCreate} onClick={() => setCreating(true)}>Create</OrbitButton></span>

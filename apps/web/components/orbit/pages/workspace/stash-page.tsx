@@ -320,11 +320,11 @@ export function StashPage() {
     <AppHeader breadcrumbs={[{ label: 'Workspace' }, { label: 'Stash' }]} />
     <div className="orbit-page" data-workspace-page="stash">
     <span className="sr-only" role="status" aria-live="polite">{announcement}</span>
-    <OrbitPageHead eyebrow="Workspace" title="Stash" sub={<>Files agents saved for you, in folders and repo-linked folders. Share with grants. Agents read them as <code>stash://</code>.</>} actions={<OrbitButton tone="primary" icon={<Upload />} onClick={() => input.current?.click()}>Upload</OrbitButton>} />
+    <OrbitPageHead eyebrow="Workspace" title="Stash" sub="Files agents saved for you, in folders and repo-linked folders. Share with grants." actions={<OrbitButton tone="primary" icon={<Upload />} onClick={() => input.current?.click()}>Upload</OrbitButton>} />
     <input ref={input} type="file" multiple className="sr-only" tabIndex={-1} aria-hidden="true" onChange={event => acceptFiles(event.target.files || [])}/>
     {failure ? <div role="alert" className="orbit-banner ws-alert"><span><b>{failure.title}</b> <span className="orbit-muted">{failure.detail}</span></span><span style={{ marginLeft: 'auto' }}><OrbitButton icon={<RefreshCw />} onClick={() => void load(query.trim())}>Retry</OrbitButton></span></div> : null}
     {statsFailure ? <OrbitBanner title="Storage statistics unavailable." action={<OrbitButton icon={<RefreshCw />} onClick={() => void load(query.trim(), undefined, true)}>Retry stats</OrbitButton>}>Your files remain usable. {statsFailure.detail}</OrbitBanner> : null}
-    <OrbitToolbar search={query} onSearch={setQuery} placeholder="Search the stash" chips={[{ id: 'all', label: 'All' }, { id: 'shared', label: 'Shared with me' }]} active={chip} onChip={(id) => setChip(id as StashChip)}>
+    <OrbitToolbar search={query} onSearch={setQuery} placeholder="Search the stash" chips={[{ id: 'all', label: 'All' }, { id: 'shared', label: 'Shared' }]} active={chip} onChip={(id) => setChip(id as StashChip)}>
       {statsReady ? <span className="orbit-muted" style={{ fontSize: 12.5 }} data-stash-stats><span data-stash-stat="files" data-value={stats.owned_file_count}>{stats.owned_file_count} {stats.owned_file_count === 1 ? 'file' : 'files'}</span> · <span data-stash-stat="size">{bytes(stats.owned_committed_bytes)}</span> · <span data-stash-stat="shared">{stats.owned_shared_file_count} shared</span></span> : null}
     </OrbitToolbar>
     <div className="ws-folders">

@@ -77,7 +77,7 @@ export function ClientsPage() {
         <OrbitPageHead
           eyebrow="Gateway"
           title="Clients"
-          sub="Connect an MCP client to this gateway, and see which clients are talking to it now."
+          sub="Connect any MCP client to this gateway. Each gets the same tools, scoped by its loadout."
           badge={connected.length ? { tone: 'accent', label: `${connected.length} live`, pulse: true } : undefined}
         />
         {clients.error ? <OrbitBanner title="Connected clients could not be loaded.">{getErrorMessage(clients.error, 'gateway.clients.list failed')} Setup commands below still work.</OrbitBanner> : null}

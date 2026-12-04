@@ -14,7 +14,7 @@ test('the sheet floats between the chrome and the dock with token radii', () => 
   const sheet = rule('.orbit-sheet')
   assert.match(sheet, /top: 84px;/)
   assert.match(sheet, /bottom: 96px;/)
-  assert.match(sheet, /left: 24px;/)
+  assert.match(sheet, /left: clamp\(24px, 15vw, 240px\);/)
   assert.match(sheet, /right: 24px;/)
   assert.match(sheet, /border-radius: var\(--radius-3\);/)
   assert.match(sheet, /transition: right 500ms var\(--motion-ease-out\)/)

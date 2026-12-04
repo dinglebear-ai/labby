@@ -224,8 +224,9 @@ export function DocsPageContent() {
       <AppHeader breadcrumbs={[{ label: 'Documentation' }]} />
       <OrbitPageHead
         eyebrow="Docs"
-        title="All docs"
-        sub={manifest ? `${manifest.documents.length.toLocaleString('en-US')} documents embedded in this build.` : 'Documentation embedded in this build.'}
+        title="Docs"
+        sub="How Labby works and how to run it."
+        badge={manifest ? { tone: 'neutral', label: `${manifest.documents.length.toLocaleString('en-US')} documents` } : undefined}
       />
       {manifestError ? (
         <Alert variant="error">

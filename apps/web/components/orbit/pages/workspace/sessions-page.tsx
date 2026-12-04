@@ -58,7 +58,7 @@ export function SessionsPage() {
       <OrbitPageHead
         eyebrow="Workspace"
         title="Sessions"
-        sub="Agents talking to the gateway in the last hour, one row per client and origin, with the servers they call."
+        sub="Agents talking to the gateway right now, one row per client and origin, with the servers they call."
         badge={{ tone: 'accent', label: `${live.length} live`, pulse: live.length > 0 }}
       />
       {error ? <div role="alert" className="orbit-banner ws-alert"><span><b>Sessions unavailable.</b> <span className="orbit-muted">{error.message}</span></span></div> : null}

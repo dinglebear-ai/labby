@@ -85,11 +85,6 @@ function TracesExplorer({ initialSearch }: { initialSearch: string }) {
           eyebrow="Observe"
           title="Traces"
           sub="Correlated request flows from client to server and back, with every span."
-          actions={
-            <OrbitButton icon={<RefreshCw className={cn(isValidating && 'animate-spin')} />} onClick={() => void mutate()} disabled={isValidating}>
-              Refresh
-            </OrbitButton>
-          }
         />
 
         <OrbitToolbar
@@ -102,8 +97,9 @@ function TracesExplorer({ initialSearch }: { initialSearch: string }) {
             { id: 'errors', label: 'Errors', count: searched.filter(TRACE_CHIPS.errors).length },
           ]}
           active={chip}
-          onChip={(id) => setChip(id as TraceChip)}
-        />
+          onChip={(id) => setChip(id as TraceChip)}>
+          <OrbitButton tone="ghost" aria-label="Refresh" title="Refresh" icon={<RefreshCw className={cn(isValidating && 'animate-spin')} />} onClick={() => void mutate()} disabled={isValidating} />
+        </OrbitToolbar>
 
         <section className="orbit-card orbit-table-wrap" aria-label="Request flow">
           <div className="orbit-tbl" role="table" style={{ minWidth: 760 }}>

@@ -3,15 +3,19 @@
 import * as React from 'react'
 import Link from 'next/link'
 import { useRouter } from 'next/navigation'
-import { Check, ChevronDown, ChevronsUpDown, LogOut, Moon, Settings, Sun } from 'lucide-react'
+import { Check, ChevronsUpDown, LogOut, Moon, Settings, Sun } from 'lucide-react'
 import { useTheme } from 'next-themes'
 import { toast } from 'sonner'
 
 import { sessionPrimaryEmail } from '@/lib/auth/session-presenter'
 import { LogoutRevocationError, WorkspaceSelectionError, logoutBrowserSession, selectSessionWorkspace, useBrowserSession } from '@/lib/auth/session'
 
-/** Plate colour the avatar's status dot is ringed with. */
-const CHROME_BG = 'var(--console-chrome-bg)'
+/** Two-letter initials for the account avatar, as the prototype draws it. */
+export function accountInitials(name: string): string {
+  const parts = name.split(/[\s._-]+/).filter(Boolean)
+  const letters = parts.length > 1 ? parts[0][0] + parts[1][0] : name.slice(0, 2)
+  return (letters || '?').toUpperCase()
+}
 
 export function LabbyAvatarImage() {
   // The app is a static export with image optimization disabled. This local,
@@ -40,10 +44,8 @@ function switchWorkspace(selection: { teamId?: string | null; projectId?: string
 // ── Account card ──────────────────────────────────────────────────────────────
 
 export function AccountMenu({ placement = 'sidebar' }: { placement?: 'sidebar' | 'topbar' }) {
-  const collapsed = placement === 'topbar'
   const session = useBrowserSession()
   const [open, setOpen] = React.useState(false)
-  const [hovered, setHovered] = React.useState(false)
   const [signingOut, setSigningOut] = React.useState(false)
   const { resolvedTheme, setTheme } = useTheme()
   const [mounted, setMounted] = React.useState(false)
@@ -254,108 +256,14 @@ export function AccountMenu({ placement = 'sidebar' }: { placement?: 'sidebar' |
       ) : null}
 
       <button
-        data-sidebar-toggle="1"
         type="button"
+        className="orbit-avatar"
         onClick={() => setOpen((value) => !value)}
         aria-expanded={open}
         aria-label="Account menu"
-        onMouseEnter={() => setHovered(true)}
-        onMouseLeave={() => setHovered(false)}
-        style={{
-          display: 'flex',
-          alignItems: 'center',
-          gap: placement === 'topbar' ? 7 : 9,
-          width: placement === 'topbar' ? 60 : '100%',
-          height: placement === 'topbar' ? 36 : undefined,
-          padding: placement === 'topbar' ? '3px 8px 3px 3px' : '7px 8px',
-          borderRadius: placement === 'topbar' ? 999 : 'var(--radius-1)',
-          border: `1px solid ${
-            hovered
-              ? 'var(--aurora-border-strong)'
-              : 'color-mix(in srgb, var(--aurora-border-default) 55%, var(--aurora-page-bg))'
-          }`,
-          background: hovered
-            ? 'var(--aurora-hover-bg)'
-            : 'var(--gw0-0_40)',
-          boxShadow: 'inset 0 1px 0 rgba(255,255,255,0.035)',
-          fontFamily: 'inherit',
-          cursor: 'pointer',
-          minWidth: 0,
-          justifyContent: collapsed ? 'center' : undefined,
-          transition: 'border-color 150ms, background 150ms',
-        }}
+        title={user ? email : 'No active browser session'}
       >
-        <div
-          title={
-            session.status === 'authenticated'
-              ? 'Session active'
-              : 'No active browser session'
-          }
-          style={{
-            position: 'relative',
-            width: placement === 'topbar' ? 28 : 30,
-            height: placement === 'topbar' ? 28 : 30,
-            flexShrink: 0,
-            borderRadius: 999,
-            display: 'grid',
-            placeItems: 'center',
-            background:
-              'color-mix(in srgb, var(--aurora-accent-primary) 16%, var(--aurora-panel-medium))',
-            border: '1px solid color-mix(in srgb, var(--aurora-accent-primary) 30%, transparent)',
-            fontSize: 11,
-            fontWeight: 700,
-            color: 'var(--aurora-accent-strong)',
-          }}
-        >
-          <LabbyAvatarImage />
-          <span
-            style={{
-              position: 'absolute',
-              right: -1,
-              bottom: -1,
-              width: 8,
-              height: 8,
-              borderRadius: 999,
-              background: user ? 'var(--aurora-success)' : 'var(--aurora-warn)',
-              boxShadow: `0 0 4px ${user ? 'var(--aurora-success)' : 'var(--aurora-warn)'}, 0 0 0 2px ${CHROME_BG}`,
-            }}
-          />
-        </div>
-
-        {placement === 'topbar' ? (
-          <ChevronDown size={12} strokeWidth={1.8} style={{ flexShrink: 0, color: 'var(--aurora-text-muted)' }} />
-        ) : null}
-
-        {collapsed ? null : (
-          <>
-            <div style={{ minWidth: 0, flex: 1, lineHeight: 1.3, textAlign: 'left' }}>
-              <div
-                style={{
-                  fontSize: 12,
-                  fontWeight: 650,
-                  color: 'var(--aurora-text-primary)',
-                  overflow: 'hidden',
-                  textOverflow: 'ellipsis',
-                  whiteSpace: 'nowrap',
-                }}
-              >
-                {name}
-              </div>
-              <div
-                style={{
-                  fontSize: 10.5,
-                  color: 'var(--aurora-text-muted)',
-                  overflow: 'hidden',
-                  textOverflow: 'ellipsis',
-                  whiteSpace: 'nowrap',
-                }}
-              >
-                {email}
-              </div>
-            </div>
-
-          </>
-        )}
+        {accountInitials(name)}
       </button>
     </div>
   )

@@ -96,7 +96,6 @@ export function CatalogJobsPage() {
           eyebrow="Catalog · Manage"
           title="Jobs"
           sub="Ingest, publish and lifecycle jobs. Failed ones can be retried."
-          actions={<OrbitButton icon={loading ? <Loader2 className="animate-spin" /> : <RefreshCw />} disabled={loading} onClick={() => void load()}>Refresh</OrbitButton>}
         />
         {error ? <OrbitBanner title="Ingest history unavailable." action={<OrbitButton onClick={() => void load()}>Retry</OrbitButton>}>{error}</OrbitBanner> : null}
         <OrbitToolbar
@@ -105,8 +104,9 @@ export function CatalogJobsPage() {
           placeholder="Filter jobs"
           chips={[{ id: 'all', label: 'All', count: jobs.length }, { id: 'running', label: 'Running', count: count('running') }, { id: 'failed', label: 'Failed', count: count('failed') }]}
           active={chip}
-          onChip={id => setChip(id as JobChip)}
-        />
+          onChip={id => setChip(id as JobChip)}>
+          <OrbitButton tone="ghost" aria-label="Refresh" title="Refresh" icon={loading ? <Loader2 className="animate-spin" /> : <RefreshCw />} disabled={loading} onClick={() => void load()} />
+        </OrbitToolbar>
         <OrbitTable
           columns={columns}
           rows={rows}
