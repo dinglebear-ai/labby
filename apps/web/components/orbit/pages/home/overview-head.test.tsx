@@ -3,13 +3,13 @@ import assert from 'node:assert/strict'
 import React from 'react'
 import { readFileSync } from 'node:fs'
 import { renderToStaticMarkup } from 'react-dom/server'
-import { OverviewHero } from './overview-hero'
+import { OverviewHead } from './overview-head'
 import type { Gateway } from '@/lib/types/gateway'
 import { aggregateGatewayUsage } from '@/lib/dashboard/gateway-usage-adapter'
 
 test('desktop refresh control keeps its recency label visible', () => {
   const html = renderToStaticMarkup(
-    <OverviewHero
+    <OverviewHead
       gateways={[]}
       live={{
         totalServers: 0,
@@ -28,16 +28,15 @@ test('desktop refresh control keeps its recency label visible', () => {
     />,
   )
 
-  assert.match(html, /data-console-hero-actions-mixed="1"/)
-  assert.doesNotMatch(html, /data-console-hero-actions="1"/)
-  assert.match(html, /data-icon-text-control="1" data-visible-label="1"/)
-  assert.match(html, /updated 0s ago/)
-  assert.ok(html.includes('>24h<'))
-  assert.ok(html.includes('>7d<'))
-  assert.ok(html.includes('>30d<'))
-  assert.ok(html.includes('>Manage Servers<'))
-  assert.ok(html.includes('>1h<'))
-  assert.equal((html.match(/data-visible-label="1"/g) ?? []).length, 6)
+  // The prototype's page head: Home eyebrow, Overview title, labeled actions.
+  assert.match(html, /data-orbit-page-head/)
+  assert.match(html, />Home</)
+  assert.match(html, /<h1 class="orbit-page-title">Overview<\/h1>/)
+  assert.match(html, /aria-label="Refresh"[^>]*>[\s\S]*?updated 0s ago/)
+  for (const window of ['1h', '24h', '7d', '30d']) assert.match(html, new RegExp(`role="tab"[^>]*>${window}<`))
+  assert.match(html, /role="tab" class="orbit-filter-chip" aria-selected="true">24h</)
+  assert.match(html, /href="\/gateways"[^>]*>[\s\S]*?Manage servers/)
+  assert.doesNotMatch(html, /Needs attention ·/, 'no attention action without incidents')
 })
 
 function gatewayWithStatus(status: Partial<Gateway['status']>): Gateway {
@@ -74,7 +73,7 @@ test('overview does not call unchecked credential servers nominal', () => {
 
 function renderGatewayHero(gateway: Gateway): string {
   return renderToStaticMarkup(
-    <OverviewHero
+    <OverviewHead
       gateways={[gateway]}
       live={{ totalServers: 1, connectedServers: 1, offlineServers: 0, discoveredTools: 1, exposedTools: 1, warnings: 0 }}
       metrics={undefined}
@@ -97,6 +96,7 @@ test('overview includes stale runtime state in needs-attention semantics', () =>
   const html = renderGatewayHero(gatewayWithStatus({ likely_stale_count: 1 }))
   assert.match(html, /1 needs attention/)
   assert.match(html, /0\/1 healthy/)
+  assert.match(html, /href="\/attention"[^>]*>[\s\S]*?Needs attention · 1/)
 })
 
 
@@ -116,7 +116,7 @@ function tokenSummary(collected: boolean) {
 
 test('overview labels sampled tokens and never turns unavailable token telemetry into zero', () => {
   for (const collected of [true, false]) {
-    const html = renderToStaticMarkup(<OverviewHero
+    const html = renderToStaticMarkup(<OverviewHead
       gateways={[]}
       live={{ totalServers: 0, connectedServers: 0, offlineServers: 0, discoveredTools: 0, exposedTools: 0, warnings: 0 }}
       metrics={tokenSummary(collected)} activeWindow="1h"
@@ -135,7 +135,7 @@ test('overview labels sampled tokens and never turns unavailable token telemetry
 
 
 test('partial catalog keeps metric values compact with a separate disclosure', () => {
-  const html = renderToStaticMarkup(<OverviewHero
+  const html = renderToStaticMarkup(<OverviewHead
     gateways={[]} live={{ totalServers: 1, connectedServers: 1, offlineServers: 0, discoveredTools: 1024, exposedTools: 1002, incompleteTools: 1, warnings: 0 }}
     metrics={undefined} activeWindow="1h" onWindowChange={() => {}} onRefresh={() => {}} loadedAt={null}
   />)
@@ -149,8 +149,8 @@ test('partial catalog keeps metric values compact with a separate disclosure', (
 })
 
 
-test('sampled token values meet large-text contrast on both themed hero gradient stops', () => {
-  const html = renderToStaticMarkup(<OverviewHero
+test('sampled token values meet large-text contrast on the stat tile in both themes', () => {
+  const html = renderToStaticMarkup(<OverviewHead
     gateways={[]}
     live={{ totalServers: 0, connectedServers: 0, offlineServers: 0, discoveredTools: 0, exposedTools: 0, warnings: 0 }}
     metrics={tokenSummary(true)} activeWindow="1h"
@@ -158,17 +158,16 @@ test('sampled token values meet large-text contrast on both themed hero gradient
   />)
   const tokenLink = html.match(/<a[^>]*href="[^"]*focus=tokens"[^>]*>[\s\S]*?<\/a>/)?.[0]
   assert.ok(tokenLink)
-  const valueStyle = tokenLink.match(/<div data-overview-quantity="Tokens \(sample\)" style="([^"]+)">127<\/div>/)?.[1]
-  assert.ok(valueStyle)
-  const fontSize = Number(valueStyle.match(/font-size:([\d.]+)px/)?.[1])
-  const fontWeight = Number(valueStyle.match(/font-weight:(\d+)/)?.[1])
-  assert.ok(fontSize > 0 && fontWeight > 0, 'resolve rendered value typography')
+  assert.match(tokenLink, /class="hs-tile"/)
+  const valueToken = tokenLink.match(/data-overview-quantity="Tokens \(sample\)" class="hs-tile-value" style="color:var\((--[\w-]+)\)">127</)?.[1]
+  assert.ok(valueToken, 'resolve the rendered metric foreground')
+  const pageCss = readFileSync(new URL('../../../../app/orbit/home-settings.css', import.meta.url), 'utf8')
+  const typography = pageCss.match(/\.hs-tile-value \{ font: (\d+) ([\d.]+)px/)
+  assert.ok(typography, 'tile values keep large display type')
+  const [fontWeight, fontSize] = [Number(typography[1]), Number(typography[2])]
   const minimumContrast = fontSize >= 24 || (fontSize >= 18.667 && fontWeight >= 700) ? 3 : 4.5
-  const valueToken = valueStyle.match(/color:var\((--[\w-]+)\)/)?.[1]
-  const gradient = html.match(/background:linear-gradient\(180deg, var\((--[\w-]+)\), var\((--[\w-]+)\)\)/)
-  const overlayToken = html.match(/background:var\((--gw[\w-]+)\)/)?.[1]
-  assert.ok(valueToken && gradient && overlayToken, 'resolve the rendered metric foreground and surfaces')
-  const css = readFileSync(new URL('../../app/globals.css', import.meta.url), 'utf8')
+  assert.match(pageCss, /\.hs-tile \{[^}]*background: var\(--aurora-panel-medium\)/)
+  const css = readFileSync(new URL('../../../../app/globals.css', import.meta.url), 'utf8')
   const defaults = css.match(/:root \{([^}]+)\}/)?.[1]
   assert.ok(defaults)
   const luminance = (rgb: number[]) => rgb.map(channel => {
@@ -189,24 +188,19 @@ test('sampled token values meet large-text contrast on both themed hero gradient
       return [1, 3, 5].map(index => Number.parseInt(value.slice(index, index + 2), 16))
     }
     const foreground = luminance(rgb(token(valueToken)))
-    const overlay = token(overlayToken).match(/^rgba\((\d+),\s*(\d+),\s*(\d+),\s*([\d.]+)\)$/)
-    assert.ok(overlay)
-    const alpha = Number(overlay[4])
-    for (const stop of gradient.slice(1)) {
-      const background = luminance(rgb(token(stop)).map((channel, index) => channel * (1 - alpha) + Number(overlay[index + 1]) * alpha))
-      const ratio = (Math.max(foreground, background) + 0.05) / (Math.min(foreground, background) + 0.05)
-      assert.ok(ratio >= minimumContrast, `${theme} token value on ${stop}: ${ratio.toFixed(2)}:1 is below ${minimumContrast}:1 for ${fontSize}px/${fontWeight}`)
-    }
+    const background = luminance(rgb(token('--aurora-panel-medium')))
+    const ratio = (Math.max(foreground, background) + 0.05) / (Math.min(foreground, background) + 0.05)
+    assert.ok(ratio >= minimumContrast, `${theme} token value: ${ratio.toFixed(2)}:1 is below ${minimumContrast}:1 for ${fontSize}px/${fontWeight}`)
   }
 })
 
 test('overview quantities preserve exact catalog counts and semantic theme foregrounds', () => {
-  const html = renderToStaticMarkup(<OverviewHero gateways={[]} live={{ totalServers: 57, connectedServers: 50, offlineServers: 7, discoveredTools: 1002, exposedTools: 1002, warnings: 0 }} metrics={undefined} activeWindow="1h" onWindowChange={() => {}} onRefresh={() => {}} loadedAt={null}/> )
+  const html = renderToStaticMarkup(<OverviewHead gateways={[]} live={{ totalServers: 57, connectedServers: 50, offlineServers: 7, discoveredTools: 1002, exposedTools: 1002, warnings: 0 }} metrics={undefined} activeWindow="1h" onWindowChange={() => {}} onRefresh={() => {}} loadedAt={null}/> )
   assert.match(html, /data-overview-quantity="Connected"[^>]*color:var\(--aurora-success\)[^>]*>50</)
   assert.match(html, /data-overview-quantity="Offline"[^>]*color:var\(--aurora-warn\)[^>]*>7</)
   assert.match(html, /data-overview-quantity="Tools"[^>]*color:var\(--aurora-accent-pink\)[^>]*>1,002</)
   assert.match(html, /data-overview-quantity="Prompts"[^>]*color:var\(--aurora-accent-strong\)/)
-  const source = readFileSync(new URL('./overview-hero.tsx', import.meta.url), 'utf8')
+  const source = readFileSync(new URL('./overview-head.tsx', import.meta.url), 'utf8')
   assert.match(source, /tertiary: 'var\(--aurora-protocol-strong\)'/)
   assert.doesNotMatch(source, /color: '#bfe7fb'|axon-orange-deep/)
 })

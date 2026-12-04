@@ -7,7 +7,8 @@ import { Badge } from '@/components/ui/badge'
 import { listProviders, type DepotProvider } from '@/lib/api/depot-client'
 import { getBrowserSessionEpoch } from '@/lib/auth/session-store'
 import { useBrowserSession } from '@/lib/auth/session'
-import { SettingsCard, SettingsPageHeader } from './SettingsChrome'
+import { SettingsCard } from './SettingsChrome'
+import { SettingsPageHead } from '@/components/orbit/pages/settings/settings-nav'
 import { DepotProviderDialog } from './depot-provider-dialog'
 import { DepotManagedSources } from './depot-managed-sources'
 
@@ -37,10 +38,10 @@ export function DepotProvidersPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [session.status, session.status === 'authenticated' ? session.isAdmin : false])
 
-  if (session.status === 'loading') return <p className="flex items-center gap-2 text-sm text-aurora-text-muted"><Loader2 className="size-4 animate-spin" />Checking permission…</p>
-  if (session.status !== 'authenticated' || !session.isAdmin) return <div role="alert" className="flex gap-2 text-sm text-aurora-error"><ShieldAlert className="size-4" />Administrator permission is required for Labby catalog provider settings.</div>
-  return <div className="space-y-4">
-    <SettingsPageHeader title="Depot discovery providers" description="Manage read/discovery provider connections. These providers do not select Administration’s server-owned Depot control authority." />
+  if (session.status === 'loading') return <><SettingsPageHead /><p className="flex items-center gap-2 text-sm text-aurora-text-muted"><Loader2 className="size-4 animate-spin" />Checking permission…</p></>
+  if (session.status !== 'authenticated' || !session.isAdmin) return <><SettingsPageHead /><div role="alert" className="flex gap-2 text-sm text-aurora-error"><ShieldAlert className="size-4" />Administrator permission is required for Labby catalog provider settings.</div></>
+  return <>
+    <SettingsPageHead />
     <SettingsCard title="Provider connections" action={<div className="flex gap-2"><Button size="sm" variant="outline" onClick={()=>setEditing(null)}><Plus className="size-4" />Add provider</Button><Button size="sm" variant="outline" disabled={loading} onClick={load}><RefreshCw className="size-4" />Refresh</Button></div>}>
       {error ? <p role="alert" className="p-4 text-sm text-aurora-error">{error}</p> : null}
       {loading && providers.length === 0 ? <p className="flex items-center gap-2 p-4 text-sm text-aurora-text-muted"><Loader2 className="size-4 animate-spin" />Loading providers…</p> : null}
@@ -52,5 +53,5 @@ export function DepotProvidersPage() {
     <DepotManagedSources />
     <p className="text-xs leading-5 text-aurora-text-muted">Enabling a shared bearer provider grants eligible users of this Labby instance read discovery through that credential. Managed repository sources are separate: deleting one withdraws only skill projections still owned by that source.</p>
     {editing !== undefined && providers[0]?.configVersion ? <DepotProviderDialog provider={editing ?? undefined} baseVersion={providers[0].configVersion} onClose={()=>setEditing(undefined)} onSaved={()=>{setEditing(undefined);load()}} /> : null}
-  </div>
+  </>
 }

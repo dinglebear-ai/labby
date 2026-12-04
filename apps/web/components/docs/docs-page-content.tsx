@@ -5,6 +5,7 @@ import { BookOpenText, FileText, Search } from 'lucide-react'
 import { useRouter, useSearchParams } from 'next/navigation'
 
 import { AppHeader } from '@/components/app-header'
+import { OrbitPageHead } from '@/components/orbit/orbit-page'
 import { AURORA_DISPLAY_2, AURORA_MUTED_LABEL } from '@/components/aurora/tokens'
 import { SafeMarkdown } from '@/components/markdown/safe-markdown'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
@@ -219,8 +220,13 @@ export function DocsPageContent() {
   )
 
   return (
-    <>
+    <div className="orbit-page" data-docs-page>
       <AppHeader breadcrumbs={[{ label: 'Documentation' }]} />
+      <OrbitPageHead
+        eyebrow="Docs"
+        title="All docs"
+        sub={manifest ? `${manifest.documents.length.toLocaleString('en-US')} documents embedded in this build.` : 'Documentation embedded in this build.'}
+      />
       {manifestError ? (
         <Alert variant="error">
           <AlertTitle>Documentation unavailable</AlertTitle>
@@ -296,6 +302,6 @@ export function DocsPageContent() {
           </main>
         </div>
       )}
-    </>
+    </div>
   )
 }
