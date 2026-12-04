@@ -2,7 +2,7 @@
 
 import * as React from 'react'
 import dynamic from 'next/dynamic'
-import { usePathname } from 'next/navigation'
+import { usePathname, useRouter } from 'next/navigation'
 
 import { ConsoleShellProvider, useConsoleShell } from '@/components/console/console-shell-context'
 import { ConsoleTopbar } from '@/components/console/console-topbar'
@@ -10,6 +10,9 @@ import { ORBIT_DOCK_TOOLS, OrbitDock } from '@/components/console/orbit-dock'
 import { OrbitSheet, PHOENIX_DOCKED_RIGHT } from '@/components/console/orbit-sheet'
 import { consoleSpaces, spaceForPath, visibleSpaces } from '@/components/console/nav-model'
 import { useStashSupported } from '@/components/console/use-stash-supported'
+import { isEditableTarget, isInsideOverlay, resolveShortcut } from '@/components/console/orbit-shortcuts'
+import { OrbitShortcutsDialog } from '@/components/console/orbit-shortcuts-dialog'
+import { OPEN_PHOENIX_EVENT } from '@/lib/command-palette-events'
 import { useBrowserSession } from '@/lib/auth/session'
 
 const ConsoleGlobalTools = dynamic(
@@ -54,7 +57,8 @@ function ConsoleShellFrame({
   const authority = session.status === 'authenticated' ? session.authority : undefined
   const mock = process.env.NEXT_PUBLIC_MOCK_DATA === 'true'
   const stashSupported = useStashSupported(authority)
-  const { phoenixDocked, sheetOpen, inspector } = useConsoleShell()
+  const router = useRouter()
+  const { phoenixDocked, sheetOpen, setSheetOpen, inspector, mapAvailable, setShortcutsOpen } = useConsoleShell()
 
   const spaces = React.useMemo(
     () => visibleSpaces(authority?.capabilities ?? [], stashSupported, mock),
@@ -64,6 +68,44 @@ function ConsoleShellFrame({
   const activeSpace = consoleSpaces.find((space) => space.id === activeSpaceId) ?? null
   const sheetSpace = activeSpace ? spaces.find((space) => space.id === activeSpace.id) ?? activeSpace : null
   const tools = mock || authority?.capabilities.includes('platform.manage') ? ORBIT_DOCK_TOOLS : []
+
+  // One keydown listener for the dock, Phoenix, Logs, `?` and Esc. Bubble
+  // phase, so a field, menu or dialog that handles a key first wins.
+  React.useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      const action = resolveShortcut(event, {
+        spaces,
+        editable: isEditableTarget(event.target),
+        overlay: isInsideOverlay(event.target),
+        sheetOpen,
+        mapAvailable,
+      })
+      if (!action) return
+      event.preventDefault()
+      switch (action.kind) {
+        case 'space': {
+          const href = spaces.find((space) => space.id === action.id)?.items[0]?.href
+          if (action.id === activeSpaceId && !sheetOpen) setSheetOpen(true)
+          else if (href) router.push(href)
+          break
+        }
+        case 'href':
+          router.push(action.href)
+          break
+        case 'phoenix':
+          window.dispatchEvent(new Event(OPEN_PHOENIX_EVENT))
+          break
+        case 'shortcuts':
+          setShortcutsOpen(true)
+          break
+        case 'closeSheet':
+          setSheetOpen(false)
+          break
+      }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [spaces, sheetOpen, mapAvailable, activeSpaceId, router, setSheetOpen, setShortcutsOpen])
 
   return (
     <div
@@ -92,6 +134,7 @@ function ConsoleShellFrame({
 
       <OrbitDock spaces={spaces} activeSpace={activeSpaceId} tools={tools} />
       <ConsoleGlobalTools />
+      <OrbitShortcutsDialog />
     </div>
   )
 }

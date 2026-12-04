@@ -12,6 +12,7 @@ import { Textarea } from '@/components/ui/textarea'
 import { PhoenixRuntimeSummary, phoenixContextWindow, phoenixTotalTokens } from './phoenix-event-timeline'
 import { PhoenixConversation } from './phoenix-conversation'
 import { useOptionalConsoleShell } from './console-shell-context'
+import { OPEN_PHOENIX_EVENT } from '@/lib/command-palette-events'
 
 type PhoenixWindowRect = { x: number; y: number; width: number; height: number }
 
@@ -65,6 +66,14 @@ export function PhoenixAvailability() {
     setPhoenixDocked?.(open && dock === 'right')
     return () => setPhoenixDocked?.(false)
   }, [dock, open, setPhoenixDocked])
+
+  // ⌘J and other dock-free triggers toggle the panel through a window event,
+  // so the shell never imports this lazily loaded module.
+  useEffect(() => {
+    const toggle = () => setOpen((value) => !value)
+    window.addEventListener(OPEN_PHOENIX_EVENT, toggle)
+    return () => window.removeEventListener(OPEN_PHOENIX_EVENT, toggle)
+  }, [])
 
   useEffect(() => {
     requestGenerationRef.current += 1
