@@ -5612,6 +5612,43 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn every_web_console_page_is_a_navigation_route() {
+        // Each top-level page under apps/web/app/(admin) must reload from a
+        // bookmark or URL bar; otherwise the server returns 404 for it.
+        let pages =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/web/app/(admin)");
+        let Ok(entries) = fs::read_dir(&pages) else {
+            return; // Source checkout without the web app.
+        };
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("index.html"), "<html>Labby</html>").unwrap();
+        let state = AppState::new().with_web_assets_dir(dir.path().to_path_buf());
+        let app = build_router_with_bearer(state, None, None);
+        let mut checked = 0;
+        for entry in entries.flatten() {
+            if !entry.path().is_dir() {
+                continue;
+            }
+            let route = format!("/{}/", entry.file_name().to_string_lossy());
+            let response = app
+                .clone()
+                .oneshot(Request::builder().uri(&route).body(Body::empty()).unwrap())
+                .await
+                .unwrap();
+            assert_eq!(
+                response.status(),
+                StatusCode::OK,
+                "web console page {route} is not a navigation route"
+            );
+            checked += 1;
+        }
+        assert!(
+            checked > 20,
+            "expected the web console's page directories, found {checked}"
+        );
+    }
+
+    #[tokio::test]
     async fn unknown_routes_are_not_web_navigation() {
         let dir = tempfile::tempdir().unwrap();
         fs::write(dir.path().join("index.html"), "<html>Labby</html>").unwrap();
