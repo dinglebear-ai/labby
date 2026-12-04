@@ -1974,6 +1974,16 @@ html:not(.light) .orbit-sheet {
 .orbit-moon small { font: 500 10px/1 var(--font-sans); color: var(--aurora-text-muted); }
 .orbit-moon-title { font: 700 9px/1 var(--font-sans); letter-spacing: 0.16em; color: #67cbfa; }
 .orbit-moon-row { display: flex; justify-content: space-between; gap: 16px; }
+.orbit-client-logo {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  border-radius: 50%;
+  background: #0c1a24;
+  border: 1px solid rgba(103, 203, 250, 0.35);
+  box-shadow: 0 0 12px rgba(41, 182, 246, 0.35);
+}
+.orbit-client-logo .mono { display: block; background: var(--aurora-text-primary); mask-size: contain; mask-repeat: no-repeat; mask-position: center; -webkit-mask-size: contain; -webkit-mask-repeat: no-repeat; -webkit-mask-position: center; }
 .orbit-moon-ring { fill: none; stroke: #67cbfa; stroke-opacity: 0.4; stroke-dasharray: 2 5; }
 .orbit-spin.moons { animation-duration: 14s; }
 

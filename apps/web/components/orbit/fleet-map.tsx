@@ -12,6 +12,8 @@ import { AgentInspector, DeviceInspector, ServerInspector } from './map-inspecto
 import type { FleetMapData } from './use-fleet-map-data'
 import { useMapSize } from './use-map-size'
 import { useOrbitDrift } from './use-orbit-drift'
+import { ClientLogo } from './client-logo'
+import { clientLogoSlug } from './client-logo-slug'
 import { CoreHeartbeat } from './orbit-backdrop'
 
 /** The prototype's fleet ring is wider than the gateway's. */
@@ -162,7 +164,7 @@ export function FleetMap({ data, width, height }: { data: FleetMapData; width?: 
           onMouseEnter={() => setHolding(true)}
           onMouseLeave={() => setHolding(false)}
         >
-          <span className={`orbit-orb agent${agent.deviceId === 'local' ? ' pink' : ''}`} style={{ width: agent.r * 2, height: agent.r * 2 }} />
+          {clientLogoSlug(agent.label) ? <ClientLogo name={agent.label} /> : <span className={`orbit-orb agent${agent.deviceId === 'local' ? ' pink' : ''}`} style={{ width: agent.r * 2, height: agent.r * 2 }} />}
           {agent.label}
           <small>{agent.calls} calls</small>
         </button>

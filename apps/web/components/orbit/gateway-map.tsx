@@ -11,6 +11,8 @@ import { useOptionalConsoleShell } from '@/components/console/console-shell-cont
 import { layoutGatewayMap, type LaidOutServer } from './gateway-map-layout'
 import { DONUT_RADIUS, RING_LABEL_ANGLE, curvePath, edgeWidth, formatLatency, mapZoom, polar } from './map-geometry'
 import { ClientInspector, CoreInspector, ServerInspector } from './map-inspector'
+import { ClientLogo } from './client-logo'
+import { clientLogoSlug } from './client-logo-slug'
 import type { GatewayMapData } from './use-gateway-map-data'
 import { useMapSize } from './use-map-size'
 import { useOrbitDrift } from './use-orbit-drift'
@@ -351,7 +353,7 @@ export function GatewayMap({
             onMouseLeave={() => setHolding(false)}
             onClick={() => open(`client:${client.key}`, (close) => <ClientInspector clientKey={client.key} onClose={close} />)}
           >
-            <span className="orbit-orb agent" style={{ width: size, height: size }} aria-hidden="true" />
+            {clientLogoSlug(client.name) ? <ClientLogo name={client.name} /> : <span className="orbit-orb agent" style={{ width: size, height: size }} aria-hidden="true" />}
             {client.name}
             <small>{clientCounts ? clientCounts.get(client.name) ?? 0 : client.sessions ?? 1}</small>
           </button>
