@@ -90,6 +90,7 @@ export function ConsoleHero({
           <div style={{ minWidth: 0 }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
             <span
+              data-console-hero-eyebrow="1"
               style={{
                 fontSize: 10.5,
                 lineHeight: 'normal',
