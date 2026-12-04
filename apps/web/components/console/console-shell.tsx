@@ -14,6 +14,7 @@ import { isEditableTarget, isInsideOverlay, resolveShortcut } from '@/components
 import { OrbitShortcutsDialog } from '@/components/console/orbit-shortcuts-dialog'
 import { OPEN_PHOENIX_EVENT } from '@/lib/command-palette-events'
 import { useBrowserSession } from '@/lib/auth/session'
+import { OrbitBackdrop } from '@/components/orbit/orbit-backdrop'
 
 const ConsoleGlobalTools = dynamic(
   () => import('@/components/console/console-global-tools').then((module) => module.ConsoleGlobalTools),
@@ -113,6 +114,7 @@ function ConsoleShellFrame({
       data-screen-label="Gateway Console"
       data-phoenix-docked={phoenixDocked ? 'right' : 'float'}
     >
+      <OrbitBackdrop />
       <ConsoleTopbar />
 
       {sheetOpen ? (

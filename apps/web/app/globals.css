@@ -1637,3 +1637,157 @@ nav[data-collapsed='1'] [data-navitem]:hover::after {
     animation: none;
   }
 }
+
+/* ── Orbit backdrop ─────────────────────────────────────────────────────────
+   Values from the Orbit prototype's bg-* layers, renamed with the orbit- prefix. */
+.orbit-backdrop {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.light .orbit-backdrop {
+  display: none;
+}
+
+.orbit-curtain {
+  position: absolute;
+  left: -20%;
+  width: 140%;
+  height: 380px;
+  top: -150px;
+  filter: blur(48px);
+  mix-blend-mode: screen;
+  opacity: 0.2;
+  background: linear-gradient(90deg, transparent 5%, var(--aurora-accent-primary) 28%, var(--aurora-success) 48%, var(--aurora-accent-pink) 68%, transparent 92%);
+  -webkit-mask-image: linear-gradient(180deg, #000 25%, transparent);
+  mask-image: linear-gradient(180deg, #000 25%, transparent);
+  transform-origin: 50% 0;
+  animation: orbit-curtain 26s ease-in-out infinite alternate;
+}
+
+.orbit-curtain.c2 {
+  top: -110px;
+  opacity: 0.14;
+  animation-duration: 34s;
+  animation-delay: -9s;
+  background: linear-gradient(90deg, transparent 10%, var(--aurora-accent-deep) 30%, var(--aurora-accent-primary) 55%, var(--aurora-success) 75%, transparent 95%);
+}
+
+@keyframes orbit-curtain {
+  0% { transform: translateX(-8%) skewY(-4deg) scaleY(0.8); }
+  50% { transform: translateX(4%) skewY(3deg) scaleY(1.15); }
+  100% { transform: translateX(10%) skewY(-2deg) scaleY(0.9); }
+}
+
+.orbit-stars {
+  position: absolute;
+  inset: -25%;
+  background-repeat: repeat;
+}
+
+.orbit-stars.s1 {
+  background-image: radial-gradient(1px 1px at 23px 41px, rgba(230, 244, 251, 0.75), transparent), radial-gradient(1px 1px at 117px 13px, rgba(169, 198, 216, 0.6), transparent), radial-gradient(1px 1px at 161px 129px, rgba(230, 244, 251, 0.55), transparent), radial-gradient(1px 1px at 63px 171px, rgba(103, 203, 250, 0.6), transparent), radial-gradient(1px 1px at 189px 77px, rgba(169, 198, 216, 0.5), transparent);
+  background-size: 200px 200px;
+  opacity: 0.5;
+  animation: orbit-drift-1 150s linear infinite;
+}
+
+.orbit-stars.s2 {
+  background-image: radial-gradient(1.5px 1.5px at 51px 233px, rgba(230, 244, 251, 0.8), transparent), radial-gradient(1.5px 1.5px at 211px 71px, rgba(103, 203, 250, 0.7), transparent), radial-gradient(1.5px 1.5px at 291px 301px, rgba(249, 168, 196, 0.55), transparent), radial-gradient(1.5px 1.5px at 141px 151px, rgba(169, 198, 216, 0.6), transparent);
+  background-size: 330px 330px;
+  opacity: 0.55;
+  animation: orbit-drift-2 240s linear infinite;
+}
+
+.orbit-stars.s3 {
+  background-image: radial-gradient(2px 2px at 97px 401px, rgba(230, 244, 251, 0.95), transparent), radial-gradient(2px 2px at 377px 133px, rgba(103, 203, 250, 0.9), transparent), radial-gradient(2.5px 2.5px at 461px 389px, rgba(125, 211, 199, 0.8), transparent);
+  background-size: 520px 520px;
+  animation: orbit-drift-3 380s linear infinite, orbit-twinkle 4.5s ease-in-out infinite alternate;
+}
+
+@keyframes orbit-drift-1 { to { transform: translate(-200px, -200px); } }
+@keyframes orbit-drift-2 { to { transform: translate(-330px, -330px); } }
+@keyframes orbit-drift-3 { to { transform: translate(-520px, -520px); } }
+@keyframes orbit-twinkle { from { opacity: 0.3; } to { opacity: 0.85; } }
+
+/* Centred on the map core (62% / 52%). */
+.orbit-heartbeat {
+  position: absolute;
+  left: 62%;
+  top: 52%;
+  width: 1280px;
+  height: 1280px;
+  transform: translate(-50%, -50%);
+  overflow: visible;
+}
+
+.orbit-heartbeat .beat {
+  fill: none;
+  stroke: var(--aurora-accent-strong);
+  stroke-width: 1.5;
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: orbit-beat 5s linear infinite;
+}
+
+.orbit-heartbeat .beat.b2 {
+  stroke: var(--aurora-success);
+  stroke-width: 1;
+  animation-delay: 2.5s;
+}
+
+/* r 60 → 640, as a scale so reduced motion can stop it. */
+@keyframes orbit-beat {
+  from { transform: scale(1); stroke-opacity: 0.45; }
+  to { transform: scale(10.67); stroke-opacity: 0; }
+}
+
+.orbit-meteor {
+  position: absolute;
+  width: 160px;
+  height: 1.5px;
+  border-radius: 2px;
+  background: linear-gradient(90deg, rgba(230, 244, 251, 0.95), rgba(103, 203, 250, 0.4) 40%, transparent);
+  rotate: -28deg;
+  opacity: 0;
+  animation: orbit-meteor 11s linear infinite;
+}
+
+.orbit-meteor.m2 {
+  animation-duration: 17s;
+  animation-delay: 6s;
+}
+
+@keyframes orbit-meteor {
+  0%, 90% { opacity: 0; translate: 0 0; }
+  92% { opacity: 1; }
+  100% { opacity: 0; translate: -420px 225px; }
+}
+
+.orbit-grain {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  opacity: 0.045;
+  mix-blend-mode: overlay;
+}
+
+.orbit-vignette {
+  position: absolute;
+  inset: 0;
+  background: radial-gradient(ellipse at 55% 45%, transparent 55%, rgba(4, 12, 18, 0.55));
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .orbit-backdrop * {
+    animation: none !important;
+  }
+  .orbit-meteor,
+  .orbit-heartbeat {
+    display: none;
+  }
+}
