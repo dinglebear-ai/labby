@@ -3,7 +3,7 @@
 import * as React from 'react'
 import { Search } from 'lucide-react'
 
-import { useConsoleStatus } from '@/components/console/console-status-strip'
+import type { ConsoleStatusState } from '@/components/console/console-status-strip'
 import { ConsoleNotifications } from '@/components/console/console-notifications'
 import { AccountMenu } from '@/components/console/account-menu'
 import { BrandMark } from '@/components/console/brand-mark'
@@ -20,8 +20,7 @@ function isMacOS() {
  * workspace and account cluster on the right. Page breadcrumbs and actions
  * live in the sheet header, not here.
  */
-export function ConsoleTopbar() {
-  const status = useConsoleStatus(true)
+export function ConsoleTopbar({ status }: { status: ConsoleStatusState }) {
   const [modKey, setModKey] = React.useState('⌘')
 
   React.useEffect(() => {

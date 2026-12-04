@@ -3,10 +3,11 @@
 import * as React from 'react'
 import Link from 'next/link'
 import type { LucideIcon } from 'lucide-react'
-import { Keyboard, ScrollText, Settings } from 'lucide-react'
+import { Keyboard, MessageSquareText, ScrollText, Settings } from 'lucide-react'
 
 import { useConsoleShell } from '@/components/console/console-shell-context'
 import type { ConsoleSpace, SpaceId } from '@/components/console/nav-model'
+import { OPEN_PHOENIX_EVENT } from '@/lib/command-palette-events'
 
 export type DockTool = { id: string; label: string; href: string; icon: LucideIcon; tip: string }
 
@@ -25,10 +26,13 @@ export function OrbitDock({
   spaces,
   activeSpace,
   tools,
+  pips = {},
 }: {
   spaces: ConsoleSpace[]
   activeSpace: SpaceId | null
   tools: DockTool[]
+  /** Attention dots: a space, `phoenix` or a tool id that has something waiting. */
+  pips?: Partial<Record<string, boolean>>
 }) {
   const { sheetOpen, setSheetOpen, setShortcutsOpen } = useConsoleShell()
 
@@ -56,15 +60,28 @@ export function OrbitDock({
           >
             <Icon size={20} strokeWidth={1.7} aria-hidden="true" />
             {active ? <span data-dock-label>{space.label}</span> : null}
+            {pips[space.id] ? <span className="orbit-pip" aria-hidden="true" /> : null}
           </Link>
         )
       })}
-      {tools.length ? <span className="orbit-dock-sep" aria-hidden="true" /> : null}
+      <span className="orbit-dock-sep" aria-hidden="true" />
+      <button
+        type="button"
+        className="orbit-dock-btn orbit-dock-phoenix"
+        aria-label="Phoenix"
+        title="Phoenix — ⌘J"
+        data-dock-tool="phoenix"
+        onClick={() => window.dispatchEvent(new Event(OPEN_PHOENIX_EVENT))}
+      >
+        <MessageSquareText size={20} strokeWidth={1.7} aria-hidden="true" />
+        {pips.phoenix ? <span className="orbit-pip pink" aria-hidden="true" /> : null}
+      </button>
       {tools.map((tool) => {
         const Icon = tool.icon
         return (
           <Link key={tool.id} href={tool.href} className="orbit-dock-btn" aria-label={tool.label} title={tool.tip} data-dock-tool={tool.id}>
             <Icon size={20} strokeWidth={1.7} aria-hidden="true" />
+            {pips[tool.id] ? <span className="orbit-pip" aria-hidden="true" /> : null}
           </Link>
         )
       })}

@@ -16,6 +16,7 @@ import { OrbitShortcutsDialog } from '@/components/console/orbit-shortcuts-dialo
 import { OPEN_PHOENIX_EVENT } from '@/lib/command-palette-events'
 import { useBrowserSession } from '@/lib/auth/session'
 import { OrbitBackdrop } from '@/components/orbit/orbit-backdrop'
+import { useConsoleStatus } from '@/components/console/console-status-strip'
 
 /** The live map loads only where it shows, so its code never counts toward a route's initial JS. */
 const MapHost = dynamic(() => import('@/components/orbit/home-map'), { ssr: false })
@@ -73,6 +74,10 @@ function ConsoleShellFrame({
   const activeSpace = consoleSpaces.find((space) => space.id === activeSpaceId) ?? null
   const sheetSpace = activeSpace ? spaces.find((space) => space.id === activeSpace.id) ?? activeSpace : null
   const tools = mock || authority?.capabilities.includes('platform.manage') ? ORBIT_DOCK_TOOLS : []
+  // One status poller for the whole chrome: the bell and the dock's attention dots.
+  const status = useConsoleStatus(true)
+  const attention = status.kind === 'ready' && ((status.attention?.length ?? 0) > 0 || (status.alerts?.length ?? 0) > 0)
+  const pips = { home: attention, gateway: attention }
 
   // One keydown listener for the dock, Phoenix, Logs, `?` and Esc. Bubble
   // phase, so a field, menu or dialog that handles a key first wins.
@@ -134,7 +139,7 @@ function ConsoleShellFrame({
           })}
         </nav>
       ) : null}
-      <ConsoleTopbar />
+      <ConsoleTopbar status={status} />
 
       {sheetOpen ? (
         <OrbitSheet space={sheetSpace} title={spacelessTitle(pathname)}>
@@ -153,7 +158,7 @@ function ConsoleShellFrame({
         </aside>
       ) : null}
 
-      <OrbitDock spaces={spaces} activeSpace={activeSpaceId} tools={tools} />
+      <OrbitDock spaces={spaces} activeSpace={activeSpaceId} tools={tools} pips={pips} />
       <ConsoleGlobalTools />
       <OrbitShortcutsDialog />
     </div>

@@ -2504,3 +2504,22 @@ html:not(.light) .orbit-sheet {
 .orbit-brand-name { font: 700 20px/1 var(--font-display); letter-spacing: -0.02em; color: var(--aurora-text-primary); text-decoration: none; }
 .orbit-brand-switch { display: inline-flex; align-items: center; gap: 6px; padding: 0; border: 0; background: none; color: var(--aurora-text-muted); font: 500 13px/1.2 var(--font-sans); cursor: pointer; white-space: nowrap; }
 .orbit-brand-switch:hover { color: var(--aurora-text-primary); }
+
+.orbit-pip {
+  position: absolute;
+  top: 7px;
+  right: 7px;
+  width: 7px;
+  height: 7px;
+  border-radius: var(--radius-pill);
+  background: var(--aurora-warn);
+  box-shadow: 0 0 0 2px #0c1a24;
+}
+
+.orbit-pip.pink { background: var(--aurora-accent-pink); }
+.orbit-dock-phoenix { color: var(--aurora-accent-pink); }
+
+/* The dock's Phoenix button replaces the floating bubble; the bubble stays as the popover's anchor. */
+.orbit-root [data-phoenix-trigger] {
+  visibility: hidden;
+}
