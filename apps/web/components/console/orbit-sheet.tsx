@@ -7,7 +7,8 @@ import { X } from 'lucide-react'
 
 import { CapabilityHealthBanner } from '@/components/console/capability-health-banner'
 import { useConsoleShell } from '@/components/console/console-shell-context'
-import { isNavItemActive, type ConsoleSpace } from '@/components/console/nav-model'
+import { isNavItemActive, mapHrefForSpace, type ConsoleSpace } from '@/components/console/nav-model'
+import { useRouter } from 'next/navigation'
 
 /** Right edge of the sheet and inspector while Phoenix is docked on the right. */
 export const PHOENIX_DOCKED_RIGHT = 'calc(min(420px, 36vw) + 24px)'
@@ -27,6 +28,7 @@ export function OrbitSheet({
   children: React.ReactNode
 }) {
   const pathname = usePathname() ?? '/'
+  const router = useRouter()
   const { setCrumbSlot, setActionSlot, setSheetOpen, mapAvailable, phoenixDocked } = useConsoleShell()
   const Icon = space?.icon
 
@@ -63,17 +65,15 @@ export function OrbitSheet({
         <div ref={setCrumbSlot} data-crumb-slot className="orbit-crumbs" />
         <div style={{ flex: 1 }} />
         <div ref={setActionSlot} data-actioncluster="1" className="empty:!hidden" style={{ flexShrink: 0, display: 'flex', alignItems: 'center', gap: 5 }} />
-        {mapAvailable ? (
-          <button
-            type="button"
-            className="orbit-icon-btn"
-            aria-label="Back to the map"
-            title="Back to the map — Esc"
-            onClick={() => setSheetOpen(false)}
-          >
-            <X size={16} strokeWidth={1.8} aria-hidden="true" />
-          </button>
-        ) : null}
+        <button
+          type="button"
+          className="orbit-icon-btn"
+          aria-label="Back to the map"
+          title="Back to the map — Esc"
+          onClick={() => (mapAvailable ? setSheetOpen(false) : router.push(mapHrefForSpace(space?.id ?? null)))}
+        >
+          <X size={16} strokeWidth={1.8} aria-hidden="true" />
+        </button>
       </header>
       <main data-main-scroll="1" className="orbit-sheet-body">
         <CapabilityHealthBanner />

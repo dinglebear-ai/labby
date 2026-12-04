@@ -129,7 +129,7 @@ function isStaleVirtualServer(gateway: Gateway): boolean {
   return gateway.source === 'in_process' && gateway.warnings.some((warning) => warning.code === 'unknown_service')
 }
 
-function canRemoveGateway(gateway: Gateway): boolean {
+export function canRemoveGateway(gateway: Gateway): boolean {
   return gateway.source !== 'in_process' || isStaleVirtualServer(gateway)
 }
 

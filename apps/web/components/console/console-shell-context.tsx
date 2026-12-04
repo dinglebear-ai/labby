@@ -4,6 +4,7 @@ import * as React from 'react'
 import { usePathname } from 'next/navigation'
 
 import { useBrowserSession } from '@/lib/auth/session'
+import { mapKindForPath, type MapKind } from '@/components/console/nav-model'
 
 /**
  * Shell coordination for the Orbit console chrome.
@@ -15,8 +16,10 @@ import { useBrowserSession } from '@/lib/auth/session'
  */
 
 type ConsoleShellContextValue = {
-  /** Whether a live map can mount: Home, desktop width, and an admin caller (or mock data). */
+  /** Whether a live map shows on this route: a map page, desktop width, and a caller allowed its data. */
   mapAvailable: boolean
+  /** Which map this route shows behind a closed sheet. */
+  mapKind: MapKind | null
   sheetOpen: boolean
   setSheetOpen: (open: boolean) => void
   inspector: React.ReactNode | null
@@ -62,9 +65,17 @@ export function useIsDesktop(): boolean {
   return React.useSyncExternalStore(subscribeDesktop, desktopSnapshot, () => false)
 }
 
-/** Maps read admin-only gateway actions, so only an admin (or mock data) may mount one. */
-export function canShowMap(pathname: string, desktop: boolean, capabilities: readonly string[] | undefined, mock: boolean): boolean {
-  return pathname === '/' && desktop && (mock || Boolean(capabilities?.includes('platform.manage')))
+/**
+ * The map a route shows, if the viewport and caller allow it. The gateway and
+ * fleet maps read admin-only gateway actions; the Discover galaxy reads the
+ * catalog any reader may search.
+ */
+export function canShowMap(pathname: string, desktop: boolean, capabilities: readonly string[] | undefined, mock: boolean): MapKind | null {
+  const kind = mapKindForPath(pathname)
+  if (!kind || !desktop) return null
+  if (mock) return kind
+  const needed = kind === 'galaxy' ? 'scope.read' : 'platform.manage'
+  return capabilities?.includes(needed) ? kind : null
 }
 
 export function ConsoleShellProvider({ children }: { children: React.ReactNode }) {
@@ -72,7 +83,8 @@ export function ConsoleShellProvider({ children }: { children: React.ReactNode }
   const session = useBrowserSession()
   const capabilities = session.status === 'authenticated' ? session.authority?.capabilities : undefined
   const desktop = useIsDesktop()
-  const mapAvailable = canShowMap(pathname, desktop, capabilities, process.env.NEXT_PUBLIC_MOCK_DATA === 'true')
+  const mapKind = canShowMap(pathname, desktop, capabilities, process.env.NEXT_PUBLIC_MOCK_DATA === 'true')
+  const mapAvailable = mapKind !== null
 
   const [sheetOpen, setSheetOpen] = React.useState(!mapAvailable)
   const [inspector, setInspector] = React.useState<React.ReactNode | null>(null)
@@ -90,6 +102,7 @@ export function ConsoleShellProvider({ children }: { children: React.ReactNode }
   const value = React.useMemo<ConsoleShellContextValue>(
     () => ({
       mapAvailable,
+      mapKind,
       sheetOpen,
       setSheetOpen,
       inspector,
@@ -103,7 +116,7 @@ export function ConsoleShellProvider({ children }: { children: React.ReactNode }
       actionSlot,
       setActionSlot,
     }),
-    [mapAvailable, sheetOpen, inspector, shortcutsOpen, phoenixDocked, crumbSlot, actionSlot],
+    [mapAvailable, mapKind, sheetOpen, inspector, shortcutsOpen, phoenixDocked, crumbSlot, actionSlot],
   )
 
   return <ConsoleShellContext.Provider value={value}>{children}</ConsoleShellContext.Provider>

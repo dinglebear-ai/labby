@@ -48,6 +48,7 @@ import { GatewayTableSkeleton } from './table-skeleton'
 import { GatewayToolsTable } from './gateway-tools-table'
 import { TestResultPanel } from './test-result-panel'
 import { CleanupResultPanel } from './cleanup-result-panel'
+import { gatewayActionTone } from './gateway-theme'
 import { CodeModeHeaderToggle } from './code-mode-toggle'
 import { gatewayBatchActions } from './gateway-batch-actions'
 import { gatewayDisplayName } from '@/lib/gateway-display-name'
@@ -941,9 +942,12 @@ export function GatewayListView({
               ) : layout === 'table' ? (
                 <ServersOrbitTable
                   gateways={filteredGateways}
+                  cleanupSummaryByGatewayId={cleanupSummaryByGatewayId}
                   onEdit={onEdit}
                   onTest={onTest}
                   onReload={onReload}
+                  onCleanup={onCleanup}
+                  onClearCleanupHistory={onClearCleanupHistory}
                   onToggleEnabled={onToggleEnabled}
                   onDelete={onDelete}
                 />

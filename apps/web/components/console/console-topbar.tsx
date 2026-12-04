@@ -3,9 +3,9 @@
 import * as React from 'react'
 import { Search } from 'lucide-react'
 
-import { ConsoleStatusStrip, useConsoleStatus } from '@/components/console/console-status-strip'
+import { useConsoleStatus } from '@/components/console/console-status-strip'
 import { ConsoleNotifications } from '@/components/console/console-notifications'
-import { AccountMenu, WorkspaceSwitcher } from '@/components/console/account-menu'
+import { AccountMenu } from '@/components/console/account-menu'
 import { BrandMark } from '@/components/console/brand-mark'
 import { OPEN_COMMAND_PALETTE_EVENT } from '@/lib/command-palette-events'
 
@@ -47,7 +47,7 @@ export function ConsoleTopbar() {
       >
         <Search size={16} strokeWidth={1.7} aria-hidden="true" style={{ flexShrink: 0 }} />
         <span data-search-label="1" style={{ flex: 1, textAlign: 'left', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
-          Search
+          Ask, search, or run any action
         </span>
         <kbd data-search-shortcut="1" aria-hidden="true" className="orbit-kbd max-[520px]:!hidden">
           {modKey}K
@@ -55,9 +55,7 @@ export function ConsoleTopbar() {
       </button>
 
       <div data-chrome-rail="right" className="orbit-chrome-rail" style={{ justifyContent: 'flex-end' }}>
-        <ConsoleStatusStrip state={status} />
         <ConsoleNotifications state={status} />
-        <WorkspaceSwitcher />
         <AccountMenu placement="topbar" />
       </div>
     </div>

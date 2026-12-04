@@ -1,6 +1,7 @@
 'use client'
 
 import * as React from 'react'
+import Link from 'next/link'
 import { ArrowRight, Search, TriangleAlert } from 'lucide-react'
 
 /**
@@ -144,6 +145,7 @@ export function OrbitTable<Row>({
   rows,
   rowKey,
   onOpen,
+  rowHref,
   rowLabel,
   trailing,
   empty = 'Nothing matches. Clear the filter to see everything.',
@@ -153,6 +155,8 @@ export function OrbitTable<Row>({
   rows: readonly Row[]
   rowKey: (row: Row) => string
   onOpen?: (row: Row) => void
+  /** Makes the whole row a link (a stretched anchor), so no router is needed. */
+  rowHref?: (row: Row) => string
   rowLabel?: (row: Row) => string
   trailing?: (row: Row) => React.ReactNode
   empty?: React.ReactNode
@@ -185,11 +189,12 @@ export function OrbitTable<Row>({
               if (event.key === 'Enter' && event.target === event.currentTarget) onOpen?.(row)
             }}
           >
+            {rowHref ? <Link href={rowHref(row)} className="orbit-tr-link" aria-label={rowLabel?.(row) ?? 'Open'} /> : null}
             {columns.map((column) => (
               <span key={column.id} role="cell" className="orbit-td" style={column.align === 'end' ? { textAlign: 'right' } : undefined}>{column.render(row)}</span>
             ))}
             <span role="cell" className="orbit-td orbit-td-trail">
-              {trailing ? trailing(row) : onOpen ? <ArrowRight size={14} className="orbit-row-open" aria-hidden="true" /> : null}
+              {trailing ? trailing(row) : onOpen || rowHref ? <ArrowRight size={14} className="orbit-row-open" aria-hidden="true" /> : null}
             </span>
           </div>
         ))}

@@ -692,6 +692,77 @@ export async function fetchConnectedClients(signal?: AbortSignal): Promise<Conne
   return postGatewayUsageAction<ConnectedClient[]>('gateway.clients.list', {}, { signal })
 }
 
+export type ActivityTimeline = {
+  /** 24 hourly buckets, oldest first. */
+  buckets: Array<{ ts: number; calls: number }>
+  /** Hourly calls for the busiest servers (at most four), aligned with `buckets`. */
+  servers: Record<string, number[]>
+  total: number
+}
+
+export type UsageSlice = {
+  upstreams: Array<{ name: string; calls: number; avgMs?: number }>
+  clients: Array<{ name: string; calls: number }>
+}
+
+/** Calls per hour over the last 24 hours, with the busiest servers' own series. */
+export async function fetchActivityTimeline(signal?: AbortSignal, now = Date.now()): Promise<ActivityTimeline> {
+  if (USE_MOCK_DATA) {
+    const start = now - WINDOW_MS['24h']
+    const buckets = Array.from({ length: 24 }, (_, index) => ({ ts: start + index * 3_600_000, calls: 0 }))
+    const perServer = new Map<string, number[]>()
+    for (const record of buildCallStream('24h', now)) {
+      const index = Math.min(23, Math.max(0, Math.floor((record.ts - start) / 3_600_000)))
+      buckets[index].calls += 1
+      const name = TOOL_UPSTREAM[record.tool] ?? record.tool
+      const series = perServer.get(name) ?? Array(24).fill(0)
+      series[index] += 1
+      perServer.set(name, series)
+    }
+    const top = [...perServer.entries()].sort((a, b) => b[1].reduce((x, y) => x + y, 0) - a[1].reduce((x, y) => x + y, 0)).slice(0, 4)
+    return { buckets, servers: Object.fromEntries(top), total: buckets.reduce((sum, bucket) => sum + bucket.calls, 0) }
+  }
+  const result = await fetchServerVolumeMetrics('24h', { signal })
+  const buckets = result.timeseries.map((bucket) => ({ ts: bucket.ts_unix * 1000, calls: bucket.calls }))
+  const servers = Object.fromEntries(Object.entries(result.upstream_timeseries ?? {}).map(([name, series]) => [name, series.map((bucket) => bucket.calls)]))
+  return { buckets, servers, total: result.window_total_calls ?? buckets.reduce((sum, bucket) => sum + bucket.calls, 0) }
+}
+
+/** Calls by server and by client inside one time slice, for scrubbing the Activity map. */
+export async function fetchUsageSlice(sinceMs: number, untilMs: number, signal?: AbortSignal): Promise<UsageSlice> {
+  if (USE_MOCK_DATA) {
+    const upstreams = new Map<string, { calls: number; elapsed: number }>()
+    const clients = new Map<string, number>()
+    for (const record of buildCallStream('24h', untilMs)) {
+      if (record.ts < sinceMs || record.ts >= untilMs) continue
+      const name = TOOL_UPSTREAM[record.tool] ?? record.tool
+      const row = upstreams.get(name) ?? { calls: 0, elapsed: 0 }
+      row.calls += 1
+      row.elapsed += record.elapsed_ms
+      upstreams.set(name, row)
+      if (record.agent_kind === 'agent') clients.set(record.agent_label, (clients.get(record.agent_label) ?? 0) + 1)
+    }
+    return {
+      upstreams: [...upstreams.entries()].map(([name, row]) => ({ name, calls: row.calls, avgMs: Math.round(row.elapsed / row.calls) })),
+      clients: [...clients.entries()].map(([name, calls]) => ({ name, calls })),
+    }
+  }
+  const result = await postGatewayUsageAction<GatewayUsageMetrics>(
+    'gateway.usage.metrics',
+    { since_unix: Math.floor(sinceMs / 1000), until_unix: Math.floor(untilMs / 1000), include_client_edges: true },
+    { signal },
+  )
+  const clients = new Map<string, number>()
+  for (const edge of result.client_edges ?? []) {
+    const name = edge.client_name ?? edge.agent_id ?? 'Unknown client'
+    clients.set(name, (clients.get(name) ?? 0) + edge.calls)
+  }
+  return {
+    upstreams: result.upstreams.map((row) => ({ name: row.upstream, calls: row.calls, ...(typeof row.avg_elapsed_ms === 'number' ? { avgMs: Math.round(row.avg_elapsed_ms) } : {}) })),
+    clients: [...clients.entries()].map(([name, calls]) => ({ name, calls })),
+  }
+}
+
 /** Mock client edges derived from the mock call stream, keyed like the mock clients. */
 function mockClientEdges(window: MetricsWindow, now: number): ClientEdge[] {
   const agents = new Map(MOCK_AGENTS.map((agent) => [agent.id, agent]))

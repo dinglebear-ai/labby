@@ -1,0 +1,120 @@
+'use client'
+
+import * as React from 'react'
+import useSWR from 'swr'
+import { useSyncExternalStore } from 'react'
+
+import { fetchActivityTimeline, fetchUsageSlice } from '@/lib/api/metrics-client'
+import { normalizeGatewayApiBase } from '@/lib/api/gateway-config'
+import { getBrowserSessionContextIdentity, getBrowserSessionEpoch, subscribeToBrowserSession } from '@/lib/auth/session-store'
+import { GatewayMap } from './gateway-map'
+import { useGatewayMapData, type GatewayMapData } from './use-gateway-map-data'
+
+const HOUR = 3_600_000
+
+/** Area and line paths for a series in a 1000×100 box. */
+export function seriesPaths(values: readonly number[], max: number): { line: string; area: string } {
+  if (values.length === 0) return { line: '', area: '' }
+  const step = values.length > 1 ? 1000 / (values.length - 1) : 0
+  const y = (value: number) => (max > 0 ? 96 - (Math.max(0, value) / max) * 88 : 96)
+  const points = values.map((value, index) => `${(index * step).toFixed(1)} ${y(value).toFixed(1)}`)
+  const line = `M${points.join(' L')}`
+  return { line, area: `${line} L${((values.length - 1) * step).toFixed(1)} 100 L0 100 Z` }
+}
+
+/** The server drawn dashed on the timeline: a degraded one among the series, else the busiest. */
+export function flaggedServer(series: Record<string, number[]>, servers: GatewayMapData['servers']): string | null {
+  const names = Object.keys(series)
+  if (names.length === 0) return null
+  const degraded = names.find((name) => servers.some((server) => server.name === name && server.connected && !server.healthy))
+  return degraded ?? names[0]
+}
+
+/**
+ * Observe's map page: the gateway map at one hour of the last 24, with the
+ * timeline beneath it. Clicking an hour scrubs the map to that hour's calls
+ * per server and per client.
+ */
+export function ActivityMap() {
+  const base = useGatewayMapData()
+  const epoch = useSyncExternalStore(subscribeToBrowserSession, getBrowserSessionEpoch, () => 0)
+  const context = getBrowserSessionContextIdentity()
+  const api = normalizeGatewayApiBase()
+  const timeline = useSWR(['activity-timeline', api, context, epoch] as const, () => fetchActivityTimeline(), { refreshInterval: 60_000, shouldRetryOnError: false })
+  const buckets = timeline.data?.buckets ?? []
+  const [selected, setSelected] = React.useState<number | null>(null)
+  const index = selected ?? Math.max(0, buckets.length - 1)
+  const since = buckets[index]?.ts ?? Date.now() - HOUR
+  const slice = useSWR(['activity-slice', api, context, epoch, since] as const, () => fetchUsageSlice(since, since + HOUR), { shouldRetryOnError: false })
+
+  const data = React.useMemo<GatewayMapData>(() => {
+    const rows = new Map((slice.data?.upstreams ?? []).map((row) => [row.name, row]))
+    const servers = base.servers.map((server) => {
+      const row = rows.get(server.name)
+      return { ...server, calls: row?.calls ?? 0, ...(typeof row?.avgMs === 'number' ? { avgMs: row.avgMs } : {}) }
+    })
+    const seen = new Set(base.clients.map((client) => client.name))
+    const extra = (slice.data?.clients ?? []).filter((client) => !seen.has(client.name)).map((client) => ({ key: `slice:${client.name}`, name: client.name }))
+    return { ...base, servers, clients: [...base.clients, ...extra] }
+  }, [base, slice.data])
+  const clientCounts = React.useMemo(() => new Map((slice.data?.clients ?? []).map((client) => [client.name, client.calls])), [slice.data])
+
+  const max = buckets.reduce((top, bucket) => Math.max(top, bucket.calls), 0)
+  const paths = seriesPaths(buckets.map((bucket) => bucket.calls), max)
+  const flag = flaggedServer(timeline.data?.servers ?? {}, base.servers)
+  const flagSeries = flag ? timeline.data?.servers[flag] ?? [] : []
+  const flagMax = flagSeries.reduce((top, value) => Math.max(top, value), 0)
+  const flagPaths = seriesPaths(flagSeries, flagMax)
+  const cursorX = buckets.length > 1 ? (index / (buckets.length - 1)) * 1000 : 0
+  const cursorY = max > 0 ? 96 - ((buckets[index]?.calls ?? 0) / max) * 88 : 96
+
+  return (
+    <>
+      <GatewayMap data={data} labels="rate" clientCounts={clientCounts} hero={false} />
+      <section className="orbit-glass orbit-timeline" aria-label="Calls over the last 24 hours" data-activity-timeline>
+        <div className="orbit-timeline-head">
+          <span className="orbit-timeline-total">{(timeline.data?.total ?? 0).toLocaleString()}</span>
+          <span className="orbit-timeline-legend">calls · 24 h</span>
+          {flag ? <span className="orbit-timeline-legend flag">- - {flag}</span> : null}
+          <span className="orbit-timeline-hint">Click any hour to scrub the map through time</span>
+        </div>
+        <svg
+          viewBox="0 0 1000 100"
+          preserveAspectRatio="none"
+          role="slider"
+          aria-label="Hour shown on the map"
+          aria-valuemin={0}
+          aria-valuemax={Math.max(0, buckets.length - 1)}
+          aria-valuenow={index}
+          aria-valuetext={buckets[index] ? new Date(buckets[index].ts).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : 'now'}
+          tabIndex={0}
+          onClick={(event) => {
+            const box = event.currentTarget.getBoundingClientRect()
+            const ratio = box.width > 0 ? (event.clientX - box.left) / box.width : 1
+            setSelected(Math.min(buckets.length - 1, Math.max(0, Math.round(ratio * (buckets.length - 1)))))
+          }}
+          onKeyDown={(event) => {
+            if (event.key === 'ArrowLeft') setSelected(Math.max(0, index - 1))
+            if (event.key === 'ArrowRight') setSelected(Math.min(buckets.length - 1, index + 1))
+          }}
+        >
+          <path className="area" d={paths.area} />
+          <path className="line" d={paths.line} />
+          {flagSeries.length ? <path className="flag-line" d={flagPaths.line} /> : null}
+          {buckets.length ? (
+            <>
+              <line className="cursor" x1={cursorX} x2={cursorX} y1={0} y2={100} />
+              <circle className="cursor-dot" cx={cursorX} cy={cursorY} r={4} />
+            </>
+          ) : null}
+        </svg>
+        <div className="orbit-timeline-axis">
+          {[0, 6, 12, 18].map((offset) => (
+            <span key={offset}>{buckets[offset] ? new Date(buckets[offset].ts).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '—'}</span>
+          ))}
+          <span>now</span>
+        </div>
+      </section>
+    </>
+  )
+}

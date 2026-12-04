@@ -1,19 +1,39 @@
 import {
-  Cable,
+  Activity,
   Archive,
+  Bot,
+  Boxes,
+  Brain,
+  Cable,
   CirclePlus,
   Clock3,
   Container,
-  Bot,
-  Activity,
-  Logs,
-  Warehouse,
-  ShieldCheck,
-  LayoutDashboard,
-  MonitorSmartphone,
-  SearchCode,
+  Cpu,
+  Download,
+  FileBadge,
+  FileCode2,
+  Folder,
+  FolderKanban,
   GitBranch,
+  Layers,
+  LayoutDashboard,
   LibraryBig,
+  ListChecks,
+  MessageSquareText,
+  MonitorSmartphone,
+  Package,
+  Plug,
+  RadioTower,
+  Route,
+  ScrollText,
+  Send,
+  Server,
+  Sparkles,
+  SquareCode,
+  TriangleAlert,
+  Upload,
+  Warehouse,
+  Wrench,
   type LucideIcon,
 } from 'lucide-react'
 
@@ -27,6 +47,8 @@ import {
 
 export type SpaceId = 'home' | 'gateway' | 'catalog' | 'workspace' | 'observe'
 
+export type MapKind = 'gateway' | 'fleet' | 'galaxy'
+
 export type ConsoleNavItem = {
   /** Stable key for the destination. */
   id: string
@@ -38,6 +60,8 @@ export type ConsoleNavItem = {
   contextLine?: string
   /** Server-projected capability required to expose this destination. */
   capability?: string
+  /** Map pages show a live map with the sheet closed instead of a page. */
+  map?: MapKind
 }
 
 export type ConsoleSpace = {
@@ -67,31 +91,28 @@ const CONSOLE_SPACE_SOURCE: ConsoleSpaceSource[] = [
     icon: LayoutDashboard,
     key: '1',
     alsoResolves: [],
-    items: [{ id: 'Overview', label: 'Overview', href: '/', icon: LayoutDashboard, capability: 'scope.read' }],
+    items: [
+      { id: 'Overview', label: 'Map', href: '/', icon: Cable, capability: 'scope.read', tooltipDetail: 'the live gateway map', map: 'gateway' },
+      { id: 'Attention', label: 'Needs attention', href: '/attention', icon: TriangleAlert, capability: 'scope.read', tooltipDetail: 'servers and capabilities that need a look' },
+      { id: 'Requests', label: 'Agent requests', href: '/requests', icon: MessageSquareText, capability: 'scope.operate', tooltipDetail: 'approvals and questions from agents' },
+    ],
   },
   {
     id: 'gateway',
     label: 'Gateway',
     icon: Cable,
     key: '2',
-    alsoResolves: ['/gateway', '/tools'],
+    alsoResolves: ['/gateway'],
     items: [
-      {
-        id: 'Gateway',
-        label: 'Servers',
-        href: '/gateways',
-        icon: Cable,
-        tooltipDetail: 'upstream MCP servers',
-        capability: 'scope.manage',
-      },
-      {
-        id: 'Browsers',
-        label: 'Browsers',
-        href: '/browsers',
-        icon: MonitorSmartphone,
-        tooltipDetail: 'paired WebMCP browser bridges',
-        capability: 'platform.manage',
-      },
+      { id: 'Servers', label: 'Servers', href: '/gateways', icon: Server, capability: 'scope.manage', tooltipDetail: 'upstream MCP servers' },
+      { id: 'Imports', label: 'Import queue', href: '/imports', icon: Download, capability: 'platform.manage', tooltipDetail: 'servers found in local MCP configs' },
+      { id: 'Browsers', label: 'Browsers', href: '/browsers', icon: MonitorSmartphone, capability: 'platform.manage', tooltipDetail: 'paired WebMCP browser bridges' },
+      { id: 'Clients', label: 'Clients', href: '/clients', icon: Plug, capability: 'platform.manage', tooltipDetail: 'MCP clients connected to this gateway' },
+      { id: 'Capabilities', label: 'Capabilities', href: '/tools', icon: Wrench, capability: 'scope.read', tooltipDetail: 'tools, resources and prompts' },
+      { id: 'Loadouts', label: 'Loadouts', href: '/loadouts', icon: Layers, capability: 'scope.read', tooltipDetail: 'curated tool sets' },
+      { id: 'Routes', label: 'Routes', href: '/routes', icon: Route, capability: 'platform.manage', tooltipDetail: 'protected MCP routes' },
+      { id: 'Virtual', label: 'Virtual servers', href: '/virtual-servers', icon: Boxes, capability: 'platform.manage', tooltipDetail: 'built-in Labby services' },
+      { id: 'CodeMode', label: 'Code Mode', href: '/code-mode', icon: SquareCode, capability: 'platform.manage', tooltipDetail: 'sandboxed tool scripting' },
     ],
   },
   {
@@ -99,40 +120,18 @@ const CONSOLE_SPACE_SOURCE: ConsoleSpaceSource[] = [
     label: 'Catalog',
     icon: LibraryBig,
     key: '3',
-    alsoResolves: ['/skills', '/loadouts', '/snippets'],
+    alsoResolves: ['/administration'],
     items: [
-      {
-        id: 'Discover',
-        label: 'Discover',
-        href: '/depot',
-        icon: SearchCode,
-        tooltipDetail: 'search the Labby catalog',
-        capability: 'scope.read',
-      },
-      {
-        id: 'Create',
-        label: 'Create',
-        href: '/create',
-        icon: CirclePlus,
-        tooltipDetail: 'author artifacts and bundles',
-        capability: 'scope.create',
-      },
-      {
-        id: 'Library',
-        label: 'Library',
-        href: '/library',
-        icon: Warehouse,
-        tooltipDetail: 'artifacts, loadouts and snippets',
-        capability: 'scope.read',
-      },
-      {
-        id: 'Administration',
-        label: 'Administration',
-        href: '/administration',
-        icon: ShieldCheck,
-        tooltipDetail: 'Labby authority and canonical operations',
-        capability: 'platform.manage',
-      },
+      { id: 'Discover', label: 'Discover', href: '/depot', icon: Sparkles, capability: 'scope.read', tooltipDetail: 'search the Labby catalog', map: 'galaxy' },
+      { id: 'Create', label: 'Create', href: '/create', icon: CirclePlus, capability: 'scope.create', tooltipDetail: 'author artifacts and bundles' },
+      { id: 'Skills', label: 'Skills', href: '/skills', icon: Brain, capability: 'scope.read', tooltipDetail: 'Agent Skills' },
+      { id: 'Artifacts', label: 'Artifacts', href: '/library', icon: Warehouse, capability: 'scope.read', tooltipDetail: 'your library' },
+      { id: 'Snippets', label: 'Snippets', href: '/snippets', icon: FileCode2, capability: 'scope.read', tooltipDetail: 'saved Code Mode scripts' },
+      { id: 'Bundles', label: 'Bundles', href: '/bundles', icon: Package, capability: 'scope.read', tooltipDetail: 'artifact bundles' },
+      { id: 'Sources', label: 'Sources', href: '/sources', icon: GitBranch, capability: 'platform.manage', tooltipDetail: 'catalog sources' },
+      { id: 'Publishing', label: 'Publishing', href: '/publishing', icon: Send, capability: 'platform.manage', tooltipDetail: 'publish requests' },
+      { id: 'Jobs', label: 'Jobs', href: '/jobs', icon: ListChecks, capability: 'platform.manage', tooltipDetail: 'catalog jobs' },
+      { id: 'Uploads', label: 'Uploads', href: '/uploads', icon: Upload, capability: 'platform.manage', tooltipDetail: 'uploaded packages' },
     ],
   },
   {
@@ -140,12 +139,16 @@ const CONSOLE_SPACE_SOURCE: ConsoleSpaceSource[] = [
     label: 'Workspace',
     icon: Bot,
     key: '4',
-    alsoResolves: ['/projects'],
+    alsoResolves: [],
     items: [
-      { id: 'Agents', label: 'Agents', href: '/agents', icon: Bot, capability: 'scope.operate' },
-      { id: 'Tasks', label: 'Tasks', href: '/tasks', icon: Clock3, capability: 'scope.operate' },
-      { id: 'Dev Containers', label: 'Dev Containers', href: '/dev-containers', icon: Container, capability: 'scope.operate' },
-      { id: 'Stash', label: 'Stash', href: '/stash', icon: Archive, capability: 'scope.read' },
+      { id: 'Fleet', label: 'Fleet', href: '/fleet', icon: RadioTower, capability: 'platform.manage', tooltipDetail: 'devices, agents and servers', map: 'fleet' },
+      { id: 'Sessions', label: 'Sessions', href: '/agents', icon: Bot, capability: 'scope.operate', tooltipDetail: 'agent sessions' },
+      { id: 'Definitions', label: 'Definitions', href: '/definitions', icon: FileBadge, capability: 'scope.operate', tooltipDetail: 'agent definitions' },
+      { id: 'Tasks', label: 'Tasks', href: '/tasks', icon: Clock3, capability: 'scope.operate', tooltipDetail: 'scheduled agent tasks' },
+      { id: 'Projects', label: 'Projects', href: '/projects', icon: FolderKanban, capability: 'scope.read', tooltipDetail: 'project workspaces' },
+      { id: 'DevContainers', label: 'Dev containers', href: '/dev-containers', icon: Container, capability: 'scope.operate', tooltipDetail: 'development containers' },
+      { id: 'Stash', label: 'Stash', href: '/stash', icon: Archive, capability: 'scope.read', tooltipDetail: 'shared files' },
+      { id: 'Files', label: 'Files', href: '/files', icon: Folder, capability: 'scope.read', tooltipDetail: 'workspace files' },
     ],
   },
   {
@@ -155,30 +158,10 @@ const CONSOLE_SPACE_SOURCE: ConsoleSpaceSource[] = [
     key: '5',
     alsoResolves: [],
     items: [
-      {
-        id: 'Activity',
-        label: 'Activity',
-        href: '/usage',
-        icon: Activity,
-        tooltipDetail: 'calls, latency, cost and throughput',
-        capability: 'audit.read',
-      },
-      {
-        id: 'Logs',
-        label: 'Logs',
-        href: '/logs',
-        icon: Logs,
-        tooltipDetail: 'live control-plane and upstream events',
-        capability: 'platform.manage',
-      },
-      {
-        id: 'Traces',
-        label: 'Traces',
-        href: '/traces',
-        icon: GitBranch,
-        tooltipDetail: 'correlated request flows',
-        capability: 'audit.read',
-      },
+      { id: 'Activity', label: 'Activity', href: '/usage', icon: Activity, capability: 'audit.read', tooltipDetail: 'calls, latency and throughput', map: 'gateway' },
+      { id: 'Logs', label: 'Logs', href: '/logs', icon: ScrollText, capability: 'platform.manage', tooltipDetail: 'live control-plane and upstream events' },
+      { id: 'Traces', label: 'Traces', href: '/traces', icon: GitBranch, capability: 'audit.read', tooltipDetail: 'correlated request flows' },
+      { id: 'Host', label: 'Host', href: '/host', icon: Cpu, capability: 'platform.manage', tooltipDetail: 'gateway host health' },
     ],
   },
 ]
@@ -195,6 +178,7 @@ export const consoleSpaces: ConsoleSpace[] = CONSOLE_SPACE_SOURCE.map((space) =>
     icon: item.icon,
     capability: item.capability,
     contextLine: item.contextLine,
+    ...(item.map ? { map: item.map } : {}),
     tooltip: item.tooltipDetail ? `${item.label} · ${item.tooltipDetail}` : item.label,
   })),
 }))
@@ -238,11 +222,7 @@ export function spaceForPath(pathname: string): SpaceId | null {
  */
 const DIRECT_ROUTE_MANIFEST: ReadonlyArray<readonly [prefix: string, capability: string]> = [
   ['/gateway', 'platform.manage'],
-  ['/skills', 'scope.read'],
-  ['/loadouts', 'scope.read'],
-  ['/snippets', 'scope.read'],
-  ['/projects', 'scope.read'],
-  ['/tools', 'scope.read'],
+  ['/administration', 'platform.manage'],
   ['/docs', 'platform.manage'],
   ['/design-system', 'platform.manage'],
   ['/settings', 'platform.manage'],
@@ -272,8 +252,15 @@ export function capabilityForPath(pathname: string): string | null | undefined {
 
 export function isNavItemActive(href: string, pathname: string): boolean {
   if (href === '/') return pathname === '/'
-  if (href === '/library') return ['/library', '/loadouts', '/snippets'].some(
-    (route) => pathname === route || pathname.startsWith(`${route}/`),
-  )
   return pathname === href || pathname.startsWith(`${href}/`)
+}
+
+/** The map a route shows behind a closed sheet, if any. */
+export function mapKindForPath(pathname: string): MapKind | null {
+  return consoleNavItems.find((item) => item.map && isNavItemActive(item.href, pathname))?.map ?? null
+}
+
+/** Where a sheet's close button goes: the space's map page, else the Home map. */
+export function mapHrefForSpace(space: SpaceId | null): string {
+  return consoleSpaces.find((candidate) => candidate.id === space)?.items.find((item) => item.map)?.href ?? '/'
 }

@@ -48,7 +48,23 @@ function useArrivals(servers: ReadonlyArray<{ id: string; calls: number }>): Set
  * upstream servers in orbit — radius by latency, orb size by traffic, a
  * traffic-share donut round the core, and a ripple when calls arrive.
  */
-export function GatewayMap({ data, width, height }: { data: GatewayMapData; width?: number; height?: number }) {
+export function GatewayMap({
+  data,
+  width,
+  height,
+  labels = 'latency',
+  clientCounts,
+  hero = true,
+}: {
+  data: GatewayMapData
+  width?: number
+  height?: number
+  /** `rate` labels servers with calls per hour (Activity) instead of latency. */
+  labels?: 'latency' | 'rate'
+  /** Calls per client name in the shown slice, drawn beside the client label. */
+  clientCounts?: ReadonlyMap<string, number>
+  hero?: boolean
+}) {
   const [ref, measured] = useMapSize()
   const mapWidth = width ?? measured.width
   const mapHeight = height ?? measured.height
@@ -101,7 +117,9 @@ export function GatewayMap({ data, width, height }: { data: GatewayMapData; widt
 
       {layout.clients.map((client) => (
         <span key={client.key} data-client className="orbit-node sans" style={{ left: client.x, top: client.y }}>
+          <span className="orbit-orb agent" style={{ width: 14, height: 14 }} aria-hidden="true" />
           {client.name}
+          {clientCounts ? <small>{clientCounts.get(client.name) ?? 0}</small> : null}
         </span>
       ))}
       {layout.overflow > 0 && layout.clients.length ? (
@@ -133,7 +151,7 @@ export function GatewayMap({ data, width, height }: { data: GatewayMapData; widt
               {arrivals.has(server.id) ? <span key={server.calls} className="orbit-ripple" data-ripple /> : null}
             </span>
             {server.name}
-            <small>{server.connected ? (typeof server.avgMs === 'number' ? `${server.avgMs} ms` : `${server.calls} calls`) : 'offline'}</small>
+            <small>{labels === 'rate' ? `${server.calls}/h` : server.connected ? (typeof server.avgMs === 'number' ? `${server.avgMs} ms` : `${server.calls} calls`) : 'offline'}</small>
           </button>
         )
       })}
@@ -154,10 +172,13 @@ export function GatewayMap({ data, width, height }: { data: GatewayMapData; widt
         </div>
       ) : null}
 
-      <div className="orbit-hero" aria-live="polite">
-        <span className="orbit-hero-num" key={total}>{total.toLocaleString()}</span>
-        <span className="orbit-hero-meta">calls in the last hour · {data.servers.filter((server) => server.connected).length}/{data.servers.length} servers connected</span>
-      </div>
+      {hero ? (
+        <div className="orbit-hero" aria-live="polite">
+          <span className="orbit-hero-num" key={total}>{total.toLocaleString()}</span>
+          <span className="orbit-hero-meta">calls in the last hour · {data.servers.filter((server) => server.connected).length}/{data.servers.length} servers connected</span>
+        </div>
+      ) : null}
+      <span className="orbit-map-hint">Bigger = busier · closer = faster · click anything to trace it</span>
     </div>
   )
 }

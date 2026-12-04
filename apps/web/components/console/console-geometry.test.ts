@@ -43,7 +43,8 @@ test('the command pill is centred by equal rails and opens the palette', () => {
   const right = topbar.indexOf('data-chrome-rail="right"')
   assert.ok(left !== -1 && left < pill && pill < right, 'command pill sits between the two rails')
   assert.match(topbar.slice(pill, right), /onClick={openPalette}/)
-  assert.match(topbar.slice(right), /<ConsoleStatusStrip/)
+  assert.match(topbar.slice(right), /<ConsoleNotifications/)
+  assert.match(topbar.slice(right), /<AccountMenu/)
 })
 
 test('no sidebar geometry or persisted rail state survives', () => {

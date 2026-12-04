@@ -366,8 +366,12 @@ export function AccountMenu({ placement = 'sidebar' }: { placement?: 'sidebar' |
 
 const workspaceRowStyle: React.CSSProperties = { width: '100%', display: 'grid', gridTemplateColumns: '30px 1fr 16px', alignItems: 'center', gap: 7, padding: '7px 8px', border: 0, borderRadius: 8, color: 'var(--aurora-text-primary)', textAlign: 'left', cursor: 'pointer' }
 
-/** Top-chrome workspace picker; its menu opens downward under the button. */
-export function WorkspaceSwitcher() {
+/**
+ * Top-chrome workspace picker; its menu opens downward under the button. The
+ * `brand` variant is the prototype's quiet "Personal · Space" line under the
+ * wordmark.
+ */
+export function WorkspaceSwitcher({ variant = 'pill', suffix }: { variant?: 'pill' | 'brand'; suffix?: string } = {}) {
   const router = useRouter()
   const session = useBrowserSession()
   const authority = session.status === 'authenticated' ? session.authority : undefined
@@ -402,6 +406,12 @@ export function WorkspaceSwitcher() {
 
   return (
     <div ref={rootRef} data-scopemenu="1" style={{ position: 'relative', flexShrink: 0 }}>
+      {variant === 'brand' ? (
+        <button type="button" aria-label="Switch workspace" aria-expanded={open} onClick={() => setOpen((value) => !value)} className="orbit-brand-switch">
+          <span>{label}{suffix ? ` · ${suffix}` : ''}</span>
+          <ChevronsUpDown size={12} strokeWidth={1.8} aria-hidden="true" />
+        </button>
+      ) : (
       <button
         type="button"
         aria-label="Switch workspace"
@@ -421,8 +431,9 @@ export function WorkspaceSwitcher() {
         <strong data-hide-mobile style={{ minWidth: 0, fontSize: 12, fontWeight: 650, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{label}</strong>
         <ChevronsUpDown size={12} strokeWidth={1.8} color="var(--aurora-text-muted)" />
       </button>
+      )}
       {open ? (
-        <div data-anim="menu" style={{ position: 'absolute', zIndex: 70, top: 'calc(100% + 4px)', right: 0, width: 240, padding: 5, borderRadius: 11, border: '1px solid var(--aurora-border-strong)', background: 'linear-gradient(180deg, var(--aurora-panel-strong-top), var(--aurora-panel-strong))', boxShadow: 'var(--aurora-shadow-strong), inset 0 1px 0 rgba(255,255,255,.05)' }}>
+        <div data-anim="menu" style={{ position: 'absolute', zIndex: 70, top: 'calc(100% + 4px)', [variant === 'brand' ? 'left' : 'right']: 0, width: 240, padding: 5, borderRadius: 11, border: '1px solid var(--aurora-border-strong)', background: 'linear-gradient(180deg, var(--aurora-panel-strong-top), var(--aurora-panel-strong))', boxShadow: 'var(--aurora-shadow-strong), inset 0 1px 0 rgba(255,255,255,.05)' }}>
           <button type="button" data-menurow="1" disabled={!authority} aria-disabled={!authority} title={authority ? undefined : 'Workspace selection is unavailable until the server projects your authority.'} onClick={() => choose({})} style={{ ...workspaceRowStyle, background: authority?.activeOwner.kind === 'personal' ? 'var(--aurora-selected-bg)' : 'transparent', cursor: authority ? 'pointer' : 'not-allowed', opacity: authority ? 1 : 0.55 }}>
             <span style={{ width: 28, height: 28, borderRadius: 999, display: 'grid', placeItems: 'center', overflow: 'hidden' }}><LabbyAvatarImage /></span>
             <span><strong style={{ display: 'block', fontSize: 12.5 }}>Personal</strong><small style={{ display: 'block', maxWidth: 140, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', color: 'var(--aurora-text-muted)' }}>your private workspace</small></span>

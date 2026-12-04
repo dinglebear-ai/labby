@@ -182,11 +182,12 @@ export function FleetMap({ data, width, height }: { data: FleetMapData; width?: 
       ) : null}
 
       <div className="orbit-hero" aria-live="polite">
-        <span className="orbit-hero-num" key={totalCalls}>{totalCalls.toLocaleString()}</span>
+        <span className="orbit-hero-num" key={counts.agents}>{counts.agents} {counts.agents === 1 ? 'agent' : 'agents'}</span>
         <span className="orbit-hero-meta">
-          calls in the last hour · {counts.devices} devices · {counts.agents} agents{data.truncated ? ' · busiest 500 shown' : ''}
+          on {counts.devices} {counts.devices === 1 ? 'device' : 'devices'} · reaching {new Set(data.model.links.map((link) => link.upstream)).size} servers · {totalCalls.toLocaleString()} calls in the last hour{data.truncated ? ' · busiest 500 shown' : ''}
         </span>
       </div>
+      <span className="orbit-map-hint">Bigger = busier · closer = faster · click anything to trace it</span>
     </div>
   )
 }

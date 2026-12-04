@@ -8,7 +8,8 @@ import { ConsoleShellProvider, useConsoleShell } from '@/components/console/cons
 import { ConsoleTopbar } from '@/components/console/console-topbar'
 import { ORBIT_DOCK_TOOLS, OrbitDock } from '@/components/console/orbit-dock'
 import { OrbitSheet, PHOENIX_DOCKED_RIGHT } from '@/components/console/orbit-sheet'
-import { consoleSpaces, spaceForPath, visibleSpaces } from '@/components/console/nav-model'
+import { consoleSpaces, isNavItemActive, spaceForPath, visibleSpaces } from '@/components/console/nav-model'
+import Link from 'next/link'
 import { useStashSupported } from '@/components/console/use-stash-supported'
 import { isEditableTarget, isInsideOverlay, resolveShortcut } from '@/components/console/orbit-shortcuts'
 import { OrbitShortcutsDialog } from '@/components/console/orbit-shortcuts-dialog'
@@ -17,7 +18,7 @@ import { useBrowserSession } from '@/lib/auth/session'
 import { OrbitBackdrop } from '@/components/orbit/orbit-backdrop'
 
 /** The live map loads only where it shows, so its code never counts toward a route's initial JS. */
-const HomeMap = dynamic(() => import('@/components/orbit/home-map'), { ssr: false })
+const MapHost = dynamic(() => import('@/components/orbit/home-map'), { ssr: false })
 
 const ConsoleGlobalTools = dynamic(
   () => import('@/components/console/console-global-tools').then((module) => module.ConsoleGlobalTools),
@@ -62,7 +63,7 @@ function ConsoleShellFrame({
   const mock = process.env.NEXT_PUBLIC_MOCK_DATA === 'true'
   const stashSupported = useStashSupported(authority)
   const router = useRouter()
-  const { phoenixDocked, sheetOpen, setSheetOpen, inspector, mapAvailable, setShortcutsOpen } = useConsoleShell()
+  const { phoenixDocked, sheetOpen, setSheetOpen, inspector, mapAvailable, mapKind, setShortcutsOpen } = useConsoleShell()
 
   const spaces = React.useMemo(
     () => visibleSpaces(authority?.capabilities ?? [], stashSupported, mock),
@@ -118,7 +119,21 @@ function ConsoleShellFrame({
       data-phoenix-docked={phoenixDocked ? 'right' : 'float'}
     >
       <OrbitBackdrop pulse={mapAvailable} />
-      {mapAvailable ? <HomeMap /> : null}
+      {mapKind ? <MapHost kind={mapKind} activity={pathname === '/usage' || pathname.startsWith('/usage/')} /> : null}
+      {mapKind && !sheetOpen && sheetSpace ? (
+        <nav aria-label={`${sheetSpace.label} pages`} className="orbit-glass orbit-floating-pills" data-floating-pills>
+          {sheetSpace.items.map((item) => {
+            const active = isNavItemActive(item.href, pathname)
+            const Icon = item.icon
+            return (
+              <Link key={item.id} href={item.href} className="orbit-pill" aria-current={active ? 'page' : undefined} title={item.tooltip}>
+                {active ? <Icon size={15} strokeWidth={1.8} aria-hidden="true" /> : null}
+                {item.label}
+              </Link>
+            )
+          })}
+        </nav>
+      ) : null}
       <ConsoleTopbar />
 
       {sheetOpen ? (
