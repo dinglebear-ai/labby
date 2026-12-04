@@ -187,3 +187,11 @@ test('new attribution separates clients agents and unknown history without guess
   assert.match(metrics.actors.agent.top[0].detail ?? '', /Task ID: task-42/)
   assert.equal(metrics.actors.unknown?.top[0].label, 'Unattributed')
 })
+
+test('maps upstream avg_elapsed_ms to avgMs and omits it when absent', () => {
+  const withAvg = aggregateGatewayUsage('24h', 1_800_000_000_000, summary({ upstreams: [{ upstream: 'github', calls: 2, failed: 0, avg_elapsed_ms: 200 }] }))
+  assert.deepEqual(withAvg.upstreams, [{ name: 'github', calls: 2, failed: 0, avgMs: 200 }])
+  const withoutAvg = aggregateGatewayUsage('24h', 1_800_000_000_000, summary({ upstreams: [{ upstream: 'github', calls: 2, failed: 0 }] }))
+  assert.deepEqual(withoutAvg.upstreams, [{ name: 'github', calls: 2, failed: 0 }])
+  assert.equal('avgMs' in withoutAvg.upstreams[0], false)
+})

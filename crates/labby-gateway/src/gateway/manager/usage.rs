@@ -132,6 +132,7 @@ impl GatewayManager {
                     upstream: u.upstream,
                     calls: u.calls,
                     failed: u.failed,
+                    avg_elapsed_ms: u.avg_elapsed_ms,
                 })
                 .collect(),
             hourly: metrics

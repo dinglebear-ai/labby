@@ -389,16 +389,17 @@ function aggregateDashboard(
     .slice(0, 5)
 
   // Upstreams.
-  const upstreamMap = new Map<string, { calls: number; failed: number }>()
+  const upstreamMap = new Map<string, { calls: number; failed: number; elapsed: number }>()
   for (const r of stream) {
     const name = TOOL_UPSTREAM[r.tool] ?? r.tool
-    const e = upstreamMap.get(name) ?? { calls: 0, failed: 0 }
+    const e = upstreamMap.get(name) ?? { calls: 0, failed: 0, elapsed: 0 }
     e.calls += 1
+    e.elapsed += r.elapsed_ms
     if (r.outcome === 'failed') e.failed += 1
     upstreamMap.set(name, e)
   }
   const upstreams = [...upstreamMap.entries()]
-    .map(([name, v]) => ({ name, ...v }))
+    .map(([name, v]) => ({ name, calls: v.calls, failed: v.failed, avgMs: Math.round(v.elapsed / v.calls) }))
     .sort((a, b) => b.calls - a.calls)
 
   // Throughput + hourly rhythm.

@@ -100,7 +100,7 @@ export interface GatewayUsageMetrics {
     avg_elapsed_ms: number
   }>
   errors: Array<{ kind: string; calls: number }>
-  upstreams: Array<{ upstream: string; calls: number; failed: number }>
+  upstreams: Array<{ upstream: string; calls: number; failed: number; avg_elapsed_ms?: number }>
   hourly: Array<{ hour: number; calls: number }>
   timeseries: Array<{
     ts_unix: number
@@ -203,6 +203,7 @@ export function aggregateGatewayUsage(
     name: upstream.upstream,
     calls: upstream.calls,
     failed: upstream.failed,
+    ...(typeof upstream.avg_elapsed_ms === 'number' ? { avgMs: Math.round(upstream.avg_elapsed_ms) } : {}),
   }))
   const slowest: LatencyStat[] = summary.slowest_tools.map((tool) => ({
     // Drill-down identity stays the stable upstream::tool target even when the

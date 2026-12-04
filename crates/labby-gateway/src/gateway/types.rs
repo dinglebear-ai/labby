@@ -410,6 +410,9 @@ pub struct GatewayUsageUpstreamCount {
     pub upstream: String,
     pub calls: i64,
     pub failed: i64,
+    /// Mean latency of this upstream's calls in the window, in milliseconds.
+    #[serde(default)]
+    pub avg_elapsed_ms: f64,
 }
 
 #[derive(Debug, Clone, Serialize, JsonSchema, Deserialize, PartialEq)]

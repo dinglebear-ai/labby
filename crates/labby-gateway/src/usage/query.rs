@@ -110,6 +110,8 @@ pub struct UsageUpstreamCount {
     pub upstream: String,
     pub calls: i64,
     pub failed: i64,
+    /// Mean `elapsed_ms` over this upstream's calls in the window.
+    pub avg_elapsed_ms: f64,
 }
 
 #[derive(Debug, Clone, PartialEq)]

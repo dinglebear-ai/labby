@@ -249,6 +249,8 @@ export interface UpstreamUsage {
   name: string
   calls: number
   failed: number
+  /** Mean latency of this upstream's calls in the window; absent when the backend omits it. */
+  avgMs?: number
 }
 
 export interface HourBucket {

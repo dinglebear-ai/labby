@@ -745,8 +745,8 @@ impl UsageStore {
             let mut errors_stmt = conn.prepare(&format!("SELECT outcome, COUNT(*) AS calls FROM upstream_calls {error_where} GROUP BY outcome ORDER BY calls DESC, outcome ASC")).map_err(sqlite_error)?;
             let errors = errors_stmt.query_map(rusqlite::params_from_iter(bind.iter()), |row| Ok(super::query::UsageErrorCount { kind: row.get(0)?, calls: row.get(1)? })).map_err(sqlite_error)?.collect::<rusqlite::Result<Vec<_>>>().map_err(sqlite_error)?;
 
-            let mut upstreams_stmt = conn.prepare(&format!("SELECT upstream_name, COUNT(*) AS calls, SUM(CASE WHEN outcome != 'ok' THEN 1 ELSE 0 END) AS failed FROM upstream_calls {where_clause} GROUP BY upstream_name ORDER BY calls DESC, upstream_name ASC")).map_err(sqlite_error)?;
-            let upstreams = upstreams_stmt.query_map(rusqlite::params_from_iter(bind.iter()), |row| Ok(super::query::UsageUpstreamCount { upstream: row.get(0)?, calls: row.get(1)?, failed: row.get(2)? })).map_err(sqlite_error)?.collect::<rusqlite::Result<Vec<_>>>().map_err(sqlite_error)?;
+            let mut upstreams_stmt = conn.prepare(&format!("SELECT upstream_name, COUNT(*) AS calls, SUM(CASE WHEN outcome != 'ok' THEN 1 ELSE 0 END) AS failed, TOTAL(elapsed_ms) / COUNT(*) AS avg_elapsed_ms FROM upstream_calls {where_clause} GROUP BY upstream_name ORDER BY calls DESC, upstream_name ASC")).map_err(sqlite_error)?;
+            let upstreams = upstreams_stmt.query_map(rusqlite::params_from_iter(bind.iter()), |row| Ok(super::query::UsageUpstreamCount { upstream: row.get(0)?, calls: row.get(1)?, failed: row.get(2)?, avg_elapsed_ms: row.get(3)? })).map_err(sqlite_error)?.collect::<rusqlite::Result<Vec<_>>>().map_err(sqlite_error)?;
 
             let mut upstream_timeseries = query.include_upstream_timeseries.then(std::collections::BTreeMap::new);
             let timeseries = if query.bucket_count > 0 {
@@ -1843,6 +1843,27 @@ mod tests {
                 .windows(2)
                 .all(|pair| pair[0].ts_unix <= pair[1].ts_unix)
         );
+    }
+
+    #[tokio::test]
+    async fn metrics_upstreams_report_average_elapsed_ms() {
+        use super::super::query::UsageMetricsQuery;
+
+        let dir = tempfile::tempdir().unwrap();
+        let store = UsageStore::open(dir.path().join("usage.db")).await.unwrap();
+        for (ts, upstream, elapsed) in [(1_000, "github", 100), (1_001, "github", 300), (1_002, "linear", 50)] {
+            let mut record = sample_record(ts);
+            record.upstream_name = upstream.to_string();
+            record.elapsed_ms = elapsed;
+            store.record_call(record).await.unwrap();
+        }
+
+        let metrics = store.metrics(UsageMetricsQuery::default()).await.unwrap();
+        let github = metrics.upstreams.iter().find(|u| u.upstream == "github").unwrap();
+        let linear = metrics.upstreams.iter().find(|u| u.upstream == "linear").unwrap();
+        assert_eq!(github.calls, 2);
+        assert!((github.avg_elapsed_ms - 200.0).abs() < f64::EPSILON);
+        assert!((linear.avg_elapsed_ms - 50.0).abs() < f64::EPSILON);
     }
 
     #[tokio::test]
