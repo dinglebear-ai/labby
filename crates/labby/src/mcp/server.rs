@@ -520,6 +520,7 @@ fn connected_client_from_discovery(
     client_info: Option<rmcp::model::Implementation>,
     extensions: &rmcp::model::Extensions,
     transport_label: &str,
+    trust_forwarded_headers: bool,
     connected_at: String,
 ) -> labby_runtime::client_registry::ConnectedClient {
     let subject_tag = actor_key_from_extensions(extensions)
@@ -534,6 +535,12 @@ fn connected_client_from_discovery(
         connected_at,
         last_seen_at: None,
         observation_count: 1,
+        network_origin: crate::mcp::context::network_origin_from_extensions(
+            extensions,
+            transport_label,
+            trust_forwarded_headers,
+        ),
+        user_agent: crate::mcp::context::user_agent_from_extensions(extensions),
     }
 }
 
@@ -585,6 +592,7 @@ impl LabMcpServer {
             context.client_info(),
             &context.extensions,
             self.transport_label,
+            self.route_runtime.trust_forwarded_headers(),
             jiff::Timestamp::now().to_string(),
         );
         self.client_registry.observe(client, scope_key).await;
@@ -2425,6 +2433,7 @@ mod tests {
                 Some(Implementation::new("claude-code", "2.4.1")),
                 &extensions,
                 "stdio",
+                false,
                 "2026-01-01T00:00:00Z".to_string(),
             );
 
@@ -2442,12 +2451,14 @@ mod tests {
                 None,
                 &extensions_with_subject("same-subject"),
                 "http",
+                false,
                 "2026-01-01T00:00:00Z".to_string(),
             );
             let b = connected_client_from_discovery(
                 None,
                 &extensions_with_subject("same-subject"),
                 "http",
+                false,
                 "2026-01-01T00:00:00Z".to_string(),
             );
 
@@ -2460,12 +2471,14 @@ mod tests {
                 None,
                 &extensions_with_subject("alice"),
                 "http",
+                false,
                 "2026-01-01T00:00:00Z".to_string(),
             );
             let b = connected_client_from_discovery(
                 None,
                 &extensions_with_subject("bob"),
                 "http",
+                false,
                 "2026-01-01T00:00:00Z".to_string(),
             );
 
@@ -2492,6 +2505,7 @@ mod tests {
                 None,
                 &extensions,
                 "http",
+                false,
                 "2026-01-01T00:00:00Z".to_string(),
             );
             assert_eq!(client.subject_tag, None);
@@ -2504,6 +2518,7 @@ mod tests {
                 None,
                 &extensions,
                 "in-process",
+                false,
                 "2026-01-01T00:00:00Z".to_string(),
             );
 
@@ -2517,6 +2532,7 @@ mod tests {
                 Some(Implementation::new("codex-cli", "0.9.2")),
                 &extensions,
                 "stdio",
+                false,
                 "2026-01-01T00:00:00Z".to_string(),
             );
 
@@ -2528,12 +2544,43 @@ mod tests {
         }
 
         #[test]
+        fn records_network_origin_and_user_agent_from_the_http_request() {
+            let (mut parts, _) = http::Request::new(()).into_parts();
+            let peer: std::net::SocketAddr = "100.64.0.7:51000".parse().unwrap();
+            parts.extensions.insert(axum::extract::ConnectInfo(peer));
+            parts
+                .headers
+                .insert(http::header::USER_AGENT, "claude-code/2.1".parse().unwrap());
+            let mut extensions = rmcp::model::Extensions::new();
+            extensions.insert(parts);
+            let client = connected_client_from_discovery(
+                None,
+                &extensions,
+                "http",
+                false,
+                "2026-01-01T00:00:00Z".to_string(),
+            );
+            assert_eq!(client.network_origin.as_deref(), Some("100.64.0.7"));
+            assert_eq!(client.user_agent.as_deref(), Some("claude-code/2.1"));
+
+            let stdio = connected_client_from_discovery(
+                None,
+                &rmcp::model::Extensions::new(),
+                "stdio",
+                false,
+                "2026-01-01T00:00:00Z".to_string(),
+            );
+            assert_eq!(stdio.network_origin.as_deref(), Some("local"));
+        }
+
+        #[test]
         fn verified_authorized_party_is_separate_from_self_declared_client_info() {
             let extensions = extensions_with_subject_and_client("alice", Some("oauth-client-123"));
             let client = connected_client_from_discovery(
                 Some(Implementation::new("totally-not-the-oauth-client", "9.9.9")),
                 &extensions,
                 "http",
+                false,
                 "2026-01-01T00:00:00Z".to_string(),
             );
 

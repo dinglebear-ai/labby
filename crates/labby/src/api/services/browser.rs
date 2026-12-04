@@ -165,26 +165,6 @@ impl Drop for PairingRequestReservation {
     }
 }
 
-fn admission_client_ip(
-    headers: &HeaderMap,
-    trust_forwarded_headers: bool,
-    peer: Option<SocketAddr>,
-) -> Option<IpAddr> {
-    if trust_forwarded_headers
-        && let Some(forwarded) = headers
-            .get("x-forwarded-for")
-            .and_then(|value| value.to_str().ok())
-    {
-        return forwarded
-            .split(',')
-            .next()
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-            .and_then(|value| value.parse().ok());
-    }
-    peer.map(|address| address.ip())
-}
-
 pub fn routes(_state: AppState) -> RouteGroup {
     RouteGroup::empty().route(
         descriptors().into_iter().next().expect("call descriptor"),
@@ -278,7 +258,7 @@ async fn upgrade(
         }));
     }
     let peer = peer.map(|Extension(ConnectInfo(address))| address);
-    let client_ip = admission_client_ip(&headers, state.config.api.trust_forwarded_headers, peer)
+    let client_ip = crate::api::client_ip::forwarded_client_ip(&headers, state.config.api.trust_forwarded_headers, peer)
         .ok_or_else(|| {
         ApiError::new(ToolError::Forbidden {
             message: "browser bridge requires a direct or trusted forwarded client address"
@@ -588,27 +568,6 @@ async fn send_envelope(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use axum::http::HeaderValue;
-
-    #[test]
-    fn client_admission_uses_forwarded_ip_only_when_proxy_headers_are_trusted() {
-        let peer: SocketAddr = "127.0.0.1:8765".parse().unwrap();
-        let mut headers = HeaderMap::new();
-        headers.insert(
-            "x-forwarded-for",
-            HeaderValue::from_static("203.0.113.9, 127.0.0.1"),
-        );
-        assert_eq!(
-            admission_client_ip(&headers, false, Some(peer)),
-            Some("127.0.0.1".parse().unwrap())
-        );
-        assert_eq!(
-            admission_client_ip(&headers, true, Some(peer)),
-            Some("203.0.113.9".parse().unwrap())
-        );
-        headers.insert("x-forwarded-for", HeaderValue::from_static("not-an-ip"));
-        assert_eq!(admission_client_ip(&headers, true, Some(peer)), None);
-    }
 
     #[test]
     fn pairing_creation_budget_is_bounded_and_failed_reservations_roll_back() {

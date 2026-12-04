@@ -5497,6 +5497,8 @@ async fn clients_list_dispatch_returns_observed_redacted_client_projection() {
             connected_at: "2026-09-13T05:00:00Z".into(),
             last_seen_at: None,
             observation_count: 1,
+            network_origin: None,
+            user_agent: None,
         })
         .await;
     let manager = test_manager().with_client_registry(registry);

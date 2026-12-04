@@ -670,6 +670,12 @@ pub struct GatewayClientView {
     pub last_seen_at: Option<String>,
     #[serde(default)]
     pub observation_count: u64,
+    /// Client IP as text, or `local`; descriptive only, never authority.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub network_origin: Option<String>,
+    /// Self-declared HTTP `User-Agent`; descriptive only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub user_agent: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, JsonSchema, Deserialize)]

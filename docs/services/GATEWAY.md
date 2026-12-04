@@ -1429,6 +1429,16 @@ timestamp. An optional `authorized_client_id` separately records the validated
 OAuth access token's `azp` (authorized-party client ID); static bearer and
 unauthenticated observations do not gain that field from MCP client metadata.
 
+Each entry also carries a `network_origin` and an optional `user_agent`. The
+origin is the client IP as text, or `local` for stdio, in-process, Unix-socket
+and loopback peers. Over HTTP it is the TCP peer address, or the first
+`X-Forwarded-For` hop when `api.trust_forwarded_headers = true`. Behind a
+reverse proxy such as SWAG, leave that flag off and every remote client shows
+the proxy's address; turn it on and the origin is whatever the client's
+forwarding chain claims. The origin is part of the fold key, so the same actor
+and client on two machines are two entries. Both fields are descriptive labels,
+never authority, and are returned only by this admin-only action.
+
 ```json
 { "action": "gateway.clients.list", "params": {} }
 ```

@@ -25,6 +25,52 @@ use crate::mcp::server::LabMcpServer;
 #[cfg(feature = "gateway")]
 pub(crate) use crate::dispatch::oauth_subject::oauth_upstream_subject_for_request;
 
+/// Network origin recorded on connected clients and usage rows.
+///
+/// `"local"` for stdio and in-process transports, for HTTP over a Unix socket
+/// (no `ConnectInfo<SocketAddr>`), and for loopback peers; otherwise the client
+/// IP as text, using the first `X-Forwarded-For` hop only when
+/// `trust_forwarded_headers` is set. Descriptive only, never authority.
+pub(crate) fn network_origin_from_extensions(
+    extensions: &rmcp::model::Extensions,
+    transport_label: &str,
+    trust_forwarded_headers: bool,
+) -> Option<String> {
+    if transport_label != "http" {
+        return Some("local".to_owned());
+    }
+    let parts = extensions.get::<Parts>()?;
+    let Some(peer) = parts
+        .extensions
+        .get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()
+        .map(|info| info.0)
+    else {
+        return Some("local".to_owned());
+    };
+    let ip = crate::api::client_ip::forwarded_client_ip(
+        &parts.headers,
+        trust_forwarded_headers,
+        Some(peer),
+    )?;
+    Some(if ip.is_loopback() {
+        "local".to_owned()
+    } else {
+        ip.to_string()
+    })
+}
+
+/// Self-declared `User-Agent` of an HTTP request, if any. Descriptive only.
+pub(crate) fn user_agent_from_extensions(extensions: &rmcp::model::Extensions) -> Option<String> {
+    extensions
+        .get::<Parts>()?
+        .headers
+        .get(axum::http::header::USER_AGENT)?
+        .to_str()
+        .ok()
+        .map(str::to_owned)
+        .filter(|value| !value.is_empty())
+}
+
 pub(crate) fn authorized_client_id_from_extensions(
     extensions: &rmcp::model::Extensions,
 ) -> Option<&str> {
@@ -83,7 +129,16 @@ impl LabMcpServer {
         let client = client_info
             .as_ref()
             .map(|info| (info.name.as_str(), info.version.as_str()));
-        labby_runtime::usage_actor::UsageAttribution::inbound(actor, "mcp", client)
+        let mut attribution =
+            labby_runtime::usage_actor::UsageAttribution::inbound(actor, "mcp", client);
+        attribution.network_origin = network_origin_from_extensions(
+            &context.extensions,
+            self.transport_label,
+            self.route_runtime.trust_forwarded_headers(),
+        );
+        attribution.authorized_client_id =
+            authorized_client_id_from_extensions(&context.extensions).map(str::to_owned);
+        attribution
     }
 
     #[cfg(feature = "gateway")]

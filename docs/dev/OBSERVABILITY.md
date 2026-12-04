@@ -930,3 +930,10 @@ separately. SDK-only metadata such as `rmcp` cannot establish the originating
 application or agent; historical rows cannot be retroactively attributed without
 additional trustworthy evidence. None of these descriptive fields grants
 permissions or changes authenticated caller scope.
+
+Network origin (the client IP, or `local` for stdio, in-process, Unix-socket
+and loopback peers) is recorded on client observations and on each usage row,
+together with the verified OAuth client ID. It is admin-only data: the client
+registry is in memory, and `usage.db` (mode 0600) keeps it for the usage
+retention window. A trusted `X-Forwarded-For` hop is client-supplied, so the
+origin is a display label for grouping clients by machine, never authority.
