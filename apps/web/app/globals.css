@@ -1974,6 +1974,8 @@ html:not(.light) .orbit-sheet {
 .orbit-moon small { font: 500 10px/1 var(--font-sans); color: var(--aurora-text-muted); }
 .orbit-moon-title { font: 700 9px/1 var(--font-sans); letter-spacing: 0.16em; color: #67cbfa; }
 .orbit-moon-row { display: flex; justify-content: space-between; gap: 16px; }
+.orbit-idle-servers { color: var(--aurora-text-muted); text-decoration: none; border-style: dashed; }
+.orbit-idle-servers:hover { color: var(--aurora-text-primary); }
 .orbit-client-logo {
   display: inline-grid;
   place-items: center;

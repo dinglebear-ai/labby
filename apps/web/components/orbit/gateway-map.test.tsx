@@ -179,6 +179,19 @@ test('a ?server= link opens that server on the map', async () => {
   await view.unmount()
 })
 
+test('a large gateway shows its busy servers and one pill for the idle rest', async () => {
+  const servers = [
+    { id: 'gh', name: 'github', connected: true, healthy: true, calls: 41, failed: 0 },
+    ...Array.from({ length: 20 }, (_, index) => ({ id: `idle${index}`, name: `idle-${index}`, connected: true, healthy: true, calls: 0, failed: 0 })),
+  ]
+  const { view } = await mount(data({ servers }))
+  assert.equal(view.container.querySelectorAll('[data-server]').length, 1)
+  const pill = view.container.querySelector<HTMLAnchorElement>('[data-hidden-servers]')
+  assert.equal(pill?.textContent, '+20 idle servers')
+  assert.equal(pill?.getAttribute('href'), '/gateways')
+  await view.unmount()
+})
+
 test('an empty gateway links to the servers page', async () => {
   const { view } = await mount(data({ servers: [], clients: [] }))
   assert.equal(view.container.querySelector('.orbit-map-empty a')?.getAttribute('href'), '/gateways')

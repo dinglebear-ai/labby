@@ -56,6 +56,28 @@ export function clientNodes(clients: readonly ConnectedClient[]): MapClient[] {
   return [...byKey.values()].sort((a, b) => (b.lastSeenAt ?? '').localeCompare(a.lastSeenAt ?? ''))
 }
 
+/**
+ * The gateway map shows one node per client name (the prototype's
+ * "Claude Code 2"): identities with the same name merge, sessions summed,
+ * newest observation kept for the inspector. The fleet map keeps identities.
+ */
+export function foldClientsByName(clients: readonly MapClient[]): MapClient[] {
+  const byName = new Map<string, MapClient>()
+  for (const client of clients) {
+    const existing = byName.get(client.name)
+    if (!existing) {
+      byName.set(client.name, { ...client, key: `name:${client.name}`, sessions: client.sessions ?? 1 })
+      continue
+    }
+    const newer = (client.lastSeenAt ?? '') > (existing.lastSeenAt ?? '')
+    byName.set(client.name, {
+      ...(newer ? { ...client, key: existing.key } : existing),
+      sessions: (existing.sessions ?? 1) + (client.sessions ?? 1),
+    })
+  }
+  return [...byName.values()].sort((a, b) => (b.lastSeenAt ?? '').localeCompare(a.lastSeenAt ?? ''))
+}
+
 /** `upstream::tool` (optionally followed by ` · qualifiers`) into its parts. */
 export function parseSlowTools(rows: ReadonlyArray<{ name: string; avg_ms: number }>): SlowTool[] {
   return rows.flatMap((row) => {
@@ -74,7 +96,7 @@ export function useGatewayMapData(): GatewayMapData {
   const views = gateways.data ?? []
   return {
     servers: joinServers(views, metrics.data?.upstreams ?? []),
-    clients: clientNodes(clients.data ?? []),
+    clients: foldClientsByName(clientNodes(clients.data ?? [])),
     slowest: parseSlowTools(metrics.data?.latency.slowest ?? []),
     ...(typeof metrics.data?.latency.p50 === 'number' ? { p50Ms: metrics.data.latency.p50 } : {}),
     gateways: views,

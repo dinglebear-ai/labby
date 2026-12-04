@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 
-import { clientNodes, joinServers, parseSlowTools } from './use-gateway-map-data.ts'
+import { clientNodes, foldClientsByName, joinServers, parseSlowTools } from './use-gateway-map-data.ts'
 import type { Gateway } from '@/lib/types/gateway.ts'
 
 const gateway = (id: string, name: string, connected: boolean, enabled = true) =>
@@ -30,4 +30,13 @@ test('slowest rows split into upstream and tool, dropping qualifiers', () => {
   assert.deepEqual(parseSlowTools([{ name: 'github::search_code · tool.call · OAuth', avg_ms: 900 }, { name: 'bad', avg_ms: 1 }]), [
     { upstream: 'github', tool: 'search_code', avgMs: 900 },
   ])
+})
+
+test('clients with the same name fold into one node with their sessions summed', () => {
+  const folded = foldClientsByName([
+    { key: 'a', name: 'claude-code', lastSeenAt: '2026-01-01T01:00:00Z', sessions: 1 },
+    { key: 'b', name: 'claude-code', lastSeenAt: '2026-01-01T03:00:00Z', sessions: 2 },
+    { key: 'c', name: 'codex', lastSeenAt: '2026-01-01T02:00:00Z', sessions: 1 },
+  ])
+  assert.deepEqual(folded.map((node) => [node.name, node.sessions, node.lastSeenAt]), [['claude-code', 3, '2026-01-01T03:00:00Z'], ['codex', 1, '2026-01-01T02:00:00Z']])
 })

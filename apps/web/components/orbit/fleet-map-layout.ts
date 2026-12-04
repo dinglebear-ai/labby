@@ -1,4 +1,5 @@
 import type { FleetAgent, FleetDevice, FleetModel, FleetServer } from '@/lib/fleet/fleet-model'
+import { pickMapServers } from './gateway-map-layout'
 import { clientArc, core, donutArcs, orbRadius, orbitRadius, orbitScale, polar, serverAngles, type Point } from './map-geometry'
 
 export type FleetLayers = { devices: boolean; agents: boolean; servers: boolean }
@@ -28,7 +29,8 @@ export function layoutFleetMap(model: FleetModel, options: { width: number; heig
   const scale = orbitScale(height, center.y, 90)
   const deviceList = layers.devices ? model.devices.slice(0, MAX_FLEET_DEVICES) : []
   const agentList = layers.agents ? model.agents.slice(0, MAX_FLEET_AGENTS) : []
-  const serverList = layers.servers ? [...model.servers].sort((a, b) => a.name.localeCompare(b.name)) : []
+  const picked = layers.servers ? pickMapServers(model.servers) : { shown: [], hidden: 0 }
+  const serverList = [...picked.shown].sort((a, b) => a.name.localeCompare(b.name))
 
   const drift = options.drift ?? 0
   const moonRadius = AGENT_MOON_ORBIT * scale
@@ -91,6 +93,8 @@ export function layoutFleetMap(model: FleetModel, options: { width: number; heig
     core: center,
     scale,
     moonRadius,
+    /** Servers left off the map (idle in the window) when there are many. */
+    hiddenServers: picked.hidden,
     devices,
     agents,
     servers,

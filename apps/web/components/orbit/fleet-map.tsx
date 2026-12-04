@@ -1,13 +1,14 @@
 'use client'
 
 import * as React from 'react'
+import Link from 'next/link'
 import { Bot, MonitorSmartphone, Server } from 'lucide-react'
 
 import { useOptionalConsoleShell } from '@/components/console/console-shell-context'
 import { devicePlatform, fleetHighlight, type FleetSelection } from '@/lib/fleet/fleet-model'
 import { layoutFleetMap, type FleetEdge, type FleetLayers } from './fleet-map-layout'
 import { DONUT_COLORS, MapCoreBackdrop, MapCoreDisc, MapParticle, callsPerMinute, serverLabel, serverLatency, serverTone, useGlowId } from './gateway-map'
-import { curvePath, formatLatency, mapZoom } from './map-geometry'
+import { ORBIT_OFFLINE, curvePath, formatLatency, mapZoom, polar } from './map-geometry'
 import { AgentInspector, DeviceInspector, ServerInspector } from './map-inspector'
 import type { FleetMapData } from './use-fleet-map-data'
 import { useMapSize } from './use-map-size'
@@ -197,6 +198,14 @@ export function FleetMap({ data, width, height }: { data: FleetMapData; width?: 
         </button>
       ))}
 
+      {layout.hiddenServers > 0 ? (() => {
+        const at = polar(layout.core, ORBIT_OFFLINE * layout.scale, 75)
+        return (
+          <Link href="/gateways" className="orbit-node sans orbit-idle-servers" data-hidden-servers style={{ left: at.x, top: at.y }}>
+            +{layout.hiddenServers} idle {layout.hiddenServers === 1 ? 'server' : 'servers'}
+          </Link>
+        )
+      })() : null}
       {selectedDevice ? (
         <div className="orbit-moon" data-callout style={{ left: selectedDevice.x - 60, top: selectedDevice.y + 32 }}>
           <small>AGENTS ON THIS DEVICE</small>

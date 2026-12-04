@@ -9,7 +9,7 @@ import { fetchServerUsage } from '@/lib/api/metrics-client'
 
 import { useOptionalConsoleShell } from '@/components/console/console-shell-context'
 import { layoutGatewayMap, type LaidOutServer } from './gateway-map-layout'
-import { DONUT_RADIUS, RING_LABEL_ANGLE, curvePath, edgeWidth, formatLatency, mapZoom, polar } from './map-geometry'
+import { DONUT_RADIUS, ORBIT_OFFLINE, RING_LABEL_ANGLE, curvePath, edgeWidth, formatLatency, mapZoom, polar } from './map-geometry'
 import { ClientInspector, CoreInspector, ServerInspector } from './map-inspector'
 import { ClientLogo } from './client-logo'
 import { clientLogoSlug } from './client-logo-slug'
@@ -359,6 +359,15 @@ export function GatewayMap({
           </button>
         )
       })}
+      {layout.hidden > 0 ? (() => {
+        // Idle servers past the cap collapse into one pill on the outer ring.
+        const at = polar(layout.core, ORBIT_OFFLINE * scale, 75)
+        return (
+          <Link href="/gateways" className="orbit-node sans orbit-idle-servers" data-hidden-servers style={{ left: at.x, top: at.y }}>
+            +{layout.hidden} idle {layout.hidden === 1 ? 'server' : 'servers'}
+          </Link>
+        )
+      })() : null}
       {layout.overflow > 0 && layout.clients.length ? (
         <span className="orbit-node sans" style={{ left: layout.clients[layout.clients.length - 1].x, top: layout.clients[layout.clients.length - 1].y + 52 }}>
           +{layout.overflow} more

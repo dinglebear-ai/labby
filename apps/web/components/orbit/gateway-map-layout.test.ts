@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 
-import { MAX_MAP_CLIENTS, layoutGatewayMap, type MapServer } from './gateway-map-layout.ts'
+import { MAX_MAP_CLIENTS, MAX_MAP_SERVERS, layoutGatewayMap, type MapServer } from './gateway-map-layout.ts'
 
 const server = (name: string, overrides: Partial<MapServer> = {}): MapServer => ({
   id: name, name, connected: true, healthy: true, calls: 0, failed: 0, ...overrides,
@@ -67,4 +67,28 @@ test('a drift turns every node about the core without changing its distance', ()
     assert.ok(Math.abs(p.r - q.r) < 1e-6)
     assert.ok(Math.abs(((q.a - p.a + 540) % 360) - 180 - 30) < 1e-6)
   }
+})
+
+test('past twelve servers the map shows the troubled and the busiest, and counts the idle rest', () => {
+  const many = [
+    ...Array.from({ length: 40 }, (_, index) => server(`idle-${String(index).padStart(2, '0')}`)),
+    ...Array.from({ length: 14 }, (_, index) => server(`busy-${index}`, { calls: 100 - index })),
+    server('down', { connected: false }),
+    server('sick', { healthy: false, calls: 1 }),
+  ]
+  const layout = layoutGatewayMap({ servers: many, clients: [], width: 1440, height: 900 })
+  const names = layout.servers.map((entry) => entry.name)
+  assert.equal(layout.servers.length, MAX_MAP_SERVERS)
+  assert.ok(names.includes('down') && names.includes('sick'), 'offline and degraded servers always show')
+  assert.ok(names.includes('busy-0') && !names.includes('busy-13'), 'then the busiest fill the rest')
+  assert.ok(names.every((name) => !name.startsWith('idle-')))
+  assert.equal(layout.hidden, many.length - MAX_MAP_SERVERS)
+  assert.equal(layout.donut.length, 15, 'the donut still counts every server with traffic')
+})
+
+test('twelve or fewer servers all show', () => {
+  const few = Array.from({ length: MAX_MAP_SERVERS }, (_, index) => server(`s${index}`))
+  const layout = layoutGatewayMap({ servers: few, clients: [], width: 1440, height: 900 })
+  assert.equal(layout.servers.length, MAX_MAP_SERVERS)
+  assert.equal(layout.hidden, 0)
 })
