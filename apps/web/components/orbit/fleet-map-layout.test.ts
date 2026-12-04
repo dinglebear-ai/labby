@@ -21,11 +21,30 @@ function numbers(value: unknown): number[] {
   return []
 }
 
-test('device and agent columns sit at 25% and 42% of the width', () => {
-  const layout = layoutFleetMap(buildFleetModel({ clients: [], edges, servers }), { width: 1000, height: 800, layers: all })
-  assert.ok(layout.devices.every((device) => Math.abs(device.x - 250) < 1e-9))
-  assert.ok(layout.agents.every((agent) => Math.abs(agent.x - 420) < 1e-9))
+const distance = (a: { x: number; y: number }, b: { x: number; y: number }) => Math.hypot(a.x - b.x, a.y - b.y)
+const angle = (a: { x: number; y: number }, b: { x: number; y: number }) => Math.atan2(a.y - b.y, a.x - b.x) * 180 / Math.PI
+const turn = (from: number, to: number) => ((to - from + 540) % 360) - 180
+
+test('devices orbit the core to its left and each agent orbits its own device', () => {
+  const layout = layoutFleetMap(buildFleetModel({ clients: [], edges, servers }), { width: 1440, height: 900, layers: all })
+  const ring = distance(layout.devices[0], layout.core)
+  assert.ok(layout.devices.every((device) => Math.abs(distance(device, layout.core) - ring) < 1e-6 && device.x < layout.core.x))
+  for (const agent of layout.agents) {
+    const device = layout.devices.find((candidate) => candidate.id === agent.deviceId)!
+    assert.ok(Math.abs(distance(agent, device) - layout.moonRadius) < 1e-6, 'an agent sits on its device moon orbit')
+  }
   assert.equal(layout.edges.filter((edge) => edge.kind === 'device').length, 2)
+})
+
+test('a drift turns devices about the core and agents faster about their device', () => {
+  const model = buildFleetModel({ clients: [], edges, servers })
+  const still = layoutFleetMap(model, { width: 1440, height: 900, layers: all })
+  const turned = layoutFleetMap(model, { width: 1440, height: 900, layers: all, drift: 10 })
+  assert.ok(Math.abs(turn(angle(still.devices[0], still.core), angle(turned.devices[0], turned.core)) - 10) < 1e-6)
+  const agent = (layout: typeof still) => layout.agents[0]
+  const deviceOf = (layout: typeof still) => layout.devices.find((device) => device.id === agent(layout).deviceId)!
+  const spin = turn(angle(agent(still), deviceOf(still)), angle(agent(turned), deviceOf(turned)))
+  assert.ok(spin > 10, `agents turn faster than their device (${spin})`)
 })
 
 test('hidden layers produce no nodes or edges for that layer', () => {

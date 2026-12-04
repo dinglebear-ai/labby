@@ -1119,8 +1119,9 @@ export function GatewayTable({
         <ActionConfirmationDialog
           open
           title={REMOVE_GATEWAY_TITLE}
-          description={removeGatewayDescription(removeConfirmationGateway.name)}
+          description={removeGatewayDescription(removeConfirmationGateway.name, removeConfirmationGateway.config.imported_from?.client)}
           confirmLabel={REMOVE_GATEWAY_CONFIRM_LABEL}
+          confirmPhrase={removeConfirmationGateway.name}
           onOpenChange={(open) => {
             if (!open) setRemoveConfirmationGatewayId(null)
           }}

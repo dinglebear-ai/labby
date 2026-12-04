@@ -16,6 +16,15 @@ export const DONUT_RADIUS = 58
 
 const clamp01 = (value: number) => (Number.isFinite(value) ? Math.min(1, Math.max(0, value)) : 0)
 
+/** The prototype's fixed canvas: maps lay out at this size or larger and scale down to fit. */
+export const MAP_CANVAS = { width: 1440, height: 900 }
+
+/** Zoom that fits the prototype canvas into the viewport: 1 when it fits, never below 0.5. */
+export function mapZoom(width: number, height: number): number {
+  if (!(width > 0) || !(height > 0)) return 1
+  return Math.max(0.5, Math.min(1, width / MAP_CANVAS.width, height / MAP_CANVAS.height))
+}
+
 /** Core position as fractions of the map; each map places it where its mock does. */
 export function core(width: number, height: number, fx = 0.5, fy = 0.47): Point {
   return { x: safe(width) * fx, y: safe(height) * fy }
@@ -56,8 +65,8 @@ export function edgeWidth(calls: number, maxCalls: number): number {
 }
 
 /** Clients on an arc left of the core, 20° apart and centred on 180°. */
-export function clientArc(count: number, center: Point, radius: number): Point[] {
-  return Array.from({ length: count }, (_, index) => polar(center, radius, 180 + ((count - 1) / 2 - index) * 20))
+export function clientArc(count: number, center: Point, radius: number, drift = 0): Point[] {
+  return Array.from({ length: count }, (_, index) => polar(center, radius, 180 + drift + ((count - 1) / 2 - index) * 20))
 }
 
 /** Label angle for the rings, clear of the right-hand server arc. */

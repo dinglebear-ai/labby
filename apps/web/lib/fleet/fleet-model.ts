@@ -9,7 +9,7 @@ import type { ClientEdge } from '@/lib/types/metrics'
  * agent, and MCP carries no hostname, so devices are named by origin.
  */
 
-export type FleetServer = { id: string; name: string; connected: boolean; healthy: boolean; calls: number; failed: number; avgMs?: number }
+export type FleetServer = { id: string; name: string; connected: boolean; healthy: boolean; calls: number; failed: number; avgMs?: number; p50Ms?: number }
 
 export type FleetDevice = {
   id: string

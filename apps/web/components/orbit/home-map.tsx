@@ -1,6 +1,9 @@
 'use client'
 
+import useSWR from 'swr'
+
 import type { MapKind } from '@/components/console/nav-model'
+import { gatewayAction } from '@/lib/api/gateway-client'
 import { useGatewayNotifications } from '@/lib/notification-acknowledgements'
 
 import { ActivityMap } from './activity-map'
@@ -17,13 +20,25 @@ const MAX_NOTES = 3
 function GatewayMode() {
   const data = useGatewayMapData()
   const { isDismissed } = useGatewayNotifications()
-  const notes: MapNote[] = gatewaysNeedingAttention(data.gateways, isDismissed).slice(0, MAX_NOTES).map(({ gateway, operational }) => ({
+  // Imports found in local client configs and waiting for approval (the Import queue).
+  const pending = useSWR('orbit-home-pending-imports', () => gatewayAction<Array<{ name: string }>>('gateway.import_pending.list', {}), { refreshInterval: 60_000, revalidateOnFocus: false, shouldRetryOnError: false })
+  const imports = pending.data ?? []
+  const serverNotes: MapNote[] = gatewaysNeedingAttention(data.gateways, isDismissed).map(({ gateway, operational }) => ({
     id: gateway.id,
     title: `${gateway.name} ${operational.kind === 'disconnected' ? 'is offline' : 'needs attention'}`,
     meta: operational.reason,
     tone: operational.kind === 'disconnected' ? 'error' : 'warn',
     href: `/gateway?id=${encodeURIComponent(gateway.id)}`,
+    serverId: gateway.id,
   }))
+  const importNote: MapNote[] = imports.length ? [{
+    id: 'imports',
+    title: `${imports.length} ${imports.length === 1 ? 'server' : 'servers'} waiting to import`,
+    meta: imports.slice(0, 3).map((item) => item.name).join(', ') + (imports.length > 3 ? ', …' : ''),
+    tone: 'accent',
+    href: '/imports',
+  }] : []
+  const notes = [...serverNotes.slice(0, MAX_NOTES - importNote.length), ...importNote]
   return <GatewayMap data={data} notes={notes} />
 }
 

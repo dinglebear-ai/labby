@@ -55,3 +55,16 @@ test('clients sit on an arc left of the core and report overflow past eight', ()
   const distances = layout.clients.map((client) => Math.hypot(client.x - layout.core.x, client.y - layout.core.y))
   assert.ok(distances.every((distance) => Math.abs(distance - distances[0]) < 1e-6))
 })
+
+test('a drift turns every node about the core without changing its distance', () => {
+  const input = { servers: [server('a'), server('b', { connected: false })], clients: [{ key: 'k', name: 'c', sessions: 1 }], width: 1440, height: 900 }
+  const still = layoutGatewayMap(input)
+  const turned = layoutGatewayMap({ ...input, drift: 30 })
+  const polarOf = (point: { x: number; y: number }, core: { x: number; y: number }) => ({ r: Math.hypot(point.x - core.x, point.y - core.y), a: Math.atan2(point.y - core.y, point.x - core.x) * 180 / Math.PI })
+  for (const [before, after] of [...still.servers.map((s, i) => [s, turned.servers[i]] as const), [still.clients[0], turned.clients[0]] as const]) {
+    const p = polarOf(before, still.core)
+    const q = polarOf(after, turned.core)
+    assert.ok(Math.abs(p.r - q.r) < 1e-6)
+    assert.ok(Math.abs(((q.a - p.a + 540) % 360) - 180 - 30) < 1e-6)
+  }
+})

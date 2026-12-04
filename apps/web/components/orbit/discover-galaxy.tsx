@@ -2,11 +2,11 @@
 
 import * as React from 'react'
 import useSWR from 'swr'
-import { useRouter } from 'next/navigation'
 import { Search } from 'lucide-react'
 
 import { useOptionalConsoleShell } from '@/components/console/console-shell-context'
 import { listArtifacts, listProviderOptions, type FederatedArtifact } from '@/lib/api/depot-client'
+import { GalaxyInspector } from './map-inspector'
 import { useMapSize } from './use-map-size'
 
 type ClusterId = 'skills' | 'mcp' | 'loadouts' | 'snippets' | 'other'
@@ -59,7 +59,6 @@ function artifactMeta(artifact: FederatedArtifact, providers: ReadonlyMap<string
  * constellations by kind, with a live search that lights its matches.
  */
 export function DiscoverGalaxy() {
-  const router = useRouter()
   const shell = useOptionalConsoleShell()
   const [ref, size] = useMapSize()
   const [query, setQuery] = React.useState('')
@@ -79,9 +78,13 @@ export function DiscoverGalaxy() {
   const hits = search.data?.items ?? []
   const hitKeys = new Set(hits.map((hit) => `${hit.providerId}:${hit.artifactId}`))
   const clusters = CLUSTERS.filter((cluster) => cluster.id !== 'other' || items.some((item) => clusterOf(item.kind) === 'other'))
+  const [picked, setPicked] = React.useState<string | null>(null)
+  /** Picking a star or result opens its inspector over the galaxy, as in the prototype. */
   const open = (artifact: FederatedArtifact) => {
-    shell?.setSheetOpen(true)
-    router.push(`/depot?artifactProvider=${encodeURIComponent(artifact.providerId)}&artifact=${encodeURIComponent(artifact.artifactId)}`)
+    const key = `${artifact.providerId}:${artifact.artifactId}`
+    const close = () => { setPicked(null); shell?.setInspector(null) }
+    setPicked(key)
+    shell?.setInspector(<GalaxyInspector key={key} artifact={artifact} providerName={providerNames.get(artifact.providerId) ?? artifact.providerId} onClose={close} />)
   }
 
   return (
@@ -99,7 +102,8 @@ export function DiscoverGalaxy() {
           const cluster = CLUSTERS.find((candidate) => candidate.id === clusterOf(artifact.kind))!
           const point = starPosition(artifact.artifactId, cluster, size.width, size.height)
           const lit = hitKeys.has(`${artifact.providerId}:${artifact.artifactId}`)
-          return <circle key={`${artifact.providerId}:${artifact.artifactId}`} cx={point.x} cy={point.y} r={lit ? 4 : 1.4 + hash(artifact.artifactId, 3) * 1.8} style={{ fill: cluster.color, opacity: debounced && !lit ? 0.35 : 0.85 }} />
+          const key = `${artifact.providerId}:${artifact.artifactId}`
+          return <circle key={key} cx={point.x} cy={point.y} r={picked === key ? 5.5 : lit ? 4 : 1.4 + hash(artifact.artifactId, 3) * 1.8} style={{ fill: picked === key ? 'var(--aurora-accent-pink)' : cluster.color, opacity: debounced && !lit && picked !== key ? 0.35 : 0.85 }} />
         })}
       </svg>
       {items.filter((artifact) => hitKeys.has(`${artifact.providerId}:${artifact.artifactId}`)).map((artifact) => {
@@ -128,7 +132,7 @@ export function DiscoverGalaxy() {
                   <b className="orbit-mono">{artifactName(artifact)}</b>
                   <small>{artifactMeta(artifact, providerNames)}</small>
                 </span>
-                <span className="orbit-galaxy-result-action">Open</span>
+                <span className="orbit-galaxy-result-action">{artifact.upstreamBehind ? 'Update' : 'Open'}</span>
               </button>
             ))}
             {search.data && hits.length === 0 ? <p className="orbit-muted" style={{ margin: '8px 4px' }}>Nothing matches “{debounced}”.</p> : null}

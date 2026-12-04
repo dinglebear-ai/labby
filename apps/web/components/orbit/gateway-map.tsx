@@ -2,13 +2,18 @@
 
 import * as React from 'react'
 import Link from 'next/link'
+import { useSearchParams } from 'next/navigation'
+import useSWR from 'swr'
+
+import { fetchServerUsage } from '@/lib/api/metrics-client'
 
 import { useOptionalConsoleShell } from '@/components/console/console-shell-context'
 import { layoutGatewayMap, type LaidOutServer } from './gateway-map-layout'
-import { DONUT_RADIUS, RING_LABEL_ANGLE, curvePath, edgeWidth, formatLatency, polar } from './map-geometry'
-import { ServerInspector } from './map-inspector'
+import { DONUT_RADIUS, RING_LABEL_ANGLE, curvePath, edgeWidth, formatLatency, mapZoom, polar } from './map-geometry'
+import { ClientInspector, CoreInspector, ServerInspector } from './map-inspector'
 import type { GatewayMapData } from './use-gateway-map-data'
 import { useMapSize } from './use-map-size'
+import { useOrbitDrift } from './use-orbit-drift'
 import { CoreHeartbeat } from './orbit-backdrop'
 
 /** The prototype's donut palette, one colour per server in name order. */
@@ -19,7 +24,15 @@ const SPIN_RING = 392
 const INNER_RING = 190
 
 /** An attention card stacked on the map, under the page pills. */
-export type MapNote = { id: string; title: string; meta: string; tone: 'error' | 'warn' | 'accent' | 'pink'; href: string }
+export type MapNote = {
+  id: string
+  title: string
+  meta: string
+  tone: 'error' | 'warn' | 'accent' | 'pink'
+  href: string
+  /** A server note selects that server on the map instead of navigating. */
+  serverId?: string
+}
 
 export function serverTone(server: { connected: boolean; healthy: boolean }): 'ok' | 'warn' | 'off' {
   if (!server.connected) return 'off'
@@ -162,6 +175,7 @@ export function GatewayMap({
   coreAt,
   reserveBottom,
   notes,
+  hint = true,
 }: {
   data: GatewayMapData
   width?: number
@@ -177,35 +191,74 @@ export function GatewayMap({
   reserveBottom?: number
   /** Attention cards stacked under the page pills (Home only). */
   notes?: readonly MapNote[]
+  /** The "Closer = faster" legend; Activity hides it, as the prototype does. */
+  hint?: boolean
 }) {
   const [ref, measured] = useMapSize()
-  const mapWidth = width ?? measured.width
-  const mapHeight = height ?? measured.height
+  // The drawing lays out on a canvas at least the prototype's 1440×900 and
+  // scales down to fit, so a small window zooms out instead of crowding.
+  const zoom = mapZoom(width ?? measured.width, height ?? measured.height)
+  const mapWidth = (width ?? measured.width) / zoom
+  const mapHeight = (height ?? measured.height) / zoom
   const shell = useOptionalConsoleShell()
   const [selected, setSelected] = React.useState<string | null>(null)
   const [hovered, setHovered] = React.useState<string | null>(null)
+  /** The pointer is on a client or the core: hold the orbit so it is easy to click. */
+  const [holding, setHolding] = React.useState(false)
   const glow = useGlowId()
+  const drift = useOrbitDrift(Boolean(hovered ?? selected) || holding)
   const layout = React.useMemo(
-    () => layoutGatewayMap({ servers: data.servers, clients: data.clients, width: mapWidth, height: mapHeight, coreAt, reserveBottom }),
-    [data.servers, data.clients, mapWidth, mapHeight, coreAt, reserveBottom],
+    () => layoutGatewayMap({ servers: data.servers, clients: data.clients, width: mapWidth, height: mapHeight, coreAt, reserveBottom: reserveBottom === undefined ? undefined : reserveBottom / zoom, drift }),
+    [data.servers, data.clients, mapWidth, mapHeight, coreAt, reserveBottom, zoom, drift],
   )
   const total = data.servers.reduce((sum, server) => sum + server.calls, 0)
   const maxCalls = data.servers.reduce((max, server) => Math.max(max, server.calls), 0)
   const healthy = data.servers.filter((server) => serverTone(server) === 'ok').length
   const scale = layout.scale
   const focus = hovered ?? selected
-  const moons = focus ? data.slowest.filter((tool) => tool.upstream === layout.servers.find((server) => server.id === focus)?.name).slice(0, 3) : []
-  const focusServer = layout.servers.find((server) => server.id === focus)
+  // A selected server wears the prototype's moons: a spinning ring and its most-called tools.
+  const moonServer = layout.servers.find((server) => server.id === selected)
+  const moonUsage = useSWR(moonServer ? ['orbit-server-usage', moonServer.name] : null, () => fetchServerUsage(moonServer!.name), { revalidateOnFocus: false, shouldRetryOnError: false })
+  const moons = moonUsage.data?.top ?? []
   const { x: cx, y: cy } = layout.core
 
-  const select = (server: LaidOutServer) => {
-    const next = selected === server.id ? null : server.id
+  /** Selection keys: a server id, `core`, or `client:<key>`. Selecting again closes the inspector. */
+  const open = (key: string, inspector: (close: () => void) => React.ReactNode) => {
+    const next = selected === key ? null : key
+    const close = () => { setSelected(null); shell?.setInspector(null) }
     setSelected(next)
-    shell?.setInspector(next ? <ServerInspector id={server.id} onClose={() => { setSelected(null); shell.setInspector(null) }} /> : null)
+    shell?.setInspector(next ? inspector(close) : null)
   }
+  const select = (server: LaidOutServer) => open(server.id, (close) => <ServerInspector id={server.id} onClose={close} />)
+
+  // `/?server=<id or name>` (palette, bell, notes elsewhere) opens that server on the map.
+  const wanted = useSearchParams()?.get('server') ?? null
+  const serverCount = layout.servers.length
+  React.useEffect(() => {
+    if (!wanted) return
+    const server = layout.servers.find((candidate) => candidate.id === wanted || candidate.name === wanted)
+    if (!server || selected === server.id) return
+    // The shell clears the inspector after every route change, and its effect
+    // runs after this one, so select on the next tick.
+    const timer = window.setTimeout(() => select(server), 0)
+    return () => window.clearTimeout(timer)
+    // Only a new link (or the server arriving) re-selects; later clicks stay the operator's.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [wanted, serverCount])
 
   return (
     <div ref={ref} className="orbit-map" data-orbit-map="gateway">
+      <div
+        className="orbit-map-canvas"
+        style={{
+          width: mapWidth,
+          height: mapHeight,
+          // The prototype slides the map 60px left for the inspector, and right
+          // (to the centre of what is left) while Phoenix is docked on the left.
+          transform: `translateX(${((shell?.phoenixDocked ? 220 : 0) - (shell?.inspector ? 60 : 0)) * zoom}px) scale(${zoom})`,
+          transformOrigin: '0 0',
+        }}
+      >
       <svg className="orbit-map-svg" width={mapWidth} height={mapHeight} aria-hidden="true">
         <MapCoreBackdrop glow={glow} core={layout.core} scale={scale} />
         {layout.rings.map((ring) => (
@@ -214,7 +267,13 @@ export function GatewayMap({
 
         <g filter={`url(#${glow})`}>
           {layout.clients.map((client) => (
-            <path key={client.key} d={curvePath(client, layout.core)} className="orbit-edge client" style={{ strokeWidth: 1.2 + (client.sessions ?? 1) * 0.6 }} data-dim={focus ? '1' : undefined} />
+            <path
+              key={client.key}
+              d={curvePath(client, layout.core)}
+              className="orbit-edge client"
+              style={{ strokeWidth: selected === `client:${client.key}` ? 2.6 : 1.2 + (client.sessions ?? 1) * 0.6 }}
+              data-dim={focus && focus !== `client:${client.key}` ? '1' : undefined}
+            />
           ))}
           {layout.servers.map((server) => (
             <path
@@ -237,6 +296,15 @@ export function GatewayMap({
           return <MapParticle key={server.id} path={curvePath(layout.core, server)} tone={tone} kind="server" dur={packet.dur} begin={packet.begin} glow={glow} />
         })}
 
+        {moonServer ? (
+          <g className="orbit-spin moons" data-moon-ring={moonServer.id}>
+            <circle cx={moonServer.x} cy={moonServer.y} r={46} className="orbit-moon-ring" />
+            {[[-30, 4.5, '#67cbfa'], [90, 3.5, '#7dd3c7'], [210, 2.8, '#a5e8df']].map(([angle, r, color]) => {
+              const point = polar(moonServer, 46, angle as number)
+              return <circle key={angle} cx={point.x} cy={point.y} r={r as number} fill={color as string} filter={`url(#${glow})`} />
+            })}
+          </g>
+        ) : null}
         <MapCoreDisc
           glow={glow}
           core={layout.core}
@@ -247,6 +315,18 @@ export function GatewayMap({
       </svg>
 
       <CoreHeartbeat x={cx} y={cy} />
+      <button
+        type="button"
+        data-core
+        className="orbit-core-hit"
+        aria-label="Labby gateway"
+        aria-pressed={selected === 'core'}
+        title="labby-gateway"
+        style={{ left: cx, top: cy }}
+        onMouseEnter={() => setHolding(true)}
+        onMouseLeave={() => setHolding(false)}
+        onClick={() => open('core', (close) => <CoreInspector onClose={close} />)}
+      />
       <span className="orbit-core-label" style={{ left: cx, top: cy + 66 }}>labby-gateway</span>
       <span className="orbit-core-meta" data-core-meta style={{ left: cx, top: cy + 82 }}>
         {callsPerMinute(total)} calls/min{typeof data.p50Ms === 'number' ? ` · p50 ${formatLatency(data.p50Ms)}` : ''}
@@ -259,11 +339,22 @@ export function GatewayMap({
       {layout.clients.map((client) => {
         const size = 9 + (client.sessions ?? 1) * 3
         return (
-          <span key={client.key} data-client className="orbit-node sans" style={{ left: client.x, top: client.y }} data-dim={focus ? '1' : undefined}>
+          <button
+            key={client.key}
+            type="button"
+            data-client={client.key}
+            aria-pressed={selected === `client:${client.key}`}
+            className="orbit-node sans"
+            style={{ left: client.x, top: client.y }}
+            data-dim={focus && focus !== `client:${client.key}` ? '1' : undefined}
+            onMouseEnter={() => setHolding(true)}
+            onMouseLeave={() => setHolding(false)}
+            onClick={() => open(`client:${client.key}`, (close) => <ClientInspector clientKey={client.key} onClose={close} />)}
+          >
             <span className="orbit-orb agent" style={{ width: size, height: size }} aria-hidden="true" />
             {client.name}
             <small>{clientCounts ? clientCounts.get(client.name) ?? 0 : client.sessions ?? 1}</small>
-          </span>
+          </button>
         )
       })}
       {layout.overflow > 0 && layout.clients.length ? (
@@ -306,23 +397,36 @@ export function GatewayMap({
         )
       })}
 
-      {focusServer && moons.length ? (
-        <div className="orbit-moon" style={{ left: focusServer.x + 24, top: focusServer.y + 22 }}>
-          <small>SLOWEST TOOLS</small>
+      {moonServer && moons.length ? (
+        <div
+          className="orbit-moon"
+          data-moon={moonServer.id}
+          style={moonServer.x - cx < 170
+            ? { left: moonServer.x + 60, top: moonServer.y - 20 }
+            : { left: moonServer.x - 60, top: moonServer.y - 20, transform: 'translateX(-100%)' }}
+        >
+          <span className="orbit-moon-title">MOST-CALLED TOOLS</span>
           {moons.map((moon) => (
-            <span key={moon.tool}>{moon.tool} <small>{formatLatency(moon.avgMs)}</small></span>
+            <span key={moon.tool} className="orbit-moon-row"><span>{moon.tool}</span><small>{moon.calls.toLocaleString()}</small></span>
           ))}
         </div>
       ) : null}
+      </div>
 
-      {notes?.length ? (
-        <div className="orbit-map-notes">
-          {notes.map((note) => (
-            <Link key={note.id} href={note.href} className="orbit-glass orbit-map-note" data-map-note={note.id}>
-              <span className={`orbit-map-note-dot ${note.tone}`} aria-hidden="true" />
-              <span className="orbit-map-note-text"><b>{note.title}</b><span>{note.meta}</span></span>
-            </Link>
-          ))}
+      {notes?.length && !shell?.phoenixDocked ? (
+        <div className="orbit-map-notes" style={zoom < 1 ? { transform: `scale(${zoom})`, transformOrigin: '0 0' } : undefined}>
+          {notes.map((note) => {
+            const body = (
+              <>
+                <span className={`orbit-map-note-dot ${note.tone}`} aria-hidden="true" />
+                <span className="orbit-map-note-text"><b>{note.title}</b><span>{note.meta}</span></span>
+              </>
+            )
+            const server = note.serverId ? layout.servers.find((candidate) => candidate.id === note.serverId) : undefined
+            return server
+              ? <button key={note.id} type="button" className="orbit-glass orbit-map-note" data-map-note={note.id} onClick={() => { if (selected !== server.id) select(server) }}>{body}</button>
+              : <Link key={note.id} href={note.href} className="orbit-glass orbit-map-note" data-map-note={note.id}>{body}</Link>
+          })}
         </div>
       ) : null}
 
@@ -334,14 +438,14 @@ export function GatewayMap({
       ) : null}
 
       {hero ? (
-        <div className="orbit-hero" aria-live="polite">
+        <div className="orbit-hero" aria-live="polite" style={zoom < 1 ? { transform: `scale(${zoom})`, transformOrigin: '0 100%' } : undefined}>
           <span className="orbit-hero-num" key={total}>{total.toLocaleString()}</span>
           <span className="orbit-hero-meta">
             calls in the last hour · {healthy} of {data.servers.length} servers healthy · {callsPerMinute(total)}/min
           </span>
         </div>
       ) : null}
-      <span className="orbit-map-hint">Closer = faster · bigger = busier · click any node</span>
+      {shell?.inspector || shell?.phoenixDocked || !hint ? null : <span className="orbit-map-hint">Closer = faster · bigger = busier · click any node</span>}
     </div>
   )
 }

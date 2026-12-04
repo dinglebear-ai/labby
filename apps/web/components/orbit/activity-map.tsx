@@ -5,6 +5,8 @@ import useSWR from 'swr'
 import { useSyncExternalStore } from 'react'
 
 import { fetchActivityTimeline, fetchUsageSlice } from '@/lib/api/metrics-client'
+import { useOptionalConsoleShell } from '@/components/console/console-shell-context'
+import { HourInspector } from './map-inspector'
 import { normalizeGatewayApiBase } from '@/lib/api/gateway-config'
 import { getBrowserSessionContextIdentity, getBrowserSessionEpoch, subscribeToBrowserSession } from '@/lib/auth/session-store'
 import { GatewayMap } from './gateway-map'
@@ -61,6 +63,13 @@ export function ActivityMap() {
   }, [base, slice.data])
   const clientCounts = React.useMemo(() => new Map((slice.data?.clients ?? []).map((client) => [client.name, client.calls])), [slice.data])
 
+  const shell = useOptionalConsoleShell()
+  /** Scrub the map to an hour and inspect it, as the prototype does. */
+  const scrub = (next: number) => {
+    setSelected(next)
+    const at = buckets[next]?.ts
+    if (typeof at === 'number') shell?.setInspector(<HourInspector key={at} since={at} onClose={() => shell.setInspector(null)} />)
+  }
   const max = buckets.reduce((top, bucket) => Math.max(top, bucket.calls), 0)
   const paths = seriesPaths(buckets.map((bucket) => bucket.calls), max)
   const flag = flaggedServer(timeline.data?.servers ?? {}, base.servers)
@@ -72,7 +81,7 @@ export function ActivityMap() {
 
   return (
     <>
-      <GatewayMap data={data} labels="rate" clientCounts={clientCounts} hero={false} coreAt={ACTIVITY_CORE} reserveBottom={330} />
+      <GatewayMap data={data} labels="rate" clientCounts={clientCounts} hero={false} hint={false} coreAt={ACTIVITY_CORE} reserveBottom={330} />
       <section className="orbit-glass orbit-timeline" aria-label="Calls over the last 24 hours" data-activity-timeline>
         <div className="orbit-timeline-head">
           <span className="orbit-timeline-total">{(timeline.data?.total ?? 0).toLocaleString()}</span>
@@ -93,11 +102,11 @@ export function ActivityMap() {
           onClick={(event) => {
             const box = event.currentTarget.getBoundingClientRect()
             const ratio = box.width > 0 ? (event.clientX - box.left) / box.width : 1
-            setSelected(Math.min(buckets.length - 1, Math.max(0, Math.round(ratio * (buckets.length - 1)))))
+            scrub(Math.min(buckets.length - 1, Math.max(0, Math.round(ratio * (buckets.length - 1)))))
           }}
           onKeyDown={(event) => {
-            if (event.key === 'ArrowLeft') setSelected(Math.max(0, index - 1))
-            if (event.key === 'ArrowRight') setSelected(Math.min(buckets.length - 1, index + 1))
+            if (event.key === 'ArrowLeft') scrub(Math.max(0, index - 1))
+            if (event.key === 'ArrowRight') scrub(Math.min(buckets.length - 1, index + 1))
           }}
         >
           <path className="area" d={paths.area} />

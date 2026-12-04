@@ -48,7 +48,7 @@ export function clientNodes(clients: readonly ConnectedClient[]): MapClient[] {
     const existing = byKey.get(key)
     const sessions = (existing?.sessions ?? 0) + 1
     if (!existing || (existing.lastSeenAt ?? '') < lastSeenAt) {
-      byKey.set(key, { key, name: client.client_name ?? 'Unknown client', lastSeenAt, sessions })
+      byKey.set(key, { key, name: client.client_name ?? 'Unknown client', lastSeenAt, sessions, raw: client })
     } else {
       existing.sessions = sessions
     }

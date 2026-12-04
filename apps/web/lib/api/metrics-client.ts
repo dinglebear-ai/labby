@@ -706,6 +706,11 @@ export type ActivityTimeline = {
 export type UsageSlice = {
   upstreams: Array<{ name: string; calls: number; avgMs?: number }>
   clients: Array<{ name: string; calls: number }>
+  /** Calls, failures, p95 and most-called tools over the whole slice (the Activity hour inspector). */
+  total?: number
+  failed?: number
+  p95Ms?: number
+  top?: Array<{ tool: string; calls: number }>
 }
 
 /** Calls per hour over the last 24 hours, with the busiest servers' own series. */
@@ -736,8 +741,14 @@ export async function fetchUsageSlice(sinceMs: number, untilMs: number, signal?:
   if (USE_MOCK_DATA) {
     const upstreams = new Map<string, { calls: number; elapsed: number }>()
     const clients = new Map<string, number>()
+    const tools = new Map<string, number>()
+    const elapsed: number[] = []
+    let failed = 0
     for (const record of buildCallStream('24h', untilMs)) {
       if (record.ts < sinceMs || record.ts >= untilMs) continue
+      elapsed.push(record.elapsed_ms)
+      if (record.outcome === 'failed') failed += 1
+      tools.set(record.tool, (tools.get(record.tool) ?? 0) + 1)
       const name = TOOL_UPSTREAM[record.tool] ?? record.tool
       const row = upstreams.get(name) ?? { calls: 0, elapsed: 0 }
       row.calls += 1
@@ -748,6 +759,10 @@ export async function fetchUsageSlice(sinceMs: number, untilMs: number, signal?:
     return {
       upstreams: [...upstreams.entries()].map(([name, row]) => ({ name, calls: row.calls, avgMs: Math.round(row.elapsed / row.calls) })),
       clients: [...clients.entries()].map(([name, calls]) => ({ name, calls })),
+      total: elapsed.length,
+      failed,
+      p95Ms: percentile(elapsed.sort((a, b) => a - b), 95),
+      top: [...tools].sort((a, b) => b[1] - a[1]).slice(0, 3).map(([tool, calls]) => ({ tool, calls })),
     }
   }
   const result = await postGatewayUsageAction<GatewayUsageMetrics>(
@@ -763,6 +778,10 @@ export async function fetchUsageSlice(sinceMs: number, untilMs: number, signal?:
   return {
     upstreams: result.upstreams.map((row) => ({ name: row.upstream, calls: row.calls, ...(typeof row.avg_elapsed_ms === 'number' ? { avgMs: Math.round(row.avg_elapsed_ms) } : {}) })),
     clients: [...clients.entries()].map(([name, calls]) => ({ name, calls })),
+    total: result.total_calls,
+    failed: result.error_calls,
+    p95Ms: result.p95_elapsed_ms,
+    top: result.top_tools.slice(0, 3).map((tool) => ({ tool: `${tool.upstream}::${tool.tool}`, calls: tool.calls })),
   }
 }
 
@@ -1167,6 +1186,34 @@ export async function fetchGatewayUsageMetrics(
   )
 }
 
+/** One server's last 24 hours, as the map inspector shows it. */
+export type ServerUsage = { calls: number; p50Ms: number; p95Ms: number; top: Array<{ tool: string; calls: number }>; series: number[] }
+
+const DAY_MS = 86_400_000
+
+/** A server's calls, p50/p95, three most-called tools and hourly calls over 24 h. */
+export async function fetchServerUsage(upstream: string, signal?: AbortSignal, now = Date.now()): Promise<ServerUsage> {
+  if (USE_MOCK_DATA) {
+    const records = buildCallStream('24h', now).filter((record) => (TOOL_UPSTREAM[record.tool] ?? record.tool) === upstream)
+    const sorted = records.map((record) => record.elapsed_ms).sort((a, b) => a - b)
+    const series = Array.from({ length: 24 }, () => 0)
+    const tools = new Map<string, number>()
+    for (const record of records) {
+      series[Math.max(0, Math.min(23, Math.floor((record.ts - (now - DAY_MS)) / 3_600_000)))] += 1
+      tools.set(record.tool, (tools.get(record.tool) ?? 0) + 1)
+    }
+    const top = [...tools].sort((a, b) => b[1] - a[1]).slice(0, 3).map(([tool, calls]) => ({ tool: tool.split('::').pop() ?? tool, calls }))
+    return { calls: records.length, p50Ms: percentile(sorted, 50), p95Ms: percentile(sorted, 95), top, series }
+  }
+  const summary = await fetchGatewayUsageMetrics('24h', upstream, now, { signal })
+  return {
+    calls: summary.total_calls,
+    p50Ms: summary.p50_elapsed_ms,
+    p95Ms: summary.p95_elapsed_ms,
+    top: summary.top_tools.filter((tool) => tool.upstream === upstream).slice(0, 3).map((tool) => ({ tool: tool.tool, calls: tool.calls })),
+    series: summary.timeseries.map((bucket) => bucket.calls),
+  }
+}
 
 /** One transactional total/top-four sample; old gateways must disclose lack of support. */
 export async function fetchServerVolumeMetrics(window: MetricsWindow, options?: MetricsRequestOptions): Promise<GatewayUsageMetrics> {

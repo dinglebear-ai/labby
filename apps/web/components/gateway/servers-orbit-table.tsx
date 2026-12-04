@@ -1,5 +1,6 @@
 'use client'
 
+import { ServerInspector } from '@/components/orbit/map-inspector'
 import * as React from 'react'
 import Link from 'next/link'
 import { Eye, FileText, MoreHorizontal, Pencil, Play, RefreshCw, Search, Server, Trash2, TriangleAlert, Wrench } from 'lucide-react'
@@ -102,6 +103,7 @@ export function ServersOrbitTable({
         rowLabel={(row) => `Open ${serverName(row.gateway)}, ${row.status.label}`}
         rowHref={(row) => gatewayDetailHref(row.gateway.id)}
         trailingWidth="90px"
+        inspect={(row, close) => <ServerInspector id={row.gateway.id} onClose={close} />}
         trailing={(row) => {
           const gateway = row.gateway
           const probes = gateway.source !== 'in_process'
@@ -172,8 +174,9 @@ export function ServersOrbitTable({
         <ActionConfirmationDialog
           open
           title={REMOVE_GATEWAY_TITLE}
-          description={removeGatewayDescription(removeTarget.name)}
+          description={removeGatewayDescription(removeTarget.name, removeTarget.config.imported_from?.client)}
           confirmLabel={REMOVE_GATEWAY_CONFIRM_LABEL}
+          confirmPhrase={removeTarget.name}
           onOpenChange={(open) => { if (!open) setRemoveTarget(null) }}
           onConfirm={() => {
             const gateway = removeTarget

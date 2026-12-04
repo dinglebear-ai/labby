@@ -1432,8 +1432,9 @@ export function ServerDetailPage({ gatewayId }: GatewayDetailContentProps) {
       <ActionConfirmationDialog
         open={removeConfirmationOpen}
         title={REMOVE_GATEWAY_TITLE}
-        description={removeGatewayDescription(gateway.name)}
+        description={removeGatewayDescription(gateway.name, gateway.config.imported_from?.client)}
         confirmLabel={REMOVE_GATEWAY_CONFIRM_LABEL}
+        confirmPhrase={gateway.name}
         onOpenChange={setRemoveConfirmationOpen}
         onConfirm={confirmDelete}
       />

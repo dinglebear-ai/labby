@@ -2,7 +2,9 @@
 
 import * as React from 'react'
 import Link from 'next/link'
-import { ArrowRight, Search, TriangleAlert } from 'lucide-react'
+import { ArrowRight, Search, TriangleAlert, X, type LucideIcon } from 'lucide-react'
+
+import { useOptionalConsoleShell } from '@/components/console/console-shell-context'
 
 /**
  * The Orbit page kit: the prototype's page pattern as small components every
@@ -160,6 +162,8 @@ export function OrbitTable<Row>({
   empty = 'Nothing matches. Clear the filter to see everything.',
   minWidth = 760,
   trailingWidth,
+  inspect,
+  title,
 }: {
   columns: ReadonlyArray<OrbitColumn<Row>>
   rows: readonly Row[]
@@ -173,8 +177,56 @@ export function OrbitTable<Row>({
   minWidth?: number
   /** Width of the trailing action cell; fixed so rows stay on the header grid. */
   trailingWidth?: string
+  /**
+   * Inside the console a click selects the row and opens an inspector (the
+   * prototype's behaviour); double-click or Enter opens it. Pass a renderer for
+   * a richer inspector, or `false` to keep click-to-open.
+   */
+  inspect?: false | ((row: Row, close: () => void) => React.ReactNode)
+  /** Page name shown as the auto-inspector's meta line. */
+  title?: string
 }) {
   const template = orbitTableTemplate(columns.map((column) => column.width), trailingWidth)
+  const shell = useOptionalConsoleShell()
+  const selecting = Boolean(shell) && inspect !== false && Boolean(onOpen || rowHref)
+  const [selectedKey, setSelectedKey] = React.useState<string | null>(null)
+  const links = React.useRef(new Map<string, HTMLAnchorElement>())
+  const passThrough = React.useRef(false)
+  // Another surface closed or replaced the inspector: drop the row highlight.
+  const inspectorOpen = Boolean(shell?.inspector)
+  React.useEffect(() => { if (!inspectorOpen) setSelectedKey(null) }, [inspectorOpen])
+
+  const openRow = (row: Row) => {
+    const link = links.current.get(rowKey(row))
+    if (link) {
+      passThrough.current = true
+      link.click()
+    } else onOpen?.(row)
+  }
+  const selectRow = (row: Row) => {
+    const key = rowKey(row)
+    const close = () => { setSelectedKey(null); shell?.setInspector(null) }
+    setSelectedKey(key)
+    shell?.setInspector(typeof inspect === 'function'
+      ? inspect(row, close)
+      : <OrbitInspector
+          key={key}
+          icon={ArrowRight}
+          title={rowLabel?.(row)?.split(', ')[0] ?? key}
+          meta={title}
+          fields={columns.slice(1).map((column) => ({ label: column.label, value: column.render(row) }))}
+          secondary={rowHref ? { label: 'Copy link', run: () => void navigator.clipboard?.writeText(new URL(rowHref(row), window.location.href).toString()) } : undefined}
+          primary={{ label: 'Open', run: () => openRow(row) }}
+          onClose={close}
+        />)
+  }
+  const step = (from: Row, delta: number) => {
+    const index = rows.findIndex((candidate) => rowKey(candidate) === rowKey(from))
+    const next = rows[index + delta]
+    if (!next) return
+    selectRow(next)
+    document.querySelector<HTMLElement>(`[data-orbit-row="${CSS.escape(rowKey(next))}"]`)?.focus()
+  }
   return (
     <section className="orbit-card orbit-table-wrap">
       <div className="orbit-tbl" role="table" style={{ minWidth }}>
@@ -190,18 +242,42 @@ export function OrbitTable<Row>({
             role="row"
             className="orbit-tr"
             data-orbit-row={rowKey(row)}
-            tabIndex={onOpen ? 0 : undefined}
+            tabIndex={onOpen || selecting ? 0 : undefined}
             aria-label={rowLabel?.(row)}
+            aria-pressed={selecting ? selectedKey === rowKey(row) : undefined}
             style={{ gridTemplateColumns: template }}
             onClick={(event) => {
-              if ((event.target as HTMLElement).closest('button, a, input, [role="menuitem"]')) return
-              onOpen?.(row)
+              if ((event.target as HTMLElement).closest('button, a:not(.orbit-tr-link), input, [role="menuitem"]')) return
+              if (selecting) selectRow(row)
+              else onOpen?.(row)
+            }}
+            onDoubleClick={(event) => {
+              if (!selecting || (event.target as HTMLElement).closest('button, a:not(.orbit-tr-link), input, [role="menuitem"]')) return
+              openRow(row)
             }}
             onKeyDown={(event) => {
-              if (event.key === 'Enter' && event.target === event.currentTarget) onOpen?.(row)
+              if (event.target !== event.currentTarget) return
+              if (event.key === 'Enter') {
+                if (selecting && selectedKey !== rowKey(row)) selectRow(row)
+                else openRow(row)
+              }
+              if (selecting && (event.key === 'j' || event.key === 'ArrowDown')) { event.preventDefault(); step(row, 1) }
+              if (selecting && (event.key === 'k' || event.key === 'ArrowUp')) { event.preventDefault(); step(row, -1) }
             }}
           >
-            {rowHref ? <Link href={rowHref(row)} className="orbit-tr-link" aria-label={rowLabel?.(row) ?? 'Open'} /> : null}
+            {rowHref ? (
+              <Link
+                href={rowHref(row)}
+                ref={(element) => { if (element) links.current.set(rowKey(row), element); else links.current.delete(rowKey(row)) }}
+                className="orbit-tr-link"
+                aria-label={rowLabel?.(row) ?? 'Open'}
+                onClick={(event) => {
+                  // A plain click selects; double-click, Enter and modified clicks open.
+                  if (passThrough.current) { passThrough.current = false; return }
+                  if (selecting && !event.metaKey && !event.ctrlKey && !event.shiftKey && event.button === 0) event.preventDefault()
+                }}
+              />
+            ) : null}
             {columns.map((column) => (
               <span key={column.id} role="cell" className="orbit-td" style={column.align === 'end' ? { textAlign: 'right' } : undefined}>{column.render(row)}</span>
             ))}
@@ -234,3 +310,133 @@ export function OrbitMeter({ value, max, tone = 'accent' }: { value: number; max
     </span>
   )
 }
+
+export type InspectorAction = { label: string; icon: LucideIcon; action: string; danger?: boolean; busy?: boolean; run: () => void }
+export type InspectorLink = { label: string; href?: string; run?: () => void }
+
+/** Area and line paths for a sparkline in a 100×40 box; flat when there is no traffic. */
+export function sparkPaths(series: readonly number[]): { line: string; area: string } | null {
+  if (series.length < 2) return null
+  const max = Math.max(...series, 0)
+  const points = series.map((value, index) => [(index / (series.length - 1)) * 100, 36 - (max > 0 ? (value / max) * 30 : 0)])
+  const line = `M${points.map(([x, y]) => `${x.toFixed(1)} ${y.toFixed(1)}`).join(' L')}`
+  return { line, area: `${line} L100 40 L0 40 Z` }
+}
+
+/**
+ * The Orbit prototype's inspector: icon box, title and meta, badges, a big
+ * figure with an optional sparkline, fields, a list, an ACTIONS list and a
+ * secondary/primary footer.
+ */
+export function OrbitInspector({
+  icon: Icon,
+  tone = 'accent',
+  title,
+  mono,
+  meta,
+  badges = [],
+  big,
+  bigLabel,
+  bigTone,
+  spark,
+  fields = [],
+  list,
+  actions = [],
+  secondary,
+  primary,
+  onClose,
+  children,
+}: {
+  icon: LucideIcon
+  tone?: OrbitTone
+  title: string
+  mono?: boolean
+  meta?: string
+  badges?: Array<{ tone: OrbitTone; label: string }>
+  big?: string
+  bigLabel?: string
+  bigTone?: 'accent' | 'warn'
+  spark?: readonly number[]
+  fields?: Array<{ label: string; value: React.ReactNode; mono?: boolean }>
+  list?: { title: string; rows: Array<{ a: string; b: string }>; empty?: string }
+  actions?: InspectorAction[]
+  secondary?: InspectorLink
+  primary?: InspectorLink
+  onClose: () => void
+  children?: React.ReactNode
+}) {
+  const paths = spark ? sparkPaths(spark) : null
+  const footerButton = (link: InspectorLink, primaryTone: boolean) => link.href
+    ? <Link href={link.href} className={`orbit-btn orbit-btn-sm${primaryTone ? ' orbit-btn-primary' : ' orbit-btn-ghost'}`} style={primaryTone ? { marginLeft: 'auto' } : undefined}>{link.label}{primaryTone ? <ArrowRight aria-hidden="true" /> : null}</Link>
+    : <OrbitButton tone={primaryTone ? 'primary' : 'ghost'} onClick={link.run} style={primaryTone ? { marginLeft: 'auto' } : undefined}>{link.label}{primaryTone ? <ArrowRight aria-hidden="true" /> : null}</OrbitButton>
+  return (
+    <div className="orbit-insp" data-inspector>
+      <div className="orbit-insp-head">
+        <span className={`orbit-icon-box orbit-insp-icon orbit-tone-${tone}`}><Icon aria-hidden="true" /></span>
+        <div className="orbit-insp-title-wrap">
+          <div className={`orbit-insp-title${mono ? ' mono' : ''}`} title={title}>{title}</div>
+          {meta ? <span className="orbit-insp-meta">{meta}</span> : null}
+        </div>
+        <button type="button" className="orbit-icon-btn" aria-label="Close inspector" title="Close — Esc" onClick={onClose}>
+          <X size={16} strokeWidth={1.8} aria-hidden="true" />
+        </button>
+      </div>
+      <div className="orbit-insp-body">
+        {badges.length ? <div className="orbit-insp-badges">{badges.map((badge) => <OrbitBadge key={badge.label} tone={badge.tone}>{badge.label}</OrbitBadge>)}</div> : null}
+        {big ? (
+          <div className="orbit-insp-big">
+            <span className={bigTone === 'warn' ? 'warn' : undefined}>{big}</span>
+            {bigLabel ? <small>{bigLabel}</small> : null}
+          </div>
+        ) : null}
+        {paths ? (
+          <svg className="orbit-insp-spark" viewBox="0 0 100 40" preserveAspectRatio="none" aria-hidden="true">
+            <path className="fill" d={paths.area} />
+            <path className="line" d={paths.line} />
+          </svg>
+        ) : null}
+        {children}
+        {fields.length ? (
+          <dl className="orbit-insp-fields">
+            {fields.map((field) => (
+              <React.Fragment key={field.label}>
+                <dt>{field.label}</dt>
+                <dd className={field.mono ? 'mono' : undefined}>{field.value}</dd>
+              </React.Fragment>
+            ))}
+          </dl>
+        ) : null}
+        {list ? (
+          <div className="orbit-insp-list">
+            <span className="orbit-eyebrow">{list.title}</span>
+            {list.rows.length
+              ? list.rows.map((row) => <div key={row.a} className="orbit-insp-row"><span>{row.a}</span><small>{row.b}</small></div>)
+              : <span className="orbit-muted">{list.empty ?? 'Nothing yet.'}</span>}
+          </div>
+        ) : null}
+        {actions.length ? (
+          <div className="orbit-insp-actions">
+            <span className="orbit-eyebrow">Actions</span>
+            {actions.map((action) => {
+              const ActionIcon = action.icon
+              return (
+                <button key={action.action} type="button" className={`orbit-insp-action${action.danger ? ' danger' : ''}`} disabled={action.busy} onClick={action.run}>
+                  <ActionIcon size={14} aria-hidden="true" />
+                  <span>{action.label}</span>
+                  <small>{action.action}</small>
+                </button>
+              )
+            })}
+          </div>
+        ) : null}
+      </div>
+      {secondary || primary ? (
+        <div className="orbit-insp-foot">
+          {secondary ? footerButton(secondary, false) : null}
+          {primary ? footerButton(primary, true) : null}
+        </div>
+      ) : null}
+    </div>
+  )
+}
+

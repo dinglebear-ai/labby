@@ -6,11 +6,12 @@ import { Bot, MonitorSmartphone, Server } from 'lucide-react'
 import { useOptionalConsoleShell } from '@/components/console/console-shell-context'
 import { devicePlatform, fleetHighlight, type FleetSelection } from '@/lib/fleet/fleet-model'
 import { layoutFleetMap, type FleetEdge, type FleetLayers } from './fleet-map-layout'
-import { DONUT_COLORS, MapCoreBackdrop, MapCoreDisc, MapParticle, callsPerMinute, serverLabel, serverTone, useGlowId } from './gateway-map'
-import { curvePath } from './map-geometry'
+import { DONUT_COLORS, MapCoreBackdrop, MapCoreDisc, MapParticle, callsPerMinute, serverLabel, serverLatency, serverTone, useGlowId } from './gateway-map'
+import { curvePath, formatLatency, mapZoom } from './map-geometry'
 import { AgentInspector, DeviceInspector, ServerInspector } from './map-inspector'
 import type { FleetMapData } from './use-fleet-map-data'
 import { useMapSize } from './use-map-size'
+import { useOrbitDrift } from './use-orbit-drift'
 import { CoreHeartbeat } from './orbit-backdrop'
 
 /** The prototype's fleet ring is wider than the gateway's. */
@@ -36,12 +37,17 @@ function edgeLit(edge: FleetEdge, lit: ReturnType<typeof fleetHighlight>): boole
  */
 export function FleetMap({ data, width, height }: { data: FleetMapData; width?: number; height?: number }) {
   const [ref, measured] = useMapSize()
-  const mapWidth = width ?? measured.width
-  const mapHeight = height ?? measured.height
+  // The drawing lays out on a canvas at least the prototype's 1440×900 and
+  // scales down to fit, so a small window zooms out instead of crowding.
+  const zoom = mapZoom(width ?? measured.width, height ?? measured.height)
+  const mapWidth = (width ?? measured.width) / zoom
+  const mapHeight = (height ?? measured.height) / zoom
   const shell = useOptionalConsoleShell()
   const [layers, setLayers] = React.useState<FleetLayers>({ devices: true, agents: true, servers: true })
   const [selection, setSelection] = React.useState<FleetSelection | null>(null)
-  const layout = React.useMemo(() => layoutFleetMap(data.model, { width: mapWidth, height: mapHeight, layers }), [data.model, mapWidth, mapHeight, layers])
+  const [holding, setHolding] = React.useState(false)
+  const drift = useOrbitDrift(Boolean(selection) || holding)
+  const layout = React.useMemo(() => layoutFleetMap(data.model, { width: mapWidth, height: mapHeight, layers, drift }), [data.model, mapWidth, mapHeight, layers, drift])
   const lit = React.useMemo(() => fleetHighlight(data.model, selection), [data.model, selection])
 
   const close = () => {
@@ -67,8 +73,22 @@ export function FleetMap({ data, width, height }: { data: FleetMapData; width?: 
 
   return (
     <div ref={ref} className="orbit-map" data-orbit-map="fleet">
+      <div
+        className="orbit-map-canvas"
+        style={{
+          width: mapWidth,
+          height: mapHeight,
+          // The prototype slides the map 60px left for the inspector, and right
+          // (to the centre of what is left) while Phoenix is docked on the left.
+          transform: `translateX(${((shell?.phoenixDocked ? 220 : 0) - (shell?.inspector ? 60 : 0)) * zoom}px) scale(${zoom})`,
+          transformOrigin: '0 0',
+        }}
+      >
       <svg className="orbit-map-svg" width={mapWidth} height={mapHeight} aria-hidden="true">
         <MapCoreBackdrop glow={glow} core={layout.core} scale={layout.scale} ringRadius={FLEET_RING} />
+        {layout.devices.map((device) => (
+          <circle key={`moon:${device.id}`} cx={device.x} cy={device.y} r={layout.moonRadius} className="orbit-moon-ring" data-device-orbit={device.id} />
+        ))}
         <g filter={`url(#${glow})`}>
           {layout.edges.map((edge) => (
             <path
@@ -98,8 +118,10 @@ export function FleetMap({ data, width, height }: { data: FleetMapData; width?: 
       <span className="orbit-core-label" style={{ left: layout.core.x, top: layout.core.y + 66 }}>labby-gateway</span>
       <span className="orbit-core-meta" style={{ left: layout.core.x, top: layout.core.y + 82 }}>{callsPerMinute(totalCalls)} calls/min</span>
 
-      {layout.devices.length ? <span className="orbit-column-label" style={{ left: layout.devices[0].x, top: layout.devices[0].y - 56 }}>Devices</span> : null}
-      {layout.agents.length ? <span className="orbit-column-label" style={{ left: layout.agents[0].x, top: layout.agents[0].y - 44 }}>Agents</span> : null}
+      {layout.servers.length ? (() => {
+        const top = layout.servers.reduce((highest, server) => (server.y < highest.y ? server : highest))
+        return <span className="orbit-column-label" style={{ left: top.x, top: top.y - 40 }}>Servers</span>
+      })() : null}
 
       {layout.devices.map((device) => (
         <button
@@ -112,6 +134,8 @@ export function FleetMap({ data, width, height }: { data: FleetMapData; width?: 
           className="orbit-node sans device"
           style={{ left: device.x, top: device.y, boxShadow: `0 0 ${(8 + 22 * device.glow).toFixed(0)}px color-mix(in srgb, var(--aurora-accent-primary) ${Math.round(12 + 38 * device.glow)}%, transparent)` }}
           onClick={() => select({ kind: 'device', id: device.id })}
+          onMouseEnter={() => setHolding(true)}
+          onMouseLeave={() => setHolding(false)}
         >
           <MonitorSmartphone size={16} strokeWidth={1.7} aria-hidden="true" />
           <span className="orbit-device-text">
@@ -132,6 +156,8 @@ export function FleetMap({ data, width, height }: { data: FleetMapData; width?: 
           className="orbit-node sans"
           style={{ left: agent.x, top: agent.y }}
           onClick={() => select({ kind: 'agent', id: agent.id })}
+          onMouseEnter={() => setHolding(true)}
+          onMouseLeave={() => setHolding(false)}
         >
           <span className={`orbit-orb agent${agent.deviceId === 'local' ? ' pink' : ''}`} style={{ width: agent.r * 2, height: agent.r * 2 }} />
           {agent.label}
@@ -150,9 +176,12 @@ export function FleetMap({ data, width, height }: { data: FleetMapData; width?: 
           className={`orbit-node ${serverTone(server)}`}
           style={{ left: server.x, top: server.y }}
           onClick={() => select({ kind: 'server', id: server.id })}
+          onMouseEnter={() => setHolding(true)}
+          onMouseLeave={() => setHolding(false)}
         >
           <span className={`orbit-orb ${serverTone(server)}`} style={{ width: server.r * 2, height: server.r * 2 }} />
           {server.name}
+          <small>{server.connected ? (typeof serverLatency(server) === 'number' ? formatLatency(serverLatency(server)!) : `${server.calls} calls`) : 'offline'}</small>
         </button>
       ))}
 
@@ -164,6 +193,7 @@ export function FleetMap({ data, width, height }: { data: FleetMapData; width?: 
           ))}
         </div>
       ) : null}
+      </div>
       {selectedAgent ? (
         <div className="orbit-moon" data-callout style={{ left: 66, top: 112 }}>
           <small>{selectedAgent.label.toUpperCase()} IS CALLING</small>
@@ -173,7 +203,7 @@ export function FleetMap({ data, width, height }: { data: FleetMapData; width?: 
         </div>
       ) : null}
 
-      <div className="orbit-map-modes" role="group" aria-label="Fleet layers" style={{ top: 140 }}>
+      {shell?.phoenixDocked ? null : <div className="orbit-map-modes" role="group" aria-label="Fleet layers" style={{ top: 140 }}>
         {LAYER_CHIPS.map((chip) => {
           const Icon = chip.icon
           return (
@@ -191,7 +221,7 @@ export function FleetMap({ data, width, height }: { data: FleetMapData; width?: 
             </button>
           )
         })}
-      </div>
+      </div>}
 
       {!data.loading && counts.devices === 0 ? (
         <div className="orbit-map-empty">
@@ -206,7 +236,7 @@ export function FleetMap({ data, width, height }: { data: FleetMapData; width?: 
           on {counts.devices} {counts.devices === 1 ? 'device' : 'devices'} · reaching {new Set(data.model.links.map((link) => link.upstream)).size} servers · {totalCalls.toLocaleString()} calls in the last hour{data.truncated ? ' · busiest 500 shown' : ''}
         </span>
       </div>
-      <span className="orbit-map-hint">Bigger = busier · closer = faster · click anything to trace it</span>
+      {shell?.inspector || shell?.phoenixDocked ? null : <span className="orbit-map-hint">Bigger = busier · closer = faster · click anything to trace it</span>}
     </div>
   )
 }

@@ -22,7 +22,15 @@ export const REMOVE_GATEWAY_CONFIRM_LABEL = 'Remove server'
  * already knows which server it is, and quietly dropping the name would weaken
  * the one thing the dialog exists to state.
  */
-export function removeGatewayDescription(name: string): string {
+export function removeGatewayDescription(name: string, importedFrom?: string): string {
+  // Removing an imported server records an import tombstone (its source, not
+  // its config), so the Import queue can bring it back from that source.
+  if (importedFrom) {
+    return (
+      `${name} leaves the gateway, and its tools leave every loadout and route. ` +
+      `It was imported from ${importedFrom}, so Labby will not import it again until you restore it from the Import queue.`
+    )
+  }
   return (
     `This permanently deletes ${name} from the gateway configuration. ` +
     'Connected clients lose access immediately and the configuration cannot be recovered.'

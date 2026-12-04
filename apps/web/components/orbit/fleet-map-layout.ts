@@ -1,5 +1,5 @@
 import type { FleetAgent, FleetDevice, FleetModel, FleetServer } from '@/lib/fleet/fleet-model'
-import { column, core, donutArcs, orbRadius, orbitRadius, orbitScale, polar, serverAngles, type Point } from './map-geometry'
+import { clientArc, core, donutArcs, orbRadius, orbitRadius, orbitScale, polar, serverAngles, type Point } from './map-geometry'
 
 export type FleetLayers = { devices: boolean; agents: boolean; servers: boolean }
 
@@ -15,8 +15,14 @@ export type FleetEdge = {
 
 export const MAX_FLEET_DEVICES = 10
 export const MAX_FLEET_AGENTS = 12
+/** Devices orbit the core on this ring, to its left. */
+export const DEVICE_ORBIT = 400
+/** Each device's agents orbit it on this ring, three times as fast as devices turn. */
+export const AGENT_MOON_ORBIT = 78
+const AGENT_SPIN = 3
 
-export function layoutFleetMap(model: FleetModel, options: { width: number; height: number; layers: FleetLayers }) {
+/** `drift` (degrees) turns the servers about the core, as on the gateway map. */
+export function layoutFleetMap(model: FleetModel, options: { width: number; height: number; layers: FleetLayers; drift?: number }) {
   const { width, height, layers } = options
   const center = core(width, height, 0.55, 0.49)
   const scale = orbitScale(height, center.y, 90)
@@ -24,8 +30,22 @@ export function layoutFleetMap(model: FleetModel, options: { width: number; heig
   const agentList = layers.agents ? model.agents.slice(0, MAX_FLEET_AGENTS) : []
   const serverList = layers.servers ? [...model.servers].sort((a, b) => a.name.localeCompare(b.name)) : []
 
-  const devicePositions = column(deviceList.length, width * 0.25, center.y, 92)
-  const agentPositions = column(agentList.length, width * 0.42, center.y, 62)
+  const drift = options.drift ?? 0
+  const moonRadius = AGENT_MOON_ORBIT * scale
+  // Devices fan out around 180° (left of the core), at most 30° apart.
+  const spread = deviceList.length > 1 ? Math.min(30, 120 / (deviceList.length - 1)) : 0
+  const devicePositions = deviceList.map((_, index) => polar(center, DEVICE_ORBIT * scale, 180 + drift + ((deviceList.length - 1) / 2 - index) * spread))
+  const deviceAt = new Map(deviceList.map((device, index) => [device.id, devicePositions[index]]))
+  // Agents ride their device's moon orbit; agents without a shown device sit on the client arc.
+  const loose = agentList.filter((agent) => !deviceAt.has(agent.deviceId))
+  const looseAt = clientArc(loose.length, center, 250 * scale, drift)
+  const agentPositions = agentList.map((agent) => {
+    const device = deviceAt.get(agent.deviceId)
+    if (!device) return looseAt[loose.indexOf(agent)]
+    const siblings = agentList.filter((candidate) => candidate.deviceId === agent.deviceId)
+    const slot = siblings.indexOf(agent)
+    return polar(device, moonRadius, 90 + (360 / siblings.length) * slot + drift * AGENT_SPIN)
+  })
   const maxDevice = deviceList.reduce((max, device) => Math.max(max, device.calls), 0)
   const maxAgent = agentList.reduce((max, agent) => Math.max(max, agent.calls), 0)
   const maxServer = serverList.reduce((max, server) => Math.max(max, server.calls), 0)
@@ -42,7 +62,7 @@ export function layoutFleetMap(model: FleetModel, options: { width: number; heig
     r: orbRadius(agent.calls, maxAgent),
   }))
   const servers = serverList.map((server): FleetServer & Point & { r: number; orbit: number; angle: number } => {
-    const angle = angles.get(server.name) ?? 0
+    const angle = (angles.get(server.name) ?? 0) + (options.drift ?? 0)
     const orbit = orbitRadius(server.avgMs, server.connected) * scale
     return { ...server, ...polar(center, orbit, angle), r: orbRadius(server.calls, maxServer), orbit, angle }
   })
@@ -69,6 +89,7 @@ export function layoutFleetMap(model: FleetModel, options: { width: number; heig
   return {
     core: center,
     scale,
+    moonRadius,
     devices,
     agents,
     servers,

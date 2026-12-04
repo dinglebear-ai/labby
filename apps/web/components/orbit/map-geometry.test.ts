@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 
-import { clientArc, curvePath, donutArcs, edgeWidth, formatLatency, latencyRings, orbRadius, orbitRadius, serverAngles } from './map-geometry.ts'
+import { clientArc, curvePath, mapZoom, donutArcs, edgeWidth, formatLatency, latencyRings, orbRadius, orbitRadius, serverAngles } from './map-geometry.ts'
 
 test('orbit radius is 150 at 30ms and 360 at 2000ms', () => {
   assert.equal(orbitRadius(30, true), 150)
@@ -82,4 +82,13 @@ test('orbit scale keeps the offline ring inside the free space and never drops b
   assert.equal(orbitScale(1400, 700, 90), 1)
   assert.ok(Math.abs(orbitScale(900, 420, 90) - (420 - 110) / 372) < 1e-9)
   assert.equal(orbitScale(300, 150, 90), 0.5)
+})
+
+test('the map zooms out to fit the prototype canvas, never below half or above one', () => {
+  assert.equal(mapZoom(1440, 900), 1)
+  assert.equal(mapZoom(2560, 1440), 1)
+  assert.ok(Math.abs(mapZoom(1300, 660) - 660 / 900) < 1e-9)
+  assert.ok(Math.abs(mapZoom(1000, 900) - 1000 / 1440) < 1e-9)
+  assert.equal(mapZoom(300, 200), 0.5)
+  assert.equal(mapZoom(0, 0), 1)
 })

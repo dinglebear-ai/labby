@@ -586,7 +586,8 @@ test('clicking a server name from the gateway list loads its detail page', { con
   await page.reload({ waitUntil: 'networkidle' })
 
   // Each Servers row is one link named for the server's configured identifier and its status.
-  await page.getByRole('table').getByRole('link', { name: /^Open github-server, / }).click()
+  // A click selects the row and inspects it (the prototype's table behaviour); a double-click opens it.
+  await page.getByRole('table').getByRole('link', { name: /^Open github-server, / }).dblclick()
   await page.waitForURL((url) => url.pathname === '/gateway/' && url.searchParams.get('id') === 'gw-2')
   await assert.doesNotReject(() => page.getByText('12/12').first().waitFor())
   await assert.doesNotReject(() => page.getByRole('tab', { name: /Catalog/ }).waitFor())

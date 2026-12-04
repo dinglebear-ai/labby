@@ -105,9 +105,77 @@ test('clicking a server opens the inspector and clicking again closes it', async
   const github = view.container.querySelector<HTMLButtonElement>('[data-server="gh"]')!
   await act(async () => { github.dispatchEvent(new window.MouseEvent('click', { bubbles: true })) })
   assert.ok(shell()?.inspector)
+  assert.ok(view.container.querySelector('[data-moon-ring="gh"]'), 'a selected server wears the moon ring')
   assert.equal(github.getAttribute('aria-pressed'), 'true')
   await act(async () => { github.dispatchEvent(new window.MouseEvent('click', { bubbles: true })) })
   assert.equal(shell()?.inspector, null)
+  await view.unmount()
+})
+
+test('clicking the core opens the gateway inspector', async () => {
+  const { view, shell } = await mount(data())
+  const core = view.container.querySelector<HTMLButtonElement>('[data-core]')!
+  assert.equal(core.getAttribute('aria-label'), 'Labby gateway')
+  await act(async () => { core.dispatchEvent(new window.MouseEvent('click', { bubbles: true })) })
+  assert.ok(shell()?.inspector)
+  assert.equal(core.getAttribute('aria-pressed'), 'true')
+  await act(async () => { core.dispatchEvent(new window.MouseEvent('click', { bubbles: true })) })
+  assert.equal(shell()?.inspector, null)
+  await view.unmount()
+})
+
+test('clicking a client opens its inspector and lights only its edge', async () => {
+  const { view, shell } = await mount(data({ clients: [{ key: 'a', name: 'Claude Code', sessions: 2 }, { key: 'b', name: 'Codex', sessions: 1 }] }))
+  const claude = view.container.querySelector<HTMLButtonElement>('[data-client="a"]')!
+  await act(async () => { claude.dispatchEvent(new window.MouseEvent('click', { bubbles: true })) })
+  assert.ok(shell()?.inspector)
+  assert.equal(claude.getAttribute('aria-pressed'), 'true')
+  const edges = [...view.container.querySelectorAll('path.orbit-edge.client')]
+  assert.deepEqual(edges.map((edge) => edge.hasAttribute('data-dim')), [false, true])
+  await view.unmount()
+})
+
+test('a server note selects that server on the map instead of navigating', async () => {
+  const { GatewayMap } = await import('./gateway-map.tsx')
+  const [{ ConsoleShellProvider, useConsoleShell }, { renderClient }, { ShellRoute }] = await Promise.all([
+    import('@/components/console/console-shell-context.tsx'),
+    import('@/lib/testing/dom-test-utils.tsx'),
+    import('@/components/console/orbit-shell.test-helpers.tsx'),
+  ])
+  let shell: ReturnType<typeof useConsoleShell> | undefined
+  function Probe() { shell = useConsoleShell(); return null }
+  document.body.replaceChildren()
+  const view = await renderClient(
+    <ShellRoute pathname="/"><ConsoleShellProvider><Probe />
+      <GatewayMap data={data()} width={1360} height={900} notes={[{ id: 'px', title: 'plex is offline', meta: 'disconnected', tone: 'error', href: '/gateway?id=px', serverId: 'px' }]} />
+    </ConsoleShellProvider></ShellRoute>,
+  )
+  const note = view.container.querySelector<HTMLButtonElement>('button[data-map-note="px"]')!
+  await act(async () => { note.dispatchEvent(new window.MouseEvent('click', { bubbles: true })) })
+  assert.ok(shell?.inspector)
+  assert.equal(view.container.querySelector('[data-server="px"]')?.getAttribute('aria-pressed'), 'true')
+  await view.unmount()
+})
+
+test('a ?server= link opens that server on the map', async () => {
+  const [{ GatewayMap }, { ConsoleShellProvider, useConsoleShell }, { renderClient }, { ShellRoute }, { SearchParamsContext }] = await Promise.all([
+    import('./gateway-map.tsx'),
+    import('@/components/console/console-shell-context.tsx'),
+    import('@/lib/testing/dom-test-utils.tsx'),
+    import('@/components/console/orbit-shell.test-helpers.tsx'),
+    import('next/dist/shared/lib/hooks-client-context.shared-runtime'),
+  ])
+  let shell: ReturnType<typeof useConsoleShell> | undefined
+  function Probe() { shell = useConsoleShell(); return null }
+  document.body.replaceChildren()
+  const view = await renderClient(
+    <ShellRoute pathname="/"><SearchParamsContext.Provider value={new URLSearchParams('server=gh') as never}><ConsoleShellProvider><Probe />
+      <GatewayMap data={data()} width={1360} height={900} />
+    </ConsoleShellProvider></SearchParamsContext.Provider></ShellRoute>,
+  )
+  await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)) })
+  assert.ok(shell?.inspector)
+  assert.equal(view.container.querySelector('[data-server="gh"]')?.getAttribute('aria-pressed'), 'true')
   await view.unmount()
 })
 
