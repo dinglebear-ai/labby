@@ -9,6 +9,7 @@ import { DONUT_RADIUS, RING_LABEL_ANGLE, arcPath, curvePath, polar } from './map
 import { ServerInspector } from './map-inspector'
 import type { GatewayMapData } from './use-gateway-map-data'
 import { useMapSize } from './use-map-size'
+import { CoreHeartbeat } from './orbit-backdrop'
 
 export const DONUT_COLORS = [
   'var(--aurora-accent-primary)',
@@ -116,6 +117,7 @@ export function GatewayMap({
         ))}
       </svg>
 
+      <CoreHeartbeat x={layout.core.x} y={layout.core.y} />
       <div className="orbit-core" style={{ left: layout.core.x, top: layout.core.y }}>
         <span className="orbit-core-dot" />
         <span className="orbit-core-label">labby-gateway</span>

@@ -11,6 +11,7 @@ import { DONUT_RADIUS, arcPath, curvePath } from './map-geometry'
 import { AgentInspector, DeviceInspector, ServerInspector } from './map-inspector'
 import type { FleetMapData } from './use-fleet-map-data'
 import { useMapSize } from './use-map-size'
+import { CoreHeartbeat } from './orbit-backdrop'
 
 const LAYER_CHIPS: Array<{ id: keyof FleetLayers; label: string; icon: typeof Bot }> = [
   { id: 'devices', label: 'Devices', icon: MonitorSmartphone },
@@ -76,6 +77,7 @@ export function FleetMap({ data, width, height }: { data: FleetMapData; width?: 
         ))}
       </svg>
 
+      <CoreHeartbeat x={layout.core.x} y={layout.core.y} />
       <div className="orbit-core" style={{ left: layout.core.x, top: layout.core.y }}>
         <span className="orbit-core-dot" />
         <span className="orbit-core-label">labby-gateway</span>

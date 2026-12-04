@@ -1,11 +1,10 @@
 /**
  * Decorative layers behind the Orbit console: aurora curtains, a drifting
- * three-layer starfield, a heartbeat pulse from the map's gateway core (only
- * while a map is showing), two meteors,
+ * three-layer starfield, two meteors,
  * film grain and a vignette. All motion is CSS, so `prefers-reduced-motion`
  * stops it; the light theme hides the whole layer.
  */
-export function OrbitBackdrop({ pulse = false }: { pulse?: boolean }) {
+export function OrbitBackdrop() {
   return (
     <div className="orbit-backdrop" aria-hidden="true">
       <div className="orbit-curtain" />
@@ -13,12 +12,6 @@ export function OrbitBackdrop({ pulse = false }: { pulse?: boolean }) {
       <div className="orbit-stars s1" />
       <div className="orbit-stars s2" />
       <div className="orbit-stars s3" />
-      {pulse ? (
-        <svg className="orbit-heartbeat" viewBox="-640 -640 1280 1280">
-          <circle r="60" className="beat" />
-          <circle r="60" className="beat b2" />
-        </svg>
-      ) : null}
       <span className="orbit-meteor" style={{ left: '80%', top: '11%' }} />
       <span className="orbit-meteor m2" style={{ left: '58%', top: '5%' }} />
       <svg className="orbit-grain">
@@ -30,5 +23,15 @@ export function OrbitBackdrop({ pulse = false }: { pulse?: boolean }) {
       </svg>
       <div className="orbit-vignette" />
     </div>
+  )
+}
+
+/** The heartbeat pulse, drawn by a map at its own gateway core. */
+export function CoreHeartbeat({ x, y }: { x: number; y: number }) {
+  return (
+    <svg className="orbit-heartbeat" viewBox="-640 -640 1280 1280" style={{ left: x, top: y }} aria-hidden="true">
+      <circle r="60" className="beat" />
+      <circle r="60" className="beat b2" />
+    </svg>
   )
 }

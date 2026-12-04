@@ -124,7 +124,7 @@ function ConsoleShellFrame({
       data-screen-label="Gateway Console"
       data-phoenix-docked={phoenixDocked ? 'right' : 'float'}
     >
-      <OrbitBackdrop pulse={mapAvailable} />
+      <OrbitBackdrop />
       {mapKind ? <MapHost kind={mapKind} activity={pathname === '/usage' || pathname.startsWith('/usage/')} /> : null}
       {mapKind && !sheetOpen && sheetSpace ? (
         <nav aria-label={`${sheetSpace.label} pages`} className="orbit-glass orbit-floating-pills" data-floating-pills>

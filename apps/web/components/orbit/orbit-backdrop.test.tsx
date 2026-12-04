@@ -4,15 +4,15 @@ import { readFileSync } from 'node:fs'
 import React from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 
-import { OrbitBackdrop } from './orbit-backdrop.tsx'
+import { CoreHeartbeat, OrbitBackdrop } from './orbit-backdrop.tsx'
 
-test('the heartbeat pulse only renders while a map is showing', () => {
+test('the heartbeat pulse is drawn at the core a map passes in', () => {
   assert.doesNotMatch(renderToStaticMarkup(<OrbitBackdrop />), /orbit-heartbeat/)
-  assert.match(renderToStaticMarkup(<OrbitBackdrop pulse />), /orbit-heartbeat/)
+  assert.match(renderToStaticMarkup(<CoreHeartbeat x={120} y={80} />), /left:120px;top:80px/)
 })
 
 test('the backdrop is aria-hidden and has no focusable children', () => {
-  const markup = renderToStaticMarkup(<OrbitBackdrop pulse />)
+  const markup = renderToStaticMarkup(<OrbitBackdrop />)
   assert.match(markup, /^<div class="orbit-backdrop" aria-hidden="true">/)
   assert.doesNotMatch(markup, /<(a|button|input|select|textarea)\b|tabindex/)
 })
