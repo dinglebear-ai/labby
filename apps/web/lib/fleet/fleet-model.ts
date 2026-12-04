@@ -53,6 +53,15 @@ export function agentKey(identity: Identity): string {
   return [identity.subject ?? '', identity.clientName ?? '', identity.clientVersion ?? '', identity.authorizedClientId ?? '', identity.origin || UNKNOWN_ORIGIN].join('|')
 }
 
+/** A short platform name from self-declared user agents, if any says one. */
+export function devicePlatform(userAgents: readonly string[]): string | null {
+  const joined = userAgents.join(' ')
+  if (/Macintosh|Mac OS|darwin/i.test(joined)) return 'macOS'
+  if (/Windows/i.test(joined)) return 'Windows'
+  if (/Linux|X11/i.test(joined)) return 'Linux'
+  return null
+}
+
 export function deviceLabel(origin: string): string {
   if (origin === 'local') return 'Gateway host'
   if (origin === UNKNOWN_ORIGIN) return 'Unknown origin'

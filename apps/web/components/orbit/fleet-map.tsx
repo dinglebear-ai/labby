@@ -4,7 +4,7 @@ import * as React from 'react'
 import { Bot, MonitorSmartphone, Server } from 'lucide-react'
 
 import { useOptionalConsoleShell } from '@/components/console/console-shell-context'
-import { fleetHighlight, type FleetSelection } from '@/lib/fleet/fleet-model'
+import { devicePlatform, fleetHighlight, type FleetSelection } from '@/lib/fleet/fleet-model'
 import { layoutFleetMap, type FleetEdge, type FleetLayers } from './fleet-map-layout'
 import { DONUT_COLORS, serverLabel, serverTone } from './gateway-map'
 import { DONUT_RADIUS, arcPath, curvePath } from './map-geometry'
@@ -97,8 +97,10 @@ export function FleetMap({ data, width, height }: { data: FleetMapData; width?: 
           onClick={() => select({ kind: 'device', id: device.id })}
         >
           <MonitorSmartphone size={16} strokeWidth={1.7} aria-hidden="true" />
-          {device.label}
-          <small>{device.agentIds.length} agents</small>
+          <span className="orbit-device-text">
+            <span>{device.label}</span>
+            <small>{[devicePlatform(device.userAgents), `${device.agentIds.length} ${device.agentIds.length === 1 ? 'agent' : 'agents'}`, device.calls ? `${device.calls}/h` : null].filter(Boolean).join(' · ')}</small>
+          </span>
         </button>
       ))}
 

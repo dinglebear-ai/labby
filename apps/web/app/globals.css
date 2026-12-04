@@ -2533,3 +2533,6 @@ html:not(.light) .orbit-sheet {
   pointer-events: none;
   transition: opacity 300ms var(--motion-ease-out);
 }
+
+.orbit-device-text { display: grid; gap: 3px; text-align: left; line-height: 1.1; }
+.orbit-device-text > span { font: 600 13px/1.1 var(--font-sans); }

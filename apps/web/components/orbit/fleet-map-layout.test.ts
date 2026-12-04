@@ -21,10 +21,10 @@ function numbers(value: unknown): number[] {
   return []
 }
 
-test('device and agent columns sit at 8% and 26% of the width', () => {
+test('device and agent columns sit at 25% and 42% of the width', () => {
   const layout = layoutFleetMap(buildFleetModel({ clients: [], edges, servers }), { width: 1000, height: 800, layers: all })
-  assert.ok(layout.devices.every((device) => Math.abs(device.x - 80) < 1e-9))
-  assert.ok(layout.agents.every((agent) => Math.abs(agent.x - 260) < 1e-9))
+  assert.ok(layout.devices.every((device) => Math.abs(device.x - 250) < 1e-9))
+  assert.ok(layout.agents.every((agent) => Math.abs(agent.x - 420) < 1e-9))
   assert.equal(layout.edges.filter((edge) => edge.kind === 'device').length, 2)
 })
 

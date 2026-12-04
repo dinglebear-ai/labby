@@ -53,3 +53,10 @@ test('server angles span -80..80 and are stable for any input order', () => {
 test('curve paths never contain NaN', () => {
   assert.doesNotMatch(curvePath({ x: Number.NaN, y: 0 }, { x: 1, y: 2 }), /NaN/)
 })
+
+test('orbit scale keeps the offline ring inside the free space and never drops below half', async () => {
+  const { orbitScale } = await import('./map-geometry.ts')
+  assert.equal(orbitScale(1400, 700, 90), 1)
+  assert.ok(Math.abs(orbitScale(900, 420, 90) - (420 - 110) / 372) < 1e-9)
+  assert.equal(orbitScale(300, 150, 90), 0.5)
+})

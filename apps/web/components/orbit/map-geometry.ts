@@ -16,8 +16,9 @@ export const DONUT_RADIUS = 58
 
 const clamp01 = (value: number) => (Number.isFinite(value) ? Math.min(1, Math.max(0, value)) : 0)
 
-export function core(width: number, height: number): Point {
-  return { x: safe(width) * 0.62, y: safe(height) * 0.52 }
+/** Core position as fractions of the map; each map places it where its mock does. */
+export function core(width: number, height: number, fx = 0.5, fy = 0.47): Point {
+  return { x: safe(width) * fx, y: safe(height) * fy }
 }
 
 export function safe(value: number): number {
@@ -102,4 +103,14 @@ export function arcPath(center: Point, radius: number, start: number, end: numbe
 /** Evenly spaced column positions, centred on `centerY`. */
 export function column(count: number, x: number, centerY: number, gap: number): Point[] {
   return Array.from({ length: count }, (_, index) => ({ x, y: centerY + (index - (count - 1) / 2) * gap }))
+}
+
+/**
+ * Orbit scale that keeps the offline ring (372) inside the free vertical space
+ * around the core: clear of the top chrome (110px) and of `reserveBottom`.
+ */
+export function orbitScale(height: number, coreY: number, reserveBottom: number): number {
+  const room = Math.min(coreY - 110, height - reserveBottom - coreY)
+  if (!Number.isFinite(room) || room <= 0) return 0.5
+  return Math.min(1, Math.max(0.5, room / ORBIT_OFFLINE))
 }

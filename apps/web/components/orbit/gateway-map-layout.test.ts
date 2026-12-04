@@ -30,7 +30,7 @@ test('disconnected servers orbit at 372 and the busiest server has the largest o
     servers: [server('github', { calls: 40, avgMs: 120 }), server('plex', { connected: false }), server('linear', { calls: 10, avgMs: 30 })],
     clients: [],
     width: 1360,
-    height: 900,
+    height: 1400,
   })
   const byName = Object.fromEntries(layout.servers.map((entry) => [entry.name, entry]))
   assert.equal(byName.plex.orbit, 372)
@@ -46,10 +46,10 @@ test('positions are stable when input order changes', () => {
   assert.deepEqual(one.servers, two.servers)
 })
 
-test('clients form a column at 14% of the width and report overflow past eight', () => {
+test('clients form a column 20% of the width left of the core and report overflow past eight', () => {
   const clients = Array.from({ length: MAX_MAP_CLIENTS + 3 }, (_, index) => ({ key: `k${index}`, name: `client ${index}` }))
   const layout = layoutGatewayMap({ servers: [], clients, width: 1000, height: 800 })
   assert.equal(layout.clients.length, MAX_MAP_CLIENTS)
   assert.equal(layout.overflow, 3)
-  assert.ok(layout.clients.every((client) => Math.abs(client.x - 140) < 1e-9))
+  assert.ok(layout.clients.every((client) => Math.abs(client.x - 300) < 1e-9))
 })

@@ -11,6 +11,8 @@ import { GatewayMap } from './gateway-map'
 import { useGatewayMapData, type GatewayMapData } from './use-gateway-map-data'
 
 const HOUR = 3_600_000
+/** The mock lifts the Activity core above its timeline. */
+const ACTIVITY_CORE: [number, number] = [0.45, 0.36]
 
 /** Area and line paths for a series in a 1000×100 box. */
 export function seriesPaths(values: readonly number[], max: number): { line: string; area: string } {
@@ -70,7 +72,7 @@ export function ActivityMap() {
 
   return (
     <>
-      <GatewayMap data={data} labels="rate" clientCounts={clientCounts} hero={false} />
+      <GatewayMap data={data} labels="rate" clientCounts={clientCounts} hero={false} coreAt={ACTIVITY_CORE} reserveBottom={330} />
       <section className="orbit-glass orbit-timeline" aria-label="Calls over the last 24 hours" data-activity-timeline>
         <div className="orbit-timeline-head">
           <span className="orbit-timeline-total">{(timeline.data?.total ?? 0).toLocaleString()}</span>

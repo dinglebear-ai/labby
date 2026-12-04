@@ -36,8 +36,8 @@ async function mountSheet(pathname: string, spaceId: string | null, child?: Reac
 test('the sheet shows the space pills with the current page marked', async () => {
   const { view } = await mountSheet('/browsers', 'gateway')
   const pills = [...view.container.querySelectorAll<HTMLAnchorElement>('.orbit-pills a')]
-  assert.deepEqual(pills.map((pill) => pill.getAttribute('href')), ['/gateways', '/browsers'])
-  assert.equal(pills[1].getAttribute('aria-current'), 'page')
+  assert.deepEqual(pills.map((pill) => pill.getAttribute('href')), ['/gateways', '/imports', '/browsers', '/clients', '/tools', '/loadouts', '/routes', '/virtual-servers', '/code-mode'])
+  assert.equal(pills[2].getAttribute('aria-current'), 'page')
   assert.equal(pills[0].hasAttribute('aria-current'), false)
   assert.equal(view.container.querySelector('[data-orbit-sheet]')?.getAttribute('aria-label'), 'Gateway')
   await view.unmount()
@@ -61,8 +61,10 @@ test('the body is the main landmark and AppHeader portals into the sheet header'
   await view.unmount()
 })
 
-test('the close button only appears where a map can show and closes the sheet', async () => {
+test('every sheet has a close button back to its space map', async () => {
   const away = await mountSheet('/gateways', 'gateway')
-  assert.equal(away.view.container.querySelector('button[aria-label="Back to the map"]'), null)
+  const close = away.view.container.querySelector('button[aria-label="Back to the map"]')
+  assert.ok(close)
+  assert.equal(close.getAttribute('title'), 'Back to the map — Esc')
   await away.view.unmount()
 })

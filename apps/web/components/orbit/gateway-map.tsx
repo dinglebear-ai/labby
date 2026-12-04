@@ -55,6 +55,8 @@ export function GatewayMap({
   labels = 'latency',
   clientCounts,
   hero = true,
+  coreAt,
+  reserveBottom,
 }: {
   data: GatewayMapData
   width?: number
@@ -64,6 +66,10 @@ export function GatewayMap({
   /** Calls per client name in the shown slice, drawn beside the client label. */
   clientCounts?: ReadonlyMap<string, number>
   hero?: boolean
+  /** Core position as fractions of the map (Activity lifts it above its timeline). */
+  coreAt?: [number, number]
+  /** Pixels kept clear at the bottom, e.g. for the Activity timeline. */
+  reserveBottom?: number
 }) {
   const [ref, measured] = useMapSize()
   const mapWidth = width ?? measured.width
@@ -72,8 +78,8 @@ export function GatewayMap({
   const [selected, setSelected] = React.useState<string | null>(null)
   const [hovered, setHovered] = React.useState<string | null>(null)
   const layout = React.useMemo(
-    () => layoutGatewayMap({ servers: data.servers, clients: data.clients, width: mapWidth, height: mapHeight }),
-    [data.servers, data.clients, mapWidth, mapHeight],
+    () => layoutGatewayMap({ servers: data.servers, clients: data.clients, width: mapWidth, height: mapHeight, coreAt, reserveBottom }),
+    [data.servers, data.clients, mapWidth, mapHeight, coreAt, reserveBottom],
   )
   const arrivals = useArrivals(data.servers)
   const total = data.servers.reduce((sum, server) => sum + server.calls, 0)
