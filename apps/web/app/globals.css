@@ -1359,7 +1359,8 @@ nav[data-collapsed='1'] [data-navitem]:hover::after {
    controls on phones and coarse pointers, including its column handles. */
 @media (max-width: 700px), (pointer: coarse) {
   [data-gwtable] button,
-  [data-gwtable] a {
+  [data-gwtable] a,
+  .orbit-icon-btn {
     min-width: 44px;
     min-height: 44px;
   }
@@ -2255,6 +2256,35 @@ html:not(.light) .orbit-sheet {
   border: 1px solid var(--aurora-border-strong);
   background: var(--aurora-panel-medium);
   font: 500 13px/1.4 var(--font-sans);
+}
+
+.orbit-banner-text {
+  flex: 1 1 0;
+  min-width: 0;
+}
+
+.orbit-banner-action {
+  flex-shrink: 0;
+}
+
+/* Phones: the message keeps the row and its action drops below it, and the
+   sheet and banner give back horizontal padding so the message stays wide. */
+@media (max-width: 700px) {
+  .orbit-sheet-body {
+    padding-inline: 12px;
+  }
+
+  .orbit-banner {
+    flex-wrap: wrap;
+    align-items: flex-start;
+    gap: 10px;
+    padding: 10px 12px;
+  }
+
+  .orbit-banner-action {
+    flex-basis: 100%;
+    padding-left: 26px;
+  }
 }
 
 .orbit-muted { color: var(--aurora-text-muted); }

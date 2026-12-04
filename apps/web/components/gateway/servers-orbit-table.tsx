@@ -101,6 +101,7 @@ export function ServersOrbitTable({
         rowKey={(row) => row.gateway.id}
         rowLabel={(row) => `Open ${serverName(row.gateway)}, ${row.status.label}`}
         rowHref={(row) => gatewayDetailHref(row.gateway.id)}
+        trailingWidth="90px"
         trailing={(row) => {
           const gateway = row.gateway
           const probes = gateway.source !== 'in_process'

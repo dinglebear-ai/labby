@@ -201,6 +201,7 @@ export function CatalogDiscoverPage() {
             const tone = discoverTone(artifact.kind)
             return <CatalogTile
               key={key}
+              artifactKey={key}
               icon={<Icon />}
               tone={tone}
               title={artifact.title ?? artifact.name ?? artifact.artifactId}

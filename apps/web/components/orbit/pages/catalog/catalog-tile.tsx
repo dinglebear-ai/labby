@@ -20,9 +20,11 @@ export type CatalogTileProps = {
   pressed?: boolean
   onClick?: () => void
   label?: string
+  /** Stable key a dialog uses to hand focus back to this tile when it closes. */
+  artifactKey?: string
 }
 
-export function CatalogTile({ icon, tone = 'accent', title, badge, description, foot, href, pressed, onClick, label }: CatalogTileProps) {
+export function CatalogTile({ icon, tone = 'accent', title, badge, description, foot, href, pressed, onClick, label, artifactKey }: CatalogTileProps) {
   const body = (
     <>
       <span className="catalog-tile-top">
@@ -34,8 +36,8 @@ export function CatalogTile({ icon, tone = 'accent', title, badge, description, 
       {foot ? <span className="catalog-tile-foot"><span>{foot[0]}</span>{foot[1] ? <span>{foot[1]}</span> : null}</span> : null}
     </>
   )
-  if (href) return <a href={href} className="catalog-tile" aria-label={label}>{body}</a>
-  return <button type="button" className="catalog-tile" aria-label={label} aria-pressed={pressed} onClick={onClick}>{body}</button>
+  if (href) return <a href={href} className="catalog-tile" aria-label={label} data-artifact-key={artifactKey}>{body}</a>
+  return <button type="button" className="catalog-tile" aria-label={label} aria-pressed={pressed} onClick={onClick} data-artifact-key={artifactKey}>{body}</button>
 }
 
 export function CatalogTiles({ children, label }: { children: React.ReactNode; label?: string }) {

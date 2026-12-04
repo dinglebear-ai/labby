@@ -13,7 +13,7 @@ import type { RequestTrace, ServerLogEntry } from '@/lib/types/traces'
 import { cn } from '@/lib/utils'
 
 const TRACE_QUERY_LIMIT = 500
-const TRACE_GRID = 'minmax(0, 1.4fr) minmax(0, 1fr) minmax(120px, 240px) .6fr .8fr 40px'
+const TRACE_GRID = 'minmax(0, 1.4fr) minmax(0, 1fr) minmax(120px, 240px) minmax(0, .6fr) minmax(0, .8fr) 40px'
 const SLOW_TRACE_MS = 1_000
 const TRACE_CHIPS = {
   slow: (trace: RequestTrace) => trace.elapsed_ms >= SLOW_TRACE_MS,

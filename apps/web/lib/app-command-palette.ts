@@ -79,7 +79,7 @@ export const appCommandItems: AppCommandItem[] = [
     keywords: ['fleet', 'devices', 'device', 'agents', 'clients', 'map', 'who is calling'],
     group: 'destinations',
     icon: 'overview',
-    href: '/?map=fleet',
+    href: '/fleet',
     actionHint: 'Open',
     priority: 97,
   },

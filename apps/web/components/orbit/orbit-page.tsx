@@ -69,8 +69,8 @@ export function OrbitBanner({ title, children, action }: { title: React.ReactNod
   return (
     <div className="orbit-banner" role="status">
       <TriangleAlert size={16} strokeWidth={1.8} aria-hidden="true" style={{ color: 'var(--aurora-warn)', flexShrink: 0 }} />
-      <span><b>{title}</b>{children ? <> <span className="orbit-muted">{children}</span></> : null}</span>
-      {action ? <span style={{ marginLeft: 'auto' }}>{action}</span> : null}
+      <span className="orbit-banner-text"><b>{title}</b>{children ? <> <span className="orbit-muted">{children}</span></> : null}</span>
+      {action ? <span className="orbit-banner-action">{action}</span> : null}
     </div>
   )
 }
@@ -137,6 +137,15 @@ export type OrbitColumn<Row> = {
 }
 
 /**
+ * Column template shared by the header and every row. Each row is its own
+ * grid, so `fr` tracks get a zero minimum: otherwise one long cell widens its
+ * own row's columns and they drift from the header.
+ */
+export function orbitTableTemplate(widths: readonly string[], trailingWidth = '40px'): string {
+  return [...widths.map((width) => (/^\d*\.?\d+fr$/.test(width) ? `minmax(0, ${width})` : width)), trailingWidth].join(' ')
+}
+
+/**
  * Grid table: uppercase header, 52px rows with hairline separators, a row
  * click target and a trailing cell for row actions or the open arrow.
  */
@@ -150,6 +159,7 @@ export function OrbitTable<Row>({
   trailing,
   empty = 'Nothing matches. Clear the filter to see everything.',
   minWidth = 760,
+  trailingWidth,
 }: {
   columns: ReadonlyArray<OrbitColumn<Row>>
   rows: readonly Row[]
@@ -161,8 +171,10 @@ export function OrbitTable<Row>({
   trailing?: (row: Row) => React.ReactNode
   empty?: React.ReactNode
   minWidth?: number
+  /** Width of the trailing action cell; fixed so rows stay on the header grid. */
+  trailingWidth?: string
 }) {
-  const template = `${columns.map((column) => column.width).join(' ')} 40px`
+  const template = orbitTableTemplate(columns.map((column) => column.width), trailingWidth)
   return (
     <section className="orbit-card orbit-table-wrap">
       <div className="orbit-tbl" role="table" style={{ minWidth }}>
