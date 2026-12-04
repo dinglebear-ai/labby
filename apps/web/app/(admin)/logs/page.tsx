@@ -1,2 +1,2 @@
-import { LogsPageContent } from '@/components/logs/logs-page-content'
-export default function Page() { return <LogsPageContent /> }
+import { LogsPage } from '@/components/orbit/pages/observe/logs-page'
+export default function Page() { return <LogsPage /> }

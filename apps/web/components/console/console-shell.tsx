@@ -120,6 +120,7 @@ function ConsoleShellFrame({
   return (
     <div
       className="console-root orbit-root"
+      data-sheet-open={sheetOpen ? 'true' : undefined}
       data-screen-label="Gateway Console"
       data-phoenix-docked={phoenixDocked ? 'right' : 'float'}
     >

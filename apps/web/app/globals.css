@@ -2523,3 +2523,13 @@ html:not(.light) .orbit-sheet {
 .orbit-root [data-phoenix-trigger] {
   visibility: hidden;
 }
+
+/* With a sheet open over a map page, the map recedes and stops taking clicks. */
+.orbit-root[data-sheet-open] .orbit-map,
+.orbit-root[data-sheet-open] .orbit-timeline,
+.orbit-root[data-sheet-open] .orbit-map-modes,
+.orbit-root[data-sheet-open] .orbit-galaxy-search {
+  opacity: 0.18;
+  pointer-events: none;
+  transition: opacity 300ms var(--motion-ease-out);
+}

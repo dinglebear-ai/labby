@@ -49,6 +49,11 @@ export function useOptionalConsoleShell() {
 
 export const DESKTOP_QUERY = '(min-width: 901px)'
 
+/** A query string means the link points at page state, so the sheet opens over the map. */
+function hasPageQuery(): boolean {
+  return typeof window !== 'undefined' && window.location.search.length > 1
+}
+
 function subscribeDesktop(onChange: () => void) {
   if (typeof window === 'undefined' || !window.matchMedia) return () => {}
   const media = window.matchMedia(DESKTOP_QUERY)
@@ -86,16 +91,17 @@ export function ConsoleShellProvider({ children }: { children: React.ReactNode }
   const mapKind = canShowMap(pathname, desktop, capabilities, process.env.NEXT_PUBLIC_MOCK_DATA === 'true')
   const mapAvailable = mapKind !== null
 
-  const [sheetOpen, setSheetOpen] = React.useState(!mapAvailable)
+  const [sheetOpen, setSheetOpen] = React.useState(() => !mapAvailable || hasPageQuery())
   const [inspector, setInspector] = React.useState<React.ReactNode | null>(null)
   const [shortcutsOpen, setShortcutsOpen] = React.useState(false)
   const [phoenixDocked, setPhoenixDocked] = React.useState(false)
   const [crumbSlot, setCrumbSlot] = React.useState<HTMLElement | null>(null)
   const [actionSlot, setActionSlot] = React.useState<HTMLElement | null>(null)
 
-  // Every navigation re-derives the sheet: closed only where a map can show.
+  // Every navigation re-derives the sheet: closed only where a map can show,
+  // unless the URL carries page state (a drill-down or a selected item).
   React.useEffect(() => {
-    setSheetOpen(!mapAvailable)
+    setSheetOpen(!mapAvailable || hasPageQuery())
     setInspector(null)
   }, [pathname, mapAvailable])
 
