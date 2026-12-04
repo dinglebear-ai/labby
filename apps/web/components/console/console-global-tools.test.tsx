@@ -3,10 +3,14 @@ import assert from 'node:assert/strict'
 import React, { act } from 'react'
 import { installTestDom } from '../../lib/testing/dom-install.ts'
 import { __setBrowserSessionStateForTests } from '../../lib/auth/session-store.ts'
+import { OPEN_PHOENIX_EVENT } from '../../lib/command-palette-events.ts'
 installTestDom()
 Object.defineProperty(globalThis, 'self', { configurable: true, value: window })
 Object.defineProperty(globalThis, 'NodeFilter', { configurable: true, value: window.NodeFilter })
 Object.defineProperty(globalThis, 'HTMLInputElement', { configurable: true, value: window.HTMLInputElement })
+
+// The dock button and ⌘J both toggle Phoenix through this window event.
+const openPhoenix = () => { window.dispatchEvent(new window.Event(OPEN_PHOENIX_EVENT)) }
 
 test('Phoenix surfaces model discovery failures after available status', async () => {
   __setBrowserSessionStateForTests({ status: 'authenticated', user: { sub: 'operator' }, expiresAt: Date.now() + 60_000, csrfToken: 'csrf' })
@@ -21,7 +25,7 @@ test('Phoenix surfaces model discovery failures after available status', async (
   const { renderClient } = await import('../../lib/testing/dom-test-utils.tsx')
   const view = await renderClient(<PhoenixAvailability />)
   try {
-    await act(async () => view.container.querySelector<HTMLButtonElement>('button[aria-label="Ask Phoenix"]')!.click())
+    await act(async () => openPhoenix())
     await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)) })
     assert.match(document.querySelector('[aria-label="Phoenix session"]')?.textContent ?? '', /Model catalog unavailable/)
   } finally {
@@ -48,7 +52,7 @@ test('Phoenix cancels pending model discovery quietly on unmount', async () => {
   const { renderClient } = await import('../../lib/testing/dom-test-utils.tsx')
   const view = await renderClient(<PhoenixAvailability />)
   try {
-    await act(async () => view.container.querySelector<HTMLButtonElement>('button[aria-label="Ask Phoenix"]')!.click())
+    await act(async () => openPhoenix())
     await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)) })
     assert.ok(modelSignal, 'model discovery started')
     await view.unmount()
@@ -67,20 +71,24 @@ test('Phoenix opens an explicit unavailable session panel without simulated send
   const { renderClient } = await import('../../lib/testing/dom-test-utils.tsx')
   const view = await renderClient(<PhoenixAvailability />)
   try {
-    const trigger = view.container.querySelector('button[aria-label="Ask Phoenix"]'); assert.ok(trigger)
-    await act(async () => { trigger.dispatchEvent(new window.MouseEvent('click', { bubbles: true }) as unknown as Event) })
+    assert.equal(document.querySelector('[aria-label="Phoenix session"]'), null, 'Phoenix starts closed')
+    await act(async () => openPhoenix())
     const panel = document.querySelector('[aria-label="Phoenix session"]'); assert.ok(panel)
     assert.match(panel.textContent ?? '', /Session execution is unavailable/)
+    assert.match(panel.textContent ?? '', /configured by an operator/)
     assert.equal(panel.querySelector('textarea'), null)
     assert.equal(panel.querySelector('button[aria-label="Send"]'), null)
+    assert.equal(panel.querySelector('button[aria-label="Send message"]'), null)
+    assert.equal(panel.querySelector('[aria-label="Suggested prompts"]'), null)
     assert.equal(panel.querySelector('a')?.getAttribute('href'), '/agents')
+    assert.match(panel.querySelector('a')?.textContent ?? '', /View agents/)
     const close = panel.querySelector('button[aria-label="Close Phoenix panel"]'); assert.ok(close)
     await act(async () => { close.dispatchEvent(new window.MouseEvent('click', { bubbles: true }) as unknown as Event) })
     assert.equal(document.querySelector('[aria-label="Phoenix session"]'), null)
   } finally { await view.unmount() }
 })
 
-test('Phoenix uses one control to dock right and return to a draggable resizable window', async () => {
+test('Phoenix docks as the left column and tells the shell while it is open', async () => {
   __setBrowserSessionStateForTests({ status: 'unauthenticated' })
   const [{ PhoenixAvailability }, { ConsoleShellProvider, useConsoleShell }, { renderClient }] = await Promise.all([
     import('./console-global-tools.tsx'),
@@ -89,38 +97,28 @@ test('Phoenix uses one control to dock right and return to a draggable resizable
   ])
   function DockState() {
     const { phoenixDocked } = useConsoleShell()
-    return <output data-phoenix-reserved-space={phoenixDocked ? 'right' : 'none'} />
+    return <output data-phoenix-reserved-space={phoenixDocked ? 'left' : 'none'} />
   }
   const view = await renderClient(<ConsoleShellProvider><PhoenixAvailability/><DockState/></ConsoleShellProvider>)
   try {
-    await act(async () => view.container.querySelector<HTMLButtonElement>('button[aria-label="Ask Phoenix"]')!.click())
-    const panel = document.querySelector<HTMLElement>('[aria-label="Phoenix session"]'); assert.ok(panel)
-    assert.equal(panel.getAttribute('data-dock'), 'float')
-    assert.ok(panel.querySelector('button[aria-label="Resize Phoenix panel"]'))
-    assert.equal(panel.querySelectorAll('button[aria-label="Dock Phoenix right"]').length, 1)
-    assert.equal(panel.querySelector('button[aria-label="Dock Phoenix left"]'), null)
-    const resize = panel.querySelector<HTMLButtonElement>('button[aria-label="Resize Phoenix panel"]'); assert.ok(resize)
-    const originalWidth = Number.parseFloat(panel.style.width)
-    await act(async () => resize.dispatchEvent(new window.PointerEvent('pointerdown', { bubbles: true, clientX: 500, clientY: 500 })))
-    await act(async () => { window.dispatchEvent(new window.PointerEvent('pointermove', { bubbles: true, clientX: 460, clientY: 460 })); await new Promise((resolve) => setTimeout(resolve, 20)) })
-    assert.equal(Number.parseFloat(panel.style.width), originalWidth - 40)
-    window.dispatchEvent(new window.PointerEvent('pointerup', { bubbles: true }))
-
-    const header = panel.querySelector<HTMLElement>('[data-phoenix-drag-handle]'); assert.ok(header)
-    const originalLeft = Number.parseFloat(panel.style.left)
-    await act(async () => header.dispatchEvent(new window.PointerEvent('pointerdown', { bubbles: true, clientX: 20, clientY: 30 })))
-    await act(async () => { window.dispatchEvent(new window.PointerEvent('pointermove', { bubbles: true, clientX: -15, clientY: 70 })); await new Promise((resolve) => setTimeout(resolve, 20)) })
-    assert.equal(Number.parseFloat(panel.style.left), originalLeft - 35)
-
-    await act(async () => panel.querySelector<HTMLButtonElement>('button[aria-label="Dock Phoenix right"]')!.click())
-    assert.equal(panel.getAttribute('data-dock'), 'right')
-    assert.equal(view.container.querySelector('output')?.getAttribute('data-phoenix-reserved-space'), 'right')
-    const float = panel.querySelector<HTMLButtonElement>('button[aria-label="Float Phoenix panel"]'); assert.ok(float)
-    assert.equal(panel.querySelectorAll('button[aria-label="Float Phoenix panel"]').length, 1)
-
-    await act(async () => float.click())
-    assert.equal(panel.getAttribute('data-dock'), 'float')
     assert.equal(view.container.querySelector('output')?.getAttribute('data-phoenix-reserved-space'), 'none')
+    await act(async () => openPhoenix())
+    const panel = document.querySelector<HTMLElement>('[aria-label="Phoenix session"]'); assert.ok(panel)
+    assert.equal(panel.tagName, 'ASIDE')
+    assert.ok(panel.classList.contains('phoenix-panel'), 'the panel uses the left-docked column styles')
+    assert.ok(panel.classList.contains('orbit-glass'))
+    assert.equal(panel.querySelector('button[aria-label="Resize Phoenix panel"]'), null)
+    assert.equal(panel.querySelector('button[aria-label="Dock Phoenix right"]'), null)
+    assert.equal(view.container.querySelector('output')?.getAttribute('data-phoenix-reserved-space'), 'left')
+
+    await act(async () => panel.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }) as unknown as Event))
+    assert.equal(document.querySelector('[aria-label="Phoenix session"]'), null, 'Escape closes Phoenix')
+    assert.equal(view.container.querySelector('output')?.getAttribute('data-phoenix-reserved-space'), 'none')
+
+    await act(async () => openPhoenix())
+    assert.ok(document.querySelector('[aria-label="Phoenix session"]'))
+    await act(async () => openPhoenix())
+    assert.equal(document.querySelector('[aria-label="Phoenix session"]'), null, 'the toggle event closes an open panel')
   } finally { await view.unmount() }
 })
 
@@ -141,23 +139,21 @@ test('Phoenix sends a real turn through the container-local service and renders 
   const { renderClient } = await import('../../lib/testing/dom-test-utils.tsx')
   const view = await renderClient(<PhoenixAvailability />)
   try {
-    await act(async () => view.container.querySelector<HTMLButtonElement>('button[aria-label="Ask Phoenix"]')!.click())
+    await act(async () => openPhoenix())
     await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)) })
     const panel = document.querySelector('[aria-label="Phoenix session"]'); assert.ok(panel)
-    assert.match(panel.textContent ?? '', /Codexlabby/)
+    assert.equal(panel.querySelector('[title="Click to rename"]')?.textContent, 'Phoenix')
+    assert.equal(panel.querySelector('[data-phoenix-sees]'), null, 'no subtitle when the runtime reports no MCP connection')
+    assert.equal(panel.querySelector('[aria-label^="Context usage"]'), null, 'no meter before the session reports usage')
     assert.match(panel.textContent ?? '', /Attached to the container-local session/)
+    assert.match(panel.textContent ?? '', /Read-only/)
+    assert.equal(panel.querySelector('textarea')?.getAttribute('placeholder'), 'Ask a follow-up, / for commands, @ for a server')
     assert.equal(panel.querySelectorAll('button').length >= 5, true)
     assert.ok(panel.querySelector('button[aria-label="Switch Phoenix thread"]'))
     assert.ok(panel.querySelector('button[aria-label="Phoenix settings"]'))
     assert.equal(panel.querySelector('select'), null)
     assert.equal(panel.querySelector('button[aria-label="Choose Phoenix model"]')?.textContent, 'AI')
     assert.ok(panel.querySelector('button[aria-label="Choose Phoenix reasoning"]'))
-    const dockRight = panel.querySelector<HTMLButtonElement>('button[aria-label="Dock Phoenix right"]'); assert.ok(dockRight)
-    await act(async () => dockRight.click())
-    assert.equal(panel.getAttribute('data-dock'), 'right')
-    const floatPanel = panel.querySelector<HTMLButtonElement>('button[aria-label="Float Phoenix panel"]'); assert.ok(floatPanel)
-    await act(async () => floatPanel.click())
-    assert.equal(panel.getAttribute('data-dock'), 'float')
     const input = document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Message Phoenix"]')
     assert.ok(input)
     await act(async () => {
@@ -201,7 +197,7 @@ test('Phoenix exposes a Stop control that interrupts an in-flight turn', async (
   const { renderClient } = await import('../../lib/testing/dom-test-utils.tsx')
   const view = await renderClient(<PhoenixAvailability />)
   try {
-    await act(async () => view.container.querySelector<HTMLButtonElement>('button[aria-label="Ask Phoenix"]')!.click())
+    await act(async () => openPhoenix())
     await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)) })
     const input = document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Message Phoenix"]'); assert.ok(input)
     await act(async () => {
@@ -239,7 +235,7 @@ test('Phoenix ignores a completed old turn after starting a new thread', async (
   const { renderClient } = await import('../../lib/testing/dom-test-utils.tsx')
   const view = await renderClient(<PhoenixAvailability />)
   try {
-    await act(async () => view.container.querySelector<HTMLButtonElement>('button[aria-label="Ask Phoenix"]')!.click())
+    await act(async () => openPhoenix())
     await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)) })
     const input = document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Message Phoenix"]'); assert.ok(input)
     await act(async () => {
@@ -265,7 +261,7 @@ test('Phoenix ignores a completed old turn after starting a new thread', async (
   }
 })
 
-for (const transition of ['dock', 'close', 'identity', 'unmount'] as const) {
+for (const transition of ['close', 'identity', 'unmount'] as const) {
   test(`Phoenix preserves request ownership across ${transition} transitions`, async () => {
     __setBrowserSessionStateForTests({ status: 'authenticated', user: { sub: 'operator' }, expiresAt: Date.now() + 60_000, csrfToken: 'csrf' })
     const originalFetch = globalThis.fetch
@@ -288,7 +284,7 @@ for (const transition of ['dock', 'close', 'identity', 'unmount'] as const) {
     const view = await renderClient(<PhoenixAvailability />)
     let unmounted = false
     try {
-      await act(async () => view.container.querySelector<HTMLButtonElement>('button[aria-label="Ask Phoenix"]')!.click())
+      await act(async () => openPhoenix())
       await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)) })
       const input = document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Message Phoenix"]'); assert.ok(input)
       await act(async () => {
@@ -297,9 +293,7 @@ for (const transition of ['dock', 'close', 'identity', 'unmount'] as const) {
       })
       await act(async () => { input.form!.requestSubmit(); await new Promise((resolve) => setTimeout(resolve, 0)) })
       assert.ok(finishRequest, 'request must be pending before the transition')
-      if (transition === 'dock') {
-        await act(async () => document.querySelector<HTMLButtonElement>('button[aria-label="Dock Phoenix right"]')!.click())
-      } else if (transition === 'close') {
+      if (transition === 'close') {
         await act(async () => document.querySelector<HTMLButtonElement>('button[aria-label="Close Phoenix panel"]')!.click())
         assert.equal(document.querySelector('[aria-label="Phoenix session"]'), null)
       } else if (transition === 'identity') {
@@ -319,7 +313,7 @@ for (const transition of ['dock', 'close', 'identity', 'unmount'] as const) {
         assert.equal(actions.includes('phoenix.turn.send'), false, 'unmounted session-start completion must not dispatch a turn')
       } else {
         if (transition === 'close') {
-          await act(async () => view.container.querySelector<HTMLButtonElement>('button[aria-label="Ask Phoenix"]')!.click())
+          await act(async () => openPhoenix())
         }
         const currentInput = document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Message Phoenix"]'); assert.ok(currentInput)
         assert.equal(currentInput.disabled, false, 'completion must release the pending send')
@@ -365,7 +359,7 @@ for (const fails of [false, true]) {
       input.dispatchEvent(new window.InputEvent('input', { bubbles: true, data: value }) as unknown as Event)
     })
     try {
-      await act(async () => view.container.querySelector<HTMLButtonElement>('[aria-label="Ask Phoenix"]')!.click())
+      await act(async () => openPhoenix())
       await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)) })
       await enter('original question')
       await act(async () => { document.querySelector<HTMLTextAreaElement>('textarea')!.form!.requestSubmit(); await new Promise(resolve => setTimeout(resolve, 0)) })
@@ -409,7 +403,7 @@ test('copying a prompt to a fresh conversation is explicit and waits for review 
   const { renderClient } = await import('../../lib/testing/dom-test-utils.tsx')
   const view = await renderClient(<PhoenixAvailability />)
   try {
-    await act(async () => view.container.querySelector<HTMLButtonElement>('[aria-label="Ask Phoenix"]')!.click())
+    await act(async () => openPhoenix())
     await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)) })
     await act(async () => document.querySelector<HTMLButtonElement>('[aria-label="Switch Phoenix thread"]')!.click())
     const existing = [...document.querySelectorAll<HTMLButtonElement>('[aria-label="Phoenix threads"] button')].find(button => button.textContent?.includes('Existing'))!
@@ -462,7 +456,7 @@ for (const fails of [false, true]) {
       })
     }
     try {
-      await act(async () => view.container.querySelector<HTMLButtonElement>('[aria-label="Ask Phoenix"]')!.click())
+      await act(async () => openPhoenix())
       await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)) })
       await send('old question')
       await act(async () => document.querySelector<HTMLButtonElement>('[aria-label="Stop Phoenix"]')!.click())
@@ -538,7 +532,7 @@ for (const control of ['steer', 'interrupt'] as const) {
         }
       }
       try {
-        await act(async () => view.container.querySelector<HTMLButtonElement>('[aria-label="Ask Phoenix"]')!.click())
+        await act(async () => openPhoenix())
         await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)) })
         await send('old question')
         await controlTurn()
@@ -594,7 +588,7 @@ for (const transition of ['logout', 'account status failure', 'workspace list fa
     const { renderClient } = await import('../../lib/testing/dom-test-utils.tsx')
     const view = await renderClient(<PhoenixAvailability />)
     try {
-      await act(async () => view.container.querySelector<HTMLButtonElement>('[aria-label="Ask Phoenix"]')!.click())
+      await act(async () => openPhoenix())
       await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)) })
       await act(async () => document.querySelector<HTMLButtonElement>('[aria-label="Switch Phoenix thread"]')!.click())
       const privateThread = [...document.querySelectorAll<HTMLButtonElement>('[aria-label="Phoenix threads"] button')].find(button => button.textContent === 'Private conversation A')!
@@ -638,7 +632,7 @@ test('Phoenix rejects a deferred history publication from the prior browser iden
   const { renderClient } = await import('../../lib/testing/dom-test-utils.tsx')
   const view = await renderClient(<PhoenixAvailability />)
   try {
-    await act(async () => view.container.querySelector<HTMLButtonElement>('[aria-label="Ask Phoenix"]')!.click())
+    await act(async () => openPhoenix())
     await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)) })
     assert.ok(finishOld)
     __setBrowserSessionStateForTests({ status: 'authenticated', user: { sub: 'operator-B' }, projectId: 'project-B', expiresAt: Date.now() + 60_000, csrfToken: 'other-csrf' })
@@ -673,7 +667,7 @@ test('Phoenix retains current history across transport-only session refresh', as
   const { renderClient } = await import('../../lib/testing/dom-test-utils.tsx')
   const view = await renderClient(<PhoenixAvailability />)
   try {
-    await act(async () => view.container.querySelector<HTMLButtonElement>('[aria-label="Ask Phoenix"]')!.click())
+    await act(async () => openPhoenix())
     await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)) })
     await act(async () => document.querySelector<HTMLButtonElement>('[aria-label="Switch Phoenix thread"]')!.click())
     assert.match(document.querySelector('[aria-label="Phoenix threads"]')?.textContent ?? '', /Current conversation A/)
@@ -715,7 +709,7 @@ for (const transition of ['thread', 'identity', 'read failure'] as const) {
     const { renderClient } = await import('../../lib/testing/dom-test-utils.tsx')
     const view = await renderClient(<PhoenixAvailability />)
     try {
-      await act(async () => view.container.querySelector<HTMLButtonElement>('[aria-label="Ask Phoenix"]')!.click())
+      await act(async () => openPhoenix())
       await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)) })
       const picker = document.querySelector<HTMLInputElement>('[aria-label="Attach image or file"]')!
       Object.defineProperty(picker, 'files', { configurable: true, value: [new window.File(['private'], 'private.txt', { type: 'text/plain' })] })
@@ -778,7 +772,7 @@ for (const completion of ['after batched A-B-A rerender', 'before batched A-B-A 
         await act(async () => picker.dispatchEvent(new window.Event('change', { bubbles: true })))
       }
       try {
-        await act(async () => view.container.querySelector<HTMLButtonElement>('[aria-label="Ask Phoenix"]')!.click())
+        await act(async () => openPhoenix())
         await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)) })
         await selectFile('obsolete.txt')
         assert.equal(pending.length, 1)
@@ -836,7 +830,7 @@ test('Phoenix ignores a rename failure after opening another conversation', asyn
     await act(async () => { button.click(); await new Promise(resolve => setTimeout(resolve, 0)) })
   }
   try {
-    await act(async () => view.container.querySelector<HTMLButtonElement>('[aria-label="Ask Phoenix"]')!.click())
+    await act(async () => openPhoenix())
     await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)) })
     await openThread('Conversation A')
     await act(async () => document.querySelector<HTMLElement>('[title="Click to rename"]')!.click())
@@ -880,7 +874,7 @@ for (const transition of ['identity replacement', 'A-B-A transition', 'batched A
       const view = await renderClient(<PhoenixAvailability />)
       const readButton = () => document.querySelector<HTMLButtonElement>('[aria-label="Read Phoenix diagnostics"]')!
       try {
-        await act(async () => view.container.querySelector<HTMLButtonElement>('[aria-label="Ask Phoenix"]')!.click())
+        await act(async () => openPhoenix())
         await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)) })
         await act(async () => document.querySelector<HTMLButtonElement>('[aria-label="Phoenix settings"]')!.click())
         await act(async () => readButton().click())
@@ -941,7 +935,7 @@ test('Phoenix reports current diagnostics failures and releases the read control
   const { renderClient } = await import('../../lib/testing/dom-test-utils.tsx')
   const view = await renderClient(<PhoenixAvailability />)
   try {
-    await act(async () => view.container.querySelector<HTMLButtonElement>('[aria-label="Ask Phoenix"]')!.click())
+    await act(async () => openPhoenix())
     await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)) })
     await act(async () => document.querySelector<HTMLButtonElement>('[aria-label="Phoenix settings"]')!.click())
     await act(async () => {
@@ -973,7 +967,7 @@ for (const fails of [false, true]) {
     const { renderClient } = await import('../../lib/testing/dom-test-utils.tsx')
     const view = await renderClient(<PhoenixAvailability />)
     try {
-      await act(async () => view.container.querySelector<HTMLButtonElement>('[aria-label="Ask Phoenix"]')!.click())
+      await act(async () => openPhoenix())
       await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)) })
       await act(async () => document.querySelector<HTMLButtonElement>('[aria-label="Switch Phoenix thread"]')!.click())
       await act(async () => {
@@ -1020,7 +1014,7 @@ for (const transition of ['thread', 'identity', 'batched identity'] as const) {
         await act(async () => { button.click(); await new Promise(resolve => setTimeout(resolve, 0)) })
       }
       try {
-        await act(async () => view.container.querySelector<HTMLButtonElement>('[aria-label="Ask Phoenix"]')!.click())
+        await act(async () => openPhoenix())
         await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)) })
         await openThread('Conversation A')
         await act(async () => document.querySelector<HTMLButtonElement>('[aria-label="Switch Phoenix thread"]')!.click())
@@ -1056,3 +1050,46 @@ for (const transition of ['thread', 'identity', 'batched identity'] as const) {
     })
   }
 }
+
+test('Phoenix header names what it sees and a suggestion chip sends through the real turn API', async () => {
+  __setBrowserSessionStateForTests({ status: 'authenticated', user: { sub: 'operator' }, expiresAt: Date.now() + 60_000, csrfToken: 'csrf' })
+  const originalFetch = globalThis.fetch
+  const requests: Array<{ action: string; params?: { input?: string } }> = []
+  globalThis.fetch = (async (_url: string | URL | Request, init?: RequestInit) => {
+    const body = JSON.parse(String(init?.body)) as { action: string; params?: { input?: string } }
+    requests.push(body)
+    if (body.action === 'phoenix.status') return new Response(JSON.stringify({ enabled: true, available: true, runtime: 'container_local', service: 'codex-app-server', sandbox: 'read-only', mcp: { name: 'labby', transport: 'streamable_http', scope: 'container_loopback', authentication: 'bearer_token_env', configured: true } }), { status: 200 })
+    if (body.action === 'phoenix.models.list') return new Response(JSON.stringify({ models: [] }), { status: 200 })
+    if (body.action === 'phoenix.session.list') return new Response(JSON.stringify({ sessions: [] }), { status: 200 })
+    if (body.action === 'phoenix.session.start') return new Response(JSON.stringify({ session_id: 'phoenix-chip', status: 'ready', messages: [] }), { status: 200 })
+    return new Response(JSON.stringify({ session_id: 'phoenix-chip', status: 'ready', messages: [{ role: 'user', text: 'What changed in the last hour?' }, { role: 'assistant', text: 'Nothing changed.' }], events: [
+      { method: 'item/started', received_at_ms: 1_000, params: { item: { id: 'c1', type: 'mcpToolCall', server: 'labby', tool: 'gateway', arguments: { action: 'server.get', params: { name: 'youtube' } }, status: 'inProgress' } } },
+      { method: 'item/completed', received_at_ms: 1_040, params: { item: { id: 'c1', type: 'mcpToolCall', server: 'labby', tool: 'gateway', arguments: { action: 'server.get', params: { name: 'youtube' } }, status: 'completed' } } },
+      { method: 'thread/tokenUsage/updated', params: { tokenUsage: { total: { totalTokens: 68_000 }, modelContextWindow: 200_000 } } },
+    ] }), { status: 200 })
+  }) as typeof fetch
+  const { PhoenixAvailability } = await import('./console-global-tools.tsx')
+  const { renderClient } = await import('../../lib/testing/dom-test-utils.tsx')
+  const view = await renderClient(<PhoenixAvailability />)
+  try {
+    await act(async () => openPhoenix())
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)) })
+    const panel = document.querySelector('[aria-label="Phoenix session"]'); assert.ok(panel)
+    assert.equal(panel.querySelector('[data-phoenix-sees]')?.textContent, 'Sees labby')
+    assert.match(panel.querySelector('.phoenix-composer-bar')?.textContent ?? '', /Read-only · Labby MCP/)
+    const chips = [...panel.querySelectorAll<HTMLButtonElement>('[aria-label="Suggested prompts"] button')]
+    assert.deepEqual(chips.map((chip) => chip.textContent), ['Summarise gateway health', 'What changed in the last hour?', 'Which servers are offline?'])
+    await act(async () => { chips[1].click(); await new Promise((resolve) => setTimeout(resolve, 20)) })
+    assert.deepEqual(requests.filter((request) => request.action.startsWith('phoenix.session.start') || request.action === 'phoenix.turn.send').map((request) => request.action), ['phoenix.session.start', 'phoenix.turn.send'])
+    assert.equal(requests.find((request) => request.action === 'phoenix.turn.send')?.params?.input, 'What changed in the last hour?')
+    assert.match(panel.querySelector('[data-phoenix-message="user"]')?.textContent ?? '', /What changed in the last hour\?/)
+    assert.match(panel.querySelector('[data-phoenix-message="assistant"]')?.textContent ?? '', /Nothing changed\./)
+    assert.match(panel.querySelector('[aria-label="Phoenix tool calls"]')?.textContent ?? '', /1 CALL.*gateway\.server\.get youtube.*40 ms/)
+    const meter = panel.querySelector('[aria-label="Context usage 34% (68,000 / 200,000 tokens)"]'); assert.ok(meter, 'the meter appears once the session reports usage')
+    assert.match(meter.textContent ?? '', /34%/)
+  } finally {
+    globalThis.fetch = originalFetch
+    await view.unmount()
+    __setBrowserSessionStateForTests({ status: 'unauthenticated' })
+  }
+})

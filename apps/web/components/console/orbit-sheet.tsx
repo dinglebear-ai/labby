@@ -10,8 +10,8 @@ import { useConsoleShell } from '@/components/console/console-shell-context'
 import { isNavItemActive, mapHrefForSpace, type ConsoleSpace } from '@/components/console/nav-model'
 import { useRouter } from 'next/navigation'
 
-/** Right edge of the sheet and inspector while Phoenix is docked on the right. */
-export const PHOENIX_DOCKED_RIGHT = 'calc(min(420px, 36vw) + 24px)'
+/** Left edge of the sheet while Phoenix is docked as the 440px left column. */
+export const PHOENIX_DOCKED_LEFT = '484px'
 
 /**
  * The glass sheet every page renders in. Its header carries the space, the
@@ -43,7 +43,7 @@ export function OrbitSheet({
       data-orbit-sheet
       aria-label={space?.label ?? title}
       className="orbit-glass orbit-sheet"
-      style={{ right: phoenixDocked ? PHOENIX_DOCKED_RIGHT : undefined }}
+      style={{ left: phoenixDocked ? PHOENIX_DOCKED_LEFT : undefined }}
     >
       <header data-topbar="1" data-sheet-head className="orbit-sheet-head">
         <span className="orbit-sheet-title">
@@ -83,7 +83,8 @@ export function OrbitSheet({
         </button>
       </header>
       <main data-main-scroll="1" className="orbit-sheet-body">
-        <CapabilityHealthBanner />
+        {/* The prototype raises degraded capabilities only where they matter: Servers, Browsers and Doctor. */}
+        {/^\/(gateways|browsers|settings\/doctor)\b/.test(pathname) ? <CapabilityHealthBanner /> : null}
         {children}
       </main>
     </section>

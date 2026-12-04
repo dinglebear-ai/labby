@@ -19,7 +19,7 @@ test('the sheet floats between the chrome and the dock with token radii', () => 
   assert.match(sheet, /border-radius: var\(--radius-3\);/)
   assert.match(sheet, /transition: right 500ms var\(--motion-ease-out\)/)
   const sheetSource = readFileSync(new URL('./orbit-sheet.tsx', import.meta.url), 'utf8')
-  assert.match(sheetSource, /PHOENIX_DOCKED_RIGHT = 'calc\(min\(420px, 36vw\) \+ 24px\)'/)
+  assert.match(sheetSource, /PHOENIX_DOCKED_LEFT = '484px'/)
 })
 
 test('the dock is centred above the bottom edge with 44px buttons', () => {
