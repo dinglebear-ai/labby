@@ -258,8 +258,12 @@ async fn upgrade(
         }));
     }
     let peer = peer.map(|Extension(ConnectInfo(address))| address);
-    let client_ip = crate::api::client_ip::forwarded_client_ip(&headers, state.config.api.trust_forwarded_headers, peer)
-        .ok_or_else(|| {
+    let client_ip = crate::api::client_ip::forwarded_client_ip(
+        &headers,
+        state.config.api.trust_forwarded_headers,
+        peer,
+    )
+    .ok_or_else(|| {
         ApiError::new(ToolError::Forbidden {
             message: "browser bridge requires a direct or trusted forwarded client address"
                 .to_string(),
