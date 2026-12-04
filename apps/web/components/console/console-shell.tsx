@@ -49,12 +49,16 @@ function spacelessTitle(pathname: string): string {
  */
 export function ConsoleShell({
   children,
+  overlay,
 }: {
   children: React.ReactNode
+  /** Rendered inside the shell context but outside the sheet (the command palette), so it works on map pages too. */
+  overlay?: React.ReactNode
 }) {
   return (
     <ConsoleShellProvider>
       <ConsoleShellFrame>{children}</ConsoleShellFrame>
+      {overlay}
     </ConsoleShellProvider>
   )
 }
