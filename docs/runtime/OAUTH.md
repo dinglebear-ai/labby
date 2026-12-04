@@ -1156,10 +1156,10 @@ OAuth clients must request a token for the route resource
 `https://mcp.example.com/telemetry`. The backend MCP URL remains private and must
 not appear in public metadata, public challenges, or public error bodies.
 
-Static bearer compatibility does not make a public protected MCP route an OAuth
-resource credential. `LABBY_MCP_HTTP_TOKEN` is an operator/admin shortcut for
-Labby admin/API surfaces; Gateway-managed public MCP routes validate Labby OAuth
-JWTs whose audience is the route resource.
+Gateway-managed public MCP routes validate Labby OAuth JWTs whose audience is
+the route resource. A route without a Project also accepts `LABBY_MCP_HTTP_TOKEN`
+as on root `/mcp`, unless `disable_static_token_with_oauth` is set; a
+Project-bound route rejects it.
 
 Disabled or unknown protected routes must not advertise protected-resource
 metadata or proxy to a backend. They should fail with a stable public error that

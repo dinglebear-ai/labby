@@ -5264,6 +5264,115 @@ mod tests {
     }
 
     #[cfg(feature = "gateway")]
+    async fn protected_gateway_subset_static_bearer_status(
+        project_id: Option<&str>,
+        disable_static_token_with_oauth: bool,
+        static_token_scopes: Option<Vec<String>>,
+    ) -> StatusCode {
+        let tempdir = tempfile::tempdir().unwrap();
+        let manager = Arc::new(
+            crate::dispatch::gateway::config_store::test_gateway_manager(
+                tempdir.path().join("gateway.toml"),
+                crate::dispatch::gateway::manager::GatewayRuntimeHandle::default(),
+            ),
+        );
+        let mut config = protected_gateway_subset_config();
+        if let Some(crate::config::ProtectedMcpRouteTarget::GatewaySubset(target)) =
+            config.protected_mcp_routes[0].target.as_mut()
+        {
+            target.project_id = project_id.map(str::to_owned);
+        }
+        manager
+            .seed_config_unchecked_for_tests(config.to_gateway_config())
+            .await;
+        let scoped_router = Router::new().route(
+            "/ops",
+            post(|| async { Json(serde_json::json!({"scoped": true})) }),
+        );
+        let state = AppState::new()
+            .with_config(config)
+            .with_gateway_manager(manager)
+            .with_protected_mcp_routers(std::collections::HashMap::from([(
+                "ops".to_string(),
+                scoped_router,
+            )]));
+        let mut auth_state = test_lab_auth_state().await;
+        Arc::make_mut(&mut auth_state.config).disable_static_token_with_oauth =
+            disable_static_token_with_oauth;
+        if let Some(scopes) = static_token_scopes {
+            Arc::make_mut(&mut auth_state.config).static_token_scopes = scopes;
+        }
+        let app = build_router(
+            state,
+            Some("static-token".to_string()),
+            Some(auth_state),
+            None,
+            &[],
+        );
+        app.oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/ops")
+                .header(header::HOST, "mcp.example.com")
+                .header(header::AUTHORIZATION, "Bearer static-token")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    r#"{"jsonrpc":"2.0","method":"server/discover","id":1,"params":{}}"#,
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap()
+        .status()
+    }
+
+    #[cfg(feature = "gateway")]
+    #[tokio::test]
+    async fn protected_gateway_subset_accepts_static_bearer_without_project() {
+        assert_eq!(
+            protected_gateway_subset_static_bearer_status(None, false, None).await,
+            StatusCode::OK
+        );
+        assert_eq!(
+            protected_gateway_subset_static_bearer_status(None, true, None).await,
+            StatusCode::UNAUTHORIZED
+        );
+    }
+
+    #[cfg(feature = "gateway")]
+    #[tokio::test]
+    async fn protected_gateway_subset_rejects_static_bearer_without_route_scopes() {
+        assert_eq!(
+            protected_gateway_subset_static_bearer_status(
+                None,
+                false,
+                Some(vec!["lab:read".to_string()])
+            )
+            .await,
+            StatusCode::UNAUTHORIZED
+        );
+        assert_eq!(
+            protected_gateway_subset_static_bearer_status(
+                None,
+                false,
+                Some(vec!["mcp:ops".to_string()])
+            )
+            .await,
+            StatusCode::OK
+        );
+    }
+
+    #[cfg(feature = "gateway")]
+    #[tokio::test]
+    async fn protected_gateway_subset_rejects_static_bearer_on_project_route() {
+        assert_eq!(
+            protected_gateway_subset_static_bearer_status(Some("bootstrap-default"), false, None)
+                .await,
+            StatusCode::UNAUTHORIZED
+        );
+    }
+
+    #[cfg(feature = "gateway")]
     #[tokio::test]
     async fn protected_gateway_subsets_with_same_path_dispatch_by_host() {
         let tempdir = tempfile::tempdir().unwrap();

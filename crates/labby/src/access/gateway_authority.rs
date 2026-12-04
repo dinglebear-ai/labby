@@ -155,7 +155,11 @@ fn qualify_team_gateway_params(
     ) {
         return Ok(params);
     }
-    let team_id = team_id.ok_or_else(denied)?;
+    // Without a selected Team the action targets installation-wide policy,
+    // which `authorize_gateway_action` gates on platform authority.
+    let Some(team_id) = team_id else {
+        return Ok(params);
+    };
     TeamId::new(team_id).map_err(|_| denied())?;
     let prefix = format!("team:{team_id}:");
     qualify_named_fields(&mut params, &prefix);
@@ -255,7 +259,17 @@ pub(crate) async fn authorize_gateway_action(
     team_id: Option<&str>,
     action: &str,
 ) -> Result<Option<GatewayActionAuthorization>, ToolError> {
-    let class = gateway_authority_class(action).ok_or_else(denied)?;
+    let mut class = gateway_authority_class(action).ok_or_else(denied)?;
+    // Team policy without a selected Team is installation-wide policy: the
+    // platform administrator (the installation owner) manages it by default.
+    if team_id.is_none()
+        && matches!(
+            class,
+            GatewayAuthorityClass::ScopedRead | GatewayAuthorityClass::ScopedManage
+        )
+    {
+        class = GatewayAuthorityClass::PlatformManage;
+    }
     if class == GatewayAuthorityClass::Public {
         return Ok(None);
     }
@@ -625,6 +639,65 @@ mod tests {
                 .is_ok()
             );
         }
+    }
+
+    /// The installation owner manages installation-wide routes and Loadouts
+    /// without selecting a Team; anyone else still needs a Team.
+    #[tokio::test]
+    async fn owner_manages_installation_routes_without_a_team() {
+        let directory = crate::access::test_support::secure_tempdir();
+        let runtime = AccessRuntime::initialize(directory.path().join("access.db")).await;
+        runtime
+            .bootstrap_owner(
+                crate::access::BootstrapOwnerInput::new(
+                    static_bearer_identity(),
+                    "Local",
+                    "Default",
+                )
+                .unwrap(),
+            )
+            .await
+            .unwrap();
+        for action in [
+            "gateway.protected_route.list_state",
+            "gateway.protected_route.add",
+            "gateway.loadout.list",
+        ] {
+            let grant = authorize_gateway_action(
+                &runtime,
+                static_bearer_identity(),
+                AuthorityCeiling::trusted_local(),
+                None,
+                None,
+                action,
+            )
+            .await
+            .unwrap_or_else(|error| panic!("{action}: {error:?}"));
+            assert!(grant.is_some(), "{action}");
+            let stranger = VerifiedIdentity::local_credential(
+                labby_auth::Authenticator::StaticBearer,
+                "static-bearer:stranger",
+            )
+            .unwrap();
+            let error = authorize_gateway_action(
+                &runtime,
+                stranger,
+                AuthorityCeiling::trusted_local(),
+                None,
+                None,
+                action,
+            )
+            .await
+            .err()
+            .expect("a non-owner has no installation authority");
+            assert_eq!(error.kind(), "forbidden", "{action}");
+        }
+        let params = serde_json::json!({"name":"route"});
+        assert_eq!(
+            qualify_team_gateway_params("gateway.protected_route.add", None, params.clone())
+                .unwrap(),
+            params
+        );
     }
 
     #[test]

@@ -27,6 +27,15 @@ pub(super) fn open(path: &Path) -> Result<Connection, String> {
         .map_err(|_| "cannot resolve task database directory".to_string())?
         .join(name);
     let path = resolved.as_path();
+    // SQLite ignores busy_timeout when switching into WAL mode, so concurrent
+    // first opens hold this lock file until the connection is configured.
+    let mut lock_path = path.as_os_str().to_os_string();
+    lock_path.push(".lock");
+    let init_lock = labby_auth::util::open_restricted_lock_file(Path::new(&lock_path))
+        .map_err(|error| format!("cannot lock task route database: {error}"))?;
+    init_lock
+        .lock()
+        .map_err(|error| format!("cannot lock task route database: {error}"))?;
     prepare_file(path)?;
     // NOFOLLOW must apply to SQLite's actual open, not only the preparatory chmod.
     let mut connection =

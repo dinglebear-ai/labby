@@ -50,6 +50,32 @@ class CiPlatformPolicyTests(unittest.TestCase):
                 for name in ("test-windows", "windows-installer", "desktop-windows"):
                     self.assertNotIn(name, workflow.get("jobs", {}))
 
+    def test_test_build_restores_the_export_frontend_assets_saves(self) -> None:
+        jobs = yaml.safe_load(self.workflow)["jobs"]
+        save = next(s for s in jobs["frontend-assets"]["steps"] if s.get("uses", "").startswith("actions/cache@"))
+        steps = jobs["test-build"]["steps"]
+        restore = next(s for s in steps if s.get("uses", "").startswith("actions/cache/restore@"))
+        key = save["with"]["key"]
+        self.assertEqual(key, restore["with"]["key"])
+        # prebuild copies scripts/install.sh and repository docs/**/*.md into the export.
+        for source in ("'apps/web/**'", "'docs/**/*.md'", "'scripts/install.sh'", "'.github/actions/build-gateway-admin/**'"):
+            self.assertIn(source, key)
+        miss = next(s for s in steps if s.get("uses") == "./.github/actions/build-gateway-admin")
+        self.assertEqual(f"steps.{restore['id']}.outputs.cache-hit != 'true'", miss["if"])
+        self.assertNotIn("frontend-assets", str(jobs["test-build"].get("needs", "")))
+
+    def test_heavy_rust_jobs_use_distinct_main_only_caches(self) -> None:
+        action = yaml.safe_load((ROOT / ".github/actions/setup-rust-kache/action.yml").read_text())
+        rust_cache = next(s for s in action["runs"]["steps"] if s.get("uses", "").startswith("Swatinem/rust-cache@"))
+        self.assertEqual("${{ github.ref == 'refs/heads/main' }}", rust_cache["with"]["save-if"])
+        self.assertEqual("${{ inputs.cache-key }}", rust_cache["with"]["shared-key"])
+        jobs = yaml.safe_load(self.workflow)["jobs"]
+        keys = {}
+        for name in ("test-build", "clippy", "doctests", "rustdoc"):
+            step = next(s for s in jobs[name]["steps"] if s.get("uses") == "./.github/actions/setup-rust-kache")
+            keys[name] = step["with"]["cache-key"]
+        self.assertEqual(len(keys), len(set(keys.values())), keys)
+
     def test_lifecycle_analysis_keeps_shell_checks_without_powershell(self) -> None:
         steps = yaml.safe_load(self.workflow)["jobs"]["lifecycle-static-analysis"]["steps"]
         self.assertTrue(any(step.get("run") == "scripts/ci/check-lifecycle-scripts.sh" for step in steps))

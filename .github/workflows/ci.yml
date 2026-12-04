@@ -412,6 +412,13 @@ jobs:
       - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
         with:
           persist-credentials: false
+      - name: Cache gateway-admin export for test-build
+        # Full actions/cache computes the key from the sources before the
+        # build writes into apps/web, then saves apps/web/out post-job.
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: apps/web/out
+          key: gateway-admin-out-${{ hashFiles('apps/web/**', '!apps/web/out/**', '!apps/web/node_modules/**', '!apps/web/.next/**', '.github/actions/build-gateway-admin/**', 'docs/**/*.md', 'scripts/install.sh') }}
       - uses: ./.github/actions/build-gateway-admin
       - name: Upload gateway-admin export
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
@@ -1069,6 +1076,8 @@ jobs:
           persist-credentials: false
       - name: Install Rust and kache
         uses: ./.github/actions/setup-rust-kache
+        with:
+          cache-key: labby-rustdoc
       - uses: jdx/mise-action@e6a8b3978addb5a52f2b4cd9d91eafa7f0ab959d
         with:
           install_args: just
@@ -1103,6 +1112,7 @@ jobs:
       - name: Install Rust and kache
         uses: ./.github/actions/setup-rust-kache
         with:
+          cache-key: labby-clippy
           components: clippy
       # Keep all-target coverage while avoiding cold normal-library and
       # lib-test harnesses competing for the runner memory ceiling. Warm the
@@ -1323,27 +1333,37 @@ jobs:
       # time before the archive pass links the rest.
       RUSTFLAGS: "-C linker=clang -C link-arg=-fuse-ld=lld"
     if: needs.changes.outputs.rust_test == 'true'
-    needs: [changes, frontend-assets]
+    # No frontend-assets dependency: the web export comes from the Actions
+    # cache (built in-job on a miss), so the Rust build starts immediately.
+    needs: changes
     steps:
       - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
         with:
           persist-credentials: false
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+      - name: Restore gateway-admin export
+        id: web-out
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          name: gateway-admin-out
           path: apps/web/out
+          key: gateway-admin-out-${{ hashFiles('apps/web/**', '!apps/web/out/**', '!apps/web/node_modules/**', '!apps/web/.next/**', '.github/actions/build-gateway-admin/**', 'docs/**/*.md', 'scripts/install.sh') }}
+      - name: Build gateway-admin export on cache miss
+        if: steps.web-out.outputs.cache-hit != 'true'
+        uses: ./.github/actions/build-gateway-admin
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
         with:
           node-version: "22"
       - name: Free hosted runner disk for the full test build
-        # One target directory now holds every workspace test binary.
+        # One target directory now holds every workspace test binary. The
+        # delete runs in the background (minutes of rm -rf) while setup and
+        # the dependency build proceed; it frees ~30 GB long before the
+        # archive step needs it.
         run: |
-          set -euo pipefail
           df -h /
-          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
-          df -h /
+          sudo nohup rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL >/dev/null 2>&1 &
       - name: Install Rust and kache
         uses: ./.github/actions/setup-rust-kache
+        with:
+          cache-key: labby-test-build
       - uses: jdx/mise-action@e6a8b3978addb5a52f2b4cd9d91eafa7f0ab959d
         with:
           install_args: cargo:cargo-nextest
@@ -1455,6 +1475,8 @@ jobs:
           path: apps/web/out
       - name: Install Rust and kache
         uses: ./.github/actions/setup-rust-kache
+        with:
+          cache-key: labby-doctests
       - name: Run workspace doctests
         run: scripts/ci/run-test-shard.sh doctests
 

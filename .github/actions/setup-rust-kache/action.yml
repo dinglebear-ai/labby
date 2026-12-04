@@ -18,6 +18,12 @@ inputs:
     description: Enable the shared MinIO-backed Kache wrapper.
     required: false
     default: "true"
+  cache-key:
+    description: >-
+      rust-cache shared-key for the GitHub Actions cache fallback. Heavy jobs
+      pass their own so they do not restore another job's target directory.
+    required: false
+    default: labby-credentialless-fallback
 
 runs:
   using: composite
@@ -161,7 +167,10 @@ runs:
         )
       uses: Swatinem/rust-cache@42dc69e1aa15d09112580998cf2ef0119e2e91ae
       with:
-        shared-key: labby-credentialless-fallback
+        shared-key: ${{ inputs.cache-key }}
+        # Caches are built on main; pull requests only restore them, so the
+        # 10 GB repository cache is not filled with per-PR copies.
+        save-if: ${{ github.ref == 'refs/heads/main' }}
         cache-on-failure: true
 
     - name: Use bare Cargo when shared credentials are unavailable
