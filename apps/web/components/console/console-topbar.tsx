@@ -6,7 +6,7 @@ import { Menu, Search } from 'lucide-react'
 import { useConsoleShell } from '@/components/console/console-shell-context'
 import { ConsoleStatusStrip, useConsoleStatus } from '@/components/console/console-status-strip'
 import { ConsoleNotifications } from '@/components/console/console-notifications'
-import { AccountMenu } from '@/components/console/console-sidebar'
+import { AccountMenu } from '@/components/console/account-menu'
 import { OPEN_COMMAND_PALETTE_EVENT } from '@/lib/command-palette-events'
 
 // Measured off the rendered mock, not inferred.
