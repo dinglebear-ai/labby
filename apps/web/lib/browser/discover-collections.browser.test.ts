@@ -12,7 +12,7 @@ import { publishPreviewExport, exportPath } from './preview-export.ts'
 
 const APP = new URL('../../', import.meta.url)
 
-test('production Discover collections use retrieved catalog evidence and recover on desktop/mobile', { timeout: 240000 }, async t => {
+test('production Discover uses retrieved catalog evidence and recovers on desktop/mobile', { timeout: 240000 }, async t => {
   // Mock builds bypass the real Depot client. Use the production adapter with
   // intercepted authorized contract fixtures to verify the live rendering path.
   const built = await promisify(execFile)('pnpm', ['run', 'build'], {
@@ -49,8 +49,8 @@ test('production Discover collections use retrieved catalog evidence and recover
     { providerId: 'catalog-b', artifactId: 'loadout', kind: 'loadout', title: 'Operations loadout', description: 'A reported loadout for incident response.', namespace: 'operations', sourceOrigin: 'ard', currentRevision: { id: 'revision-loadout', authoredAt: '2026-10-02T12:00:00Z' } },
     { providerId: 'catalog-a', artifactId: 'agent', kind: 'agent', title: 'Release reviewer', description: 'Check a release against its acceptance criteria.', namespace: 'releases', sourceOrigin: 'mcp-registry', currentRevision: { id: 'revision-agent', authoredAt: '2026-10-03T10:00:00Z' } },
   ]
-  // More than a rail's eight-card limit, classified sources, and long titles reproduce
-  // the real mock catalog's intrinsic/absolute-descendant layout pressure.
+  // A dozen cards, classified sources, and long titles reproduce the real mock
+  // catalog's intrinsic/absolute-descendant layout pressure.
   artifacts.push(...Array.from({ length: 9 }, (_, index) => ({
     providerId: index % 2 ? 'catalog-b' : 'catalog-a', artifactId: `extra-${index}`,
     kind: 'skill', title: `Long-reported-artifact-title-${'catalog-evidence-'.repeat(5)}${index}`,
@@ -89,10 +89,13 @@ test('production Discover collections use retrieved catalog evidence and recover
         } })
       }
       if (pathname !== '/v1/depot/discover') return route.fulfill({ status: 503, json: { kind: 'fixture_unavailable', message: 'Runtime data unavailable in the isolated fixture.' } })
-      reads++
       const request = route.request().postDataJSON()
       assert.equal(request.provider, null)
-      if (first) { first = false; await initial }
+      // On desktop the galaxy map behind the sheet reads the same catalog with
+      // its own page size; only the Discover sheet's searches are counted and gated.
+      const sheetSearch = request.limit === 50
+      if (sheetSearch) reads++
+      if (sheetSearch && first) { first = false; await initial }
       const failed = mode === 'failed'
       const rows = failed || mode === 'empty' ? [] : artifacts
       return route.fulfill({ json: {
@@ -102,98 +105,85 @@ test('production Discover collections use retrieved catalog evidence and recover
         totalIsExact: mode === 'complete' || mode === 'empty', state: failed ? 'all_failed' : mode, nextCursor: null,
       } })
     })
-    const collections = page.locator('[data-discover-rails="1"]')
+    const discover = page.locator('[data-catalog-page="discover"]')
+    const tiles = discover.locator('.catalog-tile')
+    const loadout = tiles.filter({ hasText: 'Operations loadout' })
     const snapshot = async (state: string) => {
       assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth), false, `${state} overflow at ${width}px`)
       if (process.env.DISCOVER_SCREENSHOTS) {
-        await collections.screenshot({ path: path.join(process.env.DISCOVER_SCREENSHOTS, `discover-${width}-${state}-collections.png`), animations: 'disabled' })
+        await discover.screenshot({ path: path.join(process.env.DISCOVER_SCREENSHOTS, `discover-${width}-${state}-collections.png`), animations: 'disabled' })
         await page.screenshot({ path: path.join(process.env.DISCOVER_SCREENSHOTS, `discover-${width}-${state}-page.png`), animations: 'disabled' })
       }
     }
+    // Desktop opens Discover on the galaxy map; the dock's Catalog button opens the page's sheet.
+    const openDiscover = async () => {
+      if (width > 900) {
+        await page.locator('[data-orbit-map]').first().waitFor()
+        if (!await page.locator('[data-orbit-sheet]').count()) await page.getByRole('navigation', { name: 'Spaces' }).getByRole('link', { name: 'Catalog', exact: true }).click()
+      }
+      await discover.waitFor()
+    }
     await page.goto(`http://127.0.0.1:${address.port}/depot/`, { waitUntil: 'domcontentloaded' })
-    await collections.getByText('Checking connected sources…', { exact: true }).waitFor()
+    await openDiscover()
+    await discover.getByText('Searching the catalog…', { exact: true }).waitFor()
     await snapshot('loading-dark')
     release()
-    await collections.getByText('The catalog index is still preparing.', { exact: false }).waitFor()
+    const banner = discover.getByRole('status').filter({ hasText: 'Search coverage incomplete.' })
+    await banner.getByText('The catalog index is still preparing.', { exact: false }).waitFor()
     if (width < 640) {
-      const message = await collections.getByRole('status').boundingBox()
-      const retry = await collections.getByRole('button', { name: 'Retry search', exact: true }).boundingBox()
-      assert.ok(message && retry && message.width >= width - 90 && retry.y >= message.y + message.height, 'mobile failure explanation must remain readable above actions')
+      const message = await banner.getByText('The catalog index is still preparing.', { exact: false }).boundingBox()
+      const retry = await banner.getByRole('button', { name: 'Retry search', exact: true }).boundingBox()
+      assert.ok(message && retry && message.width >= width - 90 && retry.y >= message.y + message.height, `mobile failure explanation must remain readable above actions: message ${JSON.stringify(message)}, retry ${JSON.stringify(retry)}`)
     }
     await snapshot('failed-dark')
-    assert.equal(await collections.getByText('No artifacts returned', { exact: true }).count(), 0)
+    // A failed search is not reported as an empty catalog.
+    await discover.getByText('Search results are not complete yet.', { exact: false }).waitFor()
+    assert.equal(await discover.getByText('Nothing matches. Clear the filter to see everything.', { exact: true }).count(), 0)
     mode = 'complete'
-    await collections.getByRole('button', { name: 'Retry search', exact: true }).click()
-    await collections.getByRole('heading', { name: 'Recently updated', exact: true }).waitFor()
+    await banner.getByRole('button', { name: 'Retry search', exact: true }).click()
+    await loadout.waitFor()
     assert.equal(reads, 2, 'real production discovery adapter must retry')
-    assert.equal(await collections.locator('section').count(), 3)
-    const recentCards = collections.locator('section[aria-label="Recently updated"] [data-discover-collection-artifact]')
-    assert.equal(await recentCards.count(), 8)
-    assert.match(await recentCards.first().textContent() ?? '', /via catalog-a/, 'reported source provenance remains available to assistive technology')
-    if (width < 640) {
-      const rail = recentCards.first().locator('..')
-      assert.equal(await rail.evaluate(element => element.scrollWidth > element.clientWidth), true, 'collection should retain a local horizontal scroller')
-      await recentCards.last().focus()
-      assert.equal(await rail.evaluate(element => element.scrollLeft > 0), true, 'last collection artifact remains keyboard reachable through local scrolling')
-      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), width)
-      await rail.evaluate(element => { element.scrollLeft = 0 })
-      const layout = page.getByRole('group', { name: 'Discovery layout' })
-      await layout.getByRole('button', { name: 'Table view', exact: true }).click()
-      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), width, 'phone table mode must keep collection provenance locally contained')
-      await layout.getByRole('button', { name: 'Card view', exact: true }).click()
-      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), width, 'phone card mode must keep collection provenance locally contained')
-    }
-    assert.equal(await collections.locator('section[aria-label="Recently updated"] [data-discover-collection-artifact]').first().getAttribute('data-discover-collection-artifact'), 'catalog-a:agent')
-    assert.equal(await collections.locator('section[aria-label="From connected sources"] [data-discover-collection-artifact]').count(), 2)
-    const loadout = collections.locator('section[aria-label="Loadouts to explore"] [data-discover-collection-artifact]')
-    assert.equal(await loadout.count(), 1)
-    assert.match(await loadout.getAttribute('href') ?? '', /artifactProvider=catalog-b.*artifact=loadout/)
-    assert.doesNotMatch(await collections.innerText(), /Popular This Week|New From Your Team|Pairs With Your Loadouts|Recommendation evidence/)
+    assert.equal(await tiles.count(), artifacts.length)
+    assert.equal(await discover.getByRole('button', { name: 'Retry search', exact: true }).count(), 0)
+    assert.match(await tiles.filter({ hasText: 'Review changes' }).textContent() ?? '', /catalog-a/, 'reported source provenance remains visible on the card')
+    assert.doesNotMatch(await discover.innerText(), /Popular This Week|New From Your Team|Pairs With Your Loadouts|Recommendation evidence/)
+    // Every card, including the last, stays keyboard reachable without page overflow.
+    await tiles.last().focus()
+    assert.equal(await tiles.last().evaluate(element => document.activeElement === element), true)
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), width)
     await loadout.focus()
     assert.equal(await loadout.evaluate(element => document.activeElement === element), true)
     await snapshot('success-dark')
-    // A result cursor must not take Enter away from a focused toolbar control.
-    await page.evaluate(() => { (document.activeElement as HTMLElement | null)?.blur() })
-    await page.keyboard.press('j')
-    const tableView = page.getByRole('group', { name: 'Discovery layout' }).getByRole('button', { name: 'Table view', exact: true })
-    await tableView.focus()
-    await page.keyboard.press('Enter')
-    assert.equal(await tableView.getAttribute('aria-pressed'), 'true')
-    assert.equal(new URL(page.url()).searchParams.has('artifact'), false)
-    const publish = page.getByRole('link', { name: 'Publish artifact', exact: true }).first()
-    await publish.focus()
-    await page.keyboard.press('Enter')
-    await page.waitForURL('**/create/')
-    await page.goBack({ waitUntil: 'networkidle' })
-    await collections.getByRole('heading', { name: 'Recently updated', exact: true }).waitFor()
     await page.evaluate(() => { document.documentElement.classList.remove('dark'); document.documentElement.classList.add('light') })
     await snapshot('success-light')
     // Exercise the production detail adapter rather than the mock Depot shortcut.
     const detailResponse = page.waitForResponse(response => new URL(response.url()).pathname === '/v1/depot/artifacts/detail')
     await loadout.click()
     assert.equal((await detailResponse).status(), 200)
+    const selected = new URL(page.url())
+    assert.equal(selected.searchParams.get('artifactProvider'), 'catalog-b')
+    assert.equal(selected.searchParams.get('artifact'), 'loadout')
+    assert.equal(await loadout.getAttribute('aria-pressed'), 'true')
     const inspection = page.getByRole('dialog')
     await inspection.getByRole('heading', { name: 'Operations loadout', exact: true }).waitFor()
     await inspection.getByText('Source and revision', { exact: true }).click()
     await inspection.getByText('revision-loadout', { exact: false }).first().waitFor()
     await page.keyboard.press('Escape')
     await inspection.waitFor({ state: 'hidden' })
-    const restoredHref = await page.evaluate(() => document.activeElement?.getAttribute('href'))
-    assert.ok(restoredHref, 'closing details restores focus to an artifact link')
-    const restored = new URL(restoredHref, page.url())
-    assert.equal(restored.searchParams.get('artifactProvider'), 'catalog-b')
-    assert.equal(restored.searchParams.get('artifact'), 'loadout')
+    assert.equal(new URL(page.url()).searchParams.has('artifact'), false)
+    assert.equal(await loadout.evaluate(element => document.activeElement === element), true, 'closing details restores focus to the inspected artifact card')
     mode = 'partial'
     await page.reload({ waitUntil: 'networkidle' })
-    await collections.getByRole('heading', { name: 'Loadouts to explore', exact: true }).waitFor()
-    assert.equal(await collections.getByRole('button', { name: 'Retry search', exact: true }).count(), 1)
-    assert.match(await collections.innerText(), /Operations loadout/)
+    await openDiscover()
+    await loadout.waitFor()
+    assert.equal(await discover.getByRole('button', { name: 'Retry search', exact: true }).count(), 1)
+    assert.match(await discover.innerText(), /Operations loadout/)
     await snapshot('partial-dark')
     mode = 'empty'
     await page.reload({ waitUntil: 'networkidle' })
-    await collections.getByText('No artifacts returned', { exact: true }).waitFor()
-    assert.match(await collections.getByRole('link', { name: 'Publish artifact', exact: true }).getAttribute('href') ?? '', /^\/create\/?$/)
-    assert.match(await collections.getByRole('link', { name: 'Review sources', exact: true }).getAttribute('href') ?? '', /^\/settings\/depot\/?$/)
+    await openDiscover()
+    await discover.getByText('Nothing matches. Clear the filter to see everything.', { exact: true }).waitFor()
+    assert.equal(await discover.getByRole('button', { name: 'Retry search', exact: true }).count(), 0)
     await snapshot('empty-dark')
     assert.deepEqual(errors, [])
     await page.close()

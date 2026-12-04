@@ -67,7 +67,7 @@ async function exerciseSnippetReplayThroughUi(page: Page, csrfToken: string, nam
     const seedId = seed.body.execution_id
     assert.equal(typeof seedId, 'string')
     await page.goto('/snippets/', { waitUntil: 'domcontentloaded', timeout: 15_000 })
-    await page.getByLabel('Search snippets', { exact: true }).fill(name)
+    await page.getByLabel('Filter snippets', { exact: true }).fill(name)
     await page.getByText(name, { exact: true }).first().click()
     const history = page.getByRole('region', { name: `Run history for ${name}`, exact: true })
     await history.getByRole('button').filter({ hasText: seedId }).click()
@@ -108,7 +108,7 @@ async function exerciseSnippetReplayThroughUi(page: Page, csrfToken: string, nam
     assert.equal(bytes.toString('utf8'), contents)
     assert.equal(createHash('sha256').update(bytes).digest('hex'), digest)
     await page.reload({ waitUntil: 'domcontentloaded', timeout: 15_000 })
-    await page.getByLabel('Search snippets', { exact: true }).fill(name)
+    await page.getByLabel('Filter snippets', { exact: true }).fill(name)
     await page.getByText(name, { exact: true }).first().click()
     await history.getByRole('button').filter({ hasText: replay.execution_id }).waitFor({ state: 'visible', timeout: 10_000 })
     progress('snippet-native-replay-history-download-reload')

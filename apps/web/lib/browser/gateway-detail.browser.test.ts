@@ -263,11 +263,16 @@ test('gateway detail uses a compact summary and endpoint control in mock preview
   assert.equal(hasHorizontalOverflow, false)
 })
 
-/** Home opens on the live map on desktop; the Overview dashboard is in the sheet behind the dock's Home button. */
-async function openHomeSheet(page: Page) {
+/** Map pages (Home, Discover) open on their live map on desktop; the dock's button for the active space opens the page's sheet. */
+async function openSpaceSheet(page: Page, space: string) {
   if (await page.locator('[data-orbit-sheet]').count()) return
-  await page.getByRole('navigation', { name: 'Spaces' }).getByRole('link', { name: 'Home' }).click()
+  await page.getByRole('navigation', { name: 'Spaces' }).getByRole('link', { name: space, exact: true }).click()
   await page.locator('[data-orbit-sheet]').waitFor()
+}
+
+/** The Overview dashboard is in the sheet behind the dock's Home button. */
+async function openHomeSheet(page: Page) {
+  await openSpaceSheet(page, 'Home')
 }
 
 test('desktop shell exposes the full palette trigger, Settings, and Discover vocabulary', { concurrency: false }, async (t) => {
@@ -278,13 +283,16 @@ test('desktop shell exposes the full palette trigger, Settings, and Discover voc
 
   const page = await browser.newPage({ viewport: { width: 1360, height: 960 } })
   await page.goto(`${baseUrl}/depot/`, { waitUntil: 'networkidle' })
+  await openSpaceSheet(page, 'Catalog')
 
   await assert.doesNotReject(() => page.getByRole('heading', { name: 'Discover', exact: true }).waitFor())
   assert.equal(await page.locator('[data-crumbleaf]').textContent(), 'Discover')
   const paletteTrigger = page.getByRole('button', { name: 'Search and filter' })
   const paletteBox = await paletteTrigger.boundingBox()
   assert.ok(paletteBox && paletteBox.width >= 220, `expected full palette trigger, got ${paletteBox?.width ?? 0}px`)
-  await assert.doesNotReject(() => paletteTrigger.getByText('Search', { exact: true }).waitFor())
+  const paletteLabel = paletteTrigger.locator('[data-search-label]')
+  await assert.doesNotReject(() => paletteLabel.waitFor())
+  assert.match(await paletteLabel.innerText(), /search/i)
 
   await page.getByRole('button', { name: 'Account menu' }).click()
   // The dock carries its own Settings button; this checks the account menu's link.
@@ -299,7 +307,7 @@ test('desktop shell exposes the full palette trigger, Settings, and Discover voc
   const mobilePaletteTrigger = page.getByRole('button', { name: 'Search and filter' })
   const mobilePaletteBox = await mobilePaletteTrigger.boundingBox()
   assert.equal(mobilePaletteBox?.width, 44)
-  assert.equal(await mobilePaletteTrigger.getByText('Search', { exact: true }).isVisible(), false)
+  assert.equal(await mobilePaletteTrigger.locator('[data-search-label]').isVisible(), false)
 })
 
 test('gateway list stays compact without horizontal overflow in mock preview', { concurrency: false }, async (t) => {
@@ -317,7 +325,8 @@ test('gateway list stays compact without horizontal overflow in mock preview', {
   })
   await page.reload({ waitUntil: 'networkidle' })
 
-  const viewControls = page.locator('[data-gateway-hero-controls="1"]')
+  // The view toggle sits in the Servers toolbar.
+  const viewControls = page.locator('[data-gateway-page] .orbit-toolbar')
   assert.equal(await viewControls.getByRole('group', { name: 'Server view' }).count(), 1)
   for (const view of ['List view', 'Card view', 'Table view']) {
     await viewControls.getByRole('button', { name: view, exact: true }).click()
@@ -330,13 +339,16 @@ test('gateway list stays compact without horizontal overflow in mock preview', {
     if (process.env.LABBY_UI_SCREENSHOT_DIR) await page.screenshot({ path: path.join(process.env.LABBY_UI_SCREENSHOT_DIR, `labby-gateway-polish-${theme}.png`) })
   }
 
-  const totalStat = page.locator('[data-gateway-stat="total"]')
-  const toolsStat = page.locator('[data-gateway-stat="tools"]')
-  await assert.doesNotReject(() => totalStat.waitFor())
-  await assert.doesNotReject(() => toolsStat.waitFor())
-  assert.match(await totalStat.innerText(), /^5\s+Total$/i)
-  assert.match(await toolsStat.innerText(), /^24\/39\s+Tools$/i)
-  assert.match(await page.locator('body').innerText(), /Github Server[\s\S]*12/)
+  // The status chips carry the server totals; each row, named by its configured
+  // identifier, carries its exposed / discovered tools.
+  const totalChip = viewControls.getByRole('group', { name: 'Filter' }).getByRole('button', { name: /^All/ })
+  await assert.doesNotReject(() => totalChip.waitFor())
+  assert.match(await totalChip.innerText(), /^All\s*5$/)
+  assert.equal(await totalChip.getAttribute('aria-pressed'), 'true')
+  const githubRow = page.locator('[data-orbit-row="gw-2"]')
+  await assert.doesNotReject(() => githubRow.waitFor())
+  assert.match(await githubRow.innerText(), /github-server/)
+  assert.match(await githubRow.innerText(), /12 \/ 12/)
 
   const hasHorizontalOverflow = await page.evaluate(() => {
     const root = document.documentElement
@@ -352,10 +364,9 @@ test('gateway list stays compact without horizontal overflow in mock preview', {
   if (process.env.LABBY_UI_SCREENSHOT_DIR) await page.screenshot({ path: path.join(process.env.LABBY_UI_SCREENSHOT_DIR, 'labby-gateway-polish-mobile.png') })
   await page.setViewportSize({ width: 1360, height: 960 })
   await page.goto(`${baseUrl}/`, { waitUntil: 'networkidle' })
-  // Home on desktop shows the live map behind a closed sheet, and ?map=fleet its fleet mode.
+  // Home on desktop shows the live gateway map behind a closed sheet; Workspace's Fleet page shows the fleet map.
   await assert.doesNotReject(() => page.locator('[data-orbit-map="gateway"] [data-server]').first().waitFor())
-  await page.getByRole('group', { name: 'Map mode' }).getByRole('button', { name: 'Fleet' }).click()
-  await page.waitForURL(/\?map=fleet/)
+  await page.goto(`${baseUrl}/fleet/`, { waitUntil: 'networkidle' })
   await assert.doesNotReject(() => page.locator('[data-orbit-map="fleet"] [data-device]').first().waitFor())
   await assert.doesNotReject(() => page.locator('[data-orbit-map="fleet"] [data-agent]').first().waitFor())
   if (process.env.LABBY_UI_SCREENSHOT_DIR) await page.screenshot({ path: path.join(process.env.LABBY_UI_SCREENSHOT_DIR, 'labby-fleet-map.png') })
@@ -574,8 +585,8 @@ test('clicking a server name from the gateway list loads its detail page', { con
   await page.evaluate(() => window.localStorage.clear())
   await page.reload({ waitUntil: 'networkidle' })
 
-  const githubRow = page.locator('[data-gwrow="1"]').filter({ hasText: 'Github Server' }).first()
-  await githubRow.getByRole('link', { name: 'Github Server', exact: true }).click()
+  // Each Servers row is one link named for the server's configured identifier and its status.
+  await page.getByRole('table').getByRole('link', { name: /^Open github-server, / }).click()
   await page.waitForURL((url) => url.pathname === '/gateway/' && url.searchParams.get('id') === 'gw-2')
   await assert.doesNotReject(() => page.getByText('12/12').first().waitFor())
   await assert.doesNotReject(() => page.getByRole('tab', { name: /Catalog/ }).waitFor())
@@ -616,38 +627,23 @@ test('compact actions retain labels, responsive targets, and working menus', { c
 
   const page = await browser.newPage({ viewport: { width: 390, height: 844 } })
   await page.goto(`${baseUrl}/library/`, { waitUntil: 'networkidle' })
-  // The mock preview resolves the Library catalog without a network round
-  // trip, so the loading gate cannot be held open here; the compact Refresh
-  // control must still keep a visible label and be operable once loaded.
-  const refresh = page.getByRole('button', { name: 'Refresh', exact: true })
-  await assert.doesNotReject(() => refresh.waitFor())
-  assert.notEqual(await refresh.evaluate((element) => getComputedStyle(element).fontSize), '0px')
-  assert.equal(await refresh.isDisabled(), false)
-
-  const discover = page.locator('[aria-label="Library connection"]').getByRole('link', { name: 'Discover', exact: true })
-  assert.notEqual(await discover.evaluate((element) => getComputedStyle(element).fontSize), '0px')
-  assert.equal(await discover.getAttribute('href'), '/depot')
   const exportButton = page.getByRole('button', { name: 'Export loaded library metadata', exact: true })
+  await assert.doesNotReject(() => exportButton.waitFor())
   const exportBox = await exportButton.boundingBox()
-  assert.ok(exportBox && exportBox.width >= 44 && exportBox.height >= 44, 'mobile export icon retains a 44px touch target')
+  assert.ok(exportBox && exportBox.width >= 44 && exportBox.height >= 44, `mobile export icon retains a 44px touch target, got ${JSON.stringify(exportBox)}`)
 
-  // Phones expose the filter rail from a compact control inside search.
-  const filters = page.getByRole('button', { name: 'Toggle library filters' })
-  await assert.doesNotReject(() => filters.waitFor())
-  const filterBox = await filters.boundingBox()
-  assert.ok(filterBox && filterBox.width >= 24 && filterBox.height >= 24)
-  assert.equal(await filters.getAttribute('aria-expanded'), 'false')
-  await filters.click()
-  assert.equal(await filters.getAttribute('aria-expanded'), 'true')
-  const allArtifacts = page.getByRole('button', { name: /^All artifacts/i }).first()
+  // Phones keep the kind filter chips inline in the toolbar, labelled and operable.
+  const allArtifacts = page.locator('[data-library-page] .orbit-toolbar').getByRole('group', { name: 'Filter' }).getByRole('button', { name: /^All/ })
   await assert.doesNotReject(() => allArtifacts.waitFor())
   assert.notEqual(await allArtifacts.evaluate((element) => getComputedStyle(element).fontSize), '0px')
   assert.equal(await allArtifacts.getAttribute('aria-pressed'), 'true')
-  await filters.click()
-  assert.equal(await filters.getAttribute('aria-expanded'), 'false')
+  const chipBox = await allArtifacts.boundingBox()
+  assert.ok(chipBox && chipBox.width >= 24 && chipBox.height >= 24, `expected an operable kind chip, got ${JSON.stringify(chipBox)}`)
 
-  const textOnly = page.getByRole('navigation', { name: 'Library sections', exact: true }).getByRole('link', { name: /^Artifacts/ })
+  // The sheet's page pills are text-only links and keep a visible label.
+  const textOnly = page.getByRole('navigation', { name: 'Catalog pages', exact: true }).getByRole('link', { name: 'Artifacts', exact: true })
   assert.notEqual(await textOnly.evaluate((element) => getComputedStyle(element).fontSize), '0px')
+  assert.equal(await textOnly.getAttribute('aria-current'), 'page')
 
   await page.goto(`${baseUrl}/create/`, { waitUntil: 'networkidle' })
   // The kind picker keeps its visible label on every viewport, so it is not icon-led;
@@ -666,28 +662,6 @@ test('compact actions retain labels, responsive targets, and working menus', { c
   assert.ok(pickerStyle.width >= 44 && pickerStyle.height >= 24, `expected a labeled compact kind picker with at least 24px target height, got ${pickerStyle.width}x${pickerStyle.height}`)
   await artifactKindPicker.click()
   await assert.doesNotReject(() => page.getByRole('menu').waitFor())
-})
-
-test('Library follows responsive view defaults', { concurrency: false }, async (t) => {
-  await startPreviewServer()
-
-  const browser = await chromium.launch({ headless: true })
-  t.after(async () => { await browser.close() })
-
-  const page = await browser.newPage({ viewport: { width: 1500, height: 800 } })
-  await page.goto(`${baseUrl}/library/`, { waitUntil: 'networkidle' })
-  await assert.doesNotReject(() => page.locator('table').waitFor())
-
-  await page.setViewportSize({ width: 390, height: 844 })
-  await assert.doesNotReject(() => page.locator('table').waitFor({ state: 'detached' }))
-  await page.setViewportSize({ width: 1500, height: 800 })
-  await assert.doesNotReject(() => page.locator('table').waitFor())
-  await page.getByRole('button', { name: 'List view', exact: true }).click()
-  await page.reload({ waitUntil: 'networkidle' })
-  await assert.doesNotReject(() => page.locator('table').waitFor({ state: 'detached' }))
-  assert.equal(await page.getByRole('button', { name: 'List view', exact: true }).getAttribute('aria-pressed'), 'true')
-  await page.setViewportSize({ width: 390, height: 844 })
-  assert.equal(await page.getByRole('button', { name: 'List view', exact: true }).getAttribute('aria-pressed'), 'true')
 })
 
 test('Docs labels historical records and preserves current-document status', { concurrency: false }, async (t) => {
@@ -814,18 +788,22 @@ test('server list, card, and table choices persist on phone and tablet', { concu
   for (const width of [390, 768]) {
     const page = await browser.newPage({ viewport: { width, height: 844 } })
     await page.goto(`${baseUrl}/gateways/`, { waitUntil: 'networkidle' })
-    for (const [label, section] of [
-      ['List view', 'Server inventory cards'],
-      ['Card view', 'Server inventory cards'],
-      ['Table view', 'Server inventory'],
-    ] as const) {
+    for (const label of ['List view', 'Card view', 'Table view'] as const) {
       await page.getByRole('group', { name: 'Server view' }).getByRole('button', { name: label }).click()
       await page.reload({ waitUntil: 'networkidle' })
       assert.equal(await page.getByRole('button', { name: label, exact: true }).getAttribute('aria-pressed'), 'true', `${width}px ${label} did not persist`)
-      await page.getByRole('region', { name: section, exact: true }).waitFor({ state: 'visible' })
-      assert.ok(await page.getByRole('region', { name: section, exact: true }).count() > 0)
-      if (label === 'Card view') await page.getByRole('region', { name: section }).getByRole('link', { name: 'Open', exact: true }).first().waitFor()
-      if (label === 'List view') assert.equal(await page.getByRole('region', { name: section }).getByRole('link', { name: 'Open', exact: true }).count(), 0)
+      if (label === 'Table view') {
+        // Table view is the Servers grid table: one row per server.
+        const table = page.getByRole('table')
+        await table.waitFor({ state: 'visible' })
+        assert.ok(await table.locator('[data-orbit-row]').count() > 0)
+        assert.equal(await page.getByRole('region', { name: 'Server inventory cards', exact: true }).count(), 0)
+        continue
+      }
+      const section = page.getByRole('region', { name: 'Server inventory cards', exact: true })
+      await section.waitFor({ state: 'visible' })
+      if (label === 'Card view') await section.getByRole('link', { name: 'Open', exact: true }).first().waitFor()
+      if (label === 'List view') assert.equal(await section.getByRole('link', { name: 'Open', exact: true }).count(), 0)
     }
     await page.close()
   }
@@ -903,7 +881,7 @@ test('gateway list row action disable flow opens and completes successfully', { 
   })
   await page.reload({ waitUntil: 'networkidle' })
 
-  const githubRow = page.locator('[data-gwrow="1"]').filter({ has: page.getByText('Github Server') }).first()
+  const githubRow = page.locator('[data-orbit-row]').filter({ hasText: 'github-server' }).first()
   await githubRow.getByRole('button', { name: 'More actions', exact: true }).click()
   await page.getByRole('menuitem', { name: 'Disable server', exact: true }).click()
   await assert.doesNotReject(() => page.getByText('Disable server?').waitFor())
@@ -1349,31 +1327,6 @@ test('Overview pointer drag reorders both directions within lanes and persists a
 })
 
 
-test('Discovery table labels align with rows and remain usable on phones', { concurrency: false }, async (t) => {
-  await startPreviewServer()
-  const browser = await chromium.launch({ headless: true })
-  t.after(async () => { await browser.close() })
-  const page = await browser.newPage({ viewport: { width: 1500, height: 900 } })
-  await page.goto(`${baseUrl}/depot/`, { waitUntil: 'networkidle' })
-  await page.getByRole('group', { name: 'Discovery layout' }).getByRole('button', { name: 'Table view' }).click()
-  const row = page.locator('[data-discover-result]').first()
-  await row.waitFor()
-  const columns = await row.evaluate((element) => {
-    const header = element.parentElement!.previousElementSibling!
-    const headers = [...header.children].filter(child => child.textContent?.trim())
-    const cells = [...element.querySelector('a')!.children].filter(child => !child.classList.contains('sr-only')).slice(1)
-    return headers.map((head, index) => ({ label: head.textContent, head: head.getBoundingClientRect().x, cell: cells[index].getBoundingClientRect().x }))
-  })
-  for (const column of columns) assert.ok(Math.abs(column.head - column.cell) <= 1, JSON.stringify(column))
-  await page.setViewportSize({ width: 390, height: 844 })
-  assert.equal(await page.getByRole('button', { name: 'Table view', exact: true }).getAttribute('aria-pressed'), 'true')
-  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1))
-  await page.getByRole('button', { name: 'Card view', exact: true }).click()
-  await page.reload({ waitUntil: 'networkidle' })
-  assert.equal(await page.getByRole('button', { name: 'Card view', exact: true }).getAttribute('aria-pressed'), 'true')
-})
-
-
 test('Overview repacks the same page across breakpoints and growing replacement content', { concurrency: false }, async (t) => {
   await startPreviewServer()
   const browser = await chromium.launch({ headless: true })
@@ -1420,26 +1373,24 @@ test('phone table has operable targets and ordered table relationships', { concu
   const page = await browser.newPage({ viewport: { width: 390, height: 844 }, hasTouch: true })
   await page.goto(`${baseUrl}/gateways/`, { waitUntil: 'networkidle' })
   await page.getByRole('button', { name: 'Table view', exact: true }).click()
-  const table = page.getByRole('table', { name: 'Server inventory' })
+  const table = page.getByRole('table')
   await table.waitFor()
-  const row = table.locator('[data-gwrow]').first()
-  const select = row.getByRole('checkbox')
-  for (const target of [select, row.getByRole('button', { name: 'More actions', exact: true }), row.getByRole('link', { name: /View logs for/ }), table.getByRole('button', { name: 'Reorder exposed column' })]) {
+  const row = table.locator('[data-orbit-row]').first()
+  const more = row.getByRole('button', { name: 'More actions', exact: true })
+  for (const target of [more, row.getByRole('link', { name: /View logs for/ })]) {
     const rect = await target.boundingBox()
     assert.ok(rect && rect.width >= 44 && rect.height >= 44, JSON.stringify(rect))
   }
-  await select.tap()
-  assert.equal(await select.getAttribute('aria-checked'), 'true')
-  await row.getByRole('button', { name: 'More actions', exact: true }).tap()
-  await page.getByRole('menuitem', { name: 'Expand runtime details' }).waitFor()
+  await more.tap()
+  await page.getByRole('menuitem', { name: 'View details' }).waitFor()
   await page.keyboard.press('Escape')
-  const reorder = table.getByRole('button', { name: 'Reorder exposed column' })
-  await reorder.focus()
-  await page.keyboard.press('ArrowRight')
-  const headers = await table.getByRole('columnheader').allTextContents()
-  assert.ok(headers.findIndex(value => value.includes('Endpoint')) < headers.findIndex(value => value.includes('Exposed')))
-  const cells = await row.getByRole('cell').evaluateAll(cells => cells.map(cell => cell.getAttribute('aria-colindex')))
-  assert.deepEqual(cells, headers.map((_, index) => String(index + 1)))
+  await page.getByRole('menu').waitFor({ state: 'hidden' })
+  // Each column header sits over the cell it labels, in order.
+  const headers = table.getByRole('columnheader')
+  assert.deepEqual(await headers.allTextContents(), ['Server', 'Transport', 'Status', 'Tools', 'Calls 1h', 'p50', 'Up'])
+  const headerX = await headers.evaluateAll(cells => cells.map(cell => Math.round(cell.getBoundingClientRect().x)))
+  const cellX = await row.getByRole('cell').evaluateAll(cells => cells.map(cell => Math.round(cell.getBoundingClientRect().x)))
+  for (const [index, x] of headerX.entries()) assert.ok(Math.abs(cellX[index] - x) <= 1, `column ${index} header at ${x}px, cell at ${cellX[index]}px`)
   assert.match(await table.ariaSnapshot(), /columnheader/)
 })
 
