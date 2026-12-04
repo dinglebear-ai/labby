@@ -24,7 +24,7 @@ const SQLITE_POOL_SIZE: usize = 4;
 // Bound admitted operations, including active workers and async waiters.
 // Saturation returns the existing storage error instead of growing a queue.
 const SQLITE_PENDING_LIMIT: usize = 64;
-const SCHEMA_VERSION: i64 = 3;
+const SCHEMA_VERSION: i64 = 4;
 /// Max rows deleted per `DELETE` statement in `prune_older_than`'s batching
 /// loop, so a large prune backlog doesn't hold the writer lock in one shot.
 const PRUNE_BATCH_SIZE: i64 = 5_000;
@@ -104,8 +104,8 @@ impl UsageStore {
             conn.execute(
                 "INSERT INTO upstream_calls (
                     ts_unix, upstream_name, tool_name, capability, operation,
-                    subject_scoped, actor, outcome, elapsed_ms, response_bytes, inbound_actor,actor_kind,surface,client_name,client_version,agent_id,task_id,harness_id,upstream_subject_tag
-                 ) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19)",
+                    subject_scoped, actor, outcome, elapsed_ms, response_bytes, inbound_actor,actor_kind,surface,client_name,client_version,agent_id,task_id,harness_id,upstream_subject_tag,network_origin,authorized_client_id
+                 ) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21)",
                 params![
                     record.ts_unix,
                     record.upstream_name,
@@ -126,7 +126,8 @@ impl UsageStore {
                     attribution.task_id,
                     attribution.harness_id,
                     attribution.upstream_subject_tag,
-
+                    attribution.network_origin,
+                    attribution.authorized_client_id,
                 ],
             )
             .map_err(sqlite_error)?;
@@ -336,7 +337,9 @@ fn open_connection(path: &Path) -> Result<Connection, ToolError> {
     .map_err(sqlite_error)?;
     conn.execute_batch("BEGIN IMMEDIATE;")
         .map_err(sqlite_error)?;
-    if let Err(error) = migrate_v2(&conn).and_then(|()| migrate_v3(&conn)) {
+    if let Err(error) = migrate_v2(&conn)
+        .and_then(|()| migrate_v3(&conn))
+        .and_then(|()| migrate_v4(&conn)) {
         drop(conn.execute_batch("ROLLBACK;"));
         return Err(error);
     }
@@ -410,9 +413,39 @@ fn migrate_v3(conn: &Connection) -> Result<(), ToolError> {
     }
     Ok(())
 }
+/// v4: per-call network origin and verified OAuth client, for the client
+/// breakdown in `gateway.usage.metrics`.
+fn migrate_v4(conn: &Connection) -> Result<(), ToolError> {
+    let mut statement = conn
+        .prepare("PRAGMA table_info(upstream_calls)")
+        .map_err(sqlite_error)?;
+    let columns = statement
+        .query_map([], |row| row.get::<_, String>(1))
+        .map_err(sqlite_error)?
+        .collect::<rusqlite::Result<std::collections::HashSet<_>>>()
+        .map_err(sqlite_error)?;
+    drop(statement);
+    for (name, limit) in [("network_origin", 64), ("authorized_client_id", 512)] {
+        if !columns.contains(name) {
+            conn.execute_batch(&format!("ALTER TABLE upstream_calls ADD COLUMN {name} TEXT CHECK({name} IS NULL OR length({name})<={limit});")).map_err(sqlite_error)?;
+        }
+    }
+    Ok(())
+}
+
 fn read_attribution(
     row: &rusqlite::Row<'_>,
     start: usize,
+) -> rusqlite::Result<Option<labby_runtime::usage_actor::UsageAttribution>> {
+    read_attribution_columns(row, start, false)
+}
+
+/// `with_origin` reads `network_origin` and `authorized_client_id` from the two
+/// columns after the nine base attribution columns.
+fn read_attribution_columns(
+    row: &rusqlite::Row<'_>,
+    start: usize,
+    with_origin: bool,
 ) -> rusqlite::Result<Option<labby_runtime::usage_actor::UsageAttribution>> {
     let value = labby_runtime::usage_actor::UsageAttribution {
         inbound_actor: row.get(start)?,
@@ -424,6 +457,8 @@ fn read_attribution(
         task_id: row.get(start + 6)?,
         harness_id: row.get(start + 7)?,
         upstream_subject_tag: row.get(start + 8)?,
+        network_origin: if with_origin { row.get(start + 9)? } else { None },
+        authorized_client_id: if with_origin { row.get(start + 10)? } else { None },
     };
     Ok((value != Default::default()).then_some(value))
 }
@@ -948,7 +983,7 @@ impl UsageStore {
             let mut stmt = conn
                 .prepare(&format!(
                     "SELECT id, ts_unix, upstream_name, tool_name, capability, operation, \
-                     subject_scoped, actor, outcome, elapsed_ms, response_bytes, inbound_actor,actor_kind,surface,client_name,client_version,agent_id,task_id,harness_id,upstream_subject_tag \
+                     subject_scoped, actor, outcome, elapsed_ms, response_bytes, inbound_actor,actor_kind,surface,client_name,client_version,agent_id,task_id,harness_id,upstream_subject_tag,network_origin,authorized_client_id \
                      FROM upstream_calls {page_where} \
                      ORDER BY ts_unix DESC, id DESC LIMIT ?{}",
                     bind.len()
@@ -968,7 +1003,7 @@ impl UsageStore {
                         outcome: row.get(8)?,
                         elapsed_ms: row.get(9)?,
                         response_bytes: row.get(10)?,
-                        attribution: read_attribution(row, 11)?,
+                        attribution: read_attribution_columns(row, 11, true)?,
                     })
                 })
                 .map_err(sqlite_error)?
@@ -1301,8 +1336,77 @@ mod tests {
                 })
                 .await
                 .unwrap();
-            assert_eq!(version, 3);
+            assert_eq!(version, super::SCHEMA_VERSION);
         }
+    }
+
+    #[tokio::test]
+    async fn migrate_v4_adds_origin_columns_to_a_v3_database() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("v3.db");
+        let connection = rusqlite::Connection::open(&path).unwrap();
+        connection.execute_batch("PRAGMA user_version=3;
+            CREATE TABLE upstream_calls(id INTEGER PRIMARY KEY AUTOINCREMENT,ts_unix INTEGER NOT NULL,upstream_name TEXT NOT NULL,tool_name TEXT NOT NULL,capability TEXT NOT NULL DEFAULT 'tools',operation TEXT NOT NULL DEFAULT 'tool.call',subject_scoped INTEGER NOT NULL DEFAULT 0,actor TEXT NOT NULL DEFAULT 'unattributed',outcome TEXT NOT NULL,elapsed_ms INTEGER NOT NULL,response_bytes INTEGER,inbound_actor TEXT,actor_kind TEXT,surface TEXT,client_name TEXT,client_version TEXT,agent_id TEXT,task_id TEXT,harness_id TEXT,upstream_subject_tag TEXT);
+            INSERT INTO upstream_calls(ts_unix,upstream_name,tool_name,actor,outcome,elapsed_ms) VALUES(100,'server','tool','legacy','ok',7);").unwrap();
+        drop(connection);
+        let store = UsageStore::open(path).await.unwrap();
+        let (columns, version) = store
+            .with_conn(|connection| {
+                let mut statement = connection
+                    .prepare("PRAGMA table_info(upstream_calls)")
+                    .map_err(super::sqlite_error)?;
+                let columns = statement
+                    .query_map([], |row| row.get::<_, String>(1))
+                    .map_err(super::sqlite_error)?
+                    .collect::<rusqlite::Result<Vec<_>>>()
+                    .map_err(super::sqlite_error)?;
+                let version = connection
+                    .pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))
+                    .map_err(super::sqlite_error)?;
+                Ok((columns, version))
+            })
+            .await
+            .unwrap();
+        assert!(columns.iter().any(|c| c == "network_origin"));
+        assert!(columns.iter().any(|c| c == "authorized_client_id"));
+        assert_eq!(version, 4);
+    }
+
+    #[tokio::test]
+    async fn record_call_persists_network_origin_and_authorized_client() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = UsageStore::open(dir.path().join("usage.db")).await.unwrap();
+        let mut record = sample_record(1_000);
+        record.attribution = Some(labby_runtime::usage_actor::UsageAttribution {
+            inbound_actor: Some("sub:a".into()),
+            client_name: Some("claude-code".into()),
+            network_origin: Some("100.64.0.7".into()),
+            authorized_client_id: Some("oauth-client".into()),
+            ..Default::default()
+        });
+        store.record_call(record).await.unwrap();
+        let (rows, _, _) = store
+            .list_calls(super::super::query::UsageCallsQuery {
+                limit: 10,
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        let attribution = rows[0].attribution.as_ref().unwrap();
+        assert_eq!(attribution.network_origin.as_deref(), Some("100.64.0.7"));
+        assert_eq!(attribution.authorized_client_id.as_deref(), Some("oauth-client"));
+    }
+
+    #[tokio::test]
+    async fn oversized_network_origin_is_rejected_by_the_check_constraint() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = UsageStore::open(dir.path().join("usage.db")).await.unwrap();
+        let mut record = sample_record(1_000);
+        record.attribution = Some(labby_runtime::usage_actor::UsageAttribution {
+            network_origin: Some("x".repeat(65)),
+            ..Default::default()
+        });
+        assert!(store.record_call(record).await.is_err());
     }
 
     #[tokio::test]

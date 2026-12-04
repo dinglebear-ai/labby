@@ -277,7 +277,10 @@ place; legacy rows can lack attribution. The current writer deliberately leaves
 `upstream_subject_tag` null: OAuth credential subject is not inbound actor
 identity. Client labels are bounded self-reported MCP metadata, not authenticated
 identity. Metrics and call queries also support client-name/version and Agent
-filters. See `usage/store.rs`, `usage/query.rs`, and
+filters. Schema version 4 adds nullable `network_origin` (client IP as text,
+or `local`; at most 64 bytes) and `authorized_client_id` (the verified OAuth
+`azp`). A binary built before version 4 refuses a version 4 database, so back
+up `usage.db` before upgrading if a rollback is possible. See `usage/store.rs`, `usage/query.rs`, and
 `labby-runtime/src/usage_actor.rs`. `response_bytes` is present for complete
 responses and remains null for outcomes without one.
 
