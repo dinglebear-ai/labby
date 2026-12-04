@@ -13,25 +13,27 @@ import {
   MonitorSmartphone,
   SearchCode,
   GitBranch,
+  LibraryBig,
   type LucideIcon,
 } from 'lucide-react'
 
 /**
- * Unified Labby information architecture. Labby owns Discover,
- * Create, and Library; Loadouts and Snippets are Library tabs rather than
- * parallel sidebar products. Workspace collects the agent-facing execution
- * surfaces. Logs and distributed request traces live in a dedicated
- * Observability section so operational investigation is visually distinct
- * from control-plane configuration.
+ * Unified Labby information architecture, grouped into the five Orbit spaces
+ * the dock shows. Labby owns Discover, Create, and Library; Loadouts and
+ * Snippets are Library tabs rather than parallel products. Workspace collects
+ * the agent-facing execution surfaces, and Observe keeps operational
+ * investigation apart from control-plane configuration.
  */
 
+export type SpaceId = 'home' | 'gateway' | 'catalog' | 'workspace' | 'observe'
+
 export type ConsoleNavItem = {
-  /** Stable key — also the persistence identity for pinning and reordering. */
+  /** Stable key for the destination. */
   id: string
   label: string
   href: string
   icon: LucideIcon
-  /** Accelerator shown on hover and bound as ⌘/Ctrl+N. */
+  /** Accelerator of the item's flat position; only the legacy sidebar reads it. */
   kbd: string
   tooltip: string
   /** Sub-label rendered under the label while the item is the active route. */
@@ -40,30 +42,48 @@ export type ConsoleNavItem = {
   capability?: string
 }
 
+export type ConsoleSpace = {
+  id: SpaceId
+  label: string
+  icon: LucideIcon
+  /** Bound as ⌘/Ctrl+key; fixed per space, so a hidden space leaves a gap. */
+  key: '1' | '2' | '3' | '4' | '5'
+  items: ConsoleNavItem[]
+}
+
 export type ConsoleNavSection = {
   id: string
   label: string
   items: ConsoleNavItem[]
 }
 
-/** Raw item data, before the ⌘N accelerator is attached. */
 type ConsoleNavItemSource = Omit<ConsoleNavItem, 'kbd' | 'tooltip'> & {
   /** Text appended after the label in the tooltip, e.g. "upstream MCP servers". */
   tooltipDetail?: string
 }
 
-type ConsoleNavSectionSource = {
-  id: string
-  label: string
+type ConsoleSpaceSource = Omit<ConsoleSpace, 'items'> & {
   items: ConsoleNavItemSource[]
+  /** Routes without a dock pill that still belong to this space. */
+  alsoResolves: string[]
 }
 
-const CONSOLE_NAV_SOURCE: ConsoleNavSectionSource[] = [
+const CONSOLE_SPACE_SOURCE: ConsoleSpaceSource[] = [
   {
-    id: 'Control Plane',
-    label: 'Control Plane',
+    id: 'home',
+    label: 'Home',
+    icon: LayoutDashboard,
+    key: '1',
+    alsoResolves: [],
+    items: [{ id: 'Overview', label: 'Overview', href: '/', icon: LayoutDashboard, capability: 'scope.read' }],
+  },
+  {
+    id: 'gateway',
+    label: 'Gateway',
+    icon: Cable,
+    key: '2',
+    alsoResolves: ['/gateway', '/tools'],
     items: [
-      { id: 'Overview', label: 'Overview', href: '/', icon: LayoutDashboard, capability: 'scope.read' },
       {
         id: 'Gateway',
         label: 'Gateway',
@@ -83,38 +103,11 @@ const CONSOLE_NAV_SOURCE: ConsoleNavSectionSource[] = [
     ],
   },
   {
-    id: 'Observability',
-    label: 'Observability',
-    items: [
-      {
-        id: 'Activity',
-        label: 'Activity',
-        href: '/usage',
-        icon: Activity,
-        tooltipDetail: 'calls, latency, cost and throughput',
-        capability: 'audit.read',
-      },
-      {
-        id: 'Logs',
-        label: 'Logs',
-        href: '/logs',
-        icon: Logs,
-        tooltipDetail: 'live control-plane and upstream events',
-        capability: 'platform.manage',
-      },
-      {
-        id: 'Traces',
-        label: 'Traces',
-        href: '/traces',
-        icon: GitBranch,
-        tooltipDetail: 'correlated request flows',
-        capability: 'audit.read',
-      },
-    ],
-  },
-  {
-    id: 'Depot',
-    label: 'Labby',
+    id: 'catalog',
+    label: 'Catalog',
+    icon: LibraryBig,
+    key: '3',
+    alsoResolves: ['/skills', '/loadouts', '/snippets'],
     items: [
       {
         id: 'Discover',
@@ -151,8 +144,11 @@ const CONSOLE_NAV_SOURCE: ConsoleNavSectionSource[] = [
     ],
   },
   {
-    id: 'Workspace',
+    id: 'workspace',
     label: 'Workspace',
+    icon: Bot,
+    key: '4',
+    alsoResolves: ['/projects'],
     items: [
       { id: 'Agents', label: 'Agents', href: '/agents', icon: Bot, capability: 'scope.operate' },
       { id: 'Tasks', label: 'Tasks', href: '/tasks', icon: Clock3, capability: 'scope.operate' },
@@ -160,23 +156,49 @@ const CONSOLE_NAV_SOURCE: ConsoleNavSectionSource[] = [
       { id: 'Stash', label: 'Stash', href: '/stash', icon: Archive, capability: 'scope.read' },
     ],
   },
+  {
+    id: 'observe',
+    label: 'Observe',
+    icon: Activity,
+    key: '5',
+    alsoResolves: [],
+    items: [
+      {
+        id: 'Activity',
+        label: 'Activity',
+        href: '/usage',
+        icon: Activity,
+        tooltipDetail: 'calls, latency, cost and throughput',
+        capability: 'audit.read',
+      },
+      {
+        id: 'Logs',
+        label: 'Logs',
+        href: '/logs',
+        icon: Logs,
+        tooltipDetail: 'live control-plane and upstream events',
+        capability: 'platform.manage',
+      },
+      {
+        id: 'Traces',
+        label: 'Traces',
+        href: '/traces',
+        icon: GitBranch,
+        tooltipDetail: 'correlated request flows',
+        capability: 'audit.read',
+      },
+    ],
+  },
 ]
 
-// The ⌘/Ctrl+N handler in console-sidebar.tsx binds N to the Nth item of
-// `consoleNavSections.flatMap(section => section.items)`, in section order.
-// The accelerator shown here is derived from that same flattened position
-// instead of being typed per item, so the two can never drift apart again —
-// they previously did: Loadouts was inserted into Control Plane without
-// renumbering anything after it, leaving Tools and Loadouts both labelled
-// ⌘3, and Usage/Traces both labelled ⌘6, none of which matched what the
-// handler actually bound.
 let flatIndex = 0
-export const consoleNavSections: ConsoleNavSection[] = CONSOLE_NAV_SOURCE.map((section) => ({
-  id: section.id,
-  label: section.label,
-  items: section.items.map((item) => {
+export const consoleSpaces: ConsoleSpace[] = CONSOLE_SPACE_SOURCE.map((space) => ({
+  id: space.id,
+  label: space.label,
+  icon: space.icon,
+  key: space.key,
+  items: space.items.map((item) => {
     flatIndex += 1
-    const kbd = `⌘${flatIndex}`
     return {
       id: item.id,
       label: item.label,
@@ -184,32 +206,51 @@ export const consoleNavSections: ConsoleNavSection[] = CONSOLE_NAV_SOURCE.map((s
       icon: item.icon,
       capability: item.capability,
       contextLine: item.contextLine,
-      kbd,
-      tooltip: item.tooltipDetail
-        ? `${item.label} — ${kbd} · ${item.tooltipDetail}`
-        : `${item.label} — ${kbd}`,
+      kbd: `⌘${flatIndex}`,
+      tooltip: item.tooltipDetail ? `${item.label} · ${item.tooltipDetail}` : item.label,
     }
   }),
 }))
 
-export const consoleNavItems: ConsoleNavItem[] = consoleNavSections.flatMap(
-  (section) => section.items,
-)
+export const consoleNavItems: ConsoleNavItem[] = consoleSpaces.flatMap((space) => space.items)
 
+/** Legacy section view for the sidebar, removed together with it. */
+export const consoleNavSections: ConsoleNavSection[] = consoleSpaces.map((space) => ({
+  id: space.id,
+  label: space.label,
+  items: space.items,
+}))
+
+/** Legacy filtered sections for the sidebar, removed together with it. */
 export function capabilityAwareNavSections(capabilities: readonly string[], stashSupported = true): ConsoleNavSection[] {
+  return visibleSpaces(capabilities, stashSupported, false).map((space) => ({ id: space.id, label: space.label, items: space.items }))
+}
+
+/**
+ * Spaces the caller may open. Mock data shows everything unfiltered, as the
+ * browser tests and design previews rely on; otherwise denied items drop out
+ * first and then any space left empty. Each space keeps its own fixed key.
+ */
+export function visibleSpaces(capabilities: readonly string[], stashSupported: boolean, mock: boolean): ConsoleSpace[] {
+  if (mock) return consoleSpaces
   const allowed = new Set(capabilities)
-  let flatIndex = 0
-  return consoleNavSections
-    .map((section) => ({ ...section, items: section.items.filter((item) => (item.id !== 'Stash' || stashSupported) && (!item.capability || allowed.has(item.capability))) }))
-    .filter((section) => section.items.length > 0)
-    .map((section) => ({
-      ...section,
-      items: section.items.map((item) => {
-        flatIndex += 1
-        const kbd = `⌘${flatIndex}`
-        return { ...item, kbd, tooltip: item.tooltip.replace(item.kbd, kbd) }
-      }),
+  return consoleSpaces
+    .map((space) => ({
+      ...space,
+      items: space.items.filter((item) => (item.id !== 'Stash' || stashSupported) && (!item.capability || allowed.has(item.capability))),
     }))
+    .filter((space) => space.items.length > 0)
+}
+
+/** Space a route belongs to; `null` for Settings, Docs and the design system. */
+export function spaceForPath(pathname: string): SpaceId | null {
+  for (const space of consoleSpaces) {
+    if (space.items.some((item) => isNavItemActive(item.href, pathname))) return space.id
+  }
+  for (const space of CONSOLE_SPACE_SOURCE) {
+    if (space.alsoResolves.some((prefix) => pathname === prefix || pathname.startsWith(`${prefix}/`))) return space.id
+  }
+  return null
 }
 
 /**
@@ -252,13 +293,6 @@ export function capabilityForPath(pathname: string): string | null | undefined {
   const item = consoleNavItems.find((candidate) => isNavItemActive(candidate.href, pathname))
   if (item) return item.capability ?? null
   return undefined
-}
-
-/** Section id a given item belongs to — used by the pin affordance's label. */
-export function sectionOf(itemId: string): string | undefined {
-  return consoleNavSections.find((section) =>
-    section.items.some((item) => item.id === itemId),
-  )?.id
 }
 
 export function isNavItemActive(href: string, pathname: string): boolean {
