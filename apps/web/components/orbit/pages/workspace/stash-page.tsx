@@ -1,22 +1,22 @@
 'use client'
 
 import { useCallback, useEffect, useRef, useState, useMemo } from 'react'
-import { Copy, Download, File, FileArchive, FileCode2, FileJson, FileText, MoreHorizontal, Image, Inbox, Pencil, RefreshCw, Search, Trash2, Upload, X } from 'lucide-react'
+import { Copy, Download, File, FileArchive, FileCode2, FileJson, FileText, MoreHorizontal, Image, Inbox, Pencil, RefreshCw, Trash2, Upload, X } from 'lucide-react'
 
-import { useCollectionView } from '@/hooks/use-collection-view'
+import { AppHeader } from '@/components/app-header'
 import { ActionConfirmationDialog } from '@/components/action-confirmation-dialog'
-import { CollectionViewToggle, type CollectionViewMode } from '@/components/console/collection-view-toggle'
-import { ConsoleHero } from '@/components/console/console-hero'
-import { DashboardPanel } from '@/components/dashboard/panel'
+import { OrbitBanner, OrbitButton, OrbitCellName, OrbitPageHead, OrbitToolbar } from '@/components/orbit/orbit-page'
 import { Button } from '@/components/ui/button'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog'
 import * as api from '@/lib/stash/client'
 import { STASH_WORKSPACE_UNSUPPORTED, StashError } from '@/lib/stash/client'
 import type { StashFile, StashGrant, StashStats, StashFolder } from '@/lib/stash/types'
-import { acceptGeneration, acceptGrantPage, acceptRecipientSearch, copyUri, mergeFiles, mergeGrants, selectedRecipientId, stashFileKind, type StashFileKind } from '@/lib/stash/view-state'
+import { acceptGeneration, acceptGrantPage, acceptRecipientSearch, copyUri, mergeFiles, mergeGrants, selectedRecipientId } from '@/lib/stash/view-state'
 
-type ViewMode = CollectionViewMode
+type StashChip = 'all' | 'shared'
+type SortKey = 'name' | 'size' | 'added'
+const COLUMNS = '1.8fr .7fr 1fr .8fr 40px'
 type UploadState = { folder?: string; id: string; file: globalThis.File; status: 'pending' | 'uploading' | 'failed' | 'complete' | 'canceled'; abort?: AbortController; detail?: string }
 const MAX_QUEUED_UPLOADS = 8
 const UPLOAD_WORKERS = 2
@@ -56,7 +56,7 @@ function saveBlob(blob: Blob, filename: string) {
 
 function fileIcon(name: string) {
   const ext = name.split('.').pop()?.toLowerCase()
-  if (['png', 'jpg', 'jpeg', 'gif', 'webp', 'svg', 'avif', 'heic'].includes(ext || '')) return <Image aria-hidden="true"/>
+  if (['png', 'jpg', 'jpeg', 'gif', 'webp', 'svg', 'avif', 'heic'].includes(ext || '')) return <Image />
   if (ext === 'json') return <FileJson />
   if (['md', 'txt', 'log'].includes(ext || '')) return <FileText />
   if (['zip', 'gz', 'tar', '7z'].includes(ext || '')) return <FileArchive />
@@ -64,7 +64,21 @@ function fileIcon(name: string) {
   return <File />
 }
 
-export function StashPageContent() {
+function addedLabel(seconds: number) {
+  const minutes = Math.round((Date.now() - seconds * 1000) / 60_000)
+  if (minutes < 1) return 'just now'
+  if (minutes < 60) return `${minutes} min ago`
+  if (minutes < 1440) return `${Math.round(minutes / 60)} h ago`
+  if (minutes < 10080) return `${Math.round(minutes / 1440)} d ago`
+  return new Date(seconds * 1000).toLocaleDateString(undefined, { month: 'short', day: 'numeric' })
+}
+
+/**
+ * The prototype's Workspace › Stash table: files with size, access and age,
+ * an Upload action, folder controls and a drop target. The service reports
+ * no saver or per-file share count, so Access shows ownership instead.
+ */
+export function StashPage() {
   const [files, setFiles] = useState<StashFile[]>([])
   const [stats, setStats] = useState<StashStats>()
   const [loading, setLoading] = useState(true)
@@ -79,14 +93,13 @@ export function StashPageContent() {
   const [loadingFolders, setLoadingFolders] = useState(false)
   const [nextCursor, setNextCursor] = useState<string | null>(null)
   const [loadingMore, setLoadingMore] = useState(false)
-  const [view, selectView] = useCollectionView('labby.stash.layout')
-  const [kind, setKind] = useState<StashFileKind | 'All'>('All')
-  const [sort, setSort] = useState<'name' | 'kind' | 'size' | 'added'>('added')
+  const [chip, setChip] = useState<StashChip>('all')
+  const [sort, setSort] = useState<SortKey>('added')
   const [ascending, setAscending] = useState(false)
-  const visibleFiles = useMemo(() => files.filter((file) => kind === 'All' || stashFileKind(file.display_name) === kind).sort((a, b) => {
-    const order = sort === 'name' ? a.display_name.localeCompare(b.display_name) : sort === 'kind' ? stashFileKind(a.display_name).localeCompare(stashFileKind(b.display_name)) : sort === 'size' ? a.size_bytes - b.size_bytes : a.created_at - b.created_at
+  const visibleFiles = useMemo(() => files.filter((file) => chip === 'all' || !file.owned).sort((a, b) => {
+    const order = sort === 'name' ? a.display_name.localeCompare(b.display_name) : sort === 'size' ? a.size_bytes - b.size_bytes : a.created_at - b.created_at
     return ascending ? order : -order
-  }), [files, kind, sort, ascending])
+  }), [files, chip, sort, ascending])
   const [uploads, setUploads] = useState<UploadState[]>([])
   const [deleteTarget, setDeleteTarget] = useState<StashFile>()
   const [busyDelete, setBusyDelete] = useState(false)
@@ -300,48 +313,52 @@ export function StashPageContent() {
 
   const failure = error ? errorCopy(error) : undefined
   const statsFailure = statsError ? errorCopy(statsError) : undefined
+  const statsReady = !loading && !statsFailure && statsLoaded.current && stats
+  const copy = async (file: StashFile) => { const result = await copyUri(value => navigator.clipboard.writeText(value), file.uri); if (result.ok) setAnnouncement(result.announcement); else setError(result.error) }
+  const sortHeader = (key: SortKey, label: string) => <button type="button" className="ws-sort" onClick={() => { if (sort === key) setAscending((value) => !value); else { setSort(key); setAscending(true) } }} aria-label={`Sort loaded files by ${label.toLowerCase()}`}>{label}{sort === key ? ascending ? ' ↑' : ' ↓' : ''}</button>
   return <>
+    <AppHeader breadcrumbs={[{ label: 'Workspace' }, { label: 'Stash' }]} />
+    <div className="orbit-page" data-workspace-page="stash">
     <span className="sr-only" role="status" aria-live="polite">{announcement}</span>
-    <ConsoleHero eyebrow="Control Plane · Stash" title="Stash" description="A scratch drive for you and your agents. Drop a file here and it is addressable at stash:// from any session without leaving the console." pulse={{ color: failure ? 'var(--aurora-error)' : statsFailure ? 'var(--aurora-warn)' : 'var(--aurora-success)', label: failure ? 'attention needed' : statsFailure ? 'stats unavailable' : undefined }} actions={<Button variant="outline" size="icon" aria-label="Upload to Stash" title="Upload to Stash" className="size-9 rounded-[10px] text-aurora-accent-strong" onClick={() => input.current?.click()}><Upload size={15}/></Button>} stats={[
-      { label: 'Files', value: loading || statsFailure || !statsLoaded.current || !stats ? '—' : stats.owned_file_count, suffix: 'owned files' },
-      { label: 'Size', value: loading || statsFailure || !statsLoaded.current || !stats ? '—' : bytes(stats.owned_committed_bytes), suffix: 'committed' },
-      { label: 'Agent Reads', value: '—', suffix: 'not reported', tone: 'var(--aurora-accent-pink)' },
-      { label: 'Shared', value: loading || statsFailure || !statsLoaded.current || !stats ? '—' : stats.owned_shared_file_count, suffix: 'reachable', tone: 'var(--aurora-success)' },
-    ]}/>
+    <OrbitPageHead eyebrow="Workspace" title="Stash" sub={<>Files agents saved for you, in folders and repo-linked folders. Share with grants. Agents read them as <code>stash://</code>.</>} actions={<OrbitButton tone="primary" icon={<Upload />} onClick={() => input.current?.click()}>Upload</OrbitButton>} />
     <input ref={input} type="file" multiple className="sr-only" tabIndex={-1} aria-hidden="true" onChange={event => acceptFiles(event.target.files || [])}/>
-    <button type="button" onClick={() => input.current?.click()} onDragOver={event => { event.preventDefault(); event.dataTransfer.dropEffect = 'copy' }} onDrop={event => { event.preventDefault(); acceptFiles(event.dataTransfer.files) }} className="group flex w-full flex-wrap items-center justify-center gap-2.5 rounded-aurora-2 border-[1.5px] border-dashed border-aurora-border-strong/50 bg-transparent p-[18px] text-aurora-text-muted transition-colors hover:border-aurora-accent-primary hover:bg-aurora-accent-primary/5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-aurora-accent-primary">
-      <Upload className="size-4"/><strong className="text-[12.5px] font-semibold">Drop files here or browse</strong><span className="text-[11px]">agents read this over MCP as <code>stash://</code></span>
-    </button>
-    {uploads.length ? <div aria-label="Upload queue" className="space-y-2 rounded-aurora-2 border border-aurora-accent-primary/30 bg-aurora-panel-low p-3">{uploads.map(item => <div key={item.id} className="flex items-center justify-between gap-3 text-sm"><span className="min-w-0 truncate text-aurora-text-primary">{item.file.name} — {item.status}{item.detail ? `: ${item.detail}` : ''}</span>{item.status === 'uploading' ? <Button variant="ghost" size="sm" onClick={() => item.abort?.abort()}><X/>Cancel</Button> : item.status === 'pending' ? <Button variant="ghost" size="sm" onClick={() => setUploads(current => current.map(value => value.id === item.id ? { ...value, status: 'canceled', detail: 'Canceled' } : value))}><X/>Cancel</Button> : item.status === 'failed' || item.status === 'canceled' ? <Button variant="outline" size="sm" onClick={() => setUploads(current => current.map(value => value.id === item.id ? { ...value, status: 'pending', detail: undefined } : value))}><RefreshCw/>Retry upload</Button> : null}</div>)}</div> : null}
-    {failure ? <div role="alert" className="flex flex-wrap items-center justify-between gap-3 rounded-aurora-2 border border-aurora-error/35 bg-aurora-error/5 p-4"><div><strong className="text-sm text-aurora-error">{failure.title}</strong><p className="mt-1 text-xs text-aurora-text-muted">{failure.detail}</p></div><Button variant="outline" onClick={() => void load(query.trim())}><RefreshCw/>Retry</Button></div> : null}
-    {statsFailure ? <div role="status" className="flex flex-wrap items-center justify-between gap-3 rounded-aurora-2 border border-aurora-warn/35 bg-aurora-warn/5 p-4"><div><strong className="text-sm text-aurora-warn">Storage statistics unavailable</strong><p className="mt-1 text-xs text-aurora-text-muted">Your files remain usable. {statsFailure.detail}</p></div><Button variant="outline" onClick={() => void load(query.trim(), undefined, true)}><RefreshCw/>Retry stats</Button></div> : null}
-    <div className="flex flex-wrap items-end gap-3 rounded-aurora-2 border border-aurora-border-default bg-aurora-panel-low p-3">
-      <label className="text-xs text-aurora-text-muted">Folder<select aria-label="Document folder" value={folder === undefined ? 'all' : `folder:${folder}`} onChange={event => selectFolder(event.target.value === 'all' ? undefined : event.target.value.slice(7))} className="ml-2 h-9 max-w-full rounded-aurora-1 border border-aurora-border-default bg-aurora-control-surface px-2 text-sm text-aurora-text-primary"><option value="all">All files</option><option value="folder:">Unfiled</option>{folders.filter(item => item.folder).map(item => <option key={item.folder} value={`folder:${item.folder}`}>{item.folder} ({item.file_count})</option>)}{folder && !folders.some(item => item.folder === folder) ? <option value={`folder:${folder}`}>{folder}</option> : null}</select></label>
-      <form className="flex flex-wrap items-end gap-2" onSubmit={event => { event.preventDefault(); selectFolder(folderDraft.trim()); setFolderDraft('') }}><label className="text-xs text-aurora-text-muted">Open a repo or folder<input value={folderDraft} onChange={event => setFolderDraft(event.target.value)} placeholder="dinglebear-ai/labby" maxLength={1024} className="ml-2 h-9 rounded-aurora-1 border border-aurora-border-default bg-aurora-control-surface px-2 text-sm text-aurora-text-primary"/></label><Button type="submit" size="sm" variant="outline" disabled={!folderDraft.trim()}>Open folder</Button></form>
-      {folderCursor !== null ? <Button variant="ghost" size="sm" disabled={loadingFolders} onClick={loadMoreFolders}>More folders</Button> : null}
-      {folderError ? <p role="status" className="text-xs text-aurora-warn">Folder catalog unavailable. <Button size="sm" variant="ghost" onClick={() => void load(query.trim(), undefined, true)}>Retry folders</Button></p> : null}
-      {folder !== undefined ? <p className="w-full text-xs text-aurora-text-muted">Uploads go to {folder || 'Unfiled'}. Folders appear in the catalog once they contain a file.</p> : null}
+    {failure ? <div role="alert" className="orbit-banner ws-alert"><span><b>{failure.title}</b> <span className="orbit-muted">{failure.detail}</span></span><span style={{ marginLeft: 'auto' }}><OrbitButton icon={<RefreshCw />} onClick={() => void load(query.trim())}>Retry</OrbitButton></span></div> : null}
+    {statsFailure ? <OrbitBanner title="Storage statistics unavailable." action={<OrbitButton icon={<RefreshCw />} onClick={() => void load(query.trim(), undefined, true)}>Retry stats</OrbitButton>}>Your files remain usable. {statsFailure.detail}</OrbitBanner> : null}
+    <OrbitToolbar search={query} onSearch={setQuery} placeholder="Search the stash" chips={[{ id: 'all', label: 'All' }, { id: 'shared', label: 'Shared with me' }]} active={chip} onChip={(id) => setChip(id as StashChip)}>
+      {statsReady ? <span className="orbit-muted" style={{ fontSize: 12.5 }} data-stash-stats><span data-stash-stat="files" data-value={stats.owned_file_count}>{stats.owned_file_count} {stats.owned_file_count === 1 ? 'file' : 'files'}</span> · <span data-stash-stat="size">{bytes(stats.owned_committed_bytes)}</span> · <span data-stash-stat="shared">{stats.owned_shared_file_count} shared</span></span> : null}
+    </OrbitToolbar>
+    <div className="ws-folders">
+      <label>Folder<select aria-label="Document folder" value={folder === undefined ? 'all' : `folder:${folder}`} onChange={event => selectFolder(event.target.value === 'all' ? undefined : event.target.value.slice(7))}><option value="all">All files</option><option value="folder:">Unfiled</option>{folders.filter(item => item.folder).map(item => <option key={item.folder} value={`folder:${item.folder}`}>{item.folder} ({item.file_count})</option>)}{folder && !folders.some(item => item.folder === folder) ? <option value={`folder:${folder}`}>{folder}</option> : null}</select></label>
+      <form onSubmit={event => { event.preventDefault(); selectFolder(folderDraft.trim()); setFolderDraft('') }}><label>Open a repo or folder<input value={folderDraft} onChange={event => setFolderDraft(event.target.value)} placeholder="dinglebear-ai/labby" maxLength={1024}/></label><OrbitButton type="submit" disabled={!folderDraft.trim()}>Open folder</OrbitButton></form>
+      {folderCursor !== null ? <OrbitButton tone="ghost" disabled={loadingFolders} onClick={loadMoreFolders}>More folders</OrbitButton> : null}
+      {folderError ? <span role="status" style={{ color: 'var(--aurora-warn)' }}>Folder catalog unavailable. <OrbitButton tone="ghost" onClick={() => void load(query.trim(), undefined, true)}>Retry folders</OrbitButton></span> : null}
+      {folder !== undefined ? <span style={{ flexBasis: '100%' }}>Uploads go to {folder || 'Unfiled'}. Folders appear in the catalog once they contain a file.</span> : null}
     </div>
-    <DashboardPanel title="Files" headerStyle={{ padding: '10px 15px', background: 'var(--gw0-0_38)' }} bodyStyle={{ padding: 0 }} action={<div className="flex flex-wrap items-center gap-2">
-      <div className="flex flex-wrap gap-1" role="group" aria-label="Filter loaded files by kind">{(['All', 'Doc', 'Data', 'Code', 'Image', 'Archive'] as const).map((value) => <button key={value} type="button" aria-pressed={kind === value} title="Filter loaded files by filename extension" onClick={() => setKind(value)} className="h-[25px] rounded-full border border-aurora-border-strong px-[11px] text-[11px] font-[650] text-aurora-text-muted hover:bg-aurora-hover-bg aria-pressed:border-aurora-accent-primary aria-pressed:bg-aurora-accent-primary aria-pressed:text-aurora-page-bg">{value}</button>)}</div>
-      <label className="relative hidden sm:block"><span className="sr-only">Search current files</span><Search className="absolute left-[11px] top-1/2 size-[13px] -translate-y-1/2 text-aurora-text-muted"/><input value={query} onChange={event => setQuery(event.target.value)} placeholder="Search files…" className="h-7 w-[190px] rounded-full border border-aurora-border-strong bg-aurora-control-surface pl-8 pr-2 text-xs text-aurora-text-primary"/></label><CollectionViewToggle value={view} onChange={selectView} ariaLabel="File layout"/></div>}>
-      <label className="relative sm:hidden"><span className="sr-only">Search current files</span><Search className="absolute left-3 top-1/2 size-4 -translate-y-1/2 text-aurora-text-muted"/><input value={query} onChange={event => setQuery(event.target.value)} placeholder="Search files…" className="h-9 w-full rounded-aurora-1 border border-aurora-border-subtle bg-aurora-control-surface pl-9 pr-3 text-sm"/></label>
-      {loading ? <div role="status" className="py-10 text-center text-sm text-aurora-text-muted">Loading your files…</div> : visibleFiles.length === 0 ? <><div className="py-10 text-center"><Inbox className="mx-auto size-8 text-aurora-text-muted"/><strong className="mt-3 block text-aurora-text-primary">{query || kind !== 'All' ? 'No matches on this page' : 'Your Stash is empty'}</strong><p className="mt-1 text-sm text-aurora-text-muted">{query || kind !== 'All' ? (nextCursor ? 'More files are available to search.' : 'Try another filename or file kind.') : 'Upload a file to make it available to your agents.'}</p></div>{nextCursor ? <Button className="mx-auto mt-3" variant="outline" disabled={loadingMore} onClick={() => void load(query.trim(), nextCursor)}>{loadingMore ? 'Loading…' : 'Load more'}</Button> : null}</> : <>{view === 'table' ? <div className="hidden grid-cols-[minmax(0,1fr)_80px_120px_70px_80px_26px] gap-3 border-b border-aurora-border-default px-4 py-2 text-[9.5px] font-bold uppercase tracking-[.13em] text-aurora-text-muted md:grid">{([['name', 'Name'], ['kind', 'Kind'], ['access', 'Access'], ['size', 'Size'], ['added', 'Added']] as const).map(([key, label]) => key === 'access' ? <span key={key}>{label}</span> : <button key={key} type="button" className="text-left uppercase" onClick={() => { if (sort === key) setAscending((value) => !value); else { setSort(key); setAscending(true) } }} aria-label={`Sort loaded files by ${label.toLowerCase()}`}>{label}{sort === key ? ascending ? ' ↑' : ' ↓' : ''}</button>)}<span/></div> : null}<div className={view === 'cards' ? 'grid gap-3 sm:grid-cols-2 xl:grid-cols-3' : 'divide-y divide-aurora-border-subtle'}>{visibleFiles.map(file => <FileRow key={file.file_id} file={file} view={view} onDelete={() => setDeleteTarget(file)} onManage={() => setManageTarget(file)} onDownload={() => download(file)} onCopy={async () => { const result = await copyUri(value => navigator.clipboard.writeText(value), file.uri); if (result.ok) setAnnouncement(result.announcement); else setError(result.error) }}/>)}</div>{nextCursor ? <Button className="mx-auto mt-3" variant="outline" disabled={loadingMore} onClick={() => void load(query.trim(), nextCursor)}>{loadingMore ? 'Loading…' : 'Load more'}</Button> : null}</>}
-    </DashboardPanel>
+    <button type="button" onClick={() => input.current?.click()} onDragOver={event => { event.preventDefault(); event.dataTransfer.dropEffect = 'copy' }} onDrop={event => { event.preventDefault(); acceptFiles(event.dataTransfer.files) }} className="ws-dropzone">
+      <Upload size={16} aria-hidden="true"/><strong>Drop files here or browse</strong><span>agents read this over MCP as <code>stash://</code></span>
+    </button>
+    {uploads.length ? <div aria-label="Upload queue" className="orbit-card ws-card-body" style={{ paddingTop: 14, display: 'grid', gap: 8 }}>{uploads.map(item => <div key={item.id} className="flex items-center justify-between gap-3 text-sm"><span className="min-w-0 truncate text-aurora-text-primary">{item.file.name} — {item.status}{item.detail ? `: ${item.detail}` : ''}</span>{item.status === 'uploading' ? <Button variant="ghost" size="sm" onClick={() => item.abort?.abort()}><X/>Cancel</Button> : item.status === 'pending' ? <Button variant="ghost" size="sm" onClick={() => setUploads(current => current.map(value => value.id === item.id ? { ...value, status: 'canceled', detail: 'Canceled' } : value))}><X/>Cancel</Button> : item.status === 'failed' || item.status === 'canceled' ? <Button variant="outline" size="sm" onClick={() => setUploads(current => current.map(value => value.id === item.id ? { ...value, status: 'pending', detail: undefined } : value))}><RefreshCw/>Retry upload</Button> : null}</div>)}</div> : null}
+    <section className="orbit-card orbit-table-wrap">
+      <div className="orbit-tbl" style={{ minWidth: 640 }}>
+        <div className="orbit-th" style={{ gridTemplateColumns: COLUMNS }}>{sortHeader('name', 'File')}{sortHeader('size', 'Size')}<span>Access</span>{sortHeader('added', 'When')}<span/></div>
+        {loading ? <div role="status" className="orbit-empty">Loading your files…</div> : visibleFiles.length === 0 ? <div className="orbit-empty"><Inbox className="mx-auto size-8"/><strong className="mt-3 block text-aurora-text-primary">{query || chip !== 'all' ? 'No matches on this page' : 'Your Stash is empty'}</strong><p className="mt-1">{query || chip !== 'all' ? (nextCursor ? 'More files are available to search.' : 'Try another filename or filter.') : 'Upload a file to make it available to your agents.'}</p></div> : visibleFiles.map(file => <FileRow key={file.file_id} file={file} onDelete={() => setDeleteTarget(file)} onManage={() => setManageTarget(file)} onDownload={() => download(file)} onCopy={() => copy(file)}/>)}
+      </div>
+    </section>
+    {nextCursor && !loading ? <OrbitButton className="mx-auto" disabled={loadingMore} onClick={() => void load(query.trim(), nextCursor)}>{loadingMore ? 'Loading…' : 'Load more'}</OrbitButton> : null}
+    </div>
     <ActionConfirmationDialog open={Boolean(deleteTarget)} onOpenChange={open => { if (!open) { setDeleteTarget(undefined); setDeleteError(undefined) } }} title="Delete this file?" description={`This permanently deletes ${deleteTarget?.display_name || 'the file'} and revokes all of its grants. This cannot be undone.`} confirmLabel="Delete file" busy={busyDelete} error={deleteError ? errorCopy(deleteError) : undefined} onConfirm={() => void remove()}/>
     <ManageDialog file={manageTarget} onClose={() => setManageTarget(undefined)} onChanged={async message => { setAnnouncement(message); await load(query.trim(), undefined, true) }} onError={setError}/>
   </>
 }
 
-function FileRow({ file, view, onDelete, onManage, onDownload, onCopy }: { file: StashFile; view: ViewMode; onDelete: () => void; onManage: () => void; onDownload: () => Promise<void>; onCopy: () => Promise<void> }) {
+function FileRow({ file, onDelete, onManage, onDownload, onCopy }: { file: StashFile; onDelete: () => void; onManage: () => void; onDownload: () => Promise<void>; onCopy: () => Promise<void> }) {
   const added = new Date(file.created_at * 1000)
-  return <article className={view === 'cards' ? 'group rounded-aurora-2 border border-aurora-border-subtle bg-aurora-panel-low p-4' : view === 'table' ? 'group grid grid-cols-[minmax(0,1fr)_26px] items-center gap-3 border-b border-aurora-border-subtle px-4 py-2.5 last:border-b-0 hover:bg-aurora-hover-bg md:grid-cols-[minmax(0,1fr)_80px_120px_70px_80px_26px]' : 'group grid grid-cols-[minmax(0,1fr)_44px] items-center gap-3 border-b border-aurora-border-subtle px-4 py-3 last:border-b-0 hover:bg-aurora-hover-bg'}>
-    <div className="flex min-w-0 items-center gap-2.5"><span className="grid size-7 shrink-0 place-items-center rounded-lg border border-aurora-border-default bg-aurora-control-surface text-aurora-accent-strong [&>svg]:size-3.5">{fileIcon(file.display_name)}</span><div className="min-w-0"><strong className="block truncate text-[12.5px] font-semibold text-aurora-text-primary">{file.display_name}</strong>{file.folder ? <span className="block truncate text-[10.5px] text-aurora-text-muted">{file.folder}</span> : null}<button type="button" aria-label={`Copy URI for ${file.display_name}`} onClick={() => void onCopy()} title="Copy canonical URI" className="flex max-w-full items-center gap-1 text-left text-[10.5px] text-aurora-text-muted hover:text-aurora-accent-primary"><code className="truncate">{file.uri}</code><Copy className="size-2.5 shrink-0 opacity-0 group-hover:opacity-100 group-focus-within:opacity-100"/></button></div></div>
-    <span title="File kind inferred from filename extension" className={`${view === 'cards' ? 'mt-3 block' : view === 'table' ? 'hidden md:block' : 'hidden'} text-[10.5px] text-aurora-text-muted`}>{stashFileKind(file.display_name)}</span>
-    <span className={`${view === 'cards' ? 'mt-2 block' : view === 'table' ? 'hidden md:block' : 'hidden'} text-[10.5px] font-semibold ${file.owned ? 'text-aurora-text-muted' : 'text-aurora-success'}`}>{file.owned ? 'Owner' : 'Shared with you'}</span>
-    <span className={`${view === 'cards' ? 'mt-2 block' : view === 'table' ? 'hidden md:block' : 'hidden'} text-[10.5px] tabular-nums text-aurora-text-muted`}>{bytes(file.size_bytes)}</span>
-    <time dateTime={added.toISOString()} title={added.toLocaleString()} className={`${view === 'cards' ? 'mt-2 block' : view === 'table' ? 'hidden md:block' : 'hidden'} text-[10.5px] tabular-nums text-aurora-text-muted`}>{added.toLocaleDateString(undefined, { month: 'short', day: 'numeric' })}</time>
-    <DropdownMenu><DropdownMenuTrigger asChild><Button data-visible-label="1" size="icon-sm" variant="ghost" aria-label={`Actions for ${file.display_name}`} className="size-[26px] rounded-lg opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 max-md:opacity-100"><MoreHorizontal size={13}/></Button></DropdownMenuTrigger><DropdownMenuContent align="end"><DropdownMenuItem asChild><a aria-label={`Download ${file.display_name}`} href={api.downloadUrl(file.file_id)} download={file.display_name} onClick={(event) => { event.preventDefault(); void onDownload() }}><Download size={13}/>Download</a></DropdownMenuItem><DropdownMenuItem onClick={() => void onCopy()}><Copy size={13}/>Copy URI</DropdownMenuItem>{file.owned ? <><DropdownMenuItem onClick={onManage}><Pencil size={13}/>Manage file</DropdownMenuItem><DropdownMenuSeparator/><DropdownMenuItem onClick={onDelete} className="text-aurora-error"><Trash2 size={13}/>Delete</DropdownMenuItem></> : null}</DropdownMenuContent></DropdownMenu>
+  return <article className="orbit-tr" style={{ gridTemplateColumns: COLUMNS, cursor: 'default' }} aria-label={file.display_name}>
+    <span className="orbit-td"><OrbitCellName icon={fileIcon(file.display_name)}><span className="ws-name-stack"><span>{file.display_name}</span>{file.folder ? <span className="orbit-muted" style={{ fontSize: 11, fontWeight: 500 }}>{file.folder}</span> : null}<button type="button" aria-label={`Copy URI for ${file.display_name}`} onClick={() => void onCopy()} title="Copy canonical URI" className="ws-uri"><code>{file.uri}</code><Copy size={10} aria-hidden="true"/></button></span></OrbitCellName></span>
+    <span className="orbit-td orbit-muted">{bytes(file.size_bytes)}</span>
+    <span className="orbit-td" style={{ color: file.owned ? 'var(--aurora-text-muted)' : 'var(--aurora-success)' }}>{file.owned ? 'Owner' : 'Shared with you'}</span>
+    <time className="orbit-td orbit-muted" dateTime={added.toISOString()} title={added.toLocaleString()}>{addedLabel(file.created_at)}</time>
+    <span className="orbit-td orbit-td-trail"><DropdownMenu><DropdownMenuTrigger asChild><button type="button" className="orbit-icon-btn" aria-label={`Actions for ${file.display_name}`}><MoreHorizontal size={16} aria-hidden="true"/></button></DropdownMenuTrigger><DropdownMenuContent align="end"><DropdownMenuItem asChild><a aria-label={`Download ${file.display_name}`} href={api.downloadUrl(file.file_id)} download={file.display_name} onClick={(event) => { event.preventDefault(); void onDownload() }}><Download size={13}/>Download</a></DropdownMenuItem><DropdownMenuItem onClick={() => void onCopy()}><Copy size={13}/>Copy URI</DropdownMenuItem>{file.owned ? <><DropdownMenuItem onClick={onManage}><Pencil size={13}/>Manage file</DropdownMenuItem><DropdownMenuSeparator/><DropdownMenuItem onClick={onDelete} variant="destructive"><Trash2 size={13}/>Delete</DropdownMenuItem></> : null}</DropdownMenuContent></DropdownMenu></span>
   </article>
 }
 

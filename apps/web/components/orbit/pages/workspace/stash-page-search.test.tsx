@@ -28,8 +28,8 @@ async function waitFor(assertion: () => void) {
 
 test('search rejects stale responses and does not refresh stats', async () => {
   installDomBeforeReactDom()
-  const [{ StashPageContent }, { renderClient }] = await Promise.all([
-    import('./stash-page-content.tsx'),
+  const [{ StashPage }, { renderClient }] = await Promise.all([
+    import('./stash-page.tsx'),
     import('@/lib/testing/dom-test-utils.tsx'),
   ])
   let statsCalls = 0
@@ -41,9 +41,9 @@ test('search rejects stale responses and does not refresh stats', async () => {
     if (!query) return Response.json({ files: [file('initial')], next_cursor: null })
     return new Promise<Response>(resolve => pending.set(query, resolve))
   }
-  const view = await renderClient(<StashPageContent />)
+  const view = await renderClient(<StashPage />)
   await waitFor(() => assert.match(view.container.textContent || '', /initial\.txt/))
-  const search = view.container.querySelector('input[placeholder="Search files…"]') as HTMLInputElement
+  const search = view.container.querySelector('input[aria-label="Search the stash"]') as HTMLInputElement
   const setSearch = async (value: string) => act(async () => {
     Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value')?.set?.call(search, value)
     search.dispatchEvent(new window.InputEvent('input', { bubbles: true, data: value }) as unknown as Event)
@@ -63,7 +63,7 @@ test('search rejects stale responses and does not refresh stats', async () => {
 test('manage mutation errors remain visible inside the active dialog', async () => {
   document.body.replaceChildren()
   const [{ ManageDialog }, { renderClient }] = await Promise.all([
-    import('./stash-page-content.tsx'),
+    import('./stash-page.tsx'),
     import('@/lib/testing/dom-test-utils.tsx'),
   ])
   globalThis.fetch = async (input) => {

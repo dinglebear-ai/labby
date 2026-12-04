@@ -6,7 +6,7 @@ import type { AuthoritySnapshot } from '@/lib/auth/authority.ts'
 import { __resetAuthorityContextForTests } from '@/lib/auth/authority-context.ts'
 import { __setBrowserSessionStateForTests, selectSessionWorkspace } from '@/lib/auth/session-store.ts'
 import { installTestDom, renderClient } from '@/lib/testing/dom-test-utils.tsx'
-import { ProjectsPageContent } from './projects-page-content.tsx'
+import { ProjectsPage } from './projects-page.tsx'
 
 installTestDom()
 
@@ -52,7 +52,7 @@ test('archive controls follow the server-derived lifecycle authority, never the 
   document.body.replaceChildren()
   authenticate()
   globalThis.fetch = async () => Response.json(rows)
-  const view = await renderClient(<ProjectsPageContent />)
+  const view = await renderClient(<ProjectsPage />)
   await waitFor(() => assert.match(view.container.textContent || '', /Locked project/))
   const archive = (name: string) => view.container.querySelector<HTMLButtonElement>(`button[aria-label="Archive ${name}"]`)
   assert.equal(archive('Owned project')?.disabled, false)
@@ -69,7 +69,7 @@ test('the create form follows the active team through the session subscription a
     listCalls.push(String((init?.headers as Headers | undefined)?.get?.('x-csrf-token') ?? ''))
     return Response.json([])
   }
-  const view = await renderClient(<ProjectsPageContent />)
+  const view = await renderClient(<ProjectsPage />)
   await waitFor(() => assert.match(view.container.textContent || '', /No accessible Projects/))
   assert.equal(listCalls.length, 1)
   assert.match(view.container.textContent || '', /Select a Team workspace to create a Project/)
@@ -77,6 +77,9 @@ test('the create form follows the active team through the session subscription a
 
   await act(async () => { selectSessionWorkspace({ teamId: 'team-owner' }) })
   await waitFor(() => assert.equal(listCalls.length, 2, 'a workspace switch must reload the list'))
+  const newProject = () => [...view.container.querySelectorAll('button')].find(button => button.textContent === 'New project')!
+  await waitFor(() => assert.equal(newProject().disabled, false, 'a team workspace enables New project'))
+  await act(async () => newProject().click())
   await waitFor(() => assert.ok(view.container.querySelector('input[aria-label="Project ID"]'), 'a team workspace exposes the create form'))
   await view.unmount()
 })
@@ -92,7 +95,7 @@ test('an aborted request from a workspace switch is not rendered as a failure', 
     }
     return Response.json([])
   }
-  const view = await renderClient(<ProjectsPageContent />)
+  const view = await renderClient(<ProjectsPage />)
   await waitFor(() => assert.equal(calls, 1))
   await act(async () => { selectSessionWorkspace({ teamId: 'team-member' }) })
   await waitFor(() => assert.match(view.container.textContent || '', /No accessible Projects/))
@@ -104,7 +107,7 @@ test('project Tasks action selects that actual workspace before navigation', asy
   document.body.replaceChildren()
   authenticate({ projects: [{ id: 'owned', role: 'owner' }] })
   globalThis.fetch = async () => Response.json([rows[0]])
-  const view = await renderClient(<ProjectsPageContent />)
+  const view = await renderClient(<ProjectsPage />)
   try {
     await waitFor(() => assert.ok(view.container.querySelector('a[aria-label="Tasks for Owned project"]')))
     const link = view.container.querySelector<HTMLAnchorElement>('a[aria-label="Tasks for Owned project"]')!

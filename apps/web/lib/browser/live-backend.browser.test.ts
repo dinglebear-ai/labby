@@ -296,7 +296,7 @@ async function exerciseStashThroughUi(page: Page, descriptor: Awaited<ReturnType
   await row.waitFor({ state: 'visible', timeout: 10_000 })
   const uri = await row.getByTitle('Copy canonical URI').locator('code').innerText()
   assert.match(uri, /^stash:\/\/me\/files\/[A-Z0-9]+$/)
-  await assert.doesNotReject(page.locator('[data-console-hero-stat="Files"] [data-console-hero-stat-value="1"][title="1"]').waitFor({ state: 'visible' }))
+  await assert.doesNotReject(page.locator('[data-stash-stat="files"][data-value="1"]').waitFor({ state: 'visible' }))
   await assert.doesNotReject(page.getByText(`${Buffer.byteLength(contents)} B`, { exact: true }).first().waitFor({ state: 'visible' }))
 
   const emptyName = `browser-stash-empty-${descriptor.run_id}.txt`

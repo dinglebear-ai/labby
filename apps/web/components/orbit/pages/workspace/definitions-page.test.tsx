@@ -59,8 +59,8 @@ for (const scenario of [
       default: throw new Error(`Unexpected action ${request.action} at ${String(input)}`)
     }
   }
-  const { AgentsPage } = await import('./depot-workspace-pages')
-  const view = await renderClient(<AgentsPage />)
+  const { DefinitionsPage } = await import('./definitions-page')
+  const view = await renderClient(<DefinitionsPage />)
   try {
     await waitFor(() => assert.ok([...view.container.querySelectorAll('button')].find((button) => button.textContent?.includes('Create a starter Agent'))))
     await act(async () => [...view.container.querySelectorAll('button')].find((button) => button.textContent?.includes('Create a starter Agent'))!.click())

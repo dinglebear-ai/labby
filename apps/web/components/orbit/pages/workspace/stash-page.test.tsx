@@ -5,8 +5,8 @@ import { readFile } from 'node:fs/promises'
 import { installTestDom, renderClient } from '@/lib/testing/dom-test-utils.tsx'
 import { __setBrowserSessionStateForTests } from '@/lib/auth/session-store.ts'
 import type { AuthoritySnapshot } from '@/lib/auth/authority.ts'
-let StashPageContent: typeof import('./stash-page-content.tsx').StashPageContent
-test.before(async () => { ({ StashPageContent } = await import('./stash-page-content.tsx')) })
+let StashPage: typeof import('./stash-page.tsx').StashPage
+test.before(async () => { ({ StashPage } = await import('./stash-page.tsx')) })
 
 installTestDom()
 const originalFetch = globalThis.fetch
@@ -44,7 +44,7 @@ test('folder pagination accepts one request at a time and clears a recovered pag
     }
     return Response.json({ files: [], next_cursor: null })
   }
-  const view = await renderClient(<StashPageContent />)
+  const view = await renderClient(<StashPage />)
   try {
     const more = () => [...view.container.querySelectorAll('button')].find(button => /More folders/.test(button.textContent || ''))
     await waitFor(() => assert.ok(more()))
@@ -73,7 +73,7 @@ test('folder pagination is canceled on catalog refresh and unmount, and stale pa
     }
     return Response.json({ files: [], next_cursor: null })
   }
-  const view = await renderClient(<StashPageContent />)
+  const view = await renderClient(<StashPage />)
   const more = () => [...view.container.querySelectorAll('button')].find(button => /More folders/.test(button.textContent || ''))!
   try {
     await waitFor(() => assert.ok(more()))
@@ -103,7 +103,7 @@ test('folder selection immediately clears old files, cursors and dialogs when th
     if (url.searchParams.get('folder') === 'repo-B') { failed = true; return Response.json({ kind: 'busy', message: 'B unavailable' }, { status: 429 }) }
     return Response.json({ files: [{ ...file('a'), folder: 'repo-A' }], next_cursor: 'old-A-cursor' })
   }
-  const view = await renderClient(<StashPageContent />)
+  const view = await renderClient(<StashPage />)
   try {
     await waitFor(() => assert.ok(view.container.querySelector('article')))
     await act(async () => view.container.querySelector<HTMLButtonElement>('[aria-label="Actions for a.txt"]')!.dispatchEvent(new window.PointerEvent('pointerdown', { bubbles: true, button: 0, pointerType: 'mouse' })))
@@ -142,7 +142,7 @@ test('selecting a repo folder filters files and sends new uploads into that fold
     queriedFolders.push(url.searchParams.get('folder'))
     return Response.json({ files: [{ ...file('context'), folder: 'org/repo' }], next_cursor: null })
   }
-  const view = await renderClient(<StashPageContent />)
+  const view = await renderClient(<StashPage />)
   await waitFor(() => assert.match(view.container.textContent || '', /org\/repo \(1\)/))
   const select = view.container.querySelector('select[aria-label="Document folder"]') as HTMLSelectElement
   await act(async () => { select.value = 'folder:org/repo'; select.dispatchEvent(new window.Event('change', { bubbles: true })) })
@@ -167,7 +167,7 @@ test('Stash renders live data and appends the next cursor page', async () => {
     if (url.pathname.endsWith('/stats')) return Response.json({ owned_file_count: 2, owned_shared_file_count: 0, owned_committed_bytes: 2, owned_reserved_bytes: 0 })
     return Response.json(url.searchParams.has('cursor') ? { files: [file('second')], next_cursor: null } : { files: [file('first')], next_cursor: 'next' })
   }
-  const view = await renderClient(<StashPageContent />)
+  const view = await renderClient(<StashPage />)
   await waitFor(() => assert.match(view.container.textContent || '', /first\.txt/))
   const loadMore = [...view.container.querySelectorAll('button')].find(button => button.textContent?.includes('Load more'))
   assert.ok(loadMore)
@@ -185,7 +185,7 @@ test('Stash can continue an empty page to a later result', async () => {
       ? { files: [file('needle')], next_cursor: null }
       : { files: [], next_cursor: 'next' })
   }
-  const view = await renderClient(<StashPageContent />)
+  const view = await renderClient(<StashPage />)
   await waitFor(() => assert.match(view.container.textContent || '', /Your Stash is empty/))
   const loadMore = [...view.container.querySelectorAll('button')].find(button => button.textContent?.includes('Load more'))
   assert.ok(loadMore)
@@ -199,7 +199,7 @@ test('Stash accessibility gate covers names, status, upload equivalence, and red
   globalThis.fetch = async input => String(input).includes('/stats')
     ? Response.json({ owned_file_count: 0, owned_shared_file_count: 0, owned_committed_bytes: 0, owned_reserved_bytes: 0 })
     : Response.json({ files: [], next_cursor: null })
-  const view = await renderClient(<StashPageContent />)
+  const view = await renderClient(<StashPage />)
   await waitFor(() => assert.match(view.container.textContent || '', /Your Stash is empty/))
 
   const status = view.container.querySelector('[role="status"][aria-live="polite"]')
@@ -211,10 +211,9 @@ test('Stash accessibility gate covers names, status, upload equivalence, and red
   dropTarget.focus()
   assert.equal(document.activeElement, dropTarget, 'drop-zone browse equivalent must receive keyboard focus')
   assert.ok(view.container.querySelector('input[type="file"]'), 'keyboard browse and drag/drop must share one file input')
-  assert.ok(view.container.querySelector('input[placeholder="Search files…"]'), 'file search requires an accessible wrapping label')
-  assert.ok(view.container.querySelector('[role="group"][aria-label="File layout"]'))
+  assert.ok(view.container.querySelector('label input[aria-label="Search the stash"]'), 'file search requires an accessible wrapping label')
 
-  const css = await readFile(new URL('../../app/globals.css', import.meta.url), 'utf8')
+  const css = await readFile(new URL('../../../../app/globals.css', import.meta.url), 'utf8')
   assert.match(css, /@media \(prefers-reduced-motion: reduce\)/)
   assert.match(css, /animation:\s*none !important/)
   assert.match(css, /transition-duration:\s*1ms !important/)
@@ -239,7 +238,7 @@ test('Stash preserves mixed upload outcomes and retries only the failed file', a
     }
     return Response.json({ files: [], next_cursor: null })
   }
-  const view = await renderClient(<StashPageContent />)
+  const view = await renderClient(<StashPage />)
   await waitFor(() => assert.match(view.container.textContent || '', /Your Stash is empty/))
   const dropTarget = [...view.container.querySelectorAll('button')].find(button => /drop files here/i.test(button.textContent || ''))
   assert.ok(dropTarget)
@@ -262,7 +261,7 @@ test('Stash cancellation is scoped to one queued file and remains retryable', as
     if (!url.pathname.endsWith('/uploads')) return Response.json({ files: [], next_cursor: null })
     return new Promise<Response>((_resolve, reject) => init?.signal?.addEventListener('abort', () => reject(new DOMException('canceled', 'AbortError')), { once: true }))
   }
-  const view = await renderClient(<StashPageContent />)
+  const view = await renderClient(<StashPage />)
   await waitFor(() => assert.match(view.container.textContent || '', /Your Stash is empty/))
   const dropTarget = [...view.container.querySelectorAll('button')].find(button => /drop files here/i.test(button.textContent || ''))
   assert.ok(dropTarget)
@@ -296,7 +295,7 @@ test('Stash bounds overlapping upload batches to two workers and rejects overflo
     active -= 1
     return Response.json({ file_id: name, uri: `stash://me/files/${name}` }, { status: 201 })
   }
-  const view = await renderClient(<StashPageContent />)
+  const view = await renderClient(<StashPage />)
   await waitFor(() => assert.match(view.container.textContent || '', /Your Stash is empty/))
   const dropTarget = [...view.container.querySelectorAll('button')].find(button => /drop files here/i.test(button.textContent || ''))
   assert.ok(dropTarget)
@@ -340,7 +339,7 @@ test('Stash prunes terminal history so sequential upload batches remain bounded'
     const name = decodeURIComponent(new Headers(init?.headers).get('x-labby-stash-filename') || '')
     return Response.json({ file_id: name, uri: `stash://me/files/${name}` }, { status: 201 })
   }
-  const view = await renderClient(<StashPageContent />)
+  const view = await renderClient(<StashPage />)
   await waitFor(() => assert.match(view.container.textContent || '', /Your Stash is empty/))
   const dropTarget = [...view.container.querySelectorAll('button')].find(button => /drop files here/i.test(button.textContent || ''))
   assert.ok(dropTarget)
@@ -372,7 +371,7 @@ test('same-name uploads from rapid batches keep independent queue identities', a
     if (!url.pathname.endsWith('/uploads')) return Response.json({ files: [], next_cursor: null })
     return new Promise<Response>((_resolve, reject) => init?.signal?.addEventListener('abort', () => reject(new DOMException('canceled', 'AbortError')), { once: true }))
   }
-  const view = await renderClient(<StashPageContent />)
+  const view = await renderClient(<StashPage />)
   await waitFor(() => assert.match(view.container.textContent || '', /Your Stash is empty/))
   const dropTarget = [...view.container.querySelectorAll('button')].find(button => /drop files here/i.test(button.textContent || ''))!
   const drop = () => {
@@ -399,7 +398,7 @@ test('unmount aborts every active upload', async () => {
     signals.push(init?.signal as AbortSignal)
     return new Promise<Response>(() => {})
   }
-  const view = await renderClient(<StashPageContent />)
+  const view = await renderClient(<StashPage />)
   await waitFor(() => assert.match(view.container.textContent || '', /Your Stash is empty/))
   const dropTarget = [...view.container.querySelectorAll('button')].find(button => /drop files here/i.test(button.textContent || ''))!
   const event = new window.Event('drop', { bubbles: true, cancelable: true })
@@ -424,7 +423,7 @@ test('upload refresh waits for the entire active queue to become idle', async ()
     await new Promise<void>(resolve => completions.push(resolve))
     return Response.json({ file_id: `uploaded-${completions.length}`, uri: `stash://me/files/uploaded-${completions.length}` }, { status: 201 })
   }
-  const view = await renderClient(<StashPageContent />)
+  const view = await renderClient(<StashPage />)
   await waitFor(() => assert.match(view.container.textContent || '', /Your Stash is empty/))
   assert.equal(statsCalls, 1)
 
@@ -466,7 +465,7 @@ test('download intercepts the link, fetches with owner headers, and never puts a
   const previousClick = window.HTMLAnchorElement.prototype.click
   window.HTMLAnchorElement.prototype.click = function (this: HTMLAnchorElement) { clicked.push(this) }
   try {
-    const view = await renderClient(<StashPageContent />)
+    const view = await renderClient(<StashPage />)
     await waitFor(() => assert.match(view.container.textContent || '', /report\.txt/))
     await act(async () => { view.container.querySelector<HTMLButtonElement>('[aria-label="Actions for report.txt"]')!.dispatchEvent(new window.PointerEvent('pointerdown', { bubbles: true, button: 0, pointerType: 'mouse' })) })
     const link = document.querySelector<HTMLAnchorElement>('a[aria-label="Download report.txt"]')
@@ -505,7 +504,7 @@ test('a failed download is surfaced through the structured error banner', async 
     if (url.endsWith('/content')) return Response.json({ kind: 'busy', message: 'try later' }, { status: 429 })
     return Response.json({ files: [file('report')], next_cursor: null })
   }
-  const view = await renderClient(<StashPageContent />)
+  const view = await renderClient(<StashPage />)
   await waitFor(() => assert.match(view.container.textContent || '', /report\.txt/))
   await act(async () => { view.container.querySelector<HTMLButtonElement>('[aria-label="Actions for report.txt"]')!.dispatchEvent(new window.PointerEvent('pointerdown', { bubbles: true, button: 0, pointerType: 'mouse' })) })
   const link = document.querySelector<HTMLAnchorElement>('a[aria-label="Download report.txt"]')
@@ -521,7 +520,7 @@ test('installation and unbound project workspaces render an explicit unsupported
     __setBrowserSessionStateForTests({ status: 'authenticated', user: { sub: 'operator' }, expiresAt: Date.now() + 60_000, csrfToken: 'csrf', authority: { ...teamAuthority, activeOwner, activeTeamId: undefined, activeProjectId: activeOwner.kind === 'project' ? activeOwner.id : undefined } })
     let fetched = 0
     globalThis.fetch = async () => { fetched += 1; return Response.json({ files: [file('leak')], next_cursor: null }) }
-    const view = await renderClient(<StashPageContent />)
+    const view = await renderClient(<StashPage />)
     await waitFor(() => assert.match(view.container.querySelector('[role="alert"]')?.textContent || '', /Stash is not available in this workspace/))
     assert.match(view.container.textContent || '', /Switch to a Personal or Team workspace/)
     assert.doesNotMatch(view.container.textContent || '', /leak\.txt/)

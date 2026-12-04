@@ -1,2 +1,2 @@
-import { TasksPage } from '@/components/depot/depot-workspace-pages'
+import { TasksPage } from '@/components/orbit/pages/workspace/tasks-page'
 export default function Page() { return <TasksPage /> }
