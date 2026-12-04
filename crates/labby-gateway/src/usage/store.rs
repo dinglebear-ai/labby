@@ -783,6 +783,34 @@ impl UsageStore {
             let mut upstreams_stmt = conn.prepare(&format!("SELECT upstream_name, COUNT(*) AS calls, SUM(CASE WHEN outcome != 'ok' THEN 1 ELSE 0 END) AS failed, TOTAL(elapsed_ms) / COUNT(*) AS avg_elapsed_ms FROM upstream_calls {where_clause} GROUP BY upstream_name ORDER BY calls DESC, upstream_name ASC")).map_err(sqlite_error)?;
             let upstreams = upstreams_stmt.query_map(rusqlite::params_from_iter(bind.iter()), |row| Ok(super::query::UsageUpstreamCount { upstream: row.get(0)?, calls: row.get(1)?, failed: row.get(2)?, avg_elapsed_ms: row.get(3)? })).map_err(sqlite_error)?.collect::<rusqlite::Result<Vec<_>>>().map_err(sqlite_error)?;
 
+            let client_edges = if query.include_client_edges {
+                // One bounded grouping inside the same read transaction, under the
+                // same route, attribution and detail predicates as every total.
+                let mut edge_bind = bind.clone();
+                edge_bind.push(rusqlite::types::Value::Integer(
+                    i64::try_from(super::query::MAX_CLIENT_EDGES + 1).unwrap_or(i64::MAX),
+                ));
+                let limit_param = edge_bind.len();
+                let mut edge_stmt = conn.prepare(&format!("SELECT inbound_actor, client_name, client_version, authorized_client_id, network_origin, agent_id, upstream_name, COUNT(*) AS calls, SUM(CASE WHEN outcome != 'ok' THEN 1 ELSE 0 END) AS failed, TOTAL(elapsed_ms) / COUNT(*) AS avg_elapsed_ms FROM upstream_calls {where_clause} GROUP BY inbound_actor, client_name, client_version, authorized_client_id, network_origin, agent_id, upstream_name ORDER BY calls DESC, upstream_name ASC LIMIT ?{limit_param}")).map_err(sqlite_error)?;
+                let mut edges = edge_stmt.query_map(rusqlite::params_from_iter(edge_bind.iter()), |row| Ok(super::query::UsageClientEdge {
+                    inbound_actor: row.get(0)?,
+                    client_name: row.get(1)?,
+                    client_version: row.get(2)?,
+                    authorized_client_id: row.get(3)?,
+                    network_origin: row.get(4)?,
+                    agent_id: row.get(5)?,
+                    upstream: row.get(6)?,
+                    calls: row.get(7)?,
+                    failed: row.get(8)?,
+                    avg_elapsed_ms: row.get(9)?,
+                })).map_err(sqlite_error)?.collect::<rusqlite::Result<Vec<_>>>().map_err(sqlite_error)?;
+                let truncated = edges.len() > super::query::MAX_CLIENT_EDGES;
+                edges.truncate(super::query::MAX_CLIENT_EDGES);
+                Some((edges, truncated))
+            } else {
+                None
+            };
+
             let mut upstream_timeseries = query.include_upstream_timeseries.then(std::collections::BTreeMap::new);
             let timeseries = if query.bucket_count > 0 {
                 if let (Some(since), Some(until)) = (query.since_unix, query.until_unix) {
@@ -876,7 +904,7 @@ impl UsageStore {
                 super::query::UsageFacets { tools, capabilities, operations, subject_scopes, actors, upstreams, outcomes }
             } else { super::query::UsageFacets::default() };
 
-            Ok(super::query::UsageMetrics { window_total_calls, total_calls, error_calls, avg_elapsed_ms, p50_elapsed_ms, p95_elapsed_ms, p99_elapsed_ms, distinct_tools, distinct_actors, actor_populations, peak_per_min, top_tools, least_tools, top_actors, slowest_tools, errors, upstreams, hourly, timeseries, upstream_timeseries, facets })
+            Ok(super::query::UsageMetrics { window_total_calls, total_calls, error_calls, avg_elapsed_ms, p50_elapsed_ms, p95_elapsed_ms, p99_elapsed_ms, distinct_tools, distinct_actors, actor_populations, peak_per_min, top_tools, least_tools, top_actors, slowest_tools, errors, upstreams, hourly, timeseries, upstream_timeseries, client_edges, facets })
             })();
             match result {
                 Ok(metrics) => {
@@ -1968,6 +1996,101 @@ mod tests {
         assert_eq!(github.calls, 2);
         assert!((github.avg_elapsed_ms - 200.0).abs() < f64::EPSILON);
         assert!((linear.avg_elapsed_ms - 50.0).abs() < f64::EPSILON);
+    }
+
+    fn edge_record(ts: i64, upstream: &str, origin: &str, elapsed: i64, outcome: &str) -> UpstreamCallRecord {
+        let mut record = sample_record(ts);
+        record.upstream_name = upstream.to_string();
+        record.elapsed_ms = elapsed;
+        record.outcome = outcome.to_string();
+        record.attribution = Some(labby_runtime::usage_actor::UsageAttribution {
+            inbound_actor: Some("sub:a".into()),
+            client_name: Some("claude-code".into()),
+            client_version: Some("2.1".into()),
+            network_origin: Some(origin.into()),
+            ..Default::default()
+        });
+        record
+    }
+
+    #[tokio::test]
+    async fn client_edges_are_opt_in() {
+        use super::super::query::UsageMetricsQuery;
+        let dir = tempfile::tempdir().unwrap();
+        let store = UsageStore::open(dir.path().join("usage.db")).await.unwrap();
+        store.record_call(edge_record(1_000, "github", "100.64.0.7", 10, "ok")).await.unwrap();
+        let metrics = store.metrics(UsageMetricsQuery::default()).await.unwrap();
+        assert_eq!(metrics.client_edges, None);
+    }
+
+    #[tokio::test]
+    async fn client_edges_group_by_client_origin_and_upstream() {
+        use super::super::query::UsageMetricsQuery;
+        let dir = tempfile::tempdir().unwrap();
+        let store = UsageStore::open(dir.path().join("usage.db")).await.unwrap();
+        for record in [
+            edge_record(1_000, "github", "100.64.0.7", 100, "ok"),
+            edge_record(1_001, "github", "100.64.0.7", 300, "timeout"),
+            edge_record(1_002, "github", "100.64.0.8", 50, "ok"),
+        ] {
+            store.record_call(record).await.unwrap();
+        }
+        let metrics = store
+            .metrics(UsageMetricsQuery { include_client_edges: true, ..Default::default() })
+            .await
+            .unwrap();
+        let (edges, truncated) = metrics.client_edges.unwrap();
+        assert!(!truncated);
+        assert_eq!(edges.len(), 2);
+        let first = &edges[0];
+        assert_eq!(first.network_origin.as_deref(), Some("100.64.0.7"));
+        assert_eq!(first.client_name.as_deref(), Some("claude-code"));
+        assert_eq!(first.inbound_actor.as_deref(), Some("sub:a"));
+        assert_eq!(first.upstream, "github");
+        assert_eq!((first.calls, first.failed), (2, 1));
+        assert!((first.avg_elapsed_ms - 200.0).abs() < f64::EPSILON);
+        assert_eq!(edges[1].network_origin.as_deref(), Some("100.64.0.8"));
+    }
+
+    #[tokio::test]
+    async fn client_edges_respect_allowed_upstreams_scope() {
+        use super::super::query::UsageMetricsQuery;
+        let dir = tempfile::tempdir().unwrap();
+        let store = UsageStore::open(dir.path().join("usage.db")).await.unwrap();
+        store.record_call(edge_record(1_000, "github", "100.64.0.7", 10, "ok")).await.unwrap();
+        store.record_call(edge_record(1_001, "linear", "100.64.0.7", 10, "ok")).await.unwrap();
+        let metrics = store
+            .metrics(UsageMetricsQuery {
+                include_client_edges: true,
+                allowed_upstreams: Some(vec!["github".to_string()]),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        let (edges, _) = metrics.client_edges.unwrap();
+        assert_eq!(edges.len(), 1);
+        assert_eq!(edges[0].upstream, "github");
+    }
+
+    #[tokio::test]
+    async fn client_edges_truncate_at_the_row_cap() {
+        use super::super::query::{MAX_CLIENT_EDGES, UsageMetricsQuery};
+        let dir = tempfile::tempdir().unwrap();
+        let store = UsageStore::open(dir.path().join("usage.db")).await.unwrap();
+        for index in 0..=MAX_CLIENT_EDGES {
+            let upstream = format!("server-{index}");
+            store
+                .record_call(edge_record(1_000 + index as i64, &upstream, "100.64.0.7", 10, "ok"))
+                .await
+                .unwrap();
+        }
+        let metrics = store
+            .metrics(UsageMetricsQuery { include_client_edges: true, ..Default::default() })
+            .await
+            .unwrap();
+        let (edges, truncated) = metrics.client_edges.unwrap();
+        assert!(truncated);
+        assert_eq!(edges.len(), MAX_CLIENT_EDGES);
     }
 
     #[tokio::test]

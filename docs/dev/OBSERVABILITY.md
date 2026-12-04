@@ -903,7 +903,12 @@ is fetched only when selected and carries its own sample timestamp. A single
 `gateway.usage.metrics` request with `include_upstream_timeseries: true` returns
 at most four server series and the total series from the same SQLite read
 transaction. The flag defaults to false so ordinary aggregates do not pay for
-that grouping. The chart uses those transactional totals, never an older main
+that grouping. `include_client_edges: true` likewise adds `client_edges`: calls,
+failures and mean latency grouped by redacted inbound actor, client
+name/version, OAuth client, network origin, Agent and upstream, busiest first
+and capped at 500 rows (`client_edges_truncated` reports the cut). The web
+console's fleet map joins these rows to `gateway.clients.list` by the same
+redacted actor tag. The chart uses those transactional totals, never an older main
 counter sample, and reports unsupported older gateways rather than combining
 inconsistent snapshots. Its authority-scoped sampler coalesces in-flight work
 and applies a one-minute settled-sample cooldown across timers, view toggles,

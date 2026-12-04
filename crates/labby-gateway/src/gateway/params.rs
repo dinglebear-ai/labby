@@ -259,6 +259,8 @@ pub struct GatewayUsageMetricsParams {
     pub include_facets: Option<bool>,
     #[serde(default)]
     pub include_upstream_timeseries: bool,
+    #[serde(default)]
+    pub include_client_edges: bool,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
