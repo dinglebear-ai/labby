@@ -2,10 +2,11 @@
 
 import * as React from 'react'
 import Link from 'next/link'
-import { CheckCircle2, FileCode2, Loader2 } from 'lucide-react'
+import { CheckCircle2, FileCode2, Loader2, PanelBottom } from 'lucide-react'
 import { toast } from 'sonner'
 
 import { AppHeader } from '@/components/app-header'
+import { useOptionalConsoleShell } from '@/components/console/console-shell-context'
 import { CodeModeHeaderToggle } from '@/components/gateway/code-mode-toggle'
 import { CodeModeSearchSettings } from '@/components/gateway/code-mode-search-settings'
 import { OrbitBadge, OrbitBanner, OrbitButton, OrbitPageHead } from '@/components/orbit/orbit-page'
@@ -34,6 +35,7 @@ export function CodeModePage() {
   const [name, setName] = React.useState('scratch')
   const [body, setBody] = React.useState(STARTER)
   const [busy, setBusy] = React.useState<'check' | 'save' | null>(null)
+  const shell = useOptionalConsoleShell()
   const [outcome, setOutcome] = React.useState<Outcome>(IDLE)
   const trimmed = name.trim()
 
@@ -77,6 +79,7 @@ export function CodeModePage() {
           badge={config ? { tone: config.enabled ? 'success' : 'neutral', label: config.enabled ? 'Enabled' : 'Disabled' } : undefined}
           actions={<>
             <CodeModeHeaderToggle />
+            {shell ? <OrbitButton icon={<PanelBottom />} onClick={() => { shell.setLogsTab('code'); shell.setLogsOpen(true) }}>Open in dock</OrbitButton> : null}
             <OrbitButton tone="primary" icon={busy === 'save' ? <Loader2 className="animate-spin" /> : <FileCode2 />} disabled={busy !== null || !trimmed || !body.trim()} onClick={() => void save()}>Save as snippet</OrbitButton>
           </>}
         />

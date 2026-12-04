@@ -13,17 +13,14 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigge
 import { Input } from '@/components/ui/input'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { controlPlaneAction } from '@/lib/api/artifact-control-client'
-import { depotCall, type DepotArtifact } from '@/lib/api/depot-client'
+import { artifactNeedsReview, depotCall, type DepotArtifact } from '@/lib/api/depot-client'
 import { getErrorMessage } from '@/lib/utils'
 import { createConnectionResolver } from './artifact-connection'
 
 type PublishingChip = 'all' | 'review'
 
 /** Artifacts whose license review is open or disputed need an operator decision. */
-export function needsReview(artifact: DepotArtifact): boolean {
-  const review = artifact.license?.reviewState
-  return review === 'unreviewed' || review === 'disputed'
-}
+export const needsReview = artifactNeedsReview
 
 export function publicationState(artifact: DepotArtifact): { label: string; tone: OrbitTone } {
   if (needsReview(artifact)) return { label: artifact.license?.reviewState === 'disputed' ? 'Disputed' : 'Review', tone: 'warn' }

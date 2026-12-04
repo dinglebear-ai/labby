@@ -11,6 +11,9 @@ import { isNavItemActive, mapHrefForSpace, type ConsoleSpace } from '@/component
 import { useRouter } from 'next/navigation'
 
 /** Left edge of the sheet while Phoenix is docked as the 440px left column. */
+/** Right edge of the sheet while an inspector (344px + gutters) is open. */
+export const INSPECTOR_CLEARANCE = '384px'
+
 export const PHOENIX_DOCKED_LEFT = '484px'
 
 /**
@@ -35,7 +38,7 @@ export function OrbitSheet({
 }) {
   const pathname = usePathname() ?? '/'
   const router = useRouter()
-  const { setCrumbSlot, setActionSlot, setSheetOpen, mapAvailable, phoenixDocked } = useConsoleShell()
+  const { setCrumbSlot, setActionSlot, setSheetOpen, mapAvailable, phoenixDocked, inspector } = useConsoleShell()
   const Icon = space?.icon
 
   return (
@@ -43,7 +46,8 @@ export function OrbitSheet({
       data-orbit-sheet
       aria-label={space?.label ?? title}
       className="orbit-glass orbit-sheet"
-      style={{ left: phoenixDocked ? PHOENIX_DOCKED_LEFT : undefined }}
+      // The prototype narrows the sheet to 384px from the right while an inspector is open.
+      style={{ left: phoenixDocked ? PHOENIX_DOCKED_LEFT : undefined, right: inspector ? INSPECTOR_CLEARANCE : undefined }}
     >
       <header data-topbar="1" data-sheet-head className="orbit-sheet-head">
         <span className="orbit-sheet-title">

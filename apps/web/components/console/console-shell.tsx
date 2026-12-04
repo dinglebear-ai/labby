@@ -8,7 +8,7 @@ import { ConsoleShellProvider, useConsoleShell } from '@/components/console/cons
 import { ConsoleTopbar } from '@/components/console/console-topbar'
 import { ORBIT_DOCK_TOOLS, OrbitDock } from '@/components/console/orbit-dock'
 import { OrbitSheet } from '@/components/console/orbit-sheet'
-import { consoleSpaces, isNavItemActive, spaceForPath, visibleSpaces } from '@/components/console/nav-model'
+import { consoleSpaces, isNavItemActive, mapHrefForSpace, spaceForPath, visibleSpaces } from '@/components/console/nav-model'
 import Link from 'next/link'
 import { useStashSupported } from '@/components/console/use-stash-supported'
 import { isEditableTarget, isInsideOverlay, resolveShortcut } from '@/components/console/orbit-shortcuts'
@@ -22,6 +22,7 @@ import { Settings as SettingsIcon } from 'lucide-react'
 import type { ConsoleSpace } from '@/components/console/nav-model'
 import { useConsoleStatus } from '@/components/console/console-status-strip'
 import { useDegradedCapabilities } from '@/components/console/capability-health-banner'
+import { usePillCounts } from '@/components/console/use-pill-counts'
 
 /** The live map loads only where it shows, so its code never counts toward a route's initial JS. */
 const MapHost = dynamic(() => import('@/components/orbit/home-map'), { ssr: false })
@@ -69,7 +70,7 @@ function ConsoleShellFrame({
   const mock = process.env.NEXT_PUBLIC_MOCK_DATA === 'true'
   const stashSupported = useStashSupported(authority)
   const router = useRouter()
-  const { phoenixDocked, sheetOpen, setSheetOpen, inspector, mapAvailable, mapKind, setShortcutsOpen, logsOpen, setLogsOpen } = useConsoleShell()
+  const { phoenixDocked, sheetOpen, setSheetOpen, inspector, setInspector, mapAvailable, mapKind, setShortcutsOpen, logsOpen, setLogsOpen } = useConsoleShell()
 
   const spaces = React.useMemo(
     () => visibleSpaces(authority?.capabilities ?? [], stashSupported, mock),
@@ -77,6 +78,11 @@ function ConsoleShellFrame({
   )
   const activeSpaceId = spaceForPath(pathname)
   const activeSpace = consoleSpaces.find((space) => space.id === activeSpaceId) ?? null
+  // The dock and ⌘1–5 return to the last page used in each space, as the prototype does.
+  const [lastHrefs, setLastHrefs] = React.useState<Partial<Record<string, string>>>({})
+  React.useEffect(() => {
+    if (activeSpaceId) setLastHrefs((current) => (current[activeSpaceId] === pathname ? current : { ...current, [activeSpaceId]: pathname }))
+  }, [activeSpaceId, pathname])
   const settingsPages = settingsPagesFor(session)
   const settingsSpace: ConsoleSpace | null = pathname === '/settings' || pathname.startsWith('/settings/')
     ? {
@@ -96,7 +102,7 @@ function ConsoleShellFrame({
   // Settings carries a warn pip while Doctor reports degraded capabilities, as in the prototype.
   const capabilities = useDegradedCapabilities()
   const pips = { home: attention, gateway: attention, settings: capabilities.degraded.length > 0 }
-  const pillCounts = { Attention: status.kind === 'ready' ? status.attention?.length ?? 0 : 0 }
+  const pillCounts = usePillCounts(activeSpaceId, status.kind === 'ready' ? status.attention?.length ?? 0 : 0)
 
   // One keydown listener for the dock, Phoenix, Logs, `?` and Esc. Bubble
   // phase, so a field, menu or dialog that handles a key first wins.
@@ -109,12 +115,14 @@ function ConsoleShellFrame({
         sheetOpen,
         mapAvailable,
         logsOpen,
+        inspectorOpen: Boolean(inspector),
+        phoenixOpen: phoenixDocked,
       })
       if (!action) return
       event.preventDefault()
       switch (action.kind) {
         case 'space': {
-          const href = spaces.find((space) => space.id === action.id)?.items[0]?.href
+          const href = lastHrefs[action.id] ?? spaces.find((space) => space.id === action.id)?.items[0]?.href
           if (action.id === activeSpaceId && !sheetOpen) setSheetOpen(true)
           else if (href) router.push(href)
           break
@@ -134,11 +142,20 @@ function ConsoleShellFrame({
         case 'closeSheet':
           setSheetOpen(false)
           break
+        case 'backToMap':
+          router.push(mapHrefForSpace(activeSpaceId))
+          break
+        case 'closeInspector':
+          setInspector(null)
+          break
+        case 'settings':
+          router.push('/settings')
+          break
       }
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [spaces, sheetOpen, mapAvailable, logsOpen, activeSpaceId, router, setSheetOpen, setShortcutsOpen, setLogsOpen])
+  }, [spaces, sheetOpen, mapAvailable, logsOpen, inspector, phoenixDocked, activeSpaceId, lastHrefs, router, setSheetOpen, setShortcutsOpen, setLogsOpen, setInspector])
 
   return (
     <div
@@ -156,9 +173,10 @@ function ConsoleShellFrame({
             const Icon = item.icon
             return (
               <Link key={item.id} href={item.href} className="orbit-pill" aria-current={active ? 'page' : undefined} title={item.tooltip}>
-                {active ? <Icon size={15} strokeWidth={1.8} aria-hidden="true" /> : null}
+                {/* As in the prototype, only a space's map pill carries an icon. */}
+                {item.map ? <Icon size={15} strokeWidth={1.8} aria-hidden="true" /> : null}
                 {item.label}
-                {pillCounts[item.id as keyof typeof pillCounts] ? <sup>{pillCounts[item.id as keyof typeof pillCounts]}</sup> : null}
+                {pillCounts[item.id] ? <sup>{pillCounts[item.id]}</sup> : null}
               </Link>
             )
           })}
@@ -183,7 +201,7 @@ function ConsoleShellFrame({
       ) : null}
 
       {tools.some((tool) => tool.id === 'logs') ? <OrbitLogsDrawer /> : null}
-      <OrbitDock spaces={spaces} activeSpace={activeSpaceId} tools={tools} pips={pips} />
+      <OrbitDock spaces={spaces} activeSpace={activeSpaceId} tools={tools} pips={pips} lastHrefs={lastHrefs} />
       <ConsoleGlobalTools />
       <OrbitShortcutsDialog />
     </div>

@@ -7,6 +7,9 @@ export type ShortcutAction =
   | { kind: 'phoenix' }
   | { kind: 'shortcuts' }
   | { kind: 'closeSheet' }
+  | { kind: 'backToMap' }
+  | { kind: 'closeInspector' }
+  | { kind: 'settings' }
 
 export type ShortcutKeyEvent = Pick<KeyboardEvent, 'key' | 'metaKey' | 'ctrlKey' | 'shiftKey' | 'altKey' | 'defaultPrevented'>
 
@@ -18,16 +21,28 @@ export type ShortcutContext = {
   mapAvailable: boolean
   /** The logs drawer above the dock; Escape closes it before the sheet. */
   logsOpen: boolean
+  /** A map or table inspector is open; Escape closes it first. */
+  inspectorOpen: boolean
+  /** Phoenix is docked open; Escape closes it before the drawer. */
+  phoenixOpen: boolean
 }
 
 /** Rows the shortcuts dialog renders, in order. ⌘K stays with the palette. */
 export const ORBIT_SHORTCUTS: ReadonlyArray<{ keys: string; label: string }> = [
-  { keys: '⌘K', label: 'Search or run an action' },
-  { keys: '⌘1 – ⌘5', label: 'Home, Gateway, Catalog, Workspace, Observe' },
-  { keys: '⌘J', label: 'Ask Phoenix' },
-  { keys: 'Ctrl `', label: 'Logs' },
-  { keys: 'Esc', label: 'Back to the map (Home)' },
-  { keys: '?', label: 'Show these shortcuts' },
+  { keys: '⌘K', label: 'Command palette' },
+  { keys: '⌘K then >', label: 'Run an action' },
+  { keys: '⌘1', label: 'Home map' },
+  { keys: '⌘2', label: 'Gateway' },
+  { keys: '⌘3', label: 'Catalog' },
+  { keys: '⌘4', label: 'Workspace' },
+  { keys: '⌘5', label: 'Observe' },
+  { keys: '⌘,', label: 'Settings' },
+  { keys: '⌘J', label: 'Phoenix' },
+  { keys: '⌃`', label: 'Logs drawer' },
+  { keys: 'J / K', label: 'Next / previous row' },
+  { keys: '⌘↵', label: 'Inspect from palette' },
+  { keys: 'Esc', label: 'Back to the map' },
+  { keys: '?', label: 'Shortcuts' },
 ]
 
 /** Text-entry targets where keystrokes belong to the field, not the shell. */
@@ -56,11 +71,16 @@ export function resolveShortcut(event: ShortcutKeyEvent, ctx: ShortcutContext): 
     return space ? { kind: 'space', id: space.id } : null
   }
   if (mod && !event.altKey && !event.shiftKey && event.key.toLowerCase() === 'j') return { kind: 'phoenix' }
+  if (mod && !event.altKey && !event.shiftKey && event.key === ',') return { kind: 'settings' }
   if (event.ctrlKey && !event.metaKey && !event.altKey && event.key === '`') return { kind: 'toggleLogs' }
   if (!mod && !event.altKey && event.key === '?') return { kind: 'shortcuts' }
   if (!mod && !event.altKey && !event.shiftKey && event.key === 'Escape') {
+    // The prototype's order: inspector, Phoenix, logs drawer, then back to the map.
+    if (ctx.inspectorOpen) return { kind: 'closeInspector' }
+    if (ctx.phoenixOpen) return { kind: 'phoenix' }
     if (ctx.logsOpen) return { kind: 'closeLogs' }
-    return ctx.sheetOpen && ctx.mapAvailable ? { kind: 'closeSheet' } : null
+    if (!ctx.sheetOpen) return null
+    return ctx.mapAvailable ? { kind: 'closeSheet' } : { kind: 'backToMap' }
   }
   return null
 }

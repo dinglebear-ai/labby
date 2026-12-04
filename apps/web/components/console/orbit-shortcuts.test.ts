@@ -8,7 +8,7 @@ const key = (overrides: Partial<ShortcutKeyEvent>): ShortcutKeyEvent => ({
   key: '', metaKey: false, ctrlKey: false, shiftKey: false, altKey: false, defaultPrevented: false, ...overrides,
 })
 const ctx = (overrides: Partial<ShortcutContext> = {}): ShortcutContext => ({
-  spaces: consoleSpaces, editable: false, overlay: false, sheetOpen: true, mapAvailable: false, logsOpen: false, ...overrides,
+  spaces: consoleSpaces, editable: false, overlay: false, sheetOpen: true, mapAvailable: false, logsOpen: false, inspectorOpen: false, phoenixOpen: false, ...overrides,
 })
 
 test('meta+2 and ctrl+2 resolve to the gateway space', () => {
@@ -37,9 +37,9 @@ test('nothing resolves while typing, inside an overlay, or after another handler
   assert.equal(resolveShortcut(key({ key: 'Escape', defaultPrevented: true }), ctx({ mapAvailable: true })), null)
 })
 
-test('Escape closes the sheet only where a map is available', () => {
+test('Escape reveals the map where there is one and goes back to the space map elsewhere', () => {
   assert.deepEqual(resolveShortcut(key({ key: 'Escape' }), ctx({ mapAvailable: true })), { kind: 'closeSheet' })
-  assert.equal(resolveShortcut(key({ key: 'Escape' }), ctx({ mapAvailable: false })), null)
+  assert.deepEqual(resolveShortcut(key({ key: 'Escape' }), ctx({ mapAvailable: false })), { kind: 'backToMap' })
   assert.equal(resolveShortcut(key({ key: 'Escape' }), ctx({ mapAvailable: true, sheetOpen: false })), null)
 })
 
@@ -49,8 +49,28 @@ test('Escape closes an open logs drawer before the sheet', () => {
   assert.equal(resolveShortcut(key({ key: 'Escape' }), ctx({ logsOpen: true, editable: true })), null)
 })
 
-test('meta+comma is left to the browser and the palette keeps meta+k', () => {
-  assert.equal(resolveShortcut(key({ key: ',', metaKey: true }), ctx()), null)
+test('the palette keeps meta+k', () => {
   assert.equal(resolveShortcut(key({ key: 'k', metaKey: true }), ctx()), null)
   assert.ok(ORBIT_SHORTCUTS.some((row) => row.keys === '⌘K'))
+})
+
+test('meta+comma opens Settings', () => {
+  assert.deepEqual(resolveShortcut(key({ key: ',', metaKey: true }), ctx()), { kind: 'settings' })
+})
+
+test('Escape closes the inspector, then Phoenix, then the logs drawer, then returns to the map', () => {
+  const esc = key({ key: 'Escape' })
+  assert.deepEqual(resolveShortcut(esc, ctx({ inspectorOpen: true, phoenixOpen: true, logsOpen: true })), { kind: 'closeInspector' })
+  assert.deepEqual(resolveShortcut(esc, ctx({ phoenixOpen: true, logsOpen: true })), { kind: 'phoenix' })
+  assert.deepEqual(resolveShortcut(esc, ctx({ logsOpen: true })), { kind: 'closeLogs' })
+  assert.deepEqual(resolveShortcut(esc, ctx({ mapAvailable: true })), { kind: 'closeSheet' })
+  assert.deepEqual(resolveShortcut(esc, ctx({ mapAvailable: false })), { kind: 'backToMap' })
+  assert.equal(resolveShortcut(esc, ctx({ sheetOpen: false, mapAvailable: true })), null)
+})
+
+test('the shortcuts dialog lists the prototype rows', () => {
+  assert.deepEqual(ORBIT_SHORTCUTS.map((row) => row.label), [
+    'Command palette', 'Run an action', 'Home map', 'Gateway', 'Catalog', 'Workspace', 'Observe',
+    'Settings', 'Phoenix', 'Logs drawer', 'Next / previous row', 'Inspect from palette', 'Back to the map', 'Shortcuts',
+  ])
 })

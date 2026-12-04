@@ -95,8 +95,9 @@ export function FleetMap({ data, width, height }: { data: FleetMapData; width?: 
               key={edge.id}
               d={curvePath(edge.from, edge.to)}
               className={`orbit-edge ${edgeTone(edge)}`}
-              style={{ strokeWidth: (1 + Math.min(edge.weight, 200) / 70).toFixed(2) }}
+              style={{ strokeWidth: ((1 + Math.min(edge.weight, 200) / 70) * (lit && edgeLit(edge, lit) ? 1.8 : 1)).toFixed(2) }}
               data-dim={edgeLit(edge, lit) ? undefined : '1'}
+              data-lit={lit && edgeLit(edge, lit) ? '1' : undefined}
             />
           ))}
         </g>
@@ -131,6 +132,7 @@ export function FleetMap({ data, width, height }: { data: FleetMapData; width?: 
           aria-label={`${device.label}, ${device.agentIds.length} agents, ${device.calls} calls`}
           aria-pressed={selection?.kind === 'device' && selection.id === device.id}
           data-dim={dim('devices', device.id)}
+          data-lit={lit?.devices.has(device.id) ? '1' : undefined}
           className="orbit-node sans device"
           style={{ left: device.x, top: device.y, boxShadow: `0 0 ${(8 + 22 * device.glow).toFixed(0)}px color-mix(in srgb, var(--aurora-accent-primary) ${Math.round(12 + 38 * device.glow)}%, transparent)` }}
           onClick={() => select({ kind: 'device', id: device.id })}
@@ -153,6 +155,7 @@ export function FleetMap({ data, width, height }: { data: FleetMapData; width?: 
           aria-label={`${agent.label}, ${agent.calls} calls`}
           aria-pressed={selection?.kind === 'agent' && selection.id === agent.id}
           data-dim={dim('agents', agent.id)}
+          data-lit={lit?.agents.has(agent.id) ? '1' : undefined}
           className="orbit-node sans"
           style={{ left: agent.x, top: agent.y }}
           onClick={() => select({ kind: 'agent', id: agent.id })}
@@ -165,7 +168,7 @@ export function FleetMap({ data, width, height }: { data: FleetMapData; width?: 
         </button>
       ))}
 
-      {layout.servers.map((server) => (
+      {layout.servers.map((server, index) => (
         <button
           key={server.id}
           type="button"
@@ -173,13 +176,20 @@ export function FleetMap({ data, width, height }: { data: FleetMapData; width?: 
           aria-label={serverLabel(server)}
           aria-pressed={selection?.kind === 'server' && selection.id === server.id}
           data-dim={dim('servers', server.id)}
+          data-lit={lit?.servers.has(server.id) ? '1' : undefined}
           className={`orbit-node ${serverTone(server)}`}
           style={{ left: server.x, top: server.y }}
           onClick={() => select({ kind: 'server', id: server.id })}
           onMouseEnter={() => setHolding(true)}
           onMouseLeave={() => setHolding(false)}
         >
-          <span className={`orbit-orb ${serverTone(server)}`} style={{ width: server.r * 2, height: server.r * 2 }} />
+          <span className={`orbit-orb ${serverTone(server)}`} style={{ width: server.r * 2, height: server.r * 2 }}>
+            <span
+              className={`orbit-ripple ${serverTone(server)}`}
+              data-ripple
+              style={serverTone(server) === 'off' ? { animationDuration: '3s' } : { animationDuration: `${1.5 + (index % 3) * 0.3}s`, animationDelay: `${index * 0.27}s` }}
+            />
+          </span>
           {server.name}
           <small>{server.connected ? (typeof serverLatency(server) === 'number' ? formatLatency(serverLatency(server)!) : `${server.calls} calls`) : 'offline'}</small>
         </button>

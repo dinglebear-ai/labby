@@ -28,12 +28,15 @@ export function OrbitDock({
   activeSpace,
   tools,
   pips = {},
+  lastHrefs = {},
 }: {
   spaces: ConsoleSpace[]
   activeSpace: SpaceId | null
   tools: DockTool[]
   /** Attention dots: a space, `phoenix` or a tool id that has something waiting. */
   pips?: Partial<Record<string, boolean>>
+  /** The last page visited in each space; a space button returns there. */
+  lastHrefs?: Partial<Record<string, string>>
 }) {
   const { sheetOpen, setSheetOpen, setShortcutsOpen, logsOpen, setLogsOpen, phoenixDocked } = useConsoleShell()
   const pathname = usePathname() ?? '/'
@@ -43,7 +46,7 @@ export function OrbitDock({
       {spaces.map((space) => {
         const active = space.id === activeSpace
         const Icon = space.icon
-        const href = space.items[0]?.href ?? '/'
+        const href = lastHrefs[space.id] ?? space.items[0]?.href ?? '/'
         return (
           <Link
             key={space.id}

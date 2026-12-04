@@ -1907,6 +1907,12 @@ html:not(.light) .orbit-sheet {
 .orbit-node small { font: 500 10.5px/1 var(--font-sans); color: var(--aurora-text-muted); }
 .orbit-node.sans { font-family: var(--font-sans); font-weight: 600; }
 .orbit-node[data-dim] { opacity: 0.38; }
+/* A node on the selected path glows, as the prototype's .hot nodes do. */
+.orbit-node[data-lit] {
+  border-color: #67cbfa;
+  box-shadow: 0 0 0 4px rgba(41, 182, 246, 0.14), 0 0 28px rgba(41, 182, 246, 0.4);
+}
+.orbit-edge[data-lit] { stroke-opacity: 0.95; }
 .orbit-node.device { height: 42px; border-radius: var(--radius-1); padding: 0 14px 0 8px; }
 
 .light .orbit-node {

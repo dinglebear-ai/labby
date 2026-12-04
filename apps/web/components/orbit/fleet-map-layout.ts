@@ -59,7 +59,8 @@ export function layoutFleetMap(model: FleetModel, options: { width: number; heig
   const agents = agentList.map((agent, index): FleetAgent & Point & { r: number } => ({
     ...agent,
     ...agentPositions[index],
-    r: orbRadius(agent.calls, maxAgent),
+    // Agent orbs stay small, as the prototype's client orbs (9 + 3 per session) do.
+    r: 5 + 3 * Math.sqrt(maxAgent > 0 ? Math.min(1, agent.calls / maxAgent) : 0),
   }))
   const servers = serverList.map((server): FleetServer & Point & { r: number; orbit: number; angle: number } => {
     const angle = (angles.get(server.name) ?? 0) + (options.drift ?? 0)

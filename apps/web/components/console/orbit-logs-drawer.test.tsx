@@ -228,7 +228,7 @@ test('Ctrl+` toggles the drawer and Escape closes it through the shell shortcut 
     const { logsOpen, setLogsOpen, sheetOpen, mapAvailable } = useConsoleShell()
     React.useEffect(() => {
       const onKeyDown = (event: KeyboardEvent) => {
-        const action = resolveShortcut(event, { spaces: [], editable: isEditableTarget(event.target), overlay: isInsideOverlay(event.target), sheetOpen, mapAvailable, logsOpen })
+        const action = resolveShortcut(event, { spaces: [], editable: isEditableTarget(event.target), overlay: isInsideOverlay(event.target), sheetOpen, mapAvailable, logsOpen, inspectorOpen: false, phoenixOpen: false })
         if (action?.kind === 'toggleLogs') setLogsOpen((open) => !open)
         if (action?.kind === 'closeLogs') setLogsOpen(false)
       }

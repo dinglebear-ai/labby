@@ -29,6 +29,9 @@ type ConsoleShellContextValue = {
   /** The logs drawer above the dock (dock Logs button, Ctrl+`). It stays open across navigation. */
   logsOpen: boolean
   setLogsOpen: React.Dispatch<React.SetStateAction<boolean>>
+  /** The logs drawer's tab; Code Mode's "Open in dock" opens it on `code`. */
+  logsTab: 'logs' | 'code'
+  setLogsTab: React.Dispatch<React.SetStateAction<'logs' | 'code'>>
   /** Phoenix is open, docked as the left column; the sheet, pill and dock move aside. */
   phoenixDocked: boolean
   setPhoenixDocked: (docked: boolean) => void
@@ -99,6 +102,7 @@ export function ConsoleShellProvider({ children }: { children: React.ReactNode }
   const [inspector, setInspector] = React.useState<React.ReactNode | null>(null)
   const [shortcutsOpen, setShortcutsOpen] = React.useState(false)
   const [logsOpen, setLogsOpen] = React.useState(false)
+  const [logsTab, setLogsTab] = React.useState<'logs' | 'code'>('logs')
   const [phoenixDocked, setPhoenixDocked] = React.useState(false)
   const [crumbSlot, setCrumbSlot] = React.useState<HTMLElement | null>(null)
   const [actionSlot, setActionSlot] = React.useState<HTMLElement | null>(null)
@@ -122,6 +126,8 @@ export function ConsoleShellProvider({ children }: { children: React.ReactNode }
       setShortcutsOpen,
       logsOpen,
       setLogsOpen,
+      logsTab,
+      setLogsTab,
       phoenixDocked,
       setPhoenixDocked,
       crumbSlot,
@@ -129,7 +135,7 @@ export function ConsoleShellProvider({ children }: { children: React.ReactNode }
       actionSlot,
       setActionSlot,
     }),
-    [mapAvailable, mapKind, sheetOpen, inspector, shortcutsOpen, logsOpen, phoenixDocked, crumbSlot, actionSlot],
+    [mapAvailable, mapKind, sheetOpen, inspector, shortcutsOpen, logsOpen, logsTab, phoenixDocked, crumbSlot, actionSlot],
   )
 
   return <ConsoleShellContext.Provider value={value}>{children}</ConsoleShellContext.Provider>

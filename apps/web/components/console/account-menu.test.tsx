@@ -72,7 +72,17 @@ test('with a projection the Personal row switches the workspace and project rows
   await act(async () => { personal.dispatchEvent(new window.MouseEvent('click', { bubbles: true })) })
   const state = getBrowserSessionState()
   assert.deepEqual(state.status === 'authenticated' ? state.authority?.activeOwner : undefined, { kind: 'personal', id: 'principal-1' })
-  assert.deepEqual(pushed, ['/'])
+  // The prototype keeps you on the page and re-scopes it in place.
+  assert.deepEqual(pushed, [])
+  await view.unmount()
+})
+
+test('the scope menu reads "Show me" and ends with Teams and invitations', async () => {
+  const { view } = await openSwitcher(authority)
+  const menu = document.querySelector('[data-scopemenu] [role="menu"]')
+  assert.ok(menu)
+  assert.match(menu.textContent ?? '', /^Show me/)
+  assert.equal(menu.querySelector<HTMLAnchorElement>('a[href="/settings/teams"]')?.textContent, 'Teams and invitations')
   await view.unmount()
 })
 

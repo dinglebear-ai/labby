@@ -15,7 +15,6 @@ import type { ServerLogEntry } from '@/lib/types/traces'
 import type { SnippetExecutionReceipt } from '@/lib/types/snippets'
 import { getErrorMessage } from '@/lib/utils'
 
-type DrawerTab = 'logs' | 'code'
 const ALL = 'ALL'
 /** Rows the drawer keeps; the full history is on the Logs page. */
 const MAX_ROWS = 50
@@ -52,7 +51,7 @@ export function OrbitLogsDrawer() {
 }
 
 function LogsDrawerPanel({ onClose }: { onClose: () => void }) {
-  const [tab, setTab] = React.useState<DrawerTab>('logs')
+  const { logsTab: tab, setLogsTab: setTab } = useConsoleShell()
   const [server, setServer] = React.useState(ALL)
   const { data: gateways } = useGatewaySnapshots()
   const servers = React.useMemo(

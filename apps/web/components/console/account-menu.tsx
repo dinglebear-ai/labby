@@ -2,8 +2,7 @@
 
 import * as React from 'react'
 import Link from 'next/link'
-import { useRouter } from 'next/navigation'
-import { Check, ChevronsUpDown, LogOut, Moon, Settings, Sun } from 'lucide-react'
+import { BookOpen, Check, ChevronsUpDown, Lock, LogOut, Moon, Settings, Sun } from 'lucide-react'
 import { useTheme } from 'next-themes'
 import { toast } from 'sonner'
 
@@ -183,7 +182,7 @@ export function AccountMenu({ placement = 'sidebar' }: { placement?: 'sidebar' |
                   whiteSpace: 'nowrap',
                 }}
               >
-                {email}
+                {user ? `Signed in · ${session.status === 'authenticated' && session.isAdmin ? 'lab:admin' : 'lab'}` : email}
               </div>
             </div>
           </div>
@@ -206,10 +205,7 @@ export function AccountMenu({ placement = 'sidebar' }: { placement?: 'sidebar' |
               >
                 {isDark ? <Sun size={14} strokeWidth={1.7} /> : <Moon size={14} strokeWidth={1.7} />}
               </span>
-              <span style={{ flex: 1, whiteSpace: 'nowrap' }}>Appearance</span>
-              <span style={{ fontSize: 10.5, color: 'var(--aurora-text-muted)' }}>
-                {isDark ? 'Dark' : 'Light'}
-              </span>
+              <span style={{ flex: 1, whiteSpace: 'nowrap' }}>{isDark ? 'Light appearance' : 'Dark appearance'}</span>
             </button>
             <Link
               href="/settings"
@@ -229,6 +225,15 @@ export function AccountMenu({ placement = 'sidebar' }: { placement?: 'sidebar' |
                 <Settings size={14} strokeWidth={1.7} />
               </span>
               <span style={{ flex: 1, whiteSpace: 'nowrap' }}>Settings</span>
+              <kbd className="orbit-kbd">⌘,</kbd>
+            </Link>
+            <Link href="/settings/credentials" data-menurow="1" onClick={() => setOpen(false)} style={{ ...menuRowStyle, textDecoration: 'none' }}>
+              <span style={{ flexShrink: 0, display: 'grid', placeItems: 'center', width: 16, height: 16 }}><Lock size={14} strokeWidth={1.7} /></span>
+              <span style={{ flex: 1, whiteSpace: 'nowrap' }}>Credentials and tokens</span>
+            </Link>
+            <Link href="/docs" data-menurow="1" onClick={() => setOpen(false)} style={{ ...menuRowStyle, textDecoration: 'none' }}>
+              <span style={{ flexShrink: 0, display: 'grid', placeItems: 'center', width: 16, height: 16 }}><BookOpen size={14} strokeWidth={1.7} /></span>
+              <span style={{ flex: 1, whiteSpace: 'nowrap' }}>Docs</span>
             </Link>
           </div>
 
@@ -280,7 +285,6 @@ const workspaceRowStyle: React.CSSProperties = { width: '100%', display: 'grid',
  * wordmark.
  */
 export function WorkspaceSwitcher({ variant = 'pill', suffix }: { variant?: 'pill' | 'brand'; suffix?: string } = {}) {
-  const router = useRouter()
   const session = useBrowserSession()
   const authority = session.status === 'authenticated' ? session.authority : undefined
   const [open, setOpen] = React.useState(false)
@@ -302,10 +306,11 @@ export function WorkspaceSwitcher({ variant = 'pill', suffix }: { variant?: 'pil
     }
   }, [open])
 
-  const choose = (selection: { teamId?: string | null; projectId?: string | null }) => {
+  // The prototype re-scopes in place: no navigation, just a "Now showing" toast.
+  const choose = (selection: { teamId?: string | null; projectId?: string | null }, name: string) => {
     if (switchWorkspace(selection)) {
       setOpen(false)
-      router.push('/')
+      toast.success(`Now showing ${name}`)
     }
   }
   const label = authority?.activeOwner.kind === 'personal'
@@ -341,27 +346,30 @@ export function WorkspaceSwitcher({ variant = 'pill', suffix }: { variant?: 'pil
       </button>
       )}
       {open ? (
-        <div data-anim="menu" style={{ position: 'absolute', zIndex: 70, top: 'calc(100% + 4px)', [variant === 'brand' ? 'left' : 'right']: 0, width: 240, padding: 5, borderRadius: 11, border: '1px solid var(--aurora-border-strong)', background: 'linear-gradient(180deg, var(--aurora-panel-strong-top), var(--aurora-panel-strong))', boxShadow: 'var(--aurora-shadow-strong), inset 0 1px 0 rgba(255,255,255,.05)' }}>
-          <button type="button" data-menurow="1" disabled={!authority} aria-disabled={!authority} title={authority ? undefined : 'Workspace selection is unavailable until the server projects your authority.'} onClick={() => choose({})} style={{ ...workspaceRowStyle, background: authority?.activeOwner.kind === 'personal' ? 'var(--aurora-selected-bg)' : 'transparent', cursor: authority ? 'pointer' : 'not-allowed', opacity: authority ? 1 : 0.55 }}>
+        <div role="menu" aria-label="Scope" data-anim="menu" style={{ position: 'absolute', zIndex: 70, top: 'calc(100% + 4px)', [variant === 'brand' ? 'left' : 'right']: 0, width: 280, padding: 5, borderRadius: 11, border: '1px solid var(--aurora-border-strong)', background: 'linear-gradient(180deg, var(--aurora-panel-strong-top), var(--aurora-panel-strong))', boxShadow: 'var(--aurora-shadow-strong), inset 0 1px 0 rgba(255,255,255,.05)' }}>
+          <div className="orbit-eyebrow" style={{ padding: '8px 8px 6px' }}>Show me</div>
+          <button type="button" role="menuitem" data-menurow="1" disabled={!authority} aria-disabled={!authority} title={authority ? undefined : 'Workspace selection is unavailable until the server projects your authority.'} onClick={() => choose({}, 'Personal')} style={{ ...workspaceRowStyle, background: authority?.activeOwner.kind === 'personal' ? 'var(--aurora-selected-bg)' : 'transparent', cursor: authority ? 'pointer' : 'not-allowed', opacity: authority ? 1 : 0.55 }}>
             <span style={{ width: 28, height: 28, borderRadius: 999, display: 'grid', placeItems: 'center', overflow: 'hidden' }}><LabbyAvatarImage /></span>
-            <span><strong style={{ display: 'block', fontSize: 12.5 }}>Personal</strong><small style={{ display: 'block', maxWidth: 140, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', color: 'var(--aurora-text-muted)' }}>your private workspace</small></span>
+            <span><strong style={{ display: 'block', fontSize: 12.5 }}>Personal</strong><small style={{ display: 'block', maxWidth: 140, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', color: 'var(--aurora-text-muted)' }}>Only what you own</small></span>
             {authority?.activeOwner.kind === 'personal' ? <Check size={14} color="var(--aurora-accent-strong)" /> : null}
           </button>
           {authority && authority.teams.length === 0 ? <p className="px-2 py-2 text-[11px] text-aurora-text-muted">You are not currently a member of a Team.</p> : null}
           {authority?.teams.map((team) => (
-            <button key={team.id} type="button" data-menurow="1" onClick={() => choose({ teamId: team.id })} style={{ ...workspaceRowStyle, background: authority.activeTeamId === team.id ? 'var(--aurora-selected-bg)' : 'transparent' }}>
+            <button key={team.id} type="button" role="menuitem" data-menurow="1" onClick={() => choose({ teamId: team.id }, team.id)} style={{ ...workspaceRowStyle, background: authority.activeTeamId === team.id ? 'var(--aurora-selected-bg)' : 'transparent' }}>
               <span style={{ width: 27, height: 27, borderRadius: 7, display: 'grid', placeItems: 'center', background: 'color-mix(in srgb,var(--aurora-success) 12%,transparent)', border: '1px solid color-mix(in srgb,var(--aurora-success) 30%,transparent)', color: 'var(--aurora-success)', fontSize: 10 }}>{team.id.slice(0, 2).toUpperCase()}</span>
-              <span><strong style={{ display: 'block', fontSize: 12.5 }}>{team.id}</strong><small style={{ color: 'var(--aurora-text-muted)' }}>{team.role}</small></span>
+              <span><strong style={{ display: 'block', fontSize: 12.5 }}>{team.id}</strong><small style={{ color: 'var(--aurora-text-muted)' }}>Team · {team.role}</small></span>
               {authority.activeTeamId === team.id ? <Check size={14} color="var(--aurora-accent-strong)" /> : null}
             </button>
           ))}
           {authority?.projects.map((project) => (
-            <button key={project.id} type="button" data-menurow="1" onClick={() => choose({ projectId: project.id })} style={{ ...workspaceRowStyle, background: authority.activeProjectId === project.id ? 'var(--aurora-selected-bg)' : 'transparent' }}>
+            <button key={project.id} type="button" role="menuitem" data-menurow="1" onClick={() => choose({ projectId: project.id }, project.name ?? project.id)} style={{ ...workspaceRowStyle, background: authority.activeProjectId === project.id ? 'var(--aurora-selected-bg)' : 'transparent' }}>
               <span style={{ width: 27, height: 27, borderRadius: 7, display: 'grid', placeItems: 'center', background: 'color-mix(in srgb,var(--aurora-accent-primary) 12%,transparent)', border: '1px solid color-mix(in srgb,var(--aurora-accent-primary) 30%,transparent)', color: 'var(--aurora-accent-primary)', fontSize: 10 }}>PR</span>
               <span style={{ minWidth: 0 }}><strong style={{ display: 'block', fontSize: 12.5, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{project.name ?? project.id}</strong><small style={{ display: 'block', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', color: 'var(--aurora-text-muted)' }}>{project.name ? `${project.id} · ` : ''}{project.role} · project</small></span>
               {authority.activeProjectId === project.id ? <Check size={14} color="var(--aurora-accent-strong)" /> : null}
             </button>
           ))}
+          <div style={{ height: 1, margin: '5px 4px', background: 'color-mix(in srgb, var(--aurora-border-default) 60%, transparent)' }} />
+          <Link href="/settings/teams" role="menuitem" data-menurow="1" onClick={() => setOpen(false)} style={{ ...workspaceRowStyle, display: 'flex', textDecoration: 'none', fontSize: 12.5 }}>Teams and invitations</Link>
         </div>
       ) : null}
     </div>
