@@ -2,6 +2,7 @@
 
 import * as React from 'react'
 import Link from 'next/link'
+import { usePathname } from 'next/navigation'
 import type { LucideIcon } from 'lucide-react'
 import { Keyboard, MessageSquareText, ScrollText, Settings } from 'lucide-react'
 
@@ -11,7 +12,7 @@ import { OPEN_PHOENIX_EVENT } from '@/lib/command-palette-events'
 
 export type DockTool = { id: string; label: string; href: string; icon: LucideIcon; tip: string }
 
-/** Logs and Settings: shown after the separator when the caller may open them. */
+/** Logs and Settings: shown after the separator when the caller may open them. Logs toggles the drawer; its href is the full page the drawer links to. */
 export const ORBIT_DOCK_TOOLS: DockTool[] = [
   { id: 'logs', label: 'Logs', href: '/logs', icon: ScrollText, tip: 'Logs — Ctrl+`' },
   { id: 'settings', label: 'Settings', href: '/settings', icon: Settings, tip: 'Settings' },
@@ -34,7 +35,8 @@ export function OrbitDock({
   /** Attention dots: a space, `phoenix` or a tool id that has something waiting. */
   pips?: Partial<Record<string, boolean>>
 }) {
-  const { sheetOpen, setSheetOpen, setShortcutsOpen } = useConsoleShell()
+  const { sheetOpen, setSheetOpen, setShortcutsOpen, logsOpen, setLogsOpen, phoenixDocked } = useConsoleShell()
+  const pathname = usePathname() ?? '/'
 
   return (
     <nav aria-label="Spaces" data-orbit-dock className="orbit-glass orbit-dock">
@@ -71,6 +73,7 @@ export function OrbitDock({
         aria-label="Phoenix"
         title="Phoenix — ⌘J"
         data-dock-tool="phoenix"
+        aria-pressed={phoenixDocked}
         onClick={() => window.dispatchEvent(new Event(OPEN_PHOENIX_EVENT))}
       >
         <MessageSquareText size={20} strokeWidth={1.7} aria-hidden="true" />
@@ -78,8 +81,26 @@ export function OrbitDock({
       </button>
       {tools.map((tool) => {
         const Icon = tool.icon
+        // Logs toggles the drawer above the dock; the full page stays one link away inside it.
+        if (tool.id === 'logs') {
+          return (
+            <button
+              key={tool.id}
+              type="button"
+              className="orbit-dock-btn"
+              aria-label={tool.label}
+              aria-pressed={logsOpen}
+              title={tool.tip}
+              data-dock-tool={tool.id}
+              onClick={() => setLogsOpen((open) => !open)}
+            >
+              <Icon size={20} strokeWidth={1.7} aria-hidden="true" />
+              {pips[tool.id] ? <span className="orbit-pip" aria-hidden="true" /> : null}
+            </button>
+          )
+        }
         return (
-          <Link key={tool.id} href={tool.href} className="orbit-dock-btn" aria-label={tool.label} title={tool.tip} data-dock-tool={tool.id}>
+          <Link key={tool.id} href={tool.href} className="orbit-dock-btn" aria-label={tool.label} title={tool.tip} data-dock-tool={tool.id} aria-current={pathname.startsWith(tool.href) ? 'page' : undefined}>
             <Icon size={20} strokeWidth={1.7} aria-hidden="true" />
             {pips[tool.id] ? <span className="orbit-pip" aria-hidden="true" /> : null}
           </Link>

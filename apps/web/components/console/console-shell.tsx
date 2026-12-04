@@ -7,12 +7,13 @@ import { usePathname, useRouter } from 'next/navigation'
 import { ConsoleShellProvider, useConsoleShell } from '@/components/console/console-shell-context'
 import { ConsoleTopbar } from '@/components/console/console-topbar'
 import { ORBIT_DOCK_TOOLS, OrbitDock } from '@/components/console/orbit-dock'
-import { OrbitSheet, PHOENIX_DOCKED_RIGHT } from '@/components/console/orbit-sheet'
+import { OrbitSheet } from '@/components/console/orbit-sheet'
 import { consoleSpaces, isNavItemActive, spaceForPath, visibleSpaces } from '@/components/console/nav-model'
 import Link from 'next/link'
 import { useStashSupported } from '@/components/console/use-stash-supported'
 import { isEditableTarget, isInsideOverlay, resolveShortcut } from '@/components/console/orbit-shortcuts'
 import { OrbitShortcutsDialog } from '@/components/console/orbit-shortcuts-dialog'
+import { OrbitLogsDrawer } from '@/components/console/orbit-logs-drawer'
 import { OPEN_PHOENIX_EVENT } from '@/lib/command-palette-events'
 import { useBrowserSession } from '@/lib/auth/session'
 import { OrbitBackdrop } from '@/components/orbit/orbit-backdrop'
@@ -20,6 +21,7 @@ import { activeSettingsPage, settingsPagesFor } from '@/components/orbit/pages/s
 import { Settings as SettingsIcon } from 'lucide-react'
 import type { ConsoleSpace } from '@/components/console/nav-model'
 import { useConsoleStatus } from '@/components/console/console-status-strip'
+import { useDegradedCapabilities } from '@/components/console/capability-health-banner'
 
 /** The live map loads only where it shows, so its code never counts toward a route's initial JS. */
 const MapHost = dynamic(() => import('@/components/orbit/home-map'), { ssr: false })
@@ -67,7 +69,7 @@ function ConsoleShellFrame({
   const mock = process.env.NEXT_PUBLIC_MOCK_DATA === 'true'
   const stashSupported = useStashSupported(authority)
   const router = useRouter()
-  const { phoenixDocked, sheetOpen, setSheetOpen, inspector, mapAvailable, mapKind, setShortcutsOpen } = useConsoleShell()
+  const { phoenixDocked, sheetOpen, setSheetOpen, inspector, mapAvailable, mapKind, setShortcutsOpen, logsOpen, setLogsOpen } = useConsoleShell()
 
   const spaces = React.useMemo(
     () => visibleSpaces(authority?.capabilities ?? [], stashSupported, mock),
@@ -91,7 +93,9 @@ function ConsoleShellFrame({
   // One status poller for the whole chrome: the bell and the dock's attention dots.
   const status = useConsoleStatus(true)
   const attention = status.kind === 'ready' && ((status.attention?.length ?? 0) > 0 || (status.alerts?.length ?? 0) > 0)
-  const pips = { home: attention, gateway: attention }
+  // Settings carries a warn pip while Doctor reports degraded capabilities, as in the prototype.
+  const capabilities = useDegradedCapabilities()
+  const pips = { home: attention, gateway: attention, settings: capabilities.degraded.length > 0 }
   const pillCounts = { Attention: status.kind === 'ready' ? status.attention?.length ?? 0 : 0 }
 
   // One keydown listener for the dock, Phoenix, Logs, `?` and Esc. Bubble
@@ -104,6 +108,7 @@ function ConsoleShellFrame({
         overlay: isInsideOverlay(event.target),
         sheetOpen,
         mapAvailable,
+        logsOpen,
       })
       if (!action) return
       event.preventDefault()
@@ -114,8 +119,11 @@ function ConsoleShellFrame({
           else if (href) router.push(href)
           break
         }
-        case 'href':
-          router.push(action.href)
+        case 'toggleLogs':
+          setLogsOpen((open) => !open)
+          break
+        case 'closeLogs':
+          setLogsOpen(false)
           break
         case 'phoenix':
           window.dispatchEvent(new Event(OPEN_PHOENIX_EVENT))
@@ -130,18 +138,18 @@ function ConsoleShellFrame({
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [spaces, sheetOpen, mapAvailable, activeSpaceId, router, setSheetOpen, setShortcutsOpen])
+  }, [spaces, sheetOpen, mapAvailable, logsOpen, activeSpaceId, router, setSheetOpen, setShortcutsOpen, setLogsOpen])
 
   return (
     <div
       className="console-root orbit-root"
       data-sheet-open={sheetOpen ? 'true' : undefined}
       data-screen-label="Gateway Console"
-      data-phoenix-docked={phoenixDocked ? 'right' : 'float'}
+      data-phoenix-docked={phoenixDocked ? 'left' : undefined}
     >
       <OrbitBackdrop />
       {mapKind ? <MapHost kind={mapKind} activity={pathname === '/usage' || pathname.startsWith('/usage/')} /> : null}
-      {mapKind && !sheetOpen && sheetSpace ? (
+      {mapKind && !sheetOpen && !phoenixDocked && sheetSpace ? (
         <nav aria-label={`${sheetSpace.label} pages`} className="orbit-glass orbit-floating-pills" data-floating-pills>
           {sheetSpace.items.map((item) => {
             const active = isNavItemActive(item.href, pathname)
@@ -169,12 +177,12 @@ function ConsoleShellFrame({
           data-orbit-inspector
           aria-label="Inspector"
           className="orbit-glass orbit-inspector"
-          style={{ right: phoenixDocked ? PHOENIX_DOCKED_RIGHT : undefined }}
         >
           {inspector}
         </aside>
       ) : null}
 
+      {tools.some((tool) => tool.id === 'logs') ? <OrbitLogsDrawer /> : null}
       <OrbitDock spaces={spaces} activeSpace={activeSpaceId} tools={tools} pips={pips} />
       <ConsoleGlobalTools />
       <OrbitShortcutsDialog />

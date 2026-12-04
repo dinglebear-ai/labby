@@ -63,9 +63,18 @@ test('clicking the active space reopens a closed sheet instead of navigating', a
   await view.unmount()
 })
 
-test('Logs and Settings tools link to their routes and Shortcuts opens the dialog state', async () => {
+test('Logs toggles the drawer state, Settings links to its route and Shortcuts opens the dialog state', async () => {
   const { view, shell } = await mountDock('/')
-  assert.equal(view.container.querySelector('[data-dock-tool="logs"]')?.getAttribute('href'), '/logs')
+  const logs = view.container.querySelector<HTMLButtonElement>('[data-dock-tool="logs"]')!
+  assert.equal(logs.tagName, 'BUTTON')
+  assert.equal(logs.getAttribute('aria-label'), 'Logs')
+  assert.equal(logs.getAttribute('title'), 'Logs — Ctrl+`')
+  assert.equal(logs.getAttribute('aria-pressed'), 'false')
+  await act(async () => { logs.dispatchEvent(new window.MouseEvent('click', { bubbles: true })) })
+  assert.equal(shell().logsOpen, true)
+  assert.equal(logs.getAttribute('aria-pressed'), 'true')
+  await act(async () => { logs.dispatchEvent(new window.MouseEvent('click', { bubbles: true })) })
+  assert.equal(shell().logsOpen, false)
   assert.equal(view.container.querySelector('[data-dock-tool="settings"]')?.getAttribute('href'), '/settings')
   const shortcuts = view.container.querySelector<HTMLButtonElement>('[data-dock-tool="shortcuts"]')!
   await act(async () => { shortcuts.dispatchEvent(new window.MouseEvent('click', { bubbles: true })) })

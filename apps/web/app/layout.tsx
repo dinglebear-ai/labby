@@ -7,6 +7,8 @@ import './orbit/catalog.css'
 import './orbit/workspace.css'
 import './orbit/observe.css'
 import './orbit/home-settings.css'
+import './orbit/logs-drawer.css'
+import './orbit/phoenix.css'
 
 const inter = Inter({
   subsets: ['latin'],

@@ -2,7 +2,8 @@ import type { ConsoleSpace, SpaceId } from '@/components/console/nav-model'
 
 export type ShortcutAction =
   | { kind: 'space'; id: SpaceId }
-  | { kind: 'href'; href: string }
+  | { kind: 'toggleLogs' }
+  | { kind: 'closeLogs' }
   | { kind: 'phoenix' }
   | { kind: 'shortcuts' }
   | { kind: 'closeSheet' }
@@ -15,6 +16,8 @@ export type ShortcutContext = {
   overlay: boolean
   sheetOpen: boolean
   mapAvailable: boolean
+  /** The logs drawer above the dock; Escape closes it before the sheet. */
+  logsOpen: boolean
 }
 
 /** Rows the shortcuts dialog renders, in order. ⌘K stays with the palette. */
@@ -53,9 +56,10 @@ export function resolveShortcut(event: ShortcutKeyEvent, ctx: ShortcutContext): 
     return space ? { kind: 'space', id: space.id } : null
   }
   if (mod && !event.altKey && !event.shiftKey && event.key.toLowerCase() === 'j') return { kind: 'phoenix' }
-  if (event.ctrlKey && !event.metaKey && !event.altKey && event.key === '`') return { kind: 'href', href: '/logs' }
+  if (event.ctrlKey && !event.metaKey && !event.altKey && event.key === '`') return { kind: 'toggleLogs' }
   if (!mod && !event.altKey && event.key === '?') return { kind: 'shortcuts' }
   if (!mod && !event.altKey && !event.shiftKey && event.key === 'Escape') {
+    if (ctx.logsOpen) return { kind: 'closeLogs' }
     return ctx.sheetOpen && ctx.mapAvailable ? { kind: 'closeSheet' } : null
   }
   return null
