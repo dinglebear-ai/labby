@@ -13,7 +13,8 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigge
 import { Input } from '@/components/ui/input'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { controlPlaneAction } from '@/lib/api/artifact-control-client'
-import { artifactNeedsReview, depotCall, type DepotArtifact } from '@/lib/api/depot-client'
+import { depotCall, type DepotArtifact } from '@/lib/api/depot-client'
+import { artifactNeedsReview } from '@/lib/depot/needs-review'
 import { getErrorMessage } from '@/lib/utils'
 import { createConnectionResolver } from './artifact-connection'
 

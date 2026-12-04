@@ -3,9 +3,9 @@
 import useSWR from 'swr'
 
 import type { SpaceId } from '@/components/console/nav-model'
-import { browserApi } from '@/lib/api/browser-client'
-import { artifactNeedsReview, depotCall, depotIngestJobs, type DepotArtifact } from '@/lib/api/depot-client'
+import type { DepotArtifact } from '@/lib/api/depot-client'
 import { gatewayAction } from '@/lib/api/gateway-client'
+import { artifactNeedsReview } from '@/lib/depot/needs-review'
 
 type Queues = {
   attention: number
@@ -35,11 +35,12 @@ const POLL = { refreshInterval: 60_000, revalidateOnFocus: false, shouldRetryOnE
  * are showing is polled, once a minute.
  */
 export function usePillCounts(space: SpaceId | null, attention: number): Partial<Record<string, number>> {
-  const pairings = useSWR(space === 'home' ? 'orbit-pill-requests' : null, () => browserApi.pairings(), POLL)
+  // The browser and depot clients load only when their space is showing, keeping them out of every page's first load.
+  const pairings = useSWR(space === 'home' ? 'orbit-pill-requests' : null, () => import('@/lib/api/browser-client').then(({ browserApi }) => browserApi.pairings()), POLL)
   const pendingImports = useSWR(space === 'gateway' ? 'orbit-pill-imports' : null, () => gatewayAction<unknown[]>('gateway.import_pending.list', {}), POLL)
   const quarantined = useSWR(space === 'gateway' ? 'orbit-pill-quarantine' : null, () => gatewayAction<unknown[]>('gateway.virtual_server.quarantine.list', {}), POLL)
-  const jobs = useSWR(space === 'catalog' ? 'orbit-pill-jobs' : null, () => depotIngestJobs(100), POLL)
-  const artifacts = useSWR(space === 'catalog' ? 'orbit-pill-publishing' : null, () => depotCall<{ result: { artifacts: DepotArtifact[] } }>('depot.artifacts.list', { limit: 200 }), POLL)
+  const jobs = useSWR(space === 'catalog' ? 'orbit-pill-jobs' : null, () => import('@/lib/api/depot-client').then(({ depotIngestJobs }) => depotIngestJobs(100)), POLL)
+  const artifacts = useSWR(space === 'catalog' ? 'orbit-pill-publishing' : null, () => import('@/lib/api/depot-client').then(({ depotCall }) => depotCall<{ result: { artifacts: DepotArtifact[] } }>('depot.artifacts.list', { limit: 200 })), POLL)
   return pillCounts({
     attention,
     pairings: pairings.data,

@@ -703,9 +703,3 @@ export async function probeProvider(input: Pick<ProviderDraft, 'id' | 'name' | '
 export async function providerOperation(operationId: string, signal?: AbortSignal) {
   return requestV2(`/v1/depot/provider-operations/${encodeURIComponent(operationId)}`, { signal }, mutationSchema, 'provider operation response')
 }
-
-/** Artifacts whose license review is open or disputed need an operator decision. */
-export function artifactNeedsReview(artifact: Pick<DepotArtifact, 'license'>): boolean {
-  const review = artifact.license?.reviewState
-  return review === 'unreviewed' || review === 'disputed'
-}
