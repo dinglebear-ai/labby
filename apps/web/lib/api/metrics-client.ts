@@ -7,6 +7,7 @@ import {
 import { withRequestTiming } from './request-timing.ts'
 import { queryServerLogs } from './server-logs-client.ts'
 import type { ServerLogEntry } from '../types/traces.ts'
+import type { ConnectedClient } from '../types/gateway.ts'
 import { getBrowserSessionEpoch, getSessionAuthority } from '../auth/session-store.ts'
 import {
   aggregateGatewayUsage,
@@ -666,6 +667,30 @@ function summaryTools(summary: GatewayUsageMetrics): ToolUsageEntry[] {
 
 /** An indexed insertion-order marker, without a COUNT or retained-log scan.
  * Polling this internal gateway action does not produce an upstream usage row. */
+/** Mock `gateway.clients.list`: one row per mock agent and network origin. */
+function mockConnectedClients(now: number): ConnectedClient[] {
+  return MOCK_AGENTS.filter((agent) => agent.kind === 'agent').flatMap((agent) =>
+    agent.ips.map((ip, index) => ({
+      subject: `sub:${agent.id}`,
+      authorized_client_id: null,
+      client_name: agent.label,
+      client_version: '1.0.0',
+      transport: 'http',
+      connected_at: new Date(now - (index + 1) * 3_600_000).toISOString(),
+      last_seen_at: new Date(now - index * 60_000).toISOString(),
+      observation_count: agent.weight,
+      network_origin: ip,
+      user_agent: `${agent.id}/1.0`,
+    })),
+  )
+}
+
+/** Clients observed by the gateway's own MCP endpoint (admin-only). */
+export async function fetchConnectedClients(signal?: AbortSignal): Promise<ConnectedClient[]> {
+  if (USE_MOCK_DATA) return mockConnectedClients(Date.now())
+  return postGatewayUsageAction<ConnectedClient[]>('gateway.clients.list', {}, { signal })
+}
+
 export async function fetchDashboardChangeToken(
   options?: MetricsRequestOptions,
 ): Promise<DashboardChangeToken> {

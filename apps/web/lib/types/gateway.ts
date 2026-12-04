@@ -432,3 +432,20 @@ export interface ExposurePolicyPreview {
   exposed_count: number
   filtered_count: number
 }
+
+/** Serialized `GatewayClientView` from `gateway.clients.list`; connected_at is the first observation. */
+export interface ConnectedClient {
+  /** Redacted actor tag — the same value usage rows carry as `inbound_actor`. */
+  subject: string | null
+  authorized_client_id: string | null
+  client_name: string | null
+  client_version: string | null
+  transport: string
+  connected_at: string
+  last_seen_at?: string | null
+  observation_count?: number
+  /** Client IP as text, or `local`; descriptive only. Absent on older gateways. */
+  network_origin?: string | null
+  /** Self-declared HTTP User-Agent. */
+  user_agent?: string | null
+}
