@@ -1,8 +1,8 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 
-import type { GatewayLoadout } from '../../lib/types/gateway.ts'
-import { filterLoadouts } from './loadouts-page-content.tsx'
+import type { GatewayLoadout } from '../../../../lib/types/gateway.ts'
+import { filterLoadouts } from './loadouts-page.tsx'
 
 const loadouts: GatewayLoadout[] = [
   {

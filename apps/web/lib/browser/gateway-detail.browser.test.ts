@@ -989,9 +989,11 @@ test('stale Loadouts clients hard-navigate after a new static build is deployed'
   await page.unroute('**/*', blockFlightPrefetch)
   const navigationEvents: string[] = []
   page.on('request', (request) => { navigationEvents.push(`${request.method()} ${request.url()}`) })
+  // The Loadouts page has no section tabs; its client-side link to route management drives the navigation.
+  await page.getByText('Publishing and hosted routes', { exact: true }).click()
   await Promise.all([
-    page.waitForURL((url) => /^\/snippets\/?$/.test(url.pathname), { waitUntil: 'networkidle' }),
-    page.getByRole('navigation', { name: 'Library sections', exact: true }).getByRole('link', { name: /^Snippets/ }).click(),
+    page.waitForURL((url) => /^\/routes\/?$/.test(url.pathname), { waitUntil: 'networkidle' }),
+    page.getByRole('link', { name: 'Manage routes', exact: true }).click(),
   ]).catch(async (error) => { throw new Error(`${error}\nURL: ${page.url()}\nMarker: ${await page.evaluate(() => '__labbySkewMarker' in window)}\nRequests: ${navigationEvents.join('\n')}\nBody: ${(await page.locator('body').innerText()).slice(0, 1600)}`) })
 
   const staleDocumentSurvived = await page.evaluate(

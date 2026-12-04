@@ -33,7 +33,7 @@ function button(label: string, root: ParentNode = document.body) {
 
 test('failed revocation preserves confirmation for retry; successful retry closes it', async () => {
   const window = installDom()
-  const { BrowserBridgePage } = await import('./browser-bridge-page')
+  const { BrowsersPage } = await import('./browsers-page')
   const { createRoot } = await import('react-dom/client')
   const original = { ...browserApi }
   let calls = 0
@@ -51,11 +51,13 @@ test('failed revocation preserves confirmation for retry; successful retry close
   document.body.appendChild(container)
   const root = createRoot(container)
   try {
-    await act(async () => root.render(<BrowserBridgePage />))
+    await act(async () => root.render(<BrowsersPage />))
     assert.match(container.textContent ?? '', /1 connected/)
     assert.equal(container.querySelectorAll('[data-console-hero-stat-icon]').length, 0)
     assert.ok(container.querySelector('[data-browser-connection-dot]'))
-    await act(async () => button('Revoke').click())
+    const revoke = container.querySelector<HTMLButtonElement>('button[aria-label="Revoke Operator Chrome"]')
+    assert.ok(revoke, 'paired browser row keeps a revoke control')
+    await act(async () => revoke.click())
     assert.ok(document.querySelector('[data-slot="alert-dialog-content"]'))
     await act(async () => {
       const confirm = button('Revoke browser')
@@ -81,7 +83,7 @@ test('failed revocation preserves confirmation for retry; successful retry close
 
 test('partial browser session detail failures stay visible without blanking the bridge', async () => {
   const window = installDom()
-  const { BrowserBridgePage } = await import('./browser-bridge-page')
+  const { BrowsersPage } = await import('./browsers-page')
   const { createRoot } = await import('react-dom/client')
   const original = { ...browserApi }
   browserApi.list = async () => [identity]
@@ -95,7 +97,7 @@ test('partial browser session detail failures stay visible without blanking the 
   document.body.appendChild(container)
   const root = createRoot(container)
   try {
-    await act(async () => root.render(<BrowserBridgePage />))
+    await act(async () => root.render(<BrowsersPage />))
     assert.ok(document.body.textContent?.includes('Browser bridge is partially degraded'))
     assert.ok(document.body.textContent?.includes('stale-session'))
     assert.ok(document.body.textContent?.includes('Operator Chrome'))
@@ -110,7 +112,7 @@ test('partial browser session detail failures stay visible without blanking the 
 
 test('session pagination exposes older bounded pages instead of hiding them', async () => {
   const window = installDom()
-  const { BrowserBridgePage } = await import('./browser-bridge-page')
+  const { BrowsersPage } = await import('./browsers-page')
   const { createRoot } = await import('react-dom/client')
   const original = { ...browserApi }
   const cursors: Array<string | undefined> = []
@@ -126,7 +128,7 @@ test('session pagination exposes older bounded pages instead of hiding them', as
   document.body.appendChild(container)
   const root = createRoot(container)
   try {
-    await act(async () => root.render(<BrowserBridgePage />))
+    await act(async () => root.render(<BrowsersPage />))
     assert.deepEqual(cursors, [undefined])
     assert.match(container.textContent ?? '', /0 connected/)
     assert.ok(document.body.textContent?.includes('Session page 1'))
@@ -152,7 +154,7 @@ for (const scenario of [
 ]) {
   test(`browser outage classification uses request statuses: ${scenario.name}`, async () => {
     const window = installDom()
-    const { BrowserBridgePage } = await import('./browser-bridge-page')
+    const { BrowsersPage } = await import('./browsers-page')
     const { createRoot } = await import('react-dom/client')
     const original = { ...browserApi }
     browserApi.list = async () => {
@@ -171,7 +173,7 @@ for (const scenario of [
     document.body.appendChild(container)
     const root = createRoot(container)
     try {
-      await act(async () => root.render(<BrowserBridgePage />))
+      await act(async () => root.render(<BrowsersPage />))
       assert.equal(container.textContent?.includes('Browser bridge unavailable'), scenario.totalFailure)
       assert.equal(container.textContent?.includes('Browser bridge is partially degraded'), !scenario.totalFailure)
     } finally {

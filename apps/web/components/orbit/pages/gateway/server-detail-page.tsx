@@ -7,12 +7,10 @@ import {
   useMemo,
   useRef,
   useState,
-  type ButtonHTMLAttributes,
   type ReactNode,
 } from 'react'
 import { useRouter, useSearchParams } from 'next/navigation'
 import {
-  Play,
   RefreshCw,
   Pencil,
   Trash2,
@@ -33,14 +31,14 @@ import {
   Globe,
   HardDrive,
   KeyRound,
-  Lock,
   MemoryStick,
   Network,
   Terminal,
   AlignLeft,
   Sparkles,
-  ChevronDown,
   Copy,
+  MoreHorizontal,
+  Zap,
 } from 'lucide-react'
 import { toast } from 'sonner'
 import { ActionConfirmationDialog } from '@/components/action-confirmation-dialog'
@@ -48,20 +46,23 @@ import {
   REMOVE_GATEWAY_CONFIRM_LABEL,
   REMOVE_GATEWAY_TITLE,
   removeGatewayDescription,
-} from './gateway-confirmations'
+} from '@/components/gateway/gateway-confirmations'
 import { AppHeader } from '@/components/app-header'
 import { Button } from '@/components/ui/button'
 import { Alert, AlertTitle, AlertDescription } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import { Switch } from '@/components/ui/switch'
+import * as TabsPrimitive from '@radix-ui/react-tabs'
 import { Tabs, TabsContent } from '@/components/ui/tabs'
+import { OrbitBanner, OrbitButton, OrbitCard, OrbitPageHead } from '@/components/orbit/orbit-page'
+import { serverStatus } from '@/components/gateway/servers-orbit-table'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
-import { ToolExposureTable } from './tool-exposure-table'
-import { PrimitiveExposureTable } from './primitive-exposure-table'
-import type { GatewaySaveRollback } from './gateway-form-dialog'
-import { TestResultPanel } from './test-result-panel'
-import { CleanupResultPanel } from './cleanup-result-panel'
+import { ToolExposureTable } from '@/components/gateway/tool-exposure-table'
+import { PrimitiveExposureTable } from '@/components/gateway/primitive-exposure-table'
+import type { GatewaySaveRollback } from '@/components/gateway/gateway-form-dialog'
+import { TestResultPanel } from '@/components/gateway/test-result-panel'
+import { CleanupResultPanel } from '@/components/gateway/cleanup-result-panel'
 import { useGateway, useGatewayMutations, useProtectedMcpRoutes } from '@/lib/hooks/use-gateways'
 import { useGatewayProbe } from '@/lib/hooks/use-gateway-probe'
 import type { Gateway, CreateGatewayInput, UpdateGatewayInput } from '@/lib/types/gateway'
@@ -75,15 +76,14 @@ import { cn, getErrorMessage } from '@/lib/utils'
 import { buildGatewayClientConfig } from '@/lib/api/gateway-client-config'
 import { upstreamOauthApi } from '@/lib/api/upstream-oauth-client'
 import { openIsolatedOauthPopup } from '@/lib/oauth-popup'
-import { useStableToolExposure } from './use-stable-tool-exposure'
-import { GatewayEnabledSetting } from './gateway-enabled-setting'
-import { ProtectedMcpRoutesPanel } from './protected-mcp-routes-panel'
+import { useStableToolExposure } from '@/components/gateway/use-stable-tool-exposure'
+import { GatewayEnabledSetting } from '@/components/gateway/gateway-enabled-setting'
+import { ProtectedMcpRoutesPanel } from '@/components/gateway/protected-mcp-routes-panel'
 import useSWR from 'swr'
 import { fetchToolCalls, fetchGatewayUsageMetrics } from '@/lib/api/metrics-client'
 import { LogsPageContent } from '@/components/logs/logs-page-content'
-import { GatewayCompactCatalog } from './gateway-compact-catalog'
-import { GatewayActivityPanels } from './gateway-activity-panels'
-import { gatewayDetailStatus } from './gateway-detail-status'
+import { GatewayCompactCatalog } from '@/components/gateway/gateway-compact-catalog'
+import { GatewayActivityPanels } from '@/components/gateway/gateway-activity-panels'
 import { gatewayDisplayName } from '@/lib/gateway-display-name'
 import { describeGatewayOperationalState, gatewayRecoverySummary } from '@/lib/gateway-operational-state'
 import {
@@ -94,23 +94,10 @@ import {
   DetailInset,
   DetailMiniList,
   DetailStatCard,
-  DetailTopbarButton,
-  DetailWarnPill,
-} from './gateway-detail-chrome'
-import {
-  DETAIL_KV_GRID_STYLE,
-  DetailCapabilityCluster,
-  DetailExposureCell,
-  DetailKeyValueCard,
-  DetailStatStrip,
-  DetailStripCard,
-  DetailTabBar,
-  DetailTabTrigger,
-  DetailTabsList,
-} from './gateway-detail-tabs'
+} from '@/components/gateway/gateway-detail-chrome'
 
 const GatewayFormDialog = dynamic(
-  () => import('./gateway-form-dialog').then((module) => module.GatewayFormDialog),
+  () => import('@/components/gateway/gateway-form-dialog').then((module) => module.GatewayFormDialog),
   { ssr: false },
 )
 
@@ -147,67 +134,8 @@ interface GatewayDetailContentProps {
   gatewayId: string | null
 }
 
-/** 3px separator between items in the header card's meta lane (mock literal). */
-function HeaderMetaDot() {
-  return (
-    <span
-      aria-hidden="true"
-      style={{
-        width: 3,
-        height: 3,
-        borderRadius: 999,
-        background: 'color-mix(in srgb, var(--aurora-text-muted) 45%, transparent)',
-      }}
-    />
-  )
-}
 
-/**
- * 18px borderless button in the header card's meta lane — the mock's transport
- * copy affordance and its metadata links share this chrome.
- */
-function HeaderMetaButton({
-  className,
-  style,
-  type = 'button',
-  ...rest
-}: ButtonHTMLAttributes<HTMLButtonElement>) {
-  return (
-    <button
-      type={type}
-      className={[
-        'grid place-items-center shrink-0 cursor-pointer border-0 bg-transparent',
-        'hover:bg-[var(--aurora-hover-bg)] hover:text-aurora-accent-strong',
-        'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--aurora-accent-primary)]/40',
-        className,
-      ]
-        .filter(Boolean)
-        .join(' ')}
-      style={{ width: 18, height: 18, borderRadius: 5, ...style }}
-      {...rest}
-    />
-  )
-}
 
-/** The MCP glyph the mock puts beside the negotiated protocol version. */
-function McpGlyph() {
-  return (
-    <svg
-      width="11"
-      height="11"
-      viewBox="0 0 195 195"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="14"
-      strokeLinecap="round"
-      aria-hidden="true"
-    >
-      <path d="M25 97.85 92.88 29.97c9.37-9.37 24.57-9.37 33.94 0 9.37 9.38 9.37 24.57 0 33.94l-51.26 51.27" />
-      <path d="m76.27 114.47 50.55-50.56c9.38-9.37 24.57-9.37 33.94 0l.36.36c9.37 9.37 9.37 24.57 0 33.94l-61.4 61.39c-3.12 3.13-3.12 8.19 0 11.31l12.61 12.61" />
-      <path d="M109.85 46.94 59.65 97.15c-9.37 9.37-9.37 24.57 0 33.94 9.37 9.37 24.57 9.37 33.94 0l50.2-50.2" />
-    </svg>
-  )
-}
 
 function formatGatewayTimestamp(value: string | null | undefined): string {
   if (!value) {
@@ -230,7 +158,24 @@ function formatGatewayTimestamp(value: string | null | undefined): string {
   }).format(parsed)
 }
 
-export function GatewayDetailContent({ gatewayId }: GatewayDetailContentProps) {
+/** Missing or failed server: the page head plus one card that leads back to Servers. */
+function DetailState({ crumb, title, message, onBack }: { crumb: string; title: string; message: string; onBack: () => void }) {
+  return (
+    <>
+      <AppHeader breadcrumbs={[{ label: 'Gateway', href: '/gateways' }, { label: crumb }]} />
+      <div className="orbit-page" data-orbit-gateway data-gateway-detail-page>
+        <OrbitPageHead eyebrow="Gateway · Server" title={title} sub={message} actions={<OrbitButton onClick={onBack}>Back to Servers</OrbitButton>} />
+      </div>
+    </>
+  )
+}
+
+/**
+ * The prototype's server detail page (`kind: 'detail'`): page head with the
+ * server's endpoint and status, four stat tiles and Connection/Traffic cards on
+ * Overview, then Catalog, Activity, Routes, Variables, Runtime and Logs tabs.
+ */
+export function ServerDetailPage({ gatewayId }: GatewayDetailContentProps) {
   const router = useRouter()
   const searchParams = useSearchParams()
   const { data: gateway, isLoading, isValidating, error, mutate: refreshGateway } = useGateway(gatewayId)
@@ -327,26 +272,12 @@ export function GatewayDetailContent({ gatewayId }: GatewayDetailContentProps) {
 
   if (!gatewayId) {
     return (
-      <>
-        <AppHeader
-          breadcrumbs={[
-            { label: 'Gateway', href: '/gateways' },
-            { label: 'Missing Server' }
-          ]}
-        />
-        <div className="flex-1 p-6">
-          <div className="rounded-lg border bg-aurora-panel-medium p-8 text-center">
-            <AlertTriangle className="size-8 mx-auto text-destructive mb-3" />
-            <p className="font-medium">No server selected</p>
-            <p className="text-sm text-aurora-text-muted mt-1">
-              Open this page from the server list or provide a server id in the URL query string.
-            </p>
-            <Button variant="outline" className="mt-4" onClick={() => router.push('/gateways')}>
-              Back to Servers
-            </Button>
-          </div>
-        </div>
-      </>
+      <DetailState
+        crumb="Missing Server"
+        title="No server selected"
+        message="Open this page from the server list or provide a server id in the URL query string."
+        onBack={() => router.push('/gateways')}
+      />
     )
   }
 
@@ -469,26 +400,11 @@ export function GatewayDetailContent({ gatewayId }: GatewayDetailContentProps) {
   if (!hasMounted || isLoading) {
     return (
       <>
-        <AppHeader
-          breadcrumbs={[
-            { label: 'Gateway', href: '/gateways' },
-            { label: 'Loading...' }
-          ]}
-        />
-        <div className="flex-1 p-6">
-          <div className="space-y-6">
-            <div className="flex items-start justify-between">
-              <div className="space-y-2">
-                <Skeleton className="h-8 w-48" />
-                <Skeleton className="h-5 w-32" />
-              </div>
-              <div className="flex gap-2">
-                <Skeleton className="h-9 w-20" />
-                <Skeleton className="h-9 w-20" />
-              </div>
-            </div>
-            <Skeleton className="h-[400px] w-full rounded-lg" />
-          </div>
+        <AppHeader breadcrumbs={[{ label: 'Gateway', href: '/gateways' }, { label: 'Loading...' }]} />
+        <div className="orbit-page" data-orbit-gateway data-gateway-detail-page>
+          <OrbitPageHead eyebrow="Gateway · Server" title={<Skeleton className="h-9 w-56" />} />
+          <div className="gw-stats">{[0, 1, 2, 3].map((key) => <Skeleton key={key} className="h-[76px] rounded-[18px]" />)}</div>
+          <Skeleton className="h-[320px] w-full rounded-[24px]" />
         </div>
       </>
     )
@@ -496,26 +412,12 @@ export function GatewayDetailContent({ gatewayId }: GatewayDetailContentProps) {
 
   if (!gateway) {
     return (
-      <>
-        <AppHeader
-          breadcrumbs={[
-            { label: 'Gateway', href: '/gateways' },
-            { label: 'Error' }
-          ]}
-        />
-        <div className="flex-1 p-6">
-          <div className="rounded-lg border bg-aurora-panel-medium p-8 text-center">
-            <AlertTriangle className="size-8 mx-auto text-destructive mb-3" />
-            <p className="font-medium">Failed to load server</p>
-            <p className="text-sm text-aurora-text-muted mt-1">
-              {error?.message || 'Server not found'}
-            </p>
-            <Button variant="outline" className="mt-4" onClick={() => router.push('/gateways')}>
-              Back to Servers
-            </Button>
-          </div>
-        </div>
-      </>
+      <DetailState
+        crumb="Error"
+        title="Failed to load server"
+        message={error?.message || 'Server not found'}
+        onBack={() => router.push('/gateways')}
+      />
     )
   }
 
@@ -689,180 +591,40 @@ export function GatewayDetailContent({ gatewayId }: GatewayDetailContentProps) {
     }
   }
 
-  /*
-    AppHeader actions — the mock's `isDetailPage` topbar cluster, measured on
-    the detail page (not the row expansion): 32px squares, radius-1, a
-    70%-blended border on --aurora-control-surface, 5px apart. The mock's own
-    order is Test · View in Logs · Reload · Generate skill · Edit · More, where
-    More is a chevron menu holding Copy .mcp.json / Enable-Disable / Remove.
-
-    View in Logs uses the real detail log tab. Generate skill opens the Create
-    workspace with a draft derived from this server's current discovery catalog,
-    so the mock affordance is functional rather than decorative. More keeps
-    configuration, client-config copy, and destructive removal together.
-  */
+  const isEnabledForActions = gateway.enabled ?? true
   const headerActions = (
-    <div className="relative flex h-8 items-center" style={{ gap: 5 }}>
+    <>
       {gateway.transport === 'http' && gateway.config.oauth_enabled ? (
-        <DetailTopbarButton
-          onClick={handleOauthReconnect}
-          disabled={isStartingOauth}
-          aria-label="Refresh OAuth authorization"
-          title="Refresh OAuth authorization"
-        >
-          {isStartingOauth ? <Loader2 size={13} className="animate-spin" /> : <KeyRound size={13} />}
-        </DetailTopbarButton>
+        <OrbitButton icon={isStartingOauth ? <Loader2 className="animate-spin" /> : <KeyRound />} onClick={handleOauthReconnect} disabled={isStartingOauth} aria-label="Refresh OAuth authorization" title="Refresh OAuth authorization">OAuth</OrbitButton>
       ) : null}
-      {!isLabGateway && (
-        <DetailTopbarButton
-          onClick={handleTest}
-          disabled={isTesting || !(gateway.enabled ?? true)}
-          aria-label="Test server"
-          title="Test connection"
-        >
-          {isTesting ? (
-            <Loader2 size={13} className="animate-spin" />
-          ) : (
-            <Play size={13} />
-          )}
-        </DetailTopbarButton>
-      )}
-      <DetailTopbarButton
-        onClick={() => setActiveTab('logs')}
-        aria-label="View server logs"
-        title="View in Logs"
-      >
-        <AlignLeft size={13} />
-      </DetailTopbarButton>
-      {!isLabGateway && (
-        <DetailTopbarButton
-          onClick={handleReload}
-          disabled={isReloading || !(gateway.enabled ?? true)}
-          aria-label="Reload server"
-          title="Reload server"
-        >
-          <RefreshCw size={13} className={isReloading ? 'animate-spin' : undefined} />
-        </DetailTopbarButton>
-      )}
-      <DetailTopbarButton
-        onClick={() => router.push(`/create?gateway=${encodeURIComponent(gateway.id)}&intent=generate-skill`)}
-        aria-label="Generate skill"
-        title="Generate SKILL.md from this server's schema"
-        style={{
-          borderColor: 'color-mix(in srgb, var(--aurora-accent-pink-deep) 55%, transparent)',
-          background: 'color-mix(in srgb, var(--aurora-accent-pink) 8%, var(--aurora-control-surface))',
-          color: 'var(--aurora-accent-pink)',
-        }}
-      >
-        <Sparkles size={13} />
-      </DetailTopbarButton>
-      <DetailTopbarButton
-        onClick={() => setEditOpen(true)}
-        aria-label="Edit server"
-        title="Edit server"
-      >
-        <Pencil size={13} />
-      </DetailTopbarButton>
-      <DetailTopbarButton onClick={() => setHeaderMenuOpen((open) => !open)} aria-label="More server actions" aria-expanded={headerMenuOpen} title="More actions">
-        <ChevronDown size={13} />
-      </DetailTopbarButton>
-      {headerMenuOpen ? (
-        <div className="absolute right-0 top-10 z-50 min-w-44 rounded-lg border border-aurora-border-strong bg-aurora-panel-strong p-1.5 shadow-[var(--aurora-shadow-strong)]">
-          <button type="button" onClick={() => { setActiveTab('settings'); setHeaderMenuOpen(false) }} className="flex w-full items-center gap-2 rounded-md px-2.5 py-2 text-left text-xs text-aurora-text-muted hover:bg-aurora-hover-bg hover:text-aurora-text-primary"><Settings size={13}/>Server settings</button>
-          <button type="button" onClick={() => { void handleCopyConfig(); setHeaderMenuOpen(false) }} className="flex w-full items-center gap-2 rounded-md px-2.5 py-2 text-left text-xs text-aurora-text-muted hover:bg-aurora-hover-bg hover:text-aurora-text-primary"><Copy size={13}/>Copy client config</button>
-          <button type="button" onClick={() => { setRemoveConfirmationOpen(true); setHeaderMenuOpen(false) }} className="flex w-full items-center gap-2 rounded-md px-2.5 py-2 text-left text-xs text-aurora-error hover:bg-aurora-error/10"><Trash2 size={13}/>Remove server</button>
-        </div>
+      {!isLabGateway ? (
+        <OrbitButton icon={isTesting ? <Loader2 className="animate-spin" /> : <Zap />} onClick={handleTest} disabled={isTesting || !isEnabledForActions} aria-label="Test server" title="Test connection">Test</OrbitButton>
       ) : null}
-    </div>
+      {!isLabGateway ? (
+        <OrbitButton icon={<RefreshCw className={isReloading ? 'animate-spin' : undefined} />} onClick={handleReload} disabled={isReloading || !isEnabledForActions} aria-label="Reload server" title="Reload server">Reload</OrbitButton>
+      ) : null}
+      <OrbitButton icon={<Pencil />} onClick={() => setEditOpen(true)} aria-label="Edit server" title="Edit server">Edit</OrbitButton>
+      <OrbitButton icon={<Trash2 />} onClick={() => setRemoveConfirmationOpen(true)} aria-label="Remove server" title="Remove server">Remove</OrbitButton>
+      <span className="relative">
+        <button type="button" className="orbit-icon-btn" onClick={() => setHeaderMenuOpen((open) => !open)} aria-label="More server actions" aria-expanded={headerMenuOpen} title="More actions"><MoreHorizontal size={16} aria-hidden="true" /></button>
+        {headerMenuOpen ? (
+          <div className="absolute right-0 top-10 z-50 min-w-48 rounded-lg border border-aurora-border-strong bg-aurora-panel-strong p-1.5 shadow-[var(--aurora-shadow-strong)]">
+            <button type="button" onClick={() => { setActiveTab('logs'); setHeaderMenuOpen(false) }} aria-label="View server logs" className="flex w-full items-center gap-2 rounded-md px-2.5 py-2 text-left text-xs text-aurora-text-muted hover:bg-aurora-hover-bg hover:text-aurora-text-primary"><AlignLeft size={13}/>View in Logs</button>
+            <button type="button" onClick={() => { setHeaderMenuOpen(false); router.push(`/create?gateway=${encodeURIComponent(gateway.id)}&intent=generate-skill`) }} aria-label="Generate skill" title="Generate SKILL.md from this server's schema" className="flex w-full items-center gap-2 rounded-md px-2.5 py-2 text-left text-xs text-aurora-accent-pink hover:bg-aurora-hover-bg"><Sparkles size={13}/>Generate skill</button>
+            <button type="button" onClick={() => { setActiveTab('settings'); setHeaderMenuOpen(false) }} className="flex w-full items-center gap-2 rounded-md px-2.5 py-2 text-left text-xs text-aurora-text-muted hover:bg-aurora-hover-bg hover:text-aurora-text-primary"><Settings size={13}/>Server settings</button>
+            <button type="button" onClick={() => { void handleCopyConfig(); setHeaderMenuOpen(false) }} className="flex w-full items-center gap-2 rounded-md px-2.5 py-2 text-left text-xs text-aurora-text-muted hover:bg-aurora-hover-bg hover:text-aurora-text-primary"><Copy size={13}/>Copy client config</button>
+          </div>
+        ) : null}
+      </span>
+    </>
   )
 
   const updatedAtLabel = formatGatewayTimestamp(gateway.updated_at)
   const isEnabled = gateway.enabled ?? true
-  const detailStatus = gatewayDetailStatus({ enabled: isEnabled, ...gateway.status, warnings: gateway.warnings })
   const operationalStatus = describeGatewayOperationalState(gateway)
-  const statusLabel = detailStatus.label
   const displayName = gateway.display_name?.trim() ? gatewayLabel(gateway) : gatewayDisplayName(gateway.name)
-  const statusDotColor = detailStatus.tone === 'connected'
-    ? 'var(--aurora-accent-strong)'
-    : detailStatus.tone === 'disabled' || detailStatus.tone === 'idle'
-      ? 'var(--aurora-text-muted)'
-      : 'var(--aurora-error)'
-  const statusDotHalo = detailStatus.tone === 'connected'
-    ? 'rgba(103,203,250,0.16)'
-    : detailStatus.tone === 'disabled' || detailStatus.tone === 'idle'
-      ? 'rgba(137,163,180,0.10)'
-      : 'rgba(199,132,144,0.10)'
   const transportLabel =
     gateway.transport === 'http' ? 'HTTP' : gateway.transport === 'stdio' ? 'STDIO' : 'IN-PROCESS'
-  // Mock: dChips — PID, runtime age, and a Disabled marker.
-  const headerChips = [
-    ...(isEnabled ? [] : [{ label: 'Disabled', title: 'Excluded from the active catalog' }]),
-  ]
-  // Mock: dExposureStats — the strip's leading cell, one row per primitive kind.
-  const exposureStats = [
-    {
-      label: 'Tools',
-      observationLabel: capabilityLabel(gateway.status, 'tools'),
-      observationDescription: capabilityDescription(gateway.status, 'tools'),
-      icon: <Wrench size={13} />,
-      exposed: capabilityValue(gateway.status, 'tools').exposed ?? 0,
-      discovered: capabilityValue(gateway.status, 'tools').discovered ?? 0,
-    },
-    {
-      label: 'Resources',
-      observationLabel: capabilityLabel(gateway.status, 'resources'),
-      observationDescription: capabilityDescription(gateway.status, 'resources'),
-      icon: <FileText size={13} />,
-      exposed: capabilityValue(gateway.status, 'resources').exposed ?? 0,
-      discovered: capabilityValue(gateway.status, 'resources').discovered ?? 0,
-    },
-    {
-      label: 'Prompts',
-      observationLabel: capabilityLabel(gateway.status, 'prompts'),
-      observationDescription: capabilityDescription(gateway.status, 'prompts'),
-      icon: <MessageSquare size={13} />,
-      exposed: capabilityValue(gateway.status, 'prompts').exposed ?? 0,
-      discovered: capabilityValue(gateway.status, 'prompts').discovered ?? 0,
-    },
-  ]
-  const totalExposedPrimitives = exposureStats.reduce((total, stat) => total + stat.exposed, 0)
-  const totalDiscoveredPrimitives = exposureStats.reduce((total, stat) => total + stat.discovered, 0)
-  /*
-    Mock: dHealthCards. Calls / Errors lead, then the transport-specific pair —
-    Process + Stale on stdio, Clients on HTTP. Everything the gateway API does
-    not report dashes; nothing here is synthesised.
-  */
-  const stripCards: Array<{
-    label: string
-    value: ReactNode
-    sub: ReactNode
-    title?: string
-  }> = [
-    {
-      label: 'Calls',
-      value: usage.data?.filtered ?? DETAIL_NO_DATA,
-      sub: 'last 24h',
-      title: 'Retained upstream calls · last 24h',
-    },
-    {
-      label: 'Errors',
-      value: usage.data?.analytics.failed ?? DETAIL_NO_DATA,
-      sub: 'last 24h',
-      title: 'Failed upstream calls · last 24h',
-    },
-    {
-      label: 'Clients',
-      value: DETAIL_NO_DATA,
-      sub: 'not reported per server',
-      title: 'Connected client inventory is gateway-wide and does not report per-upstream connections',
-    },
-    {
-      label: 'P50 latency',
-      value: usageMetrics.data ? `${usageMetrics.data.p50_elapsed_ms} ms` : DETAIL_NO_DATA,
-      sub: 'last 24h',
-      title: 'Median retained call duration over the last 24 hours',
-    },
-  ]
   /*
     Mock: dProcRows / dMetaRows on the detail Overview tab. Same label
     vocabulary, our data. Fields the gateway API does not return — the
@@ -951,302 +713,140 @@ export function GatewayDetailContent({ gatewayId }: GatewayDetailContentProps) {
         ? gateway.config.url ?? 'Lab-managed server configuration'
         : [gateway.config.command, ...(gateway.config.args ?? [])].join(' ')
 
+  const authLabel = gateway.config.oauth_enabled
+    ? 'OAuth'
+    : gateway.config.bearer_token_env
+      ? `Bearer · ${gateway.config.bearer_token_env}`
+      : isLabGateway ? 'Labby-managed' : 'No auth'
+  const statusBadge = serverStatus(gateway)
+  const toolsValue = capabilityValue(gateway.status, 'tools')
+  const routeCount = protectedRoutes.filter((route) => route.upstream === gateway.id || route.upstream === gateway.name).length
+  const catalogCount = gateway.status.capability_observation && ['tools', 'resources', 'prompts'].some(kind => capabilityValue(gateway.status, kind as 'tools' | 'resources' | 'prompts').state !== 'known')
+    ? '…' : ['tools', 'resources', 'prompts'].reduce((sum, kind) => sum + (capabilityValue(gateway.status, kind as 'tools' | 'resources' | 'prompts').discovered ?? 0), 0)
+  const connectionFields: Array<{ label: string; value: ReactNode; mono?: boolean }> = [
+    ...runtimeFactRows.map((row) => ({ ...row, mono: ['Endpoint', 'Command', 'Args', 'Origin', 'Runtime snapshot'].includes(row.label) })),
+    { label: 'Transport', value: <>{transportLabel}{capabilityScopeLabel(gateway.status) ? ` · ${capabilityScopeLabel(gateway.status)}` : ''}</> },
+    { label: 'Server version', value: gateway.status.server_name ? `${gateway.status.server_name} ${gateway.status.server_version ?? DETAIL_NO_DATA}` : gateway.status.server_version ?? DETAIL_NO_DATA },
+    { label: 'Protocol', value: gateway.status.protocol_version ?? DETAIL_NO_DATA, mono: true },
+    { label: 'Health', value: serverMetadataRows.find((row) => row.label === 'Health')?.value },
+  ]
+  const tabs: Array<{ value: typeof activeTab; label: string; count?: ReactNode }> = [
+    { value: 'overview', label: 'Overview' },
+    { value: 'catalog', label: 'Catalog', count: catalogCount },
+    { value: 'activity', label: 'Activity', count: usage.data?.filtered },
+    { value: 'routes', label: 'Routes', count: routeCount },
+    { value: 'config', label: 'Variables' },
+    { value: 'runtime', label: 'Runtime' },
+    { value: 'logs', label: 'Logs' },
+  ]
+
   return (
     <>
-      <AppHeader
-        breadcrumbs={[
-          { label: 'Gateway', href: '/gateways' },
-          { label: displayName }
-        ]}
-        actions={headerActions}
-      />
+      <AppHeader breadcrumbs={[{ label: 'Gateway', href: '/gateways' }, { label: displayName }]} />
 
-      <div className="flex-1 min-w-0 overflow-x-hidden">
-        {error ? (
-          <Alert variant="warn" className="mb-4">
-            <AlertTriangle />
-            <AlertTitle>Connection status may be out of date</AlertTitle>
-            <AlertDescription>
-              <p>Showing the last successful server snapshot. {getErrorMessage(error, 'The latest status refresh failed.')}</p>
-              <Button
-                variant="outline"
-                size="sm"
-                disabled={isValidating}
-                onClick={() => { void refreshGateway().catch(() => undefined) }}
-              >
-                {isValidating ? 'Refreshing connection status…' : 'Retry connection status'}
-              </Button>
-            </AlertDescription>
-          </Alert>
-        ) : null}
-        {!(gateway.enabled ?? true) ? (
-          <div className="mb-4 flex items-start gap-3 rounded-lg border border-aurora-warn/30 bg-aurora-warn/10 px-4 py-3">
-            <AlertTriangle className="mt-0.5 size-4 shrink-0 text-aurora-warn" />
-            <div className="min-w-0">
-              <p className="text-sm font-semibold text-aurora-text-primary">Server disabled</p>
-              <p className="mt-1 text-sm text-aurora-text-muted">
-                This server is excluded from the active catalog. Clients should no longer see its tools, resources, or prompts until you re-enable it.
-              </p>
-            </div>
-          </div>
-        ) : null}
-        <Tabs value={activeTab} onValueChange={(value) => setActiveTab(value as typeof activeTab)} className="gap-3.5">
-          {/*
-            Header card — the mock's gateway detail *page* header, re-measured
-            2026-08-14. Reaching it means clicking the server *name* (an <a> in
-            the row's first grid cell); clicking the row body opens a different
-            surface, an inline expansion, whose chrome is not this one.
-
-            Three bands, all ported: the title row (8px status dot with a 3px
-            halo, 25px display name, neutral chips) with a right-aligned meta
-            lane; the full-bleed stat strip, `2fr repeat(n, minmax(120px,1fr))`
-            over a --gw0-0_30 wash; and the full-bleed tab bar. Our tab set is
-            not the mock's — theirs is Overview · Variables · Catalog ·
-            Activity · Routes · Logs, ours is whatever the gateway API can back
-            — but the tab chrome now is the mock's, measured off its live DOM.
-
-            Deviation: the mock's header card is sticky (`top: -186px`), ours
-            is not. The endpoint is not printed here because the mock does not
-            print it here — it stays one click away in the meta lane's copy
-            button (whose title is the endpoint), in the Runtime tab's
-            Connection & Network card, and in the Config tab's client JSON.
-          */}
-          <DetailCard
-            padding="16px 20px 0"
-            style={{ borderRadius: 'var(--radius-3)', overflow: 'hidden' }}
-          >
-            <div data-detail-heading="1" className="flex items-start justify-between gap-4">
-              <div className="min-w-0 flex-1">
-                <div className="flex min-w-0 flex-wrap items-center gap-2.5">
-                  <span
-                    title={statusLabel}
-                    aria-label={statusLabel}
-                    style={{
-                      width: 8,
-                      height: 8,
-                      flexShrink: 0,
-                      borderRadius: 999,
-                      background: statusDotColor,
-                      boxShadow: `0 0 0 3px ${statusDotHalo}`,
-                    }}
-                  />
-                  <h1
-                    title={gateway.name}
-                    className="font-display break-words"
-                    style={{
-                      margin: 0,
-                      fontSize: 25,
-                      lineHeight: 1.1,
-                      fontWeight: 800,
-                      letterSpacing: '-0.01em',
-                      color: 'var(--aurora-text-primary)',
-                    }}
-                  >
-                    {displayName}
-                  </h1>
-                  {headerChips.map((chip) => (
-                    <span
-                      key={chip.label}
-                      title={chip.title}
-                      style={{
-                        display: 'inline-flex',
-                        alignItems: 'center',
-                        gap: 4,
-                        height: 20,
-                        padding: '0 8px',
-                        borderRadius: 999,
-                        border:
-                          '1px solid color-mix(in srgb, var(--aurora-border-strong) 80%, transparent)',
-                        background: 'var(--gw0-0_48)',
-                        color: 'var(--aurora-text-muted)',
-                        fontSize: 9.5,
-                        fontWeight: 650,
-                        letterSpacing: '0.1em',
-                        textTransform: 'uppercase',
-                        whiteSpace: 'nowrap',
-                      }}
-                    >
-                      {chip.label}
-                    </span>
-                  ))}
-                </div>
-              </div>
-
-              {/* Meta lane — mock: transport, version, protocol, auth, status reason. */}
-              <div data-detail-meta="1" className="min-w-0 shrink-0 pt-1">
-                <div data-detail-meta-content="1" className="flex flex-wrap items-center justify-end gap-2.5 text-[11px] leading-none text-aurora-text-muted">
-                  <HeaderMetaButton
-                    onClick={async () => {
-                      try {
-                        await navigator.clipboard.writeText(endpointDisplay)
-                        toast.success('Copied to clipboard')
-                      } catch {
-                        toast.error('Failed to copy to clipboard')
-                      }
-                    }}
-                    aria-label={gateway.transport === 'http' ? 'Copy HTTP target' : 'Copy command'}
-                    title={endpointDisplay}
-                    style={{
-                      color:
-                        gateway.transport === 'http'
-                          ? 'var(--aurora-accent-strong)'
-                          : 'var(--aurora-text-muted)',
-                    }}
-                  >
-                    {gateway.transport === 'http' ? <Globe size={15} /> : <Terminal size={15} />}
-                  </HeaderMetaButton>
-                  <HeaderMetaDot />
-                  <span style={{ fontWeight: 650 }}>{transportLabel}</span>
-                  {capabilityScopeLabel(gateway.status) ? <span>{capabilityScopeLabel(gateway.status)}</span> : null}
-                  <HeaderMetaDot />
-                  <span
-                    style={{ fontVariantNumeric: 'tabular-nums' }}
-                    title={gateway.status.server_name
-                      ? `${gateway.status.server_name} ${gateway.status.server_version ?? ""}`.trim()
-                      : 'Upstream server version has not been reported yet'}
-                  >
-                    v {gateway.status.server_version ?? DETAIL_NO_DATA}
-                  </span>
-                  <HeaderMetaDot />
-                  <span
-                    className="inline-flex items-center gap-1.5"
-                    style={{ fontVariantNumeric: 'tabular-nums' }}
-                    title={gateway.status.protocol_version
-                      ? `Negotiated MCP ${gateway.status.protocol_version}`
-                      : 'Negotiated MCP protocol version has not been reported yet'}
-                  >
-                    <McpGlyph />
-                    {gateway.status.protocol_version ?? DETAIL_NO_DATA}
-                  </span>
-                  {gateway.config.oauth_enabled ? (
-                    <>
-                      <HeaderMetaDot />
-                      <DetailWarnPill
-                        onClick={() => setActiveTab('settings')}
-                        aria-label="OAuth"
-                        title="This server authenticates with OAuth"
-                        style={{ height: 22, padding: '0 8px', borderRadius: 7 }}
-                      >
-                        <Lock size={11} />
-                        OAuth
-                      </DetailWarnPill>
-                    </>
-                  ) : null}
-                  {operationalStatus.kind === 'degraded' || operationalStatus.kind === 'discovering' ? (
-                    <>
-                      <HeaderMetaDot />
-                      <span
-                        className={cn(
-                          'inline-flex h-[22px] items-center gap-1.5 rounded-[7px] border px-2 text-[10px] font-semibold',
-                          operationalStatus.kind === 'discovering'
-                            ? 'border-aurora-accent-primary/30 text-aurora-accent-strong'
-                            : 'border-aurora-warn/30 text-aurora-warn',
-                        )}
-                        title={operationalStatus.reason}
-                        aria-label={`Server status: ${operationalStatus.label}`}
-                      >
-                        {operationalStatus.kind === 'discovering'
-                          ? <Loader2 size={11} className="animate-spin" />
-                          : <AlertTriangle size={11} />}
-                        {operationalStatus.label}
-                      </span>
-                    </>
-                  ) : null}
-                </div>
-              </div>
-            </div>
-
-            {/*
-              Stat strip — attached to the bottom of the header card, above the
-              tab bar: a wide Exposed cell followed by equal health cards, all
-              full-bleed on a --gw0-0_30 wash.
-
-              Only the Exposed cell and the stdio process cells have data
-              behind them. The mock's Calls / Errors (and its Clients card on
-              an HTTP server) have no counterpart in the gateway API, so they
-              render an em-dash with the reason in their title rather than a
-              fabricated number.
-            */}
-            <DetailStatStrip cardCount={stripCards.length}>
-              <DetailExposureCell
-                stats={exposureStats}
-                onClick={() => setActiveTab('catalog')}
-                showEnable={totalExposedPrimitives === 0 && totalDiscoveredPrimitives > 0}
-                ariaLabel="Open catalog"
-                title="Open catalog"
-              />
-              {stripCards.map((card) => (
-                <DetailStripCard
-                  key={card.label}
-                  label={card.label}
-                  value={card.value}
-                  sub={card.sub}
-                  title={card.title}
-                />
-              ))}
-            </DetailStatStrip>
-
-            {/*
-              Tab bar. Mock geometry, measured off its live DOM: a 6px-topped
-              full-bleed row over a 55%-blended hairline, holding a 2px-gap
-              scroller of 34px tabs (13px side padding, 12.5px/650) with a 2px
-              bottom indicator. Idle is muted with a transparent indicator;
-              active is --aurora-accent-strong over --aurora-accent-primary.
-              Counts ride in a 17px chip that re-tones with the tab.
-
-              The mock also parks a 12-icon capability cluster at the right end
-              of this row, toned "supported" / "not advertised" from the
-              server's `initialize` response. The gateway API reports no
-              capability set, so every icon renders in the third,
-              explicitly-unknown state — dashed, unfilled, behind a leading `—`
-              — rather than borrowing the mock's dimmed "not advertised" tone,
-              which would assert something we never asked the server. See
-              `DetailCapabilityCluster`.
-            */}
-            <DetailTabBar>
-              <DetailTabsList aria-label="Server detail sections">
-                <DetailTabTrigger value="overview" active={activeTab === 'overview'} label="Overview" />
-                <DetailTabTrigger value="config" active={activeTab === 'config'} label="Variables" />
-                <DetailTabTrigger
-                  value="catalog"
-                  active={activeTab === 'catalog'}
-                  label="Catalog"
-                  count={
-                    gateway.status.capability_observation && ['tools', 'resources', 'prompts'].some(kind => capabilityValue(gateway.status, kind as 'tools' | 'resources' | 'prompts').state !== 'known')
-                      ? '…' : ['tools', 'resources', 'prompts'].reduce((sum, kind) => sum + (capabilityValue(gateway.status, kind as 'tools' | 'resources' | 'prompts').discovered ?? 0), 0)
+      <div className="orbit-page min-w-0" data-orbit-gateway data-gateway-detail-page>
+        <OrbitPageHead
+          eyebrow="Gateway · Server"
+          title={<span className="gw-title-mono" title={gateway.name}>{displayName}</span>}
+          sub={
+            <span className="inline-flex min-w-0 flex-wrap items-center gap-1.5">
+              <button
+                type="button"
+                className="orbit-mono inline-flex min-w-0 items-center gap-1.5 text-left hover:text-aurora-accent-strong"
+                onClick={async () => {
+                  try {
+                    await navigator.clipboard.writeText(endpointDisplay)
+                    toast.success('Copied to clipboard')
+                  } catch {
+                    toast.error('Failed to copy to clipboard')
                   }
-                />
-                <DetailTabTrigger value="activity" active={activeTab === 'activity'} label="Activity" count={usage.data?.filtered} />
-                <DetailTabTrigger
-                  value="routes"
-                  active={activeTab === 'routes'}
-                  label="Routes"
-                  count={protectedRoutes.filter((route) => route.upstream === gateway.id || route.upstream === gateway.name).length}
-                />
-                <DetailTabTrigger value="logs" active={activeTab === 'logs'} label="Logs" />
-              </DetailTabsList>
-              <DetailCapabilityCluster />
-            </DetailTabBar>
-          </DetailCard>
+                }}
+                aria-label={gateway.transport === 'http' ? 'Copy HTTP target' : 'Copy command'}
+                title={endpointDisplay}
+              >
+                {gateway.transport === 'http' ? <Globe size={13} aria-hidden="true" /> : <Terminal size={13} aria-hidden="true" />}
+                <span className="break-all">{endpointDisplay || transportLabel}</span>
+              </button>
+              <span aria-hidden="true">·</span>
+              <span>{authLabel}</span>
+            </span>
+          }
+          badge={{ tone: statusBadge.tone, label: statusBadge.label, pulse: statusBadge.label === 'Discovering' }}
+          actions={headerActions}
+        />
 
-          {/* Tab content */}
+        {error ? (
+          <OrbitBanner
+            title="Connection status may be out of date."
+            action={<OrbitButton disabled={isValidating} onClick={() => { void refreshGateway().catch(() => undefined) }}>{isValidating ? 'Refreshing connection status…' : 'Retry connection status'}</OrbitButton>}
+          >
+            Showing the last successful server snapshot. {getErrorMessage(error, 'The latest status refresh failed.')}
+          </OrbitBanner>
+        ) : null}
+        {!isEnabled ? (
+          <OrbitBanner title="Server disabled.">This server is excluded from the active catalog. Clients should no longer see its tools, resources, or prompts until you re-enable it.</OrbitBanner>
+        ) : null}
+        {operationalStatus.kind === 'degraded' ? (
+          <OrbitBanner title={`${operationalStatus.label}.`} action={<OrbitButton onClick={() => setEditOpen(true)}>Review connection settings</OrbitButton>}>{gatewayRecoverySummary(operationalStatus)}</OrbitBanner>
+        ) : null}
+        {gateway.warnings.length > 0 ? (
+          <OrbitBanner title={`${gateway.warnings.length} warning${gateway.warnings.length === 1 ? '' : 's'}.`} action={<OrbitButton onClick={() => setActiveTab('warnings')}>Open warnings</OrbitButton>}>{gateway.warnings[0].message}</OrbitBanner>
+        ) : null}
+
+        <Tabs value={activeTab} onValueChange={(value) => setActiveTab(value as typeof activeTab)} className="gap-4">
+          <TabsPrimitive.List className="gw-tabs" aria-label="Server detail sections">
+            {tabs.map((tab) => (
+              <TabsPrimitive.Trigger key={tab.value} value={tab.value} className="gw-tab">
+                {tab.label}
+                {tab.count === undefined || tab.count === null ? null : <span className="gw-tab-count">{tab.count}</span>}
+              </TabsPrimitive.Trigger>
+            ))}
+            {activeTab === 'settings' ? <TabsPrimitive.Trigger value="settings" className="gw-tab">Settings</TabsPrimitive.Trigger> : null}
+            {gateway.warnings.length > 0 ? <TabsPrimitive.Trigger value="warnings" className="gw-tab gw-tab-warn">Warnings<span className="gw-tab-count">{gateway.warnings.length}</span></TabsPrimitive.Trigger> : null}
+          </TabsPrimitive.List>
+
           <TabsContent value="overview">
-            <div className="space-y-3.5">
-              <div style={DETAIL_KV_GRID_STYLE}>
-                <DetailKeyValueCard label="Catalog" rows={[
-                  { label: 'Tools · exposed / discovered', value: capabilityLabel(gateway.status, 'tools') },
-                  { label: 'Prompts', value: capabilityLabel(gateway.status, 'prompts') },
-                  { label: 'Resources', value: capabilityLabel(gateway.status, 'resources') },
-                  { label: 'Skills', value: capabilityLabel(gateway.status, 'skills') },
-                  { label: 'Most used tool', value: usageMetrics.data?.top_tools[0]?.tool ?? DETAIL_NO_DATA },
-                  { label: 'Most problematic', value: usageMetrics.data ? [...usageMetrics.data.top_tools].sort((a, b) => b.failed - a.failed).find((tool) => tool.failed > 0)?.tool ?? 'none' : DETAIL_NO_DATA },
-                ]}/>
-                <DetailKeyValueCard label={gateway.transport === 'stdio' ? 'Process & storage' : 'Connection & network'} rows={runtimeFactRows}/>
-                <DetailKeyValueCard label="Server metadata" rows={serverMetadataRows}/>
+            <div className="flex flex-col gap-4">
+              <div className="gw-stats">
+                <div className="gw-mini" title="Retained upstream calls · last 24h">
+                  <span className="gw-eyebrow">Calls · 24 h</span>
+                  <span className="gw-metric">{usage.data?.filtered ?? DETAIL_NO_DATA}</span>
+                  <span className="gw-meta">{usage.data ? `${usage.data.analytics.failed} failed` : 'last 24 h'}</span>
+                </div>
+                <div className="gw-mini" title="Median retained call duration over the last 24 hours">
+                  <span className="gw-eyebrow">p50</span>
+                  <span className="gw-metric">{usageMetrics.data ? `${usageMetrics.data.p50_elapsed_ms} ms` : DETAIL_NO_DATA}</span>
+                  <span className="gw-meta">last 24 h</span>
+                </div>
+                <div className="gw-mini" title="95th-percentile retained call duration over the last 24 hours">
+                  <span className="gw-eyebrow">p95</span>
+                  <span className="gw-metric">{usageMetrics.data ? `${usageMetrics.data.p95_elapsed_ms} ms` : DETAIL_NO_DATA}</span>
+                  <span className="gw-meta">last 24 h</span>
+                </div>
+                <button type="button" className="gw-mini" onClick={() => setActiveTab('catalog')} aria-label="Open catalog" title={capabilityDescription(gateway.status, 'tools')}>
+                  <span className="gw-eyebrow">{toolsTabLabel}</span>
+                  <span className="gw-metric">{capabilityLabel(gateway.status, 'tools')}</span>
+                  <span className="gw-meta">
+                    {(['resources', 'prompts', 'skills'] as const).map((kind, index) => (
+                      <span key={kind}>{index > 0 ? ' · ' : ''}<span>{kind === 'resources' ? 'Resources' : kind === 'prompts' ? 'Prompts' : 'Skills'}</span> {capabilityLabel(gateway.status, kind)}</span>
+                    ))}
+                    {toolsValue.state === 'known' && (toolsValue.exposed ?? 0) === 0 && (toolsValue.discovered ?? 0) > 0 ? <span className="text-aurora-accent-pink"> · Enable</span> : null}
+                  </span>
+                </button>
               </div>
-              <GatewayActivityPanels data={usage.data} metrics={usageMetrics.data} error={usage.error} metricsError={usageMetrics.error} isLoading={usage.isLoading} onRetry={() => { void usage.mutate(); void usageMetrics.mutate() }} onOpenActivity={(callId) => router.push(`/usage?upstream=${encodeURIComponent(gateway.id)}${callId ? `&focus=${encodeURIComponent(callId)}` : ''}`)} />
+              <div className="gw-kv-grid">
+                <OrbitCard title={<span className="gw-eyebrow">Connection</span>}>
+                  <div className="gw-fields">
+                    {connectionFields.map((field) => (
+                      <div key={field.label} className="gw-field"><span>{field.label}</span><span className={field.mono ? 'orbit-mono' : undefined}>{field.value}</span></div>
+                    ))}
+                  </div>
+                </OrbitCard>
+                <GatewayActivityPanels data={usage.data} metrics={usageMetrics.data} error={usage.error} metricsError={usageMetrics.error} isLoading={usage.isLoading} onRetry={() => { void usage.mutate(); void usageMetrics.mutate() }} onOpenActivity={(callId) => router.push(`/usage?upstream=${encodeURIComponent(gateway.id)}${callId ? `&focus=${encodeURIComponent(callId)}` : ''}`)} />
+              </div>
             </div>
           </TabsContent>
+
 
           <TabsContent value="catalog">
             <GatewayCompactCatalog gateway={gateway} onSave={(config) => config.expose_tools ? setExposurePolicy(gateway.id, buildExposurePolicyFromDraft(allToolNames, config.expose_tools)) : updateGateway(gateway.id, { config })} onAdvanced={() => setCatalogEditorOpen((value) => !value)} />
@@ -1762,12 +1362,15 @@ export function GatewayDetailContent({ gatewayId }: GatewayDetailContentProps) {
                 here with our fields; catalog exposure is not repeated, it now
                 lives in the header strip.
               */}
-              <div style={DETAIL_KV_GRID_STYLE}>
-                <DetailKeyValueCard
-                  label={gateway.transport === 'stdio' ? 'Process & storage' : 'Connection & network'}
-                  rows={runtimeFactRows}
-                />
-                <DetailKeyValueCard label="Server metadata" rows={serverMetadataRows} />
+              <div className="gw-kv-grid">
+                {[
+                  { title: gateway.transport === 'stdio' ? 'Process & storage' : 'Connection & network', rows: runtimeFactRows },
+                  { title: 'Server metadata', rows: serverMetadataRows },
+                ].map((card) => (
+                  <OrbitCard key={card.title} title={<span className="gw-eyebrow">{card.title}</span>}>
+                    <div className="gw-fields">{card.rows.map((row) => <div key={row.label} className="gw-field"><span>{row.label}</span><span>{row.value}</span></div>)}</div>
+                  </OrbitCard>
+                ))}
               </div>
 
               <ul className="space-y-2 text-sm text-aurora-text-muted">

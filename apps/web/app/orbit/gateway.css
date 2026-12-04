@@ -1,1 +1,87 @@
 /* Orbit page styles for the gateway space. Use the shared kit in globals.css first; add only what the prototype needs and the kit lacks. Scope every rule to a page attribute. */
+
+/* Rows that have nothing to open (Browsers) keep the default cursor. */
+[data-browsers-page] .orbit-tr { cursor: default; }
+
+/* Monospace page title for an identifier (prototype `titleCls: 'mk-mono'`). */
+[data-orbit-gateway] .gw-title-mono { font-family: var(--font-mono); font-size: 30px; letter-spacing: -0.03em; }
+
+/* Small muted meta line (prototype `.lb-meta`). */
+[data-orbit-gateway] .gw-meta { font: 500 11px/1.4 var(--font-sans); color: var(--aurora-text-muted); }
+
+/* Eyebrow inside a card (prototype `.lb-eyebrow`). */
+[data-orbit-gateway] .gw-eyebrow { font: 700 11px/1 var(--font-sans); letter-spacing: 0.18em; text-transform: uppercase; color: var(--console-section-label); }
+
+/* Card body padding for cards without a table. */
+[data-orbit-gateway] .gw-card-body { padding: 0 18px 18px; }
+
+/* Stat tiles (prototype `.mk-detail-stats` / `.mk-mini`). */
+[data-orbit-gateway] .gw-stats { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
+[data-orbit-gateway] .gw-mini { display: flex; flex-direction: column; gap: 6px; min-width: 0; padding: 14px 16px; border-radius: var(--radius-2); background: var(--aurora-panel-medium); border: 1px solid var(--aurora-border-default); color: inherit; font: inherit; text-align: left; }
+[data-orbit-gateway] button.gw-mini { cursor: pointer; transition: border-color 160ms, background 160ms; }
+[data-orbit-gateway] button.gw-mini:hover { border-color: var(--aurora-border-strong); background: var(--aurora-hover-bg); }
+[data-orbit-gateway] .gw-metric { font: 800 24px/1 var(--font-display); letter-spacing: -0.04em; font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+@media (max-width: 1100px) { [data-orbit-gateway] .gw-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+
+/* Underline tabs (prototype `.lb-tabs` / `.lb-tab`). */
+[data-orbit-gateway] .gw-tabs { display: flex; gap: 4px; min-width: 0; overflow-x: auto; border-bottom: 1px solid var(--aurora-border-default); }
+[data-orbit-gateway] .gw-tab { position: relative; display: inline-flex; align-items: center; gap: 8px; flex: none; height: 36px; padding: 0 16px; border: 0; background: none; color: var(--aurora-text-muted); font: 600 13px/1.2 var(--font-sans); white-space: nowrap; cursor: pointer; }
+[data-orbit-gateway] .gw-tab:hover, [data-orbit-gateway] .gw-tab[data-state='active'] { color: var(--aurora-text-primary); }
+[data-orbit-gateway] .gw-tab[data-state='active']::after { content: ''; position: absolute; left: 12px; right: 12px; bottom: -1px; height: 2px; border-radius: 2px; background: var(--aurora-accent-primary); box-shadow: var(--aurora-active-glow); }
+[data-orbit-gateway] .gw-tab:focus-visible { outline: 2px solid var(--aurora-accent-primary); outline-offset: -2px; border-radius: 6px; }
+[data-orbit-gateway] .gw-tab-warn { color: var(--aurora-warn); }
+[data-orbit-gateway] .gw-tab-count { font: 500 11px/1 var(--font-sans); color: var(--aurora-text-muted); font-variant-numeric: tabular-nums; }
+
+/* Key/value fields (prototype `.lb-fields`), kept as rows so a label and its value share a parent. */
+[data-orbit-gateway] .gw-kv-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr)); gap: 16px; align-items: stretch; }
+[data-orbit-gateway] .gw-fields { display: flex; flex-direction: column; gap: 8px; padding: 0 18px 18px; font: 400 12px/1.4 var(--font-sans); }
+[data-orbit-gateway] .gw-field { display: grid; grid-template-columns: minmax(112px, 0.8fr) minmax(0, 1.2fr); gap: 16px; align-items: baseline; }
+[data-orbit-gateway] .gw-field > :first-child { color: var(--aurora-text-muted); overflow-wrap: anywhere; }
+[data-orbit-gateway] .gw-field > :last-child { min-width: 0; overflow-wrap: anywhere; color: var(--aurora-text-primary); font-variant-numeric: tabular-nums; }
+
+/* Card grid (prototype `.mk-grid` / `.mk-tile`). */
+[data-orbit-gateway] .gw-tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 16px; }
+[data-orbit-gateway] .gw-tile { display: flex; flex-direction: column; gap: 10px; min-width: 0; padding: 18px; border-radius: var(--radius-2); background: var(--aurora-panel-medium); border: 1px solid var(--aurora-border-default); box-shadow: var(--aurora-shadow-medium), var(--aurora-highlight-strong); transition: border-color 160ms, transform 160ms; }
+[data-orbit-gateway] .gw-tile:hover { border-color: var(--aurora-border-strong); transform: translateY(-2px); }
+[data-orbit-gateway] .gw-tile-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+[data-orbit-gateway] .gw-tile-title { margin: 0; font: 800 15px/1.16 var(--font-display); letter-spacing: -0.02em; overflow-wrap: anywhere; }
+[data-orbit-gateway] .gw-tile p { margin: 0; color: var(--aurora-text-muted); font-size: 13px; line-height: 1.5; }
+[data-orbit-gateway] .gw-tile-foot { display: flex; gap: 12px; margin-top: auto; font: 500 11px/1.4 var(--font-sans); color: var(--aurora-text-muted); min-width: 0; }
+[data-orbit-gateway] .gw-tile-foot > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+[data-orbit-gateway] .gw-icon-lg { width: 36px; height: 36px; border-radius: 10px; }
+[data-orbit-gateway] .gw-tags { display: flex; flex-wrap: wrap; gap: 6px; }
+
+/* Compact input/button for an inline row control (Browsers pairing fingerprint). */
+[data-browsers-page] .gw-inline-form { display: flex; align-items: center; gap: 6px; min-width: 0; }
+[data-browsers-page] .gw-inline-form input { width: 132px; height: 30px; padding: 0 10px; border-radius: 8px; border: 1px solid var(--aurora-border-strong); background: var(--aurora-control-surface); color: var(--aurora-text-primary); font: 500 12px/1 var(--font-mono); text-transform: uppercase; }
+[data-browsers-page] .gw-inline-form .orbit-btn { height: 30px; padding: 0 10px; }
+[data-browsers-page] .orbit-td:has(.gw-inline-form) { overflow: visible; }
+
+/* Observed page rows on Browsers. */
+[data-browsers-page] .gw-session { display: flex; flex-direction: column; gap: 10px; padding: 14px 18px; border-top: 1px solid var(--aurora-border-default); }
+[data-browsers-page] .gw-session-head { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 12px; }
+[data-browsers-page] .gw-tool-chips { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 220px), 1fr)); gap: 8px; }
+[data-browsers-page] .gw-tool-chip { min-width: 0; padding: 10px 12px; border-radius: 12px; border: 1px solid var(--aurora-border-default); background: var(--aurora-control-surface); }
+[data-browsers-page] .gw-pager { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 18px; border-top: 1px solid var(--aurora-border-default); }
+
+/* Tool cell: a select button holding the path, description below. */
+[data-tools-page] .gw-tool-name { display: block; max-width: 100%; overflow: hidden; text-overflow: ellipsis; padding: 0; border: 0; background: none; color: var(--aurora-accent-strong); font: 600 12.5px/1.3 var(--font-mono); text-align: left; cursor: pointer; }
+[data-tools-page] .gw-tool-name:hover { text-decoration: underline; }
+[data-tools-page] .gw-tool-cell { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+[data-tools-page] .gw-tool-cell > p { margin: 0; overflow: hidden; text-overflow: ellipsis; font-size: 11px; color: var(--aurora-text-muted); }
+[data-tools-page] .orbit-tr { padding-block: 8px; }
+
+/* Client setup snippet (prototype `.mk-snippet`). */
+[data-clients-page] .gw-snippet { margin: 0; padding: 12px 14px; border-radius: 12px; background: var(--aurora-control-surface); border: 1px solid var(--aurora-border-default); font: 400 11.5px/1.65 var(--font-mono); color: var(--aurora-text-primary); white-space: pre-wrap; overflow-wrap: anywhere; }
+[data-clients-page] .gw-tile-foot { align-items: center; }
+[data-clients-page] .gw-copy { height: 26px; margin-left: auto; }
+
+/* Script and result side by side (prototype `.mk-code` / `.mk-editor`). */
+[data-code-mode-page] .gw-code { display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr); gap: 16px; }
+@media (max-width: 1100px) { [data-code-mode-page] .gw-code { grid-template-columns: minmax(0, 1fr); } }
+[data-code-mode-page] .gw-code-card { display: flex; flex-direction: column; gap: 12px; padding: 16px; }
+[data-code-mode-page] .gw-code-head { display: flex; align-items: center; gap: 8px; min-width: 0; }
+[data-code-mode-page] .gw-code-name { margin-left: auto; min-width: 0; }
+[data-code-mode-page] .gw-code-name input { width: 160px; max-width: 100%; height: 32px; padding: 0 10px; border-radius: 8px; border: 1px solid var(--aurora-border-strong); background: var(--aurora-control-surface); color: var(--aurora-text-primary); font: 500 12px/1 var(--font-mono); }
+[data-code-mode-page] .gw-editor { margin: 0; padding: 16px 18px; min-height: 300px; border-radius: var(--radius-2); background: var(--aurora-control-surface); border: 1px solid var(--aurora-border-default); font: 400 12.5px/1.75 var(--font-mono); color: var(--aurora-text-primary); white-space: pre; overflow: auto; resize: vertical; }
+[data-code-mode-page] .gw-editor-out { min-height: 260px; white-space: pre-wrap; overflow-wrap: anywhere; }

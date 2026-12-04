@@ -3,10 +3,10 @@ import assert from 'node:assert/strict'
 import React, { act } from 'react'
 import { SWRConfig } from 'swr'
 
-import { GatewayApiError } from '../../lib/api/gateway-client-core.ts'
-import { __setBrowserSessionStateForTests, loadBrowserSession } from '../../lib/auth/session-store.ts'
-import { installTestDom, renderClient } from '../../lib/testing/dom-test-utils.tsx'
-import { ToolBrowser, resultsSummary, toolBrowserError } from './tool-browser.tsx'
+import { GatewayApiError } from '../../../../lib/api/gateway-client-core.ts'
+import { __setBrowserSessionStateForTests, loadBrowserSession } from '../../../../lib/auth/session-store.ts'
+import { installTestDom, renderClient } from '../../../../lib/testing/dom-test-utils.tsx'
+import { CapabilitiesPage, resultsSummary, toolBrowserError } from './capabilities-page.tsx'
 
 async function waitFor(assertion: () => void) {
   const deadline = Date.now() + 2_000
@@ -52,7 +52,7 @@ test('tool browser submits a blank query to browse the live catalog', async () =
     return new Response('{}', { status: 404 })
   }
 
-  const view = await renderClient(<ToolBrowser />)
+  const view = await renderClient(<CapabilitiesPage />)
   try {
     const form = view.container.querySelector('form'); assert.ok(form)
     await act(async () => { form.dispatchEvent(new window.Event('submit', { bubbles: true, cancelable: true })) })
@@ -85,7 +85,7 @@ test('tool browser renders hostile catalog text literally and clears it on sessi
     }), { status: 200, headers: { 'content-type': 'application/json' } })
   }
 
-  const view = await renderClient(<ToolBrowser initialQuery="hostile" />)
+  const view = await renderClient(<CapabilitiesPage initialQuery="hostile" />)
   try {
     const form = view.container.querySelector('form')
     assert.ok(form)
@@ -107,10 +107,11 @@ test('tool browser renders hostile catalog text literally and clears it on sessi
     assert.doesNotMatch(view.container.textContent ?? '', /github\.hostile|alert\(2\)/)
     // Compare booleans, not nodes: a failed `assert.equal(node, null)` makes
     // Node inspect the happy-dom element and never returns. The layout toggle
-    // legitimately stays pressed; no result or detail may survive the change.
+    // and the "All" safety chip legitimately stay pressed; no result or detail
+    // may survive the change.
     assert.equal(view.container.querySelector('[aria-label="Tool details"]') === null, true)
-    const pressed = [...view.container.querySelectorAll('button[aria-pressed="true"]')].map(button => button.getAttribute('aria-label'))
-    assert.deepEqual(pressed, ['Table view'])
+    const pressed = [...view.container.querySelectorAll('button[aria-pressed="true"]')].map(button => button.getAttribute('aria-label') ?? button.textContent)
+    assert.deepEqual(pressed, ['All0', 'Table view'])
   } finally {
     await view.unmount()
   }
@@ -128,7 +129,8 @@ test('tool browser clears stale search results and retries the failed detail ope
     const path = String(input)
     if (path.endsWith('/search')) {
       searchAttempts += 1
-      if (searchAttempts > 1) return new Response(JSON.stringify({ kind: 'internal_error', message: 'failed' }), { status: 500, headers: { 'content-type': 'application/json' } })
+      // The page browses once on mount; the first submitted search succeeds and the next one fails.
+      if (searchAttempts > 2) return new Response(JSON.stringify({ kind: 'internal_error', message: 'failed' }), { status: 500, headers: { 'content-type': 'application/json' } })
       return new Response(JSON.stringify({
         results: [{ path: 'alpha.ping', id: 'alpha::ping', kind: 'tool', namespace: 'alpha', name: 'ping', description: 'Ping', signature: '()', tags: [], score: 10 }],
         total: 1, truncated: false,
@@ -139,7 +141,7 @@ test('tool browser clears stale search results and retries the failed detail ope
     return new Response(JSON.stringify({ path: 'alpha.ping', id: 'alpha::ping', namespace: 'alpha', name: 'ping', description: 'Ping', helper: 'codemode.alpha.ping', signature: '()', tags: [] }), { status: 200, headers: { 'content-type': 'application/json' } })
   }
 
-  const view = await renderClient(<ToolBrowser initialQuery="ping" />)
+  const view = await renderClient(<CapabilitiesPage initialQuery="ping" />)
   try {
     const form = view.container.querySelector('form'); assert.ok(form)
     await act(async () => { form.dispatchEvent(new window.Event('submit', { bubbles: true, cancelable: true })) })
@@ -188,16 +190,17 @@ test('a completed empty browse names Code Mode being disabled, instead of lookin
   }
 
   const view = await renderClient(
-    // `ToolBrowser` also reads the code-mode config via SWR, whose cache is a
+    // `CapabilitiesPage` also reads the code-mode config via SWR, whose cache is a
     // module-level singleton — an isolated provider keeps this test's mock
     // from reading whatever an earlier test in this file already cached
     // under the same key.
     <SWRConfig value={{ provider: () => new Map(), dedupingInterval: 0 }}>
-      <ToolBrowser />
+      <CapabilitiesPage />
     </SWRConfig>,
   )
   try {
-    assert.match(view.container.textContent ?? '', /Search, or browse the live catalog without a query/)
+    // The page browses once on mount; that completed empty browse must explain itself.
+    await waitFor(() => assert.match(view.container.textContent ?? '', /Code Mode is disabled/))
     const form = view.container.querySelector('form'); assert.ok(form)
     await act(async () => { form.dispatchEvent(new window.Event('submit', { bubbles: true, cancelable: true })) })
     await waitFor(() => assert.match(view.container.textContent ?? '', /Code Mode is disabled/))

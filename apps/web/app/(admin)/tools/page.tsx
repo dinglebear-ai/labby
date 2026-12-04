@@ -1,5 +1,5 @@
-import { ToolBrowser } from '@/components/tools/tool-browser'
+import { CapabilitiesPage } from '@/components/orbit/pages/gateway/capabilities-page'
 
-export default function ToolsPage() {
-  return <ToolBrowser />
+export default function ToolsRoute() {
+  return <CapabilitiesPage />
 }
