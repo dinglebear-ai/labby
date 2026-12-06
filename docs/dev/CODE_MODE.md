@@ -716,7 +716,9 @@ retry; the script sees only the upstream's final result. Labby never adds a
 prompt of its own here: only the upstream server's own requests are forwarded.
 
 - **The wait does not count against `code_mode.timeout_ms`.** The run clock
-  pauses while a person is being asked, and each wait is bounded by
+  stops while a person is being asked *and* the runner reports that it is
+  idle (blocked for a reply), so a script that keeps computing meanwhile
+  still spends its own budget. Each wait is bounded by
   `code_mode.input_wait_ms` (default 30 minutes) instead. An unanswered prompt
   fails that call with `input_timeout`.
 - **Tasks-capable clients (Claude Code).** A run that asks is promoted to a

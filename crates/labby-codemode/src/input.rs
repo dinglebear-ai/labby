@@ -66,17 +66,51 @@ pub trait CodeModeInputBroker: Send + Sync {
 
 #[derive(Debug)]
 struct ClockState {
-    /// Deadline the run would have without any pause.
+    /// Deadline the run would have without any credit.
     base: Instant,
-    /// Total time already spent paused.
-    paused: Duration,
+    /// Total time already credited back to the budget.
+    credited: Duration,
     /// Number of live [`ClockPause`] guards.
     parked: usize,
-    /// When the current pause began, while `parked > 0`.
-    parked_since: Option<Instant>,
+    /// Whether the runner reported it is blocked waiting for a reply, with no
+    /// reply delivered since.
+    runner_idle: bool,
+    /// When the current credited stretch began: while a call waits on a
+    /// person *and* the runner is idle.
+    credit_since: Option<Instant>,
+}
+
+impl ClockState {
+    fn crediting(&self) -> bool {
+        self.parked > 0 && self.runner_idle
+    }
+
+    /// Start or close the credited stretch after `parked` or `runner_idle`
+    /// changed.
+    fn settle(&mut self) {
+        match (self.crediting(), self.credit_since) {
+            (true, None) => self.credit_since = Some(Instant::now()),
+            (false, Some(since)) => {
+                self.credited += Instant::now().saturating_duration_since(since);
+                self.credit_since = None;
+            }
+            _ => {}
+        }
+    }
+
+    fn running_credit(&self) -> Duration {
+        self.credit_since
+            .map(|since| Instant::now().saturating_duration_since(since))
+            .unwrap_or_default()
+    }
 }
 
 /// Execution-budget clock that stops while the run waits on a person.
+///
+/// Time is credited back only while a call waits for input **and** the runner
+/// has reported that it is idle (blocked for a reply). A script that keeps
+/// computing while one of its calls waits still spends its own budget, so
+/// `code_mode.timeout_ms` keeps bounding active runner work.
 ///
 /// The effective deadline only ever moves later, so a timer armed against an
 /// earlier [`RunClock::deadline`] fires early at worst; callers re-check
@@ -93,9 +127,10 @@ impl RunClock {
         Arc::new(Self {
             state: Mutex::new(ClockState {
                 base: deadline,
-                paused: Duration::ZERO,
+                credited: Duration::ZERO,
                 parked: 0,
-                parked_since: None,
+                runner_idle: false,
+                credit_since: None,
             }),
         })
     }
@@ -104,59 +139,61 @@ impl RunClock {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Current effective deadline. While paused, the remaining budget is
+    /// Current effective deadline. While credited, the remaining budget is
     /// frozen, so the deadline advances with the wall clock.
     #[must_use]
     pub fn deadline(&self) -> Instant {
         let state = self.lock();
-        let running = state
-            .parked_since
-            .map(|since| Instant::now().saturating_duration_since(since))
-            .unwrap_or_default();
-        state.base + state.paused + running
+        state.base + state.credited + state.running_credit()
     }
 
-    /// Whether the run is waiting on a person right now.
+    /// Whether the budget is stopped right now: a call waits on a person and
+    /// the runner is idle.
     #[must_use]
     pub fn is_paused(&self) -> bool {
-        self.lock().parked > 0
+        self.lock().crediting()
     }
 
     /// Whether less than `reserve` of the budget remains and the clock is
-    /// running. A paused clock never expires.
+    /// running. A stopped clock never expires.
     #[must_use]
     pub fn expired(&self, reserve: Duration) -> bool {
         let state = self.lock();
-        state.parked == 0 && Instant::now() + reserve >= state.base + state.paused
+        !state.crediting() && Instant::now() + reserve >= state.base + state.credited
     }
 
-    /// Total time spent paused so far, including a pause in progress.
+    /// Total time credited so far, including a stretch in progress.
     #[must_use]
     pub fn paused_total(&self) -> Duration {
         let state = self.lock();
-        state.paused
-            + state
-                .parked_since
-                .map(|since| Instant::now().saturating_duration_since(since))
-                .unwrap_or_default()
+        state.credited + state.running_credit()
     }
 
-    /// Stop the budget until the returned guard drops. Pauses nest: the clock
-    /// runs again when the last guard is gone.
+    /// Record whether the runner is blocked waiting for a reply. The host
+    /// sets it on the runner's idle frame and clears it whenever it delivers
+    /// a reply or sees other runner output.
+    pub fn set_runner_idle(&self, idle: bool) {
+        let mut state = self.lock();
+        if state.runner_idle != idle {
+            state.runner_idle = idle;
+            state.settle();
+        }
+    }
+
+    /// Mark a call as waiting on a person until the returned guard drops.
+    /// Pauses nest. The budget stops only while the runner is also idle.
     #[must_use]
     pub fn pause(self: &Arc<Self>) -> ClockPause {
         let mut state = self.lock();
-        if state.parked == 0 {
-            state.parked_since = Some(Instant::now());
-        }
         state.parked += 1;
+        state.settle();
         ClockPause {
             clock: Arc::clone(self),
         }
     }
 
     /// Resolve when the budget (less `reserve`) is used up. Never resolves
-    /// while paused.
+    /// while stopped.
     pub async fn sleep_until_expired(&self, reserve: Duration) {
         loop {
             if self.expired(reserve) {
@@ -166,9 +203,11 @@ impl RunClock {
                 .deadline()
                 .checked_sub(reserve)
                 .unwrap_or_else(Instant::now);
-            // A paused clock's deadline keeps moving, so wake at least once a
-            // second to notice the end of a pause promptly.
-            let target = if self.is_paused() {
+            // A stopped clock's deadline keeps moving, and an idle runner may
+            // start computing again, so wake at least once a second while a
+            // call waits on a person.
+            let waiting = self.lock().parked > 0;
+            let target = if waiting {
                 target.min(Instant::now() + Duration::from_secs(1))
             } else {
                 target
@@ -188,11 +227,7 @@ impl Drop for ClockPause {
     fn drop(&mut self) {
         let mut state = self.clock.lock();
         state.parked = state.parked.saturating_sub(1);
-        if state.parked == 0
-            && let Some(since) = state.parked_since.take()
-        {
-            state.paused += Instant::now().saturating_duration_since(since);
-        }
+        state.settle();
     }
 }
 
@@ -241,6 +276,7 @@ mod tests {
     async fn pause_extends_the_deadline_by_the_paused_time() {
         let start = Instant::now();
         let clock = RunClock::new(start + Duration::from_secs(10));
+        clock.set_runner_idle(true);
         tokio::time::advance(Duration::from_secs(4)).await;
         let pause = clock.pause();
         tokio::time::advance(Duration::from_secs(60)).await;
@@ -260,6 +296,7 @@ mod tests {
     async fn nested_pauses_resume_only_after_the_last_guard() {
         let start = Instant::now();
         let clock = RunClock::new(start + Duration::from_secs(10));
+        clock.set_runner_idle(true);
         let first = clock.pause();
         let second = clock.pause();
         tokio::time::advance(Duration::from_secs(30)).await;
@@ -275,6 +312,7 @@ mod tests {
     async fn sleep_until_expired_waits_out_a_pause() {
         let start = Instant::now();
         let clock = RunClock::new(start + Duration::from_secs(2));
+        clock.set_runner_idle(true);
         let pause = clock.pause();
         let waiter = {
             let clock = Arc::clone(&clock);
@@ -288,5 +326,32 @@ mod tests {
         let fired = waiter.await.unwrap();
         assert!(fired >= start + Duration::from_secs(7));
         assert!(fired < start + Duration::from_secs(9));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_busy_runner_spends_its_budget_while_a_call_waits() {
+        let start = Instant::now();
+        let clock = RunClock::new(start + Duration::from_secs(10));
+        let pause = clock.pause();
+        // The runner is computing (no idle frame): nothing is credited.
+        tokio::time::advance(Duration::from_secs(11)).await;
+        assert!(clock.expired(Duration::ZERO));
+        assert_eq!(clock.paused_total(), Duration::ZERO);
+        drop(pause);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn credit_stops_when_a_reply_wakes_the_runner() {
+        let start = Instant::now();
+        let clock = RunClock::new(start + Duration::from_secs(10));
+        let _pause = clock.pause();
+        clock.set_runner_idle(true);
+        tokio::time::advance(Duration::from_secs(20)).await;
+        clock.set_runner_idle(false);
+        tokio::time::advance(Duration::from_secs(9)).await;
+        assert!(!clock.expired(Duration::ZERO));
+        tokio::time::advance(Duration::from_secs(2)).await;
+        assert!(clock.expired(Duration::ZERO));
+        assert_eq!(clock.paused_total(), Duration::from_secs(20));
     }
 }

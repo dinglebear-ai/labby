@@ -115,16 +115,23 @@ impl Outstanding {
     }
 }
 
-/// Collect asks that arrive within the batch window.
-async fn gather(asks: &mut mpsc::Receiver<InputAsk>, outstanding: &mut Outstanding) {
+/// Collect asks that arrive within the batch window. The run keeps being
+/// polled, since its parallel calls are what raise further asks; if it
+/// finishes meanwhile, its result is returned.
+async fn gather(
+    run: &mut RunFuture,
+    asks: &mut mpsc::Receiver<InputAsk>,
+    outstanding: &mut Outstanding,
+) -> Option<Result<CallToolResult, ErrorData>> {
     let window = tokio::time::sleep(BATCH_WINDOW);
     tokio::pin!(window);
     loop {
         tokio::select! {
-            () = &mut window => return,
+            () = &mut window => return None,
+            result = &mut *run => return Some(result),
             ask = asks.recv() => match ask {
                 Some(ask) => outstanding.push(ask),
-                None => return,
+                None => return None,
             },
         }
     }
@@ -142,7 +149,10 @@ async fn drive(
 ) {
     let mut outstanding = Outstanding::default();
     outstanding.push(first);
-    gather(&mut asks, &mut outstanding).await;
+    if let Some(result) = gather(&mut run, &mut asks, &mut outstanding).await {
+        drop(events.send(InlineEvent::Done(result)).await);
+        return;
+    }
     let mut awaiting_answers = false;
     let mut asks_open = true;
     loop {
@@ -163,8 +173,11 @@ async fn drive(
             ask = asks.recv(), if asks_open => match ask {
                 Some(ask) => {
                     outstanding.push(ask);
-                    if !awaiting_answers {
-                        gather(&mut asks, &mut outstanding).await;
+                    if !awaiting_answers
+                        && let Some(result) = gather(&mut run, &mut asks, &mut outstanding).await
+                    {
+                        drop(events.send(InlineEvent::Done(result)).await);
+                        return;
                     }
                 }
                 None => asks_open = false,

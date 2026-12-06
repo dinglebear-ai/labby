@@ -38,6 +38,8 @@ pub(crate) const MAX_TOOL_TASKS_PER_OWNER: usize = 4;
 #[derive(Default)]
 pub(crate) struct ToolTaskRegistry {
     manager: rmcp::task_manager::TaskManager,
+    /// Task id to (owner, retain-until). rmcp keeps a task for its TTL plus
+    /// one more TTL window, so each entry lives as long as its own task can.
     owners: Mutex<HashMap<String, (String, Instant)>>,
     #[cfg_attr(not(feature = "gateway"), allow(dead_code))]
     in_flight: Mutex<HashMap<String, usize>>,
@@ -295,8 +297,9 @@ mod promote {
                 ),
             );
             let registry = &self.route_runtime.tool_tasks;
+            let ttl_ms = task_ttl_ms(input.as_ref());
             let options = TaskOptions::new()
-                .with_ttl_ms(task_ttl_ms(input.as_ref()))
+                .with_ttl_ms(ttl_ms)
                 .with_poll_interval_ms(POLL_INTERVAL_MS);
             let span = tracing::Span::current();
             let mut task = registry.manager.spawn(options, move |task| {
@@ -362,9 +365,9 @@ mod promote {
             {
                 let mut owners = lock(&registry.owners);
                 let now = Instant::now();
-                let retain = Duration::from_millis(2 * TOOL_TASK_TTL_MS);
-                owners.retain(|_, (_, created)| now.duration_since(*created) < retain);
-                owners.insert(task.task_id.clone(), (owner.clone(), now));
+                owners.retain(|_, (_, until)| now < *until);
+                let retain = Duration::from_millis(ttl_ms.saturating_mul(2));
+                owners.insert(task.task_id.clone(), (owner.clone(), now + retain));
             }
             task.task_id = format!("{TOOL_TASK_PREFIX}{}", task.task_id);
             tracing::info!(

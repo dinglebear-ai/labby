@@ -158,6 +158,13 @@ pub(crate) enum CodeModeRunnerOutput {
         #[serde(default)]
         reuse_ready: bool,
     },
+    /// The runner drained its job queue and is about to block for the next
+    /// reply, having consumed `replies` replies in this execution. The host
+    /// credits a paused run clock only while the runner is idle like this, so
+    /// a script cannot compute on the clock of a person's think time.
+    Idle {
+        replies: u64,
+    },
     Error {
         // As with `CodeModeRunnerInput::ToolError`, no `#[serde(default)]`:
         // the flattened `CodeModeCallError`'s custom `Deserialize` upgrades a

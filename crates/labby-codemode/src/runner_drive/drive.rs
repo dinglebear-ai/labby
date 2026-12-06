@@ -75,6 +75,7 @@ impl<H: CodeModeHost> CodeModeBroker<'_, H> {
         let child = &mut runner.child;
         let child_pid = runner.child_pid;
         let (replies, mut writer) = RunnerReplies::start(pipe);
+        let replies = replies.with_clock(Arc::clone(clock));
         let stdin = &replies;
         let lines = &mut runner.lines;
         let reuse_ready = &mut runner.reuse_ready;
@@ -202,10 +203,6 @@ impl<H: CodeModeHost> CodeModeBroker<'_, H> {
                         }
                     };
 
-                    // Any new protocol activity ends the post-tool settlement
-                    // watch. A fresh watch is armed when the pending call set
-                    // becomes empty again.
-                    settlement_watch = None;
                     let msg = match serde_json::from_str::<CodeModeRunnerOutput>(&line) {
                         Ok(msg) => msg,
                         Err(err) => {
@@ -223,6 +220,18 @@ impl<H: CodeModeHost> CodeModeBroker<'_, H> {
                             );
                         }
                     };
+                    // An idle frame only reports that the runner is blocked for a
+                    // reply. It is not protocol activity: it must not end the
+                    // settlement watch or the pre-activity window.
+                    if let CodeModeRunnerOutput::Idle { replies } = msg {
+                        stdin.runner_idle(replies);
+                        continue;
+                    }
+                    stdin.runner_busy();
+                    // Any new protocol activity ends the post-tool settlement
+                    // watch. A fresh watch is armed when the pending call set
+                    // becomes empty again.
+                    settlement_watch = None;
                     saw_protocol_activity = true;
 
                     match msg {
@@ -318,6 +327,7 @@ impl<H: CodeModeHost> CodeModeBroker<'_, H> {
                                 return DriveOutcome::RunnerUnhealthy(err);
                             }
                         }
+                        CodeModeRunnerOutput::Idle { .. } => {}
                         CodeModeRunnerOutput::ProtocolVersion { .. } => {
                             return DriveOutcome::RunnerUnhealthy(ToolError::internal_message("unexpected runner version frame during execution").into());
                         }

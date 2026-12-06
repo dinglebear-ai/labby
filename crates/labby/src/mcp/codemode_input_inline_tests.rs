@@ -131,3 +131,34 @@ fn outstanding_replies_only_when_every_key_is_answered() {
     outstanding.deliver(rest);
     assert_eq!(answer.try_recv().unwrap().unwrap().len(), 2);
 }
+
+#[tokio::test]
+async fn parallel_asks_raised_by_the_run_share_one_round() {
+    let (asks_tx, asks) = mpsc::channel(4);
+    // The second ask is raised only after the run is polled again, as a
+    // parallel upstream call would be.
+    let run: RunFuture = Box::pin(async move {
+        let first = ask(&asks_tx, "k1");
+        let second = async {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+            ask(&asks_tx, "k2").await
+        };
+        let (first, second) = tokio::join!(first, second);
+        first.unwrap();
+        second.unwrap();
+        Ok(CallToolResult::success(vec![ContentBlock::text("done")]))
+    });
+    let request_cancel = CancellationToken::new();
+    let CallToolResponse::InputRequired(required) = run_with_inline_input(
+        &request_cancel,
+        CancellationToken::new(),
+        run,
+        input(asks, "owner-d", "binding-d"),
+    )
+    .await
+    .unwrap() else {
+        panic!("expected input_required");
+    };
+    let requests = required.input_requests.unwrap();
+    assert!(requests.contains_key("k1") && requests.contains_key("k2"));
+}
