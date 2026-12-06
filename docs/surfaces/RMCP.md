@@ -25,8 +25,8 @@ documented in [MCP_CONFORMANCE.md](./MCP_CONFORMANCE.md).
 ## Fork compatibility
 
 Labby and `labby-auth` pin the same fork revision: stock rmcp `3.12.1` plus a
-small patch set on the [`claude/rmcp-3.12.1-slim`](https://github.com/dinglebear-ai/rust-sdk/tree/claude/rmcp-3.12.1-slim)
-branch. Skills use the SDK’s native methods. The dated stock conformance fixture
+small patch set, on the fork's `main`. The 3.9.0 fork history stays reachable
+from `main` and on `backup/main-rmcp-3.9.0`. Skills use the SDK’s native methods. The dated stock conformance fixture
 has its own pin. See the [conformance matrix](./MCP_CONFORMANCE.md) for both revisions.
 
 The fork carries only what stock 3.12.1 still lacks:

@@ -32,7 +32,7 @@ An assertion about one role is not accepted as evidence for another role.
 | Component | Pin |
 |---|---|
 | MCP protocol | `2026-07-28` |
-| Labby rmcp dependency | fork `3.12.1`, Git revision [`4a6d85ee8a1fca74e46cf0195a63f55345fe1294`](https://github.com/dinglebear-ai/rust-sdk/commit/4a6d85ee8a1fca74e46cf0195a63f55345fe1294) |
+| Labby rmcp dependency | fork `3.12.1`, Git revision [`9aa91c891679dc431ee0abacdf0756c81d316032`](https://github.com/dinglebear-ai/rust-sdk/commit/9aa91c891679dc431ee0abacdf0756c81d316032) |
 | rmcp conformance fixture | stock upstream `3.7.0` |
 | rmcp fixture tag commit | `5d6a11f2ae022f513aec0f6e0f10f89a57891a7f` |
 | MCP conformance package | `0.2.0-alpha.12` |
