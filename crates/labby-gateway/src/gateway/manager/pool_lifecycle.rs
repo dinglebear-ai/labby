@@ -439,6 +439,7 @@ impl GatewayManager {
         // `GatewayConfig` before its fallible steps. A refused reload keeps the
         // previous config and pool, so it must keep their defaults too.
         let published = PublishedPoolDefaults::capture();
+        let applied = snapshot.clone();
         let diff = match self
             .reload_with_origin_unlocked_mode_inner(
                 origin,
@@ -460,7 +461,10 @@ impl GatewayManager {
         // the host's last-good copy never trails the running config.
         let store = Arc::clone(&self.store);
         let path = self.path.clone();
-        if let Err(error) = tokio::task::spawn_blocking(move || store.config_applied(&path)).await {
+        if let Err(error) =
+            tokio::task::spawn_blocking(move || store.config_applied(&path, applied.as_deref()))
+                .await
+        {
             tracing::warn!(
                 surface = "dispatch",
                 service = "gateway",

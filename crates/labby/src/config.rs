@@ -2387,7 +2387,12 @@ pub(crate) fn last_good_config_path(path: &Path) -> PathBuf {
 /// Save `path` as the last good config, if it parses and validates.
 pub(crate) fn remember_last_good_config(path: &Path) -> Result<()> {
     let raw = std::fs::read_to_string(path).with_context(|| format!("read {}", path.display()))?;
-    parse_snapshot(&raw)?;
+    remember_last_good_text(path, &raw)
+}
+
+/// Save `raw`, the text of `path` that a reload applied, as its last-good copy.
+pub(crate) fn remember_last_good_text(path: &Path, raw: &str) -> Result<()> {
+    parse_snapshot(raw)?;
     let last_good = last_good_config_path(path);
     if std::fs::read_to_string(&last_good).is_ok_and(|saved| saved == raw) {
         return Ok(());

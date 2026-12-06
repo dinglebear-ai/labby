@@ -84,8 +84,10 @@ pub trait GatewayConfigStore: Send + Sync {
     /// it (SIGUSR1, the file watcher, `gateway.reload`, or a config
     /// transaction). Runs on a blocking thread. Hosts use it to refresh a
     /// last-known-good copy of the file; failures must be logged, not raised,
-    /// because the reload has already been published.
-    fn config_applied(&self, _path: &Path) {}
+    /// because the reload has already been published. `applied` is the exact
+    /// text the reload reconciled when the trigger captured one (the file
+    /// watcher); otherwise the host rereads `path`.
+    fn config_applied(&self, _path: &Path, _applied: Option<&str>) {}
 
     /// Idempotently write the gateway HTTP bearer token to the `.env` file
     /// (backup-first) and refresh any cached service clients. `token_value` is

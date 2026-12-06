@@ -92,6 +92,7 @@ pub(crate) fn spawn(manager: Arc<GatewayManager>, config_path: PathBuf) {
     let env_path = config_path.with_file_name(".env");
     let watched: Vec<PathBuf> = vec![config_path.clone(), env_path.clone()];
     let (tx, rx) = mpsc::channel::<()>(1);
+    let initial = tx.clone();
     let watcher = notify::recommended_watcher(move |result: notify::Result<notify::Event>| {
         let Ok(event) = result else { return };
         if matches!(event.kind, EventKind::Access(_)) {
@@ -135,6 +136,10 @@ pub(crate) fn spawn(manager: Arc<GatewayManager>, config_path: PathBuf) {
         "watching config.toml and .env; saved edits reload the gateway"
     );
     let state = WatchState::new(&config_path, &env_path);
+    // A save between the startup load and this baseline would otherwise
+    // count as already seen. One reconcile now catches it; a reconcile of
+    // the file the gateway already runs changes nothing.
+    let _ = initial.try_send(());
     tokio::spawn(async move {
         // Keep the OS watcher alive for as long as the loop runs.
         let _watcher = watcher;
@@ -166,7 +171,12 @@ impl WatchState {
             .and_then(|raw| raw.parse::<toml::Table>().ok())
             .unwrap_or_default();
         Self {
-            last_seen: (config, std::fs::read(env_path).ok()),
+            // An empty placeholder until the first reconcile, so the startup
+            // pass always validates and reconciles the file on disk.
+            last_seen: (
+                config.as_ref().map(|_| Vec::new()),
+                std::fs::read(env_path).ok(),
+            ),
             startup,
             reported: BTreeSet::new(),
             pending_credentials: BTreeSet::new(),
@@ -193,8 +203,13 @@ async fn run(
             continue;
         }
         let config_changed = current.0 != state.last_seen.0;
-        let changed_env_keys =
-            changed_dotenv_keys(state.last_seen.1.as_deref(), current.1.as_deref());
+        // `gateway.update` already reconnected and revoked for the `.env` it
+        // wrote; replaying its keys would restart the new children again.
+        let changed_env_keys = if take_managed_env_write(current.1.as_deref()) {
+            BTreeSet::new()
+        } else {
+            changed_dotenv_keys(state.last_seen.1.as_deref(), current.1.as_deref())
+        };
         state.last_seen = current;
         // Resolve against the running config now, so a rotation saved while
         // config.toml is invalid is still applied once the file is fixed.
@@ -303,6 +318,32 @@ fn changed_dotenv_keys(before: Option<&[u8]>, after: Option<&[u8]>) -> BTreeSet<
         .filter(|key| before.get(*key) != after.get(*key))
         .cloned()
         .collect()
+}
+
+/// `.env` contents written by a managed credential change that already
+/// reconnected and revoked what it needed to.
+static MANAGED_ENV_WRITE: std::sync::Mutex<Option<Vec<u8>>> = std::sync::Mutex::new(None);
+
+/// Record the `.env` a managed credential write just produced, so the watcher
+/// does not apply the same change a second time.
+pub(crate) fn acknowledge_managed_env_write(env_path: &Path) {
+    let bytes = std::fs::read(env_path).ok();
+    *MANAGED_ENV_WRITE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = bytes;
+}
+
+/// Whether `current` is exactly the last managed write. It is consumed then;
+/// any later edit by hand is diffed as usual.
+fn take_managed_env_write(current: Option<&[u8]>) -> bool {
+    let mut managed = MANAGED_ENV_WRITE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if managed.is_some() && managed.as_deref() == current {
+        *managed = None;
+        return true;
+    }
+    false
 }
 
 /// Upstreams whose stdio `secret_env` reads one of `changed_keys`. The pool
@@ -452,6 +493,15 @@ mod tests {
         // the first occurrence is the change that counts.
         let duplicate = changed_dotenv_keys(Some(b"DUP=a\nDUP=z\n"), Some(b"DUP=b\nDUP=z\n"));
         assert!(duplicate.contains("DUP"));
+
+        // A managed write is consumed once, and only by the exact bytes it wrote.
+        let dir = tempfile::tempdir().unwrap();
+        let env = dir.path().join(".env");
+        std::fs::write(&env, "GITHUB_PAT=managed\n").unwrap();
+        acknowledge_managed_env_write(&env);
+        assert!(!take_managed_env_write(Some(b"GITHUB_PAT=hand\n")));
+        assert!(take_managed_env_write(Some(b"GITHUB_PAT=managed\n")));
+        assert!(!take_managed_env_write(Some(b"GITHUB_PAT=managed\n")));
         let changed_names: Vec<&str> = changed.iter().map(String::as_str).collect();
         assert_eq!(changed_names, ["ADDED", "GITHUB_PAT", "REMOVED"]);
 

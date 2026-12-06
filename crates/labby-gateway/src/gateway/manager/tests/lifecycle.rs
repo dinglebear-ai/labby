@@ -1226,7 +1226,7 @@ impl GatewayConfigStore for AppliedCountingStore {
     fn persist(&self, cfg: &GatewayConfig) -> Result<(), labby_runtime::error::ToolError> {
         write_gateway_config(&self.path, cfg)
     }
-    fn config_applied(&self, path: &std::path::Path) {
+    fn config_applied(&self, path: &std::path::Path, _applied: Option<&str>) {
         assert_eq!(path, self.path);
         self.applied.fetch_add(1, Ordering::SeqCst);
     }
