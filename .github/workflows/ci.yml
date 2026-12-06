@@ -1360,6 +1360,29 @@ jobs:
         run: |
           df -h /
           sudo nohup rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL >/dev/null 2>&1 &
+      - name: Add swap for the parallel test-binary links
+        # The archive pass links dozens of all-feature integration binaries at
+        # default concurrency. On the 16 GB hosted runner that overlap starved
+        # memory often enough that GitHub reported "the runner has received a
+        # shutdown signal" / "lost communication" (11 PR runs and 2 nightlies
+        # from Nov 26 to Dec 6, 2026). Extra swap absorbs the peak without
+        # throttling Cargo jobs (see the CARGO_BUILD_JOBS note above). Best
+        # effort: a runner image without room for it keeps its default swap.
+        run: |
+          set -uo pipefail
+          swap_dir=/mnt
+          if [ ! -d "$swap_dir" ] || [ "$(df --output=avail -BG "$swap_dir" | tail -1 | tr -dc 0-9)" -lt 20 ]; then
+            swap_dir="$RUNNER_TEMP"
+          fi
+          if sudo fallocate -l 10G "$swap_dir/labby-extra.swap" \
+            && sudo chmod 600 "$swap_dir/labby-extra.swap" \
+            && sudo mkswap "$swap_dir/labby-extra.swap" >/dev/null \
+            && sudo swapon "$swap_dir/labby-extra.swap"; then
+            echo "Added 10G swap at $swap_dir"
+          else
+            echo "::warning::Could not add extra swap; continuing with the runner default"
+          fi
+          free -h
       - name: Install Rust and kache
         uses: ./.github/actions/setup-rust-kache
         with:
