@@ -298,7 +298,21 @@ fn changed_dotenv_keys(before: Option<&[u8]>, after: Option<&[u8]>) -> BTreeSet<
 /// Upstreams whose stdio `secret_env` reads one of `changed_keys`. The pool
 /// observes bearer and header credentials itself, but not these, so they are
 /// named explicitly to make the reload restart their children.
+/// Keys whose `.env` value is shadowed by a process override are left out:
+/// their effective credential did not change, so their children keep running.
 fn secret_env_upstreams(config: &GatewayConfig, changed_keys: &BTreeSet<String>) -> Vec<String> {
+    secret_env_upstreams_with(config, changed_keys, |key| {
+        labby_gateway::upstream::auth::environment_key_overrides_dotenv(key)
+    })
+}
+
+fn secret_env_upstreams_with(
+    config: &GatewayConfig,
+    changed_keys: &BTreeSet<String>,
+    overridden: impl Fn(&str) -> bool,
+) -> Vec<String> {
+    let changed_keys: BTreeSet<&String> =
+        changed_keys.iter().filter(|key| !overridden(key)).collect();
     if changed_keys.is_empty() {
         return Vec::new();
     }
@@ -422,9 +436,17 @@ mod tests {
             "[[upstream]]\nname = \"github\"\ncommand = \"github-mcp\"\n[upstream.secret_env]\nGITHUB_TOKEN = \"GITHUB_PAT\"\n\n[[upstream]]\nname = \"other\"\ncommand = \"other-mcp\"\n[upstream.secret_env]\nOTHER_TOKEN = \"UNCHANGED\"\n",
         )
         .unwrap();
-        assert_eq!(secret_env_upstreams(&config, &changed), ["github"]);
         assert_eq!(
-            secret_env_upstreams(&config, &BTreeSet::new()),
+            secret_env_upstreams_with(&config, &changed, |_| false),
+            ["github"]
+        );
+        assert_eq!(
+            secret_env_upstreams_with(&config, &BTreeSet::new(), |_| false),
+            Vec::<String>::new()
+        );
+        // A process override shadows the file value, so the child keeps running.
+        assert_eq!(
+            secret_env_upstreams_with(&config, &changed, |key| key == "GITHUB_PAT"),
             Vec::<String>::new()
         );
     }
