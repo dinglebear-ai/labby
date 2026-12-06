@@ -205,11 +205,10 @@ async fn run(
         let config_changed = current.0 != state.last_seen.0;
         // `gateway.update` already reconnected and revoked for the `.env` it
         // wrote; replaying its keys would restart the new children again.
-        let changed_env_keys = if take_managed_env_write(current.1.as_deref()) {
-            BTreeSet::new()
-        } else {
-            changed_dotenv_keys(state.last_seen.1.as_deref(), current.1.as_deref())
-        };
+        let managed_keys = take_managed_env_keys(current.1.as_deref());
+        let mut changed_env_keys =
+            changed_dotenv_keys(state.last_seen.1.as_deref(), current.1.as_deref());
+        changed_env_keys.retain(|key| !managed_keys.contains(key));
         state.last_seen = current;
         // Resolve against the running config now, so a rotation saved while
         // config.toml is invalid is still applied once the file is fixed.
@@ -235,12 +234,31 @@ async fn run(
             }
         };
         state.host_pending |= config_changed;
+        // The gateway reconcile checks virtual servers against the service
+        // registry, so a newly enabled built-in API set must be live first.
+        // A refused reload puts the previous registry back.
+        let registry_before = crate::registry::runtime_built_in_upstream_apis_enabled();
+        let registry_wanted = config.0.services.built_in_upstream_apis_enabled;
+        let registry_changed = state.host_pending && registry_wanted != registry_before;
+        if registry_changed {
+            crate::dispatch::setup::refresh_built_in_upstream_registry(registry_wanted);
+        }
         let credentials_changed = state.pending_credentials.iter().cloned().collect();
         if reload_gateway(&manager, credentials_changed).await {
             state.pending_credentials.clear();
             if std::mem::take(&mut state.host_pending) {
+                if registry_changed {
+                    tracing::info!(
+                        surface = "cli",
+                        action = "config.watch",
+                        enabled = registry_wanted,
+                        "applied [services].built_in_upstream_apis_enabled from config.toml"
+                    );
+                }
                 apply_host_sections(&config, &mut state);
             }
+        } else if registry_changed {
+            crate::dispatch::setup::refresh_built_in_upstream_registry(registry_before);
         }
     }
 }
@@ -271,17 +289,6 @@ fn apply_host_sections(
             "[log].filter in config.toml is invalid; keeping the previous log filter"
         ),
         FilterUpdate::Unchanged | FilterUpdate::NotConfigOwned => {}
-    }
-
-    let enabled = config.services.built_in_upstream_apis_enabled;
-    if enabled != crate::registry::runtime_built_in_upstream_apis_enabled() {
-        crate::dispatch::setup::refresh_built_in_upstream_registry(enabled);
-        tracing::info!(
-            surface = "cli",
-            action = "config.watch",
-            enabled,
-            "applied [services].built_in_upstream_apis_enabled from config.toml"
-        );
     }
 
     let pending = restart_bound_changes(&state.startup, table);
@@ -322,28 +329,40 @@ fn changed_dotenv_keys(before: Option<&[u8]>, after: Option<&[u8]>) -> BTreeSet<
 
 /// `.env` contents written by a managed credential change that already
 /// reconnected and revoked what it needed to.
-static MANAGED_ENV_WRITE: std::sync::Mutex<Option<Vec<u8>>> = std::sync::Mutex::new(None);
+static MANAGED_ENV_WRITE: std::sync::Mutex<Option<(Vec<u8>, BTreeSet<String>)>> =
+    std::sync::Mutex::new(None);
 
 /// Record the `.env` a managed credential write just produced, so the watcher
 /// does not apply the same change a second time.
-pub(crate) fn acknowledge_managed_env_write(env_path: &Path) {
-    let bytes = std::fs::read(env_path).ok();
-    *MANAGED_ENV_WRITE
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner) = bytes;
-}
-
-/// Whether `current` is exactly the last managed write. It is consumed then;
-/// any later edit by hand is diffed as usual.
-fn take_managed_env_write(current: Option<&[u8]>) -> bool {
+pub(crate) fn acknowledge_managed_env_write(
+    env_path: &Path,
+    keys: impl IntoIterator<Item = String>,
+) {
+    let Ok(bytes) = std::fs::read(env_path) else {
+        return;
+    };
     let mut managed = MANAGED_ENV_WRITE
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    if managed.is_some() && managed.as_deref() == current {
-        *managed = None;
-        return true;
+    // Writes the watcher has not seen yet accumulate their keys.
+    let mut acknowledged = managed.take().map(|(_, keys)| keys).unwrap_or_default();
+    acknowledged.extend(keys);
+    *managed = Some((bytes, acknowledged));
+}
+
+/// The keys a managed write already applied, when `current` is exactly the
+/// `.env` it produced. They are consumed then; any other changed key,
+/// including a hand edit that landed in the same file, is diffed as usual.
+fn take_managed_env_keys(current: Option<&[u8]>) -> BTreeSet<String> {
+    let mut managed = MANAGED_ENV_WRITE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    match managed.as_ref() {
+        Some((bytes, _)) if Some(bytes.as_slice()) == current => {
+            managed.take().map(|(_, keys)| keys).unwrap_or_default()
+        }
+        _ => BTreeSet::new(),
     }
-    false
 }
 
 /// Upstreams whose stdio `secret_env` reads one of `changed_keys`. The pool
@@ -498,10 +517,13 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let env = dir.path().join(".env");
         std::fs::write(&env, "GITHUB_PAT=managed\n").unwrap();
-        acknowledge_managed_env_write(&env);
-        assert!(!take_managed_env_write(Some(b"GITHUB_PAT=hand\n")));
-        assert!(take_managed_env_write(Some(b"GITHUB_PAT=managed\n")));
-        assert!(!take_managed_env_write(Some(b"GITHUB_PAT=managed\n")));
+        acknowledge_managed_env_write(&env, ["GITHUB_PAT".to_owned()]);
+        assert!(take_managed_env_keys(Some(b"GITHUB_PAT=hand\n")).is_empty());
+        assert_eq!(
+            take_managed_env_keys(Some(b"GITHUB_PAT=managed\n")),
+            BTreeSet::from(["GITHUB_PAT".to_owned()])
+        );
+        assert!(take_managed_env_keys(Some(b"GITHUB_PAT=managed\n")).is_empty());
         let changed_names: Vec<&str> = changed.iter().map(String::as_str).collect();
         assert_eq!(changed_names, ["ADDED", "GITHUB_PAT", "REMOVED"]);
 

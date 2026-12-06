@@ -3016,11 +3016,15 @@ fn gateway_external_credential_keys(
     dotenv_paths: &[PathBuf],
     process_value: impl Fn(&str) -> Option<String>,
 ) -> std::collections::BTreeSet<String> {
-    let file_values: BTreeMap<String, String> = dotenv_paths
+    // First occurrence wins, as in dotenv loading and credential resolution.
+    let mut file_values: BTreeMap<String, String> = BTreeMap::new();
+    for (key, value) in dotenv_paths
         .iter()
         .filter_map(|path| dotenvy::from_path_iter(path).ok())
         .flat_map(|entries| entries.filter_map(Result::ok))
-        .collect();
+    {
+        file_values.entry(key).or_insert(value);
+    }
     external_keys
         .iter()
         .filter(|key| {
@@ -3378,24 +3382,31 @@ oauth = { mode = "authorization_code_pkce", registration = { strategy = "dynamic
         let env_path = dir.path().join(".env");
         std::fs::write(
             &env_path,
-            "UPSTREAM_TOKEN=from-file\nOVERRIDDEN_TOKEN=from-file\n",
+            "UPSTREAM_TOKEN=from-file\nOVERRIDDEN_TOKEN=from-file\nDUP_TOKEN=first\nDUP_TOKEN=second\n",
         )
         .unwrap();
-        let external: std::collections::BTreeSet<String> =
-            ["UPSTREAM_TOKEN", "OVERRIDDEN_TOKEN", "ONLY_IN_PROCESS"]
-                .into_iter()
-                .map(str::to_owned)
-                .collect();
+        let external: std::collections::BTreeSet<String> = [
+            "UPSTREAM_TOKEN",
+            "OVERRIDDEN_TOKEN",
+            "ONLY_IN_PROCESS",
+            "DUP_TOKEN",
+        ]
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
         let process = |key: &str| match key {
             // What systemd's EnvironmentFile= loaded from the same file.
             "UPSTREAM_TOKEN" => Some("from-file".to_string()),
             "OVERRIDDEN_TOKEN" => Some("from-operator".to_string()),
             "ONLY_IN_PROCESS" => Some("set-by-operator".to_string()),
+            // Credential resolution reads the first occurrence, so a process
+            // value matching only the later one is a real override.
+            "DUP_TOKEN" => Some("second".to_string()),
             _ => None,
         };
         let kept = gateway_external_credential_keys(&external, &[env_path], process);
         let kept: Vec<&str> = kept.iter().map(String::as_str).collect();
-        assert_eq!(kept, ["ONLY_IN_PROCESS", "OVERRIDDEN_TOKEN"]);
+        assert_eq!(kept, ["DUP_TOKEN", "ONLY_IN_PROCESS", "OVERRIDDEN_TOKEN"]);
     }
 
     #[test]
