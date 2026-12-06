@@ -201,9 +201,13 @@ skill manifests are listed as resources. A rescan that breaks a limit keeps the
 previous directory Skills live and logs the limit. A directory Skill whose name
 matches an active Artifact Skill is rejected; the Artifact stays served.
 The published generation is composed from bundled Skills, the latest directory scan,
-and active Artifact Skills. Artifact activations and directory rescans publish
-through one lock, and a candidate built from an older scan is rebased onto the
-latest one before it is installed, so neither can undo the other.
+and active Artifact Skills. Artifact activations and directory rescans share one
+transaction lock. An activation prepared before a rescan is refused before its
+durable commit with a stale-version conflict, so the caller re-lists and retries
+against limits and names that include the new directory Skills. Startup and
+replay reconciliation rebase onto the latest scan instead, so neither writer can
+undo the other. A watcher that starts also rescans once, to pick up changes made
+since the startup scan.
 Idempotent receipt replay returns the terminal outcome without applying a second
 mutation. A configured but unavailable Depot or repository source cannot prevent
 local create, save, activate, restart recovery, list, get, or read.

@@ -126,6 +126,9 @@ mod imp {
             "watching the skills directory; added, edited, and removed skills load without a restart"
         );
         tokio::spawn(async move {
+            // Native watchers do not replay changes made before they attached;
+            // one rescan now closes the gap since the startup scan.
+            rescan(on_change.as_ref()).await;
             while rx.recv().await.is_some() {
                 // Wait for the burst to settle: an editor save or a copied
                 // skill directory arrives as many events.

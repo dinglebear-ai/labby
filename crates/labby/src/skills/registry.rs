@@ -312,6 +312,7 @@ impl FirstPartyGenerationManager {
         let current = Arc::new(ArcSwap::from(initial));
         Self {
             local: Arc::new(LocalSkillPublication {
+                activation: Arc::new(Mutex::new(())),
                 publish: Mutex::new(()),
                 layer: ArcSwap::from_pointee(layer),
                 cell: Arc::clone(&current),
@@ -341,12 +342,22 @@ impl FirstPartyGenerationManager {
         &self,
         version: u64,
     ) -> crate::dispatch::skill_library::dispatch::ActivationCoordinator<FirstPartyGeneration> {
-        let local = Arc::clone(&self.local);
+        let publisher = Arc::clone(&self.local);
+        let admission = Arc::clone(&self.local);
         crate::dispatch::skill_library::dispatch::ActivationCoordinator::from_cell(
             Arc::clone(&self.current),
             version,
         )
-        .with_publisher(Arc::new(move |candidate| local.publish(candidate)))
+        .with_shared_publication(
+            Arc::clone(&self.local.activation),
+            Arc::new(move |candidate| publisher.publish(candidate)),
+            // A candidate prepared before a rescan was admitted against the old
+            // directory skills; its combined limits and collisions no longer
+            // hold, so it must be re-prepared rather than merged after commit.
+            Arc::new(move |candidate: &FirstPartyGeneration| {
+                candidate.local_epoch == admission.layer.load().epoch
+            }),
+        )
     }
 
     /// Rescan the operator skills directory and publish what changed.
@@ -694,6 +705,9 @@ pub(crate) enum LocalRescanOutcome {
 /// Artifact activations and directory rescans both publish through here, under
 /// one lock, so neither can overwrite the other's newer state.
 struct LocalSkillPublication {
+    /// The Artifact activation transaction lock. A rescan holds it so it never
+    /// lands between an activation's admission check and its publication.
+    activation: Arc<Mutex<()>>,
     publish: Mutex<()>,
     layer: ArcSwap<LocalSkillLayer>,
     cell: Arc<ArcSwap<FirstPartyGeneration>>,
@@ -718,6 +732,10 @@ impl LocalSkillPublication {
         loaded: super::local::LocalSkillLoad,
         caps: GenerationLimits,
     ) -> LocalRescanOutcome {
+        let _activation = self
+            .activation
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let _publish = self.lock();
         let current = self.cell.load_full();
         let previous = self.layer.load_full();
@@ -1938,6 +1956,11 @@ mod tests {
             manager.rescan_local_skills(),
             LocalRescanOutcome::Published { .. }
         ));
+        // A durable activation commit of this candidate is refused; the
+        // caller re-prepares against the new scan.
+        assert!(!coordinator.admits(&stale));
+        assert!(coordinator.admits(&with_artifact(&manager.generation(), "from-library")));
+        // Startup/replay reconciliation still rebases rather than refusing.
         assert!(coordinator.reconcile(stale, 0));
         let generation = manager.generation();
         assert!(names(&generation).contains(&"skill://labby/from-disk/SKILL.md".to_owned()));

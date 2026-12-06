@@ -1906,11 +1906,15 @@ pub(crate) struct ActivationCoordinator<G> {
     /// Owner-supplied publication, used in place of a plain store when the
     /// cell is shared with another writer (the skills directory rescan).
     publisher: Option<Arc<GenerationPublisher<G>>>,
-    activation: Mutex<()>,
+    /// Owner-supplied check, under the activation lock and before the durable
+    /// commit, that a candidate was built from state that is still current.
+    admit: Option<Arc<GenerationAdmission<G>>>,
+    activation: Arc<Mutex<()>>,
     versions: Mutex<PublicationVersions>,
 }
 
 pub(crate) type GenerationPublisher<G> = dyn Fn(Arc<G>) + Send + Sync;
+pub(crate) type GenerationAdmission<G> = dyn Fn(&G) -> bool + Send + Sync;
 
 impl<G> ActivationCoordinator<G> {
     #[cfg(test)]
@@ -1922,7 +1926,8 @@ impl<G> ActivationCoordinator<G> {
         Self {
             generation,
             publisher: None,
-            activation: Mutex::new(()),
+            admit: None,
+            activation: Arc::new(Mutex::new(())),
             versions: Mutex::new(PublicationVersions {
                 library_version,
                 committed_library_version: library_version,
@@ -1930,11 +1935,29 @@ impl<G> ActivationCoordinator<G> {
         }
     }
 
-    /// Route every publication through `publisher` instead of storing into the
-    /// cell directly. Publication stays infallible: `publisher` must store.
-    pub(crate) fn with_publisher(mut self, publisher: Arc<GenerationPublisher<G>>) -> Self {
+    /// Share the cell with another writer (the skills directory rescan).
+    ///
+    /// `activation` replaces this coordinator's transaction lock, so the other
+    /// writer can serialize with whole activation transactions. `admit` runs
+    /// under that lock before each durable commit; a stale candidate is refused
+    /// as `library_version_changed` and the caller re-prepares. Every
+    /// publication goes through `publisher`, which must store: publication
+    /// stays infallible.
+    pub(crate) fn with_shared_publication(
+        mut self,
+        activation: Arc<Mutex<()>>,
+        publisher: Arc<GenerationPublisher<G>>,
+        admit: Arc<GenerationAdmission<G>>,
+    ) -> Self {
+        self.activation = activation;
         self.publisher = Some(publisher);
+        self.admit = Some(admit);
         self
+    }
+
+    #[cfg(test)]
+    pub(crate) fn admits(&self, candidate: &G) -> bool {
+        self.admit.as_ref().is_none_or(|admit| admit(candidate))
     }
 
     fn publish(&self, candidate: Arc<G>) {
@@ -2039,6 +2062,11 @@ impl<G> ActivationCoordinator<G> {
             {
                 return Err(ArtifactError::Conflict("publication_reconciliation_required").into());
             }
+        }
+        if let Some(admit) = &self.admit
+            && !admit(&candidate)
+        {
+            return Err(ArtifactError::Conflict("library_version_changed").into());
         }
         faults.check(FaultStage::BeforeCommit)?;
         let outcome = match commit() {
