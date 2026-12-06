@@ -1903,9 +1903,14 @@ struct PublicationVersions {
 /// Library-wide activation serializer and infallible generation publication cell.
 pub(crate) struct ActivationCoordinator<G> {
     generation: Arc<ArcSwap<G>>,
+    /// Owner-supplied publication, used in place of a plain store when the
+    /// cell is shared with another writer (the skills directory rescan).
+    publisher: Option<Arc<GenerationPublisher<G>>>,
     activation: Mutex<()>,
     versions: Mutex<PublicationVersions>,
 }
+
+pub(crate) type GenerationPublisher<G> = dyn Fn(Arc<G>) + Send + Sync;
 
 impl<G> ActivationCoordinator<G> {
     #[cfg(test)]
@@ -1916,11 +1921,26 @@ impl<G> ActivationCoordinator<G> {
     pub(crate) fn from_cell(generation: Arc<ArcSwap<G>>, library_version: u64) -> Self {
         Self {
             generation,
+            publisher: None,
             activation: Mutex::new(()),
             versions: Mutex::new(PublicationVersions {
                 library_version,
                 committed_library_version: library_version,
             }),
+        }
+    }
+
+    /// Route every publication through `publisher` instead of storing into the
+    /// cell directly. Publication stays infallible: `publisher` must store.
+    pub(crate) fn with_publisher(mut self, publisher: Arc<GenerationPublisher<G>>) -> Self {
+        self.publisher = Some(publisher);
+        self
+    }
+
+    fn publish(&self, candidate: Arc<G>) {
+        match &self.publisher {
+            Some(publisher) => publisher(candidate),
+            None => self.generation.store(candidate),
         }
     }
 
@@ -1962,7 +1982,7 @@ impl<G> ActivationCoordinator<G> {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let committed = commit()?;
-        self.generation.store(candidate);
+        self.publish(candidate);
         let mut versions = self
             .versions
             .lock()
@@ -1985,7 +2005,7 @@ impl<G> ActivationCoordinator<G> {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let outcome = commit()?;
         if let LibraryMutationOutcome::Committed(receipt, _) = &outcome {
-            self.generation.store(candidate);
+            self.publish(candidate);
             let mut versions = self
                 .versions
                 .lock()
@@ -2044,7 +2064,7 @@ impl<G> ActivationCoordinator<G> {
                 versions.committed_library_version = receipt.committed_version;
                 return Err(error.into());
             }
-            self.generation.store(candidate);
+            self.publish(candidate);
             let mut versions = self
                 .versions
                 .lock()
@@ -2061,7 +2081,7 @@ impl<G> ActivationCoordinator<G> {
             if versions.committed_library_version == receipt.committed_version
                 && versions.library_version < receipt.committed_version
             {
-                self.generation.store(candidate);
+                self.publish(candidate);
                 versions.library_version = receipt.committed_version;
             }
         }
@@ -2092,7 +2112,7 @@ impl<G> ActivationCoordinator<G> {
         if library_version != versions.committed_library_version {
             return false;
         }
-        self.generation.store(candidate);
+        self.publish(candidate);
         versions.library_version = library_version;
         true
     }

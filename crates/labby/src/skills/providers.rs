@@ -309,6 +309,25 @@ impl FirstPartySkillProviders {
         !self.artifact_access.is_empty()
     }
 
+    /// The active Artifact skills in this snapshot, with the access policy each
+    /// was admitted under, in the shape [`Self::with_artifact_skills`] takes.
+    pub(crate) fn artifact_skills(&self) -> Vec<(local::LocalSkill, ArtifactSkillAccess)> {
+        self.operator_local
+            .skills
+            .iter()
+            .filter_map(|(manifest, skill)| {
+                let access = self.artifact_access.get(manifest)?.first()?.clone();
+                Some((
+                    local::LocalSkill {
+                        entry: skill.validated.entry.clone(),
+                        files: Arc::clone(&skill.files),
+                    },
+                    access,
+                ))
+            })
+            .collect()
+    }
+
     pub(crate) fn discover(&self) -> &[SkillProviderEntry] {
         &self.merged
     }

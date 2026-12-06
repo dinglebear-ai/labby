@@ -175,7 +175,7 @@ operator-visible.
 ## Storage And Recovery
 
 Managed Skill Artifacts live beneath `$LABBY_HOME/artifacts`; operator-provided
-directory Skills remain a separate startup input under `$LABBY_HOME/skills`.
+directory Skills remain a separate input under `$LABBY_HOME/skills`.
 The Artifact store uses immutable revisions plus a durable, checksummed library
 authority. Publication commits durable authority before installing the exact
 candidate generation. On startup, Labby reconstructs the committed active
@@ -192,9 +192,18 @@ local providers.
 An interrupted or failed refresh leaves the last published generation readable.
 `artifacts.refresh` republishes the current durable Artifact active set through the
 single activation/publication composer; it does **not** rescan `$LABBY_HOME/skills`.
-Operator directory Skills are startup input, so changing them still requires a restart.
-The published generation is composed from bundled Skills, the startup directory snapshot,
-and active Artifact Skills, and only that composer writes the process generation cell.
+The daemon watches `$LABBY_HOME/skills` instead (or `$LABBY_HOME` until that
+directory exists; platforms without a native watcher poll every five seconds).
+After a burst of file events settles, it rescans the directory under the same
+limits as startup and, if the skill set changed, publishes a new generation and
+sends `notifications/resources/list_changed` to subscribed MCP clients, because
+skill manifests are listed as resources. A rescan that breaks a limit keeps the
+previous directory Skills live and logs the limit. A directory Skill whose name
+matches an active Artifact Skill is rejected; the Artifact stays served.
+The published generation is composed from bundled Skills, the latest directory scan,
+and active Artifact Skills. Artifact activations and directory rescans publish
+through one lock, and a candidate built from an older scan is rebased onto the
+latest one before it is installed, so neither can undo the other.
 Idempotent receipt replay returns the terminal outcome without applying a second
 mutation. A configured but unavailable Depot or repository source cannot prevent
 local create, save, activate, restart recovery, list, get, or read.
