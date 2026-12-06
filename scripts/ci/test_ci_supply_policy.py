@@ -10,6 +10,16 @@ ROOT = Path(__file__).resolve().parents[2]
 SPEC = importlib.util.spec_from_file_location("js_advisory_gate", ROOT / "scripts/ci/js_advisory_gate.py")
 GATE = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(GATE)
+DELTA_SPEC = importlib.util.spec_from_file_location("cargo_deny_advisory_delta", ROOT / "scripts/ci/cargo_deny_advisory_delta.py")
+DELTA = importlib.util.module_from_spec(DELTA_SPEC)
+DELTA_SPEC.loader.exec_module(DELTA)
+
+
+def deny_line(code, advisory_id=None, krate=("demo", "1.0.0"), severity="error"):
+    fields = {"severity": severity, "code": code, "graphs": [{"Krate": {"name": krate[0], "version": krate[1]}}]}
+    if advisory_id:
+        fields["advisory"] = {"id": advisory_id}
+    return json.dumps({"type": "diagnostic", "fields": fields})
 
 
 class SupplyPolicyTests(unittest.TestCase):
@@ -26,6 +36,39 @@ class SupplyPolicyTests(unittest.TestCase):
         self.assertEqual(GATE.blocking_advisories(payload, policy)[0]["id"], "123")
         policy["ignored_advisories"] = [{"id": "123", "rationale": "mitigated", "expires": "2999-01-01"}]
         self.assertEqual(GATE.blocking_advisories(payload, policy), [])
+
+    def test_pull_request_baseline_blocks_only_introduced_advisories(self):
+        existing = {"workspace": "apps/web", "id": "1", "package": "dompurify", "url": "https://example.invalid/1"}
+        introduced = {"workspace": "apps/web", "id": "2", "package": "left-pad", "url": "https://example.invalid/2"}
+        broken = {"workspace": "apps/chrome", "error": "audit did not return JSON"}
+        with mock.patch("builtins.print") as printed:
+            remaining = GATE.drop_baseline_findings([existing, introduced, broken], [existing, broken])
+        # A pre-existing advisory warns; a new advisory and any audit error still block.
+        self.assertEqual(remaining, [introduced, broken])
+        self.assertIn("Pre-existing JavaScript advisory", printed.call_args.args[0])
+        # The same advisory in another workspace is new to that workspace.
+        moved = {**existing, "workspace": "apps/tauri"}
+        with mock.patch("builtins.print"):
+            self.assertEqual(GATE.drop_baseline_findings([moved], [existing]), [moved])
+
+    def test_cargo_deny_delta_waives_only_base_branch_failures(self):
+        with tempfile.TemporaryDirectory() as directory:
+            head, base = Path(directory) / "head.jsonl", Path(directory) / "base.jsonl"
+            base.write_text(deny_line("vulnerability", "RUSTSEC-0000-0001") + "\n")
+            head.write_text("\n".join([
+                "not json",
+                deny_line("vulnerability", "RUSTSEC-0000-0001"),
+                deny_line("advisory-not-detected", severity="warning"),
+            ]))
+            with mock.patch("sys.argv", ["delta", "--head", str(head), "--base", str(base)]), mock.patch("builtins.print"):
+                self.assertEqual(DELTA.main(), 0)
+            head.write_text(head.read_text() + "\n" + deny_line("yanked", krate=("pin-project-lite", "0.2.17")))
+            with mock.patch("sys.argv", ["delta", "--head", str(head), "--base", str(base)]), mock.patch("builtins.print"):
+                self.assertEqual(DELTA.main(), 1)
+            # A failed head run with no error diagnostic is never waived.
+            head.write_text("error: failed to fetch advisory database\n")
+            with mock.patch("sys.argv", ["delta", "--head", str(head), "--base", str(base)]), mock.patch("builtins.print"):
+                self.assertEqual(DELTA.main(), 1)
 
     def test_expired_or_unexplained_exception_is_rejected(self):
         base = {"schema_version": 1, "minimum_severity": "high", "workspaces": []}

@@ -618,18 +618,38 @@ jobs:
           persist-credentials: false
       - name: Install Rust and kache
         uses: ./.github/actions/setup-rust-kache
+      # Pull requests block on bans, licenses, sources, and on advisories the
+      # change itself introduces. An advisory published upstream against a
+      # crate the base branch already locks warns here and blocks the nightly
+      # run, which checks every advisory without a baseline.
       - name: Run pinned Cargo Deny
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
           set -euo pipefail
           tool_dir="$(mktemp -d)"
           trap 'rm -rf "$tool_dir"' EXIT
           bash scripts/ci/install-pinned-cargo-deny.sh "$tool_dir"
-          "$tool_dir/cargo-deny" --version
-          "$tool_dir/cargo-deny" \
-            --log-level warn \
-            --manifest-path ./Cargo.toml \
-            --all-features \
-            check
+          deny="$tool_dir/cargo-deny"
+          "$deny" --version
+          if [[ "$EVENT_NAME" != "pull_request" ]]; then
+            "$deny" --log-level warn --manifest-path ./Cargo.toml --all-features check
+            exit 0
+          fi
+          "$deny" --log-level warn --manifest-path ./Cargo.toml --all-features check bans licenses sources
+          if "$deny" --format json --log-level warn --manifest-path ./Cargo.toml --all-features \
+            check advisories 2> "$RUNNER_TEMP/deny-head.jsonl"; then
+            echo "advisories ok"
+            exit 0
+          fi
+          git fetch --no-tags --depth=1 origin "$PR_BASE_SHA"
+          git worktree add --detach "$RUNNER_TEMP/deny-base" "$PR_BASE_SHA"
+          (cd "$RUNNER_TEMP/deny-base" && "$deny" --format json --log-level warn \
+            --manifest-path ./Cargo.toml --all-features check advisories \
+            2> "$RUNNER_TEMP/deny-base.jsonl") || true
+          python3 scripts/ci/cargo_deny_advisory_delta.py \
+            --head "$RUNNER_TEMP/deny-head.jsonl" --base "$RUNNER_TEMP/deny-base.jsonl"
 
   javascript-advisories:
     name: JavaScript dependency advisories
@@ -648,8 +668,23 @@ jobs:
         with:
           node-version: "22"
           package-manager-cache: false
+      # Same split as Cargo Deny: a pull request blocks on audit errors and
+      # on advisories its own dependency changes introduce; advisories the
+      # base branch already locks warn here and block the nightly run.
       - name: Audit every committed JavaScript dependency graph
-        run: python scripts/ci/js_advisory_gate.py
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -euo pipefail
+          if python scripts/ci/js_advisory_gate.py; then
+            exit 0
+          elif [[ "$EVENT_NAME" != "pull_request" ]]; then
+            exit 1
+          fi
+          git fetch --no-tags --depth=1 origin "$PR_BASE_SHA"
+          git worktree add --detach "$RUNNER_TEMP/js-base" "$PR_BASE_SHA"
+          python scripts/ci/js_advisory_gate.py --baseline-root "$RUNNER_TEMP/js-base"
 
   # The toolchain pin (1.99.1) IS the MSRV, so on an ordinary pull request
   # this all-target check repeats what Clippy's all-target passes already
