@@ -877,9 +877,11 @@ impl UpstreamPool {
         };
         let cache = self.subject_connections.read().await;
         let mut owner: Option<UpstreamConfig> = None;
+        // Untrusted upstreams (`proxy_apps = false`) never claim a widget, so
+        // they cannot create a conflict that disables a trusted owner's widget.
         for config in configs
             .iter()
-            .filter(|config| config.enabled && config.oauth.is_some())
+            .filter(|config| config.enabled && config.oauth.is_some() && config.proxy_apps)
         {
             let authority_owner = authority == Some(config.name.as_str());
             let key = (config.name.clone(), subject.to_string());
@@ -909,12 +911,6 @@ impl UpstreamPool {
             if !config.proxy_resources || !resource_exposed(&resource_policy, uri) {
                 return Err(format!(
                     "native UI resource `{uri}` is not exposed by OAuth upstream `{}`",
-                    config.name
-                ));
-            }
-            if !config.proxy_apps {
-                return Err(format!(
-                    "native UI resource `{uri}` belongs to OAuth upstream `{}`, whose MCP Apps are not trusted (`proxy_apps = false`)",
                     config.name
                 ));
             }
@@ -2227,6 +2223,7 @@ mod tests {
         )])));
         let mut oauth = named_test_upstream_config("oauth-apps");
         oauth.proxy_resources = true;
+        oauth.proxy_apps = true;
         oauth.oauth = Some(labby_runtime::gateway_config::UpstreamOauthConfig {
             mode: labby_runtime::gateway_config::UpstreamOauthMode::AuthorizationCodePkce,
             registration: labby_runtime::gateway_config::UpstreamOauthRegistration::Preregistered {
@@ -2255,6 +2252,21 @@ mod tests {
             .await
             .is_err(),
             "the same native UI URI claimed by global and OAuth metadata must fail closed"
+        );
+
+        // An untrusted OAuth claimant is not a candidate at all, so it cannot
+        // turn the trusted global owner's widget into a terminal conflict.
+        oauth.proxy_apps = false;
+        assert_eq!(
+            pool.cached_subject_scoped_ui_resource_owner(
+                std::slice::from_ref(&oauth),
+                "alice",
+                "ui://oauth-apps/widget.html",
+                None,
+            )
+            .await
+            .map(|owner| owner.map(|config| config.name)),
+            Ok(None),
         );
     }
 

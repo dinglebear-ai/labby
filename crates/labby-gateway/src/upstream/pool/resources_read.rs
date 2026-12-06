@@ -250,15 +250,20 @@ impl UpstreamPool {
             let resource_names = self.resource_upstreams.read().await;
             resource_names.iter().any(|name| name == upstream_name)
         };
-        let is_resource_enabled = is_configured_for_resources
-            && self
-                .catalog
-                .read()
-                .await
-                .get(upstream_name)
-                .is_some_and(|entry| entry.resource_health.is_routable());
+        let (is_resource_enabled, proxy_apps) = {
+            let catalog = self.catalog.read().await;
+            let entry = catalog.get(upstream_name);
+            (
+                is_configured_for_resources
+                    && entry.is_some_and(|entry| entry.resource_health.is_routable()),
+                entry.is_some_and(|entry| entry.proxy_apps),
+            )
+        };
         if !is_resource_enabled {
             return None;
+        }
+        if let Some(refusal) = ui_widget_read_refusal(upstream_name, &params.uri, proxy_apps) {
+            return Some(Err(refusal));
         }
 
         // Send the original URI upstream; normalize content URIs back to the
@@ -576,6 +581,10 @@ impl UpstreamPool {
                 message: "resource uri does not match upstream".to_string(),
             });
         };
+        if let Some(refusal) = ui_widget_read_refusal(&config.name, &params.uri, config.proxy_apps)
+        {
+            return Err(refusal);
+        }
         // OAuth reads never touch the catalog, so resolve the same fail-closed
         // policy from the live config. Without this the list filter above would
         // be cosmetic: the URI stays readable by anyone who knows it.
@@ -648,6 +657,32 @@ impl UpstreamPool {
         .await
         .map(|result| normalize_resource_result_uri(result, &gateway_uri))
     }
+}
+
+/// Refuse an upstream-native `ui://` widget read unless the upstream's MCP
+/// Apps are trusted (`proxy_apps`) and the host is not reserved for Labby.
+///
+/// Every read path applies this to the bare upstream URI: the native
+/// reverse lookup, `lab://upstream/<name>/ui://…`, the OAuth subject path,
+/// and relays. Non-`ui://` resources pass through untouched.
+pub(super) fn ui_widget_read_refusal(
+    upstream: &str,
+    uri: &str,
+    proxy_apps: bool,
+) -> Option<CapabilityCallError> {
+    if !super::catalog_publication::is_ui_resource_uri(uri) {
+        return None;
+    }
+    if super::tools::is_reserved_labby_ui_uri(uri) {
+        return Some(CapabilityCallError::NotExposed {
+            message: format!("`ui://` host of `{uri}` is reserved for Labby"),
+        });
+    }
+    (!proxy_apps).then(|| CapabilityCallError::NotExposed {
+        message: format!(
+            "MCP App widgets from upstream `{upstream}` are not trusted (`proxy_apps = false`)"
+        ),
+    })
 }
 
 fn ui_uri_authority(uri: &str) -> Option<&str> {
@@ -1142,6 +1177,93 @@ mod tests {
         assert!(!error.to_string().contains("private resource detail"));
         assert_eq!(calls.load(Ordering::SeqCst), 1);
         assert!(pool.published_resource_catalog().await.is_ok());
+    }
+
+    #[tokio::test]
+    async fn prefixed_widget_reads_enforce_app_trust_and_reserved_hosts() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let pool = catalog_pool_with_server(
+            "alpha",
+            InspectingResourceServer {
+                calls: Arc::clone(&calls),
+                received: Arc::new(Mutex::new(Vec::new())),
+                fail: false,
+            },
+        )
+        .await;
+        {
+            let mut upstreams = pool.resource_upstreams.write().await;
+            if !upstreams.iter().any(|name| name == "alpha") {
+                upstreams.push("alpha".to_string());
+            }
+        }
+        let set_trust = |trusted: bool| {
+            let pool = Arc::clone(&pool);
+            async move {
+                pool.catalog_write()
+                    .await
+                    .get_mut("alpha")
+                    .expect("alpha entry")
+                    .proxy_apps = trusted;
+            }
+        };
+        let read = |uri: &'static str| {
+            let pool = Arc::clone(&pool);
+            async move {
+                pool.read_upstream_resource_request_typed(super::ReadResourceRequestParams::new(
+                    uri,
+                ))
+                .await
+            }
+        };
+
+        set_trust(false).await;
+        assert!(matches!(
+            read("lab://upstream/alpha/ui://alpha/widget.html").await,
+            Some(Err(super::CapabilityCallError::NotExposed { .. }))
+        ));
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            0,
+            "untrusted widget never forwarded"
+        );
+
+        set_trust(true).await;
+        assert!(matches!(
+            read("lab://upstream/alpha/ui://lab/settings/editor").await,
+            Some(Err(super::CapabilityCallError::NotExposed { .. }))
+        ));
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            0,
+            "reserved host never forwarded"
+        );
+        assert!(
+            read("lab://upstream/alpha/ui://alpha/widget.html")
+                .await
+                .is_some()
+        );
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            1,
+            "trusted widget is forwarded"
+        );
+
+        set_trust(false).await;
+        assert!(read("lab://upstream/alpha/file:///one").await.is_some());
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            2,
+            "ordinary resources do not need widget trust"
+        );
+    }
+
+    #[test]
+    fn widget_read_refusal_only_applies_to_ui_uris() {
+        assert!(super::ui_widget_read_refusal("a", "file:///x", false).is_none());
+        assert!(super::ui_widget_read_refusal("a", "ui://a/w", true).is_none());
+        assert!(super::ui_widget_read_refusal("a", "UI://a/w", false).is_some());
+        assert!(super::ui_widget_read_refusal("a", "ui://Lab:1/w", true).is_some());
     }
 
     #[tokio::test]
