@@ -18,7 +18,7 @@
 //! Set `LABBY_CONFIG_WATCH=0` to turn the watcher off; SIGUSR1 and
 //! `gateway.reload` keep working.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -334,19 +334,7 @@ fn apply_host_sections(
 
 /// `.env` keys added, removed or given a new value between two file versions.
 fn changed_dotenv_keys(before: Option<&[u8]>, after: Option<&[u8]>) -> BTreeSet<String> {
-    let parse = |bytes: Option<&[u8]>| -> std::collections::BTreeMap<String, String> {
-        bytes
-            .map(|bytes| {
-                // First occurrence wins, matching credential resolution.
-                let mut values = std::collections::BTreeMap::new();
-                for (key, value) in dotenvy::from_read_iter(bytes).filter_map(Result::ok) {
-                    values.entry(key).or_insert(value);
-                }
-                values
-            })
-            .unwrap_or_default()
-    };
-    let (before, after) = (parse(before), parse(after));
+    let (before, after) = (dotenv_values(before), dotenv_values(after));
     before
         .keys()
         .chain(after.keys())
@@ -355,42 +343,60 @@ fn changed_dotenv_keys(before: Option<&[u8]>, after: Option<&[u8]>) -> BTreeSet<
         .collect()
 }
 
-/// `.env` contents written by a managed credential change that already
-/// reconnected and revoked what it needed to.
-static MANAGED_ENV_WRITE: std::sync::Mutex<Option<(Vec<u8>, BTreeSet<String>)>> =
-    std::sync::Mutex::new(None);
+/// Parse `.env` text; the first occurrence of a key wins, matching
+/// credential resolution.
+fn dotenv_values(bytes: Option<&[u8]>) -> BTreeMap<String, String> {
+    let mut values = BTreeMap::new();
+    if let Some(bytes) = bytes {
+        for (key, value) in dotenvy::from_read_iter(bytes).filter_map(Result::ok) {
+            values.entry(key).or_insert(value);
+        }
+    }
+    values
+}
 
-/// Record the `.env` a managed credential write just produced, so the watcher
+/// Credential values that managed writes already applied (reconnecting and
+/// revoking as needed), keyed by `.env` name. `None` records a removal.
+static MANAGED_ENV_VALUES: std::sync::Mutex<BTreeMap<String, Option<String>>> =
+    std::sync::Mutex::new(BTreeMap::new());
+
+/// Record the values a managed credential write just applied, so the watcher
 /// does not apply the same change a second time.
 pub(crate) fn acknowledge_managed_env_write(
     env_path: &Path,
     keys: impl IntoIterator<Item = String>,
 ) {
-    let Ok(bytes) = std::fs::read(env_path) else {
-        return;
-    };
-    let mut managed = MANAGED_ENV_WRITE
+    let values = dotenv_values(std::fs::read(env_path).ok().as_deref());
+    let mut managed = MANAGED_ENV_VALUES
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    // Writes the watcher has not seen yet accumulate their keys.
-    let mut acknowledged = managed.take().map(|(_, keys)| keys).unwrap_or_default();
-    acknowledged.extend(keys);
-    *managed = Some((bytes, acknowledged));
+    // An earlier acknowledgment holds only while its value survives; a hand
+    // edit in between makes it a change the watcher must still apply.
+    managed.retain(|key, applied| values.get(key) == applied.as_ref());
+    for key in keys {
+        let applied = values.get(&key).cloned();
+        managed.insert(key, applied);
+    }
 }
 
-/// The keys a managed write already applied, when `current` is exactly the
-/// `.env` it produced. They are consumed then; any other changed key,
-/// including a hand edit that landed in the same file, is diffed as usual.
+/// The keys whose value in `current` is exactly what a managed write applied.
+/// Acknowledgments are consumed; any other changed key, including a hand edit
+/// that landed in the same file, is diffed as usual.
 fn take_managed_env_keys(current: Option<&[u8]>) -> BTreeSet<String> {
-    let mut managed = MANAGED_ENV_WRITE
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    match managed.as_ref() {
-        Some((bytes, _)) if Some(bytes.as_slice()) == current => {
-            managed.take().map(|(_, keys)| keys).unwrap_or_default()
-        }
-        _ => BTreeSet::new(),
+    let acknowledged = std::mem::take(
+        &mut *MANAGED_ENV_VALUES
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner),
+    );
+    if acknowledged.is_empty() {
+        return BTreeSet::new();
     }
+    let values = dotenv_values(current);
+    acknowledged
+        .into_iter()
+        .filter(|(key, applied)| values.get(key) == applied.as_ref())
+        .map(|(key, _)| key)
+        .collect()
 }
 
 /// Upstreams whose stdio `secret_env` reads one of `changed_keys`. The pool
@@ -542,12 +548,20 @@ mod tests {
         let env = dir.path().join(".env");
         std::fs::write(&env, "GITHUB_PAT=managed\n").unwrap();
         acknowledge_managed_env_write(&env, ["GITHUB_PAT".to_owned()]);
-        assert!(take_managed_env_keys(Some(b"GITHUB_PAT=hand\n")).is_empty());
         assert_eq!(
-            take_managed_env_keys(Some(b"GITHUB_PAT=managed\n")),
+            take_managed_env_keys(Some(b"GITHUB_PAT=managed\nOTHER=hand\n")),
             BTreeSet::from(["GITHUB_PAT".to_owned()])
         );
         assert!(take_managed_env_keys(Some(b"GITHUB_PAT=managed\n")).is_empty());
+
+        // A hand edit between two managed writes drops the first acknowledgment.
+        acknowledge_managed_env_write(&env, ["GITHUB_PAT".to_owned()]);
+        std::fs::write(&env, "GITHUB_PAT=hand\nOTHER_PAT=managed\n").unwrap();
+        acknowledge_managed_env_write(&env, ["OTHER_PAT".to_owned()]);
+        assert_eq!(
+            take_managed_env_keys(Some(b"GITHUB_PAT=hand\nOTHER_PAT=managed\n")),
+            BTreeSet::from(["OTHER_PAT".to_owned()])
+        );
         let changed_names: Vec<&str> = changed.iter().map(String::as_str).collect();
         assert_eq!(changed_names, ["ADDED", "GITHUB_PAT", "REMOVED"]);
 
