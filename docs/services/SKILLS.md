@@ -199,7 +199,8 @@ limits as startup and, if the skill set changed, publishes a new generation and
 sends `notifications/resources/list_changed` to subscribed MCP clients, because
 skill manifests are listed as resources. A rescan that breaks a limit keeps the
 previous directory Skills live and logs the limit. A directory Skill whose name
-matches an active Artifact Skill is rejected; the Artifact stays served.
+matches an active Artifact Skill is held back while that Artifact is active;
+the Artifact stays served, and the directory Skill returns when it is deactivated.
 The published generation is composed from bundled Skills, the latest directory scan,
 and active Artifact Skills. Artifact activations and directory rescans share one
 transaction lock. An activation prepared before a rescan is refused before its

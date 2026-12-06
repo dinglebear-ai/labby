@@ -739,34 +739,12 @@ impl LocalSkillPublication {
         let _publish = self.lock();
         let current = self.cell.load_full();
         let previous = self.layer.load_full();
-        // A directory skill never displaces an active Artifact skill with the
-        // same manifest URI: the Artifact stays live and the directory copy is
-        // reported as rejected, the same verdict startup gives the reverse case.
-        let artifact_manifests = current
-            .providers
-            .artifact_skills()
-            .into_iter()
-            .map(|(skill, _)| skill.entry.uri)
-            .collect::<std::collections::BTreeSet<_>>();
-        let mut rejected = loaded.rejections;
-        let skills = loaded
-            .skills
-            .into_iter()
-            .filter_map(|(name, skill)| {
-                if artifact_manifests.contains(&skill.entry.uri) {
-                    tracing::warn!(
-                        skill = %name,
-                        "a skills directory entry has the same name as an active Artifact skill — keeping the Artifact"
-                    );
-                    rejected.push(LocalSkillRejection {
-                        skill: name,
-                        reason: "active_skill_collision".into(),
-                    });
-                    return None;
-                }
-                Some(skill)
-            })
-            .collect::<Vec<_>>();
+        // The layer keeps every directory skill, including any shadowed by an
+        // active Artifact of the same name: shadowing is decided at publication
+        // against the generation's Artifact set, so a directory skill comes back
+        // when that Artifact is deactivated.
+        let rejected = loaded.rejections;
+        let skills = loaded.skills.into_values().collect::<Vec<_>>();
         let providers = FirstPartySkillProviders::from_local_skills(skills);
         let Some(digest) = listing_digest(&providers) else {
             return LocalRescanOutcome::Rejected(RefreshRejection::Verification);
@@ -796,7 +774,7 @@ impl LocalSkillPublication {
         }
         let outcome = LocalRescanOutcome::Published {
             skills: layer.providers.discover().len(),
-            rejected: layer.rejected.len(),
+            rejected: candidate.rejected.len(),
         };
         self.layer.store(Arc::new(layer));
         self.cell.store(candidate);
@@ -804,15 +782,17 @@ impl LocalSkillPublication {
     }
 }
 
-/// Swap a generation's directory skills for the layer's, keeping its Artifact
-/// skills, access policy, and identity.
+/// Rebuild a generation's directory skills from the layer, keeping its
+/// Artifact skills, access policy, and identity. A directory skill with the
+/// same manifest URI as one of its Artifacts is left out while that Artifact
+/// is active.
 fn rebase_onto_layer(
     layer: &LocalSkillLayer,
     generation: Arc<FirstPartyGeneration>,
 ) -> Arc<FirstPartyGeneration> {
-    if generation.local_epoch == layer.epoch {
-        return generation;
-    }
+    // Always rebuilt, even for a candidate from the current scan: which
+    // directory skills an Artifact shadows depends on the candidate's Artifact
+    // set, and a deactivation must let a shadowed directory skill back in.
     let mut rejected = layer.rejected.clone();
     let providers = if generation.providers.has_artifact_skills() {
         let artifacts = generation.providers.artifact_skills();
@@ -2067,5 +2047,55 @@ mod tests {
         ));
         assert!(!names(&manager.generation()).contains(&manifest));
         assert_eq!(manager.rescan_local_skills(), LocalRescanOutcome::Unchanged);
+    }
+
+    #[test]
+    fn a_shadowed_directory_skill_returns_when_its_artifact_is_deactivated() {
+        let temp = tempfile::tempdir().unwrap();
+        let manager = FirstPartyGenerationManager::new(
+            temp.path().to_path_buf(),
+            GenerationLimits::default(),
+        );
+        let coordinator = manager.activation_coordinator(0);
+        assert!(coordinator.reconcile(with_artifact(&manager.generation(), "contested"), 0));
+        write_skill(temp.path(), "contested", "directory");
+        assert!(matches!(
+            manager.rescan_local_skills(),
+            LocalRescanOutcome::Published { rejected: 1, .. }
+        ));
+        let manifest = "skill://labby/contested/SKILL.md";
+        assert!(
+            manager
+                .generation()
+                .providers
+                .artifact_access(manifest)
+                .is_some()
+        );
+
+        // Deactivate: the library projects a generation with no Artifacts.
+        let active = manager.generation();
+        let deactivated = Arc::new(FirstPartyGeneration {
+            id: active.id + 1,
+            digest: active.digest.clone(),
+            active_digest: String::new(),
+            providers: active.providers.with_artifact_skills([]),
+            rejected: Vec::new(),
+            local_epoch: active.local_epoch,
+            bytes: 0,
+            resources: 0,
+            degraded: None,
+        });
+        assert!(coordinator.reconcile(deactivated, 0));
+        let generation = manager.generation();
+        assert!(names(&generation).contains(&manifest.to_owned()));
+        assert!(generation.providers.artifact_access(manifest).is_none());
+        let entry = generation.providers.find(manifest).unwrap();
+        let body = futures::executor::block_on(generation.providers.read(entry, manifest, 1 << 20))
+            .unwrap();
+        assert!(
+            String::from_utf8(body.bytes)
+                .unwrap()
+                .contains("test directory")
+        );
     }
 }
