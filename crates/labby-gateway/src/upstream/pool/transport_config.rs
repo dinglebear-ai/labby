@@ -10,6 +10,24 @@ use rmcp::transport::streamable_http_client::StreamableHttpClientTransportConfig
 
 const SSE_RECONNECT_ATTEMPTS: usize = 3;
 
+/// Longest an upstream `ttlMs` hint may keep a list or resource read in rmcp's
+/// per-connection response cache. Labby's catalog owns freshness, so this only
+/// absorbs bursts; a long server hint must not hide an operator refresh.
+pub(super) const UPSTREAM_RESPONSE_CACHE_MAX_TTL: Duration = Duration::from_secs(30);
+const UPSTREAM_RESPONSE_CACHE_MAX_ENTRIES: usize = 256;
+
+/// rmcp 3.12 enables a client response cache on every peer by default. Pin
+/// Labby's policy explicitly: honor only short server TTLs, never cache
+/// responses that omit one, and never serve a stale entry after a failed
+/// re-fetch, so upstream failures stay visible in catalog diagnostics.
+pub(super) fn upstream_response_cache_config() -> rmcp::ClientCacheConfig {
+    rmcp::ClientCacheConfig::default()
+        .with_default_ttl(Duration::ZERO)
+        .with_max_ttl(UPSTREAM_RESPONSE_CACHE_MAX_TTL)
+        .with_max_entries(UPSTREAM_RESPONSE_CACHE_MAX_ENTRIES)
+        .with_serve_stale_on_error(false)
+}
+
 /// One immutable policy is shared by independent streams; rmcp owns each
 /// stream's consecutive-failure counter and resets it after a successful GET.
 struct BoundedSseReconnect {
@@ -118,6 +136,18 @@ mod tests {
             config.reinit_on_expired_session,
             "preserve SDK's session-expired-only recovery"
         );
+    }
+
+    #[test]
+    fn upstream_response_cache_honors_only_short_server_hints() {
+        let config = upstream_response_cache_config();
+        assert!(config.enabled);
+        assert_eq!(config.default_ttl, Duration::ZERO);
+        assert_eq!(config.max_ttl, UPSTREAM_RESPONSE_CACHE_MAX_TTL);
+        assert!(config.max_ttl < rmcp::MAX_CLIENT_CACHE_TTL);
+        assert_eq!(config.max_entries, UPSTREAM_RESPONSE_CACHE_MAX_ENTRIES);
+        assert!(!config.serve_stale_on_error);
+        assert_eq!(config.private_partition, None);
     }
 
     #[test]

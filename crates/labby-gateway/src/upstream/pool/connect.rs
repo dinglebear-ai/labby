@@ -400,6 +400,14 @@ pub(super) fn connect_upstream_with_handler_and_notifications<'a, H: ClientHandl
                 config.name
             )),
         };
+        if let Ok((connection, _)) = &result {
+            // Replacing the TTL policy also drops anything cached during the
+            // initial catalog fetch under rmcp's 24-hour default.
+            connection
+                .peer
+                .set_response_cache_config(super::transport_config::upstream_response_cache_config())
+                .await;
+        }
         match &result {
             Ok((_, tools)) => tracing::info!(
                 surface = "dispatch",

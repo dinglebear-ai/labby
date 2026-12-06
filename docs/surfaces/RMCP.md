@@ -76,6 +76,12 @@ coordinator removes the affected cached clients, peers, and task routes. A
 newer authorization makes an older queued rejection inapplicable. Shared Google
 credentials invalidate upstreams that use the same resolved provider account.
 
+rmcp 3.12 gives every client peer a response cache for list, discover, and
+resource-read results. Labby sets that policy explicitly on each pooled
+upstream peer: no caching without a server `ttlMs`, at most 30 seconds with
+one, at most 256 entries, and no stale fallback after a failed re-fetch.
+Labby's catalog still owns freshness and partial-failure diagnostics.
+
 Labby's tool cancellation guards remain necessary. The SDK convenience methods
 use best-effort cancellation delivery; Labby also requires bounded delivery,
 request isolation, and typed extension responses. Prompt and resource operations
