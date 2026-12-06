@@ -153,7 +153,17 @@ impl ClientHandler for Inbox {
 }
 #[derive(Clone)]
 pub(crate) struct DownstreamServer;
-impl ServerHandler for DownstreamServer {}
+impl ServerHandler for DownstreamServer {
+    // rmcp 3.11+ default handlers reject methods the server did not advertise;
+    // the activation probe below is `tools/list`.
+    fn get_info(&self) -> rmcp::model::ServerConfig {
+        rmcp::model::ServerConfig::new(
+            rmcp::model::ServerCapabilities::builder()
+                .enable_tools()
+                .build(),
+        )
+    }
+}
 
 pub(crate) struct Downstream {
     pub(crate) peer: Peer<RoleServer>,

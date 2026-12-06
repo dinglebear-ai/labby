@@ -24,9 +24,25 @@ documented in [MCP_CONFORMANCE.md](./MCP_CONFORMANCE.md).
 
 ## Fork compatibility
 
-Labby and `labby-auth` pin the same 3.9.0 fork revision. Skills use the SDK’s native methods. The earlier raw response API was removed. The dated stock conformance fixture has its own pin. See the [conformance matrix](./MCP_CONFORMANCE.md) for both revisions.
+Labby and `labby-auth` pin the same fork revision: stock rmcp `3.12.1` plus a
+small patch set on the [`claude/rmcp-3.12.1-slim`](https://github.com/dinglebear-ai/rust-sdk/tree/claude/rmcp-3.12.1-slim)
+branch. Skills use the SDK’s native methods. The dated stock conformance fixture
+has its own pin. See the [conformance matrix](./MCP_CONFORMANCE.md) for both revisions.
 
-The fork retains workload authentication, bounded SSE reconnect behavior, and production OAuth conformance support.
+The fork carries only what stock 3.12.1 still lacks:
+
+| Patch | Why Labby needs it |
+| --- | --- |
+| JWT client-credentials future is `Send` | `machine_grants.rs` awaits it on a multi-threaded runtime; stock fails with `E0277`. |
+| Strict `Origin` validation | Rejects duplicate/malformed Origin values and makes portless allowlist entries match only the default port. |
+| `SseRetryPolicy::retry_with_server_hint` | `BoundedSseReconnect` declines an excessive server `retry:` hint instead of sleeping past its budget. |
+| `enterprise::JwtBearerGrantRequest` | Workload identity federation grants in `machine_workload.rs`. |
+| Repeated `WWW-Authenticate` fields | Scope challenges after an earlier Basic challenge stay visible to the scope-upgrade handler. |
+
+Upstream now covers what the 3.9.0 fork used to patch: Unix-socket JSON budgets
+use `StreamableHttpResponseLimits` / `max_json_response_size`, and the
+`events` capability lives in `ServerCapabilities::extra`. DPoP was dropped
+because Labby never enables `auth-dpop`.
 
 Upstream's Origin fixes are [PR #1192](https://github.com/modelcontextprotocol/rust-sdk/pull/1192)
 and [PR #1270](https://github.com/modelcontextprotocol/rust-sdk/pull/1270).

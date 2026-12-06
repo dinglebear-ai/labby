@@ -1,6 +1,6 @@
 # Native Skills migration
 
-Production SDK: [`dc4c6da`](https://github.com/dinglebear-ai/rust-sdk/commit/dc4c6dac4a25ef91b4dab795df799dc008fb3661), RMCP `=3.9.0`.
+Production SDK at migration time: [`dc4c6da`](https://github.com/dinglebear-ai/rust-sdk/commit/dc4c6dac4a25ef91b4dab795df799dc008fb3661), RMCP `=3.9.0`. The current pin is recorded in [RMCP](../../surfaces/RMCP.md#fork-compatibility).
 
 The candidate is published in [SDK fork PR #9](https://github.com/dinglebear-ai/rust-sdk/pull/9). Fork `main` remains `01537b5`; Labby publication is separate.
 

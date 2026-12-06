@@ -76,6 +76,9 @@ impl HttpTransportBudgets {
         });
         // The underlying HTTP/Unix client and SSE decoder share one ceiling.
         config.max_sse_event_size = max_response_bytes;
+        // rmcp 3.11+ also bounds buffered JSON bodies (default 16 MiB); keep
+        // Labby's configured budget authoritative for both.
+        config.max_json_response_size = max_response_bytes;
         config
     }
 }
@@ -107,6 +110,10 @@ mod tests {
         );
         assert_eq!(config.session_recovery_timeout, DISCOVERY_TIMEOUT);
         assert_eq!(config.max_sse_event_size, DEFAULT_MAX_SKILL_RESPONSE_BYTES);
+        assert_eq!(
+            config.max_json_response_size,
+            DEFAULT_MAX_SKILL_RESPONSE_BYTES
+        );
         assert!(
             config.reinit_on_expired_session,
             "preserve SDK's session-expired-only recovery"

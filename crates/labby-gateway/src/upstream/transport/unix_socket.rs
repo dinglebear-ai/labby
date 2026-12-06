@@ -14,6 +14,7 @@ use rmcp::transport::UnixSocketHttpClient;
 use rmcp::transport::common::http_header::{HEADER_MCP_METHOD, HEADER_MCP_NAME};
 use rmcp::transport::streamable_http_client::{
     StreamableHttpClient, StreamableHttpError, StreamableHttpPostResponse,
+    StreamableHttpResponseLimits,
 };
 
 use super::super::http_client;
@@ -21,6 +22,7 @@ use super::super::http_client;
 #[derive(Clone)]
 pub(crate) struct LabbyUnixSocketHttpClient {
     inner: UnixSocketHttpClient,
+    max_response_bytes: usize,
     scope_challenge_handler: Option<labby_auth::upstream::manager::OauthScopeChallengeHandler>,
 }
 
@@ -40,8 +42,8 @@ pub(crate) fn request_uri(authority_uri: &str) -> anyhow::Result<String> {
 impl LabbyUnixSocketHttpClient {
     pub(crate) fn new(socket_path: &str, authority_uri: &str, max_response_bytes: usize) -> Self {
         Self {
-            inner: UnixSocketHttpClient::new(socket_path, authority_uri)
-                .with_max_response_bytes(max_response_bytes),
+            inner: UnixSocketHttpClient::new(socket_path, authority_uri),
+            max_response_bytes,
             scope_challenge_handler: None,
         }
     }
@@ -70,6 +72,18 @@ impl LabbyUnixSocketHttpClient {
                 handler(scope);
             }
         }
+    }
+
+    /// Labby's explicit transport budget replaces rmcp's default 16 MiB JSON
+    /// ceiling (Skills responses may legitimately reach 24 MiB). Error bodies
+    /// keep rmcp's 64 KiB diagnostic ceiling or the tighter configured budget.
+    fn response_limits(&self, max_sse_event_size: usize) -> StreamableHttpResponseLimits {
+        let mut limits = StreamableHttpResponseLimits::default();
+        limits.max_sse_event_size = max_sse_event_size;
+        limits.max_json_response_size = self.max_response_bytes;
+        limits.max_error_response_size =
+            limits.max_error_response_size.min(self.max_response_bytes);
+        limits
     }
 
     fn enrich_headers(
@@ -101,13 +115,17 @@ impl StreamableHttpClient for LabbyUnixSocketHttpClient {
         auth_header: Option<String>,
         custom_headers: HashMap<HeaderName, HeaderValue>,
     ) -> Result<StreamableHttpPostResponse, StreamableHttpError<Self::Error>> {
-        let custom_headers = Self::enrich_headers(&message, custom_headers);
-        let result = self
-            .inner
-            .post_message(uri, message, session_id, auth_header, custom_headers)
-            .await;
-        self.observe_scope_challenge(&result);
-        result
+        let limits =
+            self.response_limits(StreamableHttpResponseLimits::default().max_sse_event_size);
+        self.post_message_with_response_limits(
+            uri,
+            message,
+            session_id,
+            auth_header,
+            custom_headers,
+            limits,
+        )
+        .await
     }
 
     async fn post_message_with_max_sse_event_size(
@@ -119,16 +137,39 @@ impl StreamableHttpClient for LabbyUnixSocketHttpClient {
         custom_headers: HashMap<HeaderName, HeaderValue>,
         max_sse_event_size: usize,
     ) -> Result<StreamableHttpPostResponse, StreamableHttpError<Self::Error>> {
+        let limits = self.response_limits(max_sse_event_size);
+        self.post_message_with_response_limits(
+            uri,
+            message,
+            session_id,
+            auth_header,
+            custom_headers,
+            limits,
+        )
+        .await
+    }
+
+    async fn post_message_with_response_limits(
+        &self,
+        uri: Arc<str>,
+        message: ClientJsonRpcMessage,
+        session_id: Option<Arc<str>>,
+        auth_header: Option<String>,
+        custom_headers: HashMap<HeaderName, HeaderValue>,
+        limits: StreamableHttpResponseLimits,
+    ) -> Result<StreamableHttpPostResponse, StreamableHttpError<Self::Error>> {
+        // The transport-config JSON limit never widens Labby's budget.
+        let limits = self.response_limits(limits.max_sse_event_size);
         let custom_headers = Self::enrich_headers(&message, custom_headers);
         let result = self
             .inner
-            .post_message_with_max_sse_event_size(
+            .post_message_with_response_limits(
                 uri,
                 message,
                 session_id,
                 auth_header,
                 custom_headers,
-                max_sse_event_size,
+                limits,
             )
             .await;
         self.observe_scope_challenge(&result);
@@ -446,7 +487,9 @@ mod tests {
             .await
             .expect_err("oversized response must fail before JSON decoding");
         assert!(
-            error.to_string().contains("response_too_large"),
+            error
+                .to_string()
+                .contains("exceeded the maximum size of 128 bytes"),
             "unexpected error: {error}"
         );
 

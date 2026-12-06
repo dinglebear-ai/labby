@@ -32,7 +32,7 @@ An assertion about one role is not accepted as evidence for another role.
 | Component | Pin |
 |---|---|
 | MCP protocol | `2026-07-28` |
-| Labby rmcp dependency | fork `3.9.0`, Git revision [`dc4c6dac4a25ef91b4dab795df799dc008fb3661`](https://github.com/dinglebear-ai/rust-sdk/commit/dc4c6dac4a25ef91b4dab795df799dc008fb3661) |
+| Labby rmcp dependency | fork `3.12.1`, Git revision [`4a6d85ee8a1fca74e46cf0195a63f55345fe1294`](https://github.com/dinglebear-ai/rust-sdk/commit/4a6d85ee8a1fca74e46cf0195a63f55345fe1294) |
 | rmcp conformance fixture | stock upstream `3.7.0` |
 | rmcp fixture tag commit | `5d6a11f2ae022f513aec0f6e0f10f89a57891a7f` |
 | MCP conformance package | `0.2.0-alpha.12` |
@@ -60,7 +60,7 @@ a fresh Labby binary, and then runs:
 6. Tasks and Skills server extension scenarios against the stock fixture
 7. legacy `2025-11-25` session lifecycle and SSE retry scenarios
 8. client authorization extensions against the stock SDK client
-9. client authorization extensions against the exact production fork, with no expected failures
+9. client authorization extensions against the exact production fork, with a strict DPoP-only baseline
 10. official Skills client scenarios against Labby's production gateway
 11. the direct stdio proxy probe
 
@@ -320,15 +320,15 @@ The expected-failure entries for enterprise-managed authorization, DPoP,
 DPoP nonce, and WIF JWT-bearer belong only to the independent stock upstream
 fixture. Its client rejects these scenario names before sending OAuth requests.
 A separate production-fork extension gate runs all six authorization extensions
-without an expected-failure baseline. It builds the client from the exact
-production SDK Git revision and runs after the stock client, preserving the
-stock server fixture and reporting both implementations separately.
+against `expected-failures-production.yaml`, which lists only `auth/dpop` and
+`auth/dpop-nonce`. It builds the client from the exact production SDK Git
+revision and runs after the stock client, preserving the stock server fixture
+and reporting both implementations separately.
 
-The fork provides enterprise and external workload JWT grants, plus opt-in
-DPoP proof-bound HTTP clients. Labby exposes workload grants through its existing
-unattended, caller-scoped credential lifecycle. Labby's current gateway OAuth
-client remains a bearer client; the SDK's DPoP conformance pass does not claim
-that Labby has a DPoP session or persistent proof-key mode. These outbound
+The fork provides enterprise and external workload JWT grants. Its DPoP patch
+was dropped in the 3.12.1 rebase because Labby never enables `auth-dpop`.
+Labby exposes workload grants through its existing unattended, caller-scoped
+credential lifecycle. Labby's gateway OAuth client remains a bearer client. These outbound
 fixtures do not qualify Labby's inbound authorization server.
 
 ### Authorization requirement denominator
