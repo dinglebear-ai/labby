@@ -1208,3 +1208,136 @@ async fn selective_add_keeps_staged_route_and_loadout_runtime_pinned() {
     assert!(Arc::ptr_eq(&pool, &manager.current_pool().await.unwrap()));
     assert!(live.upstream.iter().any(|u| u.name == "charlie"));
 }
+
+/// Delegates to the filesystem store and counts `config_applied` calls.
+struct AppliedCountingStore {
+    path: PathBuf,
+    applied: AtomicUsize,
+}
+
+impl GatewayConfigStore for AppliedCountingStore {
+    fn public_urls(&self) -> ResolvedPublicUrls {
+        ResolvedPublicUrls::default()
+    }
+    fn set_process_code_mode_enabled(&self, _enabled: bool) {}
+    fn env_path(&self) -> PathBuf {
+        self.path.with_file_name(".env")
+    }
+    fn persist(&self, cfg: &GatewayConfig) -> Result<(), labby_runtime::error::ToolError> {
+        write_gateway_config(&self.path, cfg)
+    }
+    fn config_applied(&self, path: &std::path::Path) {
+        assert_eq!(path, self.path);
+        self.applied.fetch_add(1, Ordering::SeqCst);
+    }
+    fn persist_gateway_bearer_token<'a>(
+        &'a self,
+        _env_name: &'a str,
+        _token_value: &'a str,
+    ) -> StoreFuture<'a, Result<(), labby_runtime::error::ToolError>> {
+        Box::pin(async { Ok(()) })
+    }
+    fn persist_service_env<'a>(
+        &'a self,
+        _service: &'a str,
+        _values: &'a BTreeMap<String, String>,
+    ) -> StoreFuture<'a, Result<(), labby_runtime::error::ToolError>> {
+        Box::pin(async { Ok(()) })
+    }
+}
+
+#[tokio::test]
+async fn file_change_reload_applies_a_hand_edit_and_reports_each_clean_apply() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("config.toml");
+    let mut cfg = GatewayConfig {
+        upstream: vec![fixture_http_upstream("alpha")],
+        ..GatewayConfig::default()
+    };
+    write_gateway_config(&path, &cfg).expect("write config");
+    let store = Arc::new(AppliedCountingStore {
+        path: path.clone(),
+        applied: AtomicUsize::new(0),
+    });
+    let manager =
+        GatewayManager::with_store(path.clone(), GatewayRuntimeHandle::default(), store.clone());
+    manager
+        .reload_with_origin(None, None)
+        .await
+        .expect("first reload");
+    assert_eq!(store.applied.load(Ordering::SeqCst), 1);
+
+    cfg.upstream_request_timeout_ms = Some(300_000);
+    write_gateway_config(&path, &cfg).expect("rewrite config");
+    let outcome = manager
+        .reload_after_file_change("config_watch", Duration::from_secs(20))
+        .await
+        .expect("file-change reload");
+    assert!(outcome.completed);
+    assert_eq!(
+        manager
+            .current_pool()
+            .await
+            .expect("pool")
+            .request_timeout(),
+        Duration::from_mins(5)
+    );
+    assert_eq!(store.applied.load(Ordering::SeqCst), 2);
+
+    let raw = std::fs::read_to_string(&path).expect("read config");
+    std::fs::write(
+        &path,
+        raw.replace(
+            "upstream_request_timeout_ms = 300000",
+            "upstream_request_timeout_ms = 0",
+        ),
+    )
+    .expect("break config");
+    manager
+        .reload_after_file_change("config_watch", Duration::from_secs(20))
+        .await
+        .expect_err("a zero timeout must not reload");
+    assert_eq!(
+        store.applied.load(Ordering::SeqCst),
+        2,
+        "a refused reload must not refresh the last-good copy"
+    );
+    assert_eq!(
+        manager
+            .current_pool()
+            .await
+            .expect("pool")
+            .request_timeout(),
+        Duration::from_mins(5)
+    );
+}
+
+#[tokio::test]
+async fn file_change_reload_of_an_unchanged_file_keeps_the_live_pool() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("config.toml");
+    let cfg = GatewayConfig {
+        upstream: vec![fixture_http_upstream("alpha")],
+        ..GatewayConfig::default()
+    };
+    write_gateway_config(&path, &cfg).expect("write config");
+    let manager = GatewayManager::new(path.clone(), GatewayRuntimeHandle::default());
+    manager
+        .reload_with_origin(None, None)
+        .await
+        .expect("first reload");
+    let before = manager.current_pool().await.expect("pool");
+
+    // What the watcher sees after Labby rewrites config.toml with the same settings.
+    write_gateway_config(&path, &cfg).expect("rewrite config");
+    manager
+        .reload_after_file_change("config_watch", Duration::from_secs(20))
+        .await
+        .expect("file-change reload");
+
+    let after = manager.current_pool().await.expect("pool");
+    assert!(
+        Arc::ptr_eq(&before, &after),
+        "an unchanged file must not rebuild the pool"
+    );
+}

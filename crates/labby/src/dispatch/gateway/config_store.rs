@@ -119,6 +119,19 @@ impl GatewayConfigStore for LabConfigStore {
         self.resolved_env_path()
     }
 
+    fn config_applied(&self, path: &std::path::Path) {
+        // Same full parse and validation as startup, so a file whose gateway
+        // slice reloads but whose other sections are invalid is never saved.
+        if let Err(error) = crate::config::remember_last_good_config(path) {
+            tracing::warn!(
+                surface = "cli",
+                action = "config.last_good",
+                error = %format!("{error:#}"),
+                "config.toml was not saved as config.toml.last-good"
+            );
+        }
+    }
+
     fn persist(&self, cfg: &GatewayConfig) -> Result<(), ToolError> {
         // Reload the latest full LabConfig under the write lock before applying
         // gateway-owned sections. Other Labby surfaces may have updated known

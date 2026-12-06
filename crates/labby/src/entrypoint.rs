@@ -77,14 +77,24 @@ fn init_tracing(
     private_delivery: bool,
 ) -> tracing_appender::non_blocking::WorkerGuard {
     // Priority: explicit CLI override > LABBY_LOG env var > config.toml > default.
+    // Only a filter that came from config.toml follows later edits to it.
+    let mut config_directive = None;
     let filter = if let Some(directive) = filter_override {
         EnvFilter::new(directive)
     } else {
         EnvFilter::try_from_env("LABBY_LOG").unwrap_or_else(|_| {
-            let directive = log.filter.as_deref().unwrap_or("labby=info,rmcp=warn");
+            let directive = log
+                .filter
+                .as_deref()
+                .unwrap_or(crate::log_fmt::live_filter::DEFAULT_LOG_FILTER);
+            config_directive = Some(directive.to_owned());
             EnvFilter::new(directive)
         })
     };
+    let (filter, filter_handle) = tracing_subscriber::reload::Layer::new(filter);
+    if let Some(directive) = config_directive {
+        crate::log_fmt::live_filter::install(filter_handle, &directive);
+    }
 
     // ── Rolling file appender (survives OOM — guard must live as long as main) ──
     // Priority: LABBY_LOG_DIR env var > config.toml [log].dir > default.

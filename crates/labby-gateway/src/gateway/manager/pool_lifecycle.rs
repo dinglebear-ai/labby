@@ -262,6 +262,43 @@ impl GatewayManager {
         }
     }
 
+    /// Reload after `config.toml` or the `.env` beside it changed on disk.
+    ///
+    /// Unlike a manual `gateway.reload`, this reconnects only upstreams whose
+    /// configuration or resolved bearer credential actually changed, so the
+    /// watcher firing on Labby's own config writes is a cheap no-op. The
+    /// reconcile runs in an owned task like [`Self::reload_with_origin_detached`].
+    pub async fn reload_after_file_change(
+        &self,
+        origin: &str,
+        wait: std::time::Duration,
+    ) -> Result<GatewayReloadOutcome, ToolError> {
+        let manager = self.clone();
+        let origin = origin.to_owned();
+        let task = tokio::spawn(async move {
+            let _mutation_guard = manager.acquire_config_mutation().await?;
+            manager
+                .reload_with_origin_unlocked_transactional(Some(&origin), None)
+                .await
+        });
+        match tokio::time::timeout(wait, task).await {
+            Ok(Ok(result)) => result.map(|diff| GatewayReloadOutcome {
+                completed: true,
+                diff: Some(diff),
+                note: None,
+            }),
+            Ok(Err(join_error)) => Err(ToolError::internal_message(format!(
+                "gateway reload task failed: {join_error}"
+            ))),
+            // The spawned task keeps running; it logs its own outcome.
+            Err(_elapsed) => Ok(GatewayReloadOutcome {
+                completed: false,
+                diff: None,
+                note: Some("reload is still reconciling upstreams in the background".to_string()),
+            }),
+        }
+    }
+
     pub(super) async fn reload_with_origin_unlocked(
         &self,
         origin: Option<&str>,
@@ -306,6 +343,38 @@ impl GatewayManager {
         allow_in_place_selective: bool,
         credentials_changed: &[String],
     ) -> Result<GatewayCatalogDiff, ToolError> {
+        let diff = self
+            .reload_with_origin_unlocked_mode_inner(
+                origin,
+                owner,
+                allow_in_place_selective,
+                credentials_changed,
+            )
+            .await?;
+        // Every trigger (SIGUSR1, the file watcher, `gateway.reload`, and
+        // config transactions) tells the host the file applied cleanly, so
+        // the host's last-good copy never trails the running config.
+        let store = Arc::clone(&self.store);
+        let path = self.path.clone();
+        if let Err(error) = tokio::task::spawn_blocking(move || store.config_applied(&path)).await {
+            tracing::warn!(
+                surface = "dispatch",
+                service = "gateway",
+                action = "gateway.reload",
+                error = %error,
+                "config-applied hook task failed"
+            );
+        }
+        Ok(diff)
+    }
+
+    async fn reload_with_origin_unlocked_mode_inner(
+        &self,
+        origin: Option<&str>,
+        owner: Option<UpstreamRuntimeOwner>,
+        allow_in_place_selective: bool,
+        credentials_changed: &[String],
+    ) -> Result<GatewayCatalogDiff, ToolError> {
         let started = Instant::now();
         tracing::info!(
             surface = "dispatch",
@@ -329,10 +398,10 @@ impl GatewayManager {
         })
         .await
         .map_err(|e| ToolError::internal_message(format!("config read task failed: {e}")))??;
-        // Seed the config.toml fallbacks for the small set of pool-internal
-        // env-resolved caches (see `pool/helpers.rs` / `pool/stdio_stderr.rs`
-        // doc comments) — a no-op after the first successful reload, since
-        // those caches are themselves resolved once per process.
+        // Publish the config.toml fallbacks for the small set of pool-internal
+        // settings read outside `GatewayConfig` (see `pool/helpers.rs` /
+        // `pool/stdio_stderr.rs`). Each reload replaces the previous value; the
+        // matching env vars still take precedence.
         crate::upstream::pool::install_max_response_bytes_default(
             cfg.gateway.upstream_max_response_bytes,
         );

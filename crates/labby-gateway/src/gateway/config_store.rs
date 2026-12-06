@@ -27,9 +27,7 @@ use std::fs;
 use std::future::Future;
 #[cfg(any(test, feature = "testkit"))]
 use std::io::Write as _;
-#[cfg(any(test, feature = "testkit"))]
-use std::path::Path;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::pin::Pin;
 #[cfg(any(test, feature = "testkit"))]
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -81,6 +79,13 @@ pub trait GatewayConfigStore: Send + Sync {
     /// The host writes `cfg` into its live `LabConfig`, renders via the existing
     /// foreign-key-preserving toml_edit path, and atomically replaces the file.
     fn persist(&self, cfg: &GatewayConfig) -> Result<(), ToolError>;
+
+    /// Called after a reload applied `config.toml` cleanly, whatever started
+    /// it (SIGUSR1, the file watcher, `gateway.reload`, or a config
+    /// transaction). Runs on a blocking thread. Hosts use it to refresh a
+    /// last-known-good copy of the file; failures must be logged, not raised,
+    /// because the reload has already been published.
+    fn config_applied(&self, _path: &Path) {}
 
     /// Idempotently write the gateway HTTP bearer token to the `.env` file
     /// (backup-first) and refresh any cached service clients. `token_value` is

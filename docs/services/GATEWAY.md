@@ -24,7 +24,7 @@ Secrets remain indirect:
 - config and management responses may include `bearer_token_env`
 - token values are never returned
 - token values are never written into TOML
-- changing an env var alone does not hot-apply; call `gateway.reload`
+- saving a changed value in the file-managed `.env` reloads the daemon and reconnects the upstreams that use it; a value from the external process environment needs a restart
 - tool exposure filters are stored as names/patterns only; the gateway never rewrites upstream tool payloads
 
 ## Actions
@@ -758,7 +758,9 @@ CLI and the running `labby serve` daemon are separate processes, each with
 their own in-memory `GatewayManager` -- a `labby server add` invocation
 that builds its own throwaway manager would write `config.toml` correctly
 but leave an already-running daemon (and the WebUI/MCP clients it serves)
-unaware of the change until restarted or sent `SIGUSR1`.
+unaware of the change until its config watcher picks up the save, or
+until it is restarted or sent `SIGUSR1` when the watcher is off
+(`LABBY_CONFIG_WATCH=0`).
 
 To avoid that divergence, `labby gateway <subcommand>` first resolves an
 explicit client target (`CLAUDE_PLUGIN_OPTION_SERVER_URL`, then

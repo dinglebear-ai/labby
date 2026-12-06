@@ -27,6 +27,8 @@ mod host_write_tests;
 mod paths;
 pub(crate) mod secret_files;
 pub mod tailcat;
+#[cfg(feature = "gateway")]
+pub(crate) mod watch;
 
 pub use env_writer::{EnvCredential, write_env_pairs, write_service_creds};
 #[cfg(test)]

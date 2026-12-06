@@ -184,6 +184,7 @@ fn build_env_reference(services: &[ServiceDoc]) -> Vec<EnvDoc> {
         core_env("LABBY_MCP_HTTP_PORT", false, false, "8765", "HTTP MCP bind port"),
         core_env("LABBY_LOG", false, false, "labby=info,labby_apis=warn", "Tracing filter directive"),
         core_env("LABBY_LOG_FORMAT", false, false, "json", "Tracing output format"),
+        core_env("LABBY_CONFIG_WATCH", false, false, "1", "Reload the running gateway when config.toml or .env is saved; 0 turns the watcher off (SIGUSR1 and gateway.reload still work)"),
         core_env("LABBY_RECOVERY_KEY_PATH", true, true, "/secure/labby-recovery.key", "External HMAC key for durable-state export, verification, and restore"),
         core_env("LABBY_MCP_GATEWAY_URL", false, false, "https://mcp.example.com", "Canonical public MCP gateway URL"),
         auth_env("LABBY_AUTH_MODE", false, false, "bearer", "Inbound authentication mode: bearer or oauth"),

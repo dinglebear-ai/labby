@@ -75,8 +75,9 @@ finds one, from `gateway.reload` or `SIGUSR1`, fails with the key and the file,
 and the running gateway keeps its previous configuration.
 
 `labby serve` and `labby mcp` copy `config.toml` to `config.toml.last-good`,
-with the same private permissions, each time it loads cleanly at startup or on
-a `SIGUSR1` reload. If `config.toml` is invalid when either one starts, it
+with the same private permissions, each time it loads cleanly: at startup and
+after every successful reload, whether a file save, `SIGUSR1`, `gateway.reload`
+or a gateway mutation started it. If `config.toml` is invalid when either one starts, it
 starts on that copy instead, prints a warning to stderr and logs one with the
 error. `config.toml` is left as it is until you fix it. Other commands, such as
 `labby doctor` and `labby config check`, still report the broken file.
@@ -85,8 +86,8 @@ Gateway bearer-token mutations commit the selected `.env` key with their
 configuration transaction and restore that key on failure, preserving unrelated
 entries. They reconnect upstreams referencing the changed key. A manual
 `gateway.reload` also reconnects bearer upstreams and observes changed
-file-managed credentials. Sending the daemon `SIGUSR1` runs the same reload;
-sections outside the gateway still apply only after a restart. A key supplied by the external process environment
+file-managed credentials. Sending the daemon `SIGUSR1` runs the same reload.
+A key supplied by the external process environment
 before startup dotenv loading remains authoritative until process restart;
 gateway mutations do not overwrite that environment authority.
 
@@ -100,6 +101,38 @@ run `labby doctor system --json`, preserve the newest
 `config.toml.bak.*`, then correct directory permissions/capacity and remove only
 older verified copies. Restore by stopping Labby, copying the selected backup
 over `config.toml` with mode `0600`, and restarting before running doctor again.
+
+## Live reload
+
+`labby serve` and `labby mcp` watch `config.toml` and the `.env` beside it.
+Saving either one reloads the running daemon after a short quiet period, so
+editors that write in several steps are applied once. A save that leaves both
+files unchanged does nothing. `SIGUSR1` (`systemctl reload labby` for the host
+service), `labby gateway reload` and `gateway.reload` remain available; set
+`LABBY_CONFIG_WATCH=0` to turn the watcher off.
+
+A file-save reload first validates the whole file exactly as startup does. If
+any section is invalid, nothing is applied, the running configuration stays in
+force, and the warning names the key and line without its value. A valid file
+then reconciles the gateway, reconnecting only the upstreams whose settings or
+resolved credentials changed.
+
+| Applies on reload | Needs a restart |
+| --- | --- |
+| `[[upstream]]`, pending and tombstoned imports | `[mcp]`, `[api]`, `[web]`, `[auth]`, `[admin]`, `[oauth]` |
+| `upstream_request_timeout_ms`, `upstream_relay_timeout_ms` | `[public_urls]`, `[proxy]`, `[workspace]`, `[phoenix]` |
+| `[code_mode]`, `[mcp_apps]` | `[log]` other than `filter`, `[local_logs]` |
+| `[gateway]`, including `upstream_max_response_bytes`, `upstream_stderr_level` and `upstream_discovery_concurrency` | `[services]` other than `built_in_upstream_apis_enabled` |
+| `[[virtual_servers]]`, loadouts and protected routes not bound to a gateway subset | `[[openapi.specs]]`, `[depot]`, `[artifacts]`, `[tailcat]`, `gateway_import_mode` |
+| `[log].filter`, unless `LABBY_LOG` or `--log` set the filter | Gateway-subset protected routes and the loadouts they mount |
+| `[services].built_in_upstream_apis_enabled` | Keys supplied by the external process environment |
+
+When a save changes a section that needs a restart, the daemon logs one warning
+naming those sections, and repeats it only when that set changes. Stdio
+upstreams pick up a new `upstream_stderr_level` when the reload restarts them.
+Bearer tokens in `.env` apply on save only when `.env` is file-managed; the
+host service also loads `.env` into its process environment, which stays
+authoritative until restart.
 
 ## Supported Sections
 
