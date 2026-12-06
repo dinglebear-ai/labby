@@ -56,6 +56,25 @@ impl LabbyUnixSocketHttpClient {
         self
     }
 
+    /// rmcp reports a budget breach as `ResponseBodyTooLarge`; keep Labby's
+    /// stable `response_too_large` token so `classify_upstream_error` and the
+    /// resource error mapping do not see it as a connectivity failure.
+    fn normalize_budget_error<T>(
+        result: Result<
+            T,
+            StreamableHttpError<<UnixSocketHttpClient as StreamableHttpClient>::Error>,
+        >,
+    ) -> Result<T, StreamableHttpError<<UnixSocketHttpClient as StreamableHttpClient>::Error>> {
+        result.map_err(|error| match error {
+            StreamableHttpError::ResponseBodyTooLarge { max_size } => StreamableHttpError::Client(
+                rmcp::transport::common::unix_socket::UnixSocketError::Io(std::io::Error::other(
+                    format!("response_too_large: response body exceeded {max_size} bytes"),
+                )),
+            ),
+            other => other,
+        })
+    }
+
     fn observe_scope_challenge<T>(
         &self,
         result: &Result<
@@ -172,6 +191,7 @@ impl StreamableHttpClient for LabbyUnixSocketHttpClient {
                 limits,
             )
             .await;
+        let result = Self::normalize_budget_error(result);
         self.observe_scope_challenge(&result);
         result
     }
@@ -187,6 +207,7 @@ impl StreamableHttpClient for LabbyUnixSocketHttpClient {
             .inner
             .delete_session(uri, session_id, auth_header, custom_headers)
             .await;
+        let result = Self::normalize_budget_error(result);
         self.observe_scope_challenge(&result);
         result
     }
@@ -206,6 +227,7 @@ impl StreamableHttpClient for LabbyUnixSocketHttpClient {
             .inner
             .get_stream(uri, session_id, last_event_id, auth_header, custom_headers)
             .await;
+        let result = Self::normalize_budget_error(result);
         self.observe_scope_challenge(&result);
         result
     }
@@ -233,6 +255,7 @@ impl StreamableHttpClient for LabbyUnixSocketHttpClient {
                 max_sse_event_size,
             )
             .await;
+        let result = Self::normalize_budget_error(result);
         self.observe_scope_challenge(&result);
         result
     }
@@ -489,7 +512,7 @@ mod tests {
         assert!(
             error
                 .to_string()
-                .contains("exceeded the maximum size of 128 bytes"),
+                .contains("response_too_large: response body exceeded 128 bytes"),
             "unexpected error: {error}"
         );
 
