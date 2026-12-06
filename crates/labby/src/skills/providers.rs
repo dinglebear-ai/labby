@@ -457,7 +457,7 @@ fn ensure_deadline(
 
 /// The skill's frontmatter `name`, the same label other collisions record,
 /// falling back to its manifest URI.
-fn skill_name(entry: &labby_runtime::skills::wire::SkillEntry) -> String {
+pub(crate) fn skill_name(entry: &labby_runtime::skills::wire::SkillEntry) -> String {
     entry
         .frontmatter
         .get("name")

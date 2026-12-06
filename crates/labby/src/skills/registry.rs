@@ -825,7 +825,7 @@ fn rebase_onto_layer(
             .iter()
             .map(|(skill, _)| skill.entry.uri.clone())
             .collect::<std::collections::BTreeSet<_>>();
-        let shadowed = layer
+        let shadowed_entries = layer
             .providers
             .discover()
             .iter()
@@ -833,18 +833,23 @@ fn rebase_onto_layer(
                 *entry.descriptor().id.provider().kind() == SkillProviderKind::OperatorLocal
                     && artifact_manifests.contains(entry.descriptor().id.source_id())
             })
+            .collect::<Vec<_>>();
+        let shadowed = shadowed_entries
+            .iter()
             .map(|entry| entry.descriptor().id.source_id().to_owned())
             .collect::<std::collections::BTreeSet<_>>();
         let base = if shadowed.is_empty() {
             std::borrow::Cow::Borrowed(&layer.providers)
         } else {
-            for manifest in &shadowed {
+            for entry in &shadowed_entries {
+                // Same key as a rescan's rejection: the skill name.
+                let name = super::providers::skill_name(&entry.validated().entry);
                 tracing::warn!(
-                    skill = %manifest,
+                    skill = %name,
                     "a skills directory entry has the same name as an active Artifact skill — keeping the Artifact"
                 );
                 let rejection = LocalSkillRejection {
-                    skill: manifest.clone(),
+                    skill: name,
                     reason: "active_skill_collision".into(),
                 };
                 if !rejected.contains(&rejection) {
@@ -2032,5 +2037,22 @@ mod tests {
                 .count(),
             1
         );
+    }
+
+    #[test]
+    fn removing_the_whole_skills_directory_unpublishes_its_skills() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("skills");
+        write_skill(&root, "gone-soon", "x");
+        let manager = FirstPartyGenerationManager::new(root.clone(), GenerationLimits::default());
+        let manifest = "skill://labby/gone-soon/SKILL.md".to_owned();
+        assert!(names(&manager.generation()).contains(&manifest));
+        fs::remove_dir_all(&root).unwrap();
+        assert!(matches!(
+            manager.rescan_local_skills(),
+            LocalRescanOutcome::Published { .. }
+        ));
+        assert!(!names(&manager.generation()).contains(&manifest));
+        assert_eq!(manager.rescan_local_skills(), LocalRescanOutcome::Unchanged);
     }
 }
