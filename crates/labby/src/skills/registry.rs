@@ -57,6 +57,9 @@ pub(crate) struct FirstPartyGeneration {
     /// current one, so an Artifact activation prepared before a rescan cannot
     /// put removed or stale directory skills back.
     pub(crate) local_epoch: u64,
+    /// Active Artifacts excluded while reconstructing at startup. Kept apart
+    /// from directory rejections so a rescan replaces only the latter.
+    pub(crate) artifact_rejected: Vec<LocalSkillRejection>,
     #[cfg_attr(
         not(test),
         expect(dead_code, reason = "retained generation admission diagnostics")
@@ -256,6 +259,7 @@ impl FirstPartyGenerationManager {
                         providers,
                         rejected: Vec::new(),
                         local_epoch: 0,
+                        artifact_rejected: Vec::new(),
                         bytes,
                         resources,
                         degraded: Some(rejection),
@@ -358,6 +362,36 @@ impl FirstPartyGenerationManager {
                 candidate.local_epoch == admission.layer.load().epoch
             }),
         )
+    }
+
+    /// The exact generation publication would install for `candidate`: its
+    /// Artifacts over the current directory scan. When `enforce` is set (a
+    /// library mutation, not startup or repair), the result must also fit the
+    /// generation limits, because restoring a directory skill an Artifact was
+    /// shadowing can grow it past what the projection admitted.
+    pub(crate) fn finalize_candidate(
+        &self,
+        candidate: Arc<FirstPartyGeneration>,
+        enforce: bool,
+    ) -> Result<Arc<FirstPartyGeneration>, ArtifactError> {
+        let layer = self.local.layer.load();
+        let finalized = rebase_onto_layer(&layer, candidate);
+        if enforce {
+            let (skills, bytes, max_skill_bytes, resources) =
+                finalized.providers.admission_totals();
+            if let Some(violation) = self.limits.first_violation(AdmissionTotals {
+                skills,
+                bytes,
+                max_skill_bytes,
+                resources,
+            }) {
+                return Err(ArtifactError::LimitExceeded {
+                    what: violation.kind,
+                    limit: violation.limit as u64,
+                });
+            }
+        }
+        Ok(finalized)
     }
 
     /// Rescan the operator skills directory and publish what changed.
@@ -624,6 +658,7 @@ impl FirstPartyGenerationManager {
                 providers,
                 rejected: loaded.rejections,
                 local_epoch: 0,
+                artifact_rejected: Vec::new(),
                 bytes,
                 resources,
                 degraded: None,
@@ -842,6 +877,11 @@ fn rebase_onto_layer(
     } else {
         layer.providers.clone()
     };
+    for rejection in &generation.artifact_rejected {
+        if !rejected.contains(rejection) {
+            rejected.push(rejection.clone());
+        }
+    }
     let (_, bytes, _, resources) = providers.admission_totals();
     let digest = listing_digest(&providers).unwrap_or_else(|| layer.digest.clone());
     Arc::new(FirstPartyGeneration {
@@ -851,6 +891,7 @@ fn rebase_onto_layer(
         providers,
         rejected,
         local_epoch: layer.epoch,
+        artifact_rejected: generation.artifact_rejected.clone(),
         bytes,
         resources,
         degraded: None,
@@ -1017,6 +1058,7 @@ pub(crate) fn project_artifact_generation_cached(
     // During startup reconstruct the serving subset from the durable active
     // records. Mutations still require a complete, admissible candidate.
     let mut rejected = base.rejected.clone();
+    let mut artifact_rejected = base.artifact_rejected.clone();
     let mut reject = |skill: &str, reason: &str| {
         tracing::warn!(skill, reason, "excluding active artifact during startup");
         let rejection = LocalSkillRejection {
@@ -1024,7 +1066,10 @@ pub(crate) fn project_artifact_generation_cached(
             reason: reason.into(),
         };
         if !rejected.contains(&rejection) {
-            rejected.push(rejection);
+            rejected.push(rejection.clone());
+        }
+        if !artifact_rejected.contains(&rejection) {
+            artifact_rejected.push(rejection);
         }
     };
     let mut startup = mutation.is_none().then(|| {
@@ -1148,6 +1193,7 @@ pub(crate) fn project_artifact_generation_cached(
         providers,
         rejected,
         local_epoch: base.local_epoch,
+        artifact_rejected,
         bytes,
         resources,
         degraded: None,
@@ -1854,6 +1900,7 @@ mod tests {
             providers,
             rejected: base.rejected.clone(),
             local_epoch: base.local_epoch,
+            artifact_rejected: Vec::new(),
             bytes: 0,
             resources: 0,
             degraded: None,
@@ -2081,6 +2128,7 @@ mod tests {
             providers: active.providers.with_artifact_skills([]),
             rejected: Vec::new(),
             local_epoch: active.local_epoch,
+            artifact_rejected: Vec::new(),
             bytes: 0,
             resources: 0,
             degraded: None,
@@ -2097,5 +2145,73 @@ mod tests {
                 .unwrap()
                 .contains("test directory")
         );
+    }
+
+    #[test]
+    fn deactivation_that_restores_an_oversized_directory_skill_is_refused() {
+        let temp = tempfile::tempdir().unwrap();
+        write_skill(temp.path(), "contested", "directory");
+        fs::write(
+            temp.path().join("contested").join("big.txt"),
+            "x".repeat(8192),
+        )
+        .unwrap();
+        let directory_bytes = ["SKILL.md", "big.txt"]
+            .iter()
+            .map(|file| {
+                fs::metadata(temp.path().join("contested").join(file))
+                    .unwrap()
+                    .len() as usize
+            })
+            .sum::<usize>();
+        let (_, bundled_bytes, _, _) =
+            FirstPartySkillProviders::from_local_skills([]).admission_totals();
+        // Room for the directory skill alone, or for two small Artifacts, but
+        // not for the directory skill plus an Artifact.
+        let manager = FirstPartyGenerationManager::new(
+            temp.path().to_path_buf(),
+            GenerationLimits {
+                aggregate_bytes: bundled_bytes + directory_bytes + 16,
+                ..GenerationLimits::default()
+            },
+        );
+        let coordinator = manager.activation_coordinator(0);
+        let base = manager.generation();
+        let providers = base
+            .providers
+            .with_artifact_skills([artifact_skill("contested"), artifact_skill("other")]);
+        assert!(coordinator.reconcile(
+            Arc::new(FirstPartyGeneration {
+                id: 1,
+                digest: listing_digest(&providers).unwrap(),
+                active_digest: "active".into(),
+                providers,
+                rejected: Vec::new(),
+                local_epoch: base.local_epoch,
+                artifact_rejected: Vec::new(),
+                bytes: 0,
+                resources: 0,
+                degraded: None,
+            }),
+            0,
+        ));
+        let manifest = "skill://labby/contested/SKILL.md";
+        assert!(
+            manager
+                .generation()
+                .providers
+                .artifact_access(manifest)
+                .is_some()
+        );
+
+        // Deactivating "contested" would restore the large directory skill
+        // next to "other", past the byte limit.
+        let deactivated = with_artifact(&manager.generation(), "other");
+        assert!(matches!(
+            manager.finalize_candidate(Arc::clone(&deactivated), true),
+            Err(ArtifactError::LimitExceeded { .. })
+        ));
+        // Startup/repair reconstruction is not refused.
+        assert!(manager.finalize_candidate(deactivated, false).is_ok());
     }
 }

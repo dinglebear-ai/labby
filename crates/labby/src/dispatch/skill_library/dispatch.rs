@@ -67,14 +67,18 @@ impl GenerationProjection<crate::skills::registry::FirstPartyGeneration>
         snapshot: &LibrarySnapshot,
         mutation: Option<&LibraryMutation>,
     ) -> Result<Arc<crate::skills::registry::FirstPartyGeneration>, ArtifactError> {
-        let base = crate::skills::registry::first_party_generation_manager().generation();
-        crate::skills::registry::project_artifact_generation_cached(
+        let manager = crate::skills::registry::first_party_generation_manager();
+        let base = manager.generation();
+        let candidate = crate::skills::registry::project_artifact_generation_cached(
             store,
             snapshot,
             mutation,
             &base,
             &self.materializations,
-        )
+        )?;
+        // Admit the generation that will actually be published, including any
+        // directory skill a deactivated Artifact was shadowing.
+        manager.finalize_candidate(candidate, mutation.is_some())
     }
 }
 
