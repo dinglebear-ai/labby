@@ -15,7 +15,18 @@ use std::process::{Command, Stdio};
 
 use serde_json::{Value, json};
 
+/// Next protocol frame, skipping `idle` frames: the runner reports each time
+/// it blocks for a reply, which these wire tests do not assert on.
 fn read_protocol_line(reader: &mut BufReader<impl Read>) -> Value {
+    loop {
+        let frame = read_raw_frame(reader);
+        if frame["type"] != "idle" {
+            return frame;
+        }
+    }
+}
+
+fn read_raw_frame(reader: &mut BufReader<impl Read>) -> Value {
     let mut line = String::new();
     reader.read_line(&mut line).expect("read runner output");
     assert!(!line.is_empty(), "runner closed stdout");
@@ -153,6 +164,51 @@ fn code_mode_runner_evaluates_js_in_a_minimal_host_environment() {
         .read_to_string(&mut stderr_text)
         .expect("read runner stderr");
     assert!(!stderr_text.contains("runner console check"));
+}
+
+#[test]
+fn code_mode_runner_reports_idle_with_its_consumed_reply_count() {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_labby"))
+        .args(["internal", "code-mode-runner"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("spawn code mode runner");
+    let mut stdin = child.stdin.take().expect("runner stdin");
+    let mut stdout = BufReader::new(child.stdout.take().expect("runner stdout"));
+    let code = r#"async () => {
+        await callTool("lab::gateway.first", {});
+        await callTool("lab::gateway.second", {});
+    }"#;
+    writeln!(stdin, "{}", json!({"type": "start", "code": code})).expect("write start");
+
+    assert_eq!(read_raw_frame(&mut stdout)["type"], "tool_call");
+    // Blocked for the first reply, having consumed none.
+    assert_eq!(
+        read_raw_frame(&mut stdout),
+        json!({"type": "idle", "replies": 0})
+    );
+    writeln!(
+        stdin,
+        "{}",
+        json!({"type": "tool_result", "seq": 0, "result": {}})
+    )
+    .expect("first reply");
+    assert_eq!(read_raw_frame(&mut stdout)["type"], "tool_call");
+    assert_eq!(
+        read_raw_frame(&mut stdout),
+        json!({"type": "idle", "replies": 1})
+    );
+    writeln!(
+        stdin,
+        "{}",
+        json!({"type": "tool_result", "seq": 1, "result": {}})
+    )
+    .expect("second reply");
+    assert_eq!(read_raw_frame(&mut stdout)["type"], "done");
+    drop(stdin);
+    child.wait().expect("runner exits");
 }
 
 #[test]

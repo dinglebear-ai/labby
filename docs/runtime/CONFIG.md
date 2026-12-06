@@ -154,7 +154,10 @@ environment is an external override and stays authoritative until restart.
 - `[gateway]`: upstream recovery, stdio spawn guard, and extra allowed commands.
 - `[code_mode]`: sandbox execution and result-envelope limits, plus
   `task_promotion` (default `true`) and `task_after_ms` (default `2000`) for
-  returning long runs to Tasks-capable clients as MCP Tasks.
+  returning long runs to Tasks-capable clients as MCP Tasks, and
+  `input_wait_ms` (default `1800000`, 30 minutes; `1000..=7200000`) for how
+  long a run waits for the caller to answer one forwarded upstream prompt.
+  That wait does not count against `timeout_ms`.
 - `[[openapi.specs]]`: allowlisted local Code Mode OpenAPI providers. Each spec
   may use a process-global static `OPENAPI_<LABEL>_TOKEN`/`_API_KEY`, or
   `oauth_upstream = "<gateway-upstream>"` for caller-subject-scoped OAuth.

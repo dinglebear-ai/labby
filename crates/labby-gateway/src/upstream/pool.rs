@@ -41,6 +41,7 @@ mod capability_call;
 mod catalog_pagination;
 mod catalog_publication;
 mod checked_call;
+mod checked_call_input;
 mod completion;
 mod connect;
 mod connect_stdio;

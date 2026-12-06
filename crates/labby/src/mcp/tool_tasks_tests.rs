@@ -65,9 +65,13 @@ async fn tool_task_fast_run_stays_complete() {
     let ctx = context(running.peer().clone(), &owner, true);
     let response = running
         .service()
-        .complete_or_promote_to_task(&ctx, CancellationToken::new(), CODEMODE_TASK_AFTER, async {
-            Ok(ok(1))
-        })
+        .complete_or_promote_to_task(
+            &ctx,
+            CancellationToken::new(),
+            CODEMODE_TASK_AFTER,
+            async { Ok(ok(1)) },
+            None,
+        )
         .await
         .unwrap();
     let CallToolResponse::Complete(result) = response else {
@@ -92,6 +96,7 @@ async fn tool_task_slow_run_becomes_task_and_completes_with_same_result() {
             CancellationToken::new(),
             CODEMODE_TASK_AFTER,
             slow(7),
+            None,
         )
         .await
         .unwrap();
@@ -174,7 +179,7 @@ async fn tool_task_owner_cancel_stops_the_run() {
     };
     let CallToolResponse::Task(created) = running
         .service()
-        .complete_or_promote_to_task(&ctx(), cancel, CODEMODE_TASK_AFTER, run)
+        .complete_or_promote_to_task(&ctx(), cancel, CODEMODE_TASK_AFTER, run, None)
         .await
         .unwrap()
     else {
@@ -259,6 +264,7 @@ async fn tool_task_runs_keep_inline_usage_attribution() {
                 CancellationToken::new(),
                 CODEMODE_TASK_AFTER,
                 run,
+                None,
             ),
         )
         .await
@@ -291,6 +297,7 @@ async fn tool_task_survives_stateless_relay_teardown() {
             CancellationToken::new(),
             CODEMODE_TASK_AFTER,
             slow(9),
+            None,
         )
         .await
         .unwrap()
@@ -329,7 +336,13 @@ async fn tool_task_unauthenticated_stateless_http_run_stays_inline() {
     // No caller binding a later tasks/get could prove: the slow run completes inline.
     let response = running
         .service()
-        .complete_or_promote_to_task(&ctx, CancellationToken::new(), CODEMODE_TASK_AFTER, slow(9))
+        .complete_or_promote_to_task(
+            &ctx,
+            CancellationToken::new(),
+            CODEMODE_TASK_AFTER,
+            slow(9),
+            None,
+        )
         .await
         .unwrap();
     let CallToolResponse::Complete(result) = response else {
@@ -359,7 +372,7 @@ async fn promote(
 ) -> CallToolResponse {
     running
         .service()
-        .complete_or_promote_to_task(ctx, cancel, CODEMODE_TASK_AFTER, run)
+        .complete_or_promote_to_task(ctx, cancel, CODEMODE_TASK_AFTER, run, None)
         .await
         .unwrap()
 }
@@ -393,6 +406,7 @@ async fn tool_task_failed_and_panicking_runs_report_failure() {
             CancellationToken::new(),
             CODEMODE_TASK_AFTER,
             async { Err(rmcp::ErrorData::internal_error("boom", None)) },
+            None,
         )
         .await;
     assert!(fast.is_err());
@@ -451,19 +465,19 @@ async fn tool_task_request_cancel_before_promotion_cancels_run() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn tool_task_cancel_after_completion_and_update_are_rejected() {
+async fn tool_task_cancel_after_completion_is_rejected_and_update_is_accepted() {
     let (_directory, running, owner) = serve().await;
     let ctx = || context(running.peer().clone(), &owner, true);
     let id = task_id(promote(&running, &ctx(), CancellationToken::new(), slow(1)).await);
-    let update = running
+    // Answers for keys the task never asked for are ignored, per the Tasks
+    // extension; the owner check still applies.
+    let mut stray = rmcp::model::InputResponses::new();
+    stray.insert("unknown".into(), serde_json::json!({"action": "accept"}));
+    running
         .service()
-        .update_task(
-            rmcp::model::UpdateTaskParams::new(&id, Default::default()),
-            ctx(),
-        )
+        .update_task(rmcp::model::UpdateTaskParams::new(&id, stray), ctx())
         .await
-        .unwrap_err();
-    assert!(update.message.contains("accept no input"), "{update:?}");
+        .expect("owner may update its task");
     tokio::time::sleep(CODEMODE_TASK_AFTER * 3).await;
     assert_eq!(status(&running, ctx(), &id).await, TaskStatus::Completed);
     let cancel = running
