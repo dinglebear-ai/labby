@@ -54,7 +54,8 @@ pub(super) fn enqueue_tool_call<'a, H: CodeModeHost>(
     id: String,
     params: Value,
     full_result: bool,
-    tool_deadline: tokio::time::Instant,
+    clock: &Arc<RunClock>,
+    result_ack_reserve: Duration,
     execution_start: std::time::Instant,
     cfg: &RunnerConfig,
     cancellation: &CancellationToken,
@@ -70,6 +71,11 @@ pub(super) fn enqueue_tool_call<'a, H: CodeModeHost>(
     let execution_id = cfg.execution_id.clone();
     let trace_context = cfg.trace_context.clone();
     let cancellation = cancellation.clone();
+    let clock = Arc::clone(clock);
+    let input = broker
+        .input
+        .clone()
+        .map(|broker| crate::input::RunInput::new(broker, Arc::clone(&clock)));
     pending_tool_calls.push(Box::pin(async move {
         let start_ms = execution_start.elapsed().as_millis();
         let call_start = std::time::Instant::now();
@@ -79,12 +85,14 @@ pub(super) fn enqueue_tool_call<'a, H: CodeModeHost>(
             call_ordinal,
             trace_context,
             step_ordinal: None,
+            input,
         };
         let result = broker
-            .call_tool_id_before_deadline(
+            .call_tool_id_on_clock(
                 &id,
                 params,
-                tool_deadline,
+                &clock,
+                result_ack_reserve,
                 caller.clone(),
                 surface,
                 &capability_filter,
@@ -183,6 +191,7 @@ pub(super) fn enqueue_local_provider_call<'a, H: CodeModeHost>(
                 call_ordinal,
                 trace_context,
                 step_ordinal: None,
+                input: None,
             };
             // Reserved decision hook runs BEFORE dispatch. The default
             // `decide_local` returns Execute; the current host does not override it.

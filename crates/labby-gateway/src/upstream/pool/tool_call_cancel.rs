@@ -121,10 +121,19 @@ async fn guarded_call_tool(
     upstream: &str,
     params: CallToolRequestParams,
 ) -> Result<ServerResult, ServiceError> {
+    guarded_call_tool_with_options(peer, upstream, params, PeerRequestOptions::no_options()).await
+}
+
+async fn guarded_call_tool_with_options(
+    peer: &Peer<RoleClient>,
+    upstream: &str,
+    params: CallToolRequestParams,
+    options: PeerRequestOptions,
+) -> Result<ServerResult, ServiceError> {
     let handle = peer
         .send_request_with_option(
             ClientRequest::CallToolRequest(CallToolRequest::new(params)),
-            PeerRequestOptions::no_options(),
+            options,
         )
         .await?;
 
@@ -165,6 +174,25 @@ pub(super) async fn call_tool_once_cancel_aware(
         ServerResult::CallToolResult(result) => Ok(CallToolResponse::Complete(result)),
         ServerResult::InputRequiredResult(result) => Ok(CallToolResponse::InputRequired(result)),
         // SEP-2663 Tasks extension: the server materialized a task.
+        ServerResult::CreateTaskResult(result) => Ok(CallToolResponse::Task(result)),
+        _ => Err(ServiceError::UnexpectedResponse),
+    }
+}
+
+/// [`call_tool_once_cancel_aware`] with explicit request options.
+///
+/// Code Mode uses this to advertise the caller's input capabilities for one
+/// call: rmcp overwrites `_meta` client capabilities from the connection's
+/// handshake unless the request options carry them.
+pub(super) async fn call_tool_once_with_options_cancel_aware(
+    peer: &Peer<RoleClient>,
+    upstream: &str,
+    params: CallToolRequestParams,
+    options: PeerRequestOptions,
+) -> Result<CallToolResponse, ServiceError> {
+    match guarded_call_tool_with_options(peer, upstream, params, options).await? {
+        ServerResult::CallToolResult(result) => Ok(CallToolResponse::Complete(result)),
+        ServerResult::InputRequiredResult(result) => Ok(CallToolResponse::InputRequired(result)),
         ServerResult::CreateTaskResult(result) => Ok(CallToolResponse::Task(result)),
         _ => Err(ServiceError::UnexpectedResponse),
     }

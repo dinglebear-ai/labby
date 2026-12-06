@@ -180,7 +180,12 @@ moved into rmcp's in-process `TaskManager` and returned as a
 These handles are not persisted: a restart, deploy, or crash drops them and
 cancels their runs, after which `tasks/get` returns the ordinary not-found
 error. They advertise a 10-minute TTL; see
-[Code Mode](../dev/CODE_MODE.md#long-runs-as-mcp-tasks). The rest of this
+[Code Mode](../dev/CODE_MODE.md#long-runs-as-mcp-tasks). When an upstream
+tool inside the run returns `input_required`, the prompt is forwarded to the
+caller: as task `input_required` answered with `tasks/update` for
+tasks-capable clients, or as an inline `input_required` result with an opaque
+`requestState` for other `2026-07-28` clients. See
+[Upstream input requests](../dev/CODE_MODE.md#upstream-input-requests). The rest of this
 section describes upstream task handles.
 
 For upstream tasks, Labby does not create a second task scheduler. An upstream task receives an

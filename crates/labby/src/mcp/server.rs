@@ -1315,7 +1315,13 @@ impl ServerHandler for LabMcpServer {
             Some(LabTaskFamily::Native) => {
                 return Box::pin(self.update_native_task(&request.task_id, &context)).await;
             }
-            Some(LabTaskFamily::Tool) => return self.update_tool_task(&request.task_id, &context),
+            Some(LabTaskFamily::Tool) => {
+                return self.update_tool_task(
+                    &request.task_id,
+                    request.input_responses.clone(),
+                    &context,
+                );
+            }
             None => {}
         }
         let gateway_task_id = request.task_id.clone();
