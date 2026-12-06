@@ -95,10 +95,63 @@ def blocking_advisories(payload: dict, policy: dict) -> list[dict]:
     ]
 
 
+def audit_workspaces(root: Path, policy: dict) -> list[dict]:
+    failures = []
+    for workspace in policy["workspaces"]:
+        directory = str(Path(workspace["manifest"]).parent)
+        if not (root / directory).is_dir():
+            continue
+        command = [workspace["manager"], "audit", "--json"]
+        completed = subprocess.run(command, cwd=root / directory, capture_output=True, text=True)
+        try:
+            payload = json.loads(completed.stdout)
+        except json.JSONDecodeError:
+            print(completed.stderr, file=sys.stderr)
+            failures.append({"workspace": directory, "error": "audit did not return JSON"})
+            continue
+        records = advisory_records(payload)
+        for advisory in blocking_advisories(payload, policy):
+            failures.append({"workspace": directory, **advisory})
+        if completed.returncode and not records:
+            failures.append({"workspace": directory, "error": payload.get("error", payload)})
+    return failures
+
+
+def finding_key(finding: dict) -> tuple[str, str, str]:
+    return (finding["workspace"], finding.get("package", ""), finding.get("id", ""))
+
+
+def drop_baseline_findings(head: list[dict], baseline: list[dict]) -> list[dict]:
+    """Keep audit errors and advisories the change introduced; report the rest.
+
+    A pull request is blocked only by advisories its own dependency changes
+    bring in. An advisory published upstream against a dependency the base
+    branch already locks fails the nightly run instead, which audits every
+    graph without a baseline.
+    """
+    known = {finding_key(finding) for finding in baseline if "error" not in finding}
+    introduced = []
+    for finding in head:
+        if "error" not in finding and finding_key(finding) in known:
+            print(
+                f"::warning title=Pre-existing JavaScript advisory::{finding['workspace']}: "
+                f"{finding['package']} {finding.get('url') or finding['id']} is already locked on the base "
+                "branch; the nightly CI run blocks on it."
+            )
+            continue
+        introduced.append(finding)
+    return introduced
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--policy", type=Path, default=Path("scripts/ci/js-advisory-policy.json"))
     parser.add_argument("--check-inventory", action="store_true")
+    parser.add_argument(
+        "--baseline-root",
+        type=Path,
+        help="Checkout of the base commit; advisories already present there do not block",
+    )
     args = parser.parse_args()
     root = Path.cwd()
     try:
@@ -114,22 +167,9 @@ def main() -> int:
         print("Every committed JavaScript manifest and lockfile has exactly one advisory owner.")
         return 0
 
-    failures = []
-    for workspace in policy["workspaces"]:
-        directory = str(Path(workspace["manifest"]).parent)
-        command = [workspace["manager"], "audit", "--json"]
-        completed = subprocess.run(command, cwd=root / directory, capture_output=True, text=True)
-        try:
-            payload = json.loads(completed.stdout)
-        except json.JSONDecodeError:
-            print(completed.stderr, file=sys.stderr)
-            failures.append({"workspace": directory, "error": "audit did not return JSON"})
-            continue
-        records = advisory_records(payload)
-        for advisory in blocking_advisories(payload, policy):
-            failures.append({"workspace": directory, **advisory})
-        if completed.returncode and not records:
-            failures.append({"workspace": directory, "error": payload.get("error", payload)})
+    failures = audit_workspaces(root, policy)
+    if args.baseline_root is not None:
+        failures = drop_baseline_findings(failures, audit_workspaces(args.baseline_root, policy))
     if failures:
         print(json.dumps({"status": "blocked", "findings": failures}, indent=2))
         return 1
