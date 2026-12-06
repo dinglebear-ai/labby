@@ -77,7 +77,7 @@ fn is_under(path: &Path, root: &Path) -> bool {
 
 #[cfg(unix)]
 mod imp {
-    use super::{DEBOUNCE, PathBuf, is_under, rescan};
+    use super::{DEBOUNCE, Path, PathBuf, is_under, rescan};
     use notify::{EventKind, RecursiveMode, Watcher as _};
     use tokio::sync::mpsc;
 
@@ -142,11 +142,7 @@ mod imp {
     /// within one burst, the old watch is gone even though the path is a
     /// directory again, and only a fresh watch sees later changes. Returns
     /// whether a watch is now attached.
-    fn attach_root(
-        watcher: &mut notify::RecommendedWatcher,
-        watched: bool,
-        root: &PathBuf,
-    ) -> bool {
+    fn attach_root(watcher: &mut notify::RecommendedWatcher, watched: bool, root: &Path) -> bool {
         if watched {
             // Usually fails only because the directory, and its watch, are gone.
             let _detached = watcher.unwatch(root);
