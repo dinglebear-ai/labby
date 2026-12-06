@@ -157,11 +157,7 @@ impl ServerHandler for DownstreamServer {
     // rmcp 3.11+ default handlers reject methods the server did not advertise;
     // the activation probe below is `tools/list`.
     fn get_info(&self) -> rmcp::model::ServerConfig {
-        rmcp::model::ServerConfig::new(
-            rmcp::model::ServerCapabilities::builder()
-                .enable_tools()
-                .build(),
-        )
+        rmcp::model::ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
     }
 }
 
