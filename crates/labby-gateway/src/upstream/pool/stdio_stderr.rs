@@ -128,17 +128,22 @@ pub(crate) fn install_upstream_stderr_level_default(value: Option<String>) {
         .unwrap_or_else(std::sync::PoisonError::into_inner) = value;
 }
 
+/// The `[gateway].upstream_stderr_level` value the last reload published.
+pub(crate) fn published_upstream_stderr_level_default() -> Option<String> {
+    UPSTREAM_STDERR_LEVEL_CONFIG_DEFAULT
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone()
+}
+
 /// Resolve the log level for forwarded upstream stderr.
 ///
 /// Priority: `LABBY_GW_UPSTREAM_STDERR` env var > `config.toml`
 /// `[gateway].upstream_stderr_level` > default (`debug`).
 pub(super) fn upstream_stderr_log_level() -> Option<tracing::Level> {
-    let raw = std::env::var("LABBY_GW_UPSTREAM_STDERR").ok().or_else(|| {
-        UPSTREAM_STDERR_LEVEL_CONFIG_DEFAULT
-            .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone()
-    });
+    let raw = std::env::var("LABBY_GW_UPSTREAM_STDERR")
+        .ok()
+        .or_else(published_upstream_stderr_level_default);
     parse_stderr_level(raw.as_deref())
 }
 

@@ -1341,3 +1341,35 @@ async fn file_change_reload_of_an_unchanged_file_keeps_the_live_pool() {
         "an unchanged file must not rebuild the pool"
     );
 }
+
+#[test]
+fn a_refused_reload_restores_the_previous_pool_defaults() {
+    use crate::gateway::manager::pool_lifecycle::PublishedPoolDefaults;
+    use crate::upstream::pool::{
+        install_max_response_bytes_default, install_upstream_discovery_concurrency_default,
+        install_upstream_stderr_level_default, published_max_response_bytes_default,
+        published_upstream_discovery_concurrency_default, published_upstream_stderr_level_default,
+    };
+
+    install_max_response_bytes_default(Some(8192));
+    install_upstream_stderr_level_default(Some("warn".to_string()));
+    install_upstream_discovery_concurrency_default(Some(4));
+    let published = PublishedPoolDefaults::capture();
+
+    // What a reload publishes before a later step refuses it.
+    install_max_response_bytes_default(Some(4096));
+    install_upstream_stderr_level_default(None);
+    install_upstream_discovery_concurrency_default(Some(1));
+    published.restore();
+
+    assert_eq!(published_max_response_bytes_default(), Some(8192));
+    assert_eq!(
+        published_upstream_stderr_level_default().as_deref(),
+        Some("warn")
+    );
+    assert_eq!(published_upstream_discovery_concurrency_default(), Some(4));
+
+    install_max_response_bytes_default(None);
+    install_upstream_stderr_level_default(None);
+    install_upstream_discovery_concurrency_default(None);
+}

@@ -180,6 +180,7 @@ pub use helpers::{
 };
 pub(crate) use helpers::{
     install_max_response_bytes_default, install_upstream_discovery_concurrency_default,
+    published_max_response_bytes_default, published_upstream_discovery_concurrency_default,
     upstream_discovery_timeout,
 };
 pub use list_changed_refresh::{
@@ -191,7 +192,9 @@ pub(crate) use prompts_get::ExactPromptCallError;
 pub use prompts_list::ListedUpstreamPrompt;
 pub use resources_list::{ListedUpstreamResource, ListedUpstreamResourceTemplate};
 pub(crate) use resources_read::ExactResourceReadError;
-pub(crate) use stdio_stderr::install_upstream_stderr_level_default;
+pub(crate) use stdio_stderr::{
+    install_upstream_stderr_level_default, published_upstream_stderr_level_default,
+};
 pub use task_route::{TaskCallContext, TaskRouteAuthorization};
 pub use task_route_store::TaskRouteStore;
 #[cfg(test)]

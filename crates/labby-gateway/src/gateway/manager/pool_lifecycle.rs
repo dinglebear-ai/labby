@@ -343,14 +343,25 @@ impl GatewayManager {
         allow_in_place_selective: bool,
         credentials_changed: &[String],
     ) -> Result<GatewayCatalogDiff, ToolError> {
-        let diff = self
+        // The inner reload publishes the pool-wide defaults read outside
+        // `GatewayConfig` before its fallible steps. A refused reload keeps the
+        // previous config and pool, so it must keep their defaults too.
+        let published = PublishedPoolDefaults::capture();
+        let diff = match self
             .reload_with_origin_unlocked_mode_inner(
                 origin,
                 owner,
                 allow_in_place_selective,
                 credentials_changed,
             )
-            .await?;
+            .await
+        {
+            Ok(diff) => diff,
+            Err(error) => {
+                published.restore();
+                return Err(error);
+            }
+        };
         // Every trigger (SIGUSR1, the file watcher, `gateway.reload`, and
         // config transactions) tells the host the file applied cleanly, so
         // the host's last-good copy never trails the running config.
@@ -1186,6 +1197,32 @@ impl ReconcileCatalogObservation {
             suppressed_raw_churn,
             suppressed_raw_churn_total,
         }
+    }
+}
+
+/// Pool-wide defaults that a reload publishes outside `GatewayConfig`.
+pub(super) struct PublishedPoolDefaults {
+    max_response_bytes: Option<usize>,
+    stderr_level: Option<String>,
+    discovery_concurrency: Option<usize>,
+}
+
+impl PublishedPoolDefaults {
+    pub(super) fn capture() -> Self {
+        Self {
+            max_response_bytes: crate::upstream::pool::published_max_response_bytes_default(),
+            stderr_level: crate::upstream::pool::published_upstream_stderr_level_default(),
+            discovery_concurrency:
+                crate::upstream::pool::published_upstream_discovery_concurrency_default(),
+        }
+    }
+
+    pub(super) fn restore(self) {
+        crate::upstream::pool::install_max_response_bytes_default(self.max_response_bytes);
+        crate::upstream::pool::install_upstream_stderr_level_default(self.stderr_level);
+        crate::upstream::pool::install_upstream_discovery_concurrency_default(
+            self.discovery_concurrency,
+        );
     }
 }
 

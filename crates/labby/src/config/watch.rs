@@ -185,21 +185,22 @@ async fn run(
         }
         let config_changed = current.0 != state.last_seen.0;
         state.last_seen = current;
+        // Validate the whole file before every reload, including one started
+        // by an `.env` save: the gateway reconcile reads only its own slice, so
+        // it must never pick up a file that failed validation earlier.
+        let config = match validated_config(&config_path) {
+            Ok(config) => config,
+            Err(error) => {
+                tracing::warn!(
+                    surface = "cli",
+                    action = "config.watch",
+                    error = %format!("{error:#}"),
+                    "config.toml is invalid; nothing was reloaded and the running config stays in force"
+                );
+                continue;
+            }
+        };
         if config_changed {
-            // Validate the whole file before touching anything: a bad edit in
-            // any section leaves every running setting as it was.
-            let config = match validated_config(&config_path) {
-                Ok(config) => config,
-                Err(error) => {
-                    tracing::warn!(
-                        surface = "cli",
-                        action = "config.watch",
-                        error = %format!("{error:#}"),
-                        "config.toml is invalid; nothing was reloaded and the running config stays in force"
-                    );
-                    continue;
-                }
-            };
             apply_host_sections(&config, &mut state);
         }
         reload_gateway(&manager).await;

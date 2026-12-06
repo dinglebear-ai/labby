@@ -281,6 +281,11 @@ pub(crate) fn install_max_response_bytes_default(value: Option<usize>) {
     MAX_RESPONSE_BYTES_CONFIG_DEFAULT.store(value.unwrap_or(0), Ordering::Relaxed);
 }
 
+/// The `[gateway].upstream_max_response_bytes` value the last reload published.
+pub(crate) fn published_max_response_bytes_default() -> Option<usize> {
+    configured_response_bytes()
+}
+
 fn configured_response_bytes() -> Option<usize> {
     match MAX_RESPONSE_BYTES_CONFIG_DEFAULT.load(Ordering::Relaxed) {
         0 => None,
@@ -405,6 +410,14 @@ static DISCOVERY_CONCURRENCY_CONFIG_DEFAULT: AtomicUsize = AtomicUsize::new(0);
 /// is called with `config_value: None`. Called on every reload; the latest value wins.
 pub(crate) fn install_upstream_discovery_concurrency_default(value: Option<usize>) {
     DISCOVERY_CONCURRENCY_CONFIG_DEFAULT.store(value.unwrap_or(0), Ordering::Relaxed);
+}
+
+/// The `[gateway].upstream_discovery_concurrency` value the last reload published.
+pub(crate) fn published_upstream_discovery_concurrency_default() -> Option<usize> {
+    match DISCOVERY_CONCURRENCY_CONFIG_DEFAULT.load(Ordering::Relaxed) {
+        0 => None,
+        value => Some(value),
+    }
 }
 
 /// `config_value` is the caller's own resolved `[gateway].upstream_discovery_concurrency`
