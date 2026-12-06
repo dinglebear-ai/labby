@@ -401,8 +401,8 @@ pub(super) fn connect_upstream_with_handler_and_notifications<'a, H: ClientHandl
             )),
         };
         if let Ok((connection, _)) = &result {
-            // Replacing the TTL policy also drops anything cached during the
-            // initial catalog fetch under rmcp's 24-hour default.
+            // Disabling the cache also drops anything stored during the
+            // initial catalog fetch under rmcp's default policy.
             connection
                 .peer
                 .set_response_cache_config(super::transport_config::upstream_response_cache_config())
