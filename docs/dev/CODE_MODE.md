@@ -732,7 +732,8 @@ prompt of its own here: only the upstream server's own requests are forwarded.
   Prompts raised by parallel calls are batched into one round. A
   `requestState` is single use, bound to the creating owner and the exact
   call arguments, and expires after `input_wait_ms`; a presentation by anyone
-  else cancels the run. Parked runs live in process memory (two per owner,
+  else cancels the run, and so does leaving a prompt unanswered past
+  `input_wait_ms`. Parked runs live in process memory (two per owner,
   64 in total) and a restart drops them.
 - **Who can be asked.** The caller must use protocol `2026-07-28` or later,
   declare form elicitation, and be an owner a later request can be matched to

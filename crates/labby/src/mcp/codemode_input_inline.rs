@@ -146,6 +146,7 @@ async fn drive(
     events: mpsc::Sender<InlineEvent>,
     mut answers: mpsc::Receiver<CodeModeInputResponses>,
     cancel: CancellationToken,
+    wait: Duration,
 ) {
     let mut outstanding = Outstanding::default();
     outstanding.push(first);
@@ -155,6 +156,11 @@ async fn drive(
     }
     let mut awaiting_answers = false;
     let mut asks_open = true;
+    // When the caller must have answered by: the parked state expires then,
+    // so an unanswered prompt ends the run instead of leaving it (and its
+    // runner) going with nobody able to resume it.
+    let answer_deadline = tokio::time::sleep(wait);
+    tokio::pin!(answer_deadline);
     loop {
         if !awaiting_answers {
             let requests = outstanding.unanswered();
@@ -163,6 +169,9 @@ async fn drive(
                     return;
                 }
                 awaiting_answers = true;
+                answer_deadline
+                    .as_mut()
+                    .reset(tokio::time::Instant::now() + wait);
             }
         }
         tokio::select! {
@@ -182,6 +191,20 @@ async fn drive(
                 }
                 None => asks_open = false,
             },
+            () = &mut answer_deadline, if awaiting_answers => {
+                tracing::info!(
+                    surface = "mcp",
+                    service = "codemode",
+                    action = "codemode.input.abandoned",
+                    "nobody answered a parked Code Mode prompt in time; run cancelled"
+                );
+                cancel.cancel();
+                for (ask, _) in std::mem::take(&mut outstanding.groups) {
+                    drop(ask.reply.send(Err(CodeModeInputError::TimedOut)));
+                }
+                drop(events.send(InlineEvent::Done(run.await)).await);
+                return;
+            }
             delivered = answers.recv() => match delivered {
                 Some(delivered) => {
                     outstanding.deliver(delivered);
@@ -333,6 +356,7 @@ pub(crate) async fn run_with_inline_input(
         events_tx,
         answers_rx,
         cancel.clone(),
+        wait,
     ));
     let parked = ParkedRun {
         owner,

@@ -207,3 +207,46 @@ async fn a_run_that_finishes_while_parked_returns_its_result_on_retry() {
         Some("timed out")
     );
 }
+
+#[tokio::test(start_paused = true)]
+async fn an_abandoned_prompt_cancels_the_run() {
+    let (asks_tx, asks) = mpsc::channel(4);
+    let cancel = CancellationToken::new();
+    let observed = cancel.clone();
+    let run: RunFuture = Box::pin(async move {
+        // Like a script that catches input_timeout and asks again: it never
+        // stops asking on its own.
+        loop {
+            let (reply, answer) = oneshot::channel();
+            let mut requests = CodeModeInputRequests::new();
+            requests.insert(format!("k{}", rand_key()), form());
+            if asks_tx.send(InputAsk { requests, reply }).await.is_err() {
+                break;
+            }
+            tokio::select! {
+                _ = answer => {}
+                () = observed.cancelled() => break,
+            }
+        }
+        Ok(CallToolResult::success(vec![ContentBlock::text("stopped")]))
+    });
+    let request_cancel = CancellationToken::new();
+    let first = run_with_inline_input(
+        &request_cancel,
+        cancel.clone(),
+        run,
+        input(asks, "owner-f", "binding-f"),
+    )
+    .await
+    .unwrap();
+    assert!(matches!(first, CallToolResponse::InputRequired(_)));
+    // Nobody answers: past the wait, the run is cancelled.
+    tokio::time::sleep(Duration::from_secs(61)).await;
+    assert!(cancel.is_cancelled());
+}
+
+fn rand_key() -> u64 {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    NEXT.fetch_add(1, Ordering::Relaxed)
+}
