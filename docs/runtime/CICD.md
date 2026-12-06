@@ -69,10 +69,14 @@ checkout code with its write token. No current caller enables publication.
 
 The `verification-conformance.yml` call is required by `ci-gate` whenever it
 is routed: on pull requests that change its `lifecycle_conformance` inputs
-(the browser bridge, the HTTP/WebSocket API, `labby-gateway`, `labby-model`,
-the conformance test and fixtures, its validators, or the verification
-toolkit outside `tools/verification/conformance/`), and on every main push
-and nightly run that changes Rust.
+(the conformance test target, `labby-model`, its evidence validators and
+workflow, or the verification toolkit outside
+`tools/verification/conformance/`), and on every main push and nightly run that
+changes Rust. Product sources such as the browser bridge, the HTTP/WebSocket
+API, and `labby-gateway` route it only through `extended`: the
+`lifecycle_conformance` target itself already runs in the pull-request `test`
+shards, so the lane adds only its separate build, evidence capture, and
+incident replay.
 It builds the real product, lifecycle test target, and isolated verifier under
 a separate 20-minute cap, then runs the controlled HTTP/WebSocket/owned-audit
 conformance suite under a five-minute process timeout with five-second kill
@@ -264,9 +268,10 @@ Rust category, so a documentation-only push to main does not rerun them.
 | MCP focused regressions | covered by the `test` shards that already contain every filter | named six-shard regression run |
 | Feature and extracted-crate slices, MSRV | only when a Cargo manifest, `.cargo/`, `clippy.toml`, the toolchain pin, or the slice script changes (`rust_features`) | every Rust change |
 | macOS installer contracts | only for installer, updater, and recovery inputs (`installer`) | every Rust change |
-| MCP conformance (`auth`, `protocol`) | only for MCP, auth, transport, Runtime, upstream, and pinned evidence inputs (`mcp_conformance`) | every Rust change |
-| Lifecycle implementation conformance | only for `lifecycle_conformance` inputs | every Rust change |
-| Code Mode runner smoke | only for Code Mode sources (`codemode`) | every Rust change |
+| MCP conformance (`auth`, `protocol`) | only for pinned evidence, denominators, and conformance harness scripts (`mcp_conformance`); product MCP, auth, and transport tests run in the `test` shards | every Rust change |
+| Lifecycle implementation conformance | only for the conformance harness, validators, and verification model (`lifecycle_conformance`); the `lifecycle_conformance` target runs in the `test` shards | every Rust change |
+| Code Mode runner smoke | only for `crates/labby-codemode/` and the CLI Code Mode host (`codemode`); `codemode_qualification` runs in the `test` shards | every Rust change |
+| Cargo and JavaScript advisories | block only on advisories the change introduces; advisories already locked on the base branch warn | every advisory blocks |
 | Rustdoc and generated docs | Rust library, binary, example, and build-script sources plus manifests (`rust_api`); integration-test-only changes skip both | same routing |
 
 A failure in an extended suite after merge blocks Release Please exactly as
@@ -313,14 +318,14 @@ jobs when their changed-path category is enabled:
 | Rustdoc | `rust_api` | strict `just rustdoc` build; doctests run in the `doctests` job |
 | Format | `rust_compile` | `cargo fmt --all -- --check` |
 | Lint | `rust_compile` | warm `labby` lib/bins first (which warms normal gateway dependencies), lint extracted workspace all-targets, then run `cargo clippy -p labby --all-features --all-targets --locked -- -D warnings` at unchanged Cargo concurrency |
-| Deny | `security` | `cargo deny check` |
-| JavaScript advisories | `javascript_advisories` | lockfile-aware `npm audit`/`pnpm audit` across every committed JavaScript dependency graph, with a checked, expiring exception policy |
+| Deny | `security` | `cargo deny check` on pushes, nightly, and dispatch; on pull requests `check bans licenses sources` plus `check advisories` compared against the base commit by `scripts/ci/cargo_deny_advisory_delta.py` |
+| JavaScript advisories | `javascript_advisories` | lockfile-aware `npm audit`/`pnpm audit` across every committed JavaScript dependency graph, with a checked, expiring exception policy; on pull requests a failing audit is rerun with `--baseline-root` against the base commit so only introduced advisories and audit errors block |
 | Labby desktop shell | `desktop` | frozen install and static loader build |
 | Labby desktop Tauri | `desktop` | required Linux tests and independent lockfile audit |
 | Live E2E | separate push-to-main, weekly, or manual workflow | hermetic browser/product shards and evidence uploads run beside required CI; pull requests do not run it, and a manual dispatch on a branch qualifies one before merge |
 | Rust coverage | separate nightly or manual workflow | LCOV run with project and critical auth/gateway/dispatch/config floors; its own workflow reports failures without delaying the main CI run that triggers Release Please |
 | CodeQL | separate advanced-setup workflow | `actions`, `go`, `javascript-typescript`, and `python` on every pull request and main push; `rust` on main pushes, weekly, and manual dispatch only. Default setup must stay disabled because GitHub rejects advanced-setup uploads while it is enabled |
-| Test archive | `rust_test` | required by `ci-gate`; `test-build` warms normal `labby` lib/bins, links the gateway and Labby lib-test harnesses one at a time, then `cargo nextest archive --workspace --all-features` and uploads the archive; it restores `apps/web/out` from the Actions cache that `frontend-assets` saves (building it in-job on a miss) instead of waiting for that job |
+| Test archive | `rust_test` | required by `ci-gate`; `test-build` adds 10 GB of best-effort swap so the parallel integration-binary links cannot starve the hosted runner, warms normal `labby` lib/bins, links the gateway and Labby lib-test harnesses one at a time, then `cargo nextest archive --workspace --all-features` and uploads the archive; it restores `apps/web/out` from the Actions cache that `frontend-assets` saves (building it in-job on a miss) instead of waiting for that job |
 | Tests (Linux) | `rust_test` | required by `ci-gate`; ten shards download the archive and run `scripts/ci/run-test-shard.sh <shard> archive` without compiling: four hash partitions of every lib/bin harness, five hash partitions of `crates/labby/tests`, and the extracted crates' integration tests. The archive is extracted into the checkout so compile-time `CARGO_BIN_EXE_*` paths stay valid |
 | Workspace doctests | `rust_test` | required by `ci-gate`; `scripts/ci/run-test-shard.sh doctests` |
 | Tests (Linux fork PR fallback) | fork PRs with `rust_test` | credentialless all-feature workspace nextest; `changes` runs on every event, and `ci-gate` requires this job when a fork PR routes Rust tests |
@@ -431,10 +436,11 @@ binary, verifies the archive checksum and contents, and executes the extracted
 binary's Code Mode and Skill CLI smoke. It retains the archive, checksum, and a
 source-head/digest receipt for seven days. This qualification has read-only
 repository permissions and never publishes a tag, release, or package.
-Pull requests trigger it only for packaging, toolchain, dependency, and native
-build inputs: the workflow itself, `release.yml`, the native build actions,
-Cargo manifests and the lockfile, `.cargo/`, crate build scripts, and the
-installers. Main is smoked nightly at 08:17 UTC and on manual dispatch, not on
+Pull requests trigger it only for packaging, toolchain, and native build
+inputs: the workflow itself, `release.yml`, the native build actions, the
+toolchain pin, `.cargo/`, crate build scripts, and the installers. Cargo
+manifest and lockfile changes (dependency and release version bumps) are
+covered by the nightly smoke instead. Main is smoked nightly at 08:17 UTC and on manual dispatch, not on
 every merge; every release also builds ARM64 natively.
 
 ## GitHub-hosted runners
@@ -835,7 +841,10 @@ inspected without scraping logs.
 `deny.toml` keeps unmaintained advisory checks enabled. Any ignored advisory
 must include a dependency-path comment and should be removed once the upstream
 dependency path is gone. The nightly scheduled CI run keeps those exceptions
-visible even if no pull request touches dependency policy.
+visible even if no pull request touches dependency policy, and it is the run
+that blocks on newly published advisories: pull requests fail only on
+advisories, yanked crates, or other advisory errors their change introduces
+relative to the base commit.
 
 Both CI workspaces use the same [pinned Cargo Deny installer](../../scripts/ci/install-pinned-cargo-deny.sh).
 If the release URL fails, the installer tries GitHub's release asset API for
@@ -843,7 +852,7 @@ the same archive. It verifies the pinned SHA-256 before extracting either downlo
 
 ## JavaScript Advisories
 
-`scripts/ci/js-advisory-policy.json` is the exhaustive ownership inventory for committed npm and pnpm manifests and lockfiles. `scripts/ci/js_advisory_gate.py` fails when a dependency file has no owner, has multiple owners, an audit cannot produce usable results, or a high/critical advisory is present. Any exception must record the advisory ID, a non-empty rationale, and an ISO date expiry; expired or malformed exceptions fail before network scanning. Pull requests changing any JavaScript manifest or lockfile route to this required job, and the nightly CI schedule scans all graphs even without a dependency change.
+`scripts/ci/js-advisory-policy.json` is the exhaustive ownership inventory for committed npm and pnpm manifests and lockfiles. `scripts/ci/js_advisory_gate.py` fails when a dependency file has no owner, has multiple owners, an audit cannot produce usable results, or a high/critical advisory is present. Any exception must record the advisory ID, a non-empty rationale, and an ISO date expiry; expired or malformed exceptions fail before network scanning. Pull requests changing any JavaScript manifest or lockfile route to this required job; there, a high/critical advisory that the base commit already locks is a warning, while new advisories and audit errors still fail. The nightly CI schedule scans all graphs without a baseline and blocks on every advisory.
 
 ## Size Policy
 

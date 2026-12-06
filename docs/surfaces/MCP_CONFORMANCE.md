@@ -387,8 +387,11 @@ RFC 9207 issuer binding and returns the exact issuer. Explicit Codex issuer
 compatibility mode disables that advertisement and omits the response issuer;
 it does not claim stable-callback eligibility through issuer identification.
 `refresh_openai_auth_denominator.py --check` fetches the live guide in the
-nightly and manually dispatched CI runs and rejects any digest or
-retained-clause drift. Pull requests and main pushes skip that fetch, because an
+nightly and manually dispatched CI runs. It fails when any retained clause
+excerpt is missing; a digest change with every excerpt intact (an added example
+or formatting edit) is a workflow warning that asks for a re-review and
+re-capture, so routine guide edits do not fail the nightly. `--strict` also
+fails on digest-only drift. Pull requests and main pushes skip that fetch, because an
 upstream edit to the guide is not caused by the change under review; they still
 run the requirement-specific OpenAI auth suites. `--source-file <captured-guide>`
 applies the same checks offline to reviewed bytes; it does not establish that the
