@@ -125,14 +125,16 @@ resolved credentials changed.
 | `[gateway]`, including `upstream_max_response_bytes`, `upstream_stderr_level` and `upstream_discovery_concurrency` | `[services]` other than `built_in_upstream_apis_enabled` |
 | `[[virtual_servers]]`, loadouts and protected routes not bound to a gateway subset | `[[openapi.specs]]`, `[depot]`, `[artifacts]`, `[tailcat]`, `gateway_import_mode` |
 | `[log].filter`, unless `LABBY_LOG` or `--log` set the filter | Gateway-subset protected routes and the loadouts they mount |
-| `[services].built_in_upstream_apis_enabled` | Keys supplied by the external process environment |
+| `[services].built_in_upstream_apis_enabled` | Credentials overridden by the external process environment |
 
 When a save changes a section that needs a restart, the daemon logs one warning
 naming those sections, and repeats it only when that set changes. Stdio
 upstreams pick up a new `upstream_stderr_level` when the reload restarts them.
-Bearer tokens in `.env` apply on save only when `.env` is file-managed; the
-host service also loads `.env` into its process environment, which stays
-authoritative until restart.
+Bearer and header credentials saved in `.env` reconnect the upstreams that use
+them. That includes the host service, whose unit also loads `.env` through
+`EnvironmentFile=`: a key whose inherited value matches the file at startup
+counts as file-managed. A key set to a different value in the process
+environment is an external override and stays authoritative until restart.
 
 ## Supported Sections
 

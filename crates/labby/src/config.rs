@@ -2996,6 +2996,37 @@ pub(crate) fn remove_dotenv_from_child_environment(command: &mut std::process::C
     }
 }
 
+/// Keys the gateway must keep reading from the process environment rather
+/// than the installation `.env`.
+///
+/// A service manager can pre-load the same `.env` into the process (systemd
+/// `EnvironmentFile=`). A key whose inherited value equals the value in that
+/// file came from the file, so it stays file-managed: a later edit to `.env`
+/// reconnects the upstream on reload without a restart. A key whose inherited
+/// value differs, or that the file does not hold, is a real external override
+/// and stays authoritative until restart.
+#[cfg(feature = "gateway")]
+fn gateway_external_credential_keys(
+    external_keys: &std::collections::BTreeSet<String>,
+    dotenv_paths: &[PathBuf],
+    process_value: impl Fn(&str) -> Option<String>,
+) -> std::collections::BTreeSet<String> {
+    let file_values: BTreeMap<String, String> = dotenv_paths
+        .iter()
+        .filter_map(|path| dotenvy::from_path_iter(path).ok())
+        .flat_map(|entries| entries.filter_map(Result::ok))
+        .collect();
+    external_keys
+        .iter()
+        .filter(|key| {
+            file_values
+                .get(key.as_str())
+                .is_none_or(|file_value| process_value(key).as_ref() != Some(file_value))
+        })
+        .cloned()
+        .collect()
+}
+
 /// Load `.env` files into the process environment.
 ///
 /// Called after `load_toml()` and tracing init. Env vars loaded here
@@ -3009,14 +3040,19 @@ pub fn load_dotenv() -> Result<()> {
             .filter_map(|(key, _)| key.into_string().ok())
             .collect()
     });
+    let dotenv_paths = paths::dotenv_candidates()?;
     #[cfg(feature = "gateway")]
-    labby_gateway::upstream::auth::register_external_environment_keys(external_keys.clone());
+    labby_gateway::upstream::auth::register_external_environment_keys(
+        gateway_external_credential_keys(external_keys, &dotenv_paths, |key| {
+            std::env::var(key).ok()
+        }),
+    );
     #[cfg(not(feature = "gateway"))]
     let _ = external_keys;
     // Candidates are ordered from authoritative installation state to the
     // implicit development fallback. dotenvy preserves values loaded by an
     // earlier candidate. An explicit LABBY_HOME excludes the CWD fallback.
-    for env_path in paths::dotenv_candidates()? {
+    for env_path in dotenv_paths {
         if env_path.exists() {
             dotenvy::from_path(&env_path)
                 .with_context(|| format!("failed to load {}", env_path.display()))?;
@@ -3328,6 +3364,33 @@ oauth = { mode = "authorization_code_pkce", registration = { strategy = "dynamic
 
         std::fs::write(&path, "[external_extension]\nmode = \"custom\"\n").unwrap();
         assert!(load_toml(&[path]).is_ok());
+    }
+
+    #[cfg(feature = "gateway")]
+    #[test]
+    fn service_manager_preloaded_dotenv_keys_stay_file_managed() {
+        let dir = tempfile::tempdir().unwrap();
+        let env_path = dir.path().join(".env");
+        std::fs::write(
+            &env_path,
+            "UPSTREAM_TOKEN=from-file\nOVERRIDDEN_TOKEN=from-file\n",
+        )
+        .unwrap();
+        let external: std::collections::BTreeSet<String> =
+            ["UPSTREAM_TOKEN", "OVERRIDDEN_TOKEN", "ONLY_IN_PROCESS"]
+                .into_iter()
+                .map(str::to_owned)
+                .collect();
+        let process = |key: &str| match key {
+            // What systemd's EnvironmentFile= loaded from the same file.
+            "UPSTREAM_TOKEN" => Some("from-file".to_string()),
+            "OVERRIDDEN_TOKEN" => Some("from-operator".to_string()),
+            "ONLY_IN_PROCESS" => Some("set-by-operator".to_string()),
+            _ => None,
+        };
+        let kept = gateway_external_credential_keys(&external, &[env_path], process);
+        let kept: Vec<&str> = kept.iter().map(String::as_str).collect();
+        assert_eq!(kept, ["ONLY_IN_PROCESS", "OVERRIDDEN_TOKEN"]);
     }
 
     #[test]

@@ -24,7 +24,7 @@ Secrets remain indirect:
 - config and management responses may include `bearer_token_env`
 - token values are never returned
 - token values are never written into TOML
-- saving a changed value in the file-managed `.env` reloads the daemon and reconnects the upstreams that use it; a value from the external process environment needs a restart
+- saving a changed value in `.env` reloads the daemon and reconnects the upstreams that use it, including under the host service's `EnvironmentFile=`; a different value set in the external process environment needs a restart
 - tool exposure filters are stored as names/patterns only; the gateway never rewrites upstream tool payloads
 
 ## Actions
