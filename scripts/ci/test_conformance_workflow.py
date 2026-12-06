@@ -62,18 +62,23 @@ class ConformanceWorkflowTests(unittest.TestCase):
     def test_lifecycle_inputs_route_the_conformance_lane(self) -> None:
         from scripts.ci.changed_paths import classify
         for path in (
-            "crates/labby-browser/src/lib.rs",
-            "crates/labby/src/api/browser_session.rs",
-            "crates/labby-gateway/src/gateway.rs",
             "crates/labby/tests/lifecycle_conformance.rs",
-            "crates/labby/tests/support/conformance_fixture.rs",
+            "crates/labby-model/src/lib.rs",
             "tools/verification/crates/verify-core/src/lib.rs",
             "scripts/ci/validate_conformance_evidence.py",
             ".github/workflows/verification-conformance.yml",
         ):
             with self.subTest(path=path):
                 self.assertTrue(classify("pull_request", [path])["lifecycle_conformance"])
-        self.assertFalse(classify("pull_request", ["docs/README.md"])["lifecycle_conformance"])
+        # Product sources run the lane through `extended` on main and nightly.
+        for path in (
+            "docs/README.md",
+            "crates/labby-browser/src/lib.rs",
+            "crates/labby-gateway/src/gateway.rs",
+        ):
+            with self.subTest(path=path):
+                self.assertFalse(classify("pull_request", [path])["lifecycle_conformance"])
+                self.assertTrue(classify("push", [path])["extended"])
 
     def test_build_is_separate_from_five_minute_execution(self) -> None:
         steps = self.job()["steps"]
