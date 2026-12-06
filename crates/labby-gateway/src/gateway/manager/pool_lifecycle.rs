@@ -275,13 +275,13 @@ impl GatewayManager {
     ) -> Result<GatewayReloadOutcome, ToolError> {
         let manager = self.clone();
         let origin = origin.to_owned();
-        let task = tokio::spawn(async move {
+        let mut task = tokio::spawn(async move {
             let _mutation_guard = manager.acquire_config_mutation().await?;
             manager
                 .reload_with_origin_unlocked_transactional(Some(&origin), None)
                 .await
         });
-        match tokio::time::timeout(wait, task).await {
+        match tokio::time::timeout(wait, &mut task).await {
             Ok(Ok(result)) => result.map(|diff| GatewayReloadOutcome {
                 completed: true,
                 diff: Some(diff),
@@ -290,12 +290,49 @@ impl GatewayManager {
             Ok(Err(join_error)) => Err(ToolError::internal_message(format!(
                 "gateway reload task failed: {join_error}"
             ))),
-            // The spawned task keeps running; it logs its own outcome.
-            Err(_elapsed) => Ok(GatewayReloadOutcome {
-                completed: false,
-                diff: None,
-                note: Some("reload is still reconciling upstreams in the background".to_string()),
-            }),
+            Err(_elapsed) => {
+                // Keep observing the reconcile so a late failure is still logged.
+                tokio::spawn(async move {
+                    match task.await {
+                        Ok(Ok(diff)) => tracing::info!(
+                            surface = "dispatch",
+                            service = "gateway",
+                            action = "gateway.reload",
+                            event = "background.finish",
+                            trigger = "file_change",
+                            tools_changed = diff.tools_changed,
+                            resources_changed = diff.resources_changed,
+                            prompts_changed = diff.prompts_changed,
+                            "backgrounded file-change reload finished"
+                        ),
+                        Ok(Err(error)) => tracing::warn!(
+                            surface = "dispatch",
+                            service = "gateway",
+                            action = "gateway.reload",
+                            event = "background.error",
+                            trigger = "file_change",
+                            error = %error,
+                            "backgrounded file-change reload failed; the running gateway keeps its previous config"
+                        ),
+                        Err(join_error) => tracing::warn!(
+                            surface = "dispatch",
+                            service = "gateway",
+                            action = "gateway.reload",
+                            event = "background.panic",
+                            trigger = "file_change",
+                            error = %join_error,
+                            "backgrounded file-change reload task failed"
+                        ),
+                    }
+                });
+                Ok(GatewayReloadOutcome {
+                    completed: false,
+                    diff: None,
+                    note: Some(
+                        "reload is still reconciling upstreams in the background".to_string(),
+                    ),
+                })
+            }
         }
     }
 

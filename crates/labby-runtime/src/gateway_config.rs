@@ -1376,7 +1376,7 @@ impl UpstreamConfig {
             let canonical =
                 canonicalize_upstream_url(raw).map_err(|_| ConfigError::InvalidUrl {
                     name: self.name.clone(),
-                    url: raw.to_string(),
+                    url: crate::redact::redact_url(raw),
                 })?;
             // Only HTTP(S) and WebSocket upstream URLs are allowed.
             // Other schemes (file://, ftp://, etc.) are rejected at validation time
@@ -1385,7 +1385,7 @@ impl UpstreamConfig {
             if scheme != "http" && scheme != "https" && scheme != "ws" && scheme != "wss" {
                 return Err(ConfigError::InvalidUrl {
                     name: self.name.clone(),
-                    url: raw.to_string(),
+                    url: crate::redact::redact_url(raw),
                 });
             }
         }
@@ -1555,7 +1555,7 @@ impl UpstreamConfig {
         self.url.as_deref().map(|raw| {
             canonicalize_upstream_url(raw).map_err(|_| ConfigError::InvalidUrl {
                 name: self.name.clone(),
-                url: raw.to_string(),
+                url: crate::redact::redact_url(raw),
             })
         })
     }
@@ -1889,7 +1889,8 @@ pub enum ConfigError {
     InvalidUrl {
         /// Upstream name.
         name: String,
-        /// Rejected URL.
+        /// Rejected URL with credentials, query and fragment redacted; this
+        /// error reaches logs and API responses.
         url: String,
     },
     #[error("upstream '{name}' has oauth configured but no url — oauth requires an HTTP url")]
@@ -2639,6 +2640,21 @@ fn normalize_string_list(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn invalid_upstream_url_error_never_carries_its_credentials() {
+        let upstream: UpstreamConfig = toml::from_str(
+            "name = \"leaky\"\nurl = \"ftp://user:hunter2@example.com/mcp?token=abc123\"\n",
+        )
+        .expect("parse upstream");
+        let message = upstream
+            .validate()
+            .expect_err("ftp is not an allowed upstream scheme")
+            .to_string();
+        assert!(message.contains("leaky"), "{message}");
+        assert!(!message.contains("hunter2"), "{message}");
+        assert!(!message.contains("abc123"), "{message}");
+    }
+
     #[test]
     fn ignored_config_keys_names_top_level_settings_written_inside_a_table() {
         let owned = &["upstream_request_timeout_ms", "upstream", "gateway"];
