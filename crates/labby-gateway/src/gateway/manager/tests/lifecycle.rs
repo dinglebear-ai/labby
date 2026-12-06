@@ -1270,7 +1270,12 @@ async fn file_change_reload_applies_a_hand_edit_and_reports_each_clean_apply() {
     cfg.upstream_request_timeout_ms = Some(300_000);
     write_gateway_config(&path, &cfg).expect("rewrite config");
     let outcome = manager
-        .reload_after_file_change("config_watch", Duration::from_secs(20), Vec::new())
+        .reload_after_file_change(
+            "config_watch",
+            Duration::from_secs(20),
+            Vec::new(),
+            Box::new(|_| Ok(())),
+        )
         .await
         .expect("file-change reload");
     assert!(outcome.completed);
@@ -1294,7 +1299,12 @@ async fn file_change_reload_applies_a_hand_edit_and_reports_each_clean_apply() {
     )
     .expect("break config");
     manager
-        .reload_after_file_change("config_watch", Duration::from_secs(20), Vec::new())
+        .reload_after_file_change(
+            "config_watch",
+            Duration::from_secs(20),
+            Vec::new(),
+            Box::new(|_| Ok(())),
+        )
         .await
         .expect_err("a zero timeout must not reload");
     assert_eq!(
@@ -1331,7 +1341,12 @@ async fn file_change_reload_of_an_unchanged_file_keeps_the_live_pool() {
     // What the watcher sees after Labby rewrites config.toml with the same settings.
     write_gateway_config(&path, &cfg).expect("rewrite config");
     manager
-        .reload_after_file_change("config_watch", Duration::from_secs(20), Vec::new())
+        .reload_after_file_change(
+            "config_watch",
+            Duration::from_secs(20),
+            Vec::new(),
+            Box::new(|_| Ok(())),
+        )
         .await
         .expect("file-change reload");
 
@@ -1372,4 +1387,64 @@ fn a_refused_reload_restores_the_previous_pool_defaults() {
     install_max_response_bytes_default(None);
     install_upstream_stderr_level_default(None);
     install_upstream_discovery_concurrency_default(None);
+}
+
+#[tokio::test]
+async fn file_change_reload_applies_only_the_text_the_host_validated() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("config.toml");
+    let mut cfg = GatewayConfig {
+        upstream: vec![fixture_http_upstream("alpha")],
+        ..GatewayConfig::default()
+    };
+    write_gateway_config(&path, &cfg).expect("write config");
+    let store = Arc::new(AppliedCountingStore {
+        path: path.clone(),
+        applied: AtomicUsize::new(0),
+    });
+    let manager =
+        GatewayManager::with_store(path.clone(), GatewayRuntimeHandle::default(), store.clone());
+    manager
+        .reload_with_origin(None, None)
+        .await
+        .expect("first reload");
+    let before = manager
+        .current_pool()
+        .await
+        .expect("pool")
+        .request_timeout();
+
+    // A gateway-valid edit the host refuses (for example alongside a broken
+    // non-gateway section) must not reach the pool.
+    cfg.upstream_request_timeout_ms = Some(300_000);
+    write_gateway_config(&path, &cfg).expect("rewrite config");
+    let seen = Arc::new(std::sync::Mutex::new(String::new()));
+    let seen_by_validator = Arc::clone(&seen);
+    manager
+        .reload_after_file_change(
+            "config_watch",
+            Duration::from_secs(20),
+            Vec::new(),
+            Box::new(move |raw| {
+                *seen_by_validator.lock().expect("seen") = raw.to_owned();
+                Err("mcp.port: invalid type".to_owned())
+            }),
+        )
+        .await
+        .expect_err("a host-refused file must not reload");
+    assert!(
+        seen.lock()
+            .expect("seen")
+            .contains("upstream_request_timeout_ms = 300000"),
+        "the validator sees the file text read under the mutation lock"
+    );
+    assert_eq!(
+        manager
+            .current_pool()
+            .await
+            .expect("pool")
+            .request_timeout(),
+        before
+    );
+    assert_eq!(store.applied.load(Ordering::SeqCst), 1);
 }

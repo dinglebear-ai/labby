@@ -200,7 +200,9 @@ async fn run(
         ));
         // Validate the whole file before every reload, including one started
         // by an `.env` save: the gateway reconcile reads only its own slice, so
-        // it must never pick up a file that failed validation earlier.
+        // it must never pick up a file that failed validation earlier. The
+        // reconcile itself revalidates the exact text it applies, under the
+        // gateway's mutation lock, so a save racing this one cannot slip in.
         let config = match validated_config(&config_path) {
             Ok(config) => config,
             Err(error) => {
@@ -337,7 +339,16 @@ fn secret_env_upstreams_with(
 /// Returns whether the reload applied, or is still applying in the background.
 async fn reload_gateway(manager: &GatewayManager, credentials_changed: Vec<String>) -> bool {
     match manager
-        .reload_after_file_change(ORIGIN, RELOAD_WAIT, credentials_changed)
+        .reload_after_file_change(
+            ORIGIN,
+            RELOAD_WAIT,
+            credentials_changed,
+            Box::new(|raw| {
+                crate::config::parse_snapshot(raw)
+                    .map(drop)
+                    .map_err(|error| format!("config.toml is invalid: {error:#}"))
+            }),
+        )
         .await
     {
         Ok(outcome) => {

@@ -9,7 +9,7 @@ use futures::StreamExt as _;
 
 use tokio::time::Instant;
 
-use crate::gateway::config::load_gateway_config;
+use crate::gateway::config::{load_gateway_config, parse_gateway_config};
 use crate::gateway::protected_routes::ProtectedRouteIndex;
 use crate::gateway::runtime::runtime_origin_tag;
 use crate::gateway::service_registry::GatewayServiceRegistry;
@@ -278,11 +278,36 @@ impl GatewayManager {
         origin: &str,
         wait: std::time::Duration,
         credentials_changed: Vec<String>,
+        validate: FileChangeValidator,
     ) -> Result<GatewayReloadOutcome, ToolError> {
         let manager = self.clone();
         let origin = origin.to_owned();
         let mut task = tokio::spawn(async move {
             let _mutation_guard = manager.acquire_config_mutation().await?;
+            // Read the file once under the mutation lock, and reconcile exactly
+            // the bytes the host validated. A save that lands while this waits
+            // for the lock is therefore never applied unvalidated; its own
+            // watcher event validates and applies it next.
+            let path = manager.path.clone();
+            let snapshot = tokio::task::spawn_blocking(move || {
+                let raw = match std::fs::read_to_string(&path) {
+                    Ok(raw) => raw,
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
+                    Err(error) => {
+                        return Err(ToolError::internal_message(format!(
+                            "failed to read {}: {error}",
+                            path.display()
+                        )));
+                    }
+                };
+                validate(&raw).map_err(|message| ToolError::Sdk {
+                    sdk_kind: "invalid_param".to_string(),
+                    message,
+                })?;
+                Ok(raw)
+            })
+            .await
+            .map_err(|e| ToolError::internal_message(format!("config read task failed: {e}")))??;
             // Secret stdio env values carry no retained-task authority digest,
             // so a changed value revokes the tasks of the upstreams that use
             // it, exactly as a managed credential write does. The value on disk
@@ -295,7 +320,13 @@ impl GatewayManager {
                     .map_err(ToolError::internal_message)?;
             }
             let result = manager
-                .reload_with_credentials_changed(Some(&origin), None, &credentials_changed)
+                .reload_with_origin_unlocked_mode(
+                    Some(&origin),
+                    None,
+                    true,
+                    &credentials_changed,
+                    Some(snapshot),
+                )
                 .await;
             if revoking && let Some(pool) = manager.current_pool_sync() {
                 pool.complete_task_config_revocation()
@@ -364,7 +395,7 @@ impl GatewayManager {
         origin: Option<&str>,
         owner: Option<UpstreamRuntimeOwner>,
     ) -> Result<GatewayCatalogDiff, ToolError> {
-        self.reload_with_origin_unlocked_mode(origin, owner, false, &[])
+        self.reload_with_origin_unlocked_mode(origin, owner, false, &[], None)
             .await
     }
 
@@ -377,7 +408,7 @@ impl GatewayManager {
         origin: Option<&str>,
         owner: Option<UpstreamRuntimeOwner>,
     ) -> Result<GatewayCatalogDiff, ToolError> {
-        self.reload_with_origin_unlocked_mode(origin, owner, true, &[])
+        self.reload_with_origin_unlocked_mode(origin, owner, true, &[], None)
             .await
     }
 
@@ -392,7 +423,7 @@ impl GatewayManager {
                 .reload_with_origin_unlocked_transactional(origin, owner)
                 .await;
         }
-        self.reload_with_origin_unlocked_mode(origin, owner, true, upstreams)
+        self.reload_with_origin_unlocked_mode(origin, owner, true, upstreams, None)
             .await
     }
 
@@ -402,6 +433,7 @@ impl GatewayManager {
         owner: Option<UpstreamRuntimeOwner>,
         allow_in_place_selective: bool,
         credentials_changed: &[String],
+        snapshot: Option<String>,
     ) -> Result<GatewayCatalogDiff, ToolError> {
         // The inner reload publishes the pool-wide defaults read outside
         // `GatewayConfig` before its fallible steps. A refused reload keeps the
@@ -413,6 +445,7 @@ impl GatewayManager {
                 owner,
                 allow_in_place_selective,
                 credentials_changed,
+                snapshot,
             )
             .await
         {
@@ -445,6 +478,7 @@ impl GatewayManager {
         owner: Option<UpstreamRuntimeOwner>,
         allow_in_place_selective: bool,
         credentials_changed: &[String],
+        snapshot: Option<String>,
     ) -> Result<GatewayCatalogDiff, ToolError> {
         let started = Instant::now();
         tracing::info!(
@@ -457,7 +491,10 @@ impl GatewayManager {
         );
         let path = self.path.clone();
         let cfg = tokio::task::spawn_blocking(move || {
-            let cfg = load_gateway_config(&path)?;
+            let cfg = match snapshot {
+                Some(raw) => parse_gateway_config(&raw, &path)?,
+                None => load_gateway_config(&path)?,
+            };
             // A key the gateway slice does not read (often a top-level setting
             // written under `[gateway]` or an `[[upstream]]`) would otherwise
             // vanish without a trace on every reload.
@@ -1261,6 +1298,10 @@ impl ReconcileCatalogObservation {
 }
 
 /// Pool-wide defaults that a reload publishes outside `GatewayConfig`.
+/// Host validation of the exact `config.toml` text a file-change reload
+/// applies. An `Err` refuses the reload and names the problem.
+pub type FileChangeValidator = Box<dyn FnOnce(&str) -> Result<(), String> + Send>;
+
 pub(super) struct PublishedPoolDefaults {
     max_response_bytes: Option<usize>,
     stderr_level: Option<String>,
