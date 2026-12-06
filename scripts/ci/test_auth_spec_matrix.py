@@ -25,8 +25,14 @@ class AuthSpecificationMatrixTests(unittest.TestCase):
             "source_sha256": hashlib.sha256(source).hexdigest(),
             "requirements": [{"id": "fixture", "source_excerpt": "reviewed clause"}],
         }
-        refresh_openai_auth_denominator.check_source(source, matrix)
-        with self.assertRaisesRegex(SystemExit, "guide drifted"):
+        self.assertTrue(refresh_openai_auth_denominator.check_source(source, matrix))
+        # Digest-only drift (an added example, same clauses) warns, not fails.
+        with redirect_stdout(io.StringIO()) as out:
+            self.assertFalse(
+                refresh_openai_auth_denominator.check_source(b"new example\nreviewed clause", matrix)
+            )
+        self.assertIn("guide drifted", out.getvalue())
+        with self.assertRaisesRegex(SystemExit, "clause excerpt missing: fixture"):
             refresh_openai_auth_denominator.check_source(b"unreviewed", matrix)
         matrix["requirements"][0]["source_excerpt"] = "missing clause"
         with self.assertRaisesRegex(SystemExit, "clause excerpt missing: fixture"):
