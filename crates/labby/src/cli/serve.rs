@@ -393,11 +393,12 @@ fn bootstrap_skill_library(
     let manager = first_party_generation_manager();
     let projection: Arc<dyn GenerationProjection<crate::skills::registry::FirstPartyGeneration>> =
         Arc::new(ArtifactFirstPartyProjection::default());
-    let candidate = projection
-        .prepare(&store, &snapshot, None)
-        .context("build persisted Skill Library generation")?;
     let coordinator = Arc::new(manager.activation_coordinator(snapshot.version));
-    coordinator.reconcile(candidate, snapshot.version);
+    coordinator
+        .reconcile_prepared(snapshot.version, || {
+            projection.prepare(&store, &snapshot, None)
+        })
+        .context("build persisted Skill Library generation")?;
     tracing::info!(
         subsystem = "startup",
         phase = "artifacts.ready",
@@ -851,9 +852,7 @@ async fn run_server(
         crate::skills::watch::spawn(move || {
             crate::mcp::catalog_coalesce::schedule_catalog_notification(
                 &peers,
-                crate::mcp::catalog_notifications::CatalogNotificationChanges::new(
-                    false, true, false,
-                ),
+                crate::mcp::catalog_notifications::CatalogNotificationChanges::skills_resources(),
                 labby_runtime::catalog_notify::SOURCE_SKILLS_DIRECTORY,
             );
         });

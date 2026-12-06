@@ -205,8 +205,10 @@ and active Artifact Skills. Artifact activations and directory rescans share one
 transaction lock. An activation prepared before a rescan is refused before its
 durable commit with a stale-version conflict, so the caller re-lists and retries
 against limits and names that include the new directory Skills. Startup and
-replay reconciliation rebase onto the latest scan instead, so neither writer can
-undo the other. A watcher that starts also rescans once, to pick up changes made
+replay reconciliation build their candidate while holding that lock, so they
+are always checked against the current directory Skills. Neither writer can
+undo the other. The `resources/list_changed` for a directory change goes only to
+clients whose route exposes skills. A watcher that starts also rescans once, to pick up changes made
 since the startup scan.
 Idempotent receipt replay returns the terminal outcome without applying a second
 mutation. A configured but unavailable Depot or repository source cannot prevent

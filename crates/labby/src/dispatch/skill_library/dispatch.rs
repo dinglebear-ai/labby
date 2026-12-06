@@ -390,8 +390,9 @@ impl<G: Send + Sync + 'static> SkillLibraryService<G> {
                 .run("skill_library_reconcile_replay", move || {
                     let snapshot = store.library_snapshot()?;
                     if snapshot.version == committed {
-                        let generation = projection.prepare(&store, &snapshot, None)?;
-                        publication.reconcile(generation, committed);
+                        publication.reconcile_prepared(committed, || {
+                            projection.prepare(&store, &snapshot, None)
+                        })?;
                     }
                     Ok::<_, ArtifactError>(())
                 })
@@ -2128,21 +2129,60 @@ impl<G> ActivationCoordinator<G> {
     }
 
     /// Publish a candidate rebuilt from the durable library snapshot.
+    ///
+    /// Refuses (returns `false`) a candidate the admission check rejects as
+    /// stale; use [`Self::reconcile_prepared`] to build it under the lock.
+    #[cfg(test)]
     pub(crate) fn reconcile(&self, candidate: Arc<G>, library_version: u64) -> bool {
+        self.reconcile_prepared(library_version, || {
+            Ok::<_, std::convert::Infallible>(candidate)
+        })
+        .unwrap_or(false)
+    }
+
+    /// Build a candidate from the durable library snapshot and publish it,
+    /// both under the activation lock.
+    ///
+    /// Holding the lock while preparing means no other writer of the shared
+    /// cell (the skills directory rescan) can move the state the candidate is
+    /// built from, so its admission limits and name checks still hold when it
+    /// is published. Returns `Ok(false)` when the library moved on or the
+    /// candidate is not admissible.
+    pub(crate) fn reconcile_prepared<E>(
+        &self,
+        library_version: u64,
+        prepare: impl FnOnce() -> Result<Arc<G>, E>,
+    ) -> Result<bool, E> {
         let _activation = self
             .activation
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let current =
+            |versions: &PublicationVersions| library_version == versions.committed_library_version;
+        if !current(
+            &self
+                .versions
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        ) {
+            return Ok(false);
+        }
+        let candidate = prepare()?;
+        if let Some(admit) = &self.admit
+            && !admit(&candidate)
+        {
+            return Ok(false);
+        }
         let mut versions = self
             .versions
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if library_version != versions.committed_library_version {
-            return false;
+        if !current(&versions) {
+            return Ok(false);
         }
         self.publish(candidate);
         versions.library_version = library_version;
-        true
+        Ok(true)
     }
 }
 

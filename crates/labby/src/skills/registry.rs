@@ -1965,8 +1965,20 @@ mod tests {
         // caller re-prepares against the new scan.
         assert!(!coordinator.admits(&stale));
         assert!(coordinator.admits(&with_artifact(&manager.generation(), "from-library")));
-        // Startup/replay reconciliation still rebases rather than refusing.
-        assert!(coordinator.reconcile(stale, 0));
+        // Repair/startup reconciliation refuses it too, and rebuilds under
+        // the lock instead, so its limits and names are checked against the
+        // current directory skills.
+        assert!(!coordinator.reconcile(Arc::clone(&stale), 0));
+        assert!(
+            coordinator
+                .reconcile_prepared(0, || {
+                    Ok::<_, std::convert::Infallible>(with_artifact(
+                        &manager.generation(),
+                        "from-library",
+                    ))
+                })
+                .unwrap()
+        );
         let generation = manager.generation();
         assert!(names(&generation).contains(&"skill://labby/from-disk/SKILL.md".to_owned()));
         assert!(names(&generation).contains(&"skill://labby/from-library/SKILL.md".to_owned()));
@@ -2006,14 +2018,15 @@ mod tests {
             temp.path().to_path_buf(),
             GenerationLimits::default(),
         );
-        let coordinator = manager.activation_coordinator(0);
         let stale = with_artifact(&manager.generation(), "contested");
         write_skill(temp.path(), "contested", "directory");
         assert!(matches!(
             manager.rescan_local_skills(),
             LocalRescanOutcome::Published { .. }
         ));
-        assert!(coordinator.reconcile(stale, 0));
+        // The coordinator refuses stale candidates before this point; the
+        // publisher's rebase is the backstop if one ever reaches it.
+        manager.local.publish(stale);
         let generation = manager.generation();
         let manifest = "skill://labby/contested/SKILL.md";
         let entry = generation.providers.find(manifest).unwrap();
