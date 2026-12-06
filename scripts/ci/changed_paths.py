@@ -144,58 +144,44 @@ def is_rust_feature_input(path: str) -> bool:
 
 
 def is_codemode_input(path: str) -> bool:
-    lowered = path.lower()
-    return (
-        starts(path, "crates/labby-codemode/", "crates/labby/src/cli/gateway/code.rs")
-        or (starts(path, "crates/") and ("codemode" in lowered or "code_mode" in lowered))
-        or path in TOOLCHAIN_INPUTS
-        or path in {"Cargo.toml", "crates/labby/Cargo.toml", "crates/labby-codemode/Cargo.toml"}
+    """The runner kernel and its CLI host. Product sources that merely touch
+    Code Mode run the smoke on main pushes and nightly (`extended`); the
+    `codemode_qualification` target already runs in the `test` shards."""
+    return starts(
+        path,
+        "crates/labby-codemode/",
+        "crates/labby/src/cli/gateway/code.rs",
     )
 
 
 def is_mcp_conformance_input(path: str) -> bool:
-    """Protocol, authentication, and transport surfaces the dated MCP and auth
-    conformance lanes exercise, plus their pinned evidence inputs."""
+    """Pinned evidence, denominators, and harness scripts of the dated MCP and
+    auth conformance lanes. Product surfaces (MCP handlers, auth, transport,
+    upstream) run both lanes on main pushes and nightly (`extended`); their
+    unit and integration tests already run in the `test` shards."""
     return (
         is_auth_conformance_input(path)
         or is_skills_conformance_input(path)
         or starts(
             path,
-            "crates/labby/src/mcp/",
-            "crates/labby/src/mcp.rs",
-            "crates/labby/src/api/",
-            "crates/labby/src/api.rs",
-            "crates/labby/src/cli/serve",
-            "crates/labby-auth/",
-            "crates/labby-runtime/",
-            "crates/labby-gateway/src/upstream/",
-            "crates/labby-gateway/src/upstream.rs",
             "tools/verification/conformance/",
             "scripts/ci/mcp",
             "scripts/ci/test_mcp_",
             "scripts/ci/openai-auth",
         )
-        or (starts(path, "crates/labby/tests/") and any(word in path for word in ("mcp", "oauth", "auth", "skills")))
-        or path in TOOLCHAIN_INPUTS
-        or path in {"Cargo.toml", "crates/labby/Cargo.toml"}
     )
 
 
 def is_lifecycle_conformance_input(path: str) -> bool:
-    """The browser-bridge request lifecycle, the HTTP/WebSocket server that
-    hosts it, the gateway, and the verification model that replays it."""
+    """The lifecycle conformance harness, its evidence validators, and the
+    verification model that replays captured incidents. Product sources run
+    the lane on main pushes and nightly (`extended`); the
+    `lifecycle_conformance` target itself already runs in the `test` shards."""
     return (
         starts(
             path,
-            "crates/labby-browser/",
-            "crates/labby-gateway/",
             "crates/labby-model/",
-            "crates/labby/src/api/",
-            "crates/labby/src/api.rs",
-            "crates/labby/src/dispatch/browser",
-            "crates/labby/src/cli/serve",
             "crates/labby/tests/lifecycle_conformance.rs",
-            "crates/labby/tests/support/",
             "scripts/ci/validate_conformance_evidence.py",
             "scripts/ci/validate_incident_evidence.py",
             "scripts/ci/test_conformance_workflow.py",
@@ -206,8 +192,6 @@ def is_lifecycle_conformance_input(path: str) -> bool:
         # conformance evidence under tools/verification/conformance/ is not
         # an input of this lane.
         or (starts(path, "tools/verification/") and not starts(path, "tools/verification/conformance/"))
-        or path in TOOLCHAIN_INPUTS
-        or path in {"Cargo.toml", "crates/labby/Cargo.toml"}
     )
 
 
