@@ -283,9 +283,26 @@ impl GatewayManager {
         let origin = origin.to_owned();
         let mut task = tokio::spawn(async move {
             let _mutation_guard = manager.acquire_config_mutation().await?;
-            manager
+            // Secret stdio env values carry no retained-task authority digest,
+            // so a changed value revokes the tasks of the upstreams that use
+            // it, exactly as a managed credential write does. The value on disk
+            // has already changed, so the revocation completes even if the
+            // reconcile fails.
+            let revoking = !credentials_changed.is_empty();
+            if revoking && let Some(pool) = manager.current_pool_sync() {
+                pool.prepare_task_config_revocation(credentials_changed.clone())
+                    .await
+                    .map_err(ToolError::internal_message)?;
+            }
+            let result = manager
                 .reload_with_credentials_changed(Some(&origin), None, &credentials_changed)
-                .await
+                .await;
+            if revoking && let Some(pool) = manager.current_pool_sync() {
+                pool.complete_task_config_revocation()
+                    .await
+                    .map_err(ToolError::internal_message)?;
+            }
+            result
         });
         match tokio::time::timeout(wait, &mut task).await {
             Ok(Ok(result)) => result.map(|diff| GatewayReloadOutcome {

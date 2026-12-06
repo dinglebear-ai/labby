@@ -149,6 +149,9 @@ struct WatchState {
     startup: toml::Table,
     /// Restart-bound sections reported by the previous change.
     reported: BTreeSet<String>,
+    /// Upstreams whose `secret_env` value changed and that no reload has
+    /// reconnected yet, kept across refused or failed reloads.
+    pending_credentials: BTreeSet<String>,
 }
 
 impl WatchState {
@@ -163,6 +166,7 @@ impl WatchState {
             last_seen: (config, std::fs::read(env_path).ok()),
             startup,
             reported: BTreeSet::new(),
+            pending_credentials: BTreeSet::new(),
         }
     }
 }
@@ -188,6 +192,12 @@ async fn run(
         let changed_env_keys =
             changed_dotenv_keys(state.last_seen.1.as_deref(), current.1.as_deref());
         state.last_seen = current;
+        // Resolve against the running config now, so a rotation saved while
+        // config.toml is invalid is still applied once the file is fixed.
+        state.pending_credentials.extend(secret_env_upstreams(
+            &manager.current_config().await,
+            &changed_env_keys,
+        ));
         // Validate the whole file before every reload, including one started
         // by an `.env` save: the gateway reconcile reads only its own slice, so
         // it must never pick up a file that failed validation earlier.
@@ -206,9 +216,10 @@ async fn run(
         if config_changed {
             apply_host_sections(&config, &mut state);
         }
-        let credentials_changed =
-            secret_env_upstreams(&manager.current_config().await, &changed_env_keys);
-        reload_gateway(&manager, credentials_changed).await;
+        let credentials_changed = state.pending_credentials.iter().cloned().collect();
+        if reload_gateway(&manager, credentials_changed).await {
+            state.pending_credentials.clear();
+        }
     }
 }
 
@@ -309,24 +320,31 @@ fn secret_env_upstreams(config: &GatewayConfig, changed_keys: &BTreeSet<String>)
         .collect()
 }
 
-async fn reload_gateway(manager: &GatewayManager, credentials_changed: Vec<String>) {
+/// Returns whether the reload applied, or is still applying in the background.
+async fn reload_gateway(manager: &GatewayManager, credentials_changed: Vec<String>) -> bool {
     match manager
         .reload_after_file_change(ORIGIN, RELOAD_WAIT, credentials_changed)
         .await
     {
-        Ok(outcome) => tracing::info!(
-            surface = "cli",
-            action = "config.watch",
-            completed = outcome.completed,
-            tools_changed = outcome.diff.as_ref().is_some_and(|diff| diff.tools_changed),
-            "config.toml change reloaded the gateway"
-        ),
-        Err(error) => tracing::warn!(
-            surface = "cli",
-            action = "config.watch",
-            error = %error,
-            "config.toml change was not applied; the running gateway keeps its previous config"
-        ),
+        Ok(outcome) => {
+            tracing::info!(
+                surface = "cli",
+                action = "config.watch",
+                completed = outcome.completed,
+                tools_changed = outcome.diff.as_ref().is_some_and(|diff| diff.tools_changed),
+                "config.toml change reloaded the gateway"
+            );
+            true
+        }
+        Err(error) => {
+            tracing::warn!(
+                surface = "cli",
+                action = "config.watch",
+                error = %error,
+                "config.toml change was not applied; the running gateway keeps its previous config"
+            );
+            false
+        }
     }
 }
 
