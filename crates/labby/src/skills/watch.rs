@@ -1,8 +1,7 @@
 //! Pick up operator skills saved under `$LABBY_HOME/skills` without a restart.
 //!
-//! The watcher observes the skills directory recursively. While the directory
-//! does not exist it watches `$LABBY_HOME` instead, so creating `skills/` and
-//! dropping a skill into it is seen too. Bursts of events are coalesced into one
+//! The watcher observes the skills directory recursively, plus `$LABBY_HOME`
+//! itself, so creating, removing, or replacing `skills/` is seen too. Bursts of events are coalesced into one
 //! rescan. A rescan that finds the same skills publishes nothing; one that finds
 //! a change publishes a new first-party generation through the same lock as
 //! Artifact activations and then calls `on_change`, which tells connected MCP
@@ -82,15 +81,6 @@ mod imp {
     use notify::{EventKind, RecursiveMode, Watcher as _};
     use tokio::sync::mpsc;
 
-    /// Which directory the OS watcher is attached to.
-    #[derive(Clone, Copy, PartialEq, Eq)]
-    enum Target {
-        /// `$LABBY_HOME`, waiting for `skills/` to appear.
-        Home,
-        /// `$LABBY_HOME/skills`, recursively.
-        Root,
-    }
-
     pub(super) fn spawn(home: PathBuf, root: PathBuf, on_change: Box<dyn Fn() + Send + Sync>) {
         let (tx, mut rx) = mpsc::channel::<()>(1);
         let filter_root = root.clone();
@@ -116,11 +106,19 @@ mod imp {
                 return;
             }
         };
-        let mut target = None;
-        attach(&mut watcher, &mut target, &home, &root);
-        if target.is_none() {
+        // The home watch stays for the life of the process: it is what sees
+        // `skills/` itself being created, removed, or replaced.
+        if let Err(error) = watcher.watch(&home, RecursiveMode::NonRecursive) {
+            tracing::warn!(
+                subsystem = "skills",
+                action = "skills.watch",
+                path = %home.display(),
+                error = %error,
+                "skills directory watcher could not attach; new skills load after a restart"
+            );
             return;
         }
+        let mut root_watched = attach_root(&mut watcher, false, &root);
         tracing::info!(
             subsystem = "skills",
             action = "skills.watch",
@@ -132,58 +130,41 @@ mod imp {
                 // Wait for the burst to settle: an editor save or a copied
                 // skill directory arrives as many events.
                 while tokio::time::timeout(DEBOUNCE, rx.recv()).await == Ok(Some(())) {}
-                attach(&mut watcher, &mut target, &home, &root);
+                root_watched = attach_root(&mut watcher, root_watched, &root);
                 rescan(on_change.as_ref()).await;
             }
         });
     }
 
-    /// Point the watcher at the skills directory when it exists, else at home.
-    fn attach(
+    /// (Re)attach the recursive watch on the skills directory.
+    ///
+    /// Always detaches first: if the directory was deleted and recreated
+    /// within one burst, the old watch is gone even though the path is a
+    /// directory again, and only a fresh watch sees later changes. Returns
+    /// whether a watch is now attached.
+    fn attach_root(
         watcher: &mut notify::RecommendedWatcher,
-        target: &mut Option<Target>,
-        home: &PathBuf,
+        watched: bool,
         root: &PathBuf,
-    ) {
-        let wanted = if root.is_dir() {
-            Target::Root
-        } else {
-            Target::Home
-        };
-        if *target == Some(wanted) {
-            return;
+    ) -> bool {
+        if watched {
+            // Usually fails only because the directory, and its watch, are gone.
+            let _detached = watcher.unwatch(root);
         }
-        let previous = match *target {
-            Some(Target::Root) => Some(root),
-            Some(Target::Home) => Some(home),
-            None => None,
-        };
-        if let Some(previous) = previous
-            && let Err(error) = watcher.unwatch(previous)
-        {
-            // The directory is usually already gone, which drops its watch.
-            tracing::debug!(
-                subsystem = "skills",
-                action = "skills.watch",
-                error = %error,
-                "skills directory watcher could not detach"
-            );
+        if !root.is_dir() {
+            return false;
         }
-        let attached = match wanted {
-            Target::Root => watcher.watch(root, RecursiveMode::Recursive),
-            Target::Home => watcher.watch(home, RecursiveMode::NonRecursive),
-        };
-        match attached {
-            Ok(()) => *target = Some(wanted),
+        match watcher.watch(root, RecursiveMode::Recursive) {
+            Ok(()) => true,
             Err(error) => {
                 tracing::warn!(
                     subsystem = "skills",
                     action = "skills.watch",
                     path = %root.display(),
                     error = %error,
-                    "skills directory watcher could not attach; new skills load after a restart"
+                    "skills directory watch could not attach; retrying on the next change"
                 );
-                *target = None;
+                false
             }
         }
     }

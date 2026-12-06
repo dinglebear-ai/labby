@@ -309,6 +309,25 @@ impl FirstPartySkillProviders {
         !self.artifact_access.is_empty()
     }
 
+    /// The same bundled and directory skills without those whose manifest URI
+    /// is in `excluded`. Only meaningful on a snapshot with no Artifact skills.
+    pub(crate) fn without_operator_skills(
+        &self,
+        excluded: &std::collections::BTreeSet<String>,
+    ) -> Self {
+        let operator_local = SnapshotSkillProvider {
+            id: self.operator_local.id.clone(),
+            skills: self
+                .operator_local
+                .skills
+                .iter()
+                .filter(|(manifest, _)| !excluded.contains(*manifest))
+                .map(|(manifest, skill)| (manifest.clone(), skill.clone()))
+                .collect(),
+        };
+        Self::from_providers(self.bundled.clone(), operator_local)
+    }
+
     /// The active Artifact skills in this snapshot, with the access policy each
     /// was admitted under, in the shape [`Self::with_artifact_skills`] takes.
     pub(crate) fn artifact_skills(&self) -> Vec<(local::LocalSkill, ArtifactSkillAccess)> {

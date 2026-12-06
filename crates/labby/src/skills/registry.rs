@@ -13,9 +13,9 @@ use std::time::Instant;
 
 use arc_swap::ArcSwap;
 use labby_runtime::artifacts::{ArtifactError, ArtifactStore, LibraryMutation, LibrarySnapshot};
-use labby_runtime::skills::ResourceDigest;
 #[cfg(test)]
 use labby_runtime::skills::limits;
+use labby_runtime::skills::{ResourceDigest, SkillProviderKind};
 
 pub(crate) use super::admission::AdmissionLimits as GenerationLimits;
 use super::admission::AdmissionTotals;
@@ -795,16 +795,52 @@ fn rebase_onto_layer(
     if generation.local_epoch == layer.epoch {
         return generation;
     }
+    let mut rejected = layer.rejected.clone();
     let providers = if generation.providers.has_artifact_skills() {
-        layer
+        let artifacts = generation.providers.artifact_skills();
+        // The candidate's Artifact set was admitted (and may already be
+        // committed) against an older scan, so a directory skill that has since
+        // taken one of its names must yield: an Artifact is never displaced by
+        // a directory entry, and merging both under one URI would serve one
+        // skill's bytes under the other's digest.
+        let artifact_manifests = artifacts
+            .iter()
+            .map(|(skill, _)| skill.entry.uri.clone())
+            .collect::<std::collections::BTreeSet<_>>();
+        let shadowed = layer
             .providers
-            .with_artifact_skills(generation.providers.artifact_skills())
+            .discover()
+            .iter()
+            .filter(|entry| {
+                *entry.descriptor().id.provider().kind() == SkillProviderKind::OperatorLocal
+                    && artifact_manifests.contains(entry.descriptor().id.source_id())
+            })
+            .map(|entry| entry.descriptor().id.source_id().to_owned())
+            .collect::<std::collections::BTreeSet<_>>();
+        let base = if shadowed.is_empty() {
+            std::borrow::Cow::Borrowed(&layer.providers)
+        } else {
+            for manifest in &shadowed {
+                tracing::warn!(
+                    skill = %manifest,
+                    "a skills directory entry has the same name as an active Artifact skill — keeping the Artifact"
+                );
+                let rejection = LocalSkillRejection {
+                    skill: manifest.clone(),
+                    reason: "active_skill_collision".into(),
+                };
+                if !rejected.contains(&rejection) {
+                    rejected.push(rejection);
+                }
+            }
+            std::borrow::Cow::Owned(layer.providers.without_operator_skills(&shadowed))
+        };
+        base.with_artifact_skills(artifacts)
     } else {
         layer.providers.clone()
     };
     let (_, bytes, _, resources) = providers.admission_totals();
     let digest = listing_digest(&providers).unwrap_or_else(|| layer.digest.clone());
-    let rejected = layer.rejected.clone();
     Arc::new(FirstPartyGeneration {
         id: generation.id,
         digest,
@@ -1933,5 +1969,45 @@ mod tests {
             LocalRescanOutcome::Rejected(RefreshRejection::Limit { .. })
         ));
         assert!(Arc::ptr_eq(&live, &manager.generation()));
+    }
+
+    #[test]
+    fn stale_activation_keeps_its_artifact_over_a_newer_same_name_directory_skill() {
+        let temp = tempfile::tempdir().unwrap();
+        let manager = FirstPartyGenerationManager::new(
+            temp.path().to_path_buf(),
+            GenerationLimits::default(),
+        );
+        let coordinator = manager.activation_coordinator(0);
+        let stale = with_artifact(&manager.generation(), "contested");
+        write_skill(temp.path(), "contested", "directory");
+        assert!(matches!(
+            manager.rescan_local_skills(),
+            LocalRescanOutcome::Published { .. }
+        ));
+        assert!(coordinator.reconcile(stale, 0));
+        let generation = manager.generation();
+        let manifest = "skill://labby/contested/SKILL.md";
+        let entry = generation.providers.find(manifest).unwrap();
+        assert!(generation.providers.artifact_access(manifest).is_some());
+        let body = futures::executor::block_on(generation.providers.read(entry, manifest, 1 << 20))
+            .unwrap();
+        let text = String::from_utf8(body.bytes.clone()).unwrap();
+        assert!(text.contains("description: artifact"), "served {text}");
+        let listed = entry
+            .resources()
+            .find(|resource| resource.source_id == manifest)
+            .unwrap()
+            .digest;
+        assert_eq!(listed, ResourceDigest::of_bytes(&body.bytes).to_wire());
+        assert_eq!(
+            generation
+                .providers
+                .discover()
+                .iter()
+                .filter(|entry| entry.descriptor().id.source_id() == manifest)
+                .count(),
+            1
+        );
     }
 }
