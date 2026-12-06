@@ -1270,7 +1270,7 @@ async fn file_change_reload_applies_a_hand_edit_and_reports_each_clean_apply() {
     cfg.upstream_request_timeout_ms = Some(300_000);
     write_gateway_config(&path, &cfg).expect("rewrite config");
     let outcome = manager
-        .reload_after_file_change("config_watch", Duration::from_secs(20))
+        .reload_after_file_change("config_watch", Duration::from_secs(20), Vec::new())
         .await
         .expect("file-change reload");
     assert!(outcome.completed);
@@ -1294,7 +1294,7 @@ async fn file_change_reload_applies_a_hand_edit_and_reports_each_clean_apply() {
     )
     .expect("break config");
     manager
-        .reload_after_file_change("config_watch", Duration::from_secs(20))
+        .reload_after_file_change("config_watch", Duration::from_secs(20), Vec::new())
         .await
         .expect_err("a zero timeout must not reload");
     assert_eq!(
@@ -1331,7 +1331,7 @@ async fn file_change_reload_of_an_unchanged_file_keeps_the_live_pool() {
     // What the watcher sees after Labby rewrites config.toml with the same settings.
     write_gateway_config(&path, &cfg).expect("rewrite config");
     manager
-        .reload_after_file_change("config_watch", Duration::from_secs(20))
+        .reload_after_file_change("config_watch", Duration::from_secs(20), Vec::new())
         .await
         .expect("file-change reload");
 

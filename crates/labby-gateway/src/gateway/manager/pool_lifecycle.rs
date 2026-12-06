@@ -268,17 +268,23 @@ impl GatewayManager {
     /// configuration or resolved bearer credential actually changed, so the
     /// watcher firing on Labby's own config writes is a cheap no-op. The
     /// reconcile runs in an owned task like [`Self::reload_with_origin_detached`].
+    ///
+    /// `credentials_changed` names upstreams whose credential values changed
+    /// in a way the pool cannot observe by itself, such as a stdio
+    /// `secret_env` value; they are reconnected even when their TOML is
+    /// unchanged.
     pub async fn reload_after_file_change(
         &self,
         origin: &str,
         wait: std::time::Duration,
+        credentials_changed: Vec<String>,
     ) -> Result<GatewayReloadOutcome, ToolError> {
         let manager = self.clone();
         let origin = origin.to_owned();
         let mut task = tokio::spawn(async move {
             let _mutation_guard = manager.acquire_config_mutation().await?;
             manager
-                .reload_with_origin_unlocked_transactional(Some(&origin), None)
+                .reload_with_credentials_changed(Some(&origin), None, &credentials_changed)
                 .await
         });
         match tokio::time::timeout(wait, &mut task).await {

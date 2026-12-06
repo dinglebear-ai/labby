@@ -130,8 +130,8 @@ resolved credentials changed.
 When a save changes a section that needs a restart, the daemon logs one warning
 naming those sections, and repeats it only when that set changes. Stdio
 upstreams pick up a new `upstream_stderr_level` when the reload restarts them.
-Bearer and header credentials saved in `.env` reconnect the upstreams that use
-them. That includes the host service, whose unit also loads `.env` through
+Bearer, header and stdio `secret_env` credentials saved in `.env` reconnect
+the upstreams that use them; a stdio child restarts with the new value. That includes the host service, whose unit also loads `.env` through
 `EnvironmentFile=`: a key whose inherited value matches the file at startup
 counts as file-managed. A key set to a different value in the process
 environment is an external override and stays authoritative until restart.

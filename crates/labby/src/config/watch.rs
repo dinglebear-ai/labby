@@ -24,6 +24,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use labby_gateway::gateway::manager::GatewayManager;
+use labby_runtime::gateway_config::GatewayConfig;
 use notify::{EventKind, RecursiveMode, Watcher as _};
 use tokio::sync::mpsc;
 
@@ -184,6 +185,8 @@ async fn run(
             continue;
         }
         let config_changed = current.0 != state.last_seen.0;
+        let changed_env_keys =
+            changed_dotenv_keys(state.last_seen.1.as_deref(), current.1.as_deref());
         state.last_seen = current;
         // Validate the whole file before every reload, including one started
         // by an `.env` save: the gateway reconcile reads only its own slice, so
@@ -203,7 +206,9 @@ async fn run(
         if config_changed {
             apply_host_sections(&config, &mut state);
         }
-        reload_gateway(&manager).await;
+        let credentials_changed =
+            secret_env_upstreams(&manager.current_config().await, &changed_env_keys);
+        reload_gateway(&manager, credentials_changed).await;
     }
 }
 
@@ -259,8 +264,56 @@ fn apply_host_sections(
     state.reported = pending;
 }
 
-async fn reload_gateway(manager: &GatewayManager) {
-    match manager.reload_after_file_change(ORIGIN, RELOAD_WAIT).await {
+/// `.env` keys added, removed or given a new value between two file versions.
+fn changed_dotenv_keys(before: Option<&[u8]>, after: Option<&[u8]>) -> BTreeSet<String> {
+    let parse = |bytes: Option<&[u8]>| -> std::collections::BTreeMap<String, String> {
+        bytes
+            .map(|bytes| {
+                dotenvy::from_read_iter(bytes)
+                    .filter_map(Result::ok)
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    let (before, after) = (parse(before), parse(after));
+    before
+        .keys()
+        .chain(after.keys())
+        .filter(|key| before.get(*key) != after.get(*key))
+        .cloned()
+        .collect()
+}
+
+/// Upstreams whose stdio `secret_env` reads one of `changed_keys`. The pool
+/// observes bearer and header credentials itself, but not these, so they are
+/// named explicitly to make the reload restart their children.
+fn secret_env_upstreams(config: &GatewayConfig, changed_keys: &BTreeSet<String>) -> Vec<String> {
+    if changed_keys.is_empty() {
+        return Vec::new();
+    }
+    config
+        .upstream
+        .iter()
+        .filter(|upstream| {
+            upstream.secret_env.values().any(|credential| {
+                changed_keys.iter().any(|key| {
+                    labby_runtime::helpers::environment_names_equal_with_case(
+                        key,
+                        credential,
+                        cfg!(windows),
+                    )
+                })
+            })
+        })
+        .map(|upstream| upstream.name.clone())
+        .collect()
+}
+
+async fn reload_gateway(manager: &GatewayManager, credentials_changed: Vec<String>) {
+    match manager
+        .reload_after_file_change(ORIGIN, RELOAD_WAIT, credentials_changed)
+        .await
+    {
         Ok(outcome) => tracing::info!(
             surface = "cli",
             action = "config.watch",
@@ -336,6 +389,26 @@ mod tests {
             .into_iter()
             .collect();
         assert_eq!(changed, ["auth", "log", "mcp"]);
+    }
+
+    #[test]
+    fn a_rotated_secret_env_value_names_its_stdio_upstream() {
+        let changed = changed_dotenv_keys(
+            Some(b"GITHUB_PAT=old\nUNCHANGED=same\nREMOVED=x\n"),
+            Some(b"GITHUB_PAT=new\nUNCHANGED=same\nADDED=y\n"),
+        );
+        let changed_names: Vec<&str> = changed.iter().map(String::as_str).collect();
+        assert_eq!(changed_names, ["ADDED", "GITHUB_PAT", "REMOVED"]);
+
+        let config: GatewayConfig = toml::from_str(
+            "[[upstream]]\nname = \"github\"\ncommand = \"github-mcp\"\n[upstream.secret_env]\nGITHUB_TOKEN = \"GITHUB_PAT\"\n\n[[upstream]]\nname = \"other\"\ncommand = \"other-mcp\"\n[upstream.secret_env]\nOTHER_TOKEN = \"UNCHANGED\"\n",
+        )
+        .unwrap();
+        assert_eq!(secret_env_upstreams(&config, &changed), ["github"]);
+        assert_eq!(
+            secret_env_upstreams(&config, &BTreeSet::new()),
+            Vec::<String>::new()
+        );
     }
 
     #[test]
