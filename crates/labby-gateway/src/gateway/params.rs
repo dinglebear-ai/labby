@@ -524,6 +524,8 @@ pub(crate) struct CodeModeSetParams {
     #[serde(default)]
     pub task_after_ms: Option<u64>,
     #[serde(default)]
+    pub input_wait_ms: Option<u64>,
+    #[serde(default)]
     pub trace_params: Option<bool>,
     #[serde(default)]
     pub result_shape_policy: Option<CodeModeResultShapePolicy>,

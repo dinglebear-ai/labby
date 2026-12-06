@@ -89,6 +89,7 @@ mod promote {
     use std::time::{Duration, Instant};
 
     use futures::FutureExt as _;
+    use futures::StreamExt as _;
     use rmcp::model::{CallToolResponse, CallToolResult, CreateTaskResult};
     use rmcp::service::RequestContext;
     use rmcp::task_manager::{TaskExit, TaskOptions};
@@ -97,6 +98,8 @@ mod promote {
     use tracing::Instrument as _;
 
     use super::{MAX_TOOL_TASKS_PER_OWNER, TOOL_TASK_PREFIX, TOOL_TASK_TTL_MS, lock};
+    use crate::mcp::codemode_input::{InputAsk, serve_ask_on_task};
+    use crate::mcp::codemode_input_inline::{InlineInput, RunFuture, run_with_inline_input};
     use crate::mcp::native_tasks::POLL_INTERVAL_MS;
     use crate::mcp::runtime::McpRouteRuntime;
     use crate::mcp::server::{LabMcpServer, LabRequestCancellation};
@@ -152,6 +155,25 @@ mod promote {
         run_context
     }
 
+    /// The run's next input request; pending forever when it has none.
+    async fn next_ask(input: &mut Option<InlineInput>) -> InputAsk {
+        if let Some(input) = input
+            && let Some(ask) = input.asks.recv().await
+        {
+            return ask;
+        }
+        std::future::pending().await
+    }
+
+    /// Task lifetime: rmcp fixes it at creation and aborts the run when it
+    /// passes, so a run that may wait for a person gets room for two waits.
+    fn task_ttl_ms(input: Option<&InlineInput>) -> u64 {
+        input.map_or(TOOL_TASK_TTL_MS, |input| {
+            let wait = u64::try_from(input.wait.as_millis()).unwrap_or(u64::MAX);
+            TOOL_TASK_TTL_MS.saturating_add(wait.saturating_mul(2))
+        })
+    }
+
     fn execution_id(result: &Outcome) -> Option<String> {
         result.as_ref().ok()?.structured_content.as_ref()?["execution_id"]
             .as_str()
@@ -174,12 +196,18 @@ mod promote {
         /// Poll `run` inline. If it finishes within `after`, return its result
         /// unchanged; otherwise move the same future into rmcp's TaskManager
         /// and return the handle. `cancel` must be the token the run honors.
+        ///
+        /// With `input`, a run that asks the caller for input is promoted at
+        /// once and each ask is surfaced through `tasks/get` as
+        /// `input_required`; if no task slot is free the run falls back to
+        /// inline `input_required` results instead.
         pub(crate) async fn complete_or_promote_to_task<F>(
             &self,
             context: &RequestContext<RoleServer>,
             cancel: CancellationToken,
             after: Duration,
             run: F,
+            mut input: Option<InlineInput>,
         ) -> Result<CallToolResponse, ErrorData>
         where
             F: Future<Output = Outcome> + Send + 'static,
@@ -200,9 +228,8 @@ mod promote {
             // A task handle is only usable if a later request can prove it is the same
             // owner: without an AuthContext on stateless HTTP every request gets a new
             // relay session, so the owner changes. Those runs stay inline.
-            let promotable = crate::mcp::context::auth_context_from_extensions(&context.extensions)
-                .is_some()
-                || self.transport_label != "http";
+            let promotable = self.caller_can_resume(context);
+            let mut first_ask = None;
             tokio::select! {
                 result = &mut run => return result.map(Into::into),
                 () = context.ct.cancelled() => {
@@ -210,6 +237,7 @@ mod promote {
                     return run.await.map(Into::into);
                 }
                 () = tokio::time::sleep(after), if promotable => {}
+                ask = next_ask(&mut input), if promotable => first_ask = Some(ask),
             }
             // The run keeps the authority captured at request time. Re-check the
             // route's Team credential and the project transport binding before
@@ -243,6 +271,14 @@ mod promote {
                     max_in_flight = MAX_TOOL_TASKS_PER_OWNER,
                     "tool task cap reached; run stays inline"
                 );
+                if let Some(mut input) = input {
+                    // Answer prompts inline instead; the parked run owns its
+                    // cancellation from here, so the drop guard stands down.
+                    input.first = first_ask;
+                    let cancel = cancel_on_drop.disarm();
+                    let run: RunFuture = run;
+                    return run_with_inline_input(&context.ct, cancel, run, input).await;
+                }
                 // Inline again, so the request's cancellation reaches the run as before promotion.
                 return tokio::select! {
                     result = &mut run => result.map(Into::into),
@@ -260,7 +296,7 @@ mod promote {
             );
             let registry = &self.route_runtime.tool_tasks;
             let options = TaskOptions::new()
-                .with_ttl_ms(TOOL_TASK_TTL_MS)
+                .with_ttl_ms(task_ttl_ms(input.as_ref()))
                 .with_poll_interval_ms(POLL_INTERVAL_MS);
             let span = tracing::Span::current();
             let mut task = registry.manager.spawn(options, move |task| {
@@ -270,15 +306,26 @@ mod promote {
                         let _slot = slot;
                         let _cancel_on_drop = cancel_on_drop;
                         let started = Instant::now();
-                        let outcome = tokio::select! {
-                            result = std::panic::AssertUnwindSafe(&mut run).catch_unwind() => result,
-                            () = task.cancelled() => {
-                                cancel.cancel();
-                                drop(std::panic::AssertUnwindSafe(run).catch_unwind().await);
-                                tracing::info!(surface = "mcp", service = "codemode",
-                                    action = "tool_task.cancelled", task_id,
-                                    elapsed_ms = started.elapsed().as_millis(), "tool task cancelled");
-                                return Err(TaskExit::Cancelled);
+                        let mut input = input;
+                        let mut serving = futures::stream::FuturesUnordered::new();
+                        if let Some(ask) = first_ask {
+                            serving.push(serve_ask_on_task(task.clone(), ask));
+                        }
+                        let outcome = loop {
+                            tokio::select! {
+                                result = std::panic::AssertUnwindSafe(&mut run).catch_unwind() => break result,
+                                () = task.cancelled() => {
+                                    cancel.cancel();
+                                    drop(std::panic::AssertUnwindSafe(run).catch_unwind().await);
+                                    tracing::info!(surface = "mcp", service = "codemode",
+                                        action = "tool_task.cancelled", task_id,
+                                        elapsed_ms = started.elapsed().as_millis(), "tool task cancelled");
+                                    return Err(TaskExit::Cancelled);
+                                }
+                                ask = next_ask(&mut input) => {
+                                    serving.push(serve_ask_on_task(task.clone(), ask));
+                                }
+                                Some(()) = serving.next(), if !serving.is_empty() => {}
                             }
                         };
                         let Ok(result) = outcome else {
@@ -340,11 +387,21 @@ impl LabMcpServer {
     /// history uses, so another credential of the same principal, subject, issuer, actor, or route
     /// authority (including a bound Team) cannot see it.
     #[cfg(feature = "gateway")]
-    fn tool_task_owner(&self, context: &RequestContext<RoleServer>) -> String {
+    pub(crate) fn tool_task_owner(&self, context: &RequestContext<RoleServer>) -> String {
         self.code_mode_history_owner(context)
             .iter()
             .map(|byte| format!("{byte:02x}"))
             .collect()
+    }
+
+    /// Whether a later request can prove it comes from the same owner, which
+    /// a task handle or a parked Code Mode run needs: without an AuthContext
+    /// on stateless HTTP every request gets a new relay session, so the owner
+    /// changes from one request to the next.
+    #[cfg(feature = "gateway")]
+    pub(crate) fn caller_can_resume(&self, context: &RequestContext<RoleServer>) -> bool {
+        crate::mcp::context::auth_context_from_extensions(&context.extensions).is_some()
+            || self.transport_label != "http"
     }
 
     /// Without the gateway no tool task can be created, so nothing matches.
@@ -382,19 +439,21 @@ impl LabMcpServer {
         registry.manager.cancel_task(id).map_err(|_| not_found())
     }
 
-    /// Code Mode never requests client input mid-task, so updates are refused.
+    /// Deliver the caller's answers to input requests a Code Mode tool task
+    /// forwarded from an upstream server. Unknown or already answered keys
+    /// are ignored, as the Tasks extension requires.
     pub(crate) fn update_tool_task(
         &self,
         task_id: &str,
+        input_responses: rmcp::model::InputResponses,
         context: &RequestContext<RoleServer>,
     ) -> Result<(), ErrorData> {
-        self.route_runtime
-            .tool_tasks
-            .owned(task_id, &self.tool_task_owner(context))?;
-        Err(ErrorData::invalid_params(
-            "Code Mode tool tasks accept no input",
-            None,
-        ))
+        let registry = &self.route_runtime.tool_tasks;
+        let id = registry.owned(task_id, &self.tool_task_owner(context))?;
+        registry
+            .manager
+            .update_task(&id, input_responses)
+            .map_err(|_| not_found())
     }
 }
 

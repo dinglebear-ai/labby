@@ -13,6 +13,15 @@ identifiers were removed. Commit links remain the authoritative historical recor
 
 ### Added
 
+- **mcp/codemode:** an upstream tool's MCP elicitation (`input_required`)
+  raised inside a Code Mode run is now forwarded to the caller over HTTP and
+  stdio instead of failing the call. Tasks-capable clients answer through
+  `tasks/update`; other `2026-07-28` clients get an inline `input_required`
+  result and answer on retry. Time spent waiting for a person no longer
+  counts against `code_mode.timeout_ms`; the new `code_mode.input_wait_ms`
+  (default 30 minutes) bounds each wait. Older clients get a clear
+  `input_required_unsupported` error.
+
 - **mcp/codemode:** for clients that declare MCP Tasks, a `codemode` run longer
   than `code_mode.task_after_ms` (default 2 s) returns a process-scoped
   `labby:tooltask:` Task that is polled with `tasks/get` and stopped with
