@@ -27,7 +27,7 @@ for (const routeFails of [false, true]) {
     const originalOAuth = { client_id: 'synthetic-private-client', scopes: ['synthetic.read'] }
     let privateOAuth: typeof originalOAuth | null = originalOAuth
     const backendView = () => ({
-      config: { name: currentId, oauth_enabled: Boolean(privateOAuth), display_name: 'Original label', url: 'https://example.test/mcp', args: [], proxy_resources: true, proxy_prompts: true, proxy_mcp_ui: true },
+      config: { name: currentId, oauth_enabled: Boolean(privateOAuth), display_name: 'Original label', url: 'https://example.test/mcp', args: [], proxy_resources: true, proxy_prompts: true, proxy_apps: true },
       runtime: { name: currentId, connected: true, tool_count: 0, resource_count: 0, prompt_count: 0 },
     })
     const originalFetch = globalThis.fetch

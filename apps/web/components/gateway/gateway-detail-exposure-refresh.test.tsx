@@ -34,7 +34,7 @@ test('exposure draft survives changed remote catalog and cancel adopts current s
       result = { id: params.id, name: params.id, source: 'custom_gateway', configured: true, enabled: true }
     } else if (action === 'gateway.get') {
       result = {
-        config: { name: params.name, display_name: 'Retained server', url: 'https://example.test/mcp', args: [], proxy_resources: true, proxy_prompts: true, proxy_mcp_ui: true },
+        config: { name: params.name, display_name: 'Retained server', url: 'https://example.test/mcp', args: [], proxy_resources: true, proxy_prompts: true, proxy_apps: true },
         runtime: { name: params.name, connected: true, tool_count: 0, resource_count: 0, prompt_count: 0 },
       }
     } else if (action === 'gateway.discovered_tools') {

@@ -282,6 +282,9 @@ pub(crate) fn update_upstream(
     if let Some(proxy_skills) = patch.proxy_skills {
         cfg.upstream[index].proxy_skills = proxy_skills;
     }
+    if let Some(proxy_apps) = patch.proxy_apps {
+        cfg.upstream[index].proxy_apps = proxy_apps;
+    }
     // All four exposure fields share one tri-state: null = expose all,
     // [] = expose none, values = allowlist. `deserialize_nullable` on the patch
     // distinguishes an explicit null (clear the filter) from an absent field,

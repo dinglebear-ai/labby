@@ -10,7 +10,7 @@ const summary = {
 const detail = {
   config: { name: 'restricted', url: 'https://restricted.example/mcp', args: [],
     bearer_token_env: 'RESTRICTED_TOKEN', proxy_resources: true, proxy_prompts: true,
-    proxy_mcp_ui: true, expose_tools: ['public.*'] },
+    proxy_apps: true, expose_tools: ['public.*'] },
   runtime: { name: 'restricted', connected: true, tool_count: 1, resource_count: 0, prompt_count: 0 },
 }
 
@@ -97,7 +97,7 @@ test('list edit hydrates authoritative configuration before a display-only save'
     assert.equal(patch.bearer_token_env, 'RESTRICTED_TOKEN')
     assert.equal(patch.proxy_resources, true)
     assert.equal(patch.proxy_prompts, true)
-    assert.equal(patch.proxy_mcp_ui, true)
+    assert.equal(patch.proxy_apps, true)
     assert.equal('expose_tools' in patch, false, 'an untouched tool policy must be preserved')
   } finally { await view.cleanup() }
 })
@@ -155,7 +155,7 @@ test('creating a server supersedes an outstanding edit hydration', async () => {
 
 test('list edit preserves stdio arguments from the authoritative detail', async () => {
   const stdioSummary = { ...summary, config_summary: { transport: 'stdio', target: 'npx', command: 'npx', args: ['-y', 'fixture', '/path with spaces'] } }
-  const stdioDetail = { ...detail, config: { name: 'restricted', command: 'npx', args: ['-y', 'fixture', '/path with spaces'], proxy_resources: true, proxy_prompts: true, proxy_mcp_ui: true } }
+  const stdioDetail = { ...detail, config: { name: 'restricted', command: 'npx', args: ['-y', 'fixture', '/path with spaces'], proxy_resources: true, proxy_prompts: true, proxy_apps: true } }
   let patch: Record<string, unknown> | undefined
   const view = await mountList((action, params) => {
     if (action === 'gateway.list') return [stdioSummary]
@@ -179,7 +179,7 @@ test('list edit preserves stdio arguments from the authoritative detail', async 
 
 test('list edit preserves stored credentials behind masked authoritative argv', async () => {
   const stdioSummary = { ...summary, config_summary: { transport: 'stdio', target: 'npx', command: 'npx', args: ['[REDACTED]', 'TOKEN=[redacted]', '--token', '[redacted]'] } }
-  const stdioDetail = { ...detail, config: { name: 'restricted', command: 'npx', args: ['[REDACTED]', 'TOKEN=[redacted]', '--token', '[redacted]'], proxy_resources: true, proxy_prompts: true, proxy_mcp_ui: true } }
+  const stdioDetail = { ...detail, config: { name: 'restricted', command: 'npx', args: ['[REDACTED]', 'TOKEN=[redacted]', '--token', '[redacted]'], proxy_resources: true, proxy_prompts: true, proxy_apps: true } }
   let patch: Record<string, unknown> | undefined
   const stored = { command: 'npx', args: ['synthetic-positional-value', 'TOKEN=synthetic-env-value', '--token', 'synthetic-flag-value'] }
   const view = await mountList((action, params) => {

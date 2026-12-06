@@ -83,7 +83,7 @@ export interface BackendGatewayConfigView {
   proxy_resources?: boolean
   proxy_prompts?: boolean
   proxy_skills?: boolean
-  proxy_mcp_ui?: boolean
+  proxy_apps?: boolean
   expose_tools?: string[] | null
   expose_resources?: string[] | null
   expose_prompts?: string[] | null
@@ -417,7 +417,7 @@ export function normalizeServerView(
     ...(transport === 'stdio' ? { command: target } : {}),
     proxy_resources: false,
     proxy_prompts: false,
-    proxy_mcp_ui: false,
+    proxy_apps: false,
   }
   const isLabService = view.source === 'in_process'
   const catalogWarming = (view.warnings ?? []).some((warning) => warning.code === 'catalog_warming')
@@ -484,7 +484,7 @@ export function normalizeServerView(
       ...(transport === 'stdio' && view.config_summary?.args ? { args: view.config_summary.args } : {}),
       proxy_resources: config.proxy_resources,
       proxy_prompts: config.proxy_prompts,
-      proxy_mcp_ui: config.proxy_mcp_ui,
+      proxy_apps: config.proxy_apps,
       proxy_skills: config.proxy_skills,
     },
     status: {
@@ -588,7 +588,7 @@ export function normalizeGateway(
       proxy_resources: config.proxy_resources ?? true,
       proxy_prompts: config.proxy_prompts ?? true,
       ...(config.proxy_skills !== undefined ? { proxy_skills: config.proxy_skills } : {}),
-      proxy_mcp_ui: config.proxy_mcp_ui ?? true,
+      proxy_apps: config.proxy_apps ?? false,
       expose_tools: exposePatterns ?? undefined,
       expose_resources: config.expose_resources ?? undefined,
       expose_prompts: config.expose_prompts ?? undefined,
@@ -708,7 +708,7 @@ export function gatewayInputToSpec(input: CreateGatewayInput) {
     proxy_resources: input.config.proxy_resources ?? true,
     proxy_prompts: input.config.proxy_prompts ?? true,
     ...(input.config.proxy_skills !== undefined ? { proxy_skills: input.config.proxy_skills } : {}),
-    proxy_mcp_ui: input.config.proxy_mcp_ui ?? true,
+    proxy_apps: input.config.proxy_apps ?? false,
     expose_tools: input.config.expose_tools ?? null,
     expose_resources: input.config.expose_resources ?? null,
     expose_prompts: input.config.expose_prompts ?? null,
@@ -799,8 +799,8 @@ export function buildGatewayPatch(input: UpdateGatewayInput & { name?: string; t
     patch.proxy_skills = config.proxy_skills
   }
 
-  if (config.proxy_mcp_ui !== undefined) {
-    patch.proxy_mcp_ui = config.proxy_mcp_ui
+  if (config.proxy_apps !== undefined) {
+    patch.proxy_apps = config.proxy_apps
   }
 
   if (config.proxy_skills !== undefined) {

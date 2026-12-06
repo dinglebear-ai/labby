@@ -450,6 +450,48 @@ fn native_tool_with_security(tool: Tool) -> Tool {
     with_labby_security(super::native_metadata::native_tool(tool))
 }
 
+#[cfg(feature = "gateway")]
+trait ModelOnlyTool {
+    fn model_only(self) -> Self;
+}
+
+#[cfg(feature = "gateway")]
+impl ModelOnlyTool for Tool {
+    fn model_only(self) -> Self {
+        model_only_tool(self)
+    }
+}
+
+/// Built-in services whose router a Labby-owned MCP App calls back from
+/// inside its iframe. Every other Labby tool is model-only.
+const APP_CALLBACK_SERVICES: &[&str] = &["snippets"];
+
+/// Mark a Labby-owned tool as callable by the model only.
+///
+/// Labby aggregates every proxied upstream's MCP App under one server
+/// connection, so a host cannot tell Labby's own widgets from an upstream's:
+/// both may `tools/call` anything on the connection whose
+/// `_meta.ui.visibility` includes `"app"` (the default when absent). Tools no
+/// Labby widget needs to call back declare `["model"]`, which the MCP Apps
+/// spec requires hosts to enforce by rejecting app-originated calls.
+/// `openai/widgetAccessible` is cleared for the same reason on OpenAI hosts.
+pub(crate) fn model_only_tool(mut tool: Tool) -> Tool {
+    let meta = &mut tool.meta.get_or_insert_with(|| MetaObject(Map::new())).0;
+    let ui = meta
+        .entry("ui".to_string())
+        .or_insert_with(|| Value::Object(Map::new()));
+    if !ui.is_object() {
+        *ui = Value::Object(Map::new());
+    }
+    ui.as_object_mut()
+        .expect("ui metadata is an object")
+        .insert("visibility".to_string(), json!(["model"]));
+    if meta.contains_key("openai/widgetAccessible") {
+        meta.insert("openai/widgetAccessible".to_string(), Value::Bool(false));
+    }
+    tool
+}
+
 // The one legitimate `Tool::new` site: this registry IS the sole construction
 // point the clippy.toml `disallowed-methods` entry directs everyone to.
 #[allow(clippy::disallowed_methods)]
@@ -494,8 +536,10 @@ impl PermanentToolRegistry {
             .with_raw_output_schema(dispatch_envelope_output_schema());
         let tool = if service.name == SERVER_LOGS_TOOL_NAME && admin_apps_visible {
             tool.with_meta(server_logs_tool_meta(service.name))
-        } else {
+        } else if APP_CALLBACK_SERVICES.contains(&service.name) {
             tool
+        } else {
+            model_only_tool(tool)
         };
         native_tool_with_security(tool)
     }
@@ -518,7 +562,7 @@ impl PermanentToolRegistry {
             .destructive(action.destructive)
             .idempotent(false)
             .open_world(true);
-        Some(native_tool_with_security(
+        Some(native_tool_with_security(model_only_tool(
             Tool::new(
                 atomic_action_tool_name(service, action),
                 action.description,
@@ -526,7 +570,7 @@ impl PermanentToolRegistry {
             )
             .with_annotations(annotations)
             .with_raw_output_schema(output_schema),
-        ))
+        )))
     }
 
     #[cfg(feature = "skills")]
@@ -616,7 +660,8 @@ impl PermanentToolRegistry {
                 Arc::clone(&INPUT),
             )
             .with_annotations(ToolAnnotations::new().read_only(false).destructive(false).idempotent(false).open_world(true))
-            .with_meta(MetaObject(Map::from_iter([(labby_gateway::upstream::TRANSPORT_LOCAL_TOOL_META.into(), Value::Bool(true))]))),
+            .with_meta(MetaObject(Map::from_iter([(labby_gateway::upstream::TRANSPORT_LOCAL_TOOL_META.into(), Value::Bool(true))])))
+            .model_only(),
         )
     }
 
@@ -632,7 +677,8 @@ impl PermanentToolRegistry {
             )
             .with_annotations(code_mode_full_annotations())
             .with_raw_output_schema(code_mode_trace_output_schema())
-            .with_meta(code_mode_tool_meta(CODE_MODE_UI_TOOL_NAME)),
+            .with_meta(code_mode_tool_meta(CODE_MODE_UI_TOOL_NAME))
+            .model_only(),
         )
     }
 
@@ -730,7 +776,8 @@ impl PermanentToolRegistry {
                 code_mode_execute_schema(),
             )
             .with_annotations(code_mode_full_annotations())
-            .with_raw_output_schema(code_mode_trace_output_schema()),
+            .with_raw_output_schema(code_mode_trace_output_schema())
+            .model_only(),
         )
     }
 
@@ -747,7 +794,8 @@ impl PermanentToolRegistry {
                 code_mode_execute_schema(),
             )
             .with_annotations(code_mode_read_annotations())
-            .with_raw_output_schema(code_mode_trace_output_schema()),
+            .with_raw_output_schema(code_mode_trace_output_schema())
+            .model_only(),
         )
     }
 }
@@ -1001,16 +1049,102 @@ mod tests {
             false,
             SkillLibraryDescriptorMode::Hidden,
         );
-        assert!(
-            hidden
-                .meta
-                .as_ref()
-                .is_some_and(|meta| !meta.0.contains_key("ui")),
-            "non-admin server_logs has no app meta"
+        assert_eq!(
+            hidden.meta.as_ref().and_then(|meta| meta.0.get("ui")),
+            Some(&serde_json::json!({ "visibility": ["model"] })),
+            "non-admin server_logs has no app binding and is model-only"
         );
         // The schema is not audience-dependent.
         assert_eq!(visible.output_schema, hidden.output_schema);
         assert_eq!(visible.annotations, hidden.annotations);
+    }
+
+    fn ui_visibility(tool: &Tool) -> Option<Value> {
+        tool.meta
+            .as_ref()
+            .and_then(|meta| meta.0.get("ui"))
+            .and_then(|ui| ui.get("visibility"))
+            .cloned()
+    }
+
+    #[test]
+    fn labby_tools_no_widget_calls_back_are_model_only() {
+        // Every proxied MCP App shares Labby's one connection, so a tool that
+        // admits `"app"` is callable from any upstream widget the host renders.
+        let registry = PermanentToolRegistry::new();
+        let model_only = serde_json::json!(["model"]);
+        for name in ["gateway", "setup", "stash", "fs"] {
+            let tool = registry.builtin_service_tool(
+                &service(name),
+                true,
+                SkillLibraryDescriptorMode::Hidden,
+            );
+            assert_eq!(ui_visibility(&tool), Some(model_only.clone()), "{name}");
+        }
+        // The Code Mode inspector widget calls `snippets` back.
+        let snippets = registry.builtin_service_tool(
+            &service("snippets"),
+            true,
+            SkillLibraryDescriptorMode::Hidden,
+        );
+        assert_eq!(ui_visibility(&snippets), None);
+        // Server Logs' own widget calls its tool back.
+        let logs = registry.builtin_service_tool(
+            &service(SERVER_LOGS_TOOL_NAME),
+            true,
+            SkillLibraryDescriptorMode::Hidden,
+        );
+        assert_eq!(
+            ui_visibility(&logs),
+            Some(serde_json::json!(["model", "app"]))
+        );
+    }
+
+    #[cfg(feature = "gateway")]
+    #[test]
+    fn code_mode_and_session_tools_are_model_only() {
+        let registry = PermanentToolRegistry::new();
+        let model_only = Some(serde_json::json!(["model"]));
+        for tool in [
+            registry.code_mode_descriptor(&[]),
+            registry.code_mode_read_descriptor(&[]),
+            registry.code_mode_ui_tool(&[]),
+            registry.session_messages_tool(),
+        ] {
+            assert_eq!(ui_visibility(&tool), model_only, "{}", tool.name);
+            assert_ne!(
+                tool.meta
+                    .as_ref()
+                    .and_then(|meta| meta.0.get("openai/widgetAccessible")),
+                Some(&Value::Bool(true)),
+                "{}",
+                tool.name
+            );
+        }
+        // The Code Mode inspector still renders for the model.
+        let ui = registry.code_mode_ui_tool(&[]);
+        assert!(
+            ui.meta
+                .as_ref()
+                .and_then(|meta| meta.0.get("ui"))
+                .and_then(|ui| ui.get("resourceUri"))
+                .is_some()
+        );
+        // Labby's own app callbacks stay app-callable.
+        for tool in [
+            registry.add_server_tool(),
+            registry.gateway_status_tool(),
+            registry.settings_tool(),
+            registry.mcp_app_tool(true, true),
+        ] {
+            assert!(
+                ui_visibility(&tool)
+                    .and_then(|value| value.as_array().cloned())
+                    .is_some_and(|values| values.contains(&serde_json::json!("app"))),
+                "{}",
+                tool.name
+            );
+        }
     }
 
     /// Reviewed hint table: `(service, readOnly, destructive, idempotent, openWorld)`.

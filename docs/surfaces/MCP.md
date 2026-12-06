@@ -200,11 +200,44 @@ disabling Settings leaves the underlying `setup` service contract intact. The
 Code Mode inspector retains the existing `code_mode.mcp_ui_enabled` setting;
 the other switches live under `[mcp_apps]`.
 
+### Upstream MCP App trust
+
+Labby serves every upstream under one MCP server connection. A host isolates
+MCP App widgets by server connection, so it cannot tell one upstream's widget
+from another's or from Labby's own: any rendered widget may `tools/call` any
+tool on the connection whose `_meta.ui.visibility` includes `"app"`. Two rules
+follow:
+
+- Labby-owned tools that no Labby widget calls back declare
+  `_meta.ui.visibility: ["model"]` (and clear `openai/widgetAccessible`), which
+  the MCP Apps spec requires hosts to enforce by rejecting app-originated calls.
+  That covers `codemode`, `codemode_read`, `codemode_ui`, `session_messages`, and
+  every built-in service router and atomic tool except the app callbacks
+  (`snippets`, `server_logs` with its app, `artifacts` with its app,
+  `add_server`, `gateway_status`, `settings`, and `mcp_app`).
+- An upstream's widgets pass through only when the operator trusts it with
+  `proxy_apps = true` (default `false`, and it requires `proxy_resources`).
+  Without it, the upstream's tools stay callable as text, but its `ui://`
+  resources are neither listed nor readable (including from Code Mode), its
+  MCP App tools are not promoted under Code Mode, and its callbacks do not
+  resolve. Trusting an upstream's UI lets its widgets call every app-visible
+  tool above, including Labby's admin app callbacks for an admin caller.
+
+`ui://` URIs whose host is `lab` or `labby` are reserved for Labby, compared
+case-insensitively after dropping userinfo and port. When several trusted
+upstreams claim the same widget URI, the upstream named by the URI authority
+keeps it; otherwise the read fails closed.
+
+A destructive upstream tool that only its app can call (`visibility: ["app"]`)
+skips destructive confirmation only when its upstream is the sole trusted
+MCP App upstream on the route. With more than one, any of their widgets could
+issue the call, so ordinary destructive handling applies.
+
 Synthetic Code Mode keeps ordinary raw upstream tools hidden, but valid upstream
-MCP Apps pass through automatically. An app owner must carry an exposed native
-`ui://` binding (`ui.resourceUri` or `openai/outputTemplate`) on an allowed
-upstream with `proxy_resources = true`; `expose_resources` applies to that exact
-widget URI. Callback-only markers such as `ui.visibility=["app"]` or
+MCP Apps from trusted upstreams pass through automatically. An app owner must
+carry an exposed native `ui://` binding (`ui.resourceUri` or
+`openai/outputTemplate`) on an allowed upstream with `proxy_resources = true`
+and `proxy_apps = true`; `expose_resources` applies to that exact widget URI. Callback-only markers such as `ui.visibility=["app"]` or
 `openai/widgetAccessible=true` are admitted only when the same upstream has such
 an exposed owner. Duplicate tool names across global or subject-scoped OAuth
 upstreams fail closed and are omitted rather than binding an arbitrary owner.

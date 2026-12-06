@@ -197,7 +197,7 @@ pub use task_route_store::TaskRouteStore;
 #[cfg(test)]
 pub(crate) use tools::MAX_UPSTREAM_RESOURCES;
 pub use tools::{
-    MAX_UPSTREAM_TOOLS, tool_is_mcp_app_host_visible_for_config,
+    MAX_UPSTREAM_TOOLS, is_reserved_labby_ui_uri, tool_is_mcp_app_host_visible_for_config,
     upstream_has_mcp_app_ui_owner_for_config,
 };
 pub(crate) use tools_call_exact::ExactToolCallError;

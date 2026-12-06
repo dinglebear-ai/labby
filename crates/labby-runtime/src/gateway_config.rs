@@ -866,6 +866,18 @@ pub struct UpstreamConfig {
     /// and the extension remains explicitly opt-in per upstream.
     #[serde(default)]
     pub proxy_skills: bool,
+    /// Whether this upstream's MCP App widgets (`ui://` resources rendered by
+    /// the host) are trusted for downstream proxying.
+    ///
+    /// Defaults to **false**. Labby serves every upstream under one MCP server
+    /// connection, so a host cannot isolate one upstream's widget from another
+    /// or from Labby itself: a rendered widget may call any app-visible tool on
+    /// that connection. Passing an upstream's UI through is therefore a trust
+    /// decision. When false, the upstream's tools stay callable as text, but
+    /// its `ui://` resources are neither listed nor readable and its MCP App
+    /// tools are not promoted through Code Mode. Requires `proxy_resources`.
+    #[serde(default)]
+    pub proxy_apps: bool,
     /// Optional allowlist of skill names/patterns to expose from this upstream.
     #[serde(default)]
     pub expose_skills: Option<Vec<String>>,

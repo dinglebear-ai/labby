@@ -48,6 +48,7 @@ pub(super) fn config_view(
         expose_resources: upstream.expose_resources.clone(),
         expose_prompts: upstream.expose_prompts.clone(),
         proxy_skills: upstream.proxy_skills,
+        proxy_apps: upstream.proxy_apps,
         expose_skills: upstream.expose_skills.clone(),
         code_mode_hint: upstream
             .code_mode_hint
@@ -1121,6 +1122,7 @@ mod tests {
             expose_resources: None,
             expose_prompts: None,
             proxy_skills: false,
+            proxy_apps: false,
             expose_skills: None,
             code_mode_hint: None,
             oauth: None,

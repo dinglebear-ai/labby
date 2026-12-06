@@ -2220,6 +2220,14 @@ Options:
       --team-id <TEAM_ID>
           Select the Team authority context for team-scoped actions (sent as the x-labby-team-id header to the Labby daemon)
 
+      --proxy-apps <PROXY_APPS>
+          Pass this upstream's MCP App widgets (`ui://` resources) through.
+
+          Defaults to false: every proxied widget shares Labby's one MCP connection and can call any app-visible tool on it, so trusting an upstream's UI is a deliberate decision.
+
+          [default: false]
+          [possible values: true, false]
+
       --expose-skill <EXPOSE_SKILLS>
           Initial skill-name exposure allowlist. Repeat for multiple patterns
 
@@ -2309,6 +2317,11 @@ Options:
 
       --proxy-skills <PROXY_SKILLS>
           Turn Agent Skills aggregation on or off for this upstream
+
+          [possible values: true, false]
+
+      --proxy-apps <PROXY_APPS>
+          Trust or stop trusting this upstream's MCP App widgets
 
           [possible values: true, false]
 

@@ -257,10 +257,11 @@ fn is_ui_resource_uri(uri: &str) -> bool {
         .is_some_and(|prefix| prefix.eq_ignore_ascii_case("ui://"))
 }
 
-#[cfg(any(feature = "gateway", test))]
+/// True for `ui://` URIs reserved for Labby's own apps. Upstreams can never
+/// list, bind, or serve these, including lookalike spellings of the host.
+#[cfg(feature = "gateway")]
 pub(super) fn is_lab_owned_ui_resource_uri(uri: &str) -> bool {
-    uri.get(..9)
-        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("ui://lab/"))
+    labby_gateway::upstream::pool::is_reserved_labby_ui_uri(uri)
 }
 /// In-band discovery for the Skills extension (SEP-2640).
 ///
@@ -3807,9 +3808,23 @@ mod tests {
         assert!(is_ui_resource_uri("ui://widget/app"));
         assert!(is_ui_resource_uri("UI://widget/app"));
         assert!(!is_ui_resource_uri("file:///widget"));
-        assert!(is_lab_owned_ui_resource_uri("ui://lab/server-logs/viewer"));
-        assert!(is_lab_owned_ui_resource_uri("UI://LAB/settings/editor"));
-        assert!(!is_lab_owned_ui_resource_uri("ui://vendor/widget"));
+        #[cfg(feature = "gateway")]
+        for (uri, reserved) in [
+            ("ui://lab/server-logs/viewer", true),
+            ("UI://LAB/settings/editor", true),
+            ("ui://lab", true),
+            ("ui://lab?x=1", true),
+            ("ui://lab#frag", true),
+            ("ui://Lab:8080/settings/editor", true),
+            ("ui://evil@lab/settings/editor", true),
+            ("ui://labby/app", true),
+            ("ui://vendor/widget", false),
+            ("ui://lab.vendor/widget", false),
+            ("ui://laboratory/widget", false),
+            ("lab://catalog", false),
+        ] {
+            assert_eq!(is_lab_owned_ui_resource_uri(uri), reserved, "{uri}");
+        }
     }
 
     fn complete_resource(response: ReadResourceResponse) -> ReadResourceResult {
@@ -4215,6 +4230,7 @@ Object.assign(globalThis, {{ document, window, requestAnimationFrame, confirm }}
                         expose_resources: None,
                         expose_prompts: None,
                         proxy_skills: false,
+                        proxy_apps: false,
                         expose_skills: None,
                         code_mode_hint: None,
                         oauth: None,
