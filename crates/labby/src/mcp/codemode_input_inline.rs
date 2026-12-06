@@ -224,10 +224,7 @@ async fn next_response(
     };
     match event {
         Some(InlineEvent::Done(result)) => result.map(Into::into),
-        None => Err(ErrorData::internal_error(
-            "Code Mode run ended without a result",
-            None,
-        )),
+        None => Err(expired_error()),
         Some(InlineEvent::Ask(requests)) => {
             let input_requests = match parse_requests(&requests) {
                 Ok(parsed) => parsed,
@@ -371,9 +368,10 @@ pub(crate) async fn resume(
         run.cancel.cancel();
         return Err(expired_error());
     }
-    if run.answers.send(answers).await.is_err() {
-        return Err(expired_error());
-    }
+    // The run may have finished while parked (for example its own timeout
+    // fired); its final result is still waiting on the event channel, so
+    // deliver it rather than an expiry error.
+    drop(run.answers.send(answers).await);
     next_response(run, request_cancel).await
 }
 

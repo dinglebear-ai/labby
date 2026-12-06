@@ -162,3 +162,48 @@ async fn parallel_asks_raised_by_the_run_share_one_round() {
     let requests = required.input_requests.unwrap();
     assert!(requests.contains_key("k1") && requests.contains_key("k2"));
 }
+
+#[tokio::test]
+async fn a_run_that_finishes_while_parked_returns_its_result_on_retry() {
+    let (asks_tx, asks) = mpsc::channel(4);
+    let run: RunFuture = Box::pin(async move {
+        // Ask, then give up on its own (as a run timeout would) without an answer.
+        let (reply, _answer) = oneshot::channel();
+        let mut requests = CodeModeInputRequests::new();
+        requests.insert("k1".into(), form());
+        asks_tx.send(InputAsk { requests, reply }).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        Ok(CallToolResult::success(vec![ContentBlock::text(
+            "timed out",
+        )]))
+    });
+    let request_cancel = CancellationToken::new();
+    let CallToolResponse::InputRequired(required) = run_with_inline_input(
+        &request_cancel,
+        CancellationToken::new(),
+        run,
+        input(asks, "owner-e", "binding-e"),
+    )
+    .await
+    .unwrap() else {
+        panic!("expected input_required");
+    };
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let mut answers = CodeModeInputResponses::new();
+    answers.insert("k1".into(), json!({"action": "accept"}));
+    let CallToolResponse::Complete(result) = resume(
+        &request_cancel,
+        required.request_state.as_deref().unwrap(),
+        answers,
+        "owner-e",
+        "binding-e",
+    )
+    .await
+    .unwrap() else {
+        panic!("expected the run's own result");
+    };
+    assert_eq!(
+        result.content[0].as_text().map(|text| text.text.as_str()),
+        Some("timed out")
+    );
+}
