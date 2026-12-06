@@ -411,6 +411,8 @@ pub fn origin_for_kind(kind: &str) -> AgentErrorOrigin {
         | "permission_denied"
         | "app_disabled"
         | "confirmation_required"
+        | "input_required_unsupported"
+        | "input_timeout"
         | "auth_failed"
         | "auth_required"
         | "upstream_credential_missing"
@@ -686,6 +688,18 @@ pub fn recovery_for_kind(
             action: AgentRecoveryAction::Confirm,
             same_arguments: AgentSameArgumentsRetry::Never,
             guidance: "Obtain explicit user confirmation and retry through the confirmed destructive-action path.".to_string(),
+            retry_after_ms: None,
+        },
+        "input_required_unsupported" => AgentRecoveryAdvice {
+            action: AgentRecoveryAction::Confirm,
+            same_arguments: AgentSameArgumentsRetry::Conditional,
+            guidance: "The upstream asked for input (such as an approval form) that this run cannot show. Call the tool directly from a client that supports MCP elicitation, or retry from a client on MCP 2026-07-28 with elicitation and tasks enabled.".to_string(),
+            retry_after_ms: None,
+        },
+        "input_timeout" => AgentRecoveryAdvice {
+            action: AgentRecoveryAction::Confirm,
+            same_arguments: AgentSameArgumentsRetry::Conditional,
+            guidance: "Nobody answered the upstream's input request in time. Retry when the user is ready to answer it.".to_string(),
             retry_after_ms: None,
         },
         "result_too_large" | "response_too_large" => AgentRecoveryAdvice {

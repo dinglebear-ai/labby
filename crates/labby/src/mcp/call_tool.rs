@@ -1552,39 +1552,14 @@ impl LabMcpServer {
                     );
                     return Ok(error_result_from_envelope(envelope).into());
                 }
-                let promote_after = match &self.gateway_manager {
-                    Some(manager)
-                        if crate::mcp::native_tasks::native_tasks_negotiated(&context) =>
-                    {
-                        let config = manager.code_mode_config().await;
-                        config
-                            .task_promotion
-                            .then(|| std::time::Duration::from_millis(config.task_after_ms))
-                    }
-                    _ => None,
-                };
-                if let Some(promote_after) = promote_after {
-                    // The run owns its own cancellation. Before promotion a
-                    // request cancel is forwarded to it; after promotion only
-                    // tasks/cancel (or the task TTL) stops it.
-                    let cancel = tokio_util::sync::CancellationToken::new();
-                    let run_context = crate::mcp::tool_tasks::run_context(&context, &cancel);
-                    let server = self.clone();
-                    let run_service = service.clone();
-                    let run_args = args.clone();
-                    let run = async move {
-                        server
-                            .call_tool_codemode_impl(&run_service, &run_args, &run_context)
-                            .await
-                    };
-                    return self
-                        .complete_or_promote_to_task(&context, cancel, promote_after, run)
-                        .await;
-                }
-                return self
-                    .call_tool_codemode_impl(&service, &args, &context)
-                    .await
-                    .map(Into::into);
+                return Box::pin(self.call_tool_codemode_routed(
+                    service,
+                    args,
+                    context,
+                    upstream_request.request_state.clone(),
+                    upstream_request.input_responses.clone(),
+                ))
+                .await;
             }
 
             let handles_add_server = service == ADD_SERVER_TOOL_NAME

@@ -1,0 +1,365 @@
+//! Forward upstream input requests (MCP elicitation) raised inside a Code Mode
+//! run to the MCP caller.
+//!
+//! Labby's MCP HTTP transport is stateless, so a person can only be asked
+//! through an MRTR `input_required` result. Two delivery modes share one
+//! channel broker:
+//!
+//! - **Task** (Claude Code): the run is promoted to a Code Mode tool task and
+//!   each request is surfaced with rmcp's `TaskContext::request_input`; the
+//!   client answers through `tasks/update`.
+//! - **Inline** (Codex and other clients without tasks): the `codemode`
+//!   `tools/call` itself returns `input_required` with an opaque
+//!   `requestState`; the run keeps going in the background and the client's
+//!   retry delivers the answers (see `codemode_input_inline.rs`).
+//!
+//! The kernel pauses the run's Code Mode budget while it waits, and this
+//! broker bounds each wait with `code_mode.input_wait_ms`.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use futures::future::BoxFuture;
+use labby_codemode::{
+    CodeModeInputBroker, CodeModeInputError, CodeModeInputRequests, CodeModeInputResponses,
+};
+use rmcp::ErrorData;
+use rmcp::model::{CallToolResponse, InputRequest, InputRequests, InputResponses, JsonObject};
+use tokio_util::sync::CancellationToken;
+use tracing::Instrument as _;
+
+use crate::mcp::codemode_input_inline::{self, InlineInput, RunFuture, run_with_inline_input};
+use crate::mcp::server::LabMcpServer;
+use rmcp::RoleServer;
+use rmcp::service::RequestContext;
+use rmcp::task_manager::{TaskContext, TaskExit};
+use serde_json::Value;
+use tokio::sync::{mpsc, oneshot};
+
+/// Asks one run may have queued before its broker reports back-pressure.
+const MAX_QUEUED_ASKS: usize = 16;
+
+/// One batch of input requests from a single upstream round, with the
+/// channel its answers go back on.
+pub(crate) struct InputAsk {
+    pub(crate) requests: CodeModeInputRequests,
+    pub(crate) reply: oneshot::Sender<Result<CodeModeInputResponses, CodeModeInputError>>,
+}
+
+/// Request-extension marker carrying the run's broker into
+/// `call_tool_codemode_impl`.
+#[derive(Clone)]
+pub(crate) struct CodeModeInputHandle(pub(crate) Arc<ChannelInputBroker>);
+
+/// [`CodeModeInputBroker`] that hands each ask to whichever delivery mode
+/// owns the receiving end of its channel.
+pub(crate) struct ChannelInputBroker {
+    asks: mpsc::Sender<InputAsk>,
+    capabilities: Value,
+    max_wait: Duration,
+}
+
+impl CodeModeInputBroker for ChannelInputBroker {
+    fn request_input(
+        &self,
+        requests: CodeModeInputRequests,
+    ) -> BoxFuture<'_, Result<CodeModeInputResponses, CodeModeInputError>> {
+        Box::pin(async move {
+            let (reply, answer) = oneshot::channel();
+            self.asks
+                .try_send(InputAsk { requests, reply })
+                .map_err(|error| match error {
+                    mpsc::error::TrySendError::Full(_) => CodeModeInputError::Unavailable(
+                        "too many input requests are pending for this run".into(),
+                    ),
+                    mpsc::error::TrySendError::Closed(_) => CodeModeInputError::Cancelled,
+                })?;
+            match tokio::time::timeout(self.max_wait, answer).await {
+                Ok(Ok(result)) => result,
+                Ok(Err(_)) => Err(CodeModeInputError::Cancelled),
+                Err(_) => Err(CodeModeInputError::TimedOut),
+            }
+        })
+    }
+
+    fn client_capabilities(&self) -> Option<Value> {
+        Some(self.capabilities.clone())
+    }
+}
+
+/// Build a broker when the caller can answer form elicitation on the
+/// 2026-07-28 protocol, the only way Labby's stateless transports can ask.
+pub(crate) fn broker_for(
+    context: &RequestContext<RoleServer>,
+    max_wait: Duration,
+) -> Option<(Arc<ChannelInputBroker>, mpsc::Receiver<InputAsk>)> {
+    let modern = context
+        .meta
+        .protocol_version()
+        .is_some_and(|version| version >= rmcp::model::ProtocolVersion::V_2026_07_28);
+    let elicitation = context
+        .meta
+        .client_capabilities()
+        .and_then(|capabilities| capabilities.elicitation)
+        .filter(|elicitation| elicitation.form.is_some())?;
+    if !modern {
+        return None;
+    }
+    let capabilities = serde_json::json!({ "elicitation": elicitation });
+    let (asks, receiver) = mpsc::channel(MAX_QUEUED_ASKS);
+    Some((
+        Arc::new(ChannelInputBroker {
+            asks,
+            capabilities,
+            max_wait,
+        }),
+        receiver,
+    ))
+}
+
+/// Parse forwarded requests back into MCP input requests. Requests the
+/// caller cannot be shown are rejected as a whole.
+pub(crate) fn parse_requests(
+    requests: &CodeModeInputRequests,
+) -> Result<InputRequests, CodeModeInputError> {
+    requests
+        .iter()
+        .map(|(key, value)| {
+            let request = serde_json::from_value::<InputRequest>(value.clone()).map_err(|_| {
+                CodeModeInputError::Unavailable(format!(
+                    "input request `{key}` is not a standard MCP input request"
+                ))
+            })?;
+            if !matches!(request, InputRequest::Elicitation(_)) {
+                return Err(CodeModeInputError::Unavailable(
+                    "only elicitation input requests can be forwarded from Code Mode".into(),
+                ));
+            }
+            Ok((key.clone(), request))
+        })
+        .collect()
+}
+
+/// Surface one ask on a promoted task and reply with the answers.
+pub(crate) async fn serve_ask_on_task(task: TaskContext, ask: InputAsk) {
+    let result = async {
+        let requests = parse_requests(&ask.requests)?;
+        task.set_status_message("Waiting for your answer to an upstream request");
+        let answers = futures::future::join_all(requests.into_iter().map(|(key, request)| {
+            let task = task.clone();
+            async move { (key.clone(), task.request_input(key, request).await) }
+        }))
+        .await;
+        let mut responses = CodeModeInputResponses::new();
+        for (key, answer) in answers {
+            match answer {
+                Ok(value) => {
+                    responses.insert(key, value);
+                }
+                Err(TaskExit::Cancelled) => return Err(CodeModeInputError::Cancelled),
+                Err(TaskExit::Error(error)) => {
+                    return Err(CodeModeInputError::Unavailable(error.message.to_string()));
+                }
+            }
+        }
+        task.set_status_message("Working");
+        Ok(responses)
+    }
+    .await;
+    // The run may have moved on (timeout, cancellation); nothing to deliver.
+    drop(ask.reply.send(result));
+}
+
+/// Digest of the exact call a parked inline run belongs to, so a
+/// `requestState` cannot resume a run for different code.
+fn call_binding(service: &str, args: &JsonObject) -> String {
+    labby_runtime::artifacts::canonical_json::digest(&serde_json::json!([service, args]))
+        .unwrap_or_default()
+}
+
+impl LabMcpServer {
+    /// Run a `codemode` call, choosing how a forwarded upstream prompt can
+    /// reach the caller: through a promoted task (tasks-capable clients),
+    /// inline `input_required` results (other 2026-07-28 clients), or not at
+    /// all (older clients, or callers a later request cannot be matched to).
+    pub(crate) async fn call_tool_codemode_routed(
+        &self,
+        service: String,
+        args: JsonObject,
+        context: RequestContext<RoleServer>,
+        request_state: Option<String>,
+        input_responses: Option<InputResponses>,
+    ) -> Result<CallToolResponse, ErrorData> {
+        let config = match &self.gateway_manager {
+            Some(manager) => Some(manager.code_mode_config().await),
+            None => None,
+        };
+        if let Some(state) = request_state
+            .as_deref()
+            .filter(|state| codemode_input_inline::is_inline_state(state))
+        {
+            let answers = input_responses.unwrap_or_default().into_iter().collect();
+            return codemode_input_inline::resume(
+                &context.ct,
+                state,
+                answers,
+                &self.tool_task_owner(&context),
+                &call_binding(&service, &args),
+            )
+            .await;
+        }
+        let promote_after = config
+            .as_ref()
+            .filter(|config| {
+                config.task_promotion && crate::mcp::native_tasks::native_tasks_negotiated(&context)
+            })
+            .map(|config| Duration::from_millis(config.task_after_ms));
+        let wait = config
+            .as_ref()
+            .map(|config| Duration::from_millis(config.input_wait_ms));
+        let input = wait
+            .filter(|_| self.caller_can_resume(&context))
+            .and_then(|wait| broker_for(&context, wait).map(|found| (found, wait)));
+        if promote_after.is_none() && input.is_none() {
+            return self
+                .call_tool_codemode_impl(&service, &args, &context)
+                .await
+                .map(Into::into);
+        }
+        // The run owns its own cancellation. Before promotion or parking a
+        // request cancel is forwarded to it; after that only tasks/cancel, an
+        // abandoned prompt, or the TTL stops it.
+        let cancel = CancellationToken::new();
+        let mut run_context = crate::mcp::tool_tasks::run_context(&context, &cancel);
+        let input = input.map(|((broker, asks), wait)| {
+            run_context.extensions.insert(CodeModeInputHandle(broker));
+            InlineInput {
+                asks,
+                first: None,
+                owner: self.tool_task_owner(&context),
+                binding: call_binding(&service, &args),
+                wait,
+            }
+        });
+        let server = self.clone();
+        let run = async move {
+            server
+                .call_tool_codemode_impl(&service, &args, &run_context)
+                .await
+        };
+        if let Some(after) = promote_after {
+            return self
+                .complete_or_promote_to_task(&context, cancel, after, run, input)
+                .await;
+        }
+        let Some(input) = input else {
+            return Err(ErrorData::internal_error(
+                "Code Mode input routing lost its broker",
+                None,
+            ));
+        };
+        // A parked run is driven on its own task, which task-locals and the
+        // request span do not reach on their own.
+        let attribution = labby_runtime::usage_actor::attribution();
+        let actor = labby_runtime::usage_actor::current();
+        let run: RunFuture = Box::pin(
+            async move {
+                match attribution {
+                    Some(attribution) => {
+                        labby_runtime::usage_actor::scope_attributed(attribution, run).await
+                    }
+                    None => labby_runtime::usage_actor::scope(actor, run).await,
+                }
+            }
+            .instrument(tracing::Span::current()),
+        );
+        // Dropping this request before the run parks cancels it; once parked,
+        // the run outlives the request and the parked entry owns it.
+        let cancel_on_drop = cancel.clone().drop_guard();
+        let response = run_with_inline_input(&context.ct, cancel, run, input).await;
+        if matches!(response, Ok(CallToolResponse::InputRequired(_))) {
+            drop(cancel_on_drop.disarm());
+        }
+        response
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn form_request() -> Value {
+        json!({
+            "method": "elicitation/create",
+            "params": {
+                "mode": "form",
+                "message": "Proceed?",
+                "requestedSchema": {
+                    "type": "object",
+                    "properties": {"confirm": {"type": "boolean"}},
+                    "required": ["confirm"]
+                }
+            }
+        })
+    }
+
+    fn broker(max_wait: Duration) -> (Arc<ChannelInputBroker>, mpsc::Receiver<InputAsk>) {
+        let (asks, receiver) = mpsc::channel(MAX_QUEUED_ASKS);
+        (
+            Arc::new(ChannelInputBroker {
+                asks,
+                capabilities: json!({"elicitation": {"form": {}}}),
+                max_wait,
+            }),
+            receiver,
+        )
+    }
+
+    #[test]
+    fn parses_elicitation_and_rejects_other_input_kinds() {
+        let mut requests = CodeModeInputRequests::new();
+        requests.insert("a".into(), form_request());
+        assert_eq!(parse_requests(&requests).unwrap().len(), 1);
+        requests.insert("b".into(), json!({"method": "roots/list"}));
+        assert!(parse_requests(&requests).is_err());
+    }
+
+    #[tokio::test]
+    async fn broker_round_trips_answers() {
+        let (broker, mut asks) = broker(Duration::from_secs(5));
+        let serve = tokio::spawn(async move {
+            let ask = asks.recv().await.unwrap();
+            let mut answers = CodeModeInputResponses::new();
+            for key in ask.requests.keys() {
+                answers.insert(key.clone(), json!({"action": "accept"}));
+            }
+            ask.reply.send(Ok(answers)).unwrap();
+        });
+        let mut requests = CodeModeInputRequests::new();
+        requests.insert("k".into(), form_request());
+        let answers = broker.request_input(requests).await.unwrap();
+        assert_eq!(answers["k"]["action"], "accept");
+        serve.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn broker_times_out_and_reports_closed_channels() {
+        let (broker, asks) = broker(Duration::from_millis(20));
+        let mut requests = CodeModeInputRequests::new();
+        requests.insert("k".into(), form_request());
+        assert_eq!(
+            broker.request_input(requests.clone()).await,
+            Err(CodeModeInputError::TimedOut)
+        );
+        drop(asks);
+        assert_eq!(
+            broker.request_input(requests).await,
+            Err(CodeModeInputError::Cancelled)
+        );
+    }
+}
+
+#[cfg(test)]
+#[path = "codemode_input_task_tests.rs"]
+mod task_tests;

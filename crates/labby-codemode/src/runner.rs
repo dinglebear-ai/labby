@@ -453,6 +453,7 @@ fn run_code_mode_runner() -> Result<RunnerLoopOutcome, CodeModeRunnerError> {
         })?;
 
     // Run the event loop until the main promise settles.
+    let mut replies_read: u64 = 0;
     let resolved_result = loop {
         runtime
             .resolve_pending_jobs()
@@ -465,7 +466,13 @@ fn run_code_mode_runner() -> Result<RunnerLoopOutcome, CodeModeRunnerError> {
             JavyMainPromiseState::Pending => {
                 // Mid-execution EOF means the parent died while a tool call was
                 // in flight — a genuine fault, not the clean pool-shutdown path.
+                // Tell the host the job queue is drained before blocking, so
+                // a paused run clock credits only genuinely idle time.
+                runner_emit(CodeModeRunnerOutput::Idle {
+                    replies: replies_read,
+                })?;
                 let input = runner_read_reply().map_err(RunnerReadError::into_runner_error)?;
+                replies_read += 1;
                 javy_settle_tool_promise(&runtime, &input)?;
             }
         }
