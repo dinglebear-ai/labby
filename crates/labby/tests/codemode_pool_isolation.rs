@@ -6,6 +6,24 @@ use std::process::Stdio;
 use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
+/// Next runner frame, skipping `idle` frames (the runner reports each time it
+/// blocks for a reply; these scenarios assert only protocol messages).
+async fn next_frame_line(
+    stdout: &mut tokio::io::Lines<BufReader<tokio::process::ChildStdout>>,
+) -> String {
+    loop {
+        let line = stdout
+            .next_line()
+            .await
+            .expect("runner line")
+            .expect("runner frame");
+        let frame: Value = serde_json::from_str(&line).expect("runner frame JSON");
+        if frame["type"] != "idle" {
+            return line;
+        }
+    }
+}
+
 #[tokio::test]
 async fn real_quickjs_promise_all_rejection_exposes_the_late_reply_boundary() {
     let home = tempfile::tempdir().expect("owned runner HOME");
@@ -35,11 +53,7 @@ async fn real_quickjs_promise_all_rejection_exposes_the_late_reply_boundary() {
         stdin.flush().await.expect("Start flush");
         let mut requests = Vec::new();
         for _ in 0..2 {
-            let line = stdout
-                .next_line()
-                .await
-                .expect("runner line")
-                .expect("tool request");
+            let line = next_frame_line(&mut stdout).await;
             let request: Value = serde_json::from_str(&line).expect("request JSON");
             assert_eq!(request["type"], "tool_call");
             requests.push(request);
@@ -63,26 +77,14 @@ async fn real_quickjs_promise_all_rejection_exposes_the_late_reply_boundary() {
             .await
             .expect("in-transit replies");
         stdin.flush().await.expect("reply flush");
-        let first: Value = serde_json::from_str(
-            &stdout
-                .next_line()
-                .await
-                .expect("first Error read")
-                .expect("first Error"),
-        )
-        .expect("first Error JSON");
+        let first: Value =
+            serde_json::from_str(&next_frame_line(&mut stdout).await).expect("first Error JSON");
         assert_eq!(first["type"], "error");
         assert_eq!(first["kind"], "tool_error");
         assert_eq!(first["message"], "owned first rejection");
         assert_eq!(first["tool"], "fixture::fail");
-        let late: Value = serde_json::from_str(
-            &stdout
-                .next_line()
-                .await
-                .expect("late Error read")
-                .expect("late Error"),
-        )
-        .expect("late Error JSON");
+        let late: Value =
+            serde_json::from_str(&next_frame_line(&mut stdout).await).expect("late Error JSON");
         assert_eq!(late["type"], "error");
         assert_eq!(late["message"], "runner expected start message");
     };
@@ -130,11 +132,7 @@ async fn caught_done_native_proof(clear_pending_map: bool) {
         stdin.flush().await.expect("Start flush");
         let mut requests = Vec::new();
         for _ in 0..2 {
-            let line = stdout
-                .next_line()
-                .await
-                .expect("request line")
-                .expect("tool call");
+            let line = next_frame_line(&mut stdout).await;
             let request: Value = serde_json::from_str(&line).expect("request JSON");
             assert_eq!(request["type"], "tool_call");
             requests.push(request);
@@ -156,26 +154,14 @@ async fn caught_done_native_proof(clear_pending_map: bool) {
             .await
             .expect("both already-sent replies");
         stdin.flush().await.expect("reply flush");
-        let done: Value = serde_json::from_str(
-            &stdout
-                .next_line()
-                .await
-                .expect("Done line")
-                .expect("caught Done"),
-        )
-        .expect("Done JSON");
+        let done: Value =
+            serde_json::from_str(&next_frame_line(&mut stdout).await).expect("Done JSON");
         assert_eq!(done["type"], "done");
         assert_eq!(done["result"]["value"]["owner"], "A");
         // Raw-child mechanism supplement: the second input really remained
         // unread after successful completion. The parent must evict this child.
-        let stale: Value = serde_json::from_str(
-            &stdout
-                .next_line()
-                .await
-                .expect("late frame line")
-                .expect("late Error"),
-        )
-        .expect("late JSON");
+        let stale: Value =
+            serde_json::from_str(&next_frame_line(&mut stdout).await).expect("late JSON");
         assert_eq!(stale["type"], "error");
         assert_eq!(stale["message"], "runner expected start message");
         assert_eq!(
@@ -232,11 +218,7 @@ async fn real_quickjs_clean_typed_replies_qualify_done_and_the_same_child_serves
         let mut phases = Vec::new();
         let mut step_seq = None;
         loop {
-            let line = stdout
-                .next_line()
-                .await
-                .expect("native line")
-                .expect("native frame");
+            let line = next_frame_line(&mut stdout).await;
             let out: Value = serde_json::from_str(&line).expect("frame JSON");
             let kind = out["type"].as_str().expect("frame type");
             if kind == "done" {
@@ -300,8 +282,7 @@ async fn real_quickjs_clean_typed_replies_qualify_done_and_the_same_child_serves
             .expect("same child next Start");
         stdin.flush().await.expect("next Start flush");
         let done: Value =
-            serde_json::from_str(&stdout.next_line().await.expect("B line").expect("B Done"))
-                .expect("B JSON");
+            serde_json::from_str(&next_frame_line(&mut stdout).await).expect("B JSON");
         assert_eq!(done["type"], "done");
         assert_eq!(done["reuse_ready"], true);
         assert_eq!(done["result"]["value"]["owner"], "B");

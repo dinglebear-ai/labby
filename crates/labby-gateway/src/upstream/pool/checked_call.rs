@@ -1,21 +1,19 @@
 //! Atomic contract-checked tool invocation on one exact upstream peer.
 
 use std::sync::Arc;
-use std::time::Instant;
 
 use labby_codemode::CodeModeCallError;
 use labby_runtime::gateway_config::UpstreamConfig;
 use rmcp::model::{CallToolRequestParams, CallToolResult};
 
-use super::super::types::{UpstreamCapability, UpstreamTool};
+use super::super::types::UpstreamTool;
 use super::UpstreamPool;
-use super::capability_call::{CapabilityCallError, timed_capability_call};
+use super::capability_call::CapabilityCallError;
 use super::catalog_pagination;
 use super::entries::resolve_request_exposure_policy;
-use super::helpers::{DISCOVERY_TIMEOUT, cached_upstream_tool, estimate_response_size};
+use super::helpers::{DISCOVERY_TIMEOUT, cached_upstream_tool};
 use super::logging::{UpstreamRequestLog, log_upstream_request_start};
 use super::tools::MAX_UPSTREAM_TOOLS;
-use super::tools_call::call_tool_with_header_recovery;
 
 pub(crate) struct CheckedToolCall<T> {
     pub(crate) result: CallToolResult,
@@ -27,10 +25,17 @@ pub(crate) struct CheckedToolCall<T> {
 pub(crate) enum CheckedToolCallError {
     Check(Box<CodeModeCallError>),
     Capability(CapabilityCallError),
+    /// A forwarded upstream input request got no answer.
+    Input(labby_codemode::CodeModeInputError),
+    /// The upstream asked for input and this run cannot deliver it.
+    InputUnsupported,
     SubjectRequired,
     Connect(anyhow::Error),
     AuthorityChangedAfterDispatch,
-    Catalog { kind: &'static str, message: String },
+    Catalog {
+        kind: &'static str,
+        message: String,
+    },
     MissingTool,
     Unavailable,
 }
@@ -46,6 +51,21 @@ impl UpstreamPool {
         oauth_subject: Option<&str>,
         params: CallToolRequestParams,
         check: impl FnOnce(&UpstreamTool) -> Result<T, Box<CodeModeCallError>>,
+    ) -> Result<CheckedToolCall<T>, CheckedToolCallError> {
+        self.checked_call_tool_with_input(config, oauth_subject, params, check, None)
+            .await
+    }
+
+    /// [`Self::checked_call_tool`] that forwards upstream `input_required`
+    /// rounds through `input` (with its unique per-call key prefix) instead of
+    /// failing them. Without `input` the behavior is unchanged.
+    pub(crate) async fn checked_call_tool_with_input<T>(
+        &self,
+        config: &UpstreamConfig,
+        oauth_subject: Option<&str>,
+        params: CallToolRequestParams,
+        check: impl FnOnce(&UpstreamTool) -> Result<T, Box<CodeModeCallError>>,
+        input: Option<(&labby_codemode::RunInput, &str)>,
     ) -> Result<CheckedToolCall<T>, CheckedToolCallError> {
         let _pool_generation = self.invocation_barrier.read().await;
         let tool_name = params.name.to_string();
@@ -140,21 +160,27 @@ impl UpstreamPool {
 
         let event = UpstreamRequestLog::tool(&config.name, &tool_name, config.oauth.is_some());
         log_upstream_request_start(event);
-        let timeout_ms = self.request_timeout.as_millis();
-        let result = timed_capability_call(
+        let result = super::checked_call_input::call_tool_with_input(
             self,
             &config.name,
-            UpstreamCapability::Tools,
-            event,
-            Instant::now(),
-            call_tool_with_header_recovery(self, &peer, &config.name, params),
-            estimate_response_size,
+            &peer,
+            params,
             subject,
-            |error| format!("upstream call failed: {error}"),
-            format!("upstream call timed out after {timeout_ms}ms"),
+            event,
+            input,
         )
         .await
-        .map_err(CheckedToolCallError::Capability)?;
+        .map_err(|error| match error {
+            super::checked_call_input::InputCallError::Capability(error) => {
+                CheckedToolCallError::Capability(error)
+            }
+            super::checked_call_input::InputCallError::Input(error) => {
+                CheckedToolCallError::Input(error)
+            }
+            super::checked_call_input::InputCallError::InputUnsupported => {
+                CheckedToolCallError::InputUnsupported
+            }
+        })?;
         self.oauth_publication_guard(oauth_epoch.as_ref())
             .await
             .map_err(|_| CheckedToolCallError::AuthorityChangedAfterDispatch)?;

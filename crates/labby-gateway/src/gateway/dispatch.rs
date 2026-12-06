@@ -717,6 +717,9 @@ async fn handle_tool_actions(
             if let Some(task_after_ms) = params.task_after_ms {
                 next.task_after_ms = task_after_ms;
             }
+            if let Some(input_wait_ms) = params.input_wait_ms {
+                next.input_wait_ms = input_wait_ms;
+            }
             if let Some(trace_params) = params.trace_params {
                 next.trace_params = trace_params;
             }

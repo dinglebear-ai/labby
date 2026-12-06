@@ -172,6 +172,10 @@ pub struct ExecCtx {
     pub trace_context: Option<Arc<TraceContext>>,
     /// Monotonic durable-step ordinal for a `codemode.step` boundary.
     pub step_ordinal: Option<u64>,
+    /// Forwards an upstream's `input_required` requests to a person, pausing
+    /// the run's budget while waiting. `None` when the surface installed no
+    /// broker: the host then reports the input request as unsupported.
+    pub input: Option<crate::input::RunInput>,
 }
 
 impl ExecCtx {
@@ -184,6 +188,7 @@ impl ExecCtx {
             call_ordinal: None,
             trace_context: None,
             step_ordinal: None,
+            input: None,
         }
     }
 }
@@ -610,6 +615,7 @@ mod tests {
             call_ordinal: Some(3),
             trace_context: None,
             step_ordinal: Some(2),
+            input: None,
         };
         assert_eq!(ctx.seq, 7);
         assert_eq!(ctx.execution_id.as_deref(), Some("exec_abc"));
