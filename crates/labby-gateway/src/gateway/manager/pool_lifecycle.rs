@@ -278,63 +278,14 @@ impl GatewayManager {
         origin: &str,
         wait: std::time::Duration,
         credentials_changed: Vec<String>,
-        validate: FileChangeValidator,
+        host: Box<dyn FileChangeHost>,
     ) -> Result<GatewayReloadOutcome, ToolError> {
-        let manager = self.clone();
-        let origin = origin.to_owned();
-        let mut task = tokio::spawn(async move {
-            let _mutation_guard = manager.acquire_config_mutation().await?;
-            // Read the file once under the mutation lock, and reconcile exactly
-            // the bytes the host validated. A save that lands while this waits
-            // for the lock is therefore never applied unvalidated; its own
-            // watcher event validates and applies it next.
-            let path = manager.path.clone();
-            let snapshot = tokio::task::spawn_blocking(move || {
-                let raw = match std::fs::read_to_string(&path) {
-                    Ok(raw) => raw,
-                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
-                    Err(error) => {
-                        return Err(ToolError::internal_message(format!(
-                            "failed to read {}: {error}",
-                            path.display()
-                        )));
-                    }
-                };
-                validate(&raw).map_err(|message| ToolError::Sdk {
-                    sdk_kind: "invalid_param".to_string(),
-                    message,
-                })?;
-                Ok(raw)
-            })
-            .await
-            .map_err(|e| ToolError::internal_message(format!("config read task failed: {e}")))??;
-            // Secret stdio env values carry no retained-task authority digest,
-            // so a changed value revokes the tasks of the upstreams that use
-            // it, exactly as a managed credential write does. The value on disk
-            // has already changed, so the revocation completes even if the
-            // reconcile fails.
-            let revoking = !credentials_changed.is_empty();
-            if revoking && let Some(pool) = manager.current_pool_sync() {
-                pool.prepare_task_config_revocation(credentials_changed.clone())
-                    .await
-                    .map_err(ToolError::internal_message)?;
-            }
-            let result = manager
-                .reload_with_origin_unlocked_mode(
-                    Some(&origin),
-                    None,
-                    true,
-                    &credentials_changed,
-                    Some(snapshot),
-                )
-                .await;
-            if revoking && let Some(pool) = manager.current_pool_sync() {
-                pool.complete_task_config_revocation()
-                    .await
-                    .map_err(ToolError::internal_message)?;
-            }
-            result
-        });
+        let mut task = tokio::spawn(file_change_reconcile(
+            self.clone(),
+            origin.to_owned(),
+            credentials_changed,
+            host,
+        ));
         match tokio::time::timeout(wait, &mut task).await {
             Ok(Ok(result)) => result.map(|diff| GatewayReloadOutcome {
                 completed: true,
@@ -1302,9 +1253,104 @@ impl ReconcileCatalogObservation {
 }
 
 /// Pool-wide defaults that a reload publishes outside `GatewayConfig`.
-/// Host validation of the exact `config.toml` text a file-change reload
-/// applies. An `Err` refuses the reload and names the problem.
-pub type FileChangeValidator = Box<dyn FnOnce(&str) -> Result<(), String> + Send>;
+/// The host's part in a file-change reload. Both calls run under the config
+/// mutation lock, so host state always matches the text being reconciled.
+pub trait FileChangeHost: Send + 'static {
+    /// Validate the exact `config.toml` text the reload will apply, and stage
+    /// any host state the reconcile reads. An `Err` refuses the reload.
+    fn prepare(&mut self, raw: &str) -> Result<(), String>;
+
+    /// Called once with the reconcile's terminal outcome, also when it
+    /// finishes after `reload_after_file_change` returned. A host undoes its
+    /// staged state when `applied` is false.
+    fn finish(self: Box<Self>, applied: bool);
+}
+
+/// Read `config.toml` once under the mutation lock, have the host validate and
+/// stage it, and reconcile exactly those bytes. A save that lands while this
+/// waits for the lock is never applied unvalidated; its own watcher event
+/// validates and applies it next.
+async fn file_change_reconcile(
+    manager: GatewayManager,
+    origin: String,
+    credentials_changed: Vec<String>,
+    mut host: Box<dyn FileChangeHost>,
+) -> Result<GatewayCatalogDiff, ToolError> {
+    let _mutation_guard = match manager.acquire_config_mutation().await {
+        Ok(guard) => guard,
+        Err(error) => {
+            host.finish(false);
+            return Err(error);
+        }
+    };
+    let path = manager.path.clone();
+    let (host, snapshot) = tokio::task::spawn_blocking(move || {
+        let snapshot = read_config_snapshot(&path).and_then(|raw| {
+            host.prepare(&raw).map_err(|message| ToolError::Sdk {
+                sdk_kind: "invalid_param".to_string(),
+                message,
+            })?;
+            Ok(raw)
+        });
+        (host, snapshot)
+    })
+    .await
+    .map_err(|e| ToolError::internal_message(format!("config read task failed: {e}")))?;
+    let snapshot = match snapshot {
+        Ok(snapshot) => snapshot,
+        Err(error) => {
+            host.finish(false);
+            return Err(error);
+        }
+    };
+    let result = reconcile_snapshot(&manager, &origin, &credentials_changed, snapshot).await;
+    host.finish(result.is_ok());
+    result
+}
+
+fn read_config_snapshot(path: &std::path::Path) -> Result<String, ToolError> {
+    match std::fs::read_to_string(path) {
+        Ok(raw) => Ok(raw),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
+        Err(error) => Err(ToolError::internal_message(format!(
+            "failed to read {}: {error}",
+            path.display()
+        ))),
+    }
+}
+
+async fn reconcile_snapshot(
+    manager: &GatewayManager,
+    origin: &str,
+    credentials_changed: &[String],
+    snapshot: String,
+) -> Result<GatewayCatalogDiff, ToolError> {
+    // Secret stdio env values carry no retained-task authority digest, so a
+    // changed value revokes the tasks of the upstreams that use it, exactly
+    // as a managed credential write does. The value on disk has already
+    // changed, so the revocation completes even if the reconcile fails.
+    let revoking = !credentials_changed.is_empty();
+    if revoking && let Some(pool) = manager.current_pool_sync() {
+        pool.prepare_task_config_revocation(credentials_changed.to_vec())
+            .await
+            .map_err(ToolError::internal_message)?;
+    }
+    let result = manager
+        .reload_with_origin_unlocked_mode(
+            Some(origin),
+            None,
+            true,
+            credentials_changed,
+            Some(snapshot),
+        )
+        .await;
+    if revoking && let Some(pool) = manager.current_pool_sync() {
+        pool.complete_task_config_revocation()
+            .await
+            .map_err(ToolError::internal_message)?;
+    }
+    result
+}
 
 pub(super) struct PublishedPoolDefaults {
     max_response_bytes: Option<usize>,

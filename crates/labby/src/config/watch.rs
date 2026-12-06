@@ -157,9 +157,6 @@ struct WatchState {
     /// Upstreams whose `secret_env` value changed and that no reload has
     /// reconnected yet, kept across refused or failed reloads.
     pending_credentials: BTreeSet<String>,
-    /// A `config.toml` change whose live host settings wait on a successful
-    /// gateway reload, so a refused save never applies half of itself.
-    host_pending: bool,
 }
 
 impl WatchState {
@@ -180,7 +177,6 @@ impl WatchState {
             startup,
             reported: BTreeSet::new(),
             pending_credentials: BTreeSet::new(),
-            host_pending: false,
         }
     }
 }
@@ -202,7 +198,6 @@ async fn run(
         if current == state.last_seen {
             continue;
         }
-        let config_changed = current.0 != state.last_seen.0;
         // `gateway.update` already reconnected and revoked for the `.env` it
         // wrote; replaying its keys would restart the new children again.
         let managed_keys = take_managed_env_keys(current.1.as_deref());
@@ -221,44 +216,77 @@ async fn run(
         // it must never pick up a file that failed validation earlier. The
         // reconcile itself revalidates the exact text it applies, under the
         // gateway's mutation lock, so a save racing this one cannot slip in.
-        let config = match validated_config(&config_path) {
-            Ok(config) => config,
-            Err(error) => {
-                tracing::warn!(
-                    surface = "cli",
-                    action = "config.watch",
-                    error = %format!("{error:#}"),
-                    "config.toml is invalid; nothing was reloaded and the running config stays in force"
-                );
-                continue;
-            }
-        };
-        state.host_pending |= config_changed;
-        // The gateway reconcile checks virtual servers against the service
-        // registry, so a newly enabled built-in API set must be live first.
-        // A refused reload puts the previous registry back.
-        let registry_before = crate::registry::runtime_built_in_upstream_apis_enabled();
-        let registry_wanted = config.0.services.built_in_upstream_apis_enabled;
-        let registry_changed = state.host_pending && registry_wanted != registry_before;
-        if registry_changed {
-            crate::dispatch::setup::refresh_built_in_upstream_registry(registry_wanted);
+        if let Err(error) = validated_config(&config_path) {
+            tracing::warn!(
+                surface = "cli",
+                action = "config.watch",
+                error = %format!("{error:#}"),
+                "config.toml is invalid; nothing was reloaded and the running config stays in force"
+            );
+            continue;
         }
         let credentials_changed = state.pending_credentials.iter().cloned().collect();
-        if reload_gateway(&manager, credentials_changed).await {
+        // Host settings follow the reload's final result, and come from the
+        // exact text it applied, never from this earlier read.
+        if let Some(applied) = reload_gateway(&manager, credentials_changed).await {
             state.pending_credentials.clear();
-            if std::mem::take(&mut state.host_pending) {
-                if registry_changed {
-                    tracing::info!(
-                        surface = "cli",
-                        action = "config.watch",
-                        enabled = registry_wanted,
-                        "applied [services].built_in_upstream_apis_enabled from config.toml"
-                    );
-                }
-                apply_host_sections(&config, &mut state);
+            apply_host_sections(&applied, &mut state);
+        }
+    }
+}
+
+/// Stages host state from the exact text the gateway reconciles, under its
+/// mutation lock, and reports the reload's terminal outcome.
+struct WatchHost {
+    /// The service registry setting to restore unless the reload applies.
+    registry_before: Option<bool>,
+    applied: Option<(crate::config::LabConfig, toml::Table)>,
+    done: Option<tokio::sync::oneshot::Sender<Option<(crate::config::LabConfig, toml::Table)>>>,
+}
+
+impl labby_gateway::gateway::manager::FileChangeHost for WatchHost {
+    fn prepare(&mut self, raw: &str) -> Result<(), String> {
+        let config = crate::config::parse_snapshot(raw)
+            .map_err(|error| format!("config.toml is invalid: {error:#}"))?;
+        let table = raw
+            .parse::<toml::Table>()
+            .map_err(|error| format!("config.toml is invalid: {error}"))?;
+        // The reconcile checks virtual servers against the service registry,
+        // so a newly enabled built-in API set must be live before it runs.
+        let wanted = config.services.built_in_upstream_apis_enabled;
+        let current = crate::registry::runtime_built_in_upstream_apis_enabled();
+        if wanted != current {
+            crate::dispatch::setup::refresh_built_in_upstream_registry(wanted);
+            self.registry_before = Some(current);
+        }
+        self.applied = Some((config, table));
+        Ok(())
+    }
+
+    fn finish(mut self: Box<Self>, applied: bool) {
+        let result = if applied {
+            if self.registry_before.take().is_some() {
+                tracing::info!(
+                    surface = "cli",
+                    action = "config.watch",
+                    "applied [services].built_in_upstream_apis_enabled from config.toml"
+                );
             }
-        } else if registry_changed {
-            crate::dispatch::setup::refresh_built_in_upstream_registry(registry_before);
+            self.applied.take()
+        } else {
+            None
+        };
+        if let Some(done) = self.done.take() {
+            drop(done.send(result));
+        }
+        // Dropping `self` restores the registry when the reload did not apply.
+    }
+}
+
+impl Drop for WatchHost {
+    fn drop(&mut self) {
+        if let Some(previous) = self.registry_before.take() {
+            crate::dispatch::setup::refresh_built_in_upstream_registry(previous);
         }
     }
 }
@@ -404,41 +432,37 @@ fn secret_env_upstreams_with(
         .collect()
 }
 
-/// Returns whether the reload applied, or is still applying in the background.
-async fn reload_gateway(manager: &GatewayManager, credentials_changed: Vec<String>) -> bool {
+/// Waits for the reload's terminal outcome, including one that finishes in
+/// the background, and returns the applied config when it succeeded.
+async fn reload_gateway(
+    manager: &GatewayManager,
+    credentials_changed: Vec<String>,
+) -> Option<(crate::config::LabConfig, toml::Table)> {
+    let (done, finished) = tokio::sync::oneshot::channel();
+    let host = WatchHost {
+        registry_before: None,
+        applied: None,
+        done: Some(done),
+    };
     match manager
-        .reload_after_file_change(
-            ORIGIN,
-            RELOAD_WAIT,
-            credentials_changed,
-            Box::new(|raw| {
-                crate::config::parse_snapshot(raw)
-                    .map(drop)
-                    .map_err(|error| format!("config.toml is invalid: {error:#}"))
-            }),
-        )
+        .reload_after_file_change(ORIGIN, RELOAD_WAIT, credentials_changed, Box::new(host))
         .await
     {
-        Ok(outcome) => {
-            tracing::info!(
-                surface = "cli",
-                action = "config.watch",
-                completed = outcome.completed,
-                tools_changed = outcome.diff.as_ref().is_some_and(|diff| diff.tools_changed),
-                "config.toml change reloaded the gateway"
-            );
-            true
-        }
-        Err(error) => {
-            tracing::warn!(
-                surface = "cli",
-                action = "config.watch",
-                error = %error,
-                "config.toml change was not applied; the running gateway keeps its previous config"
-            );
-            false
-        }
+        Ok(outcome) => tracing::info!(
+            surface = "cli",
+            action = "config.watch",
+            completed = outcome.completed,
+            tools_changed = outcome.diff.as_ref().is_some_and(|diff| diff.tools_changed),
+            "config.toml change reloaded the gateway"
+        ),
+        Err(error) => tracing::warn!(
+            surface = "cli",
+            action = "config.watch",
+            error = %error,
+            "config.toml change was not applied; the running gateway keeps its previous config"
+        ),
     }
+    finished.await.ok().flatten()
 }
 
 /// Top-level sections whose restart-bound settings differ from the startup file.

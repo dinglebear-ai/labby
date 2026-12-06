@@ -1274,7 +1274,7 @@ async fn file_change_reload_applies_a_hand_edit_and_reports_each_clean_apply() {
             "config_watch",
             Duration::from_secs(20),
             Vec::new(),
-            Box::new(|_| Ok(())),
+            Box::new(TestHost::accepting()),
         )
         .await
         .expect("file-change reload");
@@ -1303,7 +1303,7 @@ async fn file_change_reload_applies_a_hand_edit_and_reports_each_clean_apply() {
             "config_watch",
             Duration::from_secs(20),
             Vec::new(),
-            Box::new(|_| Ok(())),
+            Box::new(TestHost::accepting()),
         )
         .await
         .expect_err("a zero timeout must not reload");
@@ -1345,7 +1345,7 @@ async fn file_change_reload_of_an_unchanged_file_keeps_the_live_pool() {
             "config_watch",
             Duration::from_secs(20),
             Vec::new(),
-            Box::new(|_| Ok(())),
+            Box::new(TestHost::accepting()),
         )
         .await
         .expect("file-change reload");
@@ -1429,18 +1429,24 @@ async fn file_change_reload_applies_only_the_text_the_host_validated() {
     write_gateway_config(&path, &cfg).expect("rewrite config");
     let seen = Arc::new(std::sync::Mutex::new(String::new()));
     let seen_by_validator = Arc::clone(&seen);
+    let (finished_tx, finished_rx) = std::sync::mpsc::channel();
     manager
         .reload_after_file_change(
             "config_watch",
             Duration::from_secs(20),
             Vec::new(),
-            Box::new(move |raw| {
-                *seen_by_validator.lock().expect("seen") = raw.to_owned();
-                Err("mcp.port: invalid type".to_owned())
+            Box::new(TestHost {
+                seen: Some(seen_by_validator),
+                refuse: true,
+                finished: Some(finished_tx),
             }),
         )
         .await
         .expect_err("a host-refused file must not reload");
+    assert!(
+        !finished_rx.recv().expect("finish reported"),
+        "a refused reload finishes as not applied"
+    );
     assert!(
         seen.lock()
             .expect("seen")
@@ -1456,4 +1462,39 @@ async fn file_change_reload_applies_only_the_text_the_host_validated() {
         before
     );
     assert_eq!(store.applied.load(Ordering::SeqCst), 1);
+}
+
+/// A file-change host that records what it saw and how the reload ended.
+struct TestHost {
+    seen: Option<Arc<std::sync::Mutex<String>>>,
+    refuse: bool,
+    finished: Option<std::sync::mpsc::Sender<bool>>,
+}
+
+impl TestHost {
+    fn accepting() -> Self {
+        Self {
+            seen: None,
+            refuse: false,
+            finished: None,
+        }
+    }
+}
+
+impl crate::gateway::manager::FileChangeHost for TestHost {
+    fn prepare(&mut self, raw: &str) -> Result<(), String> {
+        if let Some(seen) = &self.seen {
+            *seen.lock().expect("seen") = raw.to_owned();
+        }
+        if self.refuse {
+            return Err("mcp.port: invalid type".to_owned());
+        }
+        Ok(())
+    }
+
+    fn finish(self: Box<Self>, applied: bool) {
+        if let Some(finished) = &self.finished {
+            let _ = finished.send(applied);
+        }
+    }
 }
