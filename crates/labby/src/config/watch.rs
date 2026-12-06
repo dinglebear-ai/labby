@@ -152,6 +152,9 @@ struct WatchState {
     /// Upstreams whose `secret_env` value changed and that no reload has
     /// reconnected yet, kept across refused or failed reloads.
     pending_credentials: BTreeSet<String>,
+    /// A `config.toml` change whose live host settings wait on a successful
+    /// gateway reload, so a refused save never applies half of itself.
+    host_pending: bool,
 }
 
 impl WatchState {
@@ -167,6 +170,7 @@ impl WatchState {
             startup,
             reported: BTreeSet::new(),
             pending_credentials: BTreeSet::new(),
+            host_pending: false,
         }
     }
 }
@@ -215,12 +219,13 @@ async fn run(
                 continue;
             }
         };
-        if config_changed {
-            apply_host_sections(&config, &mut state);
-        }
+        state.host_pending |= config_changed;
         let credentials_changed = state.pending_credentials.iter().cloned().collect();
         if reload_gateway(&manager, credentials_changed).await {
             state.pending_credentials.clear();
+            if std::mem::take(&mut state.host_pending) {
+                apply_host_sections(&config, &mut state);
+            }
         }
     }
 }
@@ -282,9 +287,12 @@ fn changed_dotenv_keys(before: Option<&[u8]>, after: Option<&[u8]>) -> BTreeSet<
     let parse = |bytes: Option<&[u8]>| -> std::collections::BTreeMap<String, String> {
         bytes
             .map(|bytes| {
-                dotenvy::from_read_iter(bytes)
-                    .filter_map(Result::ok)
-                    .collect()
+                // First occurrence wins, matching credential resolution.
+                let mut values = std::collections::BTreeMap::new();
+                for (key, value) in dotenvy::from_read_iter(bytes).filter_map(Result::ok) {
+                    values.entry(key).or_insert(value);
+                }
+                values
             })
             .unwrap_or_default()
     };
@@ -440,6 +448,10 @@ mod tests {
             Some(b"GITHUB_PAT=old\nUNCHANGED=same\nREMOVED=x\n"),
             Some(b"GITHUB_PAT=new\nUNCHANGED=same\nADDED=y\n"),
         );
+        // A later duplicate is ignored by credential resolution, so editing
+        // the first occurrence is the change that counts.
+        let duplicate = changed_dotenv_keys(Some(b"DUP=a\nDUP=z\n"), Some(b"DUP=b\nDUP=z\n"));
+        assert!(duplicate.contains("DUP"));
         let changed_names: Vec<&str> = changed.iter().map(String::as_str).collect();
         assert_eq!(changed_names, ["ADDED", "GITHUB_PAT", "REMOVED"]);
 

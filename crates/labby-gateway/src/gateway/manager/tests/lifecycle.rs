@@ -1357,8 +1357,17 @@ async fn file_change_reload_of_an_unchanged_file_keeps_the_live_pool() {
     );
 }
 
-#[test]
-fn a_refused_reload_restores_the_previous_pool_defaults() {
+// Writes process-wide pool defaults, so it runs alone in a subprocess.
+#[tokio::test]
+async fn a_refused_reload_restores_the_previous_pool_defaults() {
+    if crate::upstream::test_isolation::run(
+        "gateway::manager::tests::lifecycle::a_refused_reload_restores_the_previous_pool_defaults",
+        &[],
+    )
+    .await
+    {
+        return;
+    }
     use crate::gateway::manager::pool_lifecycle::PublishedPoolDefaults;
     use crate::upstream::pool::{
         install_max_response_bytes_default, install_upstream_discovery_concurrency_default,

@@ -348,8 +348,17 @@ mod tests {
         upstream_stderr_log_level,
     };
 
-    #[test]
-    fn reloaded_stderr_level_replaces_the_startup_value() {
+    // Writes process-wide pool defaults, so it runs alone in a subprocess.
+    #[tokio::test]
+    async fn reloaded_stderr_level_replaces_the_startup_value() {
+        if crate::upstream::test_isolation::run(
+            "upstream::pool::stdio_stderr::tests::reloaded_stderr_level_replaces_the_startup_value",
+            &[],
+        )
+        .await
+        {
+            return;
+        }
         if std::env::var_os("LABBY_GW_UPSTREAM_STDERR").is_some() {
             return;
         }

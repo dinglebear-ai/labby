@@ -725,8 +725,17 @@ mod tests {
         );
     }
 
-    #[test]
-    fn reloaded_config_defaults_replace_earlier_ones() {
+    // Writes process-wide pool defaults, so it runs alone in a subprocess.
+    #[tokio::test]
+    async fn reloaded_config_defaults_replace_earlier_ones() {
+        if crate::upstream::test_isolation::run(
+            "upstream::pool::helpers::tests::reloaded_config_defaults_replace_earlier_ones",
+            &[],
+        )
+        .await
+        {
+            return;
+        }
         if std::env::var_os("LABBY_UPSTREAM_MAX_RESPONSE_BYTES").is_some()
             || std::env::var_os("LABBY_UPSTREAM_DISCOVERY_CONCURRENCY").is_some()
         {
