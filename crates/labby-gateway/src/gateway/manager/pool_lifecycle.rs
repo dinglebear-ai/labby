@@ -558,6 +558,10 @@ impl GatewayManager {
         if let Some(pool) = existing_pool.as_ref() {
             task_revocations.extend(pool.task_bearer_authority_changed_names(&cfg.upstream));
         }
+        // Secret stdio env values carry no authority digest, so the names the
+        // caller reports as credential changes join the revocation set. A
+        // full pool swap then fences their task definitions as well.
+        task_revocations.extend(credentials_changed.iter().cloned());
         changed_upstreams.extend(task_revocations.iter().cloned());
         if pool_settings_unchanged && existing_pool.is_some() && changed_upstreams.is_empty() {
             self.reconcile_runtime_state(&cfg, existing_pool.as_deref())
