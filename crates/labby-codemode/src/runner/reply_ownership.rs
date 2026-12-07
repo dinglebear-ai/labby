@@ -36,6 +36,7 @@ impl ReplyOwnership {
             CodeModeRunnerOutput::StepBegin { seq, .. } => (*seq, ReplyKind::StepDecision),
             CodeModeRunnerOutput::StepResult { seq, .. } => (*seq, ReplyKind::StepRecorded),
             CodeModeRunnerOutput::ProtocolVersion { .. }
+            | CodeModeRunnerOutput::Idle { .. }
             | CodeModeRunnerOutput::Done { .. }
             | CodeModeRunnerOutput::Error { .. } => return,
         };

@@ -379,6 +379,20 @@ pub struct CodeModeConfig {
     /// returned as an MCP Task.
     #[serde(default = "default_code_mode_task_after_ms")]
     pub task_after_ms: u64,
+    /// How long a Code Mode run may wait for the caller to answer one
+    /// forwarded upstream input request (MCP elicitation). The wait pauses
+    /// the run's `timeout_ms` budget, so it is bounded here instead.
+    #[serde(default = "default_code_mode_input_wait_ms")]
+    pub input_wait_ms: u64,
+}
+
+/// Default ceiling on one forwarded Code Mode input wait (30 minutes).
+pub const DEFAULT_CODE_MODE_INPUT_WAIT_MS: u64 = 30 * 60 * 1000;
+/// Largest accepted `code_mode.input_wait_ms` (2 hours).
+pub const MAX_CODE_MODE_INPUT_WAIT_MS: u64 = 2 * 60 * 60 * 1000;
+
+fn default_code_mode_input_wait_ms() -> u64 {
+    DEFAULT_CODE_MODE_INPUT_WAIT_MS
 }
 
 /// Default inline window before a tasks-negotiated Code Mode run becomes a Task.
@@ -415,6 +429,7 @@ impl Default for CodeModeConfig {
             calltool_result_max_mib: None,
             task_promotion: true,
             task_after_ms: DEFAULT_CODE_MODE_TASK_AFTER_MS,
+            input_wait_ms: DEFAULT_CODE_MODE_INPUT_WAIT_MS,
         }
     }
 }
@@ -450,6 +465,11 @@ impl CodeModeConfig {
         if !(1..=MAX_CODE_MODE_TIMEOUT_MS).contains(&self.timeout_ms) {
             return Err(ConfigError::InvalidCodeModeTimeout {
                 value: self.timeout_ms,
+            });
+        }
+        if !(1_000..=MAX_CODE_MODE_INPUT_WAIT_MS).contains(&self.input_wait_ms) {
+            return Err(ConfigError::InvalidCodeModeInputWait {
+                value: self.input_wait_ms,
             });
         }
         if !(1024..=1024 * 1024).contains(&self.max_source_bytes) {
@@ -1921,6 +1941,15 @@ pub enum ConfigError {
     /// Code Mode timeout falls outside the supported range.
     InvalidCodeModeTimeout {
         /// Rejected timeout in milliseconds.
+        value: u64,
+    },
+    #[error(
+        "gateway code_mode.input_wait_ms={value} is invalid — expected 1000..={max}",
+        max = MAX_CODE_MODE_INPUT_WAIT_MS
+    )]
+    /// Code Mode input wait ceiling falls outside the supported range.
+    InvalidCodeModeInputWait {
+        /// Rejected wait in milliseconds.
         value: u64,
     },
     #[error("gateway code_mode.max_source_bytes={value} is invalid — expected 1024..=1048576")]

@@ -1,11 +1,44 @@
 use super::*;
 
 impl<H: CodeModeHost> CodeModeBroker<'_, H> {
+    #[cfg_attr(not(test), allow(dead_code))]
+    #[allow(clippy::too_many_arguments)]
     pub(crate) async fn call_tool_id_before_deadline(
         &self,
         id: &str,
         params: Value,
         deadline: tokio::time::Instant,
+        caller: CodeModeCaller,
+        surface: CodeModeSurface,
+        scope: &ToolScope,
+        ctx: ExecCtx,
+        cancellation: &CancellationToken,
+    ) -> Result<ToolCallOutcome, CodeModeCallError> {
+        let clock = crate::input::RunClock::new(deadline);
+        self.call_tool_id_on_clock(
+            id,
+            params,
+            &clock,
+            Duration::ZERO,
+            caller,
+            surface,
+            scope,
+            ctx,
+            cancellation,
+        )
+        .await
+    }
+
+    /// Dispatch one tool call bounded by the run's [`crate::input::RunClock`]
+    /// less `reserve`. Time the call spends waiting on a person (through
+    /// [`ExecCtx::input`]) pauses the clock and so does not count.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) async fn call_tool_id_on_clock(
+        &self,
+        id: &str,
+        params: Value,
+        clock: &crate::input::RunClock,
+        reserve: Duration,
         caller: CodeModeCaller,
         surface: CodeModeSurface,
         scope: &ToolScope,
@@ -18,7 +51,7 @@ impl<H: CodeModeHost> CodeModeBroker<'_, H> {
                 "Code Mode execution was cancelled",
             ));
         }
-        if tokio::time::Instant::now() >= deadline {
+        if clock.expired(reserve) {
             return Err(CodeModeCallError::new(
                 "timeout",
                 "Code Mode execution timed out",
@@ -30,7 +63,7 @@ impl<H: CodeModeHost> CodeModeBroker<'_, H> {
                 "cancelled",
                 "Code Mode execution was cancelled",
             )),
-            () = tokio::time::sleep_until(deadline) => Err(CodeModeCallError::new(
+            () = clock.sleep_until_expired(reserve) => Err(CodeModeCallError::new(
                 "timeout",
                 "Code Mode execution timed out",
             )),

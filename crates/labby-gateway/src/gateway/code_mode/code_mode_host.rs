@@ -544,6 +544,12 @@ impl CodeModeHost for GatewayManager {
             ),
             _ => None,
         };
+        // Input keys must stay unique for the whole run: the protocol seq is.
+        let input_prefix = format!("cm{}", ctx.seq);
+        let input_handle = ctx
+            .input
+            .as_ref()
+            .map(|input| (input, input_prefix.as_str()));
         let mut outcome = self
             .execute_upstream_tool_checked_traced(
                 upstream,
@@ -561,6 +567,7 @@ impl CodeModeHost for GatewayManager {
                 "forbidden",
                 ctx.trace_context.as_deref(),
                 correlation.as_ref(),
+                input_handle,
             )
             .await?
             .outcome;
@@ -1476,6 +1483,7 @@ impl GatewayManager {
             destructive_denial_kind,
             None,
             None,
+            None,
         )
         .await
     }
@@ -1496,6 +1504,7 @@ impl GatewayManager {
         destructive_denial_kind: &'static str,
         trace_context: Option<&TraceContext>,
         correlation: Option<&LabbyTraceCorrelation>,
+        input: Option<(&labby_codemode::RunInput, &str)>,
     ) -> Result<CheckedToolCallOutcome, ToolError> {
         self.execute_upstream_tool_checked_inner(
             upstream,
@@ -1511,6 +1520,7 @@ impl GatewayManager {
             destructive_denial_kind,
             trace_context,
             correlation,
+            input,
         )
         .await
         .map_err(|error| CodeModeCallError::into_contract_tool_error(*error))
@@ -1531,6 +1541,7 @@ impl GatewayManager {
         destructive_denial_kind: &'static str,
         trace_context: Option<&TraceContext>,
         correlation: Option<&LabbyTraceCorrelation>,
+        input: Option<(&labby_codemode::RunInput, &str)>,
     ) -> Result<CheckedToolCallOutcome, Box<CodeModeCallError>> {
         let id = format!("{upstream}::{tool}");
         let arguments =
@@ -1632,7 +1643,7 @@ impl GatewayManager {
                     .iter()
                     .any(|scope| matches!(scope.as_str(), "lab" | "lab:admin" | "mcp:write"))
         });
-        let checked_call = pool.checked_call_tool(
+        let checked_call = pool.checked_call_tool_with_input(
             &upstream_config,
             oauth_subject,
             upstream_params,
@@ -1676,6 +1687,7 @@ impl GatewayManager {
                     contract_hash: current_contract_hash,
                 })
             },
+            input,
         );
         let checked =
             instrument_outbound_future(checked_call, outbound_trace.as_ref(), correlation)
@@ -1859,6 +1871,24 @@ fn contract_changed_call_error(id: &str) -> CodeModeCallError {
 fn map_checked_call_error(error: CheckedToolCallError, id: &str) -> CodeModeCallError {
     match error {
         CheckedToolCallError::Check(error) => *error,
+        CheckedToolCallError::InputUnsupported => CodeModeCallError::new(
+            "input_required_unsupported",
+            "The upstream asked for input (for example an approval form), and this Code Mode run cannot show it. Call the tool directly, or use a client that supports MCP 2026-07-28 elicitation or tasks.",
+        )
+        .with_tool(id.to_string())
+        .with_origin(CodeModeErrorOrigin::CodeMode)
+        .with_side_effects(CodeModeSideEffectRisk::NoneExpected),
+        CheckedToolCallError::Input(error) => {
+            let kind = match error {
+                labby_codemode::CodeModeInputError::Cancelled => "cancelled",
+                labby_codemode::CodeModeInputError::TimedOut => "input_timeout",
+                labby_codemode::CodeModeInputError::Unavailable(_) => "input_required_unsupported",
+            };
+            CodeModeCallError::new(kind, error.to_string())
+                .with_tool(id.to_string())
+                .with_origin(CodeModeErrorOrigin::CodeMode)
+                .with_side_effects(CodeModeSideEffectRisk::NoneExpected)
+        }
         CheckedToolCallError::MissingTool => contract_changed_call_error(id),
         CheckedToolCallError::Unavailable => upstream_not_connected_call_error(id),
         CheckedToolCallError::SubjectRequired => CodeModeCallError::new(
@@ -3020,6 +3050,7 @@ mod tests {
             call_ordinal: None,
             trace_context: None,
             step_ordinal: Some(0),
+            input: None,
         };
         mgr.record_step(ctx, "fetch", &serde_json::json!({"id": 7}))
             .await
@@ -3058,6 +3089,7 @@ mod tests {
             call_ordinal: None,
             trace_context: None,
             step_ordinal: Some(0),
+            input: None,
         };
         mgr.record_step(ctx, "x", &serde_json::json!(1))
             .await
@@ -3074,6 +3106,7 @@ mod tests {
             call_ordinal: None,
             trace_context: None,
             step_ordinal: Some(0),
+            input: None,
         };
         mgr.record_step(
             ctx,
@@ -3115,6 +3148,7 @@ mod tests {
             call_ordinal: None,
             trace_context: None,
             step_ordinal: Some(0),
+            input: None,
         };
         mgr.record_step(ctx, &huge, &serde_json::json!(1))
             .await
@@ -3144,6 +3178,7 @@ mod tests {
             call_ordinal: None,
             trace_context: None,
             step_ordinal: Some(0),
+            input: None,
         };
         mgr.record_step(ctx, "s", &serde_json::json!(1))
             .await
@@ -3162,6 +3197,7 @@ mod tests {
             call_ordinal: None,
             trace_context: None,
             step_ordinal: Some(0),
+            input: None,
         };
         mgr.record_step(ctx, "s", &serde_json::json!(1))
             .await
@@ -3181,6 +3217,7 @@ mod tests {
                 call_ordinal: None,
                 trace_context: None,
                 step_ordinal: Some(0),
+                input: None,
             },
             "first",
             &serde_json::json!({"value": 1}),

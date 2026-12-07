@@ -106,7 +106,13 @@ impl<H: CodeModeHost> CodeModeBroker<'_, H> {
         deadline: tokio::time::Instant,
     ) -> Result<CodeModeExecutionResponse, CodeModeExecutionError> {
         let mut lease = pool.checkout(deadline).await?;
-        let outcome = self.drive_runner(lease.runner_mut(), &cfg, deadline).await;
+        // Pauses for human input extend the run, so cleanup after the drive is
+        // bounded by the clock rather than the admission-time deadline.
+        let clock = RunClock::new(deadline);
+        let outcome = self
+            .drive_runner_on_clock(lease.runner_mut(), &cfg, &clock)
+            .await;
+        let deadline = clock.deadline();
         match outcome {
             DriveOutcome::Completed(response) => {
                 drop(tokio::time::timeout_at(deadline, pool.finish_response_lease(lease)).await);
@@ -177,7 +183,9 @@ impl<H: CodeModeHost> CodeModeBroker<'_, H> {
         let (spawn, microsandbox) = crate::runner_backend::resolve_runner_spawn()?;
         let mut runner =
             crate::pool::spawn_before_deadline(&spawn, microsandbox.as_ref(), deadline).await?;
-        let outcome = self.drive_runner(&mut runner, &cfg, deadline).await;
+        let clock = RunClock::new(deadline);
+        let outcome = self.drive_runner_on_clock(&mut runner, &cfg, &clock).await;
+        let deadline = clock.deadline();
         let result = match outcome {
             DriveOutcome::Completed(response) => Ok(response),
             DriveOutcome::ExecutionError(err)

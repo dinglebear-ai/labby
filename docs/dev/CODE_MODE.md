@@ -693,8 +693,9 @@ from `codemode` instead of a `CallToolResult`:
   inline call would have returned, including errors and the response budget.
 - Before promotion, a request cancel stops the run. After promotion only
   `tasks/cancel` (or the TTL) stops it; cancelling a finished task returns
-  `task already terminal`. `tasks/update` is rejected because Code Mode never
-  requests client input mid-task.
+  `task already terminal`. `tasks/update` delivers answers to upstream
+  prompts the run forwarded (see
+  [Upstream input requests](#upstream-input-requests)).
 - Handles are bound to the creating credential and route, advertise a
   10-minute TTL with a one-second poll interval, and live only in the gateway
   process: a restart drops them. They are not listed by `tasks/list`.
@@ -705,6 +706,45 @@ from `codemode` instead of a `CallToolResult`:
   checked again at promotion; a lapsed caller gets a `forbidden` result and
   the run is cancelled.
 - Set `code_mode.task_promotion = false` to keep every run inline.
+
+## Upstream input requests
+
+An upstream tool called from a Code Mode script may answer with an MRTR
+`input_required` result (MCP elicitation: a confirmation or a form). Labby
+forwards that prompt to the MCP caller and returns the answer to the upstream
+retry; the script sees only the upstream's final result. Labby never adds a
+prompt of its own here: only the upstream server's own requests are forwarded.
+
+- **The wait does not count against `code_mode.timeout_ms`.** The run clock
+  stops while a person is being asked *and* the runner reports that it is
+  idle (blocked for a reply), so a script that keeps computing meanwhile
+  still spends its own budget. Each wait is bounded by
+  `code_mode.input_wait_ms` (default 30 minutes) instead. An unanswered prompt
+  fails that call with `input_timeout`.
+- **Tasks-capable clients (Claude Code).** A run that asks is promoted to a
+  `labby:tooltask:` Task at once, whatever `task_after_ms` says. `tasks/get`
+  reports `input_required` with the request, and the client answers with
+  `tasks/update`. Such a task's TTL is 10 minutes plus twice `input_wait_ms`.
+- **Other 2026-07-28 clients (Codex).** The `codemode` call itself returns
+  `input_required` with an opaque `requestState`; the run keeps executing in
+  the gateway. The client's retry of the same call with `inputResponses`
+  delivers the answers and returns the next prompt or the final result.
+  Prompts raised by parallel calls are batched into one round. A
+  `requestState` is single use, bound to the creating owner and the exact
+  call arguments, and expires after `input_wait_ms`; a presentation by anyone
+  else cancels the run, and so does leaving a prompt unanswered past
+  `input_wait_ms`. Parked runs live in process memory (two per owner,
+  64 in total) and a restart drops them.
+- **Who can be asked.** The caller must use protocol `2026-07-28` or later,
+  declare form elicitation, and be an owner a later request can be matched to
+  (an authenticated HTTP caller, or stdio). Otherwise an upstream prompt fails
+  the call with `input_required_unsupported`; the script can catch it.
+- Request keys are namespaced per call and round (`cm<seq>.r<round>.<key>`),
+  so parallel calls cannot collide and each key is used once per task.
+- Client limits to keep in mind: Claude Code allows 10 inline rounds and 16
+  prompt keys per task; Codex allows 10 rounds, has no Tasks support, needs
+  `features.mcp_2026_07_28 = true`, and declines prompts under
+  `approval_policy = "never"`.
 
 ## Result Contract
 

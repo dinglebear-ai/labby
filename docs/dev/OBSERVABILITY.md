@@ -366,6 +366,7 @@ shared by the gateway and MCP crates:
 | `mcp.call.upstream` | post-call catalog delta observed by a raw upstream proxy call |
 | `upstream.subscription` | scoped list-change signal from one live upstream subscription |
 | `upstream.notification_lag` | bounded authoritative catalog reconciliation after the subscription receiver skipped events |
+| `skills.directory` | rescan of `$LABBY_HOME/skills` that published a changed skill set (`resources/list_changed`) |
 | `coalesced` | several emitters converged on one net change; see the `catalog.notify.flush` event for the contributors |
 | `unknown` | unattributed — means a new emitter shipped without a label |
 

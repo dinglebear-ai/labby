@@ -9038,6 +9038,9 @@
           "enabled": {
             "type": "boolean"
           },
+          "input_wait_ms": {
+            "type": "integer"
+          },
           "max_log_bytes": {
             "type": "integer"
           },
