@@ -4187,6 +4187,68 @@ mod tests {
         assert!(!origins.contains(&"http://public.example:8765".to_string()));
     }
 
+    /// Labby's public URL becomes a portless Origin entry. The rmcp fork must
+    /// match it only on the scheme default port; stock rmcp 3.12 still lets a
+    /// portless entry match any port, so this guards the fork patch.
+    #[tokio::test]
+    async fn portless_public_origin_matches_only_the_default_port() {
+        use rmcp::transport::streamable_http_server::{
+            StreamableHttpServerConfig, StreamableHttpService, session::never::NeverSessionManager,
+        };
+
+        #[derive(Clone)]
+        struct Probe;
+        impl rmcp::ServerHandler for Probe {}
+
+        let origins = allowed_origins(&[], 8765, Some("https://lab.example.com/mcp"));
+        assert!(origins.contains(&"https://lab.example.com".to_string()));
+        let config = StreamableHttpServerConfig::default()
+            .with_allowed_hosts(vec!["lab.example.com".to_string()])
+            .with_allowed_origins(origins)
+            .with_legacy_session_mode(false)
+            .with_json_response(true);
+        let service = StreamableHttpService::new(
+            || Ok(Probe),
+            std::sync::Arc::new(NeverSessionManager::default()),
+            config,
+        );
+        for (origins, forbidden) in [
+            (&["https://lab.example.com"][..], false),
+            (&["https://lab.example.com:443"][..], false),
+            (&["https://lab.example.com:8443"][..], true),
+            (&["http://lab.example.com"][..], true),
+            (
+                &["https://lab.example.com", "https://lab.example.com"][..],
+                true,
+            ),
+        ] {
+            let mut request = Request::builder()
+                .method("POST")
+                .uri("/mcp")
+                .header("host", "lab.example.com")
+                .header("content-type", "application/json")
+                .header("accept", "application/json, text/event-stream");
+            for origin in origins {
+                request = request.header("origin", *origin);
+            }
+            let response = service
+                .clone()
+                .oneshot(
+                    request
+                        .body(Body::from(r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(
+                response.status() == StatusCode::FORBIDDEN,
+                forbidden,
+                "Origin {origins:?} returned {}",
+                response.status()
+            );
+        }
+    }
+
     #[tokio::test]
     async fn phoenix_listener_host_is_admitted_without_other_hosts() {
         for (url, accepted) in [

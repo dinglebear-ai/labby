@@ -38,7 +38,7 @@ if [[ $# -ne 0 ]]; then
 fi
 
 LABBY_RMCP_REPOSITORY="${LABBY_RMCP_REPOSITORY:-https://github.com/dinglebear-ai/rust-sdk.git}"
-LABBY_RMCP_REVISION="${LABBY_RMCP_REVISION:-dc4c6dac4a25ef91b4dab795df799dc008fb3661}"
+LABBY_RMCP_REVISION="${LABBY_RMCP_REVISION:-9aa91c891679dc431ee0abacdf0756c81d316032}"
 # Override only to use a local mirror containing an unpublished candidate during development.
 LABBY_RMCP_FIXTURE_REPOSITORY="${LABBY_RMCP_FIXTURE_REPOSITORY:-$LABBY_RMCP_REPOSITORY}"
 RMCP_FIXTURE_VERSION="${RMCP_FIXTURE_VERSION:-3.7.0}"
@@ -60,6 +60,7 @@ fi
 cargo_target_dir="${CARGO_TARGET_DIR:-${repo_root}/target}"
 dated_baseline="${repo_root}/tools/verification/conformance/expected-failures-dated.yaml"
 extension_baseline="${repo_root}/tools/verification/conformance/expected-failures-extensions.yaml"
+production_baseline="${repo_root}/tools/verification/conformance/expected-failures-production.yaml"
 work_dir="$(mktemp -d "${TMPDIR:-/tmp}/labby-mcp-conformance.XXXXXX")"
 rmcp_target_dir="${CARGO_TARGET_DIR:-${work_dir}/rust-sdk/target}"
 server_pid=""
@@ -461,7 +462,8 @@ done
   -o "${output_dir}/client-extensions"
 
 # The stock SDK client does not implement all optional authorization extensions.
-# Qualify the actual production fork's public APIs separately, with no failure baseline.
+# Qualify the actual production fork's public APIs separately, against its own
+# strict baseline (only the unused DPoP extension).
 git init --quiet "${work_dir}/production-sdk"
 git -C "${work_dir}/production-sdk" fetch --quiet --depth 1 \
   "$LABBY_RMCP_FIXTURE_REPOSITORY" "$LABBY_RMCP_REVISION"
@@ -476,6 +478,7 @@ CARGO_TARGET_DIR="$rmcp_target_dir" cargo build --locked --manifest-path "${work
 "$conformance" client \
   --command "${rmcp_target_dir}/debug/conformance-client" \
   --suite extensions \
+  --expected-failures "$production_baseline" \
   -o "${output_dir}/production-client-extensions"
 
 # Exercise the gateway's production Skills client, not the SDK fixture, which

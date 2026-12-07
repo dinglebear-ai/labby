@@ -1,0 +1,12 @@
+# Known failures for the production SDK fork's conformance client on the
+# optional extension suite. Strict baseline: an unlisted failure fails the
+# build, and a listed scenario that starts passing fails as a stale entry.
+#
+# The fork was rebased onto rmcp 3.12.1 without its DPoP patch: Labby never
+# enables `auth-dpop`, so carrying it only served this fixture. Every other
+# extension scenario, including workload JWT bearer grants, must pass.
+server: []
+
+client:
+  - auth/dpop
+  - auth/dpop-nonce
