@@ -400,7 +400,7 @@ fn settings_update_action(params: &Value) -> Result<Value, ToolError> {
     ))
 }
 
-fn refresh_built_in_upstream_registry(enabled: bool) {
+pub(crate) fn refresh_built_in_upstream_registry(enabled: bool) {
     crate::registry::set_runtime_built_in_upstream_apis_enabled(enabled);
     // Replace the registry used by subsequent upstream discovery.
     // The gateway manager only exists with the gateway feature; without it there

@@ -281,7 +281,7 @@ does not fall back to an older file value. Errors contain the reference name,
 not credential bytes or file paths. Restore the credential and reload the
 upstream rather than removing the reference to bypass the failure.
 
-Changing a bearer-token env var does not hot-apply by itself. Use `gateway.reload` when you want the live pool to re-read `bearer_token_env`.
+Saving a changed bearer token in `.env` reconnects the upstreams that reference it, through the config watcher. This includes the host service: a key that systemd's `EnvironmentFile=` pre-loaded with the same value as the file counts as file-managed. A token set to a different value in the external process environment does not hot-apply; restart Labby. `gateway.reload` still re-reads every `bearer_token_env` on demand.
 
 ### Lifecycle and transport failures
 
