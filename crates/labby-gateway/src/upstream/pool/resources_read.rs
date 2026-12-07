@@ -250,15 +250,20 @@ impl UpstreamPool {
             let resource_names = self.resource_upstreams.read().await;
             resource_names.iter().any(|name| name == upstream_name)
         };
-        let is_resource_enabled = is_configured_for_resources
-            && self
-                .catalog
-                .read()
-                .await
-                .get(upstream_name)
-                .is_some_and(|entry| entry.resource_health.is_routable());
+        let (is_resource_enabled, proxy_apps) = {
+            let catalog = self.catalog.read().await;
+            let entry = catalog.get(upstream_name);
+            (
+                is_configured_for_resources
+                    && entry.is_some_and(|entry| entry.resource_health.is_routable()),
+                entry.is_some_and(|entry| entry.proxy_apps),
+            )
+        };
         if !is_resource_enabled {
             return None;
+        }
+        if let Some(refusal) = ui_widget_read_refusal(upstream_name, &params.uri, proxy_apps) {
+            return Some(Err(refusal));
         }
 
         // Send the original URI upstream; normalize content URIs back to the
@@ -306,6 +311,17 @@ impl UpstreamPool {
     ) -> Option<Result<ReadResourceResult, CapabilityCallError>> {
         let start = Instant::now();
         let redacted_uri = redact_resource_uri_for_logging(uri);
+        if super::tools::is_reserved_labby_ui_uri(uri) {
+            tracing::warn!(
+                surface = "dispatch",
+                service = "upstream.pool",
+                action = "resource.read",
+                resource_uri = %redacted_uri,
+                kind = "reserved_ui_resource",
+                "refusing to route a Labby-reserved ui:// resource to an upstream"
+            );
+            return None;
+        }
 
         // Reverse-lookup the owning upstream using indexed resource URIs
         // and tool metadata. Some MCP App servers advertise `ui://` widgets only
@@ -317,24 +333,35 @@ impl UpstreamPool {
             let eligible = |name: &str, entry: &super::super::types::UpstreamEntry| {
                 allowed.is_none_or(|allowed| allowed.contains(name))
                     && entry.proxy_resources
+                    && entry.proxy_apps
                     && entry.resource_health.is_routable()
                     && resource_exposed(&entry.resource_exposure_policy, uri)
             };
-            let mut owners = catalog.ui_resource_owners(uri).filter(|name| {
-                catalog
-                    .get(*name)
-                    .is_some_and(|entry| eligible(name, entry))
-            });
-            match (owners.next(), owners.next()) {
-                (Some(name), None) => Some((name.clone(), "cached_resource_uri")),
-                (None, _) => ui_uri_authority(uri)
+            let owners = catalog
+                .ui_resource_owners(uri)
+                .filter(|name| {
+                    catalog
+                        .get(*name)
+                        .is_some_and(|entry| eligible(name, entry))
+                })
+                .collect::<Vec<_>>();
+            let authority = ui_uri_authority(uri);
+            match owners.as_slice() {
+                [name] => Some(((*name).clone(), "cached_resource_uri")),
+                [] => authority
                     .filter(|name| {
                         catalog
                             .get(*name)
                             .is_some_and(|entry| eligible(name, entry))
                     })
                     .map(|name| (name.to_owned(), "uri_authority")),
-                _ => None,
+                // Several upstreams claim the URI. The upstream named by the
+                // URI authority keeps it, so another upstream cannot take over
+                // or break a widget by binding to the same URI; with no such
+                // claimant the read fails closed.
+                claimants => authority
+                    .and_then(|authority| claimants.iter().find(|name| name.as_str() == authority))
+                    .map(|name| ((*name).clone(), "uri_authority_disambiguated")),
             }
         };
 
@@ -554,6 +581,10 @@ impl UpstreamPool {
                 message: "resource uri does not match upstream".to_string(),
             });
         };
+        if let Some(refusal) = ui_widget_read_refusal(&config.name, &params.uri, config.proxy_apps)
+        {
+            return Err(refusal);
+        }
         // OAuth reads never touch the catalog, so resolve the same fail-closed
         // policy from the live config. Without this the list filter above would
         // be cosmetic: the URI stays readable by anyone who knows it.
@@ -626,6 +657,32 @@ impl UpstreamPool {
         .await
         .map(|result| normalize_resource_result_uri(result, &gateway_uri))
     }
+}
+
+/// Refuse an upstream-native `ui://` widget read unless the upstream's MCP
+/// Apps are trusted (`proxy_apps`) and the host is not reserved for Labby.
+///
+/// Every read path applies this to the bare upstream URI: the native
+/// reverse lookup, `lab://upstream/<name>/ui://…`, the OAuth subject path,
+/// and relays. Non-`ui://` resources pass through untouched.
+pub(super) fn ui_widget_read_refusal(
+    upstream: &str,
+    uri: &str,
+    proxy_apps: bool,
+) -> Option<CapabilityCallError> {
+    if !super::catalog_publication::is_ui_resource_uri(uri) {
+        return None;
+    }
+    if super::tools::is_reserved_labby_ui_uri(uri) {
+        return Some(CapabilityCallError::NotExposed {
+            message: format!("`ui://` host of `{uri}` is reserved for Labby"),
+        });
+    }
+    (!proxy_apps).then(|| CapabilityCallError::NotExposed {
+        message: format!(
+            "MCP App widgets from upstream `{upstream}` are not trusted (`proxy_apps = false`)"
+        ),
+    })
 }
 
 fn ui_uri_authority(uri: &str) -> Option<&str> {
@@ -1120,6 +1177,93 @@ mod tests {
         assert!(!error.to_string().contains("private resource detail"));
         assert_eq!(calls.load(Ordering::SeqCst), 1);
         assert!(pool.published_resource_catalog().await.is_ok());
+    }
+
+    #[tokio::test]
+    async fn prefixed_widget_reads_enforce_app_trust_and_reserved_hosts() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let pool = catalog_pool_with_server(
+            "alpha",
+            InspectingResourceServer {
+                calls: Arc::clone(&calls),
+                received: Arc::new(Mutex::new(Vec::new())),
+                fail: false,
+            },
+        )
+        .await;
+        {
+            let mut upstreams = pool.resource_upstreams.write().await;
+            if !upstreams.iter().any(|name| name == "alpha") {
+                upstreams.push("alpha".to_string());
+            }
+        }
+        let set_trust = |trusted: bool| {
+            let pool = Arc::clone(&pool);
+            async move {
+                pool.catalog_write()
+                    .await
+                    .get_mut("alpha")
+                    .expect("alpha entry")
+                    .proxy_apps = trusted;
+            }
+        };
+        let read = |uri: &'static str| {
+            let pool = Arc::clone(&pool);
+            async move {
+                pool.read_upstream_resource_request_typed(super::ReadResourceRequestParams::new(
+                    uri,
+                ))
+                .await
+            }
+        };
+
+        set_trust(false).await;
+        assert!(matches!(
+            read("lab://upstream/alpha/ui://alpha/widget.html").await,
+            Some(Err(super::CapabilityCallError::NotExposed { .. }))
+        ));
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            0,
+            "untrusted widget never forwarded"
+        );
+
+        set_trust(true).await;
+        assert!(matches!(
+            read("lab://upstream/alpha/ui://lab/settings/editor").await,
+            Some(Err(super::CapabilityCallError::NotExposed { .. }))
+        ));
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            0,
+            "reserved host never forwarded"
+        );
+        assert!(
+            read("lab://upstream/alpha/ui://alpha/widget.html")
+                .await
+                .is_some()
+        );
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            1,
+            "trusted widget is forwarded"
+        );
+
+        set_trust(false).await;
+        assert!(read("lab://upstream/alpha/file:///one").await.is_some());
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            2,
+            "ordinary resources do not need widget trust"
+        );
+    }
+
+    #[test]
+    fn widget_read_refusal_only_applies_to_ui_uris() {
+        assert!(super::ui_widget_read_refusal("a", "file:///x", false).is_none());
+        assert!(super::ui_widget_read_refusal("a", "ui://a/w", true).is_none());
+        assert!(super::ui_widget_read_refusal("a", "UI://a/w", false).is_some());
+        assert!(super::ui_widget_read_refusal("a", "ui://Lab:1/w", true).is_some());
     }
 
     #[tokio::test]
@@ -1907,6 +2051,7 @@ mod tests {
         let mut entry = healthy_in_process_entry(Arc::clone(&upstream_name_arc), HashMap::new());
         entry.resource_count = 1;
         entry.resource_uris = vec![WIDGET_URI.to_string()];
+        entry.proxy_apps = true;
         pool.catalog
             .write()
             .await
@@ -1939,15 +2084,49 @@ mod tests {
             other => panic!("expected text contents, got {other:?}"),
         }
 
+        // An untrusted upstream claiming the same URI is never an owner.
         let mut second = healthy_in_process_entry(Arc::from("second"), HashMap::new());
         second.resource_uris.push(WIDGET_URI.into());
+        second.proxy_apps = false;
         pool.catalog_write().await.insert("second".into(), second);
-        assert!(pool.read_upstream_ui_resource(WIDGET_URI).await.is_none());
+        assert!(
+            pool.read_upstream_ui_resource(WIDGET_URI)
+                .await
+                .is_some_and(|result| result.is_ok()),
+            "an untrusted claimant must not break the trusted owner's widget"
+        );
+
+        // A trusted second claimant cannot take the URI over either: the
+        // upstream named by the `ui://mock/...` authority keeps it.
+        pool.catalog_write()
+            .await
+            .get_mut("second")
+            .unwrap()
+            .proxy_apps = true;
+        let result = pool
+            .read_upstream_ui_resource(WIDGET_URI)
+            .await
+            .expect("authority owner keeps the contested URI")
+            .expect("authority owner serves the widget");
+        assert!(matches!(
+            result.contents.first(),
+            Some(ResourceContents::TextResourceContents { text, .. }) if text == WIDGET_HTML
+        ));
 
         {
             let mut catalog = pool.catalog_write().await;
             catalog.remove("second");
-            catalog.get_mut(upstream_name).unwrap().proxy_resources = false;
+            catalog.get_mut(upstream_name).unwrap().proxy_apps = false;
+        }
+        assert!(
+            pool.read_upstream_ui_resource(WIDGET_URI).await.is_none(),
+            "an untrusted owner's widget must not be readable"
+        );
+        {
+            let mut catalog = pool.catalog_write().await;
+            let entry = catalog.get_mut(upstream_name).unwrap();
+            entry.proxy_apps = true;
+            entry.proxy_resources = false;
         }
         assert!(pool.read_upstream_ui_resource(WIDGET_URI).await.is_none());
         // An unknown ui:// URI is owned by no upstream → None (caller 404s).
@@ -2014,6 +2193,7 @@ mod tests {
         let mut entry = healthy_in_process_entry(Arc::clone(&upstream_name_arc), HashMap::new());
         entry.resource_count = 0;
         entry.resource_uris.clear();
+        entry.proxy_apps = true;
         pool.catalog
             .write()
             .await
@@ -2110,6 +2290,7 @@ mod tests {
         );
         entry.resource_count = 0;
         entry.resource_uris.clear();
+        entry.proxy_apps = true;
         pool.catalog
             .write()
             .await
@@ -2138,6 +2319,36 @@ mod tests {
                 assert_eq!(uri, WIDGET_URI, "native ui:// URI must be preserved");
             }
             other => panic!("expected text contents, got {other:?}"),
+        }
+
+        // A second trusted upstream claiming the same widget makes ownership
+        // ambiguous, and no claimant is named by the `ui://ytdl/` authority,
+        // so the read fails closed instead of picking one.
+        let mut rival = healthy_in_process_entry(Arc::from("rival"), HashMap::new());
+        rival.resource_uris.push(WIDGET_URI.into());
+        rival.proxy_apps = true;
+        pool.catalog_write().await.insert("rival".into(), rival);
+        assert!(pool.read_upstream_ui_resource(WIDGET_URI).await.is_none());
+    }
+
+    #[tokio::test]
+    async fn read_upstream_ui_resource_refuses_labby_reserved_uris() {
+        use std::collections::HashMap;
+        use std::sync::Arc;
+
+        use super::super::UpstreamPool;
+        use super::super::entries::healthy_in_process_entry;
+
+        let pool = UpstreamPool::new();
+        let mut entry = healthy_in_process_entry(Arc::from("lab"), HashMap::new());
+        entry.proxy_apps = true;
+        entry.resource_uris = vec!["ui://lab/settings/editor".into(), "ui://Labby:1/x".into()];
+        pool.catalog_write().await.insert("lab".into(), entry);
+        for uri in ["ui://lab/settings/editor", "ui://Labby:1/x"] {
+            assert!(
+                pool.read_upstream_ui_resource(uri).await.is_none(),
+                "{uri} is reserved for Labby"
+            );
         }
     }
 
@@ -2211,6 +2422,7 @@ mod tests {
                 healthy_in_process_entry(Arc::clone(&upstream_name_arc), HashMap::new());
             entry.resource_count = 1;
             entry.resource_uris = vec![widget_uri.to_string()];
+            entry.proxy_apps = true;
             pool.catalog
                 .write()
                 .await

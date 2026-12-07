@@ -549,6 +549,7 @@ fn fixture_upstream_config(name: &str) -> crate::config::UpstreamConfig {
         expose_resources: None,
         expose_prompts: None,
         proxy_skills: false,
+        proxy_apps: true,
         expose_skills: None,
         code_mode_hint: None,
         oauth: None,
@@ -582,6 +583,7 @@ fn fixture_upstream_entry(upstream: &str, tools: HashMap<String, UpstreamTool>) 
         prompt_exposure_policy: ToolExposurePolicy::All,
         skill_exposure_policy: SkillExposurePolicy::all(),
         proxy_skills: false,
+        proxy_apps: true,
         supports_skills: None,
         proxy_resources: true,
         prompt_count: 0,
@@ -1506,10 +1508,12 @@ async fn list_tools_advertises_code_mode_output_schemas() {
         "codemode must advertise non-empty code"
     );
     assert!(
-        codemode
-            .meta
-            .as_ref()
-            .is_some_and(|meta| !meta.0.contains_key("ui")),
+        codemode.meta.as_ref().is_some_and(|meta| meta
+            .0
+            .get("ui")
+            .and_then(|ui| ui.get("resourceUri"))
+            .is_none()
+            && !meta.0.contains_key("openai/outputTemplate")),
         "codemode must remain text-only"
     );
     let read_annotations = codemode_read
@@ -2119,9 +2123,12 @@ async fn mcp_app_individual_disable_only_changes_selected_surface() {
         .find(|tool| tool.name.as_ref() == SERVER_LOGS_TOOL_NAME)
         .expect("server_logs text service remains available");
     assert!(
-        logs.meta
-            .as_ref()
-            .is_some_and(|meta| !meta.0.contains_key("ui")),
+        logs.meta.as_ref().is_some_and(|meta| meta
+            .0
+            .get("ui")
+            .and_then(|ui| ui.get("resourceUri"))
+            .is_none()
+            && !meta.0.contains_key("openai/outputTemplate")),
         "only server_logs app metadata should be hidden"
     );
 
@@ -2346,9 +2353,12 @@ async fn mcp_app_bulk_disable_hides_managed_apps_but_keeps_manager() {
         .find(|tool| tool.name.as_ref() == SERVER_LOGS_TOOL_NAME)
         .expect("server_logs text service remains available");
     assert!(
-        logs.meta
-            .as_ref()
-            .is_some_and(|meta| !meta.0.contains_key("ui")),
+        logs.meta.as_ref().is_some_and(|meta| meta
+            .0
+            .get("ui")
+            .and_then(|ui| ui.get("resourceUri"))
+            .is_none()
+            && !meta.0.contains_key("openai/outputTemplate")),
         "server_logs app metadata must be disabled"
     );
     let resources = running
@@ -3169,7 +3179,10 @@ async fn list_tools_does_not_advertise_unreadable_server_logs_ui_metadata() {
     let meta = tool.meta.as_ref().map(|meta| &meta.0);
     assert!(
         meta.is_none_or(|meta| {
-            !meta.contains_key("ui") && !meta.contains_key("openai/outputTemplate")
+            meta.get("ui")
+                .and_then(|ui| ui.get("resourceUri"))
+                .is_none()
+                && !meta.contains_key("openai/outputTemplate")
         }),
         "server_logs must not advertise MCP App metadata unless the caller can read the admin UI resource"
     );

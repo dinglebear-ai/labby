@@ -176,6 +176,32 @@ impl GatewayManager {
         Ok(matches)
     }
 
+    /// The single upstream whose MCP Apps are trusted on this route, if there
+    /// is exactly one.
+    ///
+    /// Every proxied widget shares Labby's one server connection, so a host
+    /// cannot tell which upstream's widget issued a `tools/call`. An app-only
+    /// tool can therefore skip destructive confirmation only when its own
+    /// upstream is the sole trusted UI source (besides Labby): with two or
+    /// more, one upstream's widget could drive the other's app-only tools.
+    pub async fn sole_trusted_app_upstream(
+        &self,
+        allowed_upstreams: Option<&BTreeSet<String>>,
+    ) -> Option<String> {
+        let cfg = self.config.read().await;
+        let mut trusted = cfg.upstream.iter().filter(|upstream| {
+            upstream.enabled
+                && upstream.proxy_resources
+                && upstream.proxy_apps
+                && is_routable(upstream.priority)
+                && allowed_upstreams.is_none_or(|allowed| allowed.contains(&upstream.name))
+        });
+        match (trusted.next(), trusted.next()) {
+            (Some(only), None) => Some(only.name.clone()),
+            _ => None,
+        }
+    }
+
     /// `(name, code_mode_hint)` for every enabled upstream, read under the
     /// config lock without cloning the whole configuration.
     pub async fn code_mode_enabled_upstream_hints(&self) -> Vec<(String, Option<String>)> {
