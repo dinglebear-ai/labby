@@ -4216,6 +4216,9 @@ mod tests {
             (&["https://lab.example.com"][..], false),
             (&["https://lab.example.com:443"][..], false),
             (&["https://lab.example.com:8443"][..], true),
+            // An unparseable port must not collapse to the default port.
+            (&["https://lab.example.com:65536"][..], true),
+            (&["https://lab.example.com:65979"][..], true),
             (&["http://lab.example.com"][..], true),
             (
                 &["https://lab.example.com", "https://lab.example.com"][..],
