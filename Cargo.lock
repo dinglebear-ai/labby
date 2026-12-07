@@ -3118,6 +3118,7 @@ dependencies = [
  "labby-winjob",
  "landlock",
  "nix 0.31.3",
+ "notify",
  "oauth2",
  "percent-encoding",
  "process-wrap 9.1.0",

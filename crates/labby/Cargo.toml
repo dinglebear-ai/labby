@@ -143,6 +143,8 @@ landlock = "0.4.7"
 
 [target.'cfg(unix)'.dependencies]
 sd-notify = { version = "0.5", optional = true }
+# Watches config.toml and .env so a saved edit reloads the running gateway.
+notify = { version = "8.2", optional = true, default-features = false, features = ["macos_fsevent"] }
 
 [target.'cfg(windows)'.dependencies]
 # Windows Job Object process-tree reaping. The raw `windows-sys` FFI lives in
@@ -218,7 +220,7 @@ lab-admin = []
 # feature: it enables skills support in labby-gateway only when that optional
 # crate is already in the build, so a serve-only `--features skills` build does
 # not silently drag the whole gateway in.
-skills = ["labby-gateway?/skills"]
+skills = ["labby-gateway?/skills", "dep:notify"]
 systemd = ["dep:sd-notify"]
 product = ["all", "codemode-microsandbox", "integrated-gateway", "openapi-mcp"]
 proxy-testkit = ["labby-gateway/testkit", "labby-auth/testkit"]

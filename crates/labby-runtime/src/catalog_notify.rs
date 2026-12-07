@@ -54,6 +54,10 @@ pub const SOURCE_UPSTREAM_SUBSCRIPTION: &str = "upstream.subscription";
 /// catalogs before conservatively signalling downstream peers.
 pub const SOURCE_UPSTREAM_NOTIFICATION_LAG: &str = "upstream.notification_lag";
 
+/// A rescan of the operator skills directory published a changed skill set,
+/// which moves the `skill://` manifests in `resources/list`.
+pub const SOURCE_SKILLS_DIRECTORY: &str = "skills.directory";
+
 /// Several emitters converged on one net visible change and were delivered as
 /// a single notification. The contributing emitters are listed on the
 /// `catalog.notify.flush` event.
@@ -76,6 +80,7 @@ pub const SOURCES: &[&str] = &[
     SOURCE_MCP_CALL_UPSTREAM,
     SOURCE_UPSTREAM_SUBSCRIPTION,
     SOURCE_UPSTREAM_NOTIFICATION_LAG,
+    SOURCE_SKILLS_DIRECTORY,
     SOURCE_COALESCED,
     SOURCE_UNKNOWN,
 ];

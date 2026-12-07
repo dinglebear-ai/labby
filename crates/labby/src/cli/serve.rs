@@ -393,11 +393,12 @@ fn bootstrap_skill_library(
     let manager = first_party_generation_manager();
     let projection: Arc<dyn GenerationProjection<crate::skills::registry::FirstPartyGeneration>> =
         Arc::new(ArtifactFirstPartyProjection::default());
-    let candidate = projection
-        .prepare(&store, &snapshot, None)
-        .context("build persisted Skill Library generation")?;
     let coordinator = Arc::new(manager.activation_coordinator(snapshot.version));
-    coordinator.reconcile(candidate, snapshot.version);
+    coordinator
+        .reconcile_prepared(snapshot.version, || {
+            projection.prepare(&store, &snapshot, None)
+        })
+        .context("build persisted Skill Library generation")?;
     tracing::info!(
         subsystem = "startup",
         phase = "artifacts.ready",
@@ -841,6 +842,20 @@ async fn run_server(
     #[cfg(feature = "skills")]
     if let Some(runtime) = skill_library_runtime.as_ref() {
         crate::dispatch::skill_library::follow_reconciler::start(&access_runtime, runtime);
+    }
+    #[cfg(feature = "skills")]
+    if skill_library_runtime.is_some() || registry.service("skills").is_some() {
+        // Skills saved, edited, or removed under `$LABBY_HOME/skills` go live
+        // without a restart. Their manifests are listed as resources, so
+        // subscribed clients get `resources/list_changed`.
+        let peers = notifier.peers.clone();
+        crate::skills::watch::spawn(move || {
+            crate::mcp::catalog_coalesce::schedule_catalog_notification(
+                &peers,
+                crate::mcp::catalog_notifications::CatalogNotificationChanges::skills_resources(),
+                labby_runtime::catalog_notify::SOURCE_SKILLS_DIRECTORY,
+            );
+        });
     }
     config
         .depot
