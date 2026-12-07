@@ -139,6 +139,15 @@ pub(crate) fn sanitize_upstream_tool_metadata(tool: &mut rmcp::model::Tool) {
         sanitize_schema_doc_text(&mut schema, 0);
         tool.input_schema = std::sync::Arc::new(schema);
     }
+    // MCP requires `outputSchema.type == "object"`; strict clients (MCP TS SDK)
+    // reject the whole `tools/list` otherwise. The field is optional, so drop it.
+    if tool
+        .output_schema
+        .as_ref()
+        .is_some_and(|schema| schema.get("type").and_then(|t| t.as_str()) != Some("object"))
+    {
+        tool.output_schema = None;
+    }
     if let Some(output_schema) = tool.output_schema.as_ref()
         && schema_has_doc_text(output_schema)
     {

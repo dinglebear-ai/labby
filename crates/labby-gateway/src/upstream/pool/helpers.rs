@@ -992,6 +992,27 @@ mod tests {
     }
 
     #[test]
+    fn cached_upstream_tool_drops_output_schema_without_object_type() {
+        let upstream_name: Arc<str> = Arc::from("github");
+        let with_schema = |schema: Value| {
+            let mut tool = rmcp::model::Tool::new("t", "d", Arc::new(serde_json::Map::new()));
+            tool.output_schema = Some(Arc::new(schema.as_object().unwrap().clone()));
+            cached_upstream_tool(tool, &upstream_name).1
+        };
+
+        // GitHub's remote MCP ships a bare top-level `oneOf`.
+        let bare_one_of = with_schema(serde_json::json!({"oneOf": [{"type": "object"}]}));
+        assert!(bare_one_of.tool.output_schema.is_none());
+        assert!(bare_one_of.output_schema.is_none());
+        let string = with_schema(serde_json::json!({"type": "string"}));
+        assert!(string.tool.output_schema.is_none());
+
+        let object = with_schema(serde_json::json!({"type": "object", "oneOf": []}));
+        assert!(object.tool.output_schema.is_some());
+        assert!(object.output_schema.is_some());
+    }
+
+    #[test]
     fn cached_upstream_tool_honors_explicit_non_destructive_hints() {
         let upstream_name: Arc<str> = Arc::from("safety");
 
