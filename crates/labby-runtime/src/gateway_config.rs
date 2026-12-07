@@ -889,14 +889,19 @@ pub struct UpstreamConfig {
     /// Whether this upstream's MCP App widgets (`ui://` resources rendered by
     /// the host) are trusted for downstream proxying.
     ///
-    /// Defaults to **false**. Labby serves every upstream under one MCP server
-    /// connection, so a host cannot isolate one upstream's widget from another
-    /// or from Labby itself: a rendered widget may call any app-visible tool on
-    /// that connection. Passing an upstream's UI through is therefore a trust
-    /// decision. When false, the upstream's tools stay callable as text, but
-    /// its `ui://` resources are neither listed nor readable and its MCP App
-    /// tools are not promoted through Code Mode. Requires `proxy_resources`.
-    #[serde(default)]
+    /// Labby serves every upstream under one MCP server connection, so a host
+    /// cannot isolate one upstream's widget from another or from Labby itself:
+    /// a rendered widget may call any app-visible tool on that connection.
+    /// Passing an upstream's UI through is therefore a trust decision. When
+    /// false, the upstream's tools stay callable as text, but its `ui://`
+    /// resources are neither listed nor readable and its MCP App tools are not
+    /// promoted through Code Mode. Requires `proxy_resources`.
+    ///
+    /// A persisted entry without the key predates the flag and keeps its
+    /// widgets (`true`), so existing deployments do not lose apps on upgrade.
+    /// Labby always writes the key, and newly added upstreams (`gateway.add`,
+    /// CLI, Gateway Admin) default to **false** unless the operator opts in.
+    #[serde(default = "default_true")]
     pub proxy_apps: bool,
     /// Optional allowlist of skill names/patterns to expose from this upstream.
     #[serde(default)]
@@ -2904,6 +2909,20 @@ expose_code_mode = true
         assert!(cfg.enabled);
         assert!((cfg.priority - default_upstream_priority()).abs() < f32::EPSILON);
         assert!(cfg.oauth.is_none());
+    }
+
+    #[test]
+    fn app_trust_is_kept_for_existing_configs_and_always_persisted() {
+        let legacy: UpstreamConfig =
+            toml::from_str("name=\"axon\"\nurl=\"https://x/mcp\"\n").unwrap();
+        assert!(legacy.proxy_apps, "pre-flag entries keep their widgets");
+        let explicit: UpstreamConfig =
+            toml::from_str("name=\"axon\"\nurl=\"https://x/mcp\"\nproxy_apps=false\n").unwrap();
+        assert!(!explicit.proxy_apps);
+        let written = toml::to_string(&explicit).unwrap();
+        assert!(written.contains("proxy_apps = false"), "{written}");
+        let restored: UpstreamConfig = toml::from_str(&written).unwrap();
+        assert!(!restored.proxy_apps);
     }
 
     #[test]

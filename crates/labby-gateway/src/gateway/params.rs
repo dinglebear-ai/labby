@@ -184,6 +184,9 @@ pub(crate) enum GatewayProtectedRouteMutation {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) struct GatewayAddParams {
+    /// A newly added upstream does not trust its MCP App widgets unless the
+    /// spec opts in; the config-file default keeps pre-flag entries trusted.
+    #[serde(deserialize_with = "deserialize_new_upstream_spec")]
     pub spec: UpstreamConfig,
     #[serde(default)]
     pub bearer_token_value: Option<String>,
@@ -196,6 +199,19 @@ pub(crate) struct GatewayAddParams {
     pub owner: Option<GatewayRuntimeOwnerParams>,
     #[serde(default)]
     pub protected_route: Option<GatewayProtectedRouteMutation>,
+}
+
+fn deserialize_new_upstream_spec<'de, D>(deserializer: D) -> Result<UpstreamConfig, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let mut value = serde_json::Value::deserialize(deserializer)?;
+    if let Some(object) = value.as_object_mut() {
+        object
+            .entry("proxy_apps")
+            .or_insert(serde_json::Value::Bool(false));
+    }
+    serde_json::from_value(value).map_err(serde::de::Error::custom)
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -403,7 +419,20 @@ where
 
 #[cfg(test)]
 mod tests {
-    use super::GatewayUpdatePatch;
+    use super::{GatewayAddParams, GatewayUpdatePatch};
+
+    #[test]
+    fn added_upstreams_do_not_trust_apps_unless_the_spec_opts_in() {
+        let added: GatewayAddParams =
+            serde_json::from_str(r#"{"spec":{"name":"new","url":"https://x/mcp"}}"#)
+                .expect("add params");
+        assert!(!added.spec.proxy_apps);
+        let opted_in: GatewayAddParams = serde_json::from_str(
+            r#"{"spec":{"name":"new","url":"https://x/mcp","proxy_apps":true}}"#,
+        )
+        .expect("add params");
+        assert!(opted_in.spec.proxy_apps);
+    }
 
     #[test]
     fn gateway_update_patch_can_clear_bearer_token_env() {

@@ -216,7 +216,7 @@ follow:
   (`snippets`, `server_logs` with its app, `artifacts` with its app,
   `add_server`, `gateway_status`, `settings`, and `mcp_app`).
 - An upstream's widgets pass through only when the operator trusts it with
-  `proxy_apps = true` (default `false`, and it requires `proxy_resources`).
+  `proxy_apps = true` (it requires `proxy_resources`). Newly added upstreams default to `false`; a config entry saved before the flag existed has no key and stays trusted, so upgrades keep existing widgets.
   Without it, the upstream's tools stay callable as text, but its `ui://`
   resources are neither listed nor readable (including from Code Mode), its
   MCP App tools are not promoted under Code Mode, and its callbacks do not
