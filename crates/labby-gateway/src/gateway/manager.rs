@@ -142,6 +142,7 @@ pub use self::publication::{
     PublishedProjectRouteSnapshot,
 };
 pub use self::publication::{GatewayRuntimeConfigGeneration, PublishedRuntimeLoadoutSnapshot};
+pub use self::usage::CapabilityUse;
 pub use super::service_registry::{
     PublishedServiceRegistrySnapshot, ServiceRegistryPublicationError,
     ServiceRegistryPublicationGeneration,

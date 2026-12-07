@@ -197,8 +197,11 @@ pub(super) fn log_upstream_capability_skipped(event: UpstreamRequestLog<'_>) {
     );
 }
 
+/// DEBUG: the matching finish, error, or cancelled event carries the same
+/// identity plus the outcome, and the usage store keeps every call. Logging
+/// the start at INFO doubled the file log for no extra signal.
 pub(super) fn log_upstream_request_start(event: UpstreamRequestLog<'_>) {
-    tracing::info!(
+    tracing::debug!(
         surface = "dispatch",
         service = "upstream.pool",
         action = "upstream.request",
@@ -214,27 +217,45 @@ pub(super) fn log_upstream_request_start(event: UpstreamRequestLog<'_>) {
     );
 }
 
+/// Catalog sweeps (`tools.list`, `resources.list`, ...) repeat on every
+/// connect, reload and list-changed for every upstream. They are routine
+/// background traffic, so their successful finish is DEBUG; failures still
+/// warn through [`log_upstream_request_error`].
+fn is_catalog_sweep(operation: &str) -> bool {
+    operation.ends_with(".list")
+}
+
+macro_rules! upstream_request_finish {
+    ($level:ident, $event:expr, $elapsed_ms:expr, $response_bytes:expr) => {
+        tracing::$level!(
+            surface = "dispatch",
+            service = "upstream.pool",
+            action = "upstream.request",
+            event = "finish",
+            upstream = %$event.upstream,
+            capability = $event.capability,
+            operation = $event.operation,
+            subject_scoped = $event.subject_scoped,
+            transport = $event.transport,
+            item_kind = $event.item_kind,
+            item = $event.item,
+            elapsed_ms = $elapsed_ms,
+            response_bytes = $response_bytes,
+            "upstream.request.finish"
+        )
+    };
+}
+
 pub(super) fn log_upstream_request_finish(
     event: UpstreamRequestLog<'_>,
     elapsed_ms: u128,
     response_bytes: Option<usize>,
 ) {
-    tracing::info!(
-        surface = "dispatch",
-        service = "upstream.pool",
-        action = "upstream.request",
-        event = "finish",
-        upstream = %event.upstream,
-        capability = event.capability,
-        operation = event.operation,
-        subject_scoped = event.subject_scoped,
-        transport = event.transport,
-        item_kind = event.item_kind,
-        item = event.item,
-        elapsed_ms,
-        response_bytes,
-        "upstream.request.finish"
-    );
+    if is_catalog_sweep(event.operation) {
+        upstream_request_finish!(debug, event, elapsed_ms, response_bytes);
+    } else {
+        upstream_request_finish!(info, event, elapsed_ms, response_bytes);
+    }
 }
 
 /// A caller withdrew before the upstream answered.
@@ -307,6 +328,7 @@ mod tests {
     use super::*;
     use labby_primitives::trace::{LabbyTraceCorrelation, TraceContext};
     use rmcp::transport::DynamicTransportError;
+    use tracing_subscriber::Layer as _;
     use tracing_subscriber::layer::SubscriberExt;
 
     #[test]
@@ -335,6 +357,41 @@ mod tests {
         let logs = crate::test_support::captured_logs(&buf);
         assert!(logs.contains("upstream.request.error"));
         assert!(!logs.contains("secret-token-for-regression"));
+    }
+
+    #[test]
+    fn default_file_level_keeps_call_finishes_and_drops_starts_and_sweeps() {
+        let _lock = crate::test_support::TRACING_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let buf = crate::test_support::SharedBuf::default();
+        let subscriber = tracing_subscriber::registry().with(
+            tracing_subscriber::fmt::layer()
+                .json()
+                .with_writer(buf.clone())
+                .with_ansi(false)
+                .without_time()
+                .with_filter(tracing_subscriber::filter::LevelFilter::INFO),
+        );
+        let guard = tracing::subscriber::set_default(subscriber);
+        log_upstream_request_start(UpstreamRequestLog::tool("up", "fixture_tool", false));
+        log_upstream_request_finish(
+            UpstreamRequestLog::tool("up", "fixture_tool", false),
+            5,
+            Some(10),
+        );
+        log_upstream_request_start(UpstreamRequestLog::resources_list("sweep", false));
+        log_upstream_request_finish(UpstreamRequestLog::resources_list("sweep", false), 5, None);
+        log_upstream_request_finish(UpstreamRequestLog::tools_list("sweep", false), 5, None);
+        drop(guard);
+        let logs = crate::test_support::captured_logs(&buf);
+        assert!(!logs.contains("upstream.request.start"), "{logs}");
+        assert!(logs.contains("upstream.request.finish"), "{logs}");
+        assert!(logs.contains("fixture_tool"), "{logs}");
+        assert!(
+            !logs.contains("\"sweep\""),
+            "catalog sweeps stay at DEBUG: {logs}"
+        );
     }
 
     #[test]
