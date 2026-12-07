@@ -221,7 +221,7 @@ lab-admin = []
 # feature: it enables skills support in labby-gateway only when that optional
 # crate is already in the build, so a serve-only `--features skills` build does
 # not silently drag the whole gateway in.
-skills = ["labby-gateway?/skills"]
+skills = ["labby-gateway?/skills", "dep:notify"]
 systemd = ["dep:sd-notify"]
 product = ["all", "codemode-microsandbox", "integrated-gateway", "openapi-mcp"]
 proxy-testkit = ["labby-gateway/testkit", "labby-auth/testkit"]

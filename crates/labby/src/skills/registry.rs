@@ -13,9 +13,9 @@ use std::time::Instant;
 
 use arc_swap::ArcSwap;
 use labby_runtime::artifacts::{ArtifactError, ArtifactStore, LibraryMutation, LibrarySnapshot};
-use labby_runtime::skills::ResourceDigest;
 #[cfg(test)]
 use labby_runtime::skills::limits;
+use labby_runtime::skills::{ResourceDigest, SkillProviderKind};
 
 pub(crate) use super::admission::AdmissionLimits as GenerationLimits;
 use super::admission::AdmissionTotals;
@@ -52,6 +52,14 @@ pub(crate) struct FirstPartyGeneration {
     pub(crate) active_digest: String,
     pub(crate) providers: FirstPartySkillProviders,
     pub(crate) rejected: Vec<LocalSkillRejection>,
+    /// Which scan of the operator skills directory this generation serves.
+    /// Publication rebases any generation built from an older scan onto the
+    /// current one, so an Artifact activation prepared before a rescan cannot
+    /// put removed or stale directory skills back.
+    pub(crate) local_epoch: u64,
+    /// Active Artifacts excluded while reconstructing at startup. Kept apart
+    /// from directory rejections so a rescan replaces only the latter.
+    pub(crate) artifact_rejected: Vec<LocalSkillRejection>,
     #[cfg_attr(
         not(test),
         expect(dead_code, reason = "retained generation admission diagnostics")
@@ -184,11 +192,10 @@ struct AtomicGenerationCounters {
 
 pub(crate) struct FirstPartyGenerationManager {
     current: Arc<ArcSwap<FirstPartyGeneration>>,
+    local: Arc<LocalSkillPublication>,
     #[cfg(test)]
     refresh: Mutex<RefreshState>,
-    #[cfg(test)]
     root: PathBuf,
-    #[cfg(test)]
     limits: GenerationLimits,
     initial_seed: GenerationSeed,
     #[cfg(test)]
@@ -251,6 +258,8 @@ impl FirstPartyGenerationManager {
                         active_digest: seed.active_digest.clone(),
                         providers,
                         rejected: Vec::new(),
+                        local_epoch: 0,
+                        artifact_rejected: Vec::new(),
                         bytes,
                         resources,
                         degraded: Some(rejection),
@@ -298,13 +307,24 @@ impl FirstPartyGenerationManager {
         };
         #[cfg(test)]
         let live_generations = Mutex::new(vec![Arc::downgrade(&initial)]);
+        let layer = LocalSkillLayer {
+            epoch: initial.local_epoch,
+            digest: initial.digest.clone(),
+            providers: initial.providers.clone(),
+            rejected: initial.rejected.clone(),
+        };
+        let current = Arc::new(ArcSwap::from(initial));
         Self {
-            current: Arc::new(ArcSwap::from(initial)),
+            local: Arc::new(LocalSkillPublication {
+                activation: Arc::new(Mutex::new(())),
+                publish: Mutex::new(()),
+                layer: ArcSwap::from_pointee(layer),
+                cell: Arc::clone(&current),
+            }),
+            current,
             #[cfg(test)]
             refresh: Mutex::new(RefreshState::default()),
-            #[cfg(test)]
             root,
-            #[cfg(test)]
             limits,
             initial_seed,
             #[cfg(test)]
@@ -326,10 +346,64 @@ impl FirstPartyGenerationManager {
         &self,
         version: u64,
     ) -> crate::dispatch::skill_library::dispatch::ActivationCoordinator<FirstPartyGeneration> {
+        let publisher = Arc::clone(&self.local);
+        let admission = Arc::clone(&self.local);
         crate::dispatch::skill_library::dispatch::ActivationCoordinator::from_cell(
             Arc::clone(&self.current),
             version,
         )
+        .with_shared_publication(
+            Arc::clone(&self.local.activation),
+            Arc::new(move |candidate| publisher.publish(candidate)),
+            // A candidate prepared before a rescan was admitted against the old
+            // directory skills; its combined limits and collisions no longer
+            // hold, so it must be re-prepared rather than merged after commit.
+            Arc::new(move |candidate: &FirstPartyGeneration| {
+                candidate.local_epoch == admission.layer.load().epoch
+            }),
+        )
+    }
+
+    /// The exact generation publication would install for `candidate`: its
+    /// Artifacts over the current directory scan. When `enforce` is set (a
+    /// library mutation, not startup or repair), the result must also fit the
+    /// generation limits, because restoring a directory skill an Artifact was
+    /// shadowing can grow it past what the projection admitted.
+    pub(crate) fn finalize_candidate(
+        &self,
+        candidate: Arc<FirstPartyGeneration>,
+        enforce: bool,
+    ) -> Result<Arc<FirstPartyGeneration>, ArtifactError> {
+        let layer = self.local.layer.load();
+        let finalized = rebase_onto_layer(&layer, candidate);
+        if enforce {
+            let (skills, bytes, max_skill_bytes, resources) =
+                finalized.providers.admission_totals();
+            if let Some(violation) = self.limits.first_violation(AdmissionTotals {
+                skills,
+                bytes,
+                max_skill_bytes,
+                resources,
+            }) {
+                return Err(ArtifactError::LimitExceeded {
+                    what: violation.kind,
+                    limit: violation.limit as u64,
+                });
+            }
+        }
+        Ok(finalized)
+    }
+
+    /// Rescan the operator skills directory and publish what changed.
+    ///
+    /// Blocking: reads the directory. Call it off the async runtime. The scan
+    /// runs outside the publication lock; only the cheap merge and swap hold it.
+    pub(crate) fn rescan_local_skills(&self) -> LocalRescanOutcome {
+        let loaded = match scan_local_skills(&self.root, self.limits) {
+            Ok(loaded) => loaded,
+            Err((rejection, _)) => return LocalRescanOutcome::Rejected(rejection),
+        };
+        self.local.republish(loaded, self.limits)
     }
 
     // Directory-only refresh is intentionally test-only. Production publication
@@ -547,31 +621,7 @@ impl FirstPartyGenerationManager {
         id: u64,
     ) -> Result<(Arc<FirstPartyGeneration>, LocalLoadCounters), (RefreshRejection, LocalLoadCounters)>
     {
-        let bundled = FirstPartySkillProviders::from_local_skills([]);
-        let (bundled_skills, bundled_bytes, _, bundled_resources) = bundled.admission_totals();
-        let loaded = load_local_skills_bounded(
-            root,
-            Some(LocalLoadLimits {
-                active_skills: caps.active_skills,
-                aggregate_bytes: caps.aggregate_bytes,
-                per_skill_bytes: caps.per_skill_bytes,
-                total_resources: caps.total_resources,
-                live_candidate_bytes: caps.live_candidate_bytes,
-                bundled_skills,
-                bundled_bytes,
-                bundled_resources,
-            }),
-        )
-        .map_err(|limit| {
-            (
-                RefreshRejection::Limit {
-                    kind: limit.kind,
-                    limit: limit.limit,
-                    actual: limit.actual,
-                },
-                limit.counters,
-            )
-        })?;
+        let loaded = scan_local_skills(root, caps)?;
         let mut load_counters = loaded.counters;
         let index_started = Instant::now();
         let providers = FirstPartySkillProviders::from_local_skills(loaded.skills.into_values());
@@ -594,16 +644,9 @@ impl FirstPartyGenerationManager {
                 load_counters,
             ));
         }
-        let encoded = serde_json::to_vec(
-            &providers
-                .discover()
-                .iter()
-                .map(|entry| &entry.validated().entry)
-                .collect::<Vec<_>>(),
-        )
-        .map_err(|_| (RefreshRejection::Verification, load_counters))?;
         let hash_started = Instant::now();
-        let digest = ResourceDigest::of_bytes(&encoded).to_wire();
+        let digest =
+            listing_digest(&providers).ok_or((RefreshRejection::Verification, load_counters))?;
         load_counters.hash_nanos = load_counters
             .hash_nanos
             .saturating_add(hash_started.elapsed().as_nanos() as u64);
@@ -614,6 +657,8 @@ impl FirstPartyGenerationManager {
                 active_digest: digest.clone(),
                 providers,
                 rejected: loaded.rejections,
+                local_epoch: 0,
+                artifact_rejected: Vec::new(),
                 bytes,
                 resources,
                 degraded: None,
@@ -621,6 +666,236 @@ impl FirstPartyGenerationManager {
             load_counters,
         ))
     }
+}
+
+/// Read the operator skills directory under the generation caps, counting the
+/// bundled skills against them.
+fn scan_local_skills(
+    root: &Path,
+    caps: GenerationLimits,
+) -> Result<super::local::LocalSkillLoad, (RefreshRejection, LocalLoadCounters)> {
+    let bundled = FirstPartySkillProviders::from_local_skills([]);
+    let (bundled_skills, bundled_bytes, _, bundled_resources) = bundled.admission_totals();
+    load_local_skills_bounded(
+        root,
+        Some(LocalLoadLimits {
+            active_skills: caps.active_skills,
+            aggregate_bytes: caps.aggregate_bytes,
+            per_skill_bytes: caps.per_skill_bytes,
+            total_resources: caps.total_resources,
+            live_candidate_bytes: caps.live_candidate_bytes,
+            bundled_skills,
+            bundled_bytes,
+            bundled_resources,
+        }),
+    )
+    .map_err(|limit| {
+        (
+            RefreshRejection::Limit {
+                kind: limit.kind,
+                limit: limit.limit,
+                actual: limit.actual,
+            },
+            limit.counters,
+        )
+    })
+}
+
+/// Digest of the exact entries a generation publishes.
+fn listing_digest(providers: &FirstPartySkillProviders) -> Option<String> {
+    let encoded = serde_json::to_vec(
+        &providers
+            .discover()
+            .iter()
+            .map(|entry| &entry.validated().entry)
+            .collect::<Vec<_>>(),
+    )
+    .ok()?;
+    Some(ResourceDigest::of_bytes(&encoded).to_wire())
+}
+
+/// One admitted scan of the operator skills directory, merged with the
+/// bundled skills but without any Artifact skills.
+#[derive(Debug)]
+struct LocalSkillLayer {
+    epoch: u64,
+    digest: String,
+    providers: FirstPartySkillProviders,
+    rejected: Vec<LocalSkillRejection>,
+}
+
+/// What a rescan of the operator skills directory did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum LocalRescanOutcome {
+    /// The directory serves the same skills as before; nothing was published.
+    Unchanged,
+    /// A new generation with the rescanned skills is live.
+    Published { skills: usize, rejected: usize },
+    /// The scan broke a limit; the previous skills stay live.
+    Rejected(RefreshRejection),
+}
+
+/// The single place a first-party generation becomes visible to readers.
+///
+/// Artifact activations and directory rescans both publish through here, under
+/// one lock, so neither can overwrite the other's newer state.
+struct LocalSkillPublication {
+    /// The Artifact activation transaction lock. A rescan holds it so it never
+    /// lands between an activation's admission check and its publication.
+    activation: Arc<Mutex<()>>,
+    publish: Mutex<()>,
+    layer: ArcSwap<LocalSkillLayer>,
+    cell: Arc<ArcSwap<FirstPartyGeneration>>,
+}
+
+impl LocalSkillPublication {
+    fn lock(&self) -> std::sync::MutexGuard<'_, ()> {
+        self.publish
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Publish an Artifact-library candidate, rebased onto the current scan.
+    fn publish(&self, candidate: Arc<FirstPartyGeneration>) {
+        let _publish = self.lock();
+        let layer = self.layer.load();
+        self.cell.store(rebase_onto_layer(&layer, candidate));
+    }
+
+    fn republish(
+        &self,
+        loaded: super::local::LocalSkillLoad,
+        caps: GenerationLimits,
+    ) -> LocalRescanOutcome {
+        let _activation = self
+            .activation
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _publish = self.lock();
+        let current = self.cell.load_full();
+        let previous = self.layer.load_full();
+        // The layer keeps every directory skill, including any shadowed by an
+        // active Artifact of the same name: shadowing is decided at publication
+        // against the generation's Artifact set, so a directory skill comes back
+        // when that Artifact is deactivated.
+        let rejected = loaded.rejections;
+        let skills = loaded.skills.into_values().collect::<Vec<_>>();
+        let providers = FirstPartySkillProviders::from_local_skills(skills);
+        let Some(digest) = listing_digest(&providers) else {
+            return LocalRescanOutcome::Rejected(RefreshRejection::Verification);
+        };
+        if digest == previous.digest && rejected == previous.rejected {
+            return LocalRescanOutcome::Unchanged;
+        }
+        let layer = LocalSkillLayer {
+            epoch: previous.epoch + 1,
+            digest,
+            providers,
+            rejected,
+        };
+        let candidate = rebase_onto_layer(&layer, current);
+        let (skills, bytes, max_skill_bytes, resources) = candidate.providers.admission_totals();
+        if let Some(violation) = caps.first_violation(AdmissionTotals {
+            skills,
+            bytes,
+            max_skill_bytes,
+            resources,
+        }) {
+            return LocalRescanOutcome::Rejected(RefreshRejection::Limit {
+                kind: violation.kind,
+                limit: violation.limit,
+                actual: violation.actual,
+            });
+        }
+        let outcome = LocalRescanOutcome::Published {
+            skills: layer.providers.discover().len(),
+            rejected: candidate.rejected.len(),
+        };
+        self.layer.store(Arc::new(layer));
+        self.cell.store(candidate);
+        outcome
+    }
+}
+
+/// Rebuild a generation's directory skills from the layer, keeping its
+/// Artifact skills, access policy, and identity. A directory skill with the
+/// same manifest URI as one of its Artifacts is left out while that Artifact
+/// is active.
+fn rebase_onto_layer(
+    layer: &LocalSkillLayer,
+    generation: Arc<FirstPartyGeneration>,
+) -> Arc<FirstPartyGeneration> {
+    // Always rebuilt, even for a candidate from the current scan: which
+    // directory skills an Artifact shadows depends on the candidate's Artifact
+    // set, and a deactivation must let a shadowed directory skill back in.
+    let mut rejected = layer.rejected.clone();
+    let providers = if generation.providers.has_artifact_skills() {
+        let artifacts = generation.providers.artifact_skills();
+        // The candidate's Artifact set was admitted (and may already be
+        // committed) against an older scan, so a directory skill that has since
+        // taken one of its names must yield: an Artifact is never displaced by
+        // a directory entry, and merging both under one URI would serve one
+        // skill's bytes under the other's digest.
+        let artifact_manifests = artifacts
+            .iter()
+            .map(|(skill, _)| skill.entry.uri.clone())
+            .collect::<std::collections::BTreeSet<_>>();
+        let shadowed_entries = layer
+            .providers
+            .discover()
+            .iter()
+            .filter(|entry| {
+                *entry.descriptor().id.provider().kind() == SkillProviderKind::OperatorLocal
+                    && artifact_manifests.contains(entry.descriptor().id.source_id())
+            })
+            .collect::<Vec<_>>();
+        let shadowed = shadowed_entries
+            .iter()
+            .map(|entry| entry.descriptor().id.source_id().to_owned())
+            .collect::<std::collections::BTreeSet<_>>();
+        let base = if shadowed.is_empty() {
+            std::borrow::Cow::Borrowed(&layer.providers)
+        } else {
+            for entry in &shadowed_entries {
+                // Same key as a rescan's rejection: the skill name.
+                let name = super::providers::skill_name(&entry.validated().entry);
+                tracing::warn!(
+                    skill = %name,
+                    "a skills directory entry has the same name as an active Artifact skill — keeping the Artifact"
+                );
+                let rejection = LocalSkillRejection {
+                    skill: name,
+                    reason: "active_skill_collision".into(),
+                };
+                if !rejected.contains(&rejection) {
+                    rejected.push(rejection);
+                }
+            }
+            std::borrow::Cow::Owned(layer.providers.without_operator_skills(&shadowed))
+        };
+        base.with_artifact_skills(artifacts)
+    } else {
+        layer.providers.clone()
+    };
+    for rejection in &generation.artifact_rejected {
+        if !rejected.contains(rejection) {
+            rejected.push(rejection.clone());
+        }
+    }
+    let (_, bytes, _, resources) = providers.admission_totals();
+    let digest = listing_digest(&providers).unwrap_or_else(|| layer.digest.clone());
+    Arc::new(FirstPartyGeneration {
+        id: generation.id,
+        digest,
+        active_digest: generation.active_digest.clone(),
+        providers,
+        rejected,
+        local_epoch: layer.epoch,
+        artifact_rejected: generation.artifact_rejected.clone(),
+        bytes,
+        resources,
+        degraded: None,
+    })
 }
 
 const ARTIFACT_MATERIALIZATION_CACHE_MAX: usize = 1024;
@@ -783,6 +1058,7 @@ pub(crate) fn project_artifact_generation_cached(
     // During startup reconstruct the serving subset from the durable active
     // records. Mutations still require a complete, admissible candidate.
     let mut rejected = base.rejected.clone();
+    let mut artifact_rejected = base.artifact_rejected.clone();
     let mut reject = |skill: &str, reason: &str| {
         tracing::warn!(skill, reason, "excluding active artifact during startup");
         let rejection = LocalSkillRejection {
@@ -790,7 +1066,10 @@ pub(crate) fn project_artifact_generation_cached(
             reason: reason.into(),
         };
         if !rejected.contains(&rejection) {
-            rejected.push(rejection);
+            rejected.push(rejection.clone());
+        }
+        if !artifact_rejected.contains(&rejection) {
+            artifact_rejected.push(rejection);
         }
     };
     let mut startup = mutation.is_none().then(|| {
@@ -913,6 +1192,8 @@ pub(crate) fn project_artifact_generation_cached(
         active_digest,
         providers,
         rejected,
+        local_epoch: base.local_epoch,
+        artifact_rejected,
         bytes,
         resources,
         degraded: None,
@@ -1282,6 +1563,7 @@ mod tests {
         caps.active_skills = initial.providers.discover().len();
         let constrained = FirstPartyGenerationManager {
             current: Arc::new(ArcSwap::from(Arc::clone(&initial))),
+            local: Arc::clone(&manager.local),
             refresh: Mutex::new(RefreshState::default()),
             root: temp.path().to_path_buf(),
             limits: caps,
@@ -1420,6 +1702,7 @@ mod tests {
         caps.active_skills = initial.providers.discover().len();
         let constrained = Arc::new(FirstPartyGenerationManager {
             current: Arc::new(ArcSwap::from(Arc::clone(&initial))),
+            local: Arc::clone(&manager.local),
             refresh: Mutex::new(RefreshState::default()),
             root: temp.path().to_path_buf(),
             limits: caps,
@@ -1565,5 +1848,370 @@ mod tests {
                 );
             }
         }
+    }
+
+    fn names(generation: &FirstPartyGeneration) -> Vec<String> {
+        generation
+            .providers
+            .discover()
+            .iter()
+            .map(|entry| entry.descriptor().id.source_id().to_owned())
+            .collect()
+    }
+
+    fn artifact_skill(name: &str) -> (super::super::local::LocalSkill, ArtifactSkillAccess) {
+        use labby_runtime::artifacts::{
+            LibraryActorId, LibraryOwnership, LibraryTenantId, SkillVisibility,
+        };
+        use labby_runtime::skills::wire::{SkillEntry, SkillResource};
+        let manifest = format!("skill://labby/{name}/SKILL.md");
+        let body = format!("---\nname: {name}\ndescription: artifact\n---\n\nbody\n");
+        (
+            super::super::local::LocalSkill {
+                entry: SkillEntry {
+                    uri: manifest.clone(),
+                    frontmatter: labby_runtime::skills::parse_skill_md_frontmatter(&body).unwrap(),
+                    resources: Some(vec![SkillResource {
+                        uri: manifest.clone(),
+                        digest: ResourceDigest::of_bytes(body.as_bytes()).to_wire(),
+                        size: body.len() as u64,
+                    }]),
+                    meta: None,
+                },
+                files: Arc::new(BTreeMap::from([(manifest, body)])),
+            },
+            ArtifactSkillAccess {
+                ownership: LibraryOwnership::canonical(
+                    LibraryTenantId::from_canonical_projection("tenant-a").unwrap(),
+                    LibraryActorId::from_canonical_projection("owner").unwrap(),
+                ),
+                visibility: SkillVisibility::Tenant,
+            },
+        )
+    }
+
+    /// A candidate as the Artifact projection would build it from `base`.
+    fn with_artifact(base: &FirstPartyGeneration, name: &str) -> Arc<FirstPartyGeneration> {
+        let providers = base.providers.with_artifact_skills([artifact_skill(name)]);
+        Arc::new(FirstPartyGeneration {
+            id: base.id + 1,
+            digest: listing_digest(&providers).unwrap(),
+            active_digest: "active".into(),
+            providers,
+            rejected: base.rejected.clone(),
+            local_epoch: base.local_epoch,
+            artifact_rejected: Vec::new(),
+            bytes: 0,
+            resources: 0,
+            degraded: None,
+        })
+    }
+
+    #[test]
+    fn rescan_publishes_added_edited_and_removed_directory_skills() {
+        let temp = tempfile::tempdir().unwrap();
+        let manager = FirstPartyGenerationManager::new(
+            temp.path().to_path_buf(),
+            GenerationLimits::default(),
+        );
+        let added = "skill://labby/dropped-in/SKILL.md";
+        assert!(!names(&manager.generation()).contains(&added.to_owned()));
+        assert_eq!(manager.rescan_local_skills(), LocalRescanOutcome::Unchanged);
+
+        write_skill(temp.path(), "dropped-in", "one");
+        let before = manager.generation();
+        assert!(matches!(
+            manager.rescan_local_skills(),
+            LocalRescanOutcome::Published { .. }
+        ));
+        let after = manager.generation();
+        assert!(names(&after).contains(&added.to_owned()));
+        assert_ne!(before.digest, after.digest);
+        assert_eq!(
+            before.id, after.id,
+            "library identity is not a scan counter"
+        );
+        assert_eq!(manager.rescan_local_skills(), LocalRescanOutcome::Unchanged);
+
+        write_skill(temp.path(), "dropped-in", "two");
+        assert!(matches!(
+            manager.rescan_local_skills(),
+            LocalRescanOutcome::Published { .. }
+        ));
+        assert_ne!(after.digest, manager.generation().digest);
+
+        fs::remove_dir_all(temp.path().join("dropped-in")).unwrap();
+        assert!(matches!(
+            manager.rescan_local_skills(),
+            LocalRescanOutcome::Published { .. }
+        ));
+        assert!(!names(&manager.generation()).contains(&added.to_owned()));
+    }
+
+    #[test]
+    fn rescan_keeps_artifact_skills_and_never_displaces_them() {
+        let temp = tempfile::tempdir().unwrap();
+        let manager = FirstPartyGenerationManager::new(
+            temp.path().to_path_buf(),
+            GenerationLimits::default(),
+        );
+        let coordinator = manager.activation_coordinator(0);
+        assert!(coordinator.reconcile(with_artifact(&manager.generation(), "from-library"), 0));
+        let library = "skill://labby/from-library/SKILL.md".to_owned();
+
+        write_skill(temp.path(), "from-disk", "x");
+        // Same name as the active Artifact: the Artifact must stay.
+        write_skill(temp.path(), "from-library", "shadow");
+        match manager.rescan_local_skills() {
+            LocalRescanOutcome::Published { rejected, .. } => assert_eq!(rejected, 1),
+            other => panic!("expected a publication, got {other:?}"),
+        }
+        let generation = manager.generation();
+        assert!(names(&generation).contains(&"skill://labby/from-disk/SKILL.md".to_owned()));
+        assert!(names(&generation).contains(&library));
+        assert!(generation.providers.artifact_access(&library).is_some());
+        assert_eq!(generation.active_digest, "active");
+    }
+
+    #[test]
+    fn activation_prepared_before_a_rescan_is_rebased_onto_it() {
+        let temp = tempfile::tempdir().unwrap();
+        let manager = FirstPartyGenerationManager::new(
+            temp.path().to_path_buf(),
+            GenerationLimits::default(),
+        );
+        let coordinator = manager.activation_coordinator(0);
+        // Prepared from the pre-rescan base, published after the rescan.
+        let stale = with_artifact(&manager.generation(), "from-library");
+        write_skill(temp.path(), "from-disk", "x");
+        assert!(matches!(
+            manager.rescan_local_skills(),
+            LocalRescanOutcome::Published { .. }
+        ));
+        // A durable activation commit of this candidate is refused; the
+        // caller re-prepares against the new scan.
+        assert!(!coordinator.admits(&stale));
+        assert!(coordinator.admits(&with_artifact(&manager.generation(), "from-library")));
+        // Repair/startup reconciliation refuses it too, and rebuilds under
+        // the lock instead, so its limits and names are checked against the
+        // current directory skills.
+        assert!(!coordinator.reconcile(Arc::clone(&stale), 0));
+        assert!(
+            coordinator
+                .reconcile_prepared(0, || {
+                    Ok::<_, std::convert::Infallible>(with_artifact(
+                        &manager.generation(),
+                        "from-library",
+                    ))
+                })
+                .unwrap()
+        );
+        let generation = manager.generation();
+        assert!(names(&generation).contains(&"skill://labby/from-disk/SKILL.md".to_owned()));
+        assert!(names(&generation).contains(&"skill://labby/from-library/SKILL.md".to_owned()));
+    }
+
+    #[test]
+    fn rescan_over_a_limit_keeps_the_previous_skills() {
+        let temp = tempfile::tempdir().unwrap();
+        let bundled = FirstPartySkillProviders::from_local_skills([])
+            .discover()
+            .len();
+        let manager = FirstPartyGenerationManager::new(
+            temp.path().to_path_buf(),
+            GenerationLimits {
+                active_skills: bundled + 1,
+                ..GenerationLimits::default()
+            },
+        );
+        write_skill(temp.path(), "first", "x");
+        assert!(matches!(
+            manager.rescan_local_skills(),
+            LocalRescanOutcome::Published { .. }
+        ));
+        let live = manager.generation();
+        write_skill(temp.path(), "second", "x");
+        assert!(matches!(
+            manager.rescan_local_skills(),
+            LocalRescanOutcome::Rejected(RefreshRejection::Limit { .. })
+        ));
+        assert!(Arc::ptr_eq(&live, &manager.generation()));
+    }
+
+    #[test]
+    fn stale_activation_keeps_its_artifact_over_a_newer_same_name_directory_skill() {
+        let temp = tempfile::tempdir().unwrap();
+        let manager = FirstPartyGenerationManager::new(
+            temp.path().to_path_buf(),
+            GenerationLimits::default(),
+        );
+        let stale = with_artifact(&manager.generation(), "contested");
+        write_skill(temp.path(), "contested", "directory");
+        assert!(matches!(
+            manager.rescan_local_skills(),
+            LocalRescanOutcome::Published { .. }
+        ));
+        // The coordinator refuses stale candidates before this point; the
+        // publisher's rebase is the backstop if one ever reaches it.
+        manager.local.publish(stale);
+        let generation = manager.generation();
+        let manifest = "skill://labby/contested/SKILL.md";
+        let entry = generation.providers.find(manifest).unwrap();
+        assert!(generation.providers.artifact_access(manifest).is_some());
+        let body = futures::executor::block_on(generation.providers.read(entry, manifest, 1 << 20))
+            .unwrap();
+        let text = String::from_utf8(body.bytes.clone()).unwrap();
+        assert!(text.contains("description: artifact"), "served {text}");
+        let listed = entry
+            .resources()
+            .find(|resource| resource.source_id == manifest)
+            .unwrap()
+            .digest;
+        assert_eq!(listed, ResourceDigest::of_bytes(&body.bytes).to_wire());
+        assert_eq!(
+            generation
+                .providers
+                .discover()
+                .iter()
+                .filter(|entry| entry.descriptor().id.source_id() == manifest)
+                .count(),
+            1
+        );
+    }
+
+    #[test]
+    fn removing_the_whole_skills_directory_unpublishes_its_skills() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("skills");
+        write_skill(&root, "gone-soon", "x");
+        let manager = FirstPartyGenerationManager::new(root.clone(), GenerationLimits::default());
+        let manifest = "skill://labby/gone-soon/SKILL.md".to_owned();
+        assert!(names(&manager.generation()).contains(&manifest));
+        fs::remove_dir_all(&root).unwrap();
+        assert!(matches!(
+            manager.rescan_local_skills(),
+            LocalRescanOutcome::Published { .. }
+        ));
+        assert!(!names(&manager.generation()).contains(&manifest));
+        assert_eq!(manager.rescan_local_skills(), LocalRescanOutcome::Unchanged);
+    }
+
+    #[test]
+    fn a_shadowed_directory_skill_returns_when_its_artifact_is_deactivated() {
+        let temp = tempfile::tempdir().unwrap();
+        let manager = FirstPartyGenerationManager::new(
+            temp.path().to_path_buf(),
+            GenerationLimits::default(),
+        );
+        let coordinator = manager.activation_coordinator(0);
+        assert!(coordinator.reconcile(with_artifact(&manager.generation(), "contested"), 0));
+        write_skill(temp.path(), "contested", "directory");
+        assert!(matches!(
+            manager.rescan_local_skills(),
+            LocalRescanOutcome::Published { rejected: 1, .. }
+        ));
+        let manifest = "skill://labby/contested/SKILL.md";
+        assert!(
+            manager
+                .generation()
+                .providers
+                .artifact_access(manifest)
+                .is_some()
+        );
+
+        // Deactivate: the library projects a generation with no Artifacts.
+        let active = manager.generation();
+        let deactivated = Arc::new(FirstPartyGeneration {
+            id: active.id + 1,
+            digest: active.digest.clone(),
+            active_digest: String::new(),
+            providers: active.providers.with_artifact_skills([]),
+            rejected: Vec::new(),
+            local_epoch: active.local_epoch,
+            artifact_rejected: Vec::new(),
+            bytes: 0,
+            resources: 0,
+            degraded: None,
+        });
+        assert!(coordinator.reconcile(deactivated, 0));
+        let generation = manager.generation();
+        assert!(names(&generation).contains(&manifest.to_owned()));
+        assert!(generation.providers.artifact_access(manifest).is_none());
+        let entry = generation.providers.find(manifest).unwrap();
+        let body = futures::executor::block_on(generation.providers.read(entry, manifest, 1 << 20))
+            .unwrap();
+        assert!(
+            String::from_utf8(body.bytes)
+                .unwrap()
+                .contains("test directory")
+        );
+    }
+
+    #[test]
+    fn deactivation_that_restores_an_oversized_directory_skill_is_refused() {
+        let temp = tempfile::tempdir().unwrap();
+        write_skill(temp.path(), "contested", "directory");
+        fs::write(
+            temp.path().join("contested").join("big.txt"),
+            "x".repeat(8192),
+        )
+        .unwrap();
+        let directory_bytes = ["SKILL.md", "big.txt"]
+            .iter()
+            .map(|file| {
+                fs::metadata(temp.path().join("contested").join(file))
+                    .unwrap()
+                    .len() as usize
+            })
+            .sum::<usize>();
+        let (_, bundled_bytes, _, _) =
+            FirstPartySkillProviders::from_local_skills([]).admission_totals();
+        // Room for the directory skill alone, or for two small Artifacts, but
+        // not for the directory skill plus an Artifact.
+        let manager = FirstPartyGenerationManager::new(
+            temp.path().to_path_buf(),
+            GenerationLimits {
+                aggregate_bytes: bundled_bytes + directory_bytes + 16,
+                ..GenerationLimits::default()
+            },
+        );
+        let coordinator = manager.activation_coordinator(0);
+        let base = manager.generation();
+        let providers = base
+            .providers
+            .with_artifact_skills([artifact_skill("contested"), artifact_skill("other")]);
+        assert!(coordinator.reconcile(
+            Arc::new(FirstPartyGeneration {
+                id: 1,
+                digest: listing_digest(&providers).unwrap(),
+                active_digest: "active".into(),
+                providers,
+                rejected: Vec::new(),
+                local_epoch: base.local_epoch,
+                artifact_rejected: Vec::new(),
+                bytes: 0,
+                resources: 0,
+                degraded: None,
+            }),
+            0,
+        ));
+        let manifest = "skill://labby/contested/SKILL.md";
+        assert!(
+            manager
+                .generation()
+                .providers
+                .artifact_access(manifest)
+                .is_some()
+        );
+
+        // Deactivating "contested" would restore the large directory skill
+        // next to "other", past the byte limit.
+        let deactivated = with_artifact(&manager.generation(), "other");
+        assert!(matches!(
+            manager.finalize_candidate(Arc::clone(&deactivated), true),
+            Err(ArtifactError::LimitExceeded { .. })
+        ));
+        // Startup/repair reconstruction is not refused.
+        assert!(manager.finalize_candidate(deactivated, false).is_ok());
     }
 }
