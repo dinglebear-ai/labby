@@ -12,6 +12,42 @@ mod params;
 pub use catalog::ACTIONS;
 pub use dispatch::dispatch;
 
+/// A day's log at or above this size usually means something is flooding it.
+/// Files rotate daily and seven are kept, so this also bounds the directory.
+pub const LOG_DAY_WARN_BYTES: u64 = 100 * 1024 * 1024;
+
+/// One retained daily log file at or above [`LOG_DAY_WARN_BYTES`].
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct OversizedLogFile {
+    pub name: String,
+    pub bytes: u64,
+}
+
+/// Retained log files at or above [`LOG_DAY_WARN_BYTES`], newest first.
+///
+/// # Errors
+/// Returns an error when the log directory cannot be read, so a caller can
+/// say the size is unknown instead of reporting a healthy empty list.
+pub fn oversized_log_files() -> Result<Vec<OversizedLogFile>, crate::dispatch::error::ToolError> {
+    oversized_log_files_in(&client::log_dir(), LOG_DAY_WARN_BYTES)
+}
+
+pub(crate) fn oversized_log_files_in(
+    dir: &std::path::Path,
+    threshold: u64,
+) -> Result<Vec<OversizedLogFile>, crate::dispatch::error::ToolError> {
+    let mut files = client::log_files(dir)?
+        .into_iter()
+        .filter(|file| file.bytes >= threshold)
+        .map(|file| OversizedLogFile {
+            name: file.name,
+            bytes: file.bytes,
+        })
+        .collect::<Vec<_>>();
+    files.sort_by(|left, right| right.name.cmp(&left.name));
+    Ok(files)
+}
+
 /// Run the deployment-aware systemd journal tail used by the CLI adapter.
 pub fn tail_service_journal(
     lines: usize,

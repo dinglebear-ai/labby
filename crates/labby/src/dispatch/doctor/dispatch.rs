@@ -144,7 +144,7 @@ pub async fn dispatch_with_clients_relay_and_auth(
     surface: &'static str,
 ) -> Result<Value, ToolError> {
     let start = std::time::Instant::now();
-    tracing::info!(
+    tracing::debug!(
         surface = "dispatch",
         service = "doctor",
         action,

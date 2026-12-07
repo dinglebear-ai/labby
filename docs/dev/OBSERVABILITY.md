@@ -189,6 +189,11 @@ Every proxied upstream RMCP operation must emit:
   (`tools.list`, `resources.list`, `prompts.list`, `skills.list`)
 - one error event on failure or timeout, at `WARN`
 
+Inbound dispatch follows the same rule: MCP, API and Code Mode `dispatch start`,
+`dispatch route selected` and `gateway codemode start` are `DEBUG`, and the
+`dispatch ok` / `gateway codemode ok` finish (or the warning on failure) carries
+the timing and outcome at `INFO`.
+
 The usage store, not the file log, is the durable per-call record, so routine
 start lines and sweep finishes stay out of the default `labby=info` file log.
 A healthy heartbeat (`upstream reprobe succeeded` with `attempt = 0`) and the
@@ -593,7 +598,9 @@ Optional `APPRISE_URL` delivery posts beneath the configured base path to
 The token is a path key, not a bearer header. Delivery disables redirects and
 uses a 3-second connect timeout and 8-second request timeout. Pending deliveries
 are retried on later polls, with at most four attempts per poll; the queue is
-bounded to 2000 entries and logs overflow when it drops the oldest. Settings
+bounded to 2000 entries and logs overflow when it drops the oldest. A failing
+endpoint logs one WARN when an outage starts, DEBUG on each retry, and one INFO
+when delivery recovers. Unset `APPRISE_URL` to turn delivery off. Settings
 metadata is owned by `dispatch/setup/settings.rs`; runtime and setup documentation
 own the full configuration contract.
 

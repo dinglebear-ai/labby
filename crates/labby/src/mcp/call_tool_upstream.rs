@@ -588,7 +588,7 @@ impl LabMcpServer {
             }
             let safety = safety_hints_from_annotations(resolved_tool.tool.annotations.as_ref());
 
-            tracing::info!(
+            tracing::debug!(
                 surface = "mcp",
                 service,
                 action = upstream_action,
@@ -887,7 +887,7 @@ impl LabMcpServer {
             }
             if let Some(config) = owner_config {
                 let upstream_name = config.name.clone();
-                tracing::info!(
+                tracing::debug!(
                     surface = "mcp",
                     service,
                     action = upstream_action,

@@ -192,7 +192,7 @@ where
     // Clone action before the move into dispatch — needed for post-dispatch logging.
     let action_log = action.clone();
 
-    tracing::info!(
+    tracing::debug!(
         surface = surface,
         service,
         action = action_log.as_str(),
