@@ -10,6 +10,15 @@ use rmcp::transport::streamable_http_client::StreamableHttpClientTransportConfig
 
 const SSE_RECONNECT_ATTEMPTS: usize = 3;
 
+/// rmcp 3.12 enables a client response cache on every peer by default and
+/// honors server `ttlMs` hints. Labby's catalog owns freshness: heartbeats,
+/// reprobes, and refreshes must reach the upstream every time, or a cache hit
+/// could report a dead or changed upstream as healthy. Keep it off, as before
+/// the SDK had a cache.
+pub(super) fn upstream_response_cache_config() -> rmcp::ClientCacheConfig {
+    rmcp::ClientCacheConfig::disabled()
+}
+
 /// One immutable policy is shared by independent streams; rmcp owns each
 /// stream's consecutive-failure counter and resets it after a successful GET.
 struct BoundedSseReconnect {
@@ -76,6 +85,9 @@ impl HttpTransportBudgets {
         });
         // The underlying HTTP/Unix client and SSE decoder share one ceiling.
         config.max_sse_event_size = max_response_bytes;
+        // rmcp 3.11+ also bounds buffered JSON bodies (default 16 MiB); keep
+        // Labby's configured budget authoritative for both.
+        config.max_json_response_size = max_response_bytes;
         config
     }
 }
@@ -107,10 +119,19 @@ mod tests {
         );
         assert_eq!(config.session_recovery_timeout, DISCOVERY_TIMEOUT);
         assert_eq!(config.max_sse_event_size, DEFAULT_MAX_SKILL_RESPONSE_BYTES);
+        assert_eq!(
+            config.max_json_response_size,
+            DEFAULT_MAX_SKILL_RESPONSE_BYTES
+        );
         assert!(
             config.reinit_on_expired_session,
             "preserve SDK's session-expired-only recovery"
         );
+    }
+
+    #[test]
+    fn upstream_response_cache_is_disabled() {
+        assert!(!upstream_response_cache_config().enabled);
     }
 
     #[test]

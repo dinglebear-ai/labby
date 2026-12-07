@@ -239,6 +239,11 @@ async fn exercise_unix_socket(socket_path: &str, listener: UnixListener) {
         .expect("Unix socket upstream should connect");
     assert_eq!(tools.len(), 1);
     assert_eq!(tools[0].name, "unix_echo");
+    assert_eq!(
+        connection.peer.response_cache_config().await,
+        super::transport_config::upstream_response_cache_config(),
+        "every pooled peer carries Labby's explicit response-cache policy"
+    );
 
     let response = connection
         .peer

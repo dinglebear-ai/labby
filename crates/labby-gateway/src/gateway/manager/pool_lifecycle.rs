@@ -9,7 +9,7 @@ use futures::StreamExt as _;
 
 use tokio::time::Instant;
 
-use crate::gateway::config::load_gateway_config;
+use crate::gateway::config::{load_gateway_config, parse_gateway_config};
 use crate::gateway::protected_routes::ProtectedRouteIndex;
 use crate::gateway::runtime::runtime_origin_tag;
 use crate::gateway::service_registry::GatewayServiceRegistry;
@@ -262,12 +262,91 @@ impl GatewayManager {
         }
     }
 
+    /// Reload after `config.toml` or the `.env` beside it changed on disk.
+    ///
+    /// Unlike a manual `gateway.reload`, this reconnects only upstreams whose
+    /// configuration or resolved bearer credential actually changed, so the
+    /// watcher firing on Labby's own config writes is a cheap no-op. The
+    /// reconcile runs in an owned task like [`Self::reload_with_origin_detached`].
+    ///
+    /// `credentials_changed` names upstreams whose credential values changed
+    /// in a way the pool cannot observe by itself, such as a stdio
+    /// `secret_env` value; they are reconnected even when their TOML is
+    /// unchanged.
+    pub async fn reload_after_file_change(
+        &self,
+        origin: &str,
+        wait: std::time::Duration,
+        credentials_changed: Vec<String>,
+        host: Box<dyn FileChangeHost>,
+    ) -> Result<GatewayReloadOutcome, ToolError> {
+        let mut task = tokio::spawn(file_change_reconcile(
+            self.clone(),
+            origin.to_owned(),
+            credentials_changed,
+            host,
+        ));
+        match tokio::time::timeout(wait, &mut task).await {
+            Ok(Ok(result)) => result.map(|diff| GatewayReloadOutcome {
+                completed: true,
+                diff: Some(diff),
+                note: None,
+            }),
+            Ok(Err(join_error)) => Err(ToolError::internal_message(format!(
+                "gateway reload task failed: {join_error}"
+            ))),
+            Err(_elapsed) => {
+                // Keep observing the reconcile so a late failure is still logged.
+                tokio::spawn(async move {
+                    match task.await {
+                        Ok(Ok(diff)) => tracing::info!(
+                            surface = "dispatch",
+                            service = "gateway",
+                            action = "gateway.reload",
+                            event = "background.finish",
+                            trigger = "file_change",
+                            tools_changed = diff.tools_changed,
+                            resources_changed = diff.resources_changed,
+                            prompts_changed = diff.prompts_changed,
+                            "backgrounded file-change reload finished"
+                        ),
+                        Ok(Err(error)) => tracing::warn!(
+                            surface = "dispatch",
+                            service = "gateway",
+                            action = "gateway.reload",
+                            event = "background.error",
+                            trigger = "file_change",
+                            error = %error,
+                            "backgrounded file-change reload failed; the running gateway keeps its previous config"
+                        ),
+                        Err(join_error) => tracing::warn!(
+                            surface = "dispatch",
+                            service = "gateway",
+                            action = "gateway.reload",
+                            event = "background.panic",
+                            trigger = "file_change",
+                            error = %join_error,
+                            "backgrounded file-change reload task failed"
+                        ),
+                    }
+                });
+                Ok(GatewayReloadOutcome {
+                    completed: false,
+                    diff: None,
+                    note: Some(
+                        "reload is still reconciling upstreams in the background".to_string(),
+                    ),
+                })
+            }
+        }
+    }
+
     pub(super) async fn reload_with_origin_unlocked(
         &self,
         origin: Option<&str>,
         owner: Option<UpstreamRuntimeOwner>,
     ) -> Result<GatewayCatalogDiff, ToolError> {
-        self.reload_with_origin_unlocked_mode(origin, owner, false, &[])
+        self.reload_with_origin_unlocked_mode(origin, owner, false, &[], None)
             .await
     }
 
@@ -280,7 +359,7 @@ impl GatewayManager {
         origin: Option<&str>,
         owner: Option<UpstreamRuntimeOwner>,
     ) -> Result<GatewayCatalogDiff, ToolError> {
-        self.reload_with_origin_unlocked_mode(origin, owner, true, &[])
+        self.reload_with_origin_unlocked_mode(origin, owner, true, &[], None)
             .await
     }
 
@@ -295,7 +374,7 @@ impl GatewayManager {
                 .reload_with_origin_unlocked_transactional(origin, owner)
                 .await;
         }
-        self.reload_with_origin_unlocked_mode(origin, owner, true, upstreams)
+        self.reload_with_origin_unlocked_mode(origin, owner, true, upstreams, None)
             .await
     }
 
@@ -305,6 +384,56 @@ impl GatewayManager {
         owner: Option<UpstreamRuntimeOwner>,
         allow_in_place_selective: bool,
         credentials_changed: &[String],
+        snapshot: Option<String>,
+    ) -> Result<GatewayCatalogDiff, ToolError> {
+        // The inner reload publishes the pool-wide defaults read outside
+        // `GatewayConfig` before its fallible steps. A refused reload keeps the
+        // previous config and pool, so it must keep their defaults too.
+        let published = PublishedPoolDefaults::capture();
+        let applied = snapshot.clone();
+        let diff = match self
+            .reload_with_origin_unlocked_mode_inner(
+                origin,
+                owner,
+                allow_in_place_selective,
+                credentials_changed,
+                snapshot,
+            )
+            .await
+        {
+            Ok(diff) => diff,
+            Err(error) => {
+                published.restore();
+                return Err(error);
+            }
+        };
+        // Every trigger (SIGUSR1, the file watcher, `gateway.reload`, and
+        // config transactions) tells the host the file applied cleanly, so
+        // the host's last-good copy never trails the running config.
+        let store = Arc::clone(&self.store);
+        let path = self.path.clone();
+        if let Err(error) =
+            tokio::task::spawn_blocking(move || store.config_applied(&path, applied.as_deref()))
+                .await
+        {
+            tracing::warn!(
+                surface = "dispatch",
+                service = "gateway",
+                action = "gateway.reload",
+                error = %error,
+                "config-applied hook task failed"
+            );
+        }
+        Ok(diff)
+    }
+
+    async fn reload_with_origin_unlocked_mode_inner(
+        &self,
+        origin: Option<&str>,
+        owner: Option<UpstreamRuntimeOwner>,
+        allow_in_place_selective: bool,
+        credentials_changed: &[String],
+        snapshot: Option<String>,
     ) -> Result<GatewayCatalogDiff, ToolError> {
         let started = Instant::now();
         tracing::info!(
@@ -317,7 +446,10 @@ impl GatewayManager {
         );
         let path = self.path.clone();
         let cfg = tokio::task::spawn_blocking(move || {
-            let cfg = load_gateway_config(&path)?;
+            let cfg = match snapshot {
+                Some(raw) => parse_gateway_config(&raw, &path)?,
+                None => load_gateway_config(&path)?,
+            };
             // A key the gateway slice does not read (often a top-level setting
             // written under `[gateway]` or an `[[upstream]]`) would otherwise
             // vanish without a trace on every reload.
@@ -329,10 +461,10 @@ impl GatewayManager {
         })
         .await
         .map_err(|e| ToolError::internal_message(format!("config read task failed: {e}")))??;
-        // Seed the config.toml fallbacks for the small set of pool-internal
-        // env-resolved caches (see `pool/helpers.rs` / `pool/stdio_stderr.rs`
-        // doc comments) — a no-op after the first successful reload, since
-        // those caches are themselves resolved once per process.
+        // Publish the config.toml fallbacks for the small set of pool-internal
+        // settings read outside `GatewayConfig` (see `pool/helpers.rs` /
+        // `pool/stdio_stderr.rs`). Each reload replaces the previous value; the
+        // matching env vars still take precedence.
         crate::upstream::pool::install_max_response_bytes_default(
             cfg.gateway.upstream_max_response_bytes,
         );
@@ -426,6 +558,10 @@ impl GatewayManager {
         if let Some(pool) = existing_pool.as_ref() {
             task_revocations.extend(pool.task_bearer_authority_changed_names(&cfg.upstream));
         }
+        // Secret stdio env values carry no authority digest, so the names the
+        // caller reports as credential changes join the revocation set. A
+        // full pool swap then fences their task definitions as well.
+        task_revocations.extend(credentials_changed.iter().cloned());
         changed_upstreams.extend(task_revocations.iter().cloned());
         if pool_settings_unchanged && existing_pool.is_some() && changed_upstreams.is_empty() {
             self.reconcile_runtime_state(&cfg, existing_pool.as_deref())
@@ -1117,6 +1253,131 @@ impl ReconcileCatalogObservation {
             suppressed_raw_churn,
             suppressed_raw_churn_total,
         }
+    }
+}
+
+/// Pool-wide defaults that a reload publishes outside `GatewayConfig`.
+/// The host's part in a file-change reload. Both calls run under the config
+/// mutation lock, so host state always matches the text being reconciled.
+pub trait FileChangeHost: Send + 'static {
+    /// Validate the exact `config.toml` text the reload will apply, and stage
+    /// any host state the reconcile reads. An `Err` refuses the reload.
+    fn prepare(&mut self, raw: &str) -> Result<(), String>;
+
+    /// Called once with the reconcile's terminal outcome, also when it
+    /// finishes after `reload_after_file_change` returned. A host undoes its
+    /// staged state when `applied` is false.
+    fn finish(self: Box<Self>, applied: bool);
+}
+
+/// Read `config.toml` once under the mutation lock, have the host validate and
+/// stage it, and reconcile exactly those bytes. A save that lands while this
+/// waits for the lock is never applied unvalidated; its own watcher event
+/// validates and applies it next.
+async fn file_change_reconcile(
+    manager: GatewayManager,
+    origin: String,
+    credentials_changed: Vec<String>,
+    mut host: Box<dyn FileChangeHost>,
+) -> Result<GatewayCatalogDiff, ToolError> {
+    let _mutation_guard = match manager.acquire_config_mutation().await {
+        Ok(guard) => guard,
+        Err(error) => {
+            host.finish(false);
+            return Err(error);
+        }
+    };
+    let path = manager.path.clone();
+    let (host, snapshot) = tokio::task::spawn_blocking(move || {
+        let snapshot = read_config_snapshot(&path).and_then(|raw| {
+            host.prepare(&raw).map_err(|message| ToolError::Sdk {
+                sdk_kind: "invalid_param".to_string(),
+                message,
+            })?;
+            Ok(raw)
+        });
+        (host, snapshot)
+    })
+    .await
+    .map_err(|e| ToolError::internal_message(format!("config read task failed: {e}")))?;
+    let snapshot = match snapshot {
+        Ok(snapshot) => snapshot,
+        Err(error) => {
+            host.finish(false);
+            return Err(error);
+        }
+    };
+    let result = reconcile_snapshot(&manager, &origin, &credentials_changed, snapshot).await;
+    host.finish(result.is_ok());
+    result
+}
+
+fn read_config_snapshot(path: &std::path::Path) -> Result<String, ToolError> {
+    match std::fs::read_to_string(path) {
+        Ok(raw) => Ok(raw),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
+        Err(error) => Err(ToolError::internal_message(format!(
+            "failed to read {}: {error}",
+            path.display()
+        ))),
+    }
+}
+
+async fn reconcile_snapshot(
+    manager: &GatewayManager,
+    origin: &str,
+    credentials_changed: &[String],
+    snapshot: String,
+) -> Result<GatewayCatalogDiff, ToolError> {
+    // Secret stdio env values carry no retained-task authority digest, so a
+    // changed value revokes the tasks of the upstreams that use it, exactly
+    // as a managed credential write does. The value on disk has already
+    // changed, so the revocation completes even if the reconcile fails.
+    let revoking = !credentials_changed.is_empty();
+    if revoking && let Some(pool) = manager.current_pool_sync() {
+        pool.prepare_task_config_revocation(credentials_changed.to_vec())
+            .await
+            .map_err(ToolError::internal_message)?;
+    }
+    let result = manager
+        .reload_with_origin_unlocked_mode(
+            Some(origin),
+            None,
+            true,
+            credentials_changed,
+            Some(snapshot),
+        )
+        .await;
+    if revoking && let Some(pool) = manager.current_pool_sync() {
+        pool.complete_task_config_revocation()
+            .await
+            .map_err(ToolError::internal_message)?;
+    }
+    result
+}
+
+pub(super) struct PublishedPoolDefaults {
+    max_response_bytes: Option<usize>,
+    stderr_level: Option<String>,
+    discovery_concurrency: Option<usize>,
+}
+
+impl PublishedPoolDefaults {
+    pub(super) fn capture() -> Self {
+        Self {
+            max_response_bytes: crate::upstream::pool::published_max_response_bytes_default(),
+            stderr_level: crate::upstream::pool::published_upstream_stderr_level_default(),
+            discovery_concurrency:
+                crate::upstream::pool::published_upstream_discovery_concurrency_default(),
+        }
+    }
+
+    pub(super) fn restore(self) {
+        crate::upstream::pool::install_max_response_bytes_default(self.max_response_bytes);
+        crate::upstream::pool::install_upstream_stderr_level_default(self.stderr_level);
+        crate::upstream::pool::install_upstream_discovery_concurrency_default(
+            self.discovery_concurrency,
+        );
     }
 }
 

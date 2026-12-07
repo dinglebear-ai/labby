@@ -1364,8 +1364,10 @@ jobs:
       # a job-wide throttle serializes ~1300 uncached native sources. The
       # memory risk is different: a cold normal library and its lib-test
       # harness can overlap with other Rust targets and cross the runner
-      # ceiling. The warm-up steps below link the largest targets one at a
-      # time before the archive pass links the rest.
+      # ceiling. The warm-up steps below build with the archive's exact
+      # selection and serialize only the lib-test harnesses (a per-command
+      # `-j 1` after every build script has run), then the archive pass
+      # links the integration binaries.
       RUSTFLAGS: "-C linker=clang -C link-arg=-fuse-ld=lld"
     if: needs.changes.outputs.rust_test == 'true'
     # No frontend-assets dependency: the web export comes from the Actions
@@ -1395,25 +1397,23 @@ jobs:
         run: |
           df -h /
           sudo nohup rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL >/dev/null 2>&1 &
-      - name: Add swap for the parallel test-binary links
-        # The archive pass links dozens of all-feature integration binaries at
-        # default concurrency. On the 16 GB hosted runner that overlap starved
-        # memory often enough that GitHub reported "the runner has received a
-        # shutdown signal" / "lost communication" (11 PR runs and 2 nightlies
-        # from Nov 26 to Dec 6, 2026). Extra swap absorbs the peak without
-        # throttling Cargo jobs (see the CARGO_BUILD_JOBS note above). Best
-        # effort: a runner image without room for it keeps its default swap.
+      - name: Add swap headroom for the test build
+        # A small buffer for brief peaks only. Do not grow it: when the build
+        # needs far more memory than the runner has, a large swap file turns
+        # an immediate failure into a thrash that runs to the job timeout
+        # without logs (10 GB did that twice on Dec 6, 2026). The warm-up
+        # steps below keep the real peak under the runner's 16 GB instead.
         run: |
           set -uo pipefail
           swap_dir=/mnt
-          if [ ! -d "$swap_dir" ] || [ "$(df --output=avail -BG "$swap_dir" | tail -1 | tr -dc 0-9)" -lt 20 ]; then
+          if [ ! -d "$swap_dir" ] || [ "$(df --output=avail -BG "$swap_dir" | tail -1 | tr -dc 0-9)" -lt 10 ]; then
             swap_dir="$RUNNER_TEMP"
           fi
-          if sudo fallocate -l 10G "$swap_dir/labby-extra.swap" \
+          if sudo fallocate -l 4G "$swap_dir/labby-extra.swap" \
             && sudo chmod 600 "$swap_dir/labby-extra.swap" \
             && sudo mkswap "$swap_dir/labby-extra.swap" >/dev/null \
             && sudo swapon "$swap_dir/labby-extra.swap"; then
-            echo "Added 10G swap at $swap_dir"
+            echo "Added 4G swap at $swap_dir"
           else
             echo "::warning::Could not add extra swap; continuing with the runner default"
           fi
@@ -1425,16 +1425,29 @@ jobs:
       - uses: jdx/mise-action@e6a8b3978addb5a52f2b4cd9d91eafa7f0ab959d
         with:
           install_args: cargo:cargo-nextest
-      - name: Warm normal Linux test targets
-        run: cargo build -p labby --all-features --lib --bins --locked
-      - name: Warm gateway lib-test harness
-        run: cargo test -p labby-gateway --all-features --lib --no-run --locked
-      - name: Warm Labby lib-test harness
-        run: cargo test -p labby --all-features --lib --no-run --locked
+      # Every warm-up step selects exactly what the archive selects
+      # (`--workspace --all-features` under `cargo test`), so Cargo resolves the
+      # same features and the archive reuses these units. Per-package or
+      # `cargo build` warm-ups resolve different features (dev-dependency and
+      # workspace unification), which made the archive step recompile `labby`
+      # and its lib-test harness in parallel with the gateway harness. The
+      # Labby lib-test harness alone peaks near 10 GB in rustc, so that
+      # overlap exhausted the 16 GB runner: OOM shutdowns before swap was
+      # added, swap thrash to the job timeout after.
+      - name: Warm workspace test dependencies and binaries
+        timeout-minutes: 25
+        run: cargo test --workspace --all-features --no-run --locked --bins
+      - name: Build lib-test harnesses one at a time
+        # The only reviewed job limit in this workflow, scoped to this one
+        # command: build scripts (including aws-lc-sys) already ran in the
+        # previous step, so `-j 1` serializes only the lib-test harnesses,
+        # keeping the ~10 GB Labby harness from overlapping another one.
+        timeout-minutes: 25
+        run: cargo test --workspace --all-features --no-run --locked --lib -j 1
       - name: Archive every workspace test target
-        # The two largest harnesses are already linked, so the remaining
-        # integration binaries link at the runner's default concurrency, as
-        # the `labby-int-*` shards did.
+        # Only the integration-test binaries remain; they link at the
+        # runner's default concurrency (about 8 GB peak measured locally).
+        timeout-minutes: 20
         run: |
           set -euo pipefail
           cargo nextest archive --workspace --all-features --locked \

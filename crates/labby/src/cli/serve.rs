@@ -1998,10 +1998,8 @@ async fn reload_gateway_on_signal(manager: Option<Arc<GatewayManager>>) {
                 surface = "api",
                 action = "config.reload",
                 completed = outcome.completed,
-                "SIGUSR1 reload applied gateway settings from config.toml; \
-                 other sections still need a restart"
+                "SIGUSR1 reload applied gateway settings from config.toml"
             );
-            remember_last_good_config(manager.config_path());
         }
         Err(error) => tracing::warn!(
             surface = "api",
@@ -2850,6 +2848,14 @@ async fn build_gateway_runtime(
         .await
         .context("loaded gateway config failed validation")?;
     install_gateway_manager(Arc::clone(&gateway_manager));
+    if !suppress_upstream_runtime {
+        // A saved edit to config.toml or .env reloads this gateway, with no
+        // SIGUSR1 needed. Recursive stdio children leave that to their parent.
+        crate::config::watch::spawn(
+            Arc::clone(&gateway_manager),
+            gateway_manager.config_path().to_path_buf(),
+        );
+    }
     if !suppress_upstream_runtime {
         match config.gateway_import_mode {
             crate::config::GatewayImportMode::Off => {
@@ -4186,6 +4192,71 @@ mod tests {
         assert!(origins.contains(&"https://public.example".to_string()));
         assert!(!origins.contains(&"http://public.example".to_string()));
         assert!(!origins.contains(&"http://public.example:8765".to_string()));
+    }
+
+    /// Labby's public URL becomes a portless Origin entry. The rmcp fork must
+    /// match it only on the scheme default port; stock rmcp 3.12 still lets a
+    /// portless entry match any port, so this guards the fork patch.
+    #[tokio::test]
+    async fn portless_public_origin_matches_only_the_default_port() {
+        use rmcp::transport::streamable_http_server::{
+            StreamableHttpServerConfig, StreamableHttpService, session::never::NeverSessionManager,
+        };
+
+        #[derive(Clone)]
+        struct Probe;
+        impl rmcp::ServerHandler for Probe {}
+
+        let origins = allowed_origins(&[], 8765, Some("https://lab.example.com/mcp"));
+        assert!(origins.contains(&"https://lab.example.com".to_string()));
+        let config = StreamableHttpServerConfig::default()
+            .with_allowed_hosts(vec!["lab.example.com".to_string()])
+            .with_allowed_origins(origins)
+            .with_legacy_session_mode(false)
+            .with_json_response(true);
+        let service = StreamableHttpService::new(
+            || Ok(Probe),
+            std::sync::Arc::new(NeverSessionManager::default()),
+            config,
+        );
+        for (origins, forbidden) in [
+            (&["https://lab.example.com"][..], false),
+            (&["https://lab.example.com:443"][..], false),
+            (&["https://lab.example.com:8443"][..], true),
+            // An unparseable port must not collapse to the default port.
+            (&["https://lab.example.com:65536"][..], true),
+            (&["https://lab.example.com:65979"][..], true),
+            (&["http://lab.example.com"][..], true),
+            (
+                &["https://lab.example.com", "https://lab.example.com"][..],
+                true,
+            ),
+        ] {
+            let mut request = Request::builder()
+                .method("POST")
+                .uri("/mcp")
+                .header("host", "lab.example.com")
+                .header("content-type", "application/json")
+                .header("accept", "application/json, text/event-stream");
+            for origin in origins {
+                request = request.header("origin", *origin);
+            }
+            let response = service
+                .clone()
+                .oneshot(
+                    request
+                        .body(Body::from(r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(
+                response.status() == StatusCode::FORBIDDEN,
+                forbidden,
+                "Origin {origins:?} returned {}",
+                response.status()
+            );
+        }
     }
 
     #[tokio::test]

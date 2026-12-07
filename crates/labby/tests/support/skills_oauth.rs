@@ -46,7 +46,9 @@ async fn oauth_roundtrip() {
         (
             "authorization_code",
             "initial-token-not-accepted-by-leaf",
-            10,
+            // rmcp 3.11+ refreshes once under min(30s, lifetime/2) remains, so
+            // only an already-expired token forces the first-use refresh.
+            0,
         ),
         ("refresh_token", "skills-e2e-disposable-token", 3600),
     ] {
