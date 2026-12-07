@@ -148,6 +148,28 @@ impl ServerHandler for FixtureServer {
                 .destructive(false)
                 .idempotent(true),
         );
+        if std::env::var_os("FIXTURE_ELICIT").is_some() {
+            // Asks the caller to confirm through MCP elicitation (MRTR
+            // `input_required`) before answering, for elicitation relay tests.
+            let mut confirm = Tool::new(
+                "fixture.confirm",
+                "Ask the caller to confirm, then report the answer",
+                Arc::new(serde_json::Map::from_iter([
+                    ("type".to_string(), serde_json::json!("object")),
+                    (
+                        "properties".to_string(),
+                        serde_json::json!({"question": {"type": "string"}}),
+                    ),
+                ])),
+            );
+            confirm.annotations = Some(
+                rmcp::model::ToolAnnotations::new()
+                    .read_only(true)
+                    .destructive(false)
+                    .idempotent(true),
+            );
+            tools.push(confirm);
+        }
         if self.forge {
             let object = |properties: serde_json::Map<String, serde_json::Value>| {
                 Arc::new(serde_json::Map::from_iter([
@@ -259,6 +281,11 @@ impl ServerHandler for FixtureServer {
             return Ok(
                 CallToolResult::success(vec![ContentBlock::text(payload.to_string())]).into(),
             );
+        }
+        if request.name.as_ref() == "fixture.confirm"
+            && std::env::var_os("FIXTURE_ELICIT").is_some()
+        {
+            return Ok(confirm_response(&request));
         }
         if !self.forge || !request.name.as_ref().starts_with("forge.") {
             return Err(ErrorData::invalid_params("unknown fixture tool", None));
@@ -441,6 +468,44 @@ async fn main() -> anyhow::Result<()> {
     .await?;
     running.waiting().await?;
     Ok(())
+}
+
+/// `fixture.confirm`: return `input_required` with a form elicitation until
+/// the retry carries an answer for `confirm`, then report that answer.
+fn confirm_response(request: &CallToolRequestParams) -> CallToolResponse {
+    if let Some(answer) = request
+        .input_responses
+        .as_ref()
+        .and_then(|responses| responses.get("confirm"))
+    {
+        let payload = serde_json::json!({"confirmed": answer});
+        return CallToolResult::success(vec![ContentBlock::text(payload.to_string())]).into();
+    }
+    let question = request
+        .arguments
+        .as_ref()
+        .and_then(|arguments| arguments.get("question"))
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("Proceed with the fixture action?");
+    let elicitation = serde_json::json!({
+        "method": "elicitation/create",
+        "params": {
+            "mode": "form",
+            "message": question,
+            "requestedSchema": {
+                "type": "object",
+                "properties": {"ok": {"type": "boolean", "title": "Confirm"}},
+                "required": ["ok"]
+            }
+        }
+    });
+    let request: rmcp::model::InputRequest =
+        serde_json::from_value(elicitation).expect("fixture elicitation request");
+    let mut requests = rmcp::model::InputRequests::new();
+    requests.insert("confirm".to_string(), request);
+    CallToolResponse::InputRequired(rmcp::model::InputRequiredResult::from_input_requests(
+        requests,
+    ))
 }
 
 #[cfg(test)]

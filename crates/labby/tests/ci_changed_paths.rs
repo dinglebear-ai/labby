@@ -885,23 +885,30 @@ fn optional_pull_request_lanes_route_on_their_own_inputs() {
         ),
         (
             "crates/labby/Cargo.toml",
-            &["rust_features", "rust_api", "codemode", "mcp_conformance"],
-            &["installer"],
+            &["rust_features", "rust_api"],
+            &[
+                "installer",
+                "codemode",
+                "mcp_conformance",
+                "lifecycle_conformance",
+            ],
         ),
         (
             "crates/labby-codemode/src/lib.rs",
             &["codemode"],
             &["mcp_conformance"],
         ),
+        // Product surfaces run the conformance lanes and the Code Mode smoke
+        // through `extended` on main pushes and nightly, not on pull requests.
         (
             "crates/labby/src/mcp/handlers_tools.rs",
-            &["mcp_conformance"],
-            &["codemode"],
+            &["rust_test"],
+            &["codemode", "mcp_conformance", "lifecycle_conformance"],
         ),
         (
             "crates/labby-auth/src/lib.rs",
-            &["mcp_conformance"],
-            &["lifecycle_conformance"],
+            &["rust_test"],
+            &["mcp_conformance", "lifecycle_conformance"],
         ),
         (
             "tools/verification/conformance/expected-failures-dated.yaml",
@@ -909,14 +916,19 @@ fn optional_pull_request_lanes_route_on_their_own_inputs() {
             &["lifecycle_conformance"],
         ),
         (
-            "crates/labby-browser/src/lib.rs",
+            "scripts/ci/refresh_openai_auth_denominator.py",
+            &["mcp_conformance"],
+            &["lifecycle_conformance"],
+        ),
+        (
+            "crates/labby/tests/lifecycle_conformance.rs",
             &["lifecycle_conformance"],
             &["mcp_conformance"],
         ),
         (
             "crates/labby-gateway/src/lib.rs",
-            &["lifecycle_conformance"],
-            &["installer"],
+            &["rust_test"],
+            &["installer", "lifecycle_conformance", "mcp_conformance"],
         ),
         (
             "crates/labby/src/self_update.rs",

@@ -1,0 +1,404 @@
+//! Inline MRTR delivery of Code Mode input requests, for MCP clients that
+//! answer `input_required` on `tools/call` but do not use tasks (Codex, or any
+//! client when task promotion is unavailable).
+//!
+//! When a run asks for input, the `codemode` call returns `input_required`
+//! with an opaque, unguessable `requestState`. The run keeps executing in a
+//! background driver; other tool calls in the script continue while one waits.
+//! The client's retry of the same call carries `inputResponses` plus that
+//! state, which this module consumes exactly once: the retry delivers the
+//! answers and waits for the run's next prompt or its final result.
+//!
+//! Parked runs live in process memory, bound to the creating owner, route and
+//! exact call arguments, capped per owner and in total, and expire after the
+//! input wait ceiling. A restart drops them.
+
+use std::collections::HashMap;
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::{Mutex, OnceLock, PoisonError};
+use std::time::{Duration, Instant};
+
+use labby_codemode::{CodeModeInputError, CodeModeInputRequests, CodeModeInputResponses};
+use rmcp::ErrorData;
+use rmcp::model::{CallToolResponse, CallToolResult, InputRequiredResult};
+use tokio::sync::mpsc;
+use tokio_util::sync::CancellationToken;
+
+use crate::mcp::codemode_input::{InputAsk, parse_requests};
+
+/// Prefix of every inline Code Mode `requestState`.
+pub(crate) const STATE_PREFIX: &str = "cmin.";
+/// Runs one owner may have parked at once.
+const MAX_PARKED_PER_OWNER: usize = 2;
+/// Runs parked across the process.
+const MAX_PARKED: usize = 64;
+/// Window for gathering prompts raised by parallel calls into one round, so
+/// fan-out does not spend the client's MRTR round budget one prompt at a time.
+const BATCH_WINDOW: Duration = Duration::from_millis(50);
+
+pub(crate) type RunFuture =
+    Pin<Box<dyn Future<Output = Result<CallToolResult, ErrorData>> + Send + 'static>>;
+
+enum InlineEvent {
+    Ask(CodeModeInputRequests),
+    Done(Result<CallToolResult, ErrorData>),
+}
+
+struct ParkedRun {
+    owner: String,
+    binding: String,
+    expires: Instant,
+    ttl: Duration,
+    events: mpsc::Receiver<InlineEvent>,
+    answers: mpsc::Sender<CodeModeInputResponses>,
+    cancel: CancellationToken,
+}
+
+fn parked() -> &'static Mutex<HashMap<String, ParkedRun>> {
+    static PARKED: OnceLock<Mutex<HashMap<String, ParkedRun>>> = OnceLock::new();
+    PARKED.get_or_init(Default::default)
+}
+
+fn mint_state() -> Option<String> {
+    let mut bytes = [0_u8; 32];
+    getrandom::fill(&mut bytes).ok()?;
+    Some(format!("{STATE_PREFIX}{}", hex::encode(bytes)))
+}
+
+/// Whether `state` was minted by this module.
+pub(crate) fn is_inline_state(state: &str) -> bool {
+    state.starts_with(STATE_PREFIX)
+}
+
+/// Outstanding asks from the run, each answered once all its keys are.
+#[derive(Default)]
+struct Outstanding {
+    groups: Vec<(InputAsk, CodeModeInputResponses)>,
+}
+
+impl Outstanding {
+    fn push(&mut self, ask: InputAsk) {
+        self.groups.push((ask, CodeModeInputResponses::new()));
+    }
+
+    /// Requests still waiting for an answer, dropping asks the run gave up on.
+    fn unanswered(&mut self) -> CodeModeInputRequests {
+        self.groups.retain(|(ask, _)| !ask.reply.is_closed());
+        let mut requests = CodeModeInputRequests::new();
+        for (ask, answered) in &self.groups {
+            for (key, request) in &ask.requests {
+                if !answered.contains_key(key) {
+                    requests.insert(key.clone(), request.clone());
+                }
+            }
+        }
+        requests
+    }
+
+    /// Route answers to their asks and reply to every ask now complete.
+    fn deliver(&mut self, mut answers: CodeModeInputResponses) {
+        for (ask, answered) in &mut self.groups {
+            for key in ask.requests.keys() {
+                if let Some(answer) = answers.remove(key) {
+                    answered.insert(key.clone(), answer);
+                }
+            }
+        }
+        let (complete, open): (Vec<_>, Vec<_>) = std::mem::take(&mut self.groups)
+            .into_iter()
+            .partition(|(ask, answered)| ask.requests.len() == answered.len());
+        self.groups = open;
+        for (ask, answered) in complete {
+            drop(ask.reply.send(Ok(answered)));
+        }
+    }
+}
+
+/// Collect asks that arrive within the batch window. The run keeps being
+/// polled, since its parallel calls are what raise further asks; if it
+/// finishes meanwhile, its result is returned.
+async fn gather(
+    run: &mut RunFuture,
+    asks: &mut mpsc::Receiver<InputAsk>,
+    outstanding: &mut Outstanding,
+) -> Option<Result<CallToolResult, ErrorData>> {
+    let window = tokio::time::sleep(BATCH_WINDOW);
+    tokio::pin!(window);
+    loop {
+        tokio::select! {
+            () = &mut window => return None,
+            result = &mut *run => return Some(result),
+            ask = asks.recv() => match ask {
+                Some(ask) => outstanding.push(ask),
+                None => return None,
+            },
+        }
+    }
+}
+
+/// Background driver: keeps polling the run, surfaces prompts as events, and
+/// routes the client's answers back to the waiting tool calls.
+async fn drive(
+    mut run: RunFuture,
+    mut asks: mpsc::Receiver<InputAsk>,
+    first: InputAsk,
+    events: mpsc::Sender<InlineEvent>,
+    mut answers: mpsc::Receiver<CodeModeInputResponses>,
+    cancel: CancellationToken,
+    wait: Duration,
+) {
+    let mut outstanding = Outstanding::default();
+    outstanding.push(first);
+    if let Some(result) = gather(&mut run, &mut asks, &mut outstanding).await {
+        drop(events.send(InlineEvent::Done(result)).await);
+        return;
+    }
+    let mut awaiting_answers = false;
+    let mut asks_open = true;
+    // When the caller must have answered by: the parked state expires then,
+    // so an unanswered prompt ends the run instead of leaving it (and its
+    // runner) going with nobody able to resume it.
+    let answer_deadline = tokio::time::sleep(wait);
+    tokio::pin!(answer_deadline);
+    loop {
+        if !awaiting_answers {
+            let requests = outstanding.unanswered();
+            if !requests.is_empty() {
+                if events.send(InlineEvent::Ask(requests)).await.is_err() {
+                    return;
+                }
+                awaiting_answers = true;
+                answer_deadline
+                    .as_mut()
+                    .reset(tokio::time::Instant::now() + wait);
+            }
+        }
+        tokio::select! {
+            result = &mut run => {
+                drop(events.send(InlineEvent::Done(result)).await);
+                return;
+            }
+            ask = asks.recv(), if asks_open => match ask {
+                Some(ask) => {
+                    outstanding.push(ask);
+                    if !awaiting_answers
+                        && let Some(result) = gather(&mut run, &mut asks, &mut outstanding).await
+                    {
+                        drop(events.send(InlineEvent::Done(result)).await);
+                        return;
+                    }
+                }
+                None => asks_open = false,
+            },
+            () = &mut answer_deadline, if awaiting_answers => {
+                tracing::info!(
+                    surface = "mcp",
+                    service = "codemode",
+                    action = "codemode.input.abandoned",
+                    "nobody answered a parked Code Mode prompt in time; run cancelled"
+                );
+                cancel.cancel();
+                for (ask, _) in std::mem::take(&mut outstanding.groups) {
+                    drop(ask.reply.send(Err(CodeModeInputError::TimedOut)));
+                }
+                drop(events.send(InlineEvent::Done(run.await)).await);
+                return;
+            }
+            delivered = answers.recv() => match delivered {
+                Some(delivered) => {
+                    outstanding.deliver(delivered);
+                    awaiting_answers = false;
+                }
+                // The parked entry is gone (expired, refused, or its request
+                // dropped): nobody can answer, so the run stops.
+                None => {
+                    cancel.cancel();
+                    for (ask, _) in std::mem::take(&mut outstanding.groups) {
+                        drop(ask.reply.send(Err(CodeModeInputError::Cancelled)));
+                    }
+                    drop(events.send(InlineEvent::Done(run.await)).await);
+                    return;
+                }
+            },
+        }
+    }
+}
+
+fn expired_error() -> ErrorData {
+    ErrorData::invalid_params(
+        "the Code Mode run waiting for this answer has expired or already finished; run the script again",
+        None,
+    )
+}
+
+/// Wait for the parked run's next event and turn it into the tool response.
+async fn next_response(
+    mut run: ParkedRun,
+    request_cancel: &CancellationToken,
+) -> Result<CallToolResponse, ErrorData> {
+    let event = tokio::select! {
+        biased;
+        () = request_cancel.cancelled() => {
+            run.cancel.cancel();
+            return Err(ErrorData::internal_error("Code Mode request cancelled", None));
+        }
+        event = run.events.recv() => event,
+    };
+    match event {
+        Some(InlineEvent::Done(result)) => result.map(Into::into),
+        None => Err(expired_error()),
+        Some(InlineEvent::Ask(requests)) => {
+            let input_requests = match parse_requests(&requests) {
+                Ok(parsed) => parsed,
+                Err(error) => {
+                    // The caller cannot be shown this prompt; stop the run.
+                    run.cancel.cancel();
+                    return Err(ErrorData::invalid_request(error.to_string(), None));
+                }
+            };
+            let Some(state) = mint_state() else {
+                run.cancel.cancel();
+                return Err(ErrorData::internal_error(
+                    "could not create Code Mode input state",
+                    None,
+                ));
+            };
+            run.expires = Instant::now() + run.ttl;
+            park(state.clone(), run)?;
+            tracing::info!(
+                surface = "mcp",
+                service = "codemode",
+                action = "codemode.input.inline",
+                request_count = input_requests.len(),
+                "returning upstream input request to the caller"
+            );
+            let mut result = InputRequiredResult::from_input_requests(input_requests);
+            result.request_state = Some(state);
+            Ok(CallToolResponse::InputRequired(result))
+        }
+    }
+}
+
+fn park(state: String, run: ParkedRun) -> Result<(), ErrorData> {
+    let mut map = parked().lock().unwrap_or_else(PoisonError::into_inner);
+    let now = Instant::now();
+    map.retain(|_, entry| {
+        let live = entry.expires > now;
+        if !live {
+            entry.cancel.cancel();
+        }
+        live
+    });
+    let owner_count = map
+        .values()
+        .filter(|entry| entry.owner == run.owner)
+        .count();
+    if map.len() >= MAX_PARKED || owner_count >= MAX_PARKED_PER_OWNER {
+        run.cancel.cancel();
+        return Err(ErrorData::invalid_request(
+            "too many Code Mode runs are waiting for input; answer or let one expire first",
+            None,
+        ));
+    }
+    map.insert(state, run);
+    Ok(())
+}
+
+/// Where a run's input requests go, and how long each may wait.
+pub(crate) struct InlineInput {
+    pub(crate) asks: mpsc::Receiver<InputAsk>,
+    /// An ask already taken off `asks` (a run that could not be promoted).
+    pub(crate) first: Option<InputAsk>,
+    pub(crate) owner: String,
+    pub(crate) binding: String,
+    pub(crate) wait: Duration,
+}
+
+/// Poll `run` inline; if it asks for input, park it and return
+/// `input_required`. `cancel` must be the token the run honors. The run must
+/// already carry any task-locals it needs: once parked it is driven on its
+/// own Tokio task.
+pub(crate) async fn run_with_inline_input(
+    request_cancel: &CancellationToken,
+    cancel: CancellationToken,
+    mut run: RunFuture,
+    input: InlineInput,
+) -> Result<CallToolResponse, ErrorData> {
+    let InlineInput {
+        mut asks,
+        first,
+        owner,
+        binding,
+        wait,
+    } = input;
+    let first = match first {
+        Some(first) => first,
+        None => tokio::select! {
+            biased;
+            () = request_cancel.cancelled() => {
+                cancel.cancel();
+                return run.await.map(Into::into);
+            }
+            result = &mut run => return result.map(Into::into),
+            ask = asks.recv() => match ask {
+                Some(ask) => ask,
+                None => return run.await.map(Into::into),
+            },
+        },
+    };
+    let (events_tx, events) = mpsc::channel(4);
+    let (answers, answers_rx) = mpsc::channel(4);
+    tokio::spawn(drive(
+        run,
+        asks,
+        first,
+        events_tx,
+        answers_rx,
+        cancel.clone(),
+        wait,
+    ));
+    let parked = ParkedRun {
+        owner,
+        binding,
+        expires: Instant::now() + wait,
+        ttl: wait,
+        events,
+        answers,
+        cancel,
+    };
+    next_response(parked, request_cancel).await
+}
+
+/// Consume `state` and deliver `answers` to the parked run, then return its
+/// next prompt or final result.
+pub(crate) async fn resume(
+    request_cancel: &CancellationToken,
+    state: &str,
+    answers: CodeModeInputResponses,
+    owner: &str,
+    binding: &str,
+) -> Result<CallToolResponse, ErrorData> {
+    let entry = parked()
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .remove(state);
+    let Some(run) = entry else {
+        return Err(expired_error());
+    };
+    if run.expires <= Instant::now() || run.owner != owner || run.binding != binding {
+        // Fail closed: a state presented by another owner or for other code
+        // never reaches the run, and the run does not survive the attempt.
+        run.cancel.cancel();
+        return Err(expired_error());
+    }
+    // The run may have finished while parked (for example its own timeout
+    // fired); its final result is still waiting on the event channel, so
+    // deliver it rather than an expiry error.
+    drop(run.answers.send(answers).await);
+    next_response(run, request_cancel).await
+}
+
+#[cfg(test)]
+#[path = "codemode_input_inline_tests.rs"]
+mod tests;

@@ -22,6 +22,10 @@ type ReplyFrame = (Vec<u8>, OwnedSemaphorePermit);
 pub(crate) struct RunnerReplies {
     sender: mpsc::Sender<ReplyFrame>,
     bytes: Arc<Semaphore>,
+    /// Replies enqueued in this execution, matched against the runner's
+    /// idle frame so a stale idle report cannot credit the run clock.
+    enqueued: std::sync::atomic::AtomicU64,
+    clock: Option<Arc<crate::input::RunClock>>,
 }
 
 impl RunnerReplies {
@@ -42,9 +46,34 @@ impl RunnerReplies {
             Self {
                 sender,
                 bytes: Arc::new(Semaphore::new(MAX_REPLY_BYTES)),
+                enqueued: std::sync::atomic::AtomicU64::new(0),
+                clock: None,
             },
             tokio_util::task::AbortOnDropHandle::new(writer),
         )
+    }
+
+    /// Report runner idleness to `clock` for this execution.
+    pub(crate) fn with_clock(mut self, clock: Arc<crate::input::RunClock>) -> Self {
+        self.clock = Some(clock);
+        self
+    }
+
+    /// The runner reported it consumed `replies` replies and is blocked.
+    /// Only an up-to-date report marks it idle.
+    pub(crate) fn runner_idle(&self, replies: u64) {
+        if let Some(clock) = &self.clock
+            && replies == self.enqueued.load(std::sync::atomic::Ordering::SeqCst)
+        {
+            clock.set_runner_idle(true);
+        }
+    }
+
+    /// The runner produced other output, so it is running script code.
+    pub(crate) fn runner_busy(&self) {
+        if let Some(clock) = &self.clock {
+            clock.set_runner_idle(false);
+        }
     }
 
     pub(crate) fn enqueue(&self, input: &CodeModeRunnerInput) -> Result<(), ToolError> {
@@ -73,7 +102,12 @@ impl RunnerReplies {
             .clone()
             .try_acquire_many_owned((len + 1) as u32)
             .map_err(|_| overloaded())?;
-        slot.send((encode_frame(input, len + 1)?, permit));
+        let frame = encode_frame(input, len + 1)?;
+        // A delivered reply wakes the runner: stop crediting before it runs.
+        self.runner_busy();
+        self.enqueued
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        slot.send((frame, permit));
         Ok(())
     }
 }
@@ -193,5 +227,30 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(replies.bytes.available_permits(), MAX_REPLY_BYTES);
+    }
+
+    #[tokio::test]
+    async fn stale_idle_reports_do_not_credit_the_clock() {
+        let clock = crate::input::RunClock::new(tokio::time::Instant::now());
+        let _waiting = clock.pause();
+        let (pipe, _runner) = tokio::io::duplex(4096);
+        let (replies, _writer) = RunnerReplies::start(pipe);
+        let replies = replies.with_clock(Arc::clone(&clock));
+        replies.runner_idle(0);
+        assert!(
+            clock.is_paused(),
+            "an up-to-date idle report stops the budget"
+        );
+        replies.enqueue(&reply(1)).unwrap();
+        assert!(!clock.is_paused(), "a delivered reply wakes the runner");
+        replies.runner_idle(0);
+        assert!(
+            !clock.is_paused(),
+            "an idle report from before the reply is stale"
+        );
+        replies.runner_idle(1);
+        assert!(clock.is_paused());
+        replies.runner_busy();
+        assert!(!clock.is_paused());
     }
 }
