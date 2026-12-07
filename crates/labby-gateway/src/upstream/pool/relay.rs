@@ -3012,8 +3012,10 @@ mod tests {
     struct TrivialServer;
 
     impl ServerHandler for TrivialServer {
+        // rmcp 3.11+ default handlers reject unadvertised methods; fixtures
+        // activate the server with `tools/list`.
         fn get_info(&self) -> ServerConfig {
-            ServerConfig::default()
+            ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
         }
     }
 

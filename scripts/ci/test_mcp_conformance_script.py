@@ -116,7 +116,11 @@ work_dir="$(mktemp -d)"
         self.assertIn('production-client-extensions', script)
         self.assertIn('"$LABBY_RMCP_FIXTURE_REPOSITORY" "$LABBY_RMCP_REVISION"', script)
         section = script[script.index('# Qualify the actual production fork'):script.index("# Exercise the gateway's production Skills client")]
-        self.assertNotIn('--expected-failures', section)
+        self.assertIn('--expected-failures "$production_baseline"', section)
+        self.assertNotIn('$extension_baseline', section)
+        baseline = (ROOT / "tools/verification/conformance/expected-failures-production.yaml").read_text()
+        listed = [line.strip()[2:] for line in baseline.splitlines() if line.strip().startswith("- ")]
+        self.assertEqual(listed, ["auth/dpop", "auth/dpop-nonce"])
         self.assertIn('--suite extensions', section)
         self.assertIn('CARGO_TARGET_DIR="$rmcp_target_dir" cargo build', section)
 
