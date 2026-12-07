@@ -10,6 +10,19 @@ impl<H: CodeModeHost> CodeModeBroker<'_, H> {
         cfg: &RunnerConfig,
         deadline: tokio::time::Instant,
     ) -> DriveOutcome {
+        self.drive_runner_on_clock(runner, cfg, &RunClock::new(deadline))
+            .await
+    }
+
+    /// [`Self::drive_runner`] against a caller-owned [`RunClock`], so the
+    /// lease owner can bound cleanup by the budget left after any pause.
+    pub(super) async fn drive_runner_on_clock(
+        &self,
+        runner: &mut PooledRunner,
+        cfg: &RunnerConfig,
+        clock: &Arc<RunClock>,
+    ) -> DriveOutcome {
+        let deadline = clock.deadline();
         runner.reuse_ready = false;
         // Record the stderr buffer position before this execution so we capture
         // only the lines this run produces (a pooled runner's buffer carries
@@ -62,11 +75,15 @@ impl<H: CodeModeHost> CodeModeBroker<'_, H> {
         let child = &mut runner.child;
         let child_pid = runner.child_pid;
         let (replies, mut writer) = RunnerReplies::start(pipe);
+        let replies = replies.with_clock(Arc::clone(clock));
         let stdin = &replies;
         let lines = &mut runner.lines;
         let reuse_ready = &mut runner.reuse_ready;
 
         loop {
+            // The budget pauses while a call waits on a person, so the
+            // effective deadline is re-read on every turn.
+            let deadline = clock.deadline();
             let read_deadline = settlement_watch.map_or(deadline, |watch| watch.deadline);
             tokio::select! {
                 ended = &mut writer => {
@@ -82,6 +99,9 @@ impl<H: CodeModeHost> CodeModeBroker<'_, H> {
                 line = tokio::time::timeout_at(read_deadline, lines.next()) => {
                     let line = match line {
                         Ok(line) => line,
+                        // A deadline read before a pause fires early: re-arm.
+                        Err(_) if !settlement_watch.is_some_and(|watch| watch.grace_limited)
+                            && !clock.expired(Duration::ZERO) => continue,
                         Err(_) => {
                             // Cancel every in-flight host future before waiting
                             // for runner teardown. Dropping the futures alone is
@@ -183,10 +203,6 @@ impl<H: CodeModeHost> CodeModeBroker<'_, H> {
                         }
                     };
 
-                    // Any new protocol activity ends the post-tool settlement
-                    // watch. A fresh watch is armed when the pending call set
-                    // becomes empty again.
-                    settlement_watch = None;
                     let msg = match serde_json::from_str::<CodeModeRunnerOutput>(&line) {
                         Ok(msg) => msg,
                         Err(err) => {
@@ -204,13 +220,25 @@ impl<H: CodeModeHost> CodeModeBroker<'_, H> {
                             );
                         }
                     };
+                    // An idle frame only reports that the runner is blocked for a
+                    // reply. It is not protocol activity: it must not end the
+                    // settlement watch or the pre-activity window.
+                    if let CodeModeRunnerOutput::Idle { replies } = msg {
+                        stdin.runner_idle(replies);
+                        continue;
+                    }
+                    stdin.runner_busy();
+                    // Any new protocol activity ends the post-tool settlement
+                    // watch. A fresh watch is armed when the pending call set
+                    // becomes empty again.
+                    settlement_watch = None;
                     saw_protocol_activity = true;
 
                     match msg {
                         CodeModeRunnerOutput::ToolCall { seq, id, params, full_result } => {
                             if let Err(error) = handle_tool_call_event(
                                 self, seq, id, params, full_result, execution_start, cfg, deadline,
-                                &cancellation, &mut pending_tool_calls, stdin, child,
+                                clock, &cancellation, &mut pending_tool_calls, stdin, child,
                                 child_pid, &mut state,
                             ).await {
                                 cancellation.cancel();
@@ -299,6 +327,7 @@ impl<H: CodeModeHost> CodeModeBroker<'_, H> {
                                 return DriveOutcome::RunnerUnhealthy(err);
                             }
                         }
+                        CodeModeRunnerOutput::Idle { .. } => {}
                         CodeModeRunnerOutput::ProtocolVersion { .. } => {
                             return DriveOutcome::RunnerUnhealthy(ToolError::internal_message("unexpected runner version frame during execution").into());
                         }

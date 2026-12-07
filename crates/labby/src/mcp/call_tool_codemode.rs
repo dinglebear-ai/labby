@@ -730,7 +730,15 @@ impl LabMcpServer {
                 return Ok(error_result_from_envelope(envelope));
             }
         };
-        let broker = CodeModeBroker::new(Some(manager.as_ref()));
+        let input_handle = context
+            .extensions
+            .get::<crate::mcp::codemode_input::CodeModeInputHandle>()
+            .cloned();
+        let mut broker = CodeModeBroker::new(Some(manager.as_ref()));
+        if let Some(handle) = &input_handle {
+            let input: Arc<dyn labby_codemode::CodeModeInputBroker> = handle.0.clone();
+            broker = broker.with_input_broker(input);
+        }
 
         let dedup_key = code_mode_dedup_key(
             &self.route_scope.label(),
@@ -739,7 +747,10 @@ impl LabMcpServer {
             &capability_filter_fingerprint,
             &code_hash,
             &caller,
-        ) + &response_budget::dedup_suffix(response_budget);
+        ) + &response_budget::dedup_suffix(response_budget)
+            // A run that can ask the caller for input must not be shared
+            // with a caller that cannot answer, or the other way around.
+            + if input_handle.is_some() { "|input" } else { "" };
         let role = begin_code_mode_execution(dedup_key, execution_id.clone());
         let is_leader = matches!(&role, InflightCodeModeRole::Leader(_));
         let execution_id = match &role {

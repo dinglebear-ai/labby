@@ -425,7 +425,7 @@ impl ServerHandler for BridgeServerHandler {
             .unwrap_or_else(|| ServerConfig::new(Default::default()));
         // Events webhook registration is a direct HTTP capability, not a
         // delegated operation on a local or proxy bridge.
-        info.capabilities.events = None;
+        info.capabilities.extra.remove("events");
         if let Some(meta) = &mut info.meta {
             meta.remove(super::claude_channel::BRIDGE_BINDING_META);
         }

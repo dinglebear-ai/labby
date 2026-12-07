@@ -38,6 +38,7 @@ mod error_contract;
 mod execute;
 mod git;
 pub mod host;
+pub mod input;
 mod local_provider;
 mod namespace_alias;
 mod normalize;
@@ -111,6 +112,10 @@ pub use execute::{discovery_entry_visible, discovery_render_params, local_provid
 pub use host::{
     ArtifactSearchResult, CodeModeHost, ExecCtx, ResolvedSnippet, StepDecision, ToolCallOutcome,
     ToolsRender, WithheldTools,
+};
+pub use input::{
+    ClockPause, CodeModeInputBroker, CodeModeInputError, CodeModeInputRequests,
+    CodeModeInputResponses, RunClock, RunInput,
 };
 /// Re-export so hosts can name the config type from one crate path.
 pub use labby_runtime::CodeModeConfig;

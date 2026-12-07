@@ -19,6 +19,8 @@ pub(crate) mod local;
 pub(crate) mod providers;
 pub(crate) mod registry;
 pub(crate) mod search;
+#[cfg(feature = "skills")]
+pub(crate) mod watch;
 
 use std::collections::BTreeMap;
 #[cfg(test)]

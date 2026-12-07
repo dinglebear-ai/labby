@@ -24,9 +24,25 @@ documented in [MCP_CONFORMANCE.md](./MCP_CONFORMANCE.md).
 
 ## Fork compatibility
 
-Labby and `labby-auth` pin the same 3.9.0 fork revision. Skills use the SDK’s native methods. The earlier raw response API was removed. The dated stock conformance fixture has its own pin. See the [conformance matrix](./MCP_CONFORMANCE.md) for both revisions.
+Labby and `labby-auth` pin the same fork revision: stock rmcp `3.12.1` plus a
+small patch set, on the fork's `main`. The 3.9.0 fork history stays reachable
+from `main` and on `backup/main-rmcp-3.9.0`. Skills use the SDK’s native methods. The dated stock conformance fixture
+has its own pin. See the [conformance matrix](./MCP_CONFORMANCE.md) for both revisions.
 
-The fork retains workload authentication, bounded SSE reconnect behavior, and production OAuth conformance support.
+The fork carries only what stock 3.12.1 still lacks:
+
+| Patch | Why Labby needs it |
+| --- | --- |
+| JWT client-credentials future is `Send` | `machine_grants.rs` awaits it on a multi-threaded runtime; stock fails with `E0277`. |
+| Strict `Origin` validation | Rejects duplicate/malformed Origin values and makes portless allowlist entries match only the default port. |
+| `SseRetryPolicy::retry_with_server_hint` | `BoundedSseReconnect` declines an excessive server `retry:` hint instead of sleeping past its budget. |
+| `enterprise::JwtBearerGrantRequest` | Workload identity federation grants in `machine_workload.rs`. |
+| Repeated `WWW-Authenticate` fields | Scope challenges after an earlier Basic challenge stay visible to the scope-upgrade handler. |
+
+Upstream now covers what the 3.9.0 fork used to patch: Unix-socket JSON budgets
+use `StreamableHttpResponseLimits` / `max_json_response_size`, and the
+`events` capability lives in `ServerCapabilities::extra`. DPoP was dropped
+because Labby never enables `auth-dpop`.
 
 Upstream's Origin fixes are [PR #1192](https://github.com/modelcontextprotocol/rust-sdk/pull/1192)
 and [PR #1270](https://github.com/modelcontextprotocol/rust-sdk/pull/1270).
@@ -59,6 +75,11 @@ writer lock. At the next connection boundary, the existing invalidation
 coordinator removes the affected cached clients, peers, and task routes. A
 newer authorization makes an older queued rejection inapplicable. Shared Google
 credentials invalidate upstreams that use the same resolved provider account.
+
+rmcp 3.12 gives every client peer a response cache for list, discover, and
+resource-read results. Labby disables it on each pooled upstream peer, so
+heartbeats, reprobes, and catalog refreshes always reach the upstream.
+Labby's catalog owns freshness and partial-failure diagnostics.
 
 Labby's tool cancellation guards remain necessary. The SDK convenience methods
 use best-effort cancellation delivery; Labby also requires bounded delivery,

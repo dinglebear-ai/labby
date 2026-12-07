@@ -1208,3 +1208,293 @@ async fn selective_add_keeps_staged_route_and_loadout_runtime_pinned() {
     assert!(Arc::ptr_eq(&pool, &manager.current_pool().await.unwrap()));
     assert!(live.upstream.iter().any(|u| u.name == "charlie"));
 }
+
+/// Delegates to the filesystem store and counts `config_applied` calls.
+struct AppliedCountingStore {
+    path: PathBuf,
+    applied: AtomicUsize,
+}
+
+impl GatewayConfigStore for AppliedCountingStore {
+    fn public_urls(&self) -> ResolvedPublicUrls {
+        ResolvedPublicUrls::default()
+    }
+    fn set_process_code_mode_enabled(&self, _enabled: bool) {}
+    fn env_path(&self) -> PathBuf {
+        self.path.with_file_name(".env")
+    }
+    fn persist(&self, cfg: &GatewayConfig) -> Result<(), labby_runtime::error::ToolError> {
+        write_gateway_config(&self.path, cfg)
+    }
+    fn config_applied(&self, path: &std::path::Path, _applied: Option<&str>) {
+        assert_eq!(path, self.path);
+        self.applied.fetch_add(1, Ordering::SeqCst);
+    }
+    fn persist_gateway_bearer_token<'a>(
+        &'a self,
+        _env_name: &'a str,
+        _token_value: &'a str,
+    ) -> StoreFuture<'a, Result<(), labby_runtime::error::ToolError>> {
+        Box::pin(async { Ok(()) })
+    }
+    fn persist_service_env<'a>(
+        &'a self,
+        _service: &'a str,
+        _values: &'a BTreeMap<String, String>,
+    ) -> StoreFuture<'a, Result<(), labby_runtime::error::ToolError>> {
+        Box::pin(async { Ok(()) })
+    }
+}
+
+#[tokio::test]
+async fn file_change_reload_applies_a_hand_edit_and_reports_each_clean_apply() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("config.toml");
+    let mut cfg = GatewayConfig {
+        upstream: vec![fixture_http_upstream("alpha")],
+        ..GatewayConfig::default()
+    };
+    write_gateway_config(&path, &cfg).expect("write config");
+    let store = Arc::new(AppliedCountingStore {
+        path: path.clone(),
+        applied: AtomicUsize::new(0),
+    });
+    let manager =
+        GatewayManager::with_store(path.clone(), GatewayRuntimeHandle::default(), store.clone());
+    manager
+        .reload_with_origin(None, None)
+        .await
+        .expect("first reload");
+    assert_eq!(store.applied.load(Ordering::SeqCst), 1);
+
+    cfg.upstream_request_timeout_ms = Some(300_000);
+    write_gateway_config(&path, &cfg).expect("rewrite config");
+    let outcome = manager
+        .reload_after_file_change(
+            "config_watch",
+            Duration::from_secs(20),
+            Vec::new(),
+            Box::new(TestHost::accepting()),
+        )
+        .await
+        .expect("file-change reload");
+    assert!(outcome.completed);
+    assert_eq!(
+        manager
+            .current_pool()
+            .await
+            .expect("pool")
+            .request_timeout(),
+        Duration::from_mins(5)
+    );
+    assert_eq!(store.applied.load(Ordering::SeqCst), 2);
+
+    let raw = std::fs::read_to_string(&path).expect("read config");
+    std::fs::write(
+        &path,
+        raw.replace(
+            "upstream_request_timeout_ms = 300000",
+            "upstream_request_timeout_ms = 0",
+        ),
+    )
+    .expect("break config");
+    manager
+        .reload_after_file_change(
+            "config_watch",
+            Duration::from_secs(20),
+            Vec::new(),
+            Box::new(TestHost::accepting()),
+        )
+        .await
+        .expect_err("a zero timeout must not reload");
+    assert_eq!(
+        store.applied.load(Ordering::SeqCst),
+        2,
+        "a refused reload must not refresh the last-good copy"
+    );
+    assert_eq!(
+        manager
+            .current_pool()
+            .await
+            .expect("pool")
+            .request_timeout(),
+        Duration::from_mins(5)
+    );
+}
+
+#[tokio::test]
+async fn file_change_reload_of_an_unchanged_file_keeps_the_live_pool() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("config.toml");
+    let cfg = GatewayConfig {
+        upstream: vec![fixture_http_upstream("alpha")],
+        ..GatewayConfig::default()
+    };
+    write_gateway_config(&path, &cfg).expect("write config");
+    let manager = GatewayManager::new(path.clone(), GatewayRuntimeHandle::default());
+    manager
+        .reload_with_origin(None, None)
+        .await
+        .expect("first reload");
+    let before = manager.current_pool().await.expect("pool");
+
+    // What the watcher sees after Labby rewrites config.toml with the same settings.
+    write_gateway_config(&path, &cfg).expect("rewrite config");
+    manager
+        .reload_after_file_change(
+            "config_watch",
+            Duration::from_secs(20),
+            Vec::new(),
+            Box::new(TestHost::accepting()),
+        )
+        .await
+        .expect("file-change reload");
+
+    let after = manager.current_pool().await.expect("pool");
+    assert!(
+        Arc::ptr_eq(&before, &after),
+        "an unchanged file must not rebuild the pool"
+    );
+}
+
+// Writes process-wide pool defaults, so it runs alone in a subprocess.
+#[tokio::test]
+async fn a_refused_reload_restores_the_previous_pool_defaults() {
+    if crate::upstream::test_isolation::run(
+        "gateway::manager::tests::lifecycle::a_refused_reload_restores_the_previous_pool_defaults",
+        &[],
+    )
+    .await
+    {
+        return;
+    }
+    use crate::gateway::manager::pool_lifecycle::PublishedPoolDefaults;
+    use crate::upstream::pool::{
+        install_max_response_bytes_default, install_upstream_discovery_concurrency_default,
+        install_upstream_stderr_level_default, published_max_response_bytes_default,
+        published_upstream_discovery_concurrency_default, published_upstream_stderr_level_default,
+    };
+
+    install_max_response_bytes_default(Some(8192));
+    install_upstream_stderr_level_default(Some("warn".to_string()));
+    install_upstream_discovery_concurrency_default(Some(4));
+    let published = PublishedPoolDefaults::capture();
+
+    // What a reload publishes before a later step refuses it.
+    install_max_response_bytes_default(Some(4096));
+    install_upstream_stderr_level_default(None);
+    install_upstream_discovery_concurrency_default(Some(1));
+    published.restore();
+
+    assert_eq!(published_max_response_bytes_default(), Some(8192));
+    assert_eq!(
+        published_upstream_stderr_level_default().as_deref(),
+        Some("warn")
+    );
+    assert_eq!(published_upstream_discovery_concurrency_default(), Some(4));
+
+    install_max_response_bytes_default(None);
+    install_upstream_stderr_level_default(None);
+    install_upstream_discovery_concurrency_default(None);
+}
+
+#[tokio::test]
+async fn file_change_reload_applies_only_the_text_the_host_validated() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("config.toml");
+    let mut cfg = GatewayConfig {
+        upstream: vec![fixture_http_upstream("alpha")],
+        ..GatewayConfig::default()
+    };
+    write_gateway_config(&path, &cfg).expect("write config");
+    let store = Arc::new(AppliedCountingStore {
+        path: path.clone(),
+        applied: AtomicUsize::new(0),
+    });
+    let manager =
+        GatewayManager::with_store(path.clone(), GatewayRuntimeHandle::default(), store.clone());
+    manager
+        .reload_with_origin(None, None)
+        .await
+        .expect("first reload");
+    let before = manager
+        .current_pool()
+        .await
+        .expect("pool")
+        .request_timeout();
+
+    // A gateway-valid edit the host refuses (for example alongside a broken
+    // non-gateway section) must not reach the pool.
+    cfg.upstream_request_timeout_ms = Some(300_000);
+    write_gateway_config(&path, &cfg).expect("rewrite config");
+    let seen = Arc::new(std::sync::Mutex::new(String::new()));
+    let seen_by_validator = Arc::clone(&seen);
+    let (finished_tx, finished_rx) = std::sync::mpsc::channel();
+    manager
+        .reload_after_file_change(
+            "config_watch",
+            Duration::from_secs(20),
+            Vec::new(),
+            Box::new(TestHost {
+                seen: Some(seen_by_validator),
+                refuse: true,
+                finished: Some(finished_tx),
+            }),
+        )
+        .await
+        .expect_err("a host-refused file must not reload");
+    assert!(
+        !finished_rx.recv().expect("finish reported"),
+        "a refused reload finishes as not applied"
+    );
+    assert!(
+        seen.lock()
+            .expect("seen")
+            .contains("upstream_request_timeout_ms = 300000"),
+        "the validator sees the file text read under the mutation lock"
+    );
+    assert_eq!(
+        manager
+            .current_pool()
+            .await
+            .expect("pool")
+            .request_timeout(),
+        before
+    );
+    assert_eq!(store.applied.load(Ordering::SeqCst), 1);
+}
+
+/// A file-change host that records what it saw and how the reload ended.
+struct TestHost {
+    seen: Option<Arc<std::sync::Mutex<String>>>,
+    refuse: bool,
+    finished: Option<std::sync::mpsc::Sender<bool>>,
+}
+
+impl TestHost {
+    fn accepting() -> Self {
+        Self {
+            seen: None,
+            refuse: false,
+            finished: None,
+        }
+    }
+}
+
+impl crate::gateway::manager::FileChangeHost for TestHost {
+    fn prepare(&mut self, raw: &str) -> Result<(), String> {
+        if let Some(seen) = &self.seen {
+            *seen.lock().expect("seen") = raw.to_owned();
+        }
+        if self.refuse {
+            return Err("mcp.port: invalid type".to_owned());
+        }
+        Ok(())
+    }
+
+    fn finish(self: Box<Self>, applied: bool) {
+        if let Some(finished) = &self.finished {
+            let _ = finished.send(applied);
+        }
+    }
+}

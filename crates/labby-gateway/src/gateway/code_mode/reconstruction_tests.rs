@@ -99,6 +99,7 @@ async fn cold_manager_reconstruction_preserves_only_explicitly_flushed_state() {
                 call_ordinal: None,
                 trace_context: None,
                 step_ordinal: Some(2),
+                input: None,
             },
             &"n".repeat(100_000),
             &serde_json::json!({
@@ -125,6 +126,7 @@ async fn cold_manager_reconstruction_preserves_only_explicitly_flushed_state() {
                 call_ordinal: None,
                 trace_context: None,
                 step_ordinal: Some(0),
+                input: None,
             },
             "not-durable",
             &serde_json::json!(true),

@@ -67,14 +67,18 @@ impl GenerationProjection<crate::skills::registry::FirstPartyGeneration>
         snapshot: &LibrarySnapshot,
         mutation: Option<&LibraryMutation>,
     ) -> Result<Arc<crate::skills::registry::FirstPartyGeneration>, ArtifactError> {
-        let base = crate::skills::registry::first_party_generation_manager().generation();
-        crate::skills::registry::project_artifact_generation_cached(
+        let manager = crate::skills::registry::first_party_generation_manager();
+        let base = manager.generation();
+        let candidate = crate::skills::registry::project_artifact_generation_cached(
             store,
             snapshot,
             mutation,
             &base,
             &self.materializations,
-        )
+        )?;
+        // Admit the generation that will actually be published, including any
+        // directory skill a deactivated Artifact was shadowing.
+        manager.finalize_candidate(candidate, mutation.is_some())
     }
 }
 
@@ -390,8 +394,9 @@ impl<G: Send + Sync + 'static> SkillLibraryService<G> {
                 .run("skill_library_reconcile_replay", move || {
                     let snapshot = store.library_snapshot()?;
                     if snapshot.version == committed {
-                        let generation = projection.prepare(&store, &snapshot, None)?;
-                        publication.reconcile(generation, committed);
+                        publication.reconcile_prepared(committed, || {
+                            projection.prepare(&store, &snapshot, None)
+                        })?;
                     }
                     Ok::<_, ArtifactError>(())
                 })
@@ -1903,9 +1908,18 @@ struct PublicationVersions {
 /// Library-wide activation serializer and infallible generation publication cell.
 pub(crate) struct ActivationCoordinator<G> {
     generation: Arc<ArcSwap<G>>,
-    activation: Mutex<()>,
+    /// Owner-supplied publication, used in place of a plain store when the
+    /// cell is shared with another writer (the skills directory rescan).
+    publisher: Option<Arc<GenerationPublisher<G>>>,
+    /// Owner-supplied check, under the activation lock and before the durable
+    /// commit, that a candidate was built from state that is still current.
+    admit: Option<Arc<GenerationAdmission<G>>>,
+    activation: Arc<Mutex<()>>,
     versions: Mutex<PublicationVersions>,
 }
+
+pub(crate) type GenerationPublisher<G> = dyn Fn(Arc<G>) + Send + Sync;
+pub(crate) type GenerationAdmission<G> = dyn Fn(&G) -> bool + Send + Sync;
 
 impl<G> ActivationCoordinator<G> {
     #[cfg(test)]
@@ -1916,11 +1930,45 @@ impl<G> ActivationCoordinator<G> {
     pub(crate) fn from_cell(generation: Arc<ArcSwap<G>>, library_version: u64) -> Self {
         Self {
             generation,
-            activation: Mutex::new(()),
+            publisher: None,
+            admit: None,
+            activation: Arc::new(Mutex::new(())),
             versions: Mutex::new(PublicationVersions {
                 library_version,
                 committed_library_version: library_version,
             }),
+        }
+    }
+
+    /// Share the cell with another writer (the skills directory rescan).
+    ///
+    /// `activation` replaces this coordinator's transaction lock, so the other
+    /// writer can serialize with whole activation transactions. `admit` runs
+    /// under that lock before each durable commit; a stale candidate is refused
+    /// as `library_version_changed` and the caller re-prepares. Every
+    /// publication goes through `publisher`, which must store: publication
+    /// stays infallible.
+    pub(crate) fn with_shared_publication(
+        mut self,
+        activation: Arc<Mutex<()>>,
+        publisher: Arc<GenerationPublisher<G>>,
+        admit: Arc<GenerationAdmission<G>>,
+    ) -> Self {
+        self.activation = activation;
+        self.publisher = Some(publisher);
+        self.admit = Some(admit);
+        self
+    }
+
+    #[cfg(test)]
+    pub(crate) fn admits(&self, candidate: &G) -> bool {
+        self.admit.as_ref().is_none_or(|admit| admit(candidate))
+    }
+
+    fn publish(&self, candidate: Arc<G>) {
+        match &self.publisher {
+            Some(publisher) => publisher(candidate),
+            None => self.generation.store(candidate),
         }
     }
 
@@ -1962,7 +2010,7 @@ impl<G> ActivationCoordinator<G> {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let committed = commit()?;
-        self.generation.store(candidate);
+        self.publish(candidate);
         let mut versions = self
             .versions
             .lock()
@@ -1985,7 +2033,7 @@ impl<G> ActivationCoordinator<G> {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let outcome = commit()?;
         if let LibraryMutationOutcome::Committed(receipt, _) = &outcome {
-            self.generation.store(candidate);
+            self.publish(candidate);
             let mut versions = self
                 .versions
                 .lock()
@@ -2020,6 +2068,11 @@ impl<G> ActivationCoordinator<G> {
                 return Err(ArtifactError::Conflict("publication_reconciliation_required").into());
             }
         }
+        if let Some(admit) = &self.admit
+            && !admit(&candidate)
+        {
+            return Err(ArtifactError::Conflict("library_version_changed").into());
+        }
         faults.check(FaultStage::BeforeCommit)?;
         let outcome = match commit() {
             Ok(outcome) => outcome,
@@ -2044,7 +2097,7 @@ impl<G> ActivationCoordinator<G> {
                 versions.committed_library_version = receipt.committed_version;
                 return Err(error.into());
             }
-            self.generation.store(candidate);
+            self.publish(candidate);
             let mut versions = self
                 .versions
                 .lock()
@@ -2061,7 +2114,7 @@ impl<G> ActivationCoordinator<G> {
             if versions.committed_library_version == receipt.committed_version
                 && versions.library_version < receipt.committed_version
             {
-                self.generation.store(candidate);
+                self.publish(candidate);
                 versions.library_version = receipt.committed_version;
             }
         }
@@ -2080,21 +2133,60 @@ impl<G> ActivationCoordinator<G> {
     }
 
     /// Publish a candidate rebuilt from the durable library snapshot.
+    ///
+    /// Refuses (returns `false`) a candidate the admission check rejects as
+    /// stale; use [`Self::reconcile_prepared`] to build it under the lock.
+    #[cfg(test)]
     pub(crate) fn reconcile(&self, candidate: Arc<G>, library_version: u64) -> bool {
+        self.reconcile_prepared(library_version, || {
+            Ok::<_, std::convert::Infallible>(candidate)
+        })
+        .unwrap_or(false)
+    }
+
+    /// Build a candidate from the durable library snapshot and publish it,
+    /// both under the activation lock.
+    ///
+    /// Holding the lock while preparing means no other writer of the shared
+    /// cell (the skills directory rescan) can move the state the candidate is
+    /// built from, so its admission limits and name checks still hold when it
+    /// is published. Returns `Ok(false)` when the library moved on or the
+    /// candidate is not admissible.
+    pub(crate) fn reconcile_prepared<E>(
+        &self,
+        library_version: u64,
+        prepare: impl FnOnce() -> Result<Arc<G>, E>,
+    ) -> Result<bool, E> {
         let _activation = self
             .activation
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let current =
+            |versions: &PublicationVersions| library_version == versions.committed_library_version;
+        if !current(
+            &self
+                .versions
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        ) {
+            return Ok(false);
+        }
+        let candidate = prepare()?;
+        if let Some(admit) = &self.admit
+            && !admit(&candidate)
+        {
+            return Ok(false);
+        }
         let mut versions = self
             .versions
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if library_version != versions.committed_library_version {
-            return false;
+        if !current(&versions) {
+            return Ok(false);
         }
-        self.generation.store(candidate);
+        self.publish(candidate);
         versions.library_version = library_version;
-        true
+        Ok(true)
     }
 }
 
