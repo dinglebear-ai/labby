@@ -197,6 +197,7 @@ all = ["lab-admin", "api-docs", "gateway-host", "fs", "systemd", "skills", "tail
 tailcat = ["gateway", "dep:labby-tailcat"]
 gateway = [
   "dep:labby-codemode",
+  "dep:notify",
   "dep:labby-gateway",
   "dep:labby-openapi",
   "labby-openapi?/mcp-schema",

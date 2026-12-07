@@ -1998,10 +1998,8 @@ async fn reload_gateway_on_signal(manager: Option<Arc<GatewayManager>>) {
                 surface = "api",
                 action = "config.reload",
                 completed = outcome.completed,
-                "SIGUSR1 reload applied gateway settings from config.toml; \
-                 other sections still need a restart"
+                "SIGUSR1 reload applied gateway settings from config.toml"
             );
-            remember_last_good_config(manager.config_path());
         }
         Err(error) => tracing::warn!(
             surface = "api",
@@ -2850,6 +2848,14 @@ async fn build_gateway_runtime(
         .await
         .context("loaded gateway config failed validation")?;
     install_gateway_manager(Arc::clone(&gateway_manager));
+    if !suppress_upstream_runtime {
+        // A saved edit to config.toml or .env reloads this gateway, with no
+        // SIGUSR1 needed. Recursive stdio children leave that to their parent.
+        crate::config::watch::spawn(
+            Arc::clone(&gateway_manager),
+            gateway_manager.config_path().to_path_buf(),
+        );
+    }
     if !suppress_upstream_runtime {
         match config.gateway_import_mode {
             crate::config::GatewayImportMode::Off => {

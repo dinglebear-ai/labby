@@ -73,12 +73,14 @@ impl LabConfigStore {
         }
         let env_path = self.resolved_env_path();
         let env_path_for_write = env_path.clone();
+        let written_keys: Vec<String> = creds.iter().map(|cred| cred.env_field.clone()).collect();
         let outcome = tokio::task::spawn_blocking(move || {
             crate::config::write_service_creds(&env_path_for_write, &creds, true)
         })
         .await
         .map_err(|e| ToolError::internal_message(format!("env write task failed: {e}")))?
         .map_err(|e| ToolError::internal_message(format!("failed to write env file: {e}")))?;
+        crate::config::watch::acknowledge_managed_env_write(&env_path, written_keys);
 
         // merge() is idempotent — `written == 0` means every requested key
         // already matched, so there is nothing for cached clients to pick up.
@@ -117,6 +119,25 @@ impl GatewayConfigStore for LabConfigStore {
 
     fn env_path(&self) -> PathBuf {
         self.resolved_env_path()
+    }
+
+    fn config_applied(&self, path: &std::path::Path, applied: Option<&str>) {
+        // Same full parse and validation as startup, so a file whose gateway
+        // slice reloads but whose other sections are invalid is never saved.
+        // Save the exact text that applied when there is one, never a newer
+        // save that has not been reconciled yet.
+        let saved = match applied {
+            Some(raw) => crate::config::remember_last_good_text(path, raw),
+            None => crate::config::remember_last_good_config(path),
+        };
+        if let Err(error) = saved {
+            tracing::warn!(
+                surface = "cli",
+                action = "config.last_good",
+                error = %format!("{error:#}"),
+                "config.toml was not saved as config.toml.last-good"
+            );
+        }
     }
 
     fn persist(&self, cfg: &GatewayConfig) -> Result<(), ToolError> {
@@ -158,6 +179,7 @@ impl GatewayConfigStore for LabConfigStore {
             let env_path = self.resolved_env_path();
             let path = env_path.clone();
             let key = env_name.to_owned();
+            let acknowledged = vec![key.clone()];
             let previous = previous.map(str::to_owned);
             let outcome = tokio::task::spawn_blocking(move || match previous.as_deref() {
                 Some(value) => crate::config::env_merge::restore_key(&path, &key, Some(value)),
@@ -166,6 +188,7 @@ impl GatewayConfigStore for LabConfigStore {
             .await
             .map_err(|_| ToolError::internal_message("credential rollback task failed"))?
             .map_err(|_| ToolError::internal_message("credential rollback failed"))?;
+            crate::config::watch::acknowledge_managed_env_write(&env_path, acknowledged);
             if outcome.written != 0
                 && let Some(clients) = &self.service_clients
             {

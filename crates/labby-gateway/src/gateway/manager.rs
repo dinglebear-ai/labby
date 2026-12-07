@@ -129,7 +129,9 @@ pub use self::core::{
 pub use self::import_matchers::ImportTombstoneSelector;
 pub(crate) use self::import_matchers::{discovered_is_tombstoned, partition_discovered_for_import};
 #[allow(unused_imports)]
-pub use self::pool_lifecycle::{GatewayCatalogSnapshot, GatewayReloadOutcome, diff_catalogs};
+pub use self::pool_lifecycle::{
+    FileChangeHost, GatewayCatalogSnapshot, GatewayReloadOutcome, diff_catalogs,
+};
 pub use self::publication::{
     BootstrapPolicyLeaseError, LoadoutMcpCatalogPublicationError,
     LoadoutPromptCatalogPublicationError, LoadoutResourceCatalogPublicationError,

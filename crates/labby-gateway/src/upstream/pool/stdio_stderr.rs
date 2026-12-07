@@ -111,19 +111,29 @@ impl StdioConnectError {
     }
 }
 
-/// `[gateway].upstream_stderr_level` from `config.toml`, seeded once by
-/// `install_upstream_stderr_level_default` at config load time (see
-/// `GatewayManager::reload_with_origin_unlocked`). Consulted as a fallback
-/// below the env var.
-static UPSTREAM_STDERR_LEVEL_CONFIG_DEFAULT: std::sync::OnceLock<Option<String>> =
-    std::sync::OnceLock::new();
+/// `[gateway].upstream_stderr_level` from `config.toml`, republished by every
+/// gateway reload (see `GatewayManager::reload_with_origin_unlocked`).
+/// Consulted as a fallback below the env var each time a stdio upstream is
+/// spawned, so an edit applies to every upstream the reload restarts.
+static UPSTREAM_STDERR_LEVEL_CONFIG_DEFAULT: std::sync::RwLock<Option<String>> =
+    std::sync::RwLock::new(None);
 
-/// Seed the config.toml fallback for `upstream_stderr_log_level()`. Safe to
-/// call more than once (e.g. on every `gateway.reload`) — later calls are a
-/// no-op once the first value is set, since `LABBY_GW_UPSTREAM_STDERR` is
-/// itself resolved fresh on every call and takes precedence regardless.
+/// Publish the config.toml fallback for `upstream_stderr_log_level()`. Called
+/// on startup and on every reload; the latest value wins.
+/// `LABBY_GW_UPSTREAM_STDERR` is resolved fresh on every call and still takes
+/// precedence.
 pub(crate) fn install_upstream_stderr_level_default(value: Option<String>) {
-    drop(UPSTREAM_STDERR_LEVEL_CONFIG_DEFAULT.set(value));
+    *UPSTREAM_STDERR_LEVEL_CONFIG_DEFAULT
+        .write()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = value;
+}
+
+/// The `[gateway].upstream_stderr_level` value the last reload published.
+pub(crate) fn published_upstream_stderr_level_default() -> Option<String> {
+    UPSTREAM_STDERR_LEVEL_CONFIG_DEFAULT
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone()
 }
 
 /// Resolve the log level for forwarded upstream stderr.
@@ -131,12 +141,9 @@ pub(crate) fn install_upstream_stderr_level_default(value: Option<String>) {
 /// Priority: `LABBY_GW_UPSTREAM_STDERR` env var > `config.toml`
 /// `[gateway].upstream_stderr_level` > default (`debug`).
 pub(super) fn upstream_stderr_log_level() -> Option<tracing::Level> {
-    let raw = std::env::var("LABBY_GW_UPSTREAM_STDERR").ok().or_else(|| {
-        UPSTREAM_STDERR_LEVEL_CONFIG_DEFAULT
-            .get()
-            .cloned()
-            .flatten()
-    });
+    let raw = std::env::var("LABBY_GW_UPSTREAM_STDERR")
+        .ok()
+        .or_else(published_upstream_stderr_level_default);
     parse_stderr_level(raw.as_deref())
 }
 
@@ -336,7 +343,32 @@ pub(super) fn forward_upstream_stderr(
 
 #[cfg(test)]
 mod tests {
-    use super::{cap_line_bytes, parse_stderr_level};
+    use super::{
+        cap_line_bytes, install_upstream_stderr_level_default, parse_stderr_level,
+        upstream_stderr_log_level,
+    };
+
+    // Writes process-wide pool defaults, so it runs alone in a subprocess.
+    #[tokio::test]
+    async fn reloaded_stderr_level_replaces_the_startup_value() {
+        if crate::upstream::test_isolation::run(
+            "upstream::pool::stdio_stderr::tests::reloaded_stderr_level_replaces_the_startup_value",
+            &[],
+        )
+        .await
+        {
+            return;
+        }
+        if std::env::var_os("LABBY_GW_UPSTREAM_STDERR").is_some() {
+            return;
+        }
+        install_upstream_stderr_level_default(Some("warn".to_string()));
+        assert_eq!(upstream_stderr_log_level(), Some(tracing::Level::WARN));
+        install_upstream_stderr_level_default(Some("off".to_string()));
+        assert_eq!(upstream_stderr_log_level(), None, "a later reload must win");
+        install_upstream_stderr_level_default(None);
+        assert_eq!(upstream_stderr_log_level(), Some(tracing::Level::DEBUG));
+    }
 
     #[cfg(unix)]
     #[tokio::test]
