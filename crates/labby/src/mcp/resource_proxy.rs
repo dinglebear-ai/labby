@@ -85,7 +85,7 @@ impl LabMcpServer {
         start: Instant,
         context: &RequestContext<RoleServer>,
     ) -> Result<ReadResourceResult, ErrorData> {
-        tracing::info!(
+        tracing::debug!(
             surface = "mcp",
             service = "labby",
             action = "read_resource",
@@ -298,7 +298,7 @@ impl LabMcpServer {
         context: &RequestContext<RoleServer>,
     ) -> Result<ReadResourceResponse, ErrorData> {
         let uri = request.uri.clone();
-        tracing::info!(
+        tracing::debug!(
             surface = "mcp",
             service = "labby",
             action = "read_resource",
@@ -536,7 +536,7 @@ impl LabMcpServer {
                 .await
             {
                 Ok(Some(config)) => {
-                    tracing::info!(
+                    tracing::debug!(
                         surface = "mcp",
                         service = "labby",
                         action = "read_resource",
@@ -586,7 +586,7 @@ impl LabMcpServer {
             }
         }
 
-        tracing::info!(
+        tracing::debug!(
             surface = "mcp",
             service = "labby",
             action = "read_resource",
@@ -678,7 +678,7 @@ impl LabMcpServer {
         context: &RequestContext<RoleServer>,
     ) -> Result<ReadResourceResponse, ErrorData> {
         let uri = request.uri.clone();
-        tracing::info!(
+        tracing::debug!(
             surface = "mcp",
             service = "labby",
             action = "read_resource",

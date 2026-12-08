@@ -683,7 +683,7 @@ impl LabMcpServer {
         };
         let subject = self.request_subject_log_tag(&context);
         let openai_session_key = request_openai_session_fingerprint(&context);
-        tracing::info!(
+        tracing::debug!(
             surface = "mcp",
             service = "labby",
             action = "list_resources",
@@ -1561,7 +1561,7 @@ impl LabMcpServer {
             crate::dispatch::upstream::pool::redact_resource_uri_for_logging(&uri);
         #[cfg(not(feature = "gateway"))]
         let resource_uri_log = uri.to_string();
-        tracing::info!(
+        tracing::debug!(
             surface = "mcp",
             service = "labby",
             action = "read_resource",

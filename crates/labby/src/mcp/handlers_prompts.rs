@@ -130,7 +130,7 @@ impl LabMcpServer {
     ) -> Result<ListPromptsResult, ErrorData> {
         let start = Instant::now();
         let subject = self.request_subject_log_tag(&context);
-        tracing::info!(
+        tracing::debug!(
             surface = "mcp",
             service = "labby",
             action = "list_prompts",
@@ -425,7 +425,7 @@ impl LabMcpServer {
     ) -> Result<GetPromptResponse, ErrorData> {
         let start = Instant::now();
         let subject = self.request_subject_log_tag(&context);
-        tracing::info!(
+        tracing::debug!(
             surface = "mcp",
             service = "labby",
             action = "get_prompt",
@@ -680,7 +680,7 @@ impl LabMcpServer {
                 .await
         {
             let prompt_name = request.name.clone();
-            tracing::info!(
+            tracing::debug!(
                 surface = "mcp",
                 service = "labby",
                 action = "get_prompt",
@@ -835,7 +835,7 @@ impl LabMcpServer {
                     .find(|config| config.name == upstream_name)
             {
                 let prompt_name = request.name.clone();
-                tracing::info!(
+                tracing::debug!(
                     surface = "mcp",
                     service = "labby",
                     action = "get_prompt",

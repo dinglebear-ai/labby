@@ -396,17 +396,56 @@ async fn deliver_pending_apprise(
             continue;
         }
         match target.send(&record).await {
-            Ok(()) => center
-                .mark_apprise_delivered(&record.dedupe_key)
-                .await
-                .map_err(|error| format!("notification delivery state: {error:#}"))?,
+            Ok(()) => {
+                note_apprise_delivery(&APPRISE_OUTAGE, None);
+                center
+                    .mark_apprise_delivered(&record.dedupe_key)
+                    .await
+                    .map_err(|error| format!("notification delivery state: {error:#}"))?;
+            }
             Err(error) => {
-                tracing::warn!(subsystem = "notifications", source = "apprise", error = %error,
-                "Apprise notification delivery failed; will retry")
+                note_apprise_delivery(&APPRISE_OUTAGE, Some(&error));
             }
         }
     }
     Ok(())
+}
+
+/// Whether Apprise delivery is currently failing. A down or unconfigured
+/// endpoint fails on every poll, so one WARN marks the start of an outage,
+/// retries log at DEBUG, and one INFO marks the recovery.
+static APPRISE_OUTAGE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Record one delivery outcome; returns true when it changed the outage state.
+fn note_apprise_delivery(
+    outage: &std::sync::atomic::AtomicBool,
+    error: Option<&anyhow::Error>,
+) -> bool {
+    use std::sync::atomic::Ordering;
+    match error {
+        Some(error) => {
+            let started = !outage.swap(true, Ordering::Relaxed);
+            if started {
+                tracing::warn!(subsystem = "notifications", source = "apprise", error = %error,
+                    "Apprise notification delivery failed; retrying quietly until it recovers (unset APPRISE_URL to turn Apprise off)");
+            } else {
+                tracing::debug!(subsystem = "notifications", source = "apprise", error = %error,
+                    "Apprise notification delivery still failing; will retry");
+            }
+            started
+        }
+        None => {
+            let recovered = outage.swap(false, Ordering::Relaxed);
+            if recovered {
+                tracing::info!(
+                    subsystem = "notifications",
+                    source = "apprise",
+                    "Apprise notification delivery recovered"
+                );
+            }
+            recovered
+        }
+    }
 }
 
 fn history_key(source_id: &str, event: &Value) -> String {
@@ -610,6 +649,33 @@ mod tests {
     fn apprise_client() -> reqwest::Client {
         drop(rustls::crypto::ring::default_provider().install_default());
         reqwest::Client::new()
+    }
+
+    #[test]
+    fn apprise_outage_warns_once_and_reports_recovery_once() {
+        let outage = std::sync::atomic::AtomicBool::new(false);
+        let error = anyhow::anyhow!("Apprise request failed (transport)");
+        assert!(
+            note_apprise_delivery(&outage, Some(&error)),
+            "first failure starts an outage"
+        );
+        assert!(
+            !note_apprise_delivery(&outage, Some(&error)),
+            "retries stay quiet"
+        );
+        assert!(!note_apprise_delivery(&outage, Some(&error)));
+        assert!(
+            note_apprise_delivery(&outage, None),
+            "first success ends it"
+        );
+        assert!(
+            !note_apprise_delivery(&outage, None),
+            "healthy deliveries stay quiet"
+        );
+        assert!(
+            note_apprise_delivery(&outage, Some(&error)),
+            "a new outage warns again"
+        );
     }
 
     #[tokio::test]

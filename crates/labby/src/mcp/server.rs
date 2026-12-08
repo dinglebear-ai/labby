@@ -663,7 +663,10 @@ impl ServerHandler for LabMcpServer {
         let gateway_manager_configured = self.gateway_manager.is_some();
         #[cfg(not(feature = "gateway"))]
         let gateway_manager_configured = false;
-        tracing::info!(
+        // Every MCP session initialize asks for this, so it is DEBUG: a
+        // dashboard polling over fresh sessions logged it hundreds of times
+        // an hour.
+        tracing::debug!(
             surface = "mcp",
             service = "labby",
             action = "server.info",

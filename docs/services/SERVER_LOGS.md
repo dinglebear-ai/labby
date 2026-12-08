@@ -20,6 +20,8 @@ The generated [action catalog](../generated/action-catalog.md) is authoritative 
 
 Callers should treat the returned structure as the stable product response and should not parse raw journal output themselves.
 
+Every response also lists `oversized_files`: retained daily files at or over 100 MB, whatever the filters. A non-empty list usually means one event is flooding the log. `labby doctor` reports the same check as `logs:daily-size`.
+
 ## CLI Journal Tail
 
 `labby logs` performs a bounded query of local rolling process logs and exits.

@@ -29,7 +29,7 @@ const SCHEMA_VERSION: i64 = 3;
 /// loop, so a large prune backlog doesn't hold the writer lock in one shot.
 const PRUNE_BATCH_SIZE: i64 = 5_000;
 /// Caps in-flight fire-and-forget usage-write tasks (see
-/// `upstream/pool/usage_record.rs`). Telemetry writes are best-effort: when
+/// `UsageStore::record_detached`). Telemetry writes are best-effort: when
 /// saturated, a write is dropped and logged rather than the caller blocking
 /// or an unbounded number of tasks/connections piling up under a burst.
 const WRITE_SEMAPHORE_PERMITS: usize = 64;
@@ -92,6 +92,30 @@ impl UsageStore {
             .await
             .expect("usage write semaphore remains open");
         drop(permits);
+    }
+
+    /// Fire-and-forget write that never blocks or fails the caller.
+    ///
+    /// Acquires an owned permit *before* spawning so a saturated semaphore
+    /// bounds the number of spawned tasks, not just concurrent DB writes. A
+    /// saturated store drops the record with a warning: telemetry is
+    /// best-effort. Must be called inside a Tokio runtime.
+    pub fn record_detached(self: Arc<Self>, record: UpstreamCallRecord) {
+        let Ok(permit) = self.write_semaphore().try_acquire_owned() else {
+            tracing::warn!(
+                upstream = %record.upstream_name,
+                tool = %record.tool_name,
+                capability = %record.capability,
+                "usage store write dropped: too many in-flight writes"
+            );
+            return;
+        };
+        tokio::spawn(async move {
+            let _permit = permit;
+            if let Err(error) = self.record_call(record).await {
+                tracing::warn!(error = %error, "usage store record_call failed");
+            }
+        });
     }
 
     pub async fn record_call(&self, record: UpstreamCallRecord) -> Result<(), ToolError> {

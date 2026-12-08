@@ -67,6 +67,9 @@ struct QueryResult {
     scanned_bytes: u64,
     max_scan_bytes: u64,
     truncated: bool,
+    /// Retained daily files at or above `LOG_DAY_WARN_BYTES`, whatever the
+    /// filters. Non-empty means something is flooding the log.
+    oversized_files: Vec<super::OversizedLogFile>,
 }
 
 #[derive(Debug, Serialize)]
@@ -213,6 +216,15 @@ fn query_from_dir(dir: &Path, params: QueryParams) -> Result<QueryResult, ToolEr
         scanned_bytes,
         max_scan_bytes: params.max_scan_bytes,
         truncated,
+        oversized_files: files
+            .iter()
+            .rev()
+            .filter(|file| file.bytes >= super::LOG_DAY_WARN_BYTES)
+            .map(|file| super::OversizedLogFile {
+                name: file.name.clone(),
+                bytes: file.bytes,
+            })
+            .collect(),
     })
 }
 

@@ -145,7 +145,7 @@ impl LabMcpServer {
         let start = Instant::now();
         let subject = self.request_subject_log_tag(&context);
         let openai_session_key = request_openai_session_fingerprint(&context);
-        tracing::info!(
+        tracing::debug!(
             surface = "mcp",
             service = "labby",
             action = "list_tools",

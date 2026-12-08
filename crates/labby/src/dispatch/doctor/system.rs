@@ -777,7 +777,48 @@ pub async fn run_system_checks() -> Vec<Finding> {
         .await,
     );
     findings.extend(run_capability_checks());
+    findings.push(log_size_finding(
+        crate::dispatch::server_logs::oversized_log_files(),
+    ));
     findings
+}
+
+/// Warn when a retained daily log is at or above the flood threshold.
+fn log_size_finding(
+    oversized: Result<
+        Vec<crate::dispatch::server_logs::OversizedLogFile>,
+        crate::dispatch::error::ToolError,
+    >,
+) -> Finding {
+    let limit_mb = crate::dispatch::server_logs::LOG_DAY_WARN_BYTES / (1024 * 1024);
+    let (severity, message) = match oversized {
+        Ok(files) if files.is_empty() => (
+            Severity::Ok,
+            format!("every retained daily log is under {limit_mb} MB"),
+        ),
+        Ok(files) => (
+            Severity::Warn,
+            format!(
+                "{} daily log(s) at or over {limit_mb} MB, largest {} at {} MB; check `labby logs` for a flooding event",
+                files.len(),
+                files
+                    .iter()
+                    .max_by_key(|file| file.bytes)
+                    .map_or("", |file| file.name.as_str()),
+                files.iter().map(|file| file.bytes).max().unwrap_or(0) / (1024 * 1024),
+            ),
+        ),
+        Err(error) => (
+            Severity::Warn,
+            format!("log sizes could not be read: {error}"),
+        ),
+    };
+    Finding {
+        service: "lab".into(),
+        check: "logs:daily-size".into(),
+        severity,
+        message,
+    }
 }
 
 /// Run the offline `labby serve` config validations (shared with `setup check`).
@@ -830,6 +871,43 @@ fn subsystem_findings(health: &crate::runtime_health::SubsystemHealth) -> Vec<Fi
 #[cfg(test)]
 mod subsystem_finding_tests {
     use super::*;
+
+    #[test]
+    fn log_size_finding_warns_only_for_oversized_or_unreadable_logs() {
+        use crate::dispatch::server_logs::OversizedLogFile;
+        assert!(matches!(
+            log_size_finding(Ok(vec![])).severity,
+            Severity::Ok
+        ));
+        let flooded = log_size_finding(Ok(vec![
+            OversizedLogFile {
+                name: "lab.2026-12-06.log".into(),
+                bytes: 287 * 1024 * 1024,
+            },
+            OversizedLogFile {
+                name: "lab.2026-12-05.log".into(),
+                bytes: 120 * 1024 * 1024,
+            },
+        ]));
+        assert!(matches!(flooded.severity, Severity::Warn));
+        assert!(
+            flooded.message.contains("2 daily log(s)"),
+            "{}",
+            flooded.message
+        );
+        assert!(
+            flooded.message.contains("lab.2026-12-06.log at 287 MB"),
+            "{}",
+            flooded.message
+        );
+        let unreadable = log_size_finding(Err(
+            crate::dispatch::error::ToolError::internal_message("fixture"),
+        ));
+        assert!(
+            matches!(unreadable.severity, Severity::Warn),
+            "unknown is not healthy"
+        );
+    }
 
     #[test]
     fn doctor_reports_recorded_degradations_with_detail() {
