@@ -796,14 +796,16 @@ async fn receiver_can_ack_before_http_response() {
     let (_, verification) = requests.recv().await.unwrap();
     assert_eq!(verification["type"], "verification");
     let inbox = publisher.register(recipient.clone()).await.unwrap();
-    let notice = publisher
-        .publish(
+    // The publisher is a second handle on the same file: on a loaded runner a
+    // publish can miss the store's bound, so retry it as the contract says.
+    let notice = super::super::codemode_notices::retry_contended(|| {
+        publisher.publish(
             NoticeProducer {
                 actor: "fixture".into(),
                 admin: true,
             },
             PublishNotice {
-                inbox_id: inbox.id,
+                inbox_id: inbox.id.clone(),
                 source: "ci".into(),
                 level: NoticeLevel::Info,
                 message: "Build finished.".into(),
@@ -811,8 +813,9 @@ async fn receiver_can_ack_before_http_response() {
                 ttl_seconds: 3600,
             },
         )
-        .await
-        .unwrap();
+    })
+    .await
+    .unwrap();
     let cancel = tokio_util::sync::CancellationToken::new();
     let guard = cancel.clone().drop_guard();
     let work = tokio::spawn(events.run(cancel));

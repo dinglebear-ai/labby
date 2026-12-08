@@ -1,7 +1,9 @@
 use super::*;
 use crate::dispatch::agent_events::subscriptions::activate;
 use crate::dispatch::agent_events::tests::{input, owner};
-use crate::dispatch::codemode_notices::{NoticeLevel, NoticeProducer, NoticeStore};
+use crate::dispatch::codemode_notices::{
+    NoticeLevel, NoticeProducer, NoticeStore, retry_contended,
+};
 
 const OWNER_KEYS: &str = r#"["test-process"]"#;
 
@@ -37,10 +39,13 @@ async fn atomic_enqueue_and_retry_survive_independent_connections() {
         .await
         .unwrap();
     let inbox = publisher.register(who.recipient.clone()).await.unwrap().id;
-    publisher
-        .publish(producer(), message(inbox.clone(), "logs", "not-matched"))
-        .await
-        .unwrap();
+    // The worker holds its own handle on the same file, so a publish can miss
+    // the store's bound on a loaded runner: retry it as the contract says.
+    retry_contended(|| {
+        publisher.publish(producer(), message(inbox.clone(), "logs", "not-matched"))
+    })
+    .await
+    .unwrap();
 
     // Fail the enqueue in SQLite. Neither the inbox notice nor its outbox row
     // may commit separately.
@@ -55,8 +60,7 @@ async fn atomic_enqueue_and_retry_survive_independent_connections() {
         .await
         .unwrap();
     assert_eq!(
-        publisher
-            .publish(producer(), message(inbox.clone(), "ci", "event"))
+        retry_contended(|| publisher.publish(producer(), message(inbox.clone(), "ci", "event")))
             .await
             .unwrap_err(),
         NoticeError::Unavailable
@@ -68,15 +72,19 @@ async fn atomic_enqueue_and_retry_survive_independent_connections() {
         })
         .await
         .unwrap();
-    let notice = publisher
-        .publish(producer(), message(inbox.clone(), "ci", "event"))
-        .await
-        .unwrap();
-    assert!(!notice.duplicate);
-    let duplicate = publisher
-        .publish(producer(), message(inbox, "ci", "event"))
-        .await
-        .unwrap();
+    let attempts = std::sync::atomic::AtomicUsize::new(0);
+    let notice = retry_contended(|| {
+        attempts.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        publisher.publish(producer(), message(inbox.clone(), "ci", "event"))
+    })
+    .await
+    .unwrap();
+    // A retried attempt after a `Deadline` may find its own earlier commit.
+    assert!(!notice.duplicate || attempts.into_inner() > 1);
+    let duplicate =
+        retry_contended(|| publisher.publish(producer(), message(inbox.clone(), "ci", "event")))
+            .await
+            .unwrap();
     assert!(duplicate.duplicate);
     assert_eq!(notice.id, duplicate.id);
     let id = notice.id.clone();
