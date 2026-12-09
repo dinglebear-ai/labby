@@ -18,8 +18,8 @@
 - [x] Preserve the full dimensional target identity in slowest-target results.
 - [x] Capture representative 24h/7d query plans and timings against a
   production-shaped database; no live database is required for ordinary CI.
-- [ ] Decide whether the explicit 250,000-row exact-query ceiling should remain
-  fixed, become configurable, or be replaced by a different bounded strategy.
-  This remains an explicit policy decision: the current milestone preserves the
-  fixed fail-closed ceiling and adds no configuration surface.
+- [x] Decide the exact-query ceiling: it stays fixed and fail-closed, raised
+  from 250,000 to 1,000,000 rows after a two-week tools window on a busy
+  gateway (about 150,000 calls a week) passed the old ceiling. No
+  configuration surface.
 - [x] Run an adversarial review of the remaining milestone when implemented.

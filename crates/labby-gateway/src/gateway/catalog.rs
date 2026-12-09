@@ -561,7 +561,7 @@ pub const ACTIONS: &[ActionSpec] = &[
     },
     ActionSpec {
         name: "gateway.usage.metrics",
-        description: "Aggregate exact gateway usage analytics; rejects queries above 250000 matching rows, and facet requests whose unfiltered time window exceeds 250000 rows",
+        description: "Aggregate exact gateway usage analytics; rejects queries above 1000000 matching rows, and facet requests whose unfiltered time window exceeds 1000000 rows",
         destructive: false,
         requires_admin: true,
         returns: "GatewayUsageMetricsView",
