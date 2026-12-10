@@ -143,6 +143,13 @@ identifiers were removed. Commit links remain the authoritative historical recor
 
 - Relicense Dinglebear-owned original work under AGPL-3.0-only and document separate commercial licensing; third-party material retains its original terms.
 
+## [2.9.1](https://github.com/dinglebear-ai/labby/compare/v2.9.0...v2.9.1) (2026-12-10)
+
+
+### Fixed
+
+* discover public releases without GitHub credentials ([#1058](https://github.com/dinglebear-ai/labby/issues/1058)) ([49ca74a](https://github.com/dinglebear-ai/labby/commit/49ca74a7cd11d3cea63d2d8905dc5988b4fb57e2))
+
 ## [2.9.0](https://github.com/dinglebear-ai/labby/compare/v2.8.2...v2.9.0) (2026-12-10)
 
 
