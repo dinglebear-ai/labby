@@ -274,9 +274,30 @@ validate_release_channel() {
         fail "release tag $VERSION does not match LABBY_INSTALL_CHANNEL=$CHANNEL"
 }
 
+ensure_discovery_parser() {
+    # Use the host's jq when available; minimal systems get a private,
+    # checksum-pinned jq binary (never install it globally). Pins were checked
+    # against the jqlang/jq jq-1.8.2 release API and published sha256sum.txt.
+    DISCOVERY_JQ=$(command -v jq 2>/dev/null || true)
+    [ -z "$DISCOVERY_JQ" ] || return 0
+    case "$(uname -s)/$(uname -m)" in
+        Linux/x86_64) jq_asset=jq-linux-amd64; jq_digest=b1c22172dd303f3be49e935aa56aa48a8b7a46e0bc838b4997d3bb451495870f ;;
+        Linux/aarch64|Linux/arm64) jq_asset=jq-linux-arm64; jq_digest=8b85c817833814ddca00a144c33705546355afccf0cf39b188f3cdb48b852309 ;;
+        Darwin/arm64) jq_asset=jq-macos-arm64; jq_digest=2d75340ba57a4b4b4c8708a21c2dc8e958a48aaa8bba13b27f77f6e4c0eca07e ;;
+        *) say "No pinned release catalog parser is available for this platform"; return 1 ;;
+    esac
+    DISCOVERY_JQ="$discovery_dir/jq"
+    say "Bootstrapping pinned jq 1.8.2 for anonymous release discovery."
+    curl -q --proto '=https' --proto-redir '=https' --tlsv1.2 --max-redirs 5 -fsSL --connect-timeout 10 --max-time 60 --max-filesize 3000000 -o "$DISCOVERY_JQ" "https://github.com/jqlang/jq/releases/download/jq-1.8.2/$jq_asset" || return 1
+    [ -f "$DISCOVERY_JQ" ] && [ ! -L "$DISCOVERY_JQ" ] || return 1
+    printf '%s\n' "$jq_digest" >"$discovery_dir/jq.sha256" || return 1
+    sha256_check "$DISCOVERY_JQ" "$discovery_dir/jq.sha256" || { say "Pinned jq checksum FAILED; downloaded code was not executed."; return 1; }
+    chmod 700 "$DISCOVERY_JQ" || return 1
+}
+
 fetch_release_page() (
-    # gh api has no portable request-timeout flag. Bound each child request and
-    # reap both owned processes; no host-specific timeout executable is needed.
+    # Keep an owned watchdog and cancellation cleanup even though curl has
+    # native deadlines. No GitHub CLI credentials or curl config are consulted.
     release_api_pid=
     release_timer_pid=
     stop_release_request() {
@@ -287,9 +308,10 @@ fetch_release_page() (
     }
     trap stop_release_request 0
     trap 'exit 1' 1 2 15
-    GH_HOST=github.com GH_CONFIG_DIR="$discovery_dir/config" GH_TOKEN=public-api GITHUB_TOKEN='' GH_ENTERPRISE_TOKEN='' GITHUB_ENTERPRISE_TOKEN='' \
-        "$GH_VERIFIER" api --hostname github.com -H 'Authorization:' \
-        "repos/$REPO/releases?per_page=100&page=$discovery_page" --jq "$discovery_query" &
+    curl -q --globoff --proto '=https' --tlsv1.2 --connect-timeout 10 --max-time 30 --max-filesize 4194304 \
+        -fsS --header 'Accept: application/vnd.github+json' --user-agent 'labby-installer' \
+        -o "$discovery_dir/catalog.json" -w '%{http_code}' \
+        "https://api.github.com/repos/$REPO/releases?per_page=100&page=$discovery_page" >"$discovery_dir/status" &
     release_api_pid=$!
     (
         release_seconds=0
@@ -305,18 +327,20 @@ fetch_release_page() (
     release_result=0
     wait "$release_api_pid" || release_result=$?
     release_api_pid=
-    exit "$release_result"
+    [ "$release_result" -eq 0 ] || exit "$release_result"
+    [ "$(cat "$discovery_dir/status")" = 200 ] || exit 1
+    [ "$(wc -c <"$discovery_dir/catalog.json")" -le 4194304 ] || exit 1
+    "$DISCOVERY_JQ" -ers "$discovery_query" "$discovery_dir/catalog.json"
 )
 
 latest_release_with_asset() {
-    # gh is already required for provenance. Its embedded jq parser handles JSON
-    # structure and formatting without requiring a separate jq/Python runtime.
     # Search at most 500 releases; incomplete/failed pages never permit fallback.
     discovery_asset=$1
     discovery_dir=$2
+    ensure_discovery_parser || return 1
     : >"$discovery_dir/tags"
     if [ "$CHANNEL" = dev ]; then discovery_prerelease=true; else discovery_prerelease=false; fi
-    discovery_query='if type != "array" then error("invalid release page") else length, (.[] | select(type == "object") | select(.draft == false and .prerelease == '"$discovery_prerelease"') | select(.tag_name | type == "string") | select(.assets | type == "array") | select(any(.assets[]; type == "object" and .name == "'"$discovery_asset"'")) | [.tag_name] | @tsv) end'
+    discovery_query='if length != 1 or (.[0] | type != "array") then error("invalid release page") else .[0] | length, (.[] | select(type == "object") | select(.draft == false and .prerelease == '"$discovery_prerelease"') | select(.tag_name | type == "string") | select(.assets | type == "array") | select(any(.assets[]; type == "object" and .name == "'"$discovery_asset"'")) | [.tag_name] | @tsv) end'
     discovery_page=1
     while [ "$discovery_page" -le 5 ]; do
         fetch_release_page >"$discovery_dir/page" || return 1
@@ -655,7 +679,7 @@ install_from_release() {
             say "resolved latest binary release to ${resolved_version}"
             base="https://github.com/${REPO}/releases/download/${resolved_version}"
         else
-            say "could not resolve an immutable latest release containing $asset"
+            say "could not resolve a concrete latest release containing $asset"
             return 1
         fi
     else
