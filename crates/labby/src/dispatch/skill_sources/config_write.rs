@@ -37,7 +37,12 @@ fn sources_array(
     let skills = document["skills"]
         .as_table_mut()
         .ok_or_else(|| EditError::Invalid("[skills] is not a table".into()))?;
-    if skills.get("sources").is_none() {
+    // `sources = []` is a valid empty list but parses as an inline array.
+    let empty_inline = skills
+        .get("sources")
+        .and_then(toml_edit::Item::as_array)
+        .is_some_and(toml_edit::Array::is_empty);
+    if skills.get("sources").is_none() || empty_inline {
         skills["sources"] = toml_edit::Item::ArrayOfTables(toml_edit::ArrayOfTables::new());
     }
     skills["sources"]
@@ -138,6 +143,15 @@ mod tests {
             path: None,
             interval_secs: Some(600),
         }
+    }
+
+    #[test]
+    fn adds_to_an_explicit_empty_sources_list() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        std::fs::write(&path, "[skills]\nsources = []\n").unwrap();
+        let prefs = upsert(&path, &source("team")).unwrap();
+        assert_eq!(prefs.sources, vec![source("team")]);
     }
 
     #[test]

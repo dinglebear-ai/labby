@@ -284,6 +284,10 @@ async fn sync_source(home: &Path, source: &GitSkillSourceConfig) -> Result<SyncO
         let _ignored = tokio::fs::remove_dir_all(&repo).await;
         git(&[os(&"init"), os(&"--bare"), os(&"--quiet"), repo.as_os_str()]).await?;
     }
+    // Every git command on this repository runs under the source's sync gate,
+    // so a lock file here can only be left by a fetch that was killed (an
+    // aborted sync or a timeout). Clear them so the next fetch can proceed.
+    clear_stale_locks(&repo).await;
     let git_dir = {
         let mut arg = std::ffi::OsString::from("--git-dir=");
         arg.push(&repo);
@@ -396,6 +400,25 @@ async fn sync_source(home: &Path, source: &GitSkillSourceConfig) -> Result<SyncO
     )
     .await;
     Ok(SyncOutcome::Updated { commit, previous })
+}
+
+/// Remove `*.lock` files at the top of a bare repository.
+async fn clear_stale_locks(repo: &Path) {
+    let Ok(mut entries) = tokio::fs::read_dir(repo).await else {
+        return;
+    };
+    while let Ok(Some(entry)) = entries.next_entry().await {
+        let path = entry.path();
+        if path.extension().is_some_and(|ext| ext == "lock") {
+            tracing::debug!(
+                subsystem = "skills",
+                action = "skills.git_sync",
+                lock = %path.display(),
+                "removing a lock left by an interrupted git command"
+            );
+            let _ignored = tokio::fs::remove_file(&path).await;
+        }
+    }
 }
 
 /// Keep the source cache private to the service user: checkouts can hold
@@ -1316,6 +1339,25 @@ mod tests {
         assert!(matches!(outcome, SyncOutcome::Updated { .. }));
         let root = cached_root(home.path(), &source).expect("an empty live checkout");
         assert_eq!(names(&root), Vec::<String>::new());
+    }
+
+    #[tokio::test]
+    async fn a_lock_left_by_a_killed_fetch_does_not_block_the_next_sync() {
+        let remote = upstream();
+        let home = tempfile::tempdir().unwrap();
+        let source = source(remote.path());
+        sync_source(home.path(), &source).await.unwrap();
+        let repo = Layout::new(home.path(), &source.name).repo();
+        std::fs::write(repo.join("shallow.lock"), "").unwrap();
+        write(
+            &remote.path().join("skills/beta/SKILL.md"),
+            &skill_md("beta", "second"),
+        );
+        run(remote.path(), &["add", "-A"]);
+        run(remote.path(), &["commit", "--quiet", "-m", "two"]);
+        let outcome = sync_source(home.path(), &source).await.unwrap();
+        assert!(matches!(outcome, SyncOutcome::Updated { .. }));
+        assert!(!repo.join("shallow.lock").exists());
     }
 
     #[test]

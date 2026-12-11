@@ -161,7 +161,9 @@ pub async fn dispatch(action: &str, params: Value) -> Result<Value, ToolError> {
                 name: params.name.trim().to_string(),
                 url: params.url.trim().to_string(),
                 git_ref: blank_to_none(params.git_ref),
-                path: blank_to_none(params.path),
+                // An explicit empty path selects the repository root; only an
+                // omitted path means "skills/ when present".
+                path: params.path.map(|path| path.trim().to_string()),
                 interval_secs: params.interval_secs,
             };
             edit(move |path| config_write::upsert(path, &source)).await?;

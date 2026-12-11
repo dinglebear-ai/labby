@@ -100,7 +100,7 @@ pub const ACTIONS: &[ActionSpec] = &[
                 name: "path",
                 ty: "string",
                 required: false,
-                description: "Directory in the repository holding one folder per skill; default skills/ when present, else the root",
+                description: "Directory in the repository holding one folder per skill; omit for skills/ when present, else the root; an empty string always scans the root",
             },
             ParamSpec {
                 name: "interval_secs",
