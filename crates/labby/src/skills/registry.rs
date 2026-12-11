@@ -1,7 +1,9 @@
 //! Atomic, process-owned generations of first-party Skills.
 
 use std::collections::{BTreeMap, VecDeque};
-use std::path::{Path, PathBuf};
+#[cfg(test)]
+use std::path::Path;
+use std::path::PathBuf;
 #[cfg(test)]
 use std::sync::Weak;
 #[cfg(test)]
@@ -19,8 +21,10 @@ use labby_runtime::skills::{ResourceDigest, SkillProviderKind};
 
 pub(crate) use super::admission::AdmissionLimits as GenerationLimits;
 use super::admission::AdmissionTotals;
+#[cfg(test)]
+use super::local::load_local_skills_bounded;
 use super::local::{
-    LocalLoadCounters, LocalLoadLimits, LocalSkillRejection, load_local_skills_bounded,
+    LocalLoadCounters, LocalLoadLimits, LocalSkillRejection, SkillRoot, load_skill_roots_bounded,
 };
 #[cfg(test)]
 use super::providers::CollisionRejection;
@@ -196,6 +200,11 @@ pub(crate) struct FirstPartyGenerationManager {
     #[cfg(test)]
     refresh: Mutex<RefreshState>,
     root: PathBuf,
+    /// Git skill source checkouts scanned after `root`, in precedence order.
+    source_roots: ArcSwap<Vec<SkillRoot>>,
+    /// Serializes rescans so a scan that read an older root set cannot
+    /// publish after one that read the newer set.
+    rescan: Mutex<()>,
     limits: GenerationLimits,
     initial_seed: GenerationSeed,
     #[cfg(test)]
@@ -242,31 +251,35 @@ impl FirstPartyGenerationManager {
     ) -> Self {
         let initial_id = seed.version.max(1);
         let initial_seed = seed.clone();
-        let (mut initial, _initial_load) =
-            Self::build(&root, limits, initial_id).unwrap_or_else(|(rejection, counters)| {
-                tracing::error!(reason = ?rejection, "first-party Skill generation is degraded");
-                let providers = FirstPartySkillProviders::from_local_skills([]);
-                let (_, bytes, _, resources) = providers.admission_totals();
-                (
-                    Arc::new(FirstPartyGeneration {
-                        id: initial_id,
-                        digest: if seed.active_digest.is_empty() {
-                            ResourceDigest::of_bytes(b"degraded").to_wire()
-                        } else {
-                            seed.active_digest.clone()
-                        },
-                        active_digest: seed.active_digest.clone(),
-                        providers,
-                        rejected: Vec::new(),
-                        local_epoch: 0,
-                        artifact_rejected: Vec::new(),
-                        bytes,
-                        resources,
-                        degraded: Some(rejection),
-                    }),
-                    counters,
-                )
-            });
+        let (mut initial, _initial_load) = Self::build(
+            &[SkillRoot::operator(root.clone())],
+            limits,
+            initial_id,
+        )
+        .unwrap_or_else(|(rejection, counters)| {
+            tracing::error!(reason = ?rejection, "first-party Skill generation is degraded");
+            let providers = FirstPartySkillProviders::from_local_skills([]);
+            let (_, bytes, _, resources) = providers.admission_totals();
+            (
+                Arc::new(FirstPartyGeneration {
+                    id: initial_id,
+                    digest: if seed.active_digest.is_empty() {
+                        ResourceDigest::of_bytes(b"degraded").to_wire()
+                    } else {
+                        seed.active_digest.clone()
+                    },
+                    active_digest: seed.active_digest.clone(),
+                    providers,
+                    rejected: Vec::new(),
+                    local_epoch: 0,
+                    artifact_rejected: Vec::new(),
+                    bytes,
+                    resources,
+                    degraded: Some(rejection),
+                }),
+                counters,
+            )
+        });
         if !seed.active_digest.is_empty() {
             Arc::get_mut(&mut initial)
                 .expect("new generation is not yet shared")
@@ -325,6 +338,8 @@ impl FirstPartyGenerationManager {
             #[cfg(test)]
             refresh: Mutex::new(RefreshState::default()),
             root,
+            source_roots: ArcSwap::from_pointee(Vec::new()),
+            rescan: Mutex::new(()),
             limits,
             initial_seed,
             #[cfg(test)]
@@ -394,12 +409,18 @@ impl FirstPartyGenerationManager {
         Ok(finalized)
     }
 
-    /// Rescan the operator skills directory and publish what changed.
+    /// Rescan the operator skills directory and git source checkouts and
+    /// publish what changed.
     ///
-    /// Blocking: reads the directory. Call it off the async runtime. The scan
-    /// runs outside the publication lock; only the cheap merge and swap hold it.
+    /// Blocking: reads the directories. Call it off the async runtime. The
+    /// scan runs outside the publication lock; only the cheap merge and swap
+    /// hold it. Rescans run one at a time.
     pub(crate) fn rescan_local_skills(&self) -> LocalRescanOutcome {
-        let loaded = match scan_local_skills(&self.root, self.limits) {
+        let _serial = self
+            .rescan
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let loaded = match scan_local_skills(&self.roots(), self.limits) {
             Ok(loaded) => loaded,
             Err((rejection, _)) => return LocalRescanOutcome::Rejected(rejection),
         };
@@ -468,7 +489,7 @@ impl FirstPartyGenerationManager {
         }
         let started = Instant::now();
         self.counters.builds.fetch_add(1, Ordering::Relaxed);
-        let attempt = Self::build(&self.root, self.limits, old.id + 1);
+        let attempt = Self::build(&self.roots(), self.limits, old.id + 1);
         let (candidate, load_counters) = match attempt {
             Ok(success) => success,
             Err((rejection, load_counters)) => {
@@ -615,13 +636,31 @@ impl FirstPartyGenerationManager {
             .fetch_add(counters.index_nanos, Ordering::Relaxed);
     }
 
+    /// Every scanned skill root: the operator directory, then git sources.
+    fn roots(&self) -> Vec<SkillRoot> {
+        let mut roots = vec![SkillRoot::operator(self.root.clone())];
+        roots.extend(self.source_roots.load().iter().cloned());
+        roots
+    }
+
+    /// Replace the git skill source checkouts scanned after the operator
+    /// directory. Takes effect on the next rescan; returns whether the set
+    /// changed.
+    pub(crate) fn set_source_roots(&self, roots: Vec<SkillRoot>) -> bool {
+        if **self.source_roots.load() == roots {
+            return false;
+        }
+        self.source_roots.store(Arc::new(roots));
+        true
+    }
+
     fn build(
-        root: &Path,
+        roots: &[SkillRoot],
         caps: GenerationLimits,
         id: u64,
     ) -> Result<(Arc<FirstPartyGeneration>, LocalLoadCounters), (RefreshRejection, LocalLoadCounters)>
     {
-        let loaded = scan_local_skills(root, caps)?;
+        let loaded = scan_local_skills(roots, caps)?;
         let mut load_counters = loaded.counters;
         let index_started = Instant::now();
         let providers = FirstPartySkillProviders::from_local_skills(loaded.skills.into_values());
@@ -671,13 +710,13 @@ impl FirstPartyGenerationManager {
 /// Read the operator skills directory under the generation caps, counting the
 /// bundled skills against them.
 fn scan_local_skills(
-    root: &Path,
+    roots: &[SkillRoot],
     caps: GenerationLimits,
 ) -> Result<super::local::LocalSkillLoad, (RefreshRejection, LocalLoadCounters)> {
     let bundled = FirstPartySkillProviders::from_local_skills([]);
     let (bundled_skills, bundled_bytes, _, bundled_resources) = bundled.admission_totals();
-    load_local_skills_bounded(
-        root,
+    load_skill_roots_bounded(
+        roots,
         Some(LocalLoadLimits {
             active_skills: caps.active_skills,
             aggregate_bytes: caps.aggregate_bytes,
@@ -866,6 +905,7 @@ fn rebase_onto_layer(
                 let rejection = LocalSkillRejection {
                     skill: name,
                     reason: "active_skill_collision".into(),
+                    source: None,
                 };
                 if !rejected.contains(&rejection) {
                     rejected.push(rejection);
@@ -1064,6 +1104,7 @@ pub(crate) fn project_artifact_generation_cached(
         let rejection = LocalSkillRejection {
             skill: skill.into(),
             reason: reason.into(),
+            source: None,
         };
         if !rejected.contains(&rejection) {
             rejected.push(rejection.clone());
@@ -1566,6 +1607,8 @@ mod tests {
             local: Arc::clone(&manager.local),
             refresh: Mutex::new(RefreshState::default()),
             root: temp.path().to_path_buf(),
+            source_roots: ArcSwap::from_pointee(Vec::new()),
+            rescan: Mutex::new(()),
             limits: caps,
             initial_seed: GenerationSeed::default(),
             completed_build_epoch: AtomicU64::new(1),
@@ -1705,6 +1748,8 @@ mod tests {
             local: Arc::clone(&manager.local),
             refresh: Mutex::new(RefreshState::default()),
             root: temp.path().to_path_buf(),
+            source_roots: ArcSwap::from_pointee(Vec::new()),
+            rescan: Mutex::new(()),
             limits: caps,
             initial_seed: GenerationSeed::default(),
             completed_build_epoch: AtomicU64::new(1),
@@ -2077,6 +2122,57 @@ mod tests {
                 .count(),
             1
         );
+    }
+
+    #[test]
+    fn git_source_roots_publish_after_the_operator_directory() {
+        const GIT_URI: &str = "skill://labby/from-git/SKILL.md";
+        let operator = tempfile::tempdir().unwrap();
+        let checkout = tempfile::tempdir().unwrap();
+        let manager = FirstPartyGenerationManager::new(
+            operator.path().to_path_buf(),
+            GenerationLimits::default(),
+        );
+        write_skill(checkout.path(), "from-git", "v1");
+        write_skill(checkout.path(), "shared", "git");
+        write_skill(operator.path(), "shared", "operator");
+        assert!(matches!(
+            manager.rescan_local_skills(),
+            LocalRescanOutcome::Published { .. }
+        ));
+        assert!(!names(&manager.generation()).contains(&GIT_URI.to_string()));
+
+        let roots = vec![SkillRoot {
+            path: checkout.path().to_path_buf(),
+            source: Some("team".into()),
+        }];
+        assert!(manager.set_source_roots(roots.clone()));
+        assert!(!manager.set_source_roots(roots));
+        assert!(matches!(
+            manager.rescan_local_skills(),
+            LocalRescanOutcome::Published { .. }
+        ));
+        let generation = manager.generation();
+        assert!(
+            names(&generation).contains(&GIT_URI.to_string()),
+            "{:?} {:?}",
+            names(&generation),
+            generation.rejected
+        );
+        assert!(
+            generation
+                .rejected
+                .iter()
+                .any(|rejection| rejection.skill == "shared"),
+            "the operator's same-name skill wins"
+        );
+
+        assert!(manager.set_source_roots(Vec::new()));
+        assert!(matches!(
+            manager.rescan_local_skills(),
+            LocalRescanOutcome::Published { .. }
+        ));
+        assert!(!names(&manager.generation()).contains(&GIT_URI.to_string()));
     }
 
     #[test]

@@ -132,10 +132,11 @@ pub(crate) const SECURITY_INVARIANTS: &[SecurityInvariant] = &[
 // inbox route and POST /v1/notifications/agent publication, the caller-authenticated
 // GET /v1/stash/folders listing, and
 // local setup handoff minting plus one-shot redemption and the opt-in
-// local messaging bridge proof plus the provider-selected Linear OAuth callback.
-pub(crate) const PINNED_ROUTE_COUNT: usize = 142;
+// local messaging bridge proof plus the provider-selected Linear OAuth callback,
+// and the admin-only POST /v1/skill_sources dispatch for git skill sources.
+pub(crate) const PINNED_ROUTE_COUNT: usize = 143;
 pub(crate) const PINNED_METHOD_PATH_SHA256: &str =
-    "b726660981b408894fab811755af9fe7dbb894eb5fe5970818e427d9f3a7ab7d";
+    "eb74cd20761c626fb53e7f71c43f3b1baa8d9bfbff376ccea4b838a1be0ae658";
 
 const MESSAGE_BRIDGE_PROOF: &str = "/v1/notifications/agent/message-bridge-proof";
 

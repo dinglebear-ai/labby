@@ -12,7 +12,7 @@
 //! warning names the bad key and line but never its value.
 //!
 //! Outside the gateway slice, `[log].filter` and
-//! `[services].built_in_upstream_apis_enabled` apply live. Every other section
+//! `[services].built_in_upstream_apis_enabled` and `[[skills.sources]]` apply live. Every other section
 //! the daemon reads at startup is named in a warning until Labby restarts.
 //!
 //! Set `LABBY_CONFIG_WATCH=0` to turn the watcher off; SIGUSR1 and
@@ -53,6 +53,8 @@ const LIVE_TOP_LEVEL_KEYS: &[&str] = &[
     "virtual_servers",
     "quarantined_virtual_servers",
     "gateway",
+    // Git skill sources, applied by `skills::git_sources::reconfigure`.
+    "skills",
     // Read on demand or only by CLI commands.
     "config_version",
     "cli",
@@ -318,6 +320,9 @@ fn apply_host_sections(
         ),
         FilterUpdate::Unchanged | FilterUpdate::NotConfigOwned => {}
     }
+
+    #[cfg(feature = "skills")]
+    crate::skills::git_sources::reconfigure(&config.skills);
 
     let pending = restart_bound_changes(&state.startup, table);
     if !pending.is_empty() && pending != state.reported {
