@@ -163,7 +163,11 @@ fn cached_roots(home: &Path, prefs: &SkillsPreferences) -> Vec<SkillRoot> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum SyncOutcome {
     /// A new commit is live.
-    Updated { commit: String },
+    Updated {
+        commit: String,
+        /// The checkout it replaced, to return to if publication is refused.
+        previous: Option<Current>,
+    },
     /// The remote still points at the live commit.
     Unchanged,
 }
@@ -344,17 +348,26 @@ async fn sync_source(home: &Path, source: &GitSkillSourceConfig) -> Result<SyncO
         }
     }
 
-    // Point `current` at the new checkout atomically.
+    write_current(&layout, &record).await?;
+
+    prune_checkouts(
+        &layout,
+        &commit,
+        previous.as_ref().map(|p| p.commit.as_str()),
+    )
+    .await;
+    Ok(SyncOutcome::Updated { commit, previous })
+}
+
+/// Point `current` at a checkout atomically.
+async fn write_current(layout: &Layout, record: &Current) -> Result<(), String> {
     let temp = layout.dir.join(format!(".current-{}", std::process::id()));
     tokio::fs::write(&temp, record.encode())
         .await
         .map_err(|error| format!("cannot record the checkout: {error}"))?;
     tokio::fs::rename(&temp, layout.current())
         .await
-        .map_err(|error| format!("cannot record the checkout: {error}"))?;
-
-    prune_checkouts(&layout, &commit, previous.map(|p| p.commit).as_deref()).await;
-    Ok(SyncOutcome::Updated { commit })
+        .map_err(|error| format!("cannot record the checkout: {error}"))
 }
 
 /// Remove every checkout except the live one and the one it replaced.
@@ -674,8 +687,17 @@ impl Runtime {
             .generation()
             .rejected
             .clone();
+        // Operator skills take precedence only when they were admitted: an
+        // invalid operator copy leaves the name free for a source.
         let mut taken = skill_dirs(&self.home.join("skills"))
             .into_iter()
+            .filter(|name| {
+                !rejected.iter().any(|rejection| {
+                    rejection.source.is_none()
+                        && rejection.skill == *name
+                        && rejection.reason != "active_skill_collision"
+                })
+            })
             .collect::<std::collections::BTreeSet<_>>();
         self.prefs()
             .sources
@@ -691,11 +713,12 @@ impl Runtime {
 
     /// Point the skill registry at the current checkouts and rescan.
     /// Serialized, so a slower call never installs roots older than a faster one.
-    async fn republish(&self) {
+    /// Returns `false` when the registry refused the new skill set.
+    async fn republish(&self) -> bool {
         let _held = self.publish.lock().await;
         let roots = cached_roots(&self.home, &self.prefs());
         first_party_generation_manager().set_source_roots(roots);
-        super::watch::rescan(self.on_change.as_ref()).await;
+        super::watch::rescan(self.on_change.as_ref()).await
     }
 
     /// Sync one source now, publish any change, and record the outcome.
@@ -710,17 +733,44 @@ impl Runtime {
             state.syncing = true;
             state.last_attempt_at = Some(now());
         });
-        let result = sync_source(&self.home, &source).await;
+        let mut result = sync_source(&self.home, &source).await;
+        if let Ok(SyncOutcome::Updated { commit, previous }) = &result
+            && !self.republish().await
+        {
+            // The registry refused the new skill set (for example, it breaks a
+            // size limit) and kept the previous skills live. Point `current`
+            // back at the checkout that is still served, so a restart serves
+            // it too, and report the refusal.
+            let layout = Layout::new(&self.home, name);
+            let restored = match previous {
+                Some(previous) => write_current(&layout, previous).await,
+                None => tokio::fs::remove_file(layout.current())
+                    .await
+                    .map_err(|error| error.to_string()),
+            };
+            if let Err(error) = restored {
+                tracing::warn!(
+                    subsystem = "skills",
+                    action = "skills.git_sync",
+                    source = %name,
+                    error = %error,
+                    "could not restore the previous skill source checkout"
+                );
+            }
+            let _published = self.republish().await;
+            result = Err(format!(
+                "commit {commit} was fetched but its skills were not published (a skill limit was exceeded); the previous skills stay live"
+            ));
+        }
         match &result {
-            Ok(SyncOutcome::Updated { commit }) => {
+            Ok(SyncOutcome::Updated { commit, .. }) => {
                 tracing::info!(
                     subsystem = "skills",
                     action = "skills.git_sync",
                     source = %name,
                     commit = %commit,
-                    "fetched a new commit of a git skill source"
+                    "published a new commit of a git skill source"
                 );
-                self.republish().await;
             }
             Ok(SyncOutcome::Unchanged) => {
                 tracing::debug!(
@@ -1062,7 +1112,7 @@ mod tests {
         );
         run(remote.path(), &["add", "-A"]);
         run(remote.path(), &["commit", "--quiet", "-m", "two"]);
-        let SyncOutcome::Updated { commit } = sync_source(home.path(), &source).await.unwrap()
+        let SyncOutcome::Updated { commit, .. } = sync_source(home.path(), &source).await.unwrap()
         else {
             panic!("a new commit is fetched");
         };

@@ -35,7 +35,9 @@ pub(crate) fn spawn(on_change: impl Fn() + Send + Sync + 'static) {
         root,
         Box::new(move || {
             let on_change = Arc::clone(&on_change);
-            Box::pin(async move { rescan(on_change.as_ref()).await })
+            Box::pin(async move {
+                let _admitted = rescan(on_change.as_ref()).await;
+            })
         }),
     );
 }
@@ -57,7 +59,9 @@ fn event_roots(home: &Path, root: &Path) -> Vec<PathBuf> {
 }
 
 /// Rescan off the async runtime and report what changed.
-pub(super) async fn rescan(on_change: &(dyn Fn() + Send + Sync)) {
+/// Rescan and publish. Returns `false` when the new skill set was refused
+/// and the previous one stays live.
+pub(super) async fn rescan(on_change: &(dyn Fn() + Send + Sync)) -> bool {
     let outcome =
         tokio::task::spawn_blocking(|| first_party_generation_manager().rescan_local_skills())
             .await;
@@ -71,6 +75,7 @@ pub(super) async fn rescan(on_change: &(dyn Fn() + Send + Sync)) {
                 "skills directory changed; published the new skill set"
             );
             on_change();
+            true
         }
         Ok(LocalRescanOutcome::Unchanged) => {
             tracing::debug!(
@@ -78,6 +83,7 @@ pub(super) async fn rescan(on_change: &(dyn Fn() + Send + Sync)) {
                 action = "skills.watch",
                 "skills directory event left the skill set unchanged"
             );
+            true
         }
         Ok(LocalRescanOutcome::Rejected(reason)) => {
             tracing::warn!(
@@ -86,6 +92,7 @@ pub(super) async fn rescan(on_change: &(dyn Fn() + Send + Sync)) {
                 reason = ?reason,
                 "skills directory change was not applied; the previous skills stay live"
             );
+            false
         }
         Err(error) => {
             tracing::warn!(
@@ -94,6 +101,7 @@ pub(super) async fn rescan(on_change: &(dyn Fn() + Send + Sync)) {
                 error = %error,
                 "skills directory rescan failed"
             );
+            false
         }
     }
 }
