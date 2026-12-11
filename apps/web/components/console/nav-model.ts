@@ -105,6 +105,7 @@ const CONSOLE_SPACE_SOURCE: ConsoleSpaceSource[] = [
     alsoResolves: ['/gateway'],
     items: [
       { id: 'Servers', label: 'Servers', href: '/gateways', icon: Server, capability: 'scope.manage', tooltipDetail: 'upstream MCP servers' },
+      { id: 'GatewaySkills', label: 'Skills', href: '/skill-sources', icon: Brain, capability: 'platform.manage', tooltipDetail: 'skills synced from git repositories' },
       { id: 'Imports', label: 'Import queue', href: '/imports', icon: Download, capability: 'platform.manage', tooltipDetail: 'servers found in local MCP configs' },
       { id: 'Browsers', label: 'Browsers', href: '/browsers', icon: MonitorSmartphone, capability: 'platform.manage', tooltipDetail: 'paired WebMCP browser bridges' },
       { id: 'Clients', label: 'Clients', href: '/clients', icon: Plug, capability: 'platform.manage', tooltipDetail: 'MCP clients connected to this gateway' },

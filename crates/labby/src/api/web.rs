@@ -120,6 +120,7 @@ fn is_web_navigation(path: &str) -> bool {
         "/requests",
         "/routes",
         "/settings",
+        "/skill-sources",
         "/skills",
         "/snippets",
         "/sources",
