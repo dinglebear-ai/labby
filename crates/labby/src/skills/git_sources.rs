@@ -26,10 +26,13 @@
 //! agent). Git never prompts, never runs hooks, and never uses the `ext`
 //! remote helper. Logged errors have userinfo stripped from URLs.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
+
+use serde::Serialize;
 
 use crate::config::skill_sources::{GitSkillSourceConfig, SkillsPreferences};
 
@@ -251,12 +254,14 @@ async fn sync_source(home: &Path, source: &GitSkillSourceConfig) -> Result<SyncO
         os(&wanted),
     ])
     .await?;
+    // `^{commit}` is git revision syntax, not a format argument.
+    let peel = concat!("FETCH_HEAD^", "{commit}");
     let commit = git(&[
         &git_dir,
         os(&"rev-parse"),
         os(&"--verify"),
         os(&"--end-of-options"),
-        os(&"FETCH_HEAD^{commit}"),
+        os(&peel),
     ])
     .await?;
     if commit.len() < 40 || !commit.bytes().all(|b| b.is_ascii_hexdigit()) {
@@ -377,6 +382,326 @@ fn prune_unconfigured(home: &Path, prefs: &SkillsPreferences) {
     }
 }
 
+/// Live sync state of one source, as reported to operators.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub(crate) struct SourceStatus {
+    pub(crate) name: String,
+    /// The configured url with any `user:password@` removed.
+    pub(crate) url: String,
+    #[serde(rename = "ref", skip_serializing_if = "Option::is_none")]
+    pub(crate) git_ref: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) path: Option<String>,
+    pub(crate) interval_secs: u64,
+    /// Commit being served, if any.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) commit: Option<String>,
+    /// Skill folders in the served checkout.
+    pub(crate) skills: Vec<String>,
+    pub(crate) syncing: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) last_attempt_at: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) last_success_at: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) last_error: Option<String>,
+}
+
+/// Times and errors of the most recent syncs, by source name.
+#[derive(Debug, Default, Clone)]
+struct SyncState {
+    syncing: bool,
+    last_attempt_at: Option<String>,
+    last_success_at: Option<String>,
+    last_error: Option<String>,
+}
+
+/// One running source: its configuration, sync loop, and sync gate.
+struct Running {
+    config: GitSkillSourceConfig,
+    task: tokio::task::JoinHandle<()>,
+    /// One sync at a time, whether scheduled or requested.
+    gate: Arc<tokio::sync::Mutex<()>>,
+}
+
+/// Process-wide sync runtime, set once at startup.
+struct Runtime {
+    home: PathBuf,
+    on_change: Arc<dyn Fn() + Send + Sync>,
+    /// Configured sources in precedence order, with their loops.
+    sources: Mutex<Vec<Running>>,
+    state: Mutex<BTreeMap<String, SyncState>>,
+}
+
+static RUNTIME: OnceLock<Runtime> = OnceLock::new();
+
+fn now() -> String {
+    jiff::Timestamp::now().to_string()
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+impl Runtime {
+    fn update(&self, name: &str, apply: impl FnOnce(&mut SyncState)) {
+        apply(lock(&self.state).entry(name.to_string()).or_default());
+    }
+
+    fn prefs(&self) -> SkillsPreferences {
+        SkillsPreferences {
+            sources: lock(&self.sources)
+                .iter()
+                .map(|running| running.config.clone())
+                .collect(),
+        }
+    }
+
+    fn lookup(&self, name: &str) -> Option<(GitSkillSourceConfig, Arc<tokio::sync::Mutex<()>>)> {
+        lock(&self.sources)
+            .iter()
+            .find(|running| running.config.name == name)
+            .map(|running| (running.config.clone(), Arc::clone(&running.gate)))
+    }
+
+    fn status(&self, source: &GitSkillSourceConfig) -> SourceStatus {
+        let state = lock(&self.state)
+            .get(&source.name)
+            .cloned()
+            .unwrap_or_default();
+        let commit = read_current(&Layout::new(&self.home, &source.name))
+            .filter(|current| {
+                current.url == source.url.trim() && current.git_ref == ref_key(source)
+            })
+            .map(|current| current.commit);
+        SourceStatus {
+            name: source.name.clone(),
+            url: redact(source.url.trim()),
+            git_ref: source.git_ref.clone(),
+            path: source.path.clone(),
+            interval_secs: source.interval_secs(),
+            commit,
+            skills: cached_root(&self.home, source)
+                .map(|root| skill_dirs(&root.path))
+                .unwrap_or_default(),
+            syncing: state.syncing,
+            last_attempt_at: state.last_attempt_at,
+            last_success_at: state.last_success_at,
+            last_error: state.last_error,
+        }
+    }
+
+    /// Point the skill registry at the current checkouts and rescan.
+    async fn republish(&self) {
+        let roots = cached_roots(&self.home, &self.prefs());
+        first_party_generation_manager().set_source_roots(roots);
+        super::watch::rescan(self.on_change.as_ref()).await;
+    }
+
+    /// Sync one source now, publish any change, and record the outcome.
+    /// Returns `None` when the source was removed meanwhile.
+    async fn sync(&self, name: &str) -> Option<Result<SyncOutcome, String>> {
+        let (_, gate) = self.lookup(name)?;
+        let _held = gate.lock().await;
+        // Re-read under the gate: the source may have been edited meanwhile.
+        let (source, _) = self.lookup(name)?;
+        self.update(name, |state| {
+            state.syncing = true;
+            state.last_attempt_at = Some(now());
+        });
+        let result = sync_source(&self.home, &source).await;
+        match &result {
+            Ok(SyncOutcome::Updated { commit }) => {
+                tracing::info!(
+                    subsystem = "skills",
+                    action = "skills.git_sync",
+                    source = %name,
+                    commit = %commit,
+                    "fetched a new commit of a git skill source"
+                );
+                self.republish().await;
+            }
+            Ok(SyncOutcome::Unchanged) => {
+                tracing::debug!(
+                    subsystem = "skills",
+                    action = "skills.git_sync",
+                    source = %name,
+                    "git skill source is up to date"
+                );
+            }
+            Err(error) => {
+                tracing::warn!(
+                    subsystem = "skills",
+                    action = "skills.git_sync",
+                    source = %name,
+                    error = %error,
+                    "git skill source sync failed; its last fetched skills stay live"
+                );
+            }
+        }
+        self.update(name, |state| {
+            state.syncing = false;
+            match &result {
+                Ok(_) => {
+                    state.last_success_at = state.last_attempt_at.clone();
+                    state.last_error = None;
+                }
+                Err(error) => state.last_error = Some(error.clone()),
+            }
+        });
+        Some(result)
+    }
+
+    /// Start the sync loop of one source.
+    fn start(&'static self, config: GitSkillSourceConfig) -> Running {
+        let name = config.name.clone();
+        let interval = Duration::from_secs(config.interval_secs());
+        tracing::info!(
+            subsystem = "skills",
+            action = "skills.git_sync",
+            source = %name,
+            interval_secs = interval.as_secs(),
+            "keeping a git skill source in sync"
+        );
+        let task = tokio::spawn(async move {
+            loop {
+                if self.sync(&name).await.is_none() {
+                    return;
+                }
+                tokio::time::sleep(interval).await;
+            }
+        });
+        Running {
+            config,
+            task,
+            gate: Arc::default(),
+        }
+    }
+
+    /// Make the running sources match `prefs`: stop removed or edited ones,
+    /// start new or edited ones, and keep unchanged ones running.
+    fn apply(&'static self, prefs: &SkillsPreferences) -> bool {
+        let mut sources = lock(&self.sources);
+        let current = sources
+            .iter()
+            .map(|running| running.config.clone())
+            .collect::<Vec<_>>();
+        if current == prefs.sources {
+            return false;
+        }
+        let mut previous = std::mem::take(&mut *sources)
+            .into_iter()
+            .map(|running| (running.config.name.clone(), running))
+            .collect::<BTreeMap<_, _>>();
+        for config in &prefs.sources {
+            match previous.remove(&config.name) {
+                Some(running) if running.config == *config => sources.push(running),
+                Some(running) => {
+                    running.task.abort();
+                    sources.push(self.start(config.clone()));
+                }
+                None => sources.push(self.start(config.clone())),
+            }
+        }
+        drop(sources);
+        let mut state = lock(&self.state);
+        for (name, running) in previous {
+            running.task.abort();
+            state.remove(&name);
+        }
+        true
+    }
+}
+
+/// Names of skill folders directly under `root`.
+fn skill_dirs(root: &Path) -> Vec<String> {
+    let Ok(entries) = std::fs::read_dir(root) else {
+        return Vec::new();
+    };
+    let mut names = entries
+        .flatten()
+        .filter(|entry| {
+            std::fs::symlink_metadata(entry.path().join("SKILL.md")).is_ok_and(|m| m.is_file())
+        })
+        .filter_map(|entry| entry.file_name().to_str().map(str::to_string))
+        .filter(|name| !name.starts_with('.'))
+        .collect::<Vec<_>>();
+    names.sort();
+    names
+}
+
+/// Status of every configured git skill source, in configured order.
+pub(crate) fn statuses() -> Vec<SourceStatus> {
+    RUNTIME.get().map_or_else(Vec::new, |runtime| {
+        runtime
+            .prefs()
+            .sources
+            .iter()
+            .map(|source| runtime.status(source))
+            .collect()
+    })
+}
+
+/// Why an on-demand sync could not run.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum SyncRequestError {
+    /// No `[[skills.sources]]` entry has this name.
+    UnknownSource(String),
+    /// Git skill sources are not running in this process.
+    NotRunning,
+}
+
+/// Fetch one source, or every source, right now and return the new status.
+/// A failed fetch is reported in the status, not as an error.
+pub(crate) async fn sync_now(name: Option<&str>) -> Result<Vec<SourceStatus>, SyncRequestError> {
+    let runtime = RUNTIME.get().ok_or(SyncRequestError::NotRunning)?;
+    let selected = runtime
+        .prefs()
+        .sources
+        .into_iter()
+        .filter(|source| name.is_none_or(|name| source.name == name))
+        .collect::<Vec<_>>();
+    if let Some(name) = name
+        && selected.is_empty()
+    {
+        return Err(SyncRequestError::UnknownSource(name.to_string()));
+    }
+    for source in &selected {
+        let _reported = runtime.sync(&source.name).await;
+    }
+    Ok(selected
+        .iter()
+        .filter_map(|source| runtime.lookup(&source.name))
+        .map(|(source, _)| runtime.status(&source))
+        .collect())
+}
+
+/// Apply a new `[skills]` configuration to the running process: start added
+/// sources, stop removed ones, drop their caches, and republish. A no-op
+/// when the sources did not change or sync is not running.
+pub(crate) fn reconfigure(prefs: &SkillsPreferences) {
+    let Some(runtime) = RUNTIME.get() else {
+        return;
+    };
+    if !runtime.apply(prefs) {
+        return;
+    }
+    tracing::info!(
+        subsystem = "skills",
+        action = "skills.git_sync",
+        sources = prefs.sources.len(),
+        "applied a new set of git skill sources"
+    );
+    let home = runtime.home.clone();
+    let prefs = prefs.clone();
+    tokio::spawn(async move {
+        let _pruned = tokio::task::spawn_blocking(move || prune_unconfigured(&home, &prefs)).await;
+        runtime.republish().await;
+    });
+}
+
 /// Serve every source's cached checkout now, then keep each source in sync.
 ///
 /// Call once at startup, after the skill generation manager exists and before
@@ -384,67 +709,26 @@ fn prune_unconfigured(home: &Path, prefs: &SkillsPreferences) {
 pub(crate) fn spawn(prefs: &SkillsPreferences, on_change: impl Fn() + Send + Sync + 'static) {
     let home = labby_runtime::lab_home();
     prune_unconfigured(&home, prefs);
-    if prefs.sources.is_empty() {
-        return;
-    }
     let manager = first_party_generation_manager();
     if manager.set_source_roots(cached_roots(&home, prefs)) {
         // Startup: nobody is connected yet, so there is nobody to notify.
-        let _ = manager.rescan_local_skills();
+        let _outcome = manager.rescan_local_skills();
     }
-    let prefs = Arc::new(prefs.clone());
-    let home = Arc::new(home);
-    let on_change: Arc<dyn Fn() + Send + Sync> = Arc::new(on_change);
-    for index in 0..prefs.sources.len() {
-        let prefs = Arc::clone(&prefs);
-        let home = Arc::clone(&home);
-        let on_change = Arc::clone(&on_change);
-        tokio::spawn(async move {
-            let source = &prefs.sources[index];
-            let interval = Duration::from_secs(source.interval_secs());
-            tracing::info!(
-                subsystem = "skills",
-                action = "skills.git_sync",
-                source = %source.name,
-                interval_secs = interval.as_secs(),
-                "keeping a git skill source in sync"
-            );
-            loop {
-                match sync_source(&home, source).await {
-                    Ok(SyncOutcome::Updated { commit }) => {
-                        tracing::info!(
-                            subsystem = "skills",
-                            action = "skills.git_sync",
-                            source = %source.name,
-                            commit = %commit,
-                            "fetched a new commit of a git skill source"
-                        );
-                        let roots = cached_roots(&home, &prefs);
-                        first_party_generation_manager().set_source_roots(roots);
-                        super::watch::rescan(on_change.as_ref()).await;
-                    }
-                    Ok(SyncOutcome::Unchanged) => {
-                        tracing::debug!(
-                            subsystem = "skills",
-                            action = "skills.git_sync",
-                            source = %source.name,
-                            "git skill source is up to date"
-                        );
-                    }
-                    Err(error) => {
-                        tracing::warn!(
-                            subsystem = "skills",
-                            action = "skills.git_sync",
-                            source = %source.name,
-                            error = %error,
-                            "git skill source sync failed; its last fetched skills stay live"
-                        );
-                    }
-                }
-                tokio::time::sleep(interval).await;
-            }
-        });
+    let runtime = Runtime {
+        home,
+        on_change: Arc::new(on_change),
+        sources: Mutex::new(Vec::new()),
+        state: Mutex::new(BTreeMap::new()),
+    };
+    if RUNTIME.set(runtime).is_err() {
+        tracing::warn!(
+            subsystem = "skills",
+            action = "skills.git_sync",
+            "git skill sources were already started"
+        );
+        return;
     }
+    RUNTIME.get().expect("set above").apply(prefs);
 }
 
 #[cfg(all(test, unix))]
@@ -513,7 +797,7 @@ mod tests {
         let prefs = SkillsPreferences {
             sources: vec![source.clone()],
         };
-        assert!(cached_roots(home.path(), &prefs).is_empty());
+        assert_eq!(cached_roots(home.path(), &prefs), Vec::<SkillRoot>::new());
 
         let first = sync_source(home.path(), &source).await.unwrap();
         assert!(matches!(first, SyncOutcome::Updated { .. }));

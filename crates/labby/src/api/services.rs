@@ -89,6 +89,8 @@ pub mod remote_control;
 pub mod server_logs;
 pub mod setup;
 #[cfg(feature = "skills")]
+pub mod skill_sources;
+#[cfg(feature = "skills")]
 pub mod skills;
 #[cfg(feature = "gateway")]
 pub mod snippets;

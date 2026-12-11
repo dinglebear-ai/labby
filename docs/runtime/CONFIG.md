@@ -208,8 +208,14 @@ Credentials come from the host's git setup, such as a credential helper or SSH
 agent; never put a token in `url`. Git never prompts, runs no hooks, and may not
 use the `ext::` remote helper. A failed fetch logs a warning and keeps the last
 fetched commit live, and a restart serves the cached commit before the first
-fetch, so a git host outage never removes skills. Removing a source deletes its
-cache at the next start. Changes to `[skills]` apply after a restart.
+fetch, so a git host outage never removes skills. Saved edits to
+`[[skills.sources]]` apply without a restart: added sources start syncing and
+removed ones stop being served and lose their cache.
+
+Admins can also manage sources through the `skill_sources` service (MCP tool,
+`POST /v1/skill_sources`): `skill_sources.list` reports each source's commit,
+skills, and last sync result; `skill_sources.sync` fetches now;
+`skill_sources.add` and `skill_sources.remove` edit `config.toml` in place.
 
 ## Notification settings
 

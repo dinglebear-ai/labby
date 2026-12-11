@@ -497,6 +497,11 @@ pub fn build_route_descriptors() -> Vec<RouteDescriptor> {
         "/v1/server_logs",
         crate::api::services::server_logs::descriptors(),
     ));
+    #[cfg(feature = "skills")]
+    routes.extend(prefixed(
+        "/v1/skill_sources",
+        crate::api::services::skill_sources::descriptors(),
+    ));
     routes.extend(prefixed(
         "/v1/notifications",
         crate::api::services::notifications::descriptors(),

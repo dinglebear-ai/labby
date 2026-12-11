@@ -268,6 +268,12 @@ This is a global inventory, not the active runtime exposure. `Admin` and `Requir
 | `setup` | `tailcat.configure` | false | false | false |  | `transport` | `-` | `-` | `project_id*: string`<br>`public_resource*: string`<br>`derp_map_url*: string`<br>`node_path*: string`<br>`dry_run: boolean` | `TailcatSetupOutcome` | mcp, api, web |
 | `setup` | `tailcat.enable` | false | false | false |  | `transport` | `-` | `-` | `project_id*: string`<br>`credential_id*: string` | `TailcatEnableOutcome` | mcp, api, web |
 | `setup` | `tailcat.enroll` | false | false | false |  | `transport` | `-` | `-` | `project_id*: string`<br>`idempotency_key*: string` | `TailcatEnrollmentOutcome` | mcp, api, web |
+| `skill_sources` | `help` | false | false | false |  | `transport` | `-` | `-` |  | `Catalog` | mcp, api |
+| `skill_sources` | `schema` | false | false | false |  | `transport` | `-` | `-` | `action*: string` | `Schema` | mcp, api |
+| `skill_sources` | `skill_sources.add` | false | false | true | lab:admin | `transport_admin` | `-` | `-` | `name*: string`<br>`url*: string`<br>`ref: string`<br>`path: string`<br>`interval_secs: integer` | `SkillSourceList` | mcp, api |
+| `skill_sources` | `skill_sources.list` | false | false | true | lab:admin | `transport_admin` | `-` | `-` |  | `SkillSourceList` | mcp, api |
+| `skill_sources` | `skill_sources.remove` | false | true | true | lab:admin | `transport_admin` | `-` | `-` | `name*: string` | `SkillSourceList` | mcp, api |
+| `skill_sources` | `skill_sources.sync` | false | false | true | lab:admin | `transport_admin` | `-` | `-` | `name: string` | `SkillSourceList` | mcp, api |
 | `snippets` | `help` | false | false | false |  | `transport` | `-` | `-` |  | `Catalog` | mcp, api |
 | `snippets` | `schema` | false | false | false |  | `transport` | `-` | `-` | `action*: string` | `Schema` | mcp, api |
 | `snippets` | `snippets.artifact` | false | false | true | lab:admin | `transport_admin` | `-` | `-` | `execution_id*: string`<br>`path*: string` | `SnippetArtifactResponse` | mcp, api |

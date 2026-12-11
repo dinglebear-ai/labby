@@ -515,6 +515,10 @@ fn build_v1_router(
         #[cfg(feature = "skills")]
         {
             v1 = v1.nest("/artifacts", services::skills::routes(state.clone()));
+            v1 = v1.nest(
+                "/skill_sources",
+                services::skill_sources::routes(state.clone()),
+            );
             for service in ["bundles", "jobs", "sources", "uploads"] {
                 if state.enabled_services.contains(service) {
                     v1 = v1.nest(
@@ -1578,7 +1582,9 @@ mod tests {
             "stash" => "/v1/stash/stats".to_string(),
             name @ ("access" | "agents" | "dev_containers" | "projects" | "tasks" | "artifacts"
             | "browser" | "bundles" | "doctor" | "gateway" | "jobs" | "server_logs"
-            | "setup" | "snippets" | "sources" | "uploads") => service_dispatch_path(name),
+            | "setup" | "skill_sources" | "snippets" | "sources" | "uploads") => {
+                service_dispatch_path(name)
+            }
             unknown => panic!(
                 "registered service `{unknown}` has no reviewed HTTP auth probe; add its mounted dispatch route or explicitly classify it as MCP-only"
             ),
