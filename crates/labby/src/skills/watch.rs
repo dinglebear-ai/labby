@@ -57,7 +57,7 @@ fn event_roots(home: &Path, root: &Path) -> Vec<PathBuf> {
 }
 
 /// Rescan off the async runtime and report what changed.
-async fn rescan(on_change: &(dyn Fn() + Send + Sync)) {
+pub(super) async fn rescan(on_change: &(dyn Fn() + Send + Sync)) {
     let outcome =
         tokio::task::spawn_blocking(|| first_party_generation_manager().rescan_local_skills())
             .await;

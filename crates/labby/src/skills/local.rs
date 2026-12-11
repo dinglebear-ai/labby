@@ -394,6 +394,7 @@ pub(crate) fn load_local_skills() -> BTreeMap<String, LocalSkill> {
         .skills
 }
 
+#[cfg(test)]
 pub(crate) fn load_local_skills_bounded(
     root: &Path,
     limits: Option<LocalLoadLimits>,
@@ -401,100 +402,168 @@ pub(crate) fn load_local_skills_bounded(
     load_local_skills_bounded_with_hook(root, limits, &|_| {})
 }
 
+/// One directory scanned for skills, in precedence order.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct SkillRoot {
+    pub(crate) path: PathBuf,
+    /// `None` for the operator directory `$LABBY_HOME/skills`; otherwise the
+    /// name of the git skill source whose checkout this is.
+    pub(crate) source: Option<String>,
+}
+
+impl SkillRoot {
+    pub(crate) fn operator(path: PathBuf) -> Self {
+        Self { path, source: None }
+    }
+}
+
+/// Load skills from several roots. Earlier roots win a name collision: the
+/// operator directory comes first, then git sources in configured order.
+///
+/// Git checkouts are scanned more quietly than the operator directory: a
+/// repository holds more than skills, so hidden directories and directories
+/// without a `SKILL.md` are skipped without a rejection.
+pub(crate) fn load_skill_roots_bounded(
+    roots: &[SkillRoot],
+    limits: Option<LocalLoadLimits>,
+) -> Result<LocalSkillLoad, LocalLoadLimit> {
+    load_skill_roots_with_hook(roots, limits, &|_| {})
+}
+
+#[cfg(test)]
 fn load_local_skills_bounded_with_hook(
     root: &Path,
     limits: Option<LocalLoadLimits>,
     after_stat: &impl Fn(&Path),
 ) -> Result<LocalSkillLoad, LocalLoadLimit> {
-    let entries = match std::fs::read_dir(root) {
-        Ok(entries) => entries,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            return Ok(LocalSkillLoad::default());
-        }
-        Err(error) => {
-            let reason = format!("cannot scan operator skill root: {error}");
-            tracing::warn!(
-                root = %root.display(),
-                reason = %reason,
-                "operator skill root is unavailable"
-            );
-            return Ok(LocalSkillLoad {
-                rejections: vec![LocalSkillRejection {
-                    skill: "<root>".to_string(),
-                    reason,
-                }],
-                ..LocalSkillLoad::default()
-            });
-        }
-    };
+    load_skill_roots_with_hook(
+        &[SkillRoot::operator(root.to_path_buf())],
+        limits,
+        after_stat,
+    )
+}
 
+fn load_skill_roots_with_hook(
+    roots: &[SkillRoot],
+    limits: Option<LocalLoadLimits>,
+    after_stat: &impl Fn(&Path),
+) -> Result<LocalSkillLoad, LocalLoadLimit> {
     let mut loaded = LocalSkillLoad::default();
-    let mut paths = Vec::new();
-    for entry in entries {
-        match entry {
-            Ok(entry) => paths.push(entry.path()),
-            Err(error) => loaded.rejections.push(LocalSkillRejection {
-                skill: "<directory-entry>".to_string(),
-                reason: format!("cannot inspect operator skill entry: {error}"),
-            }),
-        }
-    }
-    paths.sort();
     let mut local_bytes = 0;
     let mut local_resources = 0;
-    for path in paths {
-        let metadata = match std::fs::symlink_metadata(&path) {
-            Ok(metadata) => metadata,
+    for skill_root in roots {
+        let root = skill_root.path.as_path();
+        let source = skill_root.source.as_deref();
+        let before = loaded.skills.len();
+        let entries = match std::fs::read_dir(root) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
             Err(error) => {
+                let reason = format!("cannot scan operator skill root: {error}");
+                tracing::warn!(
+                    root = %root.display(),
+                    reason = %reason,
+                    "operator skill root is unavailable"
+                );
                 loaded.rejections.push(LocalSkillRejection {
-                    skill: path
-                        .file_name()
-                        .and_then(|name| name.to_str())
-                        .unwrap_or("<invalid-name>")
-                        .to_string(),
-                    reason: format!("cannot inspect operator skill path: {error}"),
+                    skill: source.map_or_else(|| "<root>".to_string(), |s| format!("<source:{s}>")),
+                    reason,
                 });
                 continue;
             }
         };
-        if !metadata.is_dir() || metadata.file_type().is_symlink() {
-            continue;
+
+        let mut paths = Vec::new();
+        for entry in entries {
+            match entry {
+                Ok(entry) => paths.push(entry.path()),
+                Err(error) => loaded.rejections.push(LocalSkillRejection {
+                    skill: "<directory-entry>".to_string(),
+                    reason: format!("cannot inspect operator skill entry: {error}"),
+                }),
+            }
         }
-        let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
-            continue;
-        };
-        loaded.counters.directories_scanned += 1;
-        let admission =
-            limits.map(|limits| (limits, loaded.skills.len(), local_bytes, local_resources));
-        match load_skill(name, &path, &mut loaded.counters, admission, after_stat) {
-            Ok(skill) => {
-                local_bytes += skill.byte_len();
-                local_resources += skill.resource_len();
-                loaded.skills.insert(name.to_string(), skill);
+        paths.sort();
+        for path in paths {
+            let metadata = match std::fs::symlink_metadata(&path) {
+                Ok(metadata) => metadata,
+                Err(error) => {
+                    loaded.rejections.push(LocalSkillRejection {
+                        skill: path
+                            .file_name()
+                            .and_then(|name| name.to_str())
+                            .unwrap_or("<invalid-name>")
+                            .to_string(),
+                        reason: format!("cannot inspect operator skill path: {error}"),
+                    });
+                    continue;
+                }
+            };
+            if !metadata.is_dir() || metadata.file_type().is_symlink() {
+                continue;
             }
-            Err(SkillLoadError::Limit(mut limit)) => {
-                limit.counters = loaded.counters;
-                return Err(limit);
+            let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
+                continue;
+            };
+            if source.is_some()
+                && (name.starts_with('.')
+                    || !std::fs::symlink_metadata(path.join("SKILL.md"))
+                        .is_ok_and(|meta| meta.is_file()))
+            {
+                // Not a skill: a repository's docs, sources, or `.git`.
+                continue;
             }
-            Err(SkillLoadError::Invalid(reason)) => {
+            if loaded.skills.contains_key(name) {
+                let reason = format!(
+                    "a skill named {name} is already provided by an earlier skill root; keeping that one"
+                );
                 tracing::warn!(
                     skill = %name,
-                    reason = %reason,
-                    "skipping an operator skill under $LABBY_HOME/skills"
+                    source = source.unwrap_or("operator"),
+                    "{reason}"
                 );
                 loaded.rejections.push(LocalSkillRejection {
                     skill: name.to_string(),
                     reason,
                 });
+                continue;
+            }
+            loaded.counters.directories_scanned += 1;
+            let admission =
+                limits.map(|limits| (limits, loaded.skills.len(), local_bytes, local_resources));
+            match load_skill(name, &path, &mut loaded.counters, admission, after_stat) {
+                Ok(skill) => {
+                    local_bytes += skill.byte_len();
+                    local_resources += skill.resource_len();
+                    loaded.skills.insert(name.to_string(), skill);
+                }
+                Err(SkillLoadError::Limit(mut limit)) => {
+                    limit.counters = loaded.counters;
+                    return Err(limit);
+                }
+                Err(SkillLoadError::Invalid(reason)) => {
+                    tracing::warn!(
+                        skill = %name,
+                        source = source.unwrap_or("operator"),
+                        reason = %reason,
+                        "skipping a skill that could not be loaded"
+                    );
+                    loaded.rejections.push(LocalSkillRejection {
+                        skill: name.to_string(),
+                        reason,
+                    });
+                }
             }
         }
-    }
-    if !loaded.skills.is_empty() {
-        tracing::info!(
-            count = loaded.skills.len(),
-            root = %root.display(),
-            "loaded operator-provided skills"
-        );
+        let added = loaded.skills.len() - before;
+        if added > 0 {
+            tracing::info!(
+                count = added,
+                root = %root.display(),
+                source = source.unwrap_or("operator"),
+                "loaded operator-provided skills"
+            );
+        }
     }
     Ok(loaded)
 }

@@ -849,13 +849,18 @@ async fn run_server(
         // without a restart. Their manifests are listed as resources, so
         // subscribed clients get `resources/list_changed`.
         let peers = notifier.peers.clone();
-        crate::skills::watch::spawn(move || {
+        let notify_skills = Arc::new(move || {
             crate::mcp::catalog_coalesce::schedule_catalog_notification(
                 &peers,
                 crate::mcp::catalog_notifications::CatalogNotificationChanges::skills_resources(),
                 labby_runtime::catalog_notify::SOURCE_SKILLS_DIRECTORY,
             );
         });
+        // Skills from `[[skills.sources]]` git repositories: serve the cached
+        // checkouts now, then fetch on each source's interval.
+        let on_source_change = Arc::clone(&notify_skills);
+        crate::skills::git_sources::spawn(&config.skills, move || on_source_change());
+        crate::skills::watch::spawn(move || notify_skills());
     }
     config
         .depot
