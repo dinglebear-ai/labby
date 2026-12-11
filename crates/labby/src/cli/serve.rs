@@ -834,7 +834,10 @@ async fn run_server(
             bootstrap_skill_library(config)
         });
     #[cfg(feature = "skills")]
-    if skill_library_runtime.is_none() && registry.service("skills").is_some() {
+    let skills_selected =
+        registry.service("skills").is_some() || registry.service("skill_sources").is_some();
+    #[cfg(feature = "skills")]
+    if skill_library_runtime.is_none() && skills_selected {
         // Skills can be enabled without Artifact services. Scan the configured
         // directory before accepting requests in that configuration too.
         crate::skills::registry::first_party_generation_manager();
@@ -844,7 +847,7 @@ async fn run_server(
         crate::dispatch::skill_library::follow_reconciler::start(&access_runtime, runtime);
     }
     #[cfg(feature = "skills")]
-    if skill_library_runtime.is_some() || registry.service("skills").is_some() {
+    if skill_library_runtime.is_some() || skills_selected {
         // Skills saved, edited, or removed under `$LABBY_HOME/skills` go live
         // without a restart. Their manifests are listed as resources, so
         // subscribed clients get `resources/list_changed`.

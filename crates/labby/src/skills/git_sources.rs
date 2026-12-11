@@ -299,6 +299,15 @@ async fn sync_source(home: &Path, source: &GitSkillSourceConfig) -> Result<SyncO
         return Ok(SyncOutcome::Unchanged);
     }
 
+    // An empty tree has nothing to extract, and `checkout -- .` refuses it.
+    let empty = git(&[&git_dir, os(&"ls-tree"), os(&commit)])
+        .await?
+        .is_empty();
+    if !checkout.is_dir() && empty {
+        tokio::fs::create_dir_all(&checkout)
+            .await
+            .map_err(|error| format!("cannot create a checkout: {error}"))?;
+    }
     if !checkout.is_dir() {
         let staging = layout
             .checkouts()
@@ -370,35 +379,46 @@ async fn prune_checkouts(layout: &Layout, live: &str, previous: Option<&str>) {
     }
 }
 
-/// Remove caches of sources no longer configured. Only directories that look
-/// like a source cache are touched.
-fn prune_unconfigured(home: &Path, prefs: &SkillsPreferences) {
+/// Names of directories under the sources cache that look like a source cache.
+fn cache_names(home: &Path) -> Vec<String> {
     let Ok(entries) = std::fs::read_dir(home.join(SOURCES_DIR)) else {
-        return;
+        return Vec::new();
     };
-    for entry in entries.flatten() {
-        let name = entry.file_name();
-        let Some(name) = name.to_str() else { continue };
-        if prefs.sources.iter().any(|source| source.name == name) {
-            continue;
-        }
-        let path = entry.path();
-        if path.join("repo.git").is_dir() || path.join("checkouts").is_dir() {
-            match std::fs::remove_dir_all(&path) {
-                Ok(()) => tracing::info!(
-                    subsystem = "skills",
-                    action = "skills.git_sync",
-                    source = %name,
-                    "removed the cache of a skill source that is no longer configured"
-                ),
-                Err(error) => tracing::warn!(
-                    subsystem = "skills",
-                    action = "skills.git_sync",
-                    source = %name,
-                    error = %error,
-                    "could not remove the cache of an unconfigured skill source"
-                ),
-            }
+    entries
+        .flatten()
+        .filter(|entry| {
+            let path = entry.path();
+            path.join("repo.git").is_dir() || path.join("checkouts").is_dir()
+        })
+        .filter_map(|entry| entry.file_name().to_str().map(str::to_string))
+        .collect()
+}
+
+/// Remove one source's cache.
+fn remove_cache(home: &Path, name: &str) {
+    match std::fs::remove_dir_all(home.join(SOURCES_DIR).join(name)) {
+        Ok(()) => tracing::info!(
+            subsystem = "skills",
+            action = "skills.git_sync",
+            source = %name,
+            "removed the cache of a skill source that is no longer configured"
+        ),
+        Err(error) => tracing::warn!(
+            subsystem = "skills",
+            action = "skills.git_sync",
+            source = %name,
+            error = %error,
+            "could not remove the cache of an unconfigured skill source"
+        ),
+    }
+}
+
+/// Remove caches of sources no longer configured. Only directories that look
+/// like a source cache are touched. Used at startup, before any sync runs.
+fn prune_unconfigured(home: &Path, prefs: &SkillsPreferences) {
+    for name in cache_names(home) {
+        if !prefs.sources.iter().any(|source| source.name == name) {
+            remove_cache(home, &name);
         }
     }
 }
@@ -572,6 +592,8 @@ struct Runtime {
     /// the old configuration finishes before the new one starts writing the
     /// same cache.
     gates: Mutex<BTreeMap<String, Arc<tokio::sync::Mutex<()>>>>,
+    /// Serializes collecting and installing source roots across sources.
+    publish: tokio::sync::Mutex<()>,
 }
 
 static RUNTIME: OnceLock<Runtime> = OnceLock::new();
@@ -659,7 +681,9 @@ impl Runtime {
     }
 
     /// Point the skill registry at the current checkouts and rescan.
+    /// Serialized, so a slower call never installs roots older than a faster one.
     async fn republish(&self) {
+        let _held = self.publish.lock().await;
         let roots = cached_roots(&self.home, &self.prefs());
         first_party_generation_manager().set_source_roots(roots);
         super::watch::rescan(self.on_change.as_ref()).await;
@@ -718,6 +742,24 @@ impl Runtime {
             }
         });
         Some(result)
+    }
+
+    /// Remove caches of sources that are not configured now. Each removal
+    /// holds that name's sync gate and re-checks the live configuration, so a
+    /// source added again meanwhile keeps its cache.
+    async fn prune_removed(&self) {
+        for name in cache_names(&self.home) {
+            if self.lookup(&name).is_some() {
+                continue;
+            }
+            let gate = self.gate(&name);
+            let _held = gate.lock().await;
+            if self.lookup(&name).is_some() {
+                continue;
+            }
+            let home = self.home.clone();
+            let _removed = tokio::task::spawn_blocking(move || remove_cache(&home, &name)).await;
+        }
     }
 
     /// Start the sync loop of one source.
@@ -784,6 +826,9 @@ fn skill_dirs(root: &Path) -> Vec<String> {
     };
     let mut names = entries
         .flatten()
+        // The folder itself must be a real directory: a symlinked folder could
+        // point outside the checkout, and `join` would follow it.
+        .filter(|entry| real_dir(&entry.path()))
         .filter(|entry| {
             std::fs::symlink_metadata(entry.path().join("SKILL.md")).is_ok_and(|m| m.is_file())
         })
@@ -885,10 +930,8 @@ pub(crate) fn reconfigure(prefs: &SkillsPreferences) {
         sources = prefs.sources.len(),
         "applied a new set of git skill sources"
     );
-    let home = runtime.home.clone();
-    let prefs = prefs.clone();
     tokio::spawn(async move {
-        let _pruned = tokio::task::spawn_blocking(move || prune_unconfigured(&home, &prefs)).await;
+        runtime.prune_removed().await;
         runtime.republish().await;
     });
 }
@@ -911,6 +954,7 @@ pub(crate) fn spawn(prefs: &SkillsPreferences, on_change: impl Fn() + Send + Syn
         sources: Mutex::new(Vec::new()),
         state: Mutex::new(BTreeMap::new()),
         gates: Mutex::new(BTreeMap::new()),
+        publish: tokio::sync::Mutex::new(()),
     };
     if RUNTIME.set(runtime).is_err() {
         tracing::warn!(
@@ -1122,6 +1166,34 @@ mod tests {
             Some("operator")
         );
         assert_eq!(loaded.rejections.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn deleting_every_file_upstream_publishes_an_empty_checkout() {
+        let remote = upstream();
+        let home = tempfile::tempdir().unwrap();
+        let source = source(remote.path());
+        sync_source(home.path(), &source).await.unwrap();
+        run(remote.path(), &["rm", "-r", "--quiet", "."]);
+        run(remote.path(), &["commit", "--quiet", "-m", "empty"]);
+        let outcome = sync_source(home.path(), &source).await.unwrap();
+        assert!(matches!(outcome, SyncOutcome::Updated { .. }));
+        let root = cached_root(home.path(), &source).expect("an empty live checkout");
+        assert_eq!(names(&root), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_symlinked_skill_folder_is_not_listed() {
+        let outside = tempfile::tempdir().unwrap();
+        write(
+            &outside.path().join("private/SKILL.md"),
+            &skill_md("private", "host file"),
+        );
+        let root = tempfile::tempdir().unwrap();
+        write(&root.path().join("real/SKILL.md"), &skill_md("real", "ok"));
+        std::os::unix::fs::symlink(outside.path().join("private"), root.path().join("leak"))
+            .unwrap();
+        assert_eq!(skill_dirs(root.path()), vec!["real".to_string()]);
     }
 
     #[tokio::test]
