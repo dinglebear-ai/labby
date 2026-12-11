@@ -487,6 +487,7 @@ fn skill_description(dir: &Path) -> Option<String> {
 /// Skills in one root, marked against names earlier roots already serve and
 /// the current generation's rejections. Adds the served names to `taken`.
 fn source_skills(
+    source: &str,
     root: &Path,
     taken: &mut std::collections::BTreeSet<String>,
     rejected: &[super::local::LocalSkillRejection],
@@ -498,7 +499,15 @@ fn source_skills(
             let invalid = rejected
                 .iter()
                 .find(|rejection| {
-                    rejection.skill == name && !rejection.reason.contains("earlier skill root")
+                    // Only this source's own rejection, or an active Artifact
+                    // of the same name, makes this copy invalid; another root's
+                    // invalid copy of the name does not.
+                    rejection.skill == name
+                        && !rejection.reason.contains("earlier skill root")
+                        && match rejection.source.as_deref() {
+                            Some(owner) => owner == source,
+                            None => rejection.reason == "active_skill_collision",
+                        }
                 })
                 .map(|rejection| rejection.reason.clone());
             let (status, reason) = if taken.contains(&name) {
@@ -673,7 +682,7 @@ impl Runtime {
             .iter()
             .map(|source| {
                 let skills = cached_root(&self.home, source)
-                    .map(|root| source_skills(&root.path, &mut taken, &rejected))
+                    .map(|root| source_skills(&source.name, &root.path, &mut taken, &rejected))
                     .unwrap_or_default();
                 self.status(source, skills)
             })
@@ -1242,17 +1251,25 @@ mod tests {
         );
         write(&root.path().join("broken/SKILL.md"), "no frontmatter");
         let mut taken = std::collections::BTreeSet::from(["taken".to_string()]);
-        let rejected = vec![super::super::local::LocalSkillRejection {
-            skill: "broken".into(),
+        write(
+            &root.path().join("gamma/SKILL.md"),
+            &skill_md("gamma", "valid here"),
+        );
+        let rejection = |skill: &str, source: &str| super::super::local::LocalSkillRejection {
+            skill: skill.into(),
             reason: "frontmatter: missing".into(),
-        }];
-        let skills = source_skills(root.path(), &mut taken, &rejected);
+            source: Some(source.into()),
+        };
+        // `gamma` is invalid only in another source, so this copy is served.
+        let rejected = vec![rejection("broken", "team"), rejection("gamma", "other")];
+        let skills = source_skills("team", root.path(), &mut taken, &rejected);
         let by_name = |name: &str| skills.iter().find(|skill| skill.name == name).unwrap();
         assert_eq!(by_name("alpha").status, "served");
         assert_eq!(by_name("alpha").description.as_deref(), Some("does alpha"));
         assert_eq!(by_name("alpha").uri, "skill://labby/alpha/SKILL.md");
         assert_eq!(by_name("taken").status, "shadowed");
         assert_eq!(by_name("broken").status, "invalid");
+        assert_eq!(by_name("gamma").status, "served");
         assert!(taken.contains("alpha"));
         assert_eq!(
             skill_files(&root.path().join("alpha")),

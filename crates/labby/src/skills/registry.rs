@@ -905,6 +905,7 @@ fn rebase_onto_layer(
                 let rejection = LocalSkillRejection {
                     skill: name,
                     reason: "active_skill_collision".into(),
+                    source: None,
                 };
                 if !rejected.contains(&rejection) {
                     rejected.push(rejection);
@@ -1103,6 +1104,7 @@ pub(crate) fn project_artifact_generation_cached(
         let rejection = LocalSkillRejection {
             skill: skill.into(),
             reason: reason.into(),
+            source: None,
         };
         if !rejected.contains(&rejection) {
             rejected.push(rejection.clone());

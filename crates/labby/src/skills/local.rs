@@ -54,6 +54,9 @@ pub(crate) struct LocalSkill {
 pub(crate) struct LocalSkillRejection {
     pub(crate) skill: String,
     pub(crate) reason: String,
+    /// The git skill source whose root held the rejected entry; `None` for the
+    /// operator directory and for rejections not tied to one root.
+    pub(crate) source: Option<String>,
 }
 
 #[derive(Debug, Default)]
@@ -468,6 +471,7 @@ fn load_skill_roots_with_hook(
                 loaded.rejections.push(LocalSkillRejection {
                     skill: source.map_or_else(|| "<root>".to_string(), |s| format!("<source:{s}>")),
                     reason,
+                    source: source.map(str::to_string),
                 });
                 continue;
             }
@@ -480,6 +484,7 @@ fn load_skill_roots_with_hook(
                 Err(error) => loaded.rejections.push(LocalSkillRejection {
                     skill: "<directory-entry>".to_string(),
                     reason: format!("cannot inspect operator skill entry: {error}"),
+                    source: source.map(str::to_string),
                 }),
             }
         }
@@ -495,6 +500,7 @@ fn load_skill_roots_with_hook(
                             .unwrap_or("<invalid-name>")
                             .to_string(),
                         reason: format!("cannot inspect operator skill path: {error}"),
+                        source: source.map(str::to_string),
                     });
                     continue;
                 }
@@ -525,6 +531,7 @@ fn load_skill_roots_with_hook(
                 loaded.rejections.push(LocalSkillRejection {
                     skill: name.to_string(),
                     reason,
+                    source: source.map(str::to_string),
                 });
                 continue;
             }
@@ -551,6 +558,7 @@ fn load_skill_roots_with_hook(
                     loaded.rejections.push(LocalSkillRejection {
                         skill: name.to_string(),
                         reason,
+                        source: source.map(str::to_string),
                     });
                 }
             }

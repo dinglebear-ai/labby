@@ -515,10 +515,12 @@ fn build_v1_router(
         #[cfg(feature = "skills")]
         {
             v1 = v1.nest("/artifacts", services::skills::routes(state.clone()));
-            v1 = v1.nest(
-                "/skill_sources",
-                services::skill_sources::routes(state.clone()),
-            );
+            if state.enabled_services.contains("skill_sources") {
+                v1 = v1.nest(
+                    "/skill_sources",
+                    services::skill_sources::routes(state.clone()),
+                );
+            }
             for service in ["bundles", "jobs", "sources", "uploads"] {
                 if state.enabled_services.contains(service) {
                     v1 = v1.nest(

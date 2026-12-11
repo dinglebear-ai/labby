@@ -105,17 +105,25 @@ async fn edit(
         sdk_kind: "internal_error".to_string(),
         message: format!("could not locate config.toml: {error}"),
     })?;
-    let prefs = tokio::task::spawn_blocking(move || apply(&path))
-        .await
-        .map_err(|error| ToolError::Sdk {
-            sdk_kind: "internal_error".to_string(),
-            message: format!("config edit worker failed: {error}"),
-        })?
-        .map_err(edit_error)?;
-    // The config watcher applies the same change; applying it here too makes
+    // Write and apply as one step, so a slower request can never apply its
+    // older snapshot after a newer edit was written and applied. The config
+    // watcher applies the same change from disk; applying it here too makes
     // the result visible immediately and is a no-op the second time.
-    git_sources::reconfigure(&prefs);
-    Ok(())
+    static EDITS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    tokio::task::spawn_blocking(move || {
+        let _held = EDITS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let prefs = apply(&path)?;
+        git_sources::reconfigure(&prefs);
+        Ok::<_, EditError>(())
+    })
+    .await
+    .map_err(|error| ToolError::Sdk {
+        sdk_kind: "internal_error".to_string(),
+        message: format!("config edit worker failed: {error}"),
+    })?
+    .map_err(edit_error)
 }
 
 pub async fn dispatch(action: &str, params: Value) -> Result<Value, ToolError> {
