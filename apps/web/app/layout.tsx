@@ -2,6 +2,14 @@ import type { Metadata, Viewport } from 'next'
 import { Inter, Manrope } from 'next/font/google'
 import { ThemeProvider } from '@/components/theme-provider'
 import './globals.css'
+import './orbit/gateway.css'
+import './orbit/catalog.css'
+import './orbit/workspace.css'
+import './orbit/observe.css'
+import './orbit/home-settings.css'
+import './orbit/logs-drawer.css'
+import './orbit/phoenix.css'
+import './orbit/palette.css'
 
 const inter = Inter({
   subsets: ['latin'],

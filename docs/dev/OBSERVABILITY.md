@@ -261,7 +261,7 @@ write failure is logged (`usage store record_call failed`) and dropped rather
 than surfaced to the caller. Exact aggregates describe retained rows, not a
 guaranteed lossless audit of every request.
 
-Query it via `gateway.usage.metrics` and `gateway.usage.calls` — both admin-gated, same as `gateway.enrich.*`. `gateway.usage.metrics` computes complete-window totals, failures, latency percentiles, top/least/slow targets, actors, upstream distribution, throughput, hourly activity, time buckets, and optional stable filter facets from the durable store. Exact aggregation is limited to 1,000,000 matching rows; broader queries return `invalid_param` and must be narrowed. Optional facets also return `invalid_param` when any facet exceeds 1,000 distinct values rather than silently returning an incomplete inventory. Hourly activity accepts an IANA timezone for DST-correct local-hour buckets, with `timezone_offset_minutes` retained as a fixed-offset compatibility fallback in the inclusive range -1440 to 1440. `gateway.usage.calls` is the bounded keyset-paginated event explorer and supports the same upstream/target/capability/operation/subject-scope/actor/outcome/search filters. Metrics facets enumerate capability, operation, and shared-versus-subject scope alongside targets, actors, upstreams, and outcomes; slowest-target rows preserve that complete dimensional identity. CLI: `labby gateway usage metrics` / `labby gateway usage calls`; the CLI exposes the same filters and aggregate bucket/facet options as the shared action contract. Both actions enforce the same route-scope restriction as `gateway.enrich.*` — a route-scoped caller only sees usage data for the upstreams visible on their route.
+Query it via `gateway.usage.metrics` and `gateway.usage.calls` — both admin-gated, same as `gateway.enrich.*`. `gateway.usage.metrics` computes complete-window totals, failures, latency percentiles, top/least/slow targets, actors, upstream distribution (calls, failures, mean and nearest-rank median latency per upstream), throughput, hourly activity, time buckets, and optional stable filter facets from the durable store. Exact aggregation is limited to 1,000,000 matching rows; broader queries return `invalid_param` and must be narrowed. Optional facets also return `invalid_param` when any facet exceeds 1,000 distinct values rather than silently returning an incomplete inventory. Hourly activity accepts an IANA timezone for DST-correct local-hour buckets, with `timezone_offset_minutes` retained as a fixed-offset compatibility fallback in the inclusive range -1440 to 1440. `gateway.usage.calls` is the bounded keyset-paginated event explorer and supports the same upstream/target/capability/operation/subject-scope/actor/outcome/search filters. Metrics facets enumerate capability, operation, and shared-versus-subject scope alongside targets, actors, upstreams, and outcomes; slowest-target rows preserve that complete dimensional identity. CLI: `labby gateway usage metrics` / `labby gateway usage calls`; the CLI exposes the same filters and aggregate bucket/facet options as the shared action contract. Both actions enforce the same route-scope restriction as `gateway.enrich.*` — a route-scoped caller only sees usage data for the upstreams visible on their route.
 
 Set `LABBY_GATEWAY_USAGE_DISABLED=1` to disable capture entirely (no store is opened at startup). Retained rows are pruned on a 6-hour cycle to a 30-day retention window; `labby serve` starts the loop but the batched deletion logic (`UsageStore::spawn_prune_loop`/`prune_older_than`, deleting up to 5,000 rows per statement so a large backlog never holds SQLite's writer lock for long) lives entirely in `UsageStore`.
 
@@ -277,7 +277,10 @@ place; legacy rows can lack attribution. The current writer deliberately leaves
 `upstream_subject_tag` null: OAuth credential subject is not inbound actor
 identity. Client labels are bounded self-reported MCP metadata, not authenticated
 identity. Metrics and call queries also support client-name/version and Agent
-filters. See `usage/store.rs`, `usage/query.rs`, and
+filters. Schema version 4 adds nullable `network_origin` (client IP as text,
+or `local`; at most 64 bytes) and `authorized_client_id` (the verified OAuth
+`azp`). A binary built before version 4 refuses a version 4 database, so back
+up `usage.db` before upgrading if a rollback is possible. See `usage/store.rs`, `usage/query.rs`, and
 `labby-runtime/src/usage_actor.rs`. `response_bytes` is present for complete
 responses and remains null for outcomes without one.
 
@@ -901,7 +904,12 @@ is fetched only when selected and carries its own sample timestamp. A single
 `gateway.usage.metrics` request with `include_upstream_timeseries: true` returns
 at most four server series and the total series from the same SQLite read
 transaction. The flag defaults to false so ordinary aggregates do not pay for
-that grouping. The chart uses those transactional totals, never an older main
+that grouping. `include_client_edges: true` likewise adds `client_edges`: calls,
+failures and mean latency grouped by redacted inbound actor, client
+name/version, OAuth client, network origin, Agent and upstream, busiest first
+and capped at 500 rows (`client_edges_truncated` reports the cut). The web
+console's fleet map joins these rows to `gateway.clients.list` by the same
+redacted actor tag. The chart uses those transactional totals, never an older main
 counter sample, and reports unsupported older gateways rather than combining
 inconsistent snapshots. Its authority-scoped sampler coalesces in-flight work
 and applies a one-minute settled-sample cooldown across timers, view toggles,
@@ -931,3 +939,10 @@ separately. SDK-only metadata such as `rmcp` cannot establish the originating
 application or agent; historical rows cannot be retroactively attributed without
 additional trustworthy evidence. None of these descriptive fields grants
 permissions or changes authenticated caller scope.
+
+Network origin (the client IP, or `local` for stdio, in-process, Unix-socket
+and loopback peers) is recorded on client observations and on each usage row,
+together with the verified OAuth client ID. It is admin-only data: the client
+registry is in memory, and `usage.db` (mode 0600) keeps it for the usage
+retention window. A trusted `X-Forwarded-For` hop is client-supplied, so the
+origin is a display label for grouping clients by machine, never authority.

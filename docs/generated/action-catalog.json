@@ -5061,7 +5061,7 @@
       "cli": true,
       "mcp": true,
       "api": true,
-      "web_ui": false
+      "web_ui": true
     },
     "requires_http_subject": false,
     "auth_posture": "requires lab:admin in addition to the selected transport authentication",
@@ -7704,6 +7704,12 @@
         "ty": "boolean",
         "required": false,
         "description": "Include at most four upstream bucket series from the same read transaction as total timeseries; default false"
+      },
+      {
+        "name": "include_client_edges",
+        "ty": "boolean",
+        "required": false,
+        "description": "Include calls grouped by inbound client identity, network origin and upstream (at most 500 rows, busiest first); default false"
       },
       {
         "name": "include_facets",

@@ -42,6 +42,8 @@ pub struct UsageMetricsQuery {
     pub include_facets: bool,
     /// Opt-in top-four upstream buckets from the same transaction as totals.
     pub include_upstream_timeseries: bool,
+    /// Opt-in client-to-upstream breakdown (bounded to `MAX_CLIENT_EDGES`).
+    pub include_client_edges: bool,
     /// Route-scope enforcement: when `Some`, results are restricted to these
     /// upstream names regardless of `upstream`. `None` means unscoped (root
     /// caller). See `gateway/manager/usage.rs`.
@@ -112,7 +114,29 @@ pub struct UsageUpstreamCount {
     pub upstream: String,
     pub calls: i64,
     pub failed: i64,
+    /// Mean `elapsed_ms` over this upstream's calls in the window.
+    pub avg_elapsed_ms: f64,
+    /// Nearest-rank median `elapsed_ms` over this upstream's calls in the window.
+    pub p50_elapsed_ms: i64,
 }
+
+/// One (client identity, network origin, upstream) aggregate in the window.
+#[derive(Debug, Clone, PartialEq)]
+pub struct UsageClientEdge {
+    pub inbound_actor: Option<String>,
+    pub client_name: Option<String>,
+    pub client_version: Option<String>,
+    pub authorized_client_id: Option<String>,
+    pub network_origin: Option<String>,
+    pub agent_id: Option<String>,
+    pub upstream: String,
+    pub calls: i64,
+    pub failed: i64,
+    pub avg_elapsed_ms: f64,
+}
+
+/// Row cap for the client breakdown; one extra row is read to detect truncation.
+pub const MAX_CLIENT_EDGES: usize = 500;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct UsageLatencyStat {
@@ -177,6 +201,8 @@ pub struct UsageMetrics {
     pub hourly: Vec<UsageHourCount>,
     pub timeseries: Vec<UsageTimeBucket>,
     pub upstream_timeseries: Option<std::collections::BTreeMap<String, Vec<UsageTimeBucket>>>,
+    /// `Some((edges, truncated))` only when `include_client_edges` was set.
+    pub client_edges: Option<(Vec<UsageClientEdge>, bool)>,
     pub facets: UsageFacets,
 }
 

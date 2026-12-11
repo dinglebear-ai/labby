@@ -5,13 +5,13 @@ import { useSearchParams } from 'next/navigation'
 
 import { AppHeader } from '@/components/app-header'
 import { Skeleton } from '@/components/ui/skeleton'
-import { GatewayDetailContent } from '@/components/gateway/gateway-detail-content'
+import { ServerDetailPage } from '@/components/orbit/pages/gateway/server-detail-page'
 
 function GatewayDetailPageContent() {
   const searchParams = useSearchParams()
   const gatewayId = searchParams.get('id')
 
-  return <GatewayDetailContent gatewayId={gatewayId} />
+  return <ServerDetailPage gatewayId={gatewayId} />
 }
 
 export default function GatewayDetailPage() {
@@ -19,26 +19,10 @@ export default function GatewayDetailPage() {
     <Suspense
       fallback={
         <>
-          <AppHeader
-            breadcrumbs={[
-              { label: 'Gateway', href: '/gateways' },
-              { label: 'Loading...' },
-            ]}
-          />
-          <div className="flex-1 p-6">
-            <div className="space-y-6">
-              <div className="flex items-start justify-between">
-                <div className="space-y-2">
-                  <Skeleton className="h-8 w-48" />
-                  <Skeleton className="h-5 w-32" />
-                </div>
-                <div className="flex gap-2">
-                  <Skeleton className="h-9 w-20" />
-                  <Skeleton className="h-9 w-20" />
-                </div>
-              </div>
-              <Skeleton className="h-[400px] w-full rounded-lg" />
-            </div>
+          <AppHeader breadcrumbs={[{ label: 'Gateway', href: '/gateways' }, { label: 'Loading...' }]} />
+          <div className="orbit-page" data-orbit-gateway data-gateway-detail-page>
+            <Skeleton className="h-16 w-72" />
+            <Skeleton className="h-[400px] w-full rounded-[24px]" />
           </div>
         </>
       }

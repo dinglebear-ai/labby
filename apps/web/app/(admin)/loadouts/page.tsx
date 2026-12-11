@@ -1,5 +1,5 @@
-import { LoadoutsPageContent } from '@/components/loadouts/loadouts-page-content'
+import { LoadoutsPage } from '@/components/orbit/pages/gateway/loadouts-page'
 
-export default function LoadoutsPage() {
-  return <LoadoutsPageContent />
+export default function LoadoutsRoute() {
+  return <LoadoutsPage />
 }

@@ -2,98 +2,82 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 
 import {
-  appCommandItems,
-  buildAppCommandState,
+  PALETTE_GROUPS,
   buildAddServerInput,
-  buildGatewayAlerts,
-  buildPaletteCounts,
-  countPaletteFilterMatches,
+  buildPaletteList,
   detectPaletteAddTransport,
-  gatewayMatchesPaletteFilters,
-  paletteFiltersActive,
-  parsePaletteEnvPairs,
-  togglePaletteFilter,
-  buildPaletteFooterLabel,
   describeGatewayConnection,
-  findAppCommandItemById,
-  paletteScopeShows,
-  parsePaletteScope,
-  type PaletteServerFilters,
+  paletteCatalogSummary,
+  paletteConfirmPhrase,
+  paletteSpaceMeta,
+  parsePaletteEnvPairs,
+  parsePaletteQuery,
+  type PaletteEntry,
+  type PaletteGroup,
 } from './app-command-palette'
 
-test('app command palette ranks server searches first', () => {
-  const state = buildAppCommandState('server')
+function entries(group: PaletteGroup, count: number, label = group.toLowerCase()): PaletteEntry[] {
+  return Array.from({ length: count }, (_, index) => ({ id: `${group}-${index}`, group, label: `${label} ${index}`, meta: group }))
+}
 
-  assert.equal(state.activeItemId, 'destination-gateways')
-  assert.equal(state.groups[0]?.key, 'best-match')
-  assert.equal(state.groups[0]?.items[0]?.href, '/gateways')
-  assert.equal(state.groups[0]?.items[0]?.title, 'Gateway')
-})
-
-test('app command palette includes core admin destinations', () => {
-  const hrefs = new Set(appCommandItems.map((item) => item.href))
-
-  for (const href of [
-    '/',
-    '/gateways',
-    '/snippets',
-    '/usage',
-    '/settings',
-    '/docs',
-  ]) {
-    assert.equal(hrefs.has(href), true, `${href} should be searchable`)
-  }
-
-  // Removed surfaces (no backing service): must not be advertised as destinations.
-  for (const href of ['/marketplace', '/chat', '/setup', '/activity', '/logs', '/registry']) {
-    assert.equal(hrefs.has(href), false, `${href} should not be searchable — surface was removed`)
+test('the palette lists groups in the prototype order and caps each at four rows without a query', () => {
+  assert.deepEqual([...PALETTE_GROUPS], ['Servers', 'Devices', 'Actions', 'Tools', 'Catalog', 'Commands', 'Go to'])
+  // Supplied out of order and over the cap.
+  const items = [...PALETTE_GROUPS].reverse().flatMap((group) => entries(group, 6))
+  const { scope, items: list } = buildPaletteList(items, '')
+  assert.equal(scope, 'Everything')
+  const groups = list.map((item) => item.group)
+  assert.deepEqual([...new Set(groups)], [...PALETTE_GROUPS])
+  for (const group of PALETTE_GROUPS) {
+    assert.deepEqual(list.filter((item) => item.group === group).map((item) => item.id), [0, 1, 2, 3].map((index) => `${group}-${index}`))
   }
 })
 
-test('app command palette reports empty state for unmatched queries', () => {
-  const state = buildAppCommandState('zzzz-no-match')
-
-  assert.equal(state.activeItemId, null)
-  assert.deepEqual(state.items, [])
-  assert.deepEqual(state.groups, [])
+test('a query lifts the per-group cap and matches labels, meta lines and keywords', () => {
+  const items: PaletteEntry[] = [
+    ...entries('Actions', 6, 'gateway.reload'),
+    { id: 'srv', group: 'Servers', label: 'github', meta: 'Gateway · 12 tools', keywords: ['https://api.githubcopilot.com/mcp'] },
+    { id: 'page', group: 'Go to', label: 'Servers', meta: 'Gateway · ⌘2' },
+  ]
+  const { items: list } = buildPaletteList(items, '  GATEWAY ')
+  assert.deepEqual(list.map((item) => item.id), ['srv', ...entries('Actions', 6).map((item) => item.id), 'page'])
+  assert.deepEqual(buildPaletteList(items, 'githubcopilot').items.map((item) => item.id), ['srv'])
+  assert.deepEqual(buildPaletteList(items, 'zzzz-no-match').items, [])
 })
 
-test('findAppCommandItemById returns matching command item', () => {
-  const item = findAppCommandItemById('destination-usage', appCommandItems)
-
-  assert.equal(item?.title, 'Usage')
-  assert.equal(item?.href, '/usage')
+test('a > prefix narrows the palette to Actions and Commands', () => {
+  assert.deepEqual(parsePaletteQuery('> Remove'), { scope: 'Actions', query: 'remove' })
+  assert.deepEqual(parsePaletteQuery('  github '), { scope: 'Everything', query: 'github' })
+  const items = PALETTE_GROUPS.flatMap((group) => entries(group, 6))
+  const narrowed = buildPaletteList(items, '>')
+  assert.equal(narrowed.scope, 'Actions')
+  assert.deepEqual([...new Set(narrowed.items.map((item) => item.group))], ['Actions', 'Commands'])
+  assert.equal(narrowed.items.length, 8, 'the per-group cap still applies without a residual query')
+  const searched = buildPaletteList(items, '> commands 5')
+  assert.deepEqual(searched.items.map((item) => item.id), ['Commands-5'])
 })
 
-test('parsePaletteScope strips recognised prefixes', () => {
-  assert.deepEqual(parsePaletteScope('>reload'), { scope: 'actions', query: 'reload' })
-  assert.deepEqual(parsePaletteScope('# mcp'), { scope: 'servers', query: 'mcp' })
-  assert.deepEqual(parsePaletteScope('/usage'), { scope: 'pages', query: 'usage' })
-  assert.deepEqual(parsePaletteScope('  gateway '), { scope: null, query: 'gateway' })
-  // `@` scopes agent sessions in the mock; this console has no such surface.
-  assert.deepEqual(parsePaletteScope('@codex'), { scope: null, query: '@codex' })
-})
-
-test('paletteScopeShows gates sections by active scope', () => {
-  assert.equal(paletteScopeShows(null, 'servers'), true)
-  assert.equal(paletteScopeShows('servers', 'servers'), true)
-  assert.equal(paletteScopeShows('servers', 'actions'), false)
-})
-
-test('buildPaletteCounts drops empty buckets and footer summarises matches', () => {
-  assert.deepEqual(buildPaletteCounts({ servers: 5, actions: 0, pages: 2, alerts: 1 }), [
-    { key: 'Servers', value: 5 },
-    { key: 'Pages', value: 2 },
-    { key: 'Alerts', value: 1 },
-  ])
-
+test('the footer counts actions and services from the live catalog', () => {
   assert.equal(
-    buildPaletteFooterLabel({ servers: 5, actions: 1, pages: 0, alerts: 0 }),
-    '5 servers · 1 action match',
+    paletteCatalogSummary([{ actions: [1, 2, 3] }, { actions: [1] }]),
+    '4 actions · 2 services',
   )
+  assert.equal(paletteCatalogSummary([{ actions: [1] }]), '1 action · 1 service')
+})
+
+test('Go to rows name the space and its dock shortcut', () => {
+  assert.equal(paletteSpaceMeta({ label: 'Gateway', key: '2' }), 'Gateway · ⌘2')
+  assert.equal(paletteSpaceMeta({ label: 'Settings', key: ',' }), 'Settings')
+})
+
+test('a destructive action confirms against its first required parameter', () => {
+  const remove = { action: 'gateway.remove', params: [{ name: 'name', required: true }] }
+  assert.equal(paletteConfirmPhrase(remove, { name: ' github ' }), 'github')
+  assert.equal(paletteConfirmPhrase(remove, { name: '' }), 'gateway.remove')
+  assert.equal(paletteConfirmPhrase({ action: 'doctor.audit.full', params: [] }, {}), 'doctor.audit.full')
   assert.equal(
-    buildPaletteFooterLabel({ servers: 0, actions: 0, pages: 0, alerts: 0 }),
-    'No matches',
+    paletteConfirmPhrase({ action: 'x.y', params: [{ name: 'opt', required: false }, { name: 'id', required: true }] }, { opt: 'a', id: 'abc' }),
+    'abc',
   )
 })
 
@@ -139,43 +123,6 @@ test('describeGatewayConnection maps live status to the mock vocabulary', () => 
   )
 })
 
-test('buildGatewayAlerts surfaces only unhealthy enabled gateways, capped', () => {
-  const alerts = buildGatewayAlerts([
-    { id: 'a', name: 'Aurora', status: { healthy: true, connected: true } },
-    { id: 'b', name: 'mcp.sh', status: { healthy: false, connected: false } },
-    { id: 'c', name: 'Unifi', enabled: false, status: { healthy: false, connected: false } },
-    {
-      id: 'd',
-      name: 'unRAID',
-      status: { healthy: false, connected: false, last_error: '401 unauthorized' },
-    },
-    {
-      id: 'e',
-      name: 'warming',
-      status: { healthy: false, connected: true, catalog_warming: true },
-    },
-    {
-      id: 'f',
-      name: 'stale',
-      status: { healthy: true, connected: true, likely_stale_count: 1 },
-    },
-  ])
-
-  assert.deepEqual(alerts, [
-    { id: 'alert-b', gatewayId: 'b', label: 'mcp.sh disconnected', tone: 'error' },
-    { id: 'alert-d', gatewayId: 'd', label: 'unRAID needs auth', tone: 'warn' },
-    { id: 'alert-f', gatewayId: 'f', label: 'stale needs attention', tone: 'warn' },
-  ])
-
-  const capped = buildGatewayAlerts(
-    ['a', 'b', 'c', 'd'].map((id) => ({
-      id,
-      name: id,
-      status: { healthy: false, connected: false },
-    })),
-  )
-  assert.equal(capped.length, 3)
-})
 
 test('detectPaletteAddTransport splits URLs from stdio commands', () => {
   assert.equal(detectPaletteAddTransport('https://mcp.example/mcp'), 'http')
@@ -278,51 +225,3 @@ test('buildAddServerInput produces a real CreateGatewayInput', () => {
   assert.equal(buildAddServerInput({ ...base, target: 'npx "broken' }), null)
 })
 
-test('palette server filters combine OR within a group and AND across groups', () => {
-  const gateways = [
-    { transport: 'http', status: { healthy: true, connected: true } },
-    { transport: 'stdio', status: { healthy: false, connected: false } },
-    { transport: 'http', enabled: false, status: { healthy: false, connected: false } },
-  ]
-
-  assert.equal(
-    gateways.filter((g) => gatewayMatchesPaletteFilters(g, { status: ['healthy'], transport: [] }))
-      .length,
-    1,
-  )
-  assert.equal(
-    gateways.filter((g) =>
-      gatewayMatchesPaletteFilters(g, { status: ['disconnected'], transport: ['stdio'] }),
-    ).length,
-    1,
-  )
-  assert.equal(
-    gatewayMatchesPaletteFilters(gateways[2], { status: ['disconnected'], transport: [] }),
-    false,
-    'disabled servers stay distinct from disconnected servers',
-  )
-  assert.equal(
-    gateways.filter((g) =>
-      gatewayMatchesPaletteFilters(g, { status: ['healthy', 'disabled'], transport: [] }),
-    ).length,
-    2,
-  )
-
-  assert.equal(countPaletteFilterMatches(gateways, 'status', 'enabled'), 2)
-  assert.equal(countPaletteFilterMatches(gateways, 'transport', 'http'), 2)
-})
-
-test('togglePaletteFilter flips membership without mutating the input', () => {
-  const base: PaletteServerFilters = { status: [], transport: [] }
-  assert.equal(paletteFiltersActive(base), false)
-
-  const withHealthy = togglePaletteFilter(base, 'status', 'healthy')
-  assert.deepEqual(withHealthy, { status: ['healthy'], transport: [] })
-  assert.deepEqual(base.status, [])
-  assert.equal(paletteFiltersActive(withHealthy), true)
-
-  assert.deepEqual(togglePaletteFilter(withHealthy, 'status', 'healthy'), {
-    status: [],
-    transport: [],
-  })
-})

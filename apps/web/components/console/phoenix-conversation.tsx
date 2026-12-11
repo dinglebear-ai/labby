@@ -1,9 +1,9 @@
 'use client'
 
-import { useState, type ReactNode } from 'react'
+import { useState } from 'react'
 import { AlertTriangle, Clipboard, Pencil, RefreshCw, Terminal } from 'lucide-react'
 import type { PhoenixEvent, PhoenixMcpApp, PhoenixMessage } from '@/lib/api/phoenix-client'
-import { PhoenixEventTimeline, isPhoenixAgentDelta, phoenixAgentDelta, phoenixEventTime } from './phoenix-event-timeline'
+import { PhoenixEventTimeline, formatPhoenixDuration, isPhoenixAgentDelta, isPhoenixToolCallEvent, phoenixAgentDelta, phoenixDeclinedApprovals, phoenixEventTime, phoenixToolCalls } from './phoenix-event-timeline'
 
 type MessageEntry = { kind: 'message'; time: number; order: number; index: number; message: PhoenixMessage }
 type EventEntry = { kind: 'event'; time: number; order: number; event: PhoenixEvent }
@@ -132,24 +132,52 @@ function Reactions({ message, index, copiedIndex, onRetry, onCopy, onEdit }: { m
   </div>
 }
 
-export function PhoenixConversation({ messages, events, mark, copiedIndex, onRetry, onCopy, onEdit }: { messages: PhoenixMessage[]; events: PhoenixEvent[]; mark: ReactNode; copiedIndex?: number; onRetry: (index: number) => void; onCopy: (text: string, index: number) => void; onEdit: (index: number, text: string) => void }) {
+function PhoenixToolCalls({ events }: { events: PhoenixEvent[] }) {
+  const calls = phoenixToolCalls(events)
+  if (calls.length === 0) return null
+  return <section aria-label="Phoenix tool calls" data-phoenix-calls className="phoenix-calls">
+    <span className="phoenix-eyebrow">{calls.length} {calls.length === 1 ? 'CALL' : 'CALLS'}</span>
+    {calls.map((call) => {
+      const failed = call.status === 'failed'
+      const timing = call.durationMs !== undefined ? formatPhoenixDuration(call.durationMs) : call.status === 'inProgress' ? 'running' : undefined
+      return <div key={call.id} data-phoenix-call={call.status ?? 'unknown'} className="phoenix-call" title={call.server ? call.server + ' · ' + call.name : call.name}>
+        <span aria-hidden className={failed ? 'orbit-dot orbit-dot-error' : 'orbit-dot orbit-dot-pink'}/>
+        <span className="phoenix-call-name">{call.name}{call.args ? ' ' + call.args : ''}</span>
+        <span className="phoenix-meta">{[failed ? 'failed' : undefined, timing].filter(Boolean).join(' · ')}</span>
+      </div>
+    })}
+  </section>
+}
+
+/** A request the read-only runtime declined: shown so the operator knows Phoenix asked, with nothing to answer. */
+function PhoenixDeclinedApprovals({ events }: { events: PhoenixEvent[] }) {
+  return <>{phoenixDeclinedApprovals(events).map((request) => <section key={request.key} aria-label="Declined approval request" data-phoenix-approval="declined" className="phoenix-approval">
+    <span className="phoenix-eyebrow">APPROVAL DECLINED</span>
+    <span className="phoenix-approval-action">{request.method}</span>
+    <span className="phoenix-meta">Phoenix is read-only, so Labby declined this request automatically.</span>
+  </section>)}</>
+}
+
+export function PhoenixConversation({ messages, events, copiedIndex, onRetry, onCopy, onEdit }: { messages: PhoenixMessage[]; events: PhoenixEvent[]; copiedIndex?: number; onRetry: (index: number) => void; onCopy: (text: string, index: number) => void; onEdit: (index: number, text: string) => void }) {
   const chunks = buildChunks(messages, events)
-  const streamedTurns = new Set<string>()
   return <>
     {chunks.map((chunk) => {
-      if (chunk.kind === 'events') return <div key={chunk.id} className="pl-[35px]"><PhoenixEventTimeline events={chunk.events}/><PhoenixMcpApps events={chunk.events}/></div>
+      if (chunk.kind === 'events') return <div key={chunk.id} className="phoenix-msg-bot">
+        <PhoenixToolCalls events={chunk.events}/>
+        <PhoenixEventTimeline events={chunk.events.filter((event) => !isPhoenixToolCallEvent(event))}/>
+        <PhoenixDeclinedApprovals events={chunk.events}/>
+        <PhoenixMcpApps events={chunk.events}/>
+      </div>
       if (chunk.kind === 'assistant-stream') {
-        const firstForTurn = !streamedTurns.has(chunk.turnKey)
-        streamedTurns.add(chunk.turnKey)
         const finalMessage = chunk.messageIndex === undefined ? undefined : messages[chunk.messageIndex]
-        return <div data-phoenix-message="assistant-stream" key={chunk.id} className="group flex min-w-0 shrink-0 gap-[9px]">
-          {firstForTurn ? <span className="grid size-[26px] shrink-0 place-items-center rounded-[9px] border border-aurora-accent-pink/40 bg-aurora-accent-pink/10 text-aurora-accent-pink">{mark}</span> : <span aria-hidden className="w-[26px] shrink-0"/>}
-          <div className="min-w-0 flex-1"><div className="whitespace-pre-wrap text-[12.5px] font-semibold leading-[1.68] text-aurora-text-primary">{chunk.text}</div>{finalMessage && chunk.messageIndex !== undefined ? <Reactions message={finalMessage} index={chunk.messageIndex} copiedIndex={copiedIndex} onRetry={onRetry} onCopy={onCopy}/> : null}</div>
+        return <div data-phoenix-message="assistant-stream" key={chunk.id} className="phoenix-msg-bot group">
+          <p>{chunk.text}</p>
+          {finalMessage && chunk.messageIndex !== undefined ? <Reactions message={finalMessage} index={chunk.messageIndex} copiedIndex={copiedIndex} onRetry={onRetry} onCopy={onCopy}/> : null}
         </div>
       }
       const message = chunk.message
-      if (message.role === 'user') return <div data-phoenix-message="user" key={chunk.id} className="group flex shrink-0 flex-col items-end gap-[3px]"><div className="max-w-[84%] whitespace-pre-wrap rounded-[12px_12px_3px_12px] border border-aurora-accent-pink/30 bg-[color-mix(in_srgb,var(--aurora-accent-pink)_12%,var(--aurora-control-surface))] px-3 py-[9px] text-[12.5px] leading-[1.6] text-aurora-text-primary">{message.text}</div><Reactions message={message} index={chunk.index} copiedIndex={copiedIndex} onRetry={onRetry} onCopy={onCopy} onEdit={onEdit}/></div>
-      return <div data-phoenix-message="assistant" key={chunk.id} className="group flex min-w-0 shrink-0 gap-[9px]"><span className="grid size-[26px] shrink-0 place-items-center rounded-[9px] border border-aurora-accent-pink/40 bg-aurora-accent-pink/10 text-aurora-accent-pink">{mark}</span><div className="min-w-0 flex-1"><div className="whitespace-pre-wrap text-[12.5px] font-semibold leading-[1.68] text-aurora-text-primary">{message.text}</div><Reactions message={message} index={chunk.index} copiedIndex={copiedIndex} onRetry={onRetry} onCopy={onCopy}/></div></div>
+      if (message.role === 'user') return <div data-phoenix-message="user" key={chunk.id} className="group flex shrink-0 flex-col items-end gap-[3px]"><div className="phoenix-msg-user">{message.text}</div><Reactions message={message} index={chunk.index} copiedIndex={copiedIndex} onRetry={onRetry} onCopy={onCopy} onEdit={onEdit}/></div>
+      return <div data-phoenix-message="assistant" key={chunk.id} className="phoenix-msg-bot group"><p>{message.text}</p><Reactions message={message} index={chunk.index} copiedIndex={copiedIndex} onRetry={onRetry} onCopy={onCopy}/></div>
     })}
   </>
 }

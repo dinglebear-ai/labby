@@ -584,6 +584,63 @@ async fn gateway_usage_metrics_returns_zeroed_view_with_no_calls() {
 }
 
 #[tokio::test]
+async fn gateway_usage_metrics_returns_client_edges_only_when_requested() {
+    let manager = test_manager();
+    let usage_store = std::sync::Arc::new(
+        crate::usage::UsageStore::open(tempfile::tempdir().unwrap().path().join("usage.db"))
+            .await
+            .unwrap(),
+    );
+    usage_store
+        .record_call(crate::usage::UpstreamCallRecord {
+            attribution: Some(labby_runtime::usage_actor::UsageAttribution {
+                client_name: Some("claude-code".into()),
+                network_origin: Some("100.64.0.7".into()),
+                ..Default::default()
+            }),
+            ts_unix: 1_000,
+            upstream_name: "github".to_string(),
+            tool_name: "search_repos".to_string(),
+            capability: "tools".to_string(),
+            operation: "tool.call".to_string(),
+            subject_scoped: false,
+            actor: "alice".to_string(),
+            outcome: "ok".to_string(),
+            elapsed_ms: 10,
+            response_bytes: None,
+        })
+        .await
+        .unwrap();
+    let manager = manager.with_usage_store(usage_store);
+
+    let plain = dispatch_with_manager(&manager, "gateway.usage.metrics", json!({}))
+        .await
+        .expect("dispatch succeeds");
+    assert!(plain.get("client_edges").is_none());
+
+    let with_edges = dispatch_with_manager(
+        &manager,
+        "gateway.usage.metrics",
+        json!({ "include_client_edges": true }),
+    )
+    .await
+    .expect("dispatch succeeds");
+    assert_eq!(with_edges["client_edges_truncated"], false);
+    assert_eq!(with_edges["client_edges"][0]["upstream"], "github");
+    assert_eq!(
+        with_edges["client_edges"][0]["network_origin"],
+        "100.64.0.7"
+    );
+    assert_eq!(with_edges["client_edges"][0]["calls"], 1);
+
+    let action = ACTIONS
+        .iter()
+        .find(|action| action.name == "gateway.usage.metrics")
+        .unwrap();
+    assert!(action.requires_admin);
+}
+
+#[tokio::test]
 async fn gateway_usage_metrics_and_calls_expose_exact_filtered_contract() {
     let manager = test_manager();
     manager
@@ -5516,6 +5573,8 @@ async fn clients_list_dispatch_returns_observed_redacted_client_projection() {
             connected_at: "2026-09-13T05:00:00Z".into(),
             last_seen_at: None,
             observation_count: 1,
+            network_origin: None,
+            user_agent: None,
         })
         .await;
     let manager = test_manager().with_client_registry(registry);

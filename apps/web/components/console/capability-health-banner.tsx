@@ -1,47 +1,25 @@
 'use client'
 
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useMemo } from 'react'
 import Link from 'next/link'
+import useSWR from 'swr'
 import { AlertTriangle, RefreshCw } from 'lucide-react'
 
 import { doctorApi, type DoctorFinding } from '@/lib/api/doctor-client'
 
 const REFRESH_MS = 60_000
 
+/** Degraded capability findings, polled once a minute and shared by the banner and the dock's Settings pip. */
+export function useDegradedCapabilities(): { degraded: DoctorFinding[]; error?: string; refresh: () => void } {
+  const status = useSWR('orbit-capability-status', () => doctorApi.capabilityStatus(), { refreshInterval: REFRESH_MS, shouldRetryOnError: false })
+  const degraded = useMemo(() => (status.data?.findings ?? []).filter((finding) => finding.severity !== 'ok'), [status.data])
+  const error = status.error ? (status.error instanceof Error ? status.error.message : 'capability health request failed') : undefined
+  const refresh = useCallback(() => { void status.mutate() }, [status])
+  return { degraded, error, refresh }
+}
+
 export function CapabilityHealthBanner(): React.ReactElement | null {
-  const [findings, setFindings] = useState<DoctorFinding[]>([])
-  const [error, setError] = useState<string | undefined>()
-  const [refreshNonce, setRefreshNonce] = useState(0)
-
-  const refresh = useCallback(() => setRefreshNonce((value) => value + 1), [])
-
-  useEffect(() => {
-    const controller = new AbortController()
-    const load = async () => {
-      try {
-        const report = await doctorApi.capabilityStatus(controller.signal)
-        if (controller.signal.aborted) return
-        setFindings(report.findings)
-        setError(undefined)
-      } catch (caught) {
-        if (controller.signal.aborted) return
-        setFindings([])
-        setError(caught instanceof Error ? caught.message : 'capability health request failed')
-      }
-    }
-
-    void load()
-    const interval = setInterval(() => void load(), REFRESH_MS)
-    return () => {
-      controller.abort()
-      clearInterval(interval)
-    }
-  }, [refreshNonce])
-
-  const degraded = useMemo(
-    () => findings.filter((finding) => finding.severity !== 'ok'),
-    [findings],
-  )
+  const { degraded, error, refresh } = useDegradedCapabilities()
 
   if (!error && degraded.length === 0) return null
 

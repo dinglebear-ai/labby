@@ -3,10 +3,8 @@
 import * as React from 'react'
 import { toast } from 'sonner'
 import {
-  Activity,
   ArrowDown,
   ArrowUp,
-  Clock3,
   ChevronLeft,
   ChevronRight,
   Copy,
@@ -16,17 +14,13 @@ import {
   Pencil,
   Plus,
   Play,
-  Search,
   ShieldCheck,
-  TriangleAlert,
-  Wrench,
   Trash2,
   WandSparkles,
 } from 'lucide-react'
 import { ActionConfirmationDialog } from '@/components/action-confirmation-dialog'
 import { AppHeader } from '@/components/app-header'
-import { LibraryTabs } from '@/components/depot/depot-workspace-pages'
-import { ConsoleHero } from '@/components/console/console-hero'
+import { OrbitBadge, OrbitButton, OrbitPageHead, OrbitToolbar } from '@/components/orbit/orbit-page'
 import { Button } from '@/components/ui/button'
 import {
   Dialog,
@@ -40,7 +34,6 @@ import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Textarea } from '@/components/ui/textarea'
 import { SafeMarkdown } from '@/components/markdown/safe-markdown'
-import { AURORA_PAGE_FRAME, AURORA_PAGE_SHELL } from '@/components/aurora/tokens'
 import { SnippetHistory } from './snippet-history'
 import { builderInputSpecs, inputSpecFromSchema, inputSpecsFrontmatter } from './builder-inputs'
 import { inheritedInputSchema } from './execution-preview-model'
@@ -50,7 +43,7 @@ import { generateWorkflowCode, readWorkflowPlan, type WorkflowPlan } from './wor
 import { mappedParameterError, type ParameterSchema } from './tool-parameter-model'
 import { getBrowserSessionEpoch, subscribeToBrowserSession } from '@/lib/auth/session-store'
 import { snippetsApi } from '@/lib/api/snippets-client'
-import type { ResolvedSnippet, SnippetInfo, SnippetInputSpec, SnippetListResponse } from '@/lib/types/snippets'
+import type { ResolvedSnippet, SnippetExecutionReceipt, SnippetInfo, SnippetInputSpec, SnippetListResponse } from '@/lib/types/snippets'
 import {
   buildSnippetParams,
   collectSnippetTags,
@@ -83,42 +76,34 @@ import {
 // Measured chrome
 // ---------------------------------------------------------------------------
 
-const CARD: React.CSSProperties = {
-  borderRadius: 'var(--radius-2)',
-  border: '1px solid color-mix(in srgb, var(--aurora-border-default) 45%, var(--aurora-page-bg))',
-  background: 'linear-gradient(180deg, var(--aurora-panel-strong-top), var(--aurora-panel-strong))',
-  boxShadow: 'var(--aurora-shadow-strong), inset 0 1px 0 rgba(255,255,255,0.05)',
-  overflow: 'hidden',
+const SNIPPET_COLUMNS = '1.6fr .6fr .5fr .8fr .8fr 40px'
+const SNIPPET_HISTORY_WINDOW = 200
+
+type SnippetStatusChip = 'all' | 'ok' | 'failed'
+type SnippetRunStats = { runs: number; calls: number; lastRunMs: number; status: 'ok' | 'failed' }
+
+/** Per-snippet telemetry from the most recent receipts: run count, last run's calls, time and outcome. */
+export function snippetRunStats(receipts: readonly SnippetExecutionReceipt[]): Map<string, SnippetRunStats> {
+  const stats = new Map<string, SnippetRunStats>()
+  for (const receipt of receipts) {
+    const current = stats.get(receipt.snippet_name)
+    const failed = receipt.error_kind !== null || !['ok', 'success', 'succeeded', 'completed'].includes(receipt.status.toLowerCase())
+    if (!current) {
+      stats.set(receipt.snippet_name, { runs: 1, calls: receipt.tool_calls, lastRunMs: receipt.created_at_ms, status: failed ? 'failed' : 'ok' })
+      continue
+    }
+    current.runs += 1
+    if (receipt.created_at_ms > current.lastRunMs) Object.assign(current, { calls: receipt.tool_calls, lastRunMs: receipt.created_at_ms, status: failed ? 'failed' : 'ok' })
+  }
+  return stats
 }
 
-const GRID_COLUMNS = 'minmax(240px, 1.4fr) minmax(140px, 1fr) 70px 60px 70px 90px 40px'
-
-const FILTER_ROW: React.CSSProperties = {
-  display: 'flex',
-  alignItems: 'center',
-  gap: 10,
-  padding: '10px 14px',
-  borderBottom: '1px solid color-mix(in srgb, var(--aurora-border-default) 70%, var(--aurora-page-bg))',
-  background: 'var(--gw0-0_38)',
-}
-
-const HEAD_ROW: React.CSSProperties = {
-  display: 'grid',
-  gridTemplateColumns: GRID_COLUMNS,
-  alignItems: 'center',
-  gap: 8,
-  padding: '0 14px',
-  height: 34,
-  borderBottom: '1px solid var(--aurora-border-strong)',
-  background: 'var(--gw0-0_48)',
-}
-
-const HEAD_LABEL: React.CSSProperties = {
-  fontSize: 10,
-  fontWeight: 700,
-  letterSpacing: '0.14em',
-  textTransform: 'uppercase',
-  color: 'var(--aurora-text-muted)',
+function formatRunAge(ms: number, now = Date.now()): string {
+  const minutes = Math.round(Math.max(0, now - ms) / 60_000)
+  if (minutes < 1) return 'just now'
+  if (minutes < 60) return `${minutes} min ago`
+  const hours = Math.round(minutes / 60)
+  return hours < 48 ? `${hours} h ago` : `${Math.round(hours / 24)} d ago`
 }
 
 const CONTROL: React.CSSProperties = {
@@ -160,26 +145,6 @@ const TOKEN_COLOR: Record<SnippetTokenKind, string | undefined> = {
   string: 'var(--aurora-success)',
   keyword: 'var(--aurora-accent-pink)',
   key: 'var(--aurora-accent-strong)',
-}
-
-function rowStyle(index: number, selected: boolean): React.CSSProperties {
-  const zebra = index % 2 === 0 ? 'var(--gw1-0_62)' : 'var(--gw2-0_55)'
-  return {
-    display: 'grid',
-    gridTemplateColumns: GRID_COLUMNS,
-    alignItems: 'center',
-    gap: 8,
-    padding: '9px 14px',
-    cursor: 'pointer',
-    borderTop: '1px solid color-mix(in srgb, var(--aurora-border-default) 55%, var(--aurora-page-bg))',
-    transition: 'background 150ms',
-    background: selected
-      ? `color-mix(in srgb, var(--aurora-accent-primary) 6%, ${zebra})`
-      : zebra,
-    boxShadow: selected
-      ? 'inset 3px 0 0 color-mix(in srgb, var(--aurora-accent-primary) 42%, transparent)'
-      : undefined,
-  }
 }
 
 /** The mock's stand-in for a value its fixture does not carry. */
@@ -356,9 +321,20 @@ export function SnippetsPageContent() {
   }, [selectedKey, snippets])
 
   const tags = React.useMemo(() => collectSnippetTags(snippets), [snippets])
+  const [receipts, setReceipts] = React.useState<SnippetExecutionReceipt[] | null>(null)
+  const [statusChip, setStatusChip] = React.useState<SnippetStatusChip>('all')
+  React.useEffect(() => {
+    const controller = new AbortController()
+    snippetsApi.history({ limit: SNIPPET_HISTORY_WINDOW }, controller.signal)
+      .then((response) => { if (!controller.signal.aborted) setReceipts(Array.isArray(response?.receipts) ? response.receipts : []) })
+      .catch(() => { if (!controller.signal.aborted) setReceipts(null) })
+    return () => controller.abort()
+  }, [authorityEpoch, historyRevision])
+  const runStats = React.useMemo(() => snippetRunStats(receipts ?? []), [receipts])
   const visible = React.useMemo(
-    () => sortSnippetsByName(filterSnippets(snippets, query, activeTag), sortDirection),
-    [snippets, query, activeTag, sortDirection],
+    () => sortSnippetsByName(filterSnippets(snippets, query, activeTag), sortDirection)
+      .filter((snippet) => statusChip === 'all' || runStats.get(snippet.name)?.status === statusChip),
+    [snippets, query, activeTag, sortDirection, statusChip, runStats],
   )
 
   const selected = React.useMemo(
@@ -621,298 +597,123 @@ export function SnippetsPageContent() {
     }
   }
 
+  const statusCount = (chip: Exclude<SnippetStatusChip, 'all'>) => snippets.filter((snippet) => runStats.get(snippet.name)?.status === chip).length
+  const noTelemetry = receipts === null ? 'Run history is unavailable for this session' : `No run among the last ${SNIPPET_HISTORY_WINDOW} receipts`
+
   return (
     <>
-      <AppHeader
-        breadcrumbs={[{ label: 'Labby' }, { label: 'Library' }, { label: 'Snippets' }]}
-      />
-      <div className={`${AURORA_PAGE_SHELL} flex-1`}>
-        <div className={`${AURORA_PAGE_FRAME} gap-3.5`}>
-          {/* Hero — the mock's eyebrow + title + action cluster with the stat
-              strip welded to the card's bottom edge, not floating cards. */}
-          <ConsoleHero
-            eyebrow="Code Mode"
-            title="Snippets"
-            actions={
-              <>
-                <Button size="icon" variant="outline" aria-label="New snippet" title="New snippet" className="size-9 rounded-aurora-1 border-[color-mix(in_srgb,var(--aurora-accent-primary)_55%,var(--aurora-border-strong))] bg-[color-mix(in_srgb,var(--aurora-accent-primary)_9%,var(--aurora-panel-strong))] text-aurora-accent-strong" onClick={() => setCreateOpen(true)}>
-                  <Plus className="size-[15px]" />
-                </Button>
-              </>
-            }
-            stats={[
-              { label: 'Snippets', value: snippets.length, icon: <FileCode2 size={12} strokeWidth={1.8} /> },
-              { label: 'Runs · 24h', value: '—', icon: <Activity size={12} strokeWidth={1.8} /> },
-              { label: 'Failures · 24h', value: '—', icon: <TriangleAlert size={12} strokeWidth={1.8} />, tone: 'var(--aurora-error)' },
-              { label: 'Avg Runtime', value: '—', icon: <Clock3 size={12} strokeWidth={1.8} /> },
-              { label: 'Tools Touched', value: '—', icon: <Wrench size={12} strokeWidth={1.8} />, tone: 'var(--aurora-accent-strong)' },
-            ]}
-            footer={<LibraryTabs active="snippets" attached counts={loading || error ? {} : { snippets: snippets.length }} />}
-          />
+      <AppHeader breadcrumbs={[{ label: 'Snippets' }]} />
+      <div className="orbit-page" data-catalog-page="snippets">
+        <OrbitPageHead
+          eyebrow="Catalog · Library"
+          title="Snippets"
+          sub="Saved Code Mode workflows you run by name, with receipts and replay."
+          actions={<OrbitButton tone="primary" icon={<Plus />} aria-label="New snippet" title="New snippet" onClick={() => setCreateOpen(true)}>New snippet</OrbitButton>}
+        />
 
-          {diagnostics?.length || diagnosticsOmitted > 0 ? <div role="alert" className="rounded-aurora-2 border border-aurora-border-subtle p-3 text-sm text-aurora-error">
-            <strong>Some snippet files could not be loaded</strong>
-            {diagnostics?.map((diagnostic, index) => <p key={index}>{diagnostic.path}: {diagnostic.message}</p>)}
-            {diagnosticsOmitted > 0 ? <p>{diagnosticsOmitted} additional diagnostics omitted. Fix the reported files and refresh to inspect more.</p> : null}
-          </div> : null}
-          <section style={CARD}>
-            {/* Filter row: search, tag pills, right-aligned count. */}
-            <div style={FILTER_ROW}>
-              <div style={{ flex: '1 1 0%', maxWidth: 340, position: 'relative' }}>
-                <span
-                  style={{
-                    position: 'absolute',
-                    left: 10,
-                    top: '50%',
-                    transform: 'translateY(-50%)',
-                    color: 'var(--aurora-text-muted)',
-                    display: 'grid',
-                    placeItems: 'center',
-                  }}
-                >
-                  <Search size={12} strokeWidth={1.8} />
-                </span>
-                <input
-                  value={query}
-                  onChange={(event) => setQuery(event.target.value)}
-                  placeholder="Search snippets, tools, tags…"
-                  aria-label="Search snippets"
-                  style={{
-                    ...CONTROL,
-                    width: '100%',
-                    height: 30,
-                    padding: '0 10px 0 30px',
-                    borderRadius: 9,
-                    fontSize: 12,
-                    boxSizing: 'border-box',
-                  }}
-                />
-              </div>
+        {diagnostics?.length || diagnosticsOmitted > 0 ? <div role="alert" className="orbit-banner block text-sm text-aurora-error">
+          <strong>Some snippet files could not be loaded</strong>
+          {diagnostics?.map((diagnostic, index) => <p key={index}>{diagnostic.path}: {diagnostic.message}</p>)}
+          {diagnosticsOmitted > 0 ? <p>{diagnosticsOmitted} additional diagnostics omitted. Fix the reported files and refresh to inspect more.</p> : null}
+        </div> : null}
 
-              <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap' }}>
-                {tags.map((tag) => {
-                  const active = activeTag === tag
-                  return (
-                    <button
-                      key={tag}
-                      type="button"
-                      aria-pressed={active}
-                      onClick={() => setActiveTag(active ? null : tag)}
-                      style={{
-                        height: 24,
-                        padding: '0 10px',
-                        borderRadius: 999,
-                        fontFamily: 'inherit',
-                        fontSize: 10.5,
-                        fontWeight: 650,
-                        cursor: 'pointer',
-                        transition: 'background 150ms, border-color 150ms, color 150ms',
-                        border: active
-                          ? '1px solid color-mix(in srgb, var(--aurora-accent-primary) 45%, transparent)'
-                          : '1px solid color-mix(in srgb, var(--aurora-border-default) 70%, var(--aurora-page-bg))',
-                        background: active
-                          ? 'color-mix(in srgb, var(--aurora-accent-primary) 13%, transparent)'
-                          : 'var(--aurora-control-surface)',
-                        color: active ? 'var(--aurora-accent-strong)' : 'var(--aurora-text-muted)',
-                      }}
-                    >
-                      {tag}
-                    </button>
-                  )
-                })}
-              </div>
+        <OrbitToolbar
+          search={query}
+          onSearch={setQuery}
+          placeholder="Filter snippets"
+          chips={[{ id: 'all', label: 'All', count: snippets.length }, { id: 'ok', label: 'OK', count: statusCount('ok') }, { id: 'failed', label: 'Failed', count: statusCount('failed') }]}
+          active={statusChip}
+          onChip={(id) => setStatusChip(id as SnippetStatusChip)}
+        >
+          {tags.length ? <div className="orbit-chips" role="group" aria-label="Tags">{tags.map((tag) => {
+            const active = activeTag === tag
+            return <button key={tag} type="button" className="orbit-filter-chip" aria-pressed={active} onClick={() => setActiveTag(active ? null : tag)}>{tag}</button>
+          })}</div> : null}
+          <span className="orbit-muted whitespace-nowrap text-xs tabular-nums">{visible.length} of {snippets.length} snippets</span>
+        </OrbitToolbar>
 
-              <div style={{ flex: '1 1 0%' }} />
-
-              <span
-                style={{
-                  fontSize: 11,
-                  color: 'var(--aurora-text-muted)',
-                  fontVariantNumeric: 'tabular-nums',
-                  whiteSpace: 'nowrap',
-                }}
-              >
-                {visible.length} of {snippets.length} snippets
+        <section className="orbit-card orbit-table-wrap" aria-label="Snippet list">
+          <div className="orbit-tbl" style={{ minWidth: 720 }}>
+            {/* Only SNIPPET is sortable; the run columns come from recent receipts. */}
+            <div className="orbit-th" style={{ gridTemplateColumns: SNIPPET_COLUMNS }}>
+              <span>
+                <button type="button" className="catalog-th-sort" onClick={() => setSortDirection((current) => (current === 'asc' ? 'desc' : 'asc'))}>
+                  Snippet
+                  {sortDirection === 'asc' ? <ArrowUp size={10} /> : <ArrowDown size={10} />}
+                </button>
               </span>
-            </div>
-
-            {/* Table head. Only SNIPPET is sortable — the remaining columns have
-                no data behind them, so there is nothing to order by. */}
-            <div style={HEAD_ROW}>
-              <button
-                type="button"
-                onClick={() => setSortDirection((current) => (current === 'asc' ? 'desc' : 'asc'))}
-                style={{
-                  ...HEAD_LABEL,
-                  justifySelf: 'start',
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  gap: 4,
-                  border: 'none',
-                  background: 'none',
-                  padding: 0,
-                  cursor: 'pointer',
-                  fontFamily: 'inherit',
-                }}
-              >
-                Snippet
-                {sortDirection === 'asc' ? <ArrowUp size={10} /> : <ArrowDown size={10} />}
-              </button>
-              <span style={HEAD_LABEL}>Servers</span>
-              <span style={{ ...HEAD_LABEL, justifySelf: 'center' }}>Runs</span>
-              <span style={{ ...HEAD_LABEL, justifySelf: 'center' }}>Fails</span>
-              <span style={{ ...HEAD_LABEL, justifySelf: 'center' }}>Avg</span>
-              <span style={{ ...HEAD_LABEL, justifySelf: 'center' }}>History</span>
-              <span />
+              <span title="Tool calls made by the most recent run">Calls</span>
+              <span title={`Runs among the last ${SNIPPET_HISTORY_WINDOW} receipts`}>Runs</span>
+              <span>Last run</span>
+              <span>Status</span>
+              <span aria-hidden="true" />
             </div>
 
             {error ? (
-              <div
-                style={{
-                  padding: '14px 16px',
-                  fontSize: 12,
-                  color: 'var(--aurora-error)',
-                  background: 'var(--gw1-0_62)',
-                }}
-              >
-                Failed to load snippets: {error}
-              </div>
+              <div className="orbit-empty text-aurora-error">Failed to load snippets: {error}</div>
             ) : loading && snippets.length === 0 ? (
               Array.from({ length: 5 }, (_, index) => (
-                <div
-                  key={index}
-                  className="animate-pulse"
-                  style={{ ...rowStyle(index, false), height: 43, cursor: 'default' }}
-                >
-                  <span
-                    style={{
-                      height: 10,
-                      borderRadius: 4,
-                      background: 'color-mix(in srgb, var(--aurora-text-muted) 18%, transparent)',
-                    }}
-                  />
+                <div key={index} className="orbit-tr animate-pulse" style={{ gridTemplateColumns: SNIPPET_COLUMNS, cursor: 'default' }}>
+                  <span style={{ height: 10, borderRadius: 4, background: 'color-mix(in srgb, var(--aurora-text-muted) 18%, transparent)' }} />
                 </div>
               ))
             ) : visible.length === 0 ? (
-              <div
-                style={{
-                  padding: '18px 16px',
-                  fontSize: 12,
-                  color: 'var(--aurora-text-muted)',
-                  background: 'var(--gw1-0_62)',
-                }}
-              >
+              <div className="orbit-empty">
                 {snippets.length === 0
                   ? 'No executable snippets found.'
                   : 'No snippets match this filter.'}
               </div>
             ) : (
-              visible.map((snippet, index) => {
+              visible.map((snippet) => {
                 const key = snippetKey(snippet)
                 const isSelected = selected ? snippetKey(selected) === key : false
+                const stats = runStats.get(snippet.name)
                 return (
                   <React.Fragment key={key}>
                     <div
                       role="button"
                       tabIndex={0}
-                      data-hoverrow="1"
                       aria-pressed={isSelected}
+                      className="orbit-tr"
                       onClick={() => setSelectedKey(isSelected ? null : key)}
                       onKeyDown={(event) => {
+                        if (event.target !== event.currentTarget) return
                         if (event.key === 'Enter' || event.key === ' ') {
                           event.preventDefault()
                           setSelectedKey(isSelected ? null : key)
                         }
                       }}
-                      style={rowStyle(index, isSelected)}
+                      style={{ gridTemplateColumns: SNIPPET_COLUMNS }}
                     >
-                      <div style={{ minWidth: 0, display: 'flex', alignItems: 'center', gap: 9 }}>
-                        <span
-                          title={
-                            snippet.shadowed
-                              ? 'Shadowed by a user snippet of the same name'
-                              : `${snippet.source} snippet · ${snippet.path}`
-                          }
-                          style={{
-                            flexShrink: 0,
-                            width: 6,
-                            height: 6,
-                            borderRadius: 999,
-                            background: snippet.shadowed
-                              ? 'var(--aurora-warn)'
-                              : 'color-mix(in srgb, var(--aurora-text-muted) 55%, transparent)',
-                            boxShadow: snippet.shadowed ? '0 0 4px var(--aurora-warn)' : undefined,
-                          }}
-                        />
-                        <span
-                          style={{
-                            minWidth: 0,
-                            display: 'flex',
-                            alignItems: 'baseline',
-                            gap: 8,
-                            overflow: 'hidden',
-                          }}
-                        >
-                          <span
-                            style={{
-                              fontFamily: 'var(--font-display)',
-                              fontSize: 12.5,
-                              fontWeight: 760,
-                              color: 'var(--aurora-text-primary)',
-                              whiteSpace: 'nowrap',
-                            }}
-                          >
-                            {snippet.name}
-                          </span>
-                          <span
-                            style={{
-                              minWidth: 0,
-                              fontSize: 11,
-                              color: 'var(--aurora-text-muted)',
-                              whiteSpace: 'nowrap',
-                              overflow: 'hidden',
-                              textOverflow: 'ellipsis',
-                            }}
-                          >
-                            {snippet.description ?? 'No description provided.'}
+                      <span className="orbit-td">
+                        <span className="orbit-cell-name">
+                          <span className="orbit-icon-box" aria-hidden="true" title={`${snippet.source} snippet · ${snippet.path}`}><FileCode2 /></span>
+                          <span>
+                            <span className="orbit-mono">{snippet.name}</span>
+                            <span className="orbit-muted" style={{ fontWeight: 400, marginLeft: 8, fontSize: 12 }}>{snippet.description ?? 'No description provided.'}</span>
                           </span>
                         </span>
-                      </div>
-
-                      <MissingCell
-                        align="start"
-                        title="Servers — the snippets API does not report upstreams per snippet; select a row to see the tools its source calls"
-                      />
-                      <MissingCell title="Runs — the snippets API does not expose run counts" />
-                      <MissingCell title="Fails — the snippets API does not expose failure counts" />
-                      <MissingCell title="Avg — the snippets API does not expose runtimes" />
-                      <MissingCell title="History — the snippets API does not expose per-run history" />
-
-                      <button
-                        type="button"
-                        title="Execute now"
-                        aria-label={`Execute ${snippet.name}`}
-                        onClick={(event) => {
-                          event.stopPropagation()
-                          withParams(snippet, 'Execute', (params) =>
-                            snippetsApi.exec(snippet.name, params),
-                          )
-                        }}
-                        style={{
-                          justifySelf: 'center',
-                          display: 'grid',
-                          placeItems: 'center',
-                          width: 24,
-                          height: 24,
-                          borderRadius: 7,
-                          border: '1px solid color-mix(in srgb, var(--aurora-accent-primary) 40%, transparent)',
-                          background: 'color-mix(in srgb, var(--aurora-accent-primary) 10%, transparent)',
-                          color: 'var(--aurora-accent-strong)',
-                          cursor: 'pointer',
-                        }}
-                      >
-                        <Play size={11} fill="currentColor" strokeWidth={0} />
-                      </button>
+                      </span>
+                      <span className="orbit-td">{stats ? stats.calls : <MissingCell align="start" title={`Calls — ${noTelemetry}`} />}</span>
+                      <span className="orbit-td">{stats ? stats.runs : <MissingCell align="start" title={`Runs — ${noTelemetry}`} />}</span>
+                      <span className="orbit-td orbit-muted">{stats ? formatRunAge(stats.lastRunMs) : <MissingCell align="start" title={`Last run — ${noTelemetry}`} />}</span>
+                      <span className="orbit-td">{stats ? <OrbitBadge tone={stats.status === 'ok' ? 'success' : 'error'}>{stats.status === 'ok' ? 'OK' : 'Failed'}</OrbitBadge> : <OrbitBadge tone="neutral">Not run</OrbitBadge>}</span>
+                      <span className="orbit-td orbit-td-trail">
+                        <button
+                          type="button"
+                          className="orbit-icon-btn"
+                          title="Execute now"
+                          aria-label={`Execute ${snippet.name}`}
+                          onClick={(event) => {
+                            event.stopPropagation()
+                            withParams(snippet, 'Execute', (params) =>
+                              snippetsApi.exec(snippet.name, params),
+                            )
+                          }}
+                        >
+                          <Play size={12} fill="currentColor" strokeWidth={0} />
+                        </button>
+                      </span>
                     </div>
 
                     {isSelected ? (
@@ -1236,8 +1037,8 @@ export function SnippetsPageContent() {
                 )
               })
             )}
+          </div>
           </section>
-        </div>
       </div>
       <Dialog open={createOpen} onOpenChange={(open) => { setCreateOpen(open); if (!open) resetCreate() }}>
         <DialogContent className="max-w-3xl">

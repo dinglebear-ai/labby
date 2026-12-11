@@ -77,8 +77,8 @@ export function DiscoverArtifactInspection({ artifact, previewMode = false, fixt
   return <Dialog open={open} onOpenChange={onOpenChange}>
     <DialogContent onCloseAutoFocus={event => {
       event.preventDefault()
-      const card = Array.from(document.querySelectorAll<HTMLAnchorElement>('a[data-artifact-key]')).find(element => element.dataset.artifactKey === returnFocusKey.current)
-      const target = card ?? document.querySelector<HTMLInputElement>('input[name="artifact-search"]')
+      const card = Array.from(document.querySelectorAll<HTMLElement>('[data-artifact-key]')).find(element => element.dataset.artifactKey === returnFocusKey.current)
+      const target = card ?? document.querySelector<HTMLInputElement>('input[name="artifact-search"], [data-orbit-sheet] .orbit-search input')
       target?.focus()
     }} showCloseButton={!previewMode} overlayClassName={previewMode ? '!bg-[rgba(4,12,18,0.62)]' : undefined} style={previewMode ? { width: 'min(720px, calc(100vw - 50px))', maxWidth: 'min(720px, calc(100vw - 50px))', boxSizing: 'content-box' } : undefined} className="max-h-[86vh] w-[96vw] max-w-[720px] gap-0 rounded-aurora-2 border-[color-mix(in_srgb,var(--aurora-border-default)_45%,var(--aurora-page-bg))] bg-gradient-to-b from-aurora-panel-strong-top to-aurora-panel-strong p-0 text-aurora-text-primary shadow-[var(--aurora-shadow-strong),inset_0_1px_0_rgba(255,255,255,0.05)] sm:max-w-[720px] [&>[data-slot=dialog-close]]:top-[15px] [&>[data-slot=dialog-close]]:grid [&>[data-slot=dialog-close]]:size-7 [&>[data-slot=dialog-close]]:place-items-center [&>[data-slot=dialog-close]]:rounded-lg [&>[data-slot=dialog-close]>svg]:size-3.5">
       {previewMode && artifact ? <PreviewArtifactHeader artifact={artifact}/> : <DialogHeader className="shrink-0 border-b border-[color-mix(in_srgb,var(--aurora-border-default)_60%,var(--aurora-page-bg))] px-4 py-[15px] pr-14 text-left">

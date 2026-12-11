@@ -102,6 +102,8 @@ impl GatewayManager {
                 connected_at: client.connected_at,
                 last_seen_at: client.last_seen_at,
                 observation_count: client.observation_count,
+                network_origin: client.network_origin,
+                user_agent: client.user_agent,
             })
             .collect())
     }

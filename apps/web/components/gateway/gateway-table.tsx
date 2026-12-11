@@ -129,7 +129,7 @@ function isStaleVirtualServer(gateway: Gateway): boolean {
   return gateway.source === 'in_process' && gateway.warnings.some((warning) => warning.code === 'unknown_service')
 }
 
-function canRemoveGateway(gateway: Gateway): boolean {
+export function canRemoveGateway(gateway: Gateway): boolean {
   return gateway.source !== 'in_process' || isStaleVirtualServer(gateway)
 }
 
@@ -1119,8 +1119,9 @@ export function GatewayTable({
         <ActionConfirmationDialog
           open
           title={REMOVE_GATEWAY_TITLE}
-          description={removeGatewayDescription(removeConfirmationGateway.name)}
+          description={removeGatewayDescription(removeConfirmationGateway.name, removeConfirmationGateway.config.imported_from?.client)}
           confirmLabel={REMOVE_GATEWAY_CONFIRM_LABEL}
+          confirmPhrase={removeConfirmationGateway.name}
           onOpenChange={(open) => {
             if (!open) setRemoveConfirmationGatewayId(null)
           }}

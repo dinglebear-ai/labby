@@ -3438,6 +3438,8 @@ fn build_mcp_service_with_scope(
     #[cfg(not(feature = "gateway"))]
     let shared_route_runtime: Arc<crate::mcp::runtime::McpRouteRuntime> = Default::default();
     shared_route_runtime.configure_depot(Arc::clone(&state.depot));
+    shared_route_runtime
+        .configure_trust_forwarded_headers(state.config.api.trust_forwarded_headers);
     #[cfg(feature = "gateway")]
     let shared_client_registry = notifier.client_registry.clone();
     let route_scope_label = route_scope.label();

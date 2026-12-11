@@ -9,6 +9,7 @@ import { isAbortError } from '@/lib/api/service-action-client'
 import { setupApi, type SettingsSchemaResponse, type SettingsState } from '@/lib/api/setup-client'
 import { useBrowserSession } from '@/lib/auth/session'
 import { fieldsForSection } from '@/lib/settings/schema'
+import { SettingsPageHead } from '@/components/orbit/pages/settings/settings-nav'
 
 /**
  * Authentication panel — the administrator list (env-backed, operator-only
@@ -56,14 +57,16 @@ export default function AuthenticationPage(): React.ReactElement {
   const fields = schema ? fieldsForSection(schema.fields, 'authentication') : []
 
   if (sessionLoading) {
-    return (
+    return (<>
+      <SettingsPageHead />
       <p className="flex items-center gap-2 text-[11.5px] text-aurora-text-muted">
         <Loader2 className="h-4 w-4 animate-spin" /> Checking permission…
       </p>
-    )
+    </>)
   }
   if (!isConfiguredAdmin) {
-    return (
+    return (<>
+      <SettingsPageHead />
       <div role="alert" className="flex gap-2 text-[11.5px] text-aurora-error">
         <ShieldAlert className="size-4 shrink-0" />
         <span>
@@ -71,11 +74,12 @@ export default function AuthenticationPage(): React.ReactElement {
           administrators and allowed users. Platform administration alone does not grant this.
         </span>
       </div>
-    )
+    </>)
   }
 
   return (
     <>
+      <SettingsPageHead />
       <h2 className="sr-only">Authentication settings</h2>
       {loading ? (
         <div className="flex items-center gap-2 text-[11.5px] text-aurora-text-muted">

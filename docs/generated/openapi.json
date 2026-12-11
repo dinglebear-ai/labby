@@ -10054,6 +10054,9 @@
           "client_version": {
             "type": "string"
           },
+          "include_client_edges": {
+            "type": "boolean"
+          },
           "include_facets": {
             "type": "boolean"
           },
