@@ -265,9 +265,18 @@ test('gateway detail uses a compact summary and endpoint control in mock preview
 
 /** Map pages (Home, Discover) open on their live map on desktop; the dock's button for the active space opens the page's sheet. */
 async function openSpaceSheet(page: Page, space: string) {
-  if (await page.locator('[data-orbit-sheet]').count()) return
-  await page.getByRole('navigation', { name: 'Spaces' }).getByRole('link', { name: space, exact: true }).click()
-  await page.locator('[data-orbit-sheet]').waitFor()
+  // Hydration first renders the narrow layout (sheet open) and only then learns
+  // the viewport is wide enough for a map, which closes the sheet. A sheet seen
+  // in that window vanishes a moment later, so only trust one that stays open.
+  for (let attempt = 0; attempt < 5; attempt++) {
+    if (!(await page.locator('[data-orbit-sheet]').count())) {
+      await page.getByRole('navigation', { name: 'Spaces' }).getByRole('link', { name: space, exact: true }).click()
+      await page.locator('[data-orbit-sheet]').waitFor()
+    }
+    await page.waitForTimeout(250)
+    if (await page.locator('[data-orbit-sheet]').count()) return
+  }
+  throw new Error(`the ${space} sheet kept closing`)
 }
 
 /** The Overview dashboard is in the sheet behind the dock's Home button. */
