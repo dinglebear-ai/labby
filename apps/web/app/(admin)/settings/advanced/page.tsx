@@ -9,6 +9,7 @@ import { SettingsCard, SETTINGS_CONTROL_STYLE } from '@/components/settings/Sett
 import { Input } from '@/components/ui/input'
 import { setupApi, type EnvSettingSpec, type SettingsSchemaResponse, type SettingsState } from '@/lib/api/setup-client'
 import { fieldsForSection } from '@/lib/settings/schema'
+import { SettingsPageHead } from '@/components/orbit/pages/settings/settings-nav'
 
 export default function AdvancedPage(): React.ReactElement {
   const [schema, setSchema] = useState<SettingsSchemaResponse | undefined>()
@@ -52,6 +53,7 @@ export default function AdvancedPage(): React.ReactElement {
 
   return (
     <>
+      <SettingsPageHead />
       <h2 className="sr-only">Advanced settings</h2>
       {loading ? (
         <div className="flex items-center gap-2 text-[11.5px] text-aurora-text-muted">
@@ -63,7 +65,7 @@ export default function AdvancedPage(): React.ReactElement {
         <p role="status" className="text-[11.5px] text-aurora-warn">{envWarning} Advanced settings remain usable.</p>
       ) : null}
       {settings ? (
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+        <div className="hs-stack">
           <SettingsScalarSection
             title="Advanced limits"
             description="Set timeouts, response sizes, and log retention for the gateway. Each field shows its valid range and when the change takes effect."

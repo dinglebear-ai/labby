@@ -1,0 +1,74 @@
+/* Orbit page styles for the workspace space. Use the shared kit in globals.css first; add only what the prototype needs and the kit lacks. Scope every rule to a page attribute. */
+
+/* Card grid (prototype mk-grid / mk-tile): Projects. */
+[data-workspace-page] .ws-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 260px), 1fr)); gap: 16px; }
+[data-workspace-page] .ws-tile {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+  padding: 18px;
+  border-radius: var(--radius-2);
+  background: var(--aurora-panel-medium);
+  border: 1px solid var(--aurora-border-default);
+  box-shadow: var(--aurora-shadow-medium), var(--aurora-highlight-strong);
+  text-align: left;
+  color: inherit;
+  font: inherit;
+  transition: border-color 160ms, transform 160ms, box-shadow 160ms;
+}
+[data-workspace-page] .ws-tile:hover { border-color: var(--aurora-border-strong); transform: translateY(-2px); box-shadow: var(--aurora-shadow-strong), var(--aurora-highlight-strong); }
+[data-workspace-page] .ws-tile-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+[data-workspace-page] .ws-tile-title { margin: 0; font: 800 15px/1.16 var(--font-display); letter-spacing: -0.02em; color: var(--aurora-text-primary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+[data-workspace-page] .ws-tile p { margin: 0; color: var(--aurora-text-muted); font-size: 13px; line-height: 1.5; overflow-wrap: anywhere; }
+[data-workspace-page] .ws-tile-foot { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin-top: auto; font: 500 11px/1.4 var(--font-sans); color: var(--aurora-text-muted); }
+[data-workspace-page] .ws-tile-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-left: auto; }
+[data-workspace-page] .ws-icon-lg { width: 36px; height: 36px; border-radius: 10px; }
+
+/* Padded body for a glass card that holds a form, queue or preview instead of a table. */
+[data-workspace-page] .ws-card-body { padding: 4px 18px 18px; }
+[data-workspace-page] .ws-form { display: grid; gap: 12px; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto; align-items: center; }
+@media (max-width: 720px) { [data-workspace-page] .ws-form { grid-template-columns: minmax(0, 1fr); } }
+
+/* Error variant of the kit banner (role=alert). */
+[data-workspace-page] .ws-alert { border-color: color-mix(in srgb, var(--aurora-error) 40%, transparent); }
+[data-workspace-page] .ws-alert b { color: var(--aurora-error); }
+
+/* Tasks: the task name opens its detail card; the detail card splits run and definition. */
+[data-workspace-page='tasks'] .ws-plain-btn { all: unset; display: inline-flex; min-width: 0; cursor: pointer; }
+[data-workspace-page='tasks'] .ws-plain-btn:focus-visible { outline: 2px solid var(--aurora-accent-primary); outline-offset: 2px; border-radius: 4px; }
+[data-workspace-page='tasks'] .ws-detail-grid { display: grid; gap: 16px; padding: 4px 18px 18px; grid-template-columns: minmax(0, 1.3fr) minmax(220px, 0.7fr); }
+@media (max-width: 900px) { [data-workspace-page='tasks'] .ws-detail-grid { grid-template-columns: minmax(0, 1fr); } }
+
+/* Stash: rows stay <article> elements on the kit's table grid; the header sorts. */
+[data-workspace-page='stash'] .ws-sort { all: unset; cursor: pointer; text-transform: uppercase; }
+[data-workspace-page='stash'] .ws-sort:focus-visible { outline: 2px solid var(--aurora-accent-primary); outline-offset: 2px; }
+[data-workspace-page='stash'] .ws-uri { display: flex; max-width: 100%; align-items: center; gap: 4px; padding: 0; border: 0; background: none; color: var(--aurora-text-muted); font-size: 11px; text-align: left; cursor: pointer; }
+[data-workspace-page='stash'] .ws-uri:hover { color: var(--aurora-accent-primary); }
+[data-workspace-page='stash'] .ws-uri code { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+[data-workspace-page='stash'] .ws-name-stack { display: flex; flex-direction: column; min-width: 0; }
+[data-workspace-page='stash'] .ws-name-stack > * { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+[data-workspace-page='stash'] .ws-dropzone {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  width: 100%;
+  padding: 14px;
+  border-radius: var(--radius-2);
+  border: 1.5px dashed var(--aurora-border-strong);
+  background: transparent;
+  color: var(--aurora-text-muted);
+  font: 500 12.5px/1.4 var(--font-sans);
+  cursor: pointer;
+}
+[data-workspace-page='stash'] .ws-dropzone:hover,
+[data-workspace-page='stash'] .ws-dropzone:focus-visible { border-color: var(--aurora-accent-primary); outline: none; background: color-mix(in srgb, var(--aurora-accent-primary) 6%, transparent); }
+[data-workspace-page='stash'] .ws-folders { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; font-size: 12.5px; color: var(--aurora-text-muted); }
+[data-workspace-page='stash'] .ws-folders select,
+[data-workspace-page='stash'] .ws-folders input { height: 32px; max-width: 100%; padding: 0 10px; border-radius: 10px; border: 1px solid var(--aurora-border-strong); background: var(--aurora-control-surface); color: var(--aurora-text-primary); font: 500 12.5px/1.2 var(--font-sans); }
+[data-workspace-page='stash'] .ws-folders label { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 8px; min-width: 0; }
+[data-workspace-page='stash'] .ws-folders form { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 8px; min-width: 0; }
+[data-workspace-page='dev-containers'] .orbit-tr { cursor: default; }
+[data-workspace-page='sessions'] .orbit-tr { cursor: default; }

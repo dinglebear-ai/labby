@@ -3,9 +3,9 @@
 
 use super::{
     AbsentAuth, actor_key_from_extensions, builtin_action_requires_admin,
-    code_mode_read_scope_allowed, forwardable_client_capabilities, openai_session_fingerprint,
-    resolve_caller_authorization, subject_from_extensions, tool_execute_builtin_action_allowed,
-    tool_execute_scope_allowed,
+    code_mode_read_scope_allowed, forwardable_client_capabilities, network_origin_from_extensions,
+    openai_session_fingerprint, resolve_caller_authorization, subject_from_extensions,
+    tool_execute_builtin_action_allowed, tool_execute_scope_allowed, user_agent_from_extensions,
 };
 #[cfg(feature = "gateway")]
 use super::{
@@ -787,5 +787,78 @@ fn local_only_actions_track_the_propagated_locality() {
     assert!(
         !tool_execute_builtin_action_allowed(&entry, local_only, &remote_admin),
         "local-only actions are gated on locality, not on admin scope"
+    );
+}
+
+fn http_extensions(peer: Option<&str>, forwarded: Option<&str>) -> rmcp::model::Extensions {
+    let mut request = axum::http::Request::new(());
+    if let Some(peer) = peer {
+        let addr: std::net::SocketAddr = peer.parse().unwrap();
+        request
+            .extensions_mut()
+            .insert(axum::extract::ConnectInfo(addr));
+    }
+    if let Some(forwarded) = forwarded {
+        request
+            .headers_mut()
+            .insert("x-forwarded-for", forwarded.parse().unwrap());
+    }
+    request.headers_mut().insert(
+        axum::http::header::USER_AGENT,
+        "claude-code/2.1".parse().unwrap(),
+    );
+    let (parts, ()) = request.into_parts();
+    let mut extensions = rmcp::model::Extensions::new();
+    extensions.insert(parts);
+    extensions
+}
+
+#[test]
+fn network_origin_is_local_for_stdio_loopback_and_unix_socket_peers() {
+    let empty = rmcp::model::Extensions::new();
+    assert_eq!(
+        network_origin_from_extensions(&empty, "stdio", false).as_deref(),
+        Some("local")
+    );
+    assert_eq!(
+        network_origin_from_extensions(&empty, "in-process", true).as_deref(),
+        Some("local")
+    );
+    let loopback = http_extensions(Some("127.0.0.1:5000"), None);
+    assert_eq!(
+        network_origin_from_extensions(&loopback, "http", false).as_deref(),
+        Some("local")
+    );
+    let unix = http_extensions(None, None);
+    assert_eq!(
+        network_origin_from_extensions(&unix, "http", false).as_deref(),
+        Some("local")
+    );
+    assert_eq!(network_origin_from_extensions(&empty, "http", false), None);
+}
+
+#[test]
+fn network_origin_uses_the_forwarded_hop_only_when_trusted() {
+    let proxied = http_extensions(Some("100.120.242.29:40000"), Some("100.64.0.7, 10.0.0.1"));
+    assert_eq!(
+        network_origin_from_extensions(&proxied, "http", false).as_deref(),
+        Some("100.120.242.29")
+    );
+    assert_eq!(
+        network_origin_from_extensions(&proxied, "http", true).as_deref(),
+        Some("100.64.0.7")
+    );
+}
+
+#[test]
+fn user_agent_is_read_from_the_http_request() {
+    let extensions = http_extensions(Some("100.64.0.7:1"), None);
+    assert_eq!(
+        user_agent_from_extensions(&extensions).as_deref(),
+        Some("claude-code/2.1")
+    );
+    assert_eq!(
+        user_agent_from_extensions(&rmcp::model::Extensions::new()),
+        None
     );
 }

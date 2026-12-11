@@ -2,31 +2,63 @@
 
 import * as React from 'react'
 import dynamic from 'next/dynamic'
+import { usePathname, useRouter } from 'next/navigation'
 
 import { ConsoleShellProvider, useConsoleShell } from '@/components/console/console-shell-context'
-import { ConsoleSidebar } from '@/components/console/console-sidebar'
 import { ConsoleTopbar } from '@/components/console/console-topbar'
-import { CapabilityHealthBanner } from '@/components/console/capability-health-banner'
+import { ORBIT_DOCK_TOOLS, OrbitDock } from '@/components/console/orbit-dock'
+import { OrbitSheet } from '@/components/console/orbit-sheet'
+import { consoleSpaces, isNavItemActive, mapHrefForSpace, spaceForPath, visibleSpaces } from '@/components/console/nav-model'
+import Link from 'next/link'
+import { useStashSupported } from '@/components/console/use-stash-supported'
+import { isEditableTarget, isInsideOverlay, resolveShortcut } from '@/components/console/orbit-shortcuts'
+import { OrbitShortcutsDialog } from '@/components/console/orbit-shortcuts-dialog'
+import { OrbitLogsDrawer } from '@/components/console/orbit-logs-drawer'
+import { OPEN_PHOENIX_EVENT } from '@/lib/command-palette-events'
+import { useBrowserSession } from '@/lib/auth/session'
+import { OrbitBackdrop } from '@/components/orbit/orbit-backdrop'
+import { activeSettingsPage, settingsPagesFor } from '@/components/orbit/pages/settings/settings-nav'
+import { Settings as SettingsIcon } from 'lucide-react'
+import type { ConsoleSpace } from '@/components/console/nav-model'
+import { useConsoleStatus } from '@/components/console/console-status-strip'
+import { useDegradedCapabilities } from '@/components/console/capability-health-banner'
+import { usePillCounts } from '@/components/console/use-pill-counts'
+
+/** The live map loads only where it shows, so its code never counts toward a route's initial JS. */
+const MapHost = dynamic(() => import('@/components/orbit/home-map'), { ssr: false })
 
 const ConsoleGlobalTools = dynamic(
   () => import('@/components/console/console-global-tools').then((module) => module.ConsoleGlobalTools),
   { ssr: false },
 )
 
+/** Sheet titles for routes that belong to no space. */
+const SPACELESS_TITLES: ReadonlyArray<readonly [prefix: string, title: string]> = [
+  ['/settings', 'Settings'],
+  ['/docs', 'Docs'],
+  ['/design-system', 'Design system'],
+]
+
+function spacelessTitle(pathname: string): string {
+  return SPACELESS_TITLES.find(([prefix]) => pathname === prefix || pathname.startsWith(`${prefix}/`))?.[1] ?? 'Labby'
+}
+
 /**
- * The Gateway Console frame: a full-viewport flex row of sidebar + main column,
- * where the main column owns the page's aurora wash, the single topbar, and the
- * only vertical scroll container. Screens render inside the scroll body and are
- * centred on the mock's 1740px measure.
+ * The Orbit console frame: floating chrome and a bottom dock over the
+ * backdrop, with every page rendered inside one glass sheet.
  */
 export function ConsoleShell({
   children,
+  overlay,
 }: {
   children: React.ReactNode
+  /** Rendered inside the shell context but outside the sheet (the command palette), so it works on map pages too. */
+  overlay?: React.ReactNode
 }) {
   return (
     <ConsoleShellProvider>
       <ConsoleShellFrame>{children}</ConsoleShellFrame>
+      {overlay}
     </ConsoleShellProvider>
   )
 }
@@ -36,64 +68,146 @@ function ConsoleShellFrame({
 }: {
   children: React.ReactNode
 }) {
-  const { phoenixDocked } = useConsoleShell()
+  const pathname = usePathname() ?? '/'
+  const session = useBrowserSession()
+  const authority = session.status === 'authenticated' ? session.authority : undefined
+  const mock = process.env.NEXT_PUBLIC_MOCK_DATA === 'true'
+  const stashSupported = useStashSupported(authority)
+  const router = useRouter()
+  const { phoenixDocked, sheetOpen, setSheetOpen, inspector, setInspector, mapAvailable, mapKind, setShortcutsOpen, logsOpen, setLogsOpen } = useConsoleShell()
+
+  const spaces = React.useMemo(
+    () => visibleSpaces(authority?.capabilities ?? [], stashSupported, mock),
+    [authority?.capabilities, stashSupported, mock],
+  )
+  const activeSpaceId = spaceForPath(pathname)
+  const activeSpace = consoleSpaces.find((space) => space.id === activeSpaceId) ?? null
+  // The dock and ⌘1–5 return to the last page used in each space, as the prototype does.
+  const [lastHrefs, setLastHrefs] = React.useState<Partial<Record<string, string>>>({})
+  React.useEffect(() => {
+    if (activeSpaceId) setLastHrefs((current) => (current[activeSpaceId] === pathname ? current : { ...current, [activeSpaceId]: pathname }))
+  }, [activeSpaceId, pathname])
+  const settingsPages = settingsPagesFor(session)
+  const settingsSpace: ConsoleSpace | null = pathname === '/settings' || pathname.startsWith('/settings/')
+    ? {
+        id: 'settings',
+        label: 'Settings',
+        icon: SettingsIcon,
+        key: ',',
+        items: settingsPages.filter((page) => !page.unlisted).map((page) => ({ id: page.id, label: page.label, href: page.href, icon: page.icon, tooltip: page.sub })),
+      }
+    : null
+  const sheetSpace = settingsSpace ?? (activeSpace ? spaces.find((space) => space.id === activeSpace.id) ?? activeSpace : null)
+  const activeSettingsId = settingsSpace ? activeSettingsPage(pathname, settingsPages)?.id : undefined
+  const tools = mock || authority?.capabilities.includes('platform.manage') ? ORBIT_DOCK_TOOLS : []
+  // One status poller for the whole chrome: the bell and the dock's attention dots.
+  const status = useConsoleStatus(true)
+  const attention = status.kind === 'ready' && ((status.attention?.length ?? 0) > 0 || (status.alerts?.length ?? 0) > 0)
+  // Settings carries a warn pip while Doctor reports degraded capabilities, as in the prototype.
+  const capabilities = useDegradedCapabilities()
+  const pips = { home: attention, gateway: attention, settings: capabilities.degraded.length > 0 }
+  const pillCounts = usePillCounts(activeSpaceId, status.kind === 'ready' ? status.attention?.length ?? 0 : 0)
+
+  // One keydown listener for the dock, Phoenix, Logs, `?` and Esc. Bubble
+  // phase, so a field, menu or dialog that handles a key first wins.
+  React.useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      const action = resolveShortcut(event, {
+        spaces,
+        editable: isEditableTarget(event.target),
+        overlay: isInsideOverlay(event.target),
+        sheetOpen,
+        mapAvailable,
+        logsOpen,
+        inspectorOpen: Boolean(inspector),
+        phoenixOpen: phoenixDocked,
+      })
+      if (!action) return
+      event.preventDefault()
+      switch (action.kind) {
+        case 'space': {
+          const href = lastHrefs[action.id] ?? spaces.find((space) => space.id === action.id)?.items[0]?.href
+          if (action.id === activeSpaceId && !sheetOpen) setSheetOpen(true)
+          else if (href) router.push(href)
+          break
+        }
+        case 'toggleLogs':
+          setLogsOpen((open) => !open)
+          break
+        case 'closeLogs':
+          setLogsOpen(false)
+          break
+        case 'phoenix':
+          window.dispatchEvent(new Event(OPEN_PHOENIX_EVENT))
+          break
+        case 'shortcuts':
+          setShortcutsOpen(true)
+          break
+        case 'closeSheet':
+          setSheetOpen(false)
+          break
+        case 'backToMap':
+          router.push(mapHrefForSpace(activeSpaceId))
+          break
+        case 'closeInspector':
+          setInspector(null)
+          break
+        case 'settings':
+          router.push('/settings')
+          break
+      }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [spaces, sheetOpen, mapAvailable, logsOpen, inspector, phoenixDocked, activeSpaceId, lastHrefs, router, setSheetOpen, setShortcutsOpen, setLogsOpen, setInspector])
 
   return (
-      <div
-        className="console-root"
-        data-screen-label="Gateway Console"
-        style={{
-          display: 'flex',
-          height: '100vh',
-          overflow: 'hidden',
-          background: 'var(--aurora-page-bg)',
-          color: 'var(--aurora-text-primary)',
-          fontFamily: 'var(--font-sans)',
-          fontSize: 14,
-        }}
-      >
-        <ConsoleSidebar />
+    <div
+      className="console-root orbit-root"
+      data-sheet-open={sheetOpen ? 'true' : undefined}
+      data-screen-label="Gateway Console"
+      data-phoenix-docked={phoenixDocked ? 'left' : undefined}
+    >
+      <OrbitBackdrop />
+      {mapKind ? <MapHost kind={mapKind} activity={pathname === '/usage' || pathname.startsWith('/usage/')} /> : null}
+      {mapKind && !sheetOpen && !phoenixDocked && sheetSpace ? (
+        <nav aria-label={`${sheetSpace.label} pages`} className="orbit-glass orbit-floating-pills" data-floating-pills>
+          {sheetSpace.items.map((item) => {
+            const active = isNavItemActive(item.href, pathname)
+            const Icon = item.icon
+            return (
+              <Link key={item.id} href={item.href} className="orbit-pill" aria-current={active ? 'page' : undefined} title={item.tooltip}>
+                {/* As in the prototype, only a space's map pill carries an icon. */}
+                {item.map ? <Icon size={15} strokeWidth={1.8} aria-hidden="true" /> : null}
+                {item.label}
+                {pillCounts[item.id] ? <sup>{pillCounts[item.id]}</sup> : null}
+              </Link>
+            )
+          })}
+        </nav>
+      ) : null}
+      <ConsoleTopbar status={status} />
 
-        <div
-          data-console-main-column="1"
-          data-phoenix-docked={phoenixDocked ? 'right' : 'float'}
-          style={{
-            flex: 1,
-            minWidth: 0,
-            display: 'flex',
-            flexDirection: 'column',
-            background:
-              'radial-gradient(circle at 12% -4%, rgba(41,182,246,0.09), transparent 30%), radial-gradient(circle at 88% -6%, rgba(103,203,250,0.06), transparent 24%), var(--aurora-page-bg)',
-          }}
+      {sheetOpen ? (
+        <OrbitSheet space={sheetSpace} title={spacelessTitle(pathname)} activeItemId={activeSettingsId} counts={pillCounts}>
+          {children}
+        </OrbitSheet>
+      ) : null}
+
+      {inspector ? (
+        <aside
+          data-orbit-inspector
+          aria-label="Inspector"
+          className="orbit-glass orbit-inspector"
         >
-          <ConsoleTopbar />
+          {inspector}
+        </aside>
+      ) : null}
 
-          <main style={{ flex: 1, overflowY: 'auto', overflowX: 'hidden', minHeight: 0 }}>
-            <div
-              data-main-scroll="1"
-              style={{
-                width: '100%',
-                maxWidth: 'none',
-                margin: 0,
-                padding: '12px 22px 40px 11px',
-                display: 'flex',
-                flexDirection: 'column',
-                gap: 16,
-              }}
-            >
-              <CapabilityHealthBanner />
-              {children}
-            </div>
-          </main>
-          <ConsoleGlobalTools />
-        </div>
-        {phoenixDocked ? (
-          <div
-            aria-hidden="true"
-            data-phoenix-dock-spacer="right"
-            className="hidden w-[min(420px,36vw)] shrink-0 sm:block"
-          />
-        ) : null}
-      </div>
+      {tools.some((tool) => tool.id === 'logs') ? <OrbitLogsDrawer /> : null}
+      <OrbitDock spaces={spaces} activeSpace={activeSpaceId} tools={tools} pips={pips} lastHrefs={lastHrefs} />
+      <ConsoleGlobalTools />
+      <OrbitShortcutsDialog />
+    </div>
   )
 }

@@ -67,7 +67,7 @@ const gatewayFixtures: Gateway[] = [
   },
 ]
 
-test('gateway list view renders quick-lens cards and primary actions', () => {
+test('gateway list view renders the Orbit page head, status chips and primary actions', () => {
   const markup = renderToStaticMarkup(
     <SidebarProvider>
       <GatewayListView
@@ -134,11 +134,13 @@ test('gateway list view renders quick-lens cards and primary actions', () => {
     </SidebarProvider>,
   )
 
-  assert.match(markup, /data-gateway-stat="healthy"/)
-  assert.match(markup, /data-gateway-stat="enabled"/)
-  assert.match(markup, /data-gateway-stat="disconnected"/)
-  assert.match(markup, /data-gateway-stat="tools"/)
-  assert.match(markup, /aria-label="Needs attention: 1"/)
+  assert.match(markup, /<h1 class="orbit-page-title">Servers<\/h1>/)
+  assert.match(markup, /class="orbit-page-eyebrow">Gateway</)
+  assert.match(markup, />Scan configs</)
+  assert.match(markup, />Add server</)
+  for (const [label, count] of [['All', 3], ['Connected', 1], ['Offline', 1]] as const) {
+    assert.match(markup, new RegExp(`>${label}<span class="orbit-chip-count">${count}</span>`))
+  }
   assert.match(markup, /aria-label="Gateway actions, search and filters"/)
   assert.doesNotMatch(markup, /data-gateway-filters="all-viewports"/)
   assert.match(markup, /aria-label="Server view"/)

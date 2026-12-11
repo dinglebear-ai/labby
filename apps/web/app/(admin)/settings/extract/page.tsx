@@ -17,6 +17,8 @@ import {
 import { Checkbox } from '@/components/ui/checkbox'
 import { extractApi, type ExtractCredential, type ExtractReport } from '@/lib/api/extract-client'
 import { setupApi } from '@/lib/api/setup-client'
+import { OrbitButton } from '@/components/orbit/orbit-page'
+import { SettingsPageHead } from '@/components/orbit/pages/settings/settings-nav'
 
 export default function ExtractPanel(): React.ReactElement {
   const [report, setReport] = useState<ExtractReport | undefined>()
@@ -86,6 +88,7 @@ export default function ExtractPanel(): React.ReactElement {
 
   return (
     <>
+      <SettingsPageHead />
       <h2 className="sr-only">Extract settings</h2>
       <SettingsCard
         title="Extract"
@@ -96,13 +99,16 @@ export default function ExtractPanel(): React.ReactElement {
             transit; re-enter them in each service&apos;s settings page.
           </>
         }
-        action={
-          <Button variant="outline" size="sm" onClick={rescan} disabled={loading}>
-            <RefreshCw className={`mr-2 h-3 w-3 ${loading ? 'animate-spin' : ''}`} />
-            {report ? 'Re-scan' : 'Scan'}
-          </Button>
-        }
       >
+        <SettingsRow
+          label="Scan this host and SSH hosts"
+          description="Find service URLs and credentials and apply them to a draft."
+          control={
+            <OrbitButton onClick={() => void rescan()} disabled={loading} icon={<RefreshCw className={loading ? 'animate-spin' : undefined} />}>
+              {report ? 'Re-scan' : 'Scan'}
+            </OrbitButton>
+          }
+        />
         {loading ? (
           <SettingsRowStrip>
             <span className="flex items-center gap-2 text-[11.5px] text-aurora-text-muted">

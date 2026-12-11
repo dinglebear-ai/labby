@@ -1,0 +1,375 @@
+'use client'
+
+import { useCallback, useEffect, useRef, useState, useMemo } from 'react'
+import { Copy, Download, File, FileArchive, FileCode2, FileJson, FileText, MoreHorizontal, Image, Inbox, Pencil, RefreshCw, Trash2, Upload, X } from 'lucide-react'
+
+import { AppHeader } from '@/components/app-header'
+import { ActionConfirmationDialog } from '@/components/action-confirmation-dialog'
+import { OrbitBanner, OrbitButton, OrbitCellName, OrbitPageHead, OrbitToolbar } from '@/components/orbit/orbit-page'
+import { Button } from '@/components/ui/button'
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
+import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog'
+import * as api from '@/lib/stash/client'
+import { STASH_WORKSPACE_UNSUPPORTED, StashError } from '@/lib/stash/client'
+import type { StashFile, StashGrant, StashStats, StashFolder } from '@/lib/stash/types'
+import { acceptGeneration, acceptGrantPage, acceptRecipientSearch, copyUri, mergeFiles, mergeGrants, selectedRecipientId } from '@/lib/stash/view-state'
+
+type StashChip = 'all' | 'shared'
+type SortKey = 'name' | 'size' | 'added'
+const COLUMNS = '1.8fr .7fr 1fr .8fr 40px'
+type UploadState = { folder?: string; id: string; file: globalThis.File; status: 'pending' | 'uploading' | 'failed' | 'complete' | 'canceled'; abort?: AbortController; detail?: string }
+const MAX_QUEUED_UPLOADS = 8
+const UPLOAD_WORKERS = 2
+
+
+function bytes(value: number): string {
+  if (value < 1024) return `${value} B`
+  const units = ['KB', 'MB', 'GB', 'TB']
+  let size = value / 1024
+  let unit = 0
+  while (size >= 1024 && unit < units.length - 1) { size /= 1024; unit += 1 }
+  return `${size >= 10 ? size.toFixed(0) : size.toFixed(1)} ${units[unit]}`
+}
+
+function errorCopy(error: unknown): { title: string; detail: string } {
+  if (!(error instanceof StashError)) return { title: 'Stash is offline', detail: 'The service did not respond. Check the Labby connection and retry.' }
+  if (error.kind === STASH_WORKSPACE_UNSUPPORTED) return { title: 'Stash is not available in this workspace', detail: error.message }
+  if (error.kind === 'quota_exceeded' || error.status === 413) return { title: 'Storage quota reached', detail: 'Remove files or ask an administrator to increase your File Stash quota.' }
+  if (error.kind === 'busy' || error.status === 429) return { title: 'Stash is busy', detail: 'Another file operation is in progress. Wait a moment and retry.' }
+  if (error.kind === 'conflict' || error.status === 409) return { title: 'That name is already used', detail: 'Rename the existing file or choose a different filename.' }
+  return { title: 'File operation failed', detail: error.message }
+}
+
+/** Hand the browser an already-fetched blob as a named attachment. */
+function saveBlob(blob: Blob, filename: string) {
+  const url = URL.createObjectURL(blob)
+  const anchor = document.createElement('a')
+  anchor.href = url
+  anchor.download = filename
+  anchor.rel = 'noopener'
+  document.body.appendChild(anchor)
+  anchor.click()
+  anchor.remove()
+  // Revoke after the click has been dispatched so the navigation can start.
+  window.setTimeout(() => URL.revokeObjectURL(url), 0)
+}
+
+function fileIcon(name: string) {
+  const ext = name.split('.').pop()?.toLowerCase()
+  if (['png', 'jpg', 'jpeg', 'gif', 'webp', 'svg', 'avif', 'heic'].includes(ext || '')) return <Image />
+  if (ext === 'json') return <FileJson />
+  if (['md', 'txt', 'log'].includes(ext || '')) return <FileText />
+  if (['zip', 'gz', 'tar', '7z'].includes(ext || '')) return <FileArchive />
+  if (['rs', 'ts', 'tsx', 'js', 'py', 'prisma'].includes(ext || '')) return <FileCode2 />
+  return <File />
+}
+
+function addedLabel(seconds: number) {
+  const minutes = Math.round((Date.now() - seconds * 1000) / 60_000)
+  if (minutes < 1) return 'just now'
+  if (minutes < 60) return `${minutes} min ago`
+  if (minutes < 1440) return `${Math.round(minutes / 60)} h ago`
+  if (minutes < 10080) return `${Math.round(minutes / 1440)} d ago`
+  return new Date(seconds * 1000).toLocaleDateString(undefined, { month: 'short', day: 'numeric' })
+}
+
+/**
+ * The prototype's Workspace › Stash table: files with size, access and age,
+ * an Upload action, folder controls and a drop target. The service reports
+ * no saver or per-file share count, so Access shows ownership instead.
+ */
+export function StashPage() {
+  const [files, setFiles] = useState<StashFile[]>([])
+  const [stats, setStats] = useState<StashStats>()
+  const [loading, setLoading] = useState(true)
+  const [error, setError] = useState<unknown>()
+  const [statsError, setStatsError] = useState<unknown>()
+  const [query, setQuery] = useState('')
+  const [folder, setFolder] = useState<string | undefined>()
+  const [folderDraft, setFolderDraft] = useState('')
+  const [folders, setFolders] = useState<StashFolder[]>([])
+  const [folderCursor, setFolderCursor] = useState<string | null>(null)
+  const [folderError, setFolderError] = useState<unknown>()
+  const [loadingFolders, setLoadingFolders] = useState(false)
+  const [nextCursor, setNextCursor] = useState<string | null>(null)
+  const [loadingMore, setLoadingMore] = useState(false)
+  const [chip, setChip] = useState<StashChip>('all')
+  const [sort, setSort] = useState<SortKey>('added')
+  const [ascending, setAscending] = useState(false)
+  const visibleFiles = useMemo(() => files.filter((file) => chip === 'all' || !file.owned).sort((a, b) => {
+    const order = sort === 'name' ? a.display_name.localeCompare(b.display_name) : sort === 'size' ? a.size_bytes - b.size_bytes : a.created_at - b.created_at
+    return ascending ? order : -order
+  }), [files, chip, sort, ascending])
+  const [uploads, setUploads] = useState<UploadState[]>([])
+  const [deleteTarget, setDeleteTarget] = useState<StashFile>()
+  const [busyDelete, setBusyDelete] = useState(false)
+  const [deleteError, setDeleteError] = useState<unknown>()
+  const [manageTarget, setManageTarget] = useState<StashFile>()
+  const [announcement, setAnnouncement] = useState('')
+  const input = useRef<HTMLInputElement>(null)
+  const generation = useRef(0)
+  const loadAbort = useRef<AbortController | null>(null)
+  const folderGeneration = useRef(0)
+  const folderAbort = useRef<AbortController | null>(null)
+  const uploadControllers = useRef(new Map<string, AbortController>())
+  const downloadControllers = useRef(new Set<AbortController>())
+  const uploadSequence = useRef(0)
+  const mounted = useRef(true)
+  const uploadBatchDirty = useRef(false)
+  const statsLoaded = useRef(false)
+  const queryRef = useRef('')
+  queryRef.current = query
+
+
+  const cancelFolderLoad = useCallback(() => {
+    folderGeneration.current += 1
+    folderAbort.current?.abort()
+    folderAbort.current = null
+    if (mounted.current) setLoadingFolders(false)
+  }, [])
+
+  const loadFolders = useCallback(async (cursor?: string) => {
+    if (cursor === undefined) cancelFolderLoad()
+    else if (folderAbort.current) return
+    const current = ++folderGeneration.current
+    const controller = new AbortController()
+    folderAbort.current = controller
+    setLoadingFolders(true)
+    try {
+      const page = await api.listFolders(cursor, controller.signal)
+      if (mounted.current && folderGeneration.current === current) {
+        setFolders(previous => cursor === undefined ? page.folders : [...previous, ...page.folders.filter(item => !previous.some(existing => existing.folder === item.folder))])
+        setFolderCursor(page.next_cursor)
+        setFolderError(undefined)
+      }
+    } catch (reason) {
+      if (mounted.current && folderGeneration.current === current && !(reason instanceof DOMException && reason.name === 'AbortError')) setFolderError(reason)
+    } finally {
+      if (mounted.current && folderGeneration.current === current) {
+        folderAbort.current = null
+        setLoadingFolders(false)
+      }
+    }
+  }, [cancelFolderLoad])
+
+  const loadMoreFolders = useCallback(() => {
+    if (folderCursor !== null) void loadFolders(folderCursor)
+  }, [folderCursor, loadFolders])
+
+  const selectFolder = useCallback((next: string | undefined) => {
+    if (next === folder) return
+    generation.current += 1
+    loadAbort.current?.abort()
+    cancelFolderLoad()
+    setFiles([])
+    setNextCursor(null)
+    setLoading(true)
+    setLoadingMore(false)
+    setError(undefined)
+    setManageTarget(undefined)
+    setDeleteTarget(undefined)
+    setDeleteError(undefined)
+    setFolder(next)
+  }, [folder, cancelFolderLoad])
+
+  const load = useCallback(async (search = '', cursor?: string, refreshStats = false) => {
+    const current = ++generation.current
+    if (cursor) setLoadingMore(true); else setLoading(true)
+    setError(undefined)
+    loadAbort.current?.abort()
+    const controller = new AbortController()
+    loadAbort.current = controller
+    try {
+      const pageRequest = api.listFiles(cursor, controller.signal, search || undefined, folder)
+      const shouldLoadStats = refreshStats || !statsLoaded.current
+      if (shouldLoadStats) setStatsError(undefined)
+      const statsRequest = shouldLoadStats ? api.getStats(controller.signal) : Promise.resolve(undefined)
+      const folderRequest = shouldLoadStats ? loadFolders() : Promise.resolve()
+      const [pageResult, statsResult] = await Promise.allSettled([pageRequest, statsRequest, folderRequest])
+      if (acceptGeneration(generation.current, current)) {
+        if (pageResult.status === 'fulfilled') {
+          setFiles(previous => mergeFiles(previous, pageResult.value.files, Boolean(cursor)))
+          setNextCursor(pageResult.value.next_cursor)
+        } else if (!(pageResult.reason instanceof DOMException && pageResult.reason.name === 'AbortError')) {
+          setError(pageResult.reason)
+        }
+        if (statsResult.status === 'fulfilled') {
+          if (statsResult.value) { setStats(statsResult.value); statsLoaded.current = true }
+        } else if (!(statsResult.reason instanceof DOMException && statsResult.reason.name === 'AbortError')) {
+          setStatsError(statsResult.reason)
+        }
+      }
+    } catch (reason) {
+      if (acceptGeneration(generation.current, current) && !(reason instanceof DOMException && reason.name === 'AbortError')) setError(reason)
+    } finally { if (acceptGeneration(generation.current, current)) { setLoading(false); setLoadingMore(false); loadAbort.current = null } }
+  }, [folder, loadFolders])
+
+  useEffect(() => { const timer = window.setTimeout(() => void load(query.trim()), 250); return () => { window.clearTimeout(timer); generation.current += 1; loadAbort.current?.abort() } }, [load, query])
+
+  useEffect(() => {
+    mounted.current = true
+    const controllers = uploadControllers.current
+    const downloads = downloadControllers.current
+    return () => {
+      mounted.current = false
+      cancelFolderLoad()
+      for (const controller of controllers.values()) controller.abort()
+      controllers.clear()
+      for (const controller of downloads) controller.abort()
+      downloads.clear()
+    }
+  }, [cancelFolderLoad])
+
+  const runUpload = useCallback(async (item: UploadState, abort: AbortController) => {
+    try {
+      await api.uploadFile(item.file, abort.signal, item.folder)
+      if (!mounted.current) return
+      uploadBatchDirty.current = true
+      setUploads(current => current.map(value => value.id === item.id ? { ...value, status: 'complete', abort: undefined } : value))
+      setAnnouncement(`${item.file.name} uploaded.`)
+    } catch (reason) {
+      if (!mounted.current) return
+      const canceled = reason instanceof DOMException && reason.name === 'AbortError'
+      const detail = canceled ? 'Canceled' : errorCopy(reason).detail
+      setUploads(current => current.map(value => value.id === item.id ? { ...value, status: canceled ? 'canceled' : 'failed', abort: undefined, detail } : value))
+      setAnnouncement(canceled ? `${item.file.name} upload canceled.` : `${item.file.name} upload failed.`)
+    } finally {
+      uploadControllers.current.delete(item.id)
+    }
+  }, [])
+
+  useEffect(() => {
+    const availableWorkers = UPLOAD_WORKERS - uploads.filter(item => item.status === 'uploading').length
+    if (availableWorkers <= 0) return
+    const starting = uploads.filter(item => item.status === 'pending').slice(0, availableWorkers)
+    if (!starting.length) return
+    const controllers = new Map(starting.map(item => [item.id, new AbortController()]))
+    for (const [id, controller] of controllers) uploadControllers.current.set(id, controller)
+    setUploads(current => current.map(item => controllers.has(item.id)
+      ? { ...item, status: 'uploading', abort: controllers.get(item.id), detail: undefined }
+      : item))
+    for (const item of starting) void runUpload(item, controllers.get(item.id)!)
+  }, [runUpload, uploads])
+
+  useEffect(() => {
+    if (!uploadBatchDirty.current || uploads.some(item => item.status === 'pending' || item.status === 'uploading')) return
+    uploadBatchDirty.current = false
+    void load(queryRef.current.trim(), undefined, true)
+  }, [load, uploads])
+
+  const acceptFiles = useCallback((selected: FileList | File[]) => {
+    const selectedFiles = Array.from(selected)
+    if (!selectedFiles.length) return
+    const announcedAvailable = MAX_QUEUED_UPLOADS - uploads.filter(item => item.status === 'pending' || item.status === 'uploading').length
+    const announcedRejected = Math.max(0, selectedFiles.length - announcedAvailable)
+    if (announcedRejected) setAnnouncement(`${announcedRejected} file${announcedRejected === 1 ? '' : 's'} not queued; the upload queue holds ${MAX_QUEUED_UPLOADS}.`)
+    setUploads(current => {
+      const isActive = (item: UploadState) => item.status === 'pending' || item.status === 'uploading'
+      const activeCount = current.filter(isActive).length
+      const accepted = selectedFiles.slice(0, Math.max(0, MAX_QUEUED_UPLOADS - activeCount))
+      const batch = accepted.map((file): UploadState => {
+        const invalid = !file.name.trim() || file.name.includes('/') || file.name.includes('\\')
+        return {
+          id: `upload-${++uploadSequence.current}`,
+          folder,
+          file,
+          status: invalid ? 'failed' : 'pending',
+          detail: invalid ? 'Filename cannot be empty or contain path separators.' : undefined,
+        }
+      })
+      const terminalSlots = MAX_QUEUED_UPLOADS - activeCount - batch.length
+      const terminal = current.filter(item => !isActive(item))
+      const retainedTerminal = terminalSlots > 0 ? new Set(terminal.slice(-terminalSlots)) : new Set<UploadState>()
+      return [...current.filter(item => isActive(item) || retainedTerminal.has(item)), ...batch]
+    })
+    if (input.current) input.current.value = ''
+  }, [uploads, folder])
+
+  const download = useCallback(async (file: StashFile) => {
+    const controller = new AbortController()
+    downloadControllers.current.add(controller)
+    try {
+      const blob = await api.downloadFile(file.file_id, controller.signal)
+      if (!mounted.current) return
+      saveBlob(blob, file.display_name)
+      setAnnouncement(`${file.display_name} download started.`)
+    } catch (reason) {
+      if (!mounted.current || (reason instanceof DOMException && reason.name === 'AbortError')) return
+      setError(reason)
+    } finally {
+      downloadControllers.current.delete(controller)
+    }
+  }, [])
+
+  const remove = async () => {
+    if (!deleteTarget) return
+    setBusyDelete(true); setError(undefined)
+    setDeleteError(undefined)
+    try {
+      await api.deleteFile(deleteTarget.file_id)
+      setAnnouncement(`${deleteTarget.display_name} deleted.`); setDeleteTarget(undefined); await load(query.trim(), undefined, true)
+    } catch (reason) { setDeleteError(reason) } finally { setBusyDelete(false) }
+  }
+
+  const failure = error ? errorCopy(error) : undefined
+  const statsFailure = statsError ? errorCopy(statsError) : undefined
+  const statsReady = !loading && !statsFailure && statsLoaded.current && stats
+  const copy = async (file: StashFile) => { const result = await copyUri(value => navigator.clipboard.writeText(value), file.uri); if (result.ok) setAnnouncement(result.announcement); else setError(result.error) }
+  const sortHeader = (key: SortKey, label: string) => <button type="button" className="ws-sort" onClick={() => { if (sort === key) setAscending((value) => !value); else { setSort(key); setAscending(true) } }} aria-label={`Sort loaded files by ${label.toLowerCase()}`}>{label}{sort === key ? ascending ? ' ↑' : ' ↓' : ''}</button>
+  return <>
+    <AppHeader breadcrumbs={[{ label: 'Workspace' }, { label: 'Stash' }]} />
+    <div className="orbit-page" data-workspace-page="stash">
+    <span className="sr-only" role="status" aria-live="polite">{announcement}</span>
+    <OrbitPageHead eyebrow="Workspace" title="Stash" sub="Files agents saved for you, in folders and repo-linked folders. Share with grants." actions={<OrbitButton tone="primary" icon={<Upload />} onClick={() => input.current?.click()}>Upload</OrbitButton>} />
+    <input ref={input} type="file" multiple className="sr-only" tabIndex={-1} aria-hidden="true" onChange={event => acceptFiles(event.target.files || [])}/>
+    {failure ? <div role="alert" className="orbit-banner ws-alert"><span><b>{failure.title}</b> <span className="orbit-muted">{failure.detail}</span></span><span style={{ marginLeft: 'auto' }}><OrbitButton icon={<RefreshCw />} onClick={() => void load(query.trim())}>Retry</OrbitButton></span></div> : null}
+    {statsFailure ? <OrbitBanner title="Storage statistics unavailable." action={<OrbitButton icon={<RefreshCw />} onClick={() => void load(query.trim(), undefined, true)}>Retry stats</OrbitButton>}>Your files remain usable. {statsFailure.detail}</OrbitBanner> : null}
+    <OrbitToolbar search={query} onSearch={setQuery} placeholder="Search the stash" chips={[{ id: 'all', label: 'All' }, { id: 'shared', label: 'Shared' }]} active={chip} onChip={(id) => setChip(id as StashChip)}>
+      {statsReady ? <span className="orbit-muted" style={{ fontSize: 12.5 }} data-stash-stats><span data-stash-stat="files" data-value={stats.owned_file_count}>{stats.owned_file_count} {stats.owned_file_count === 1 ? 'file' : 'files'}</span> · <span data-stash-stat="size">{bytes(stats.owned_committed_bytes)}</span> · <span data-stash-stat="shared">{stats.owned_shared_file_count} shared</span></span> : null}
+    </OrbitToolbar>
+    <div className="ws-folders">
+      <label>Folder<select aria-label="Document folder" value={folder === undefined ? 'all' : `folder:${folder}`} onChange={event => selectFolder(event.target.value === 'all' ? undefined : event.target.value.slice(7))}><option value="all">All files</option><option value="folder:">Unfiled</option>{folders.filter(item => item.folder).map(item => <option key={item.folder} value={`folder:${item.folder}`}>{item.folder} ({item.file_count})</option>)}{folder && !folders.some(item => item.folder === folder) ? <option value={`folder:${folder}`}>{folder}</option> : null}</select></label>
+      <form onSubmit={event => { event.preventDefault(); selectFolder(folderDraft.trim()); setFolderDraft('') }}><label>Open a repo or folder<input value={folderDraft} onChange={event => setFolderDraft(event.target.value)} placeholder="dinglebear-ai/labby" maxLength={1024}/></label><OrbitButton type="submit" disabled={!folderDraft.trim()}>Open folder</OrbitButton></form>
+      {folderCursor !== null ? <OrbitButton tone="ghost" disabled={loadingFolders} onClick={loadMoreFolders}>More folders</OrbitButton> : null}
+      {folderError ? <span role="status" style={{ color: 'var(--aurora-warn)' }}>Folder catalog unavailable. <OrbitButton tone="ghost" onClick={() => void load(query.trim(), undefined, true)}>Retry folders</OrbitButton></span> : null}
+      {folder !== undefined ? <span style={{ flexBasis: '100%' }}>Uploads go to {folder || 'Unfiled'}. Folders appear in the catalog once they contain a file.</span> : null}
+    </div>
+    <button type="button" onClick={() => input.current?.click()} onDragOver={event => { event.preventDefault(); event.dataTransfer.dropEffect = 'copy' }} onDrop={event => { event.preventDefault(); acceptFiles(event.dataTransfer.files) }} className="ws-dropzone">
+      <Upload size={16} aria-hidden="true"/><strong>Drop files here or browse</strong><span>agents read this over MCP as <code>stash://</code></span>
+    </button>
+    {uploads.length ? <div aria-label="Upload queue" className="orbit-card ws-card-body" style={{ paddingTop: 14, display: 'grid', gap: 8 }}>{uploads.map(item => <div key={item.id} className="flex items-center justify-between gap-3 text-sm"><span className="min-w-0 truncate text-aurora-text-primary">{item.file.name} — {item.status}{item.detail ? `: ${item.detail}` : ''}</span>{item.status === 'uploading' ? <Button variant="ghost" size="sm" onClick={() => item.abort?.abort()}><X/>Cancel</Button> : item.status === 'pending' ? <Button variant="ghost" size="sm" onClick={() => setUploads(current => current.map(value => value.id === item.id ? { ...value, status: 'canceled', detail: 'Canceled' } : value))}><X/>Cancel</Button> : item.status === 'failed' || item.status === 'canceled' ? <Button variant="outline" size="sm" onClick={() => setUploads(current => current.map(value => value.id === item.id ? { ...value, status: 'pending', detail: undefined } : value))}><RefreshCw/>Retry upload</Button> : null}</div>)}</div> : null}
+    <section className="orbit-card orbit-table-wrap">
+      <div className="orbit-tbl" style={{ minWidth: 640 }}>
+        <div className="orbit-th" style={{ gridTemplateColumns: COLUMNS }}>{sortHeader('name', 'File')}{sortHeader('size', 'Size')}<span>Access</span>{sortHeader('added', 'When')}<span/></div>
+        {loading ? <div role="status" className="orbit-empty">Loading your files…</div> : visibleFiles.length === 0 ? <div className="orbit-empty"><Inbox className="mx-auto size-8"/><strong className="mt-3 block text-aurora-text-primary">{query || chip !== 'all' ? 'No matches on this page' : 'Your Stash is empty'}</strong><p className="mt-1">{query || chip !== 'all' ? (nextCursor ? 'More files are available to search.' : 'Try another filename or filter.') : 'Upload a file to make it available to your agents.'}</p></div> : visibleFiles.map(file => <FileRow key={file.file_id} file={file} onDelete={() => setDeleteTarget(file)} onManage={() => setManageTarget(file)} onDownload={() => download(file)} onCopy={() => copy(file)}/>)}
+      </div>
+    </section>
+    {nextCursor && !loading ? <OrbitButton className="mx-auto" disabled={loadingMore} onClick={() => void load(query.trim(), nextCursor)}>{loadingMore ? 'Loading…' : 'Load more'}</OrbitButton> : null}
+    </div>
+    <ActionConfirmationDialog open={Boolean(deleteTarget)} onOpenChange={open => { if (!open) { setDeleteTarget(undefined); setDeleteError(undefined) } }} title="Delete this file?" description={`This permanently deletes ${deleteTarget?.display_name || 'the file'} and revokes all of its grants. This cannot be undone.`} confirmLabel="Delete file" busy={busyDelete} error={deleteError ? errorCopy(deleteError) : undefined} onConfirm={() => void remove()}/>
+    <ManageDialog file={manageTarget} onClose={() => setManageTarget(undefined)} onChanged={async message => { setAnnouncement(message); await load(query.trim(), undefined, true) }} onError={setError}/>
+  </>
+}
+
+function FileRow({ file, onDelete, onManage, onDownload, onCopy }: { file: StashFile; onDelete: () => void; onManage: () => void; onDownload: () => Promise<void>; onCopy: () => Promise<void> }) {
+  const added = new Date(file.created_at * 1000)
+  return <article className="orbit-tr" style={{ gridTemplateColumns: COLUMNS, cursor: 'default' }} aria-label={file.display_name}>
+    <span className="orbit-td"><OrbitCellName icon={fileIcon(file.display_name)}><span className="ws-name-stack"><span>{file.display_name}</span>{file.folder ? <span className="orbit-muted" style={{ fontSize: 11, fontWeight: 500 }}>{file.folder}</span> : null}<button type="button" aria-label={`Copy URI for ${file.display_name}`} onClick={() => void onCopy()} title="Copy canonical URI" className="ws-uri"><code>{file.uri}</code><Copy size={10} aria-hidden="true"/></button></span></OrbitCellName></span>
+    <span className="orbit-td orbit-muted">{bytes(file.size_bytes)}</span>
+    <span className="orbit-td" style={{ color: file.owned ? 'var(--aurora-text-muted)' : 'var(--aurora-success)' }}>{file.owned ? 'Owner' : 'Shared with you'}</span>
+    <time className="orbit-td orbit-muted" dateTime={added.toISOString()} title={added.toLocaleString()}>{addedLabel(file.created_at)}</time>
+    <span className="orbit-td orbit-td-trail"><DropdownMenu><DropdownMenuTrigger asChild><button type="button" className="orbit-icon-btn" aria-label={`Actions for ${file.display_name}`}><MoreHorizontal size={16} aria-hidden="true"/></button></DropdownMenuTrigger><DropdownMenuContent align="end"><DropdownMenuItem asChild><a aria-label={`Download ${file.display_name}`} href={api.downloadUrl(file.file_id)} download={file.display_name} onClick={(event) => { event.preventDefault(); void onDownload() }}><Download size={13}/>Download</a></DropdownMenuItem><DropdownMenuItem onClick={() => void onCopy()}><Copy size={13}/>Copy URI</DropdownMenuItem>{file.owned ? <><DropdownMenuItem onClick={onManage}><Pencil size={13}/>Manage file</DropdownMenuItem><DropdownMenuSeparator/><DropdownMenuItem onClick={onDelete} variant="destructive"><Trash2 size={13}/>Delete</DropdownMenuItem></> : null}</DropdownMenuContent></DropdownMenu></span>
+  </article>
+}
+
+export function ManageDialog({ file, onClose, onChanged, onError }: { file?: StashFile; onClose: () => void; onChanged: (message: string) => Promise<void>; onError: (error: unknown) => void }) {
+  const [folder, setFolder] = useState('');
+  const [name, setName] = useState(''); const [grants, setGrants] = useState<StashGrant[]>([]); const [grantCursor, setGrantCursor] = useState<string | null>(null); const [busy, setBusy] = useState(false); const [localError, setLocalError] = useState<unknown>(); const grantGeneration = useRef(0); const [recipientQuery, setRecipientQuery] = useState(''); const [recipients, setRecipients] = useState<Array<{ principal_id: string; display_name: string }>>([]); const recipientGeneration = useRef(0)
+  const loadGrants = useCallback(async (target: StashFile, cursor?: string, signal?: AbortSignal) => { const current = ++grantGeneration.current; try { const page = await api.listGrants(target.file_id, signal, cursor); if (acceptGrantPage(grantGeneration.current, current, file?.file_id, target.file_id)) { setGrants(previous => mergeGrants(previous, page.grants, Boolean(cursor))); setGrantCursor(page.next_cursor) } } catch (error) { if (!(error instanceof DOMException && error.name === 'AbortError')) onError(error) } }, [file?.file_id, onError])
+  useEffect(() => { setFolder(file?.folder || ''); setName(file?.display_name || ''); setGrants([]); setGrantCursor(null); setRecipientQuery(''); setRecipients([]); setLocalError(undefined); recipientGeneration.current += 1; if (!file) return; const controller = new AbortController(); void loadGrants(file, undefined, controller.signal); return () => { grantGeneration.current += 1; controller.abort() } }, [file, loadGrants])
+  useEffect(() => { setRecipients([]); const normalized = recipientQuery.trim(); if (normalized.length < 3 || !file) return; const responseGeneration = ++recipientGeneration.current; const responseFile = file.file_id; const controller = new AbortController(); const timer = window.setTimeout(() => { api.searchRecipients(normalized, controller.signal).then(values => { if (acceptRecipientSearch(recipientGeneration.current, responseGeneration, file.file_id, responseFile, recipientQuery, normalized)) setRecipients(values) }).catch(error => { if (!(error instanceof DOMException && error.name === 'AbortError')) onError(error) }) }, 250); return () => { window.clearTimeout(timer); recipientGeneration.current += 1; controller.abort() } }, [file, recipientQuery, onError])
+  if (!file) return null
+  const run = async (operation: () => Promise<unknown>, message: string) => { setBusy(true); setLocalError(undefined); try { await operation(); await onChanged(message); onClose() } catch (error) { setLocalError(error) } finally { setBusy(false) } }
+  const failure = localError ? errorCopy(localError) : undefined
+  return <Dialog open onOpenChange={open => { if (!open && !busy) onClose() }}><DialogContent className="border-aurora-border-strong bg-aurora-panel-medium"><DialogTitle>Manage {file.display_name}</DialogTitle><DialogDescription>Rename, move, or manage read access.</DialogDescription>{failure ? <div role="alert" className="rounded-aurora-1 border border-aurora-error/35 bg-aurora-error/5 p-3"><strong className="text-sm text-aurora-error">{failure.title}</strong><p className="mt-1 text-xs text-aurora-text-muted">{failure.detail}</p></div> : null}<label className="text-xs font-semibold text-aurora-text-muted">Filename<input autoFocus value={name} onChange={event => setName(event.target.value)} className="mt-2 h-10 w-full rounded-aurora-1 border border-aurora-border-default bg-aurora-control-surface px-3 text-sm text-aurora-text-primary"/></label><Button disabled={busy || !name.trim() || name === file.display_name} onClick={() => void run(() => api.renameFile(file.file_id, name.trim()), `${file.display_name} renamed.`)}><Pencil/>Rename</Button><label className="text-xs font-semibold text-aurora-text-muted">Folder<input value={folder} onChange={event => setFolder(event.target.value)} placeholder="Unfiled" maxLength={1024} className="mt-2 h-10 w-full rounded-aurora-1 border border-aurora-border-default bg-aurora-control-surface px-3 text-sm text-aurora-text-primary"/></label><Button disabled={busy || folder === (file.folder || '')} variant="outline" onClick={() => void run(() => api.moveFile(file.file_id, folder), `${file.display_name} moved.`)}>Move to folder</Button><div className="border-t border-aurora-border-subtle pt-4"><label className="text-xs font-semibold text-aurora-text-muted">Find a recipient<input value={recipientQuery} onChange={event => setRecipientQuery(event.target.value)} placeholder="Type at least 3 characters" className="mt-2 h-10 w-full rounded-aurora-1 border border-aurora-border-default bg-aurora-control-surface px-3 text-sm text-aurora-text-primary"/></label>{recipients.length ? <ul aria-label="Recipient results" className="mt-2 divide-y divide-aurora-border-subtle">{recipients.map(recipient => <li key={recipient.principal_id} className="flex items-center justify-between py-2"><span className="text-sm text-aurora-text-primary">{recipient.display_name}</span><Button size="sm" variant="outline" disabled={busy} onClick={() => { const selected = selectedRecipientId(recipients, recipient.principal_id); if (selected) void run(() => api.createGrant(file.file_id, selected), `Access granted to ${recipient.display_name}.`) }}>Grant access</Button></li>)}</ul> : null}</div>{grants.length ? <div><h3 className="text-xs font-semibold text-aurora-text-muted">Active grants</h3><ul className="mt-2 divide-y divide-aurora-border-subtle">{grants.map(grant => <li key={grant.grant_id} className="flex items-center justify-between gap-3 py-2"><code className="truncate text-xs text-aurora-text-primary">{grant.grantee_principal_id}</code><Button size="sm" variant="ghost" disabled={busy} onClick={() => void run(() => api.revokeGrant(file.file_id, grant.grant_id), `Access revoked for ${file.display_name}.`)}>Revoke</Button></li>)}</ul>{grantCursor ? <Button variant="outline" size="sm" disabled={busy} onClick={() => void loadGrants(file, grantCursor)}>Load more grants</Button> : null}</div> : <p className="text-xs text-aurora-text-muted">No active grants.</p>}</DialogContent></Dialog>
+}

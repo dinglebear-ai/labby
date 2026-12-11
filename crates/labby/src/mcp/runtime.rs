@@ -229,6 +229,8 @@ pub(crate) struct McpRouteRuntime {
     depot: std::sync::OnceLock<Arc<crate::dispatch::depot::DepotClient>>,
     /// In-process MCP Task handles for long-running Code Mode calls.
     pub(crate) tool_tasks: super::tool_tasks::ToolTaskRegistry,
+    /// Mirrors `api.trust_forwarded_headers` for network-origin attribution.
+    trust_forwarded_headers: std::sync::atomic::AtomicBool,
 }
 
 impl McpRouteRuntime {
@@ -250,6 +252,16 @@ impl McpRouteRuntime {
 
     pub(crate) fn configure_depot(&self, depot: Arc<crate::dispatch::depot::DepotClient>) {
         drop(self.depot.set(depot));
+    }
+
+    pub(crate) fn configure_trust_forwarded_headers(&self, trusted: bool) {
+        self.trust_forwarded_headers
+            .store(trusted, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    pub(crate) fn trust_forwarded_headers(&self) -> bool {
+        self.trust_forwarded_headers
+            .load(std::sync::atomic::Ordering::Relaxed)
     }
 
     pub(crate) fn depot(&self) -> Option<&Arc<crate::dispatch::depot::DepotClient>> {

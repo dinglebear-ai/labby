@@ -52,3 +52,20 @@ test('Phoenix shows the detected runtime and an inspectable capability count', (
   assert.match(html, /3 capabilities/)
   assert.match(html, /Unavailable: realtime/)
 })
+
+test('Phoenix tool calls merge started and completed items and prefer the reported duration', async () => {
+  const { phoenixToolCalls, formatPhoenixDuration, isPhoenixToolCallEvent } = await import('./phoenix-event-timeline.tsx')
+  const calls = phoenixToolCalls([
+    { method: 'item/started', received_at_ms: 100, params: { item: { id: 'x', type: 'mcpToolCall', server: 'github', tool: 'search_issues', arguments: { query: 'oauth', limit: 5, nested: { secret: 'hidden' } }, status: 'inProgress' } } },
+    { method: 'item/completed', received_at_ms: 160, params: { item: { id: 'x', type: 'mcpToolCall', server: 'github', tool: 'search_issues', arguments: { query: 'oauth', limit: 5, nested: { secret: 'hidden' } }, status: 'completed' } } },
+    { method: 'item/started', received_at_ms: 200, params: { item: { id: 'y', type: 'dynamicToolCall', tool: 'lookup', arguments: {}, status: 'inProgress' } } },
+    { method: 'item/completed', params: { item: { id: 'z', type: 'agentMessage', text: 'not a call' } } },
+  ])
+  assert.deepEqual(calls, [
+    { id: 'x', name: 'search_issues', args: 'oauth · 5', server: 'github', status: 'completed', durationMs: 60 },
+    { id: 'y', name: 'lookup', args: undefined, server: undefined, status: 'inProgress', durationMs: undefined },
+  ])
+  assert.equal(formatPhoenixDuration(18), '18 ms')
+  assert.equal(formatPhoenixDuration(2_000), '2.0 s')
+  assert.equal(isPhoenixToolCallEvent({ method: 'item/mcpToolCall/progress', params: { item: { type: 'mcpToolCall' } } }), false)
+})

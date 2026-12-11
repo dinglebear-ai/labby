@@ -1,35 +1,38 @@
 'use client'
 
 import * as React from 'react'
-import { toast } from 'sonner'
+import { usePathname } from 'next/navigation'
+
+import { useBrowserSession } from '@/lib/auth/session'
+import { mapKindForPath, type MapKind } from '@/components/console/nav-model'
 
 /**
- * Shell coordination for the Gateway Console chrome.
+ * Shell coordination for the Orbit console chrome.
  *
- * The console renders exactly one topbar for the whole console, with each screen
- * contributing only its breadcrumb leaf and its action cluster. Pages keep
- * using `<AppHeader />`, which portals those two fragments into the slots the
- * shell exposes here — no per-page header markup, no state round-trips.
+ * Pages render inside one glass sheet, contributing only their breadcrumb
+ * trail and action cluster through `<AppHeader />`, which portals into the
+ * slots the sheet registers here. On Home the live map sits behind the sheet,
+ * which starts closed there; every other route opens with the sheet open.
  */
 
-const SIDEBAR_STORAGE_KEY = 'labby-sidebar-collapsed-v2'
-let storageWarningShown = false
-
-function warnPreferenceStorageUnavailable() {
-  if (storageWarningShown) return
-  storageWarningShown = true
-  toast.warning('Console preferences cannot be saved in this browser session.', {
-    description: 'Browser storage is unavailable. Labby will keep working, but sidebar and navigation preferences may reset when you reload.',
-  })
-}
-
 type ConsoleShellContextValue = {
-  collapsed: boolean
-  setSidebarCollapsed: (collapsed: boolean) => void
-  toggleCollapsed: () => void
-  mobileNavOpen: boolean
-  setMobileNavOpen: (open: boolean) => void
-  toggleMobileNav: () => void
+  /** Whether a live map shows on this route: a map page, desktop width, and a caller allowed its data. */
+  mapAvailable: boolean
+  /** Which map this route shows behind a closed sheet. */
+  mapKind: MapKind | null
+  sheetOpen: boolean
+  setSheetOpen: (open: boolean) => void
+  inspector: React.ReactNode | null
+  setInspector: (node: React.ReactNode | null) => void
+  shortcutsOpen: boolean
+  setShortcutsOpen: (open: boolean) => void
+  /** The logs drawer above the dock (dock Logs button, Ctrl+`). It stays open across navigation. */
+  logsOpen: boolean
+  setLogsOpen: React.Dispatch<React.SetStateAction<boolean>>
+  /** The logs drawer's tab; Code Mode's "Open in dock" opens it on `code`. */
+  logsTab: 'logs' | 'code'
+  setLogsTab: React.Dispatch<React.SetStateAction<'logs' | 'code'>>
+  /** Phoenix is open, docked as the left column; the sheet, pill and dock move aside. */
   phoenixDocked: boolean
   setPhoenixDocked: (docked: boolean) => void
   crumbSlot: HTMLElement | null
@@ -51,49 +54,80 @@ export function useOptionalConsoleShell() {
   return React.useContext(ConsoleShellContext)
 }
 
+export const DESKTOP_QUERY = '(min-width: 901px)'
+
+/** A query string means the link points at page state, so the sheet opens over the map. */
+function hasPageQuery(): boolean {
+  return typeof window !== 'undefined' && window.location.search.length > 1
+}
+
+function subscribeDesktop(onChange: () => void) {
+  if (typeof window === 'undefined' || !window.matchMedia) return () => {}
+  const media = window.matchMedia(DESKTOP_QUERY)
+  media.addEventListener('change', onChange)
+  return () => media.removeEventListener('change', onChange)
+}
+
+function desktopSnapshot() {
+  return typeof window !== 'undefined' && Boolean(window.matchMedia?.(DESKTOP_QUERY).matches)
+}
+
+/** True above the 900px mobile breakpoint. */
+export function useIsDesktop(): boolean {
+  return React.useSyncExternalStore(subscribeDesktop, desktopSnapshot, () => false)
+}
+
+/**
+ * The map a route shows, if the viewport and caller allow it. The gateway and
+ * fleet maps read admin-only gateway actions; the Discover galaxy reads the
+ * catalog any reader may search.
+ */
+export function canShowMap(pathname: string, desktop: boolean, capabilities: readonly string[] | undefined, mock: boolean): MapKind | null {
+  const kind = mapKindForPath(pathname)
+  if (!kind || !desktop) return null
+  if (mock) return kind
+  const needed = kind === 'galaxy' ? 'scope.read' : 'platform.manage'
+  return capabilities?.includes(needed) ? kind : null
+}
+
 export function ConsoleShellProvider({ children }: { children: React.ReactNode }) {
-  // The console opens on the compact 58px icon rail. A user's explicit
-  // persisted sidebar choice still wins after mount.
-  const [collapsed, setCollapsed] = React.useState(true)
-  const [mobileNavOpen, setMobileNavOpen] = React.useState(false)
+  const pathname = usePathname() ?? '/'
+  const session = useBrowserSession()
+  const capabilities = session.status === 'authenticated' ? session.authority?.capabilities : undefined
+  const desktop = useIsDesktop()
+  const mapKind = canShowMap(pathname, desktop, capabilities, process.env.NEXT_PUBLIC_MOCK_DATA === 'true')
+  const mapAvailable = mapKind !== null
+
+  const [sheetOpen, setSheetOpen] = React.useState(() => !mapAvailable || hasPageQuery())
+  const [inspector, setInspector] = React.useState<React.ReactNode | null>(null)
+  const [shortcutsOpen, setShortcutsOpen] = React.useState(false)
+  const [logsOpen, setLogsOpen] = React.useState(false)
+  const [logsTab, setLogsTab] = React.useState<'logs' | 'code'>('logs')
   const [phoenixDocked, setPhoenixDocked] = React.useState(false)
   const [crumbSlot, setCrumbSlot] = React.useState<HTMLElement | null>(null)
   const [actionSlot, setActionSlot] = React.useState<HTMLElement | null>(null)
 
-  // Read persisted state after mount so SSR and first client paint agree.
+  // Every navigation re-derives the sheet: closed only where a map can show,
+  // unless the URL carries page state (a drill-down or a selected item).
   React.useEffect(() => {
-    try {
-      const saved = window.localStorage.getItem(SIDEBAR_STORAGE_KEY)
-      setCollapsed(saved === null ? true : saved === '1')
-    } catch {
-      warnPreferenceStorageUnavailable()
-    }
-  }, [])
-
-  const toggleCollapsed = React.useCallback(() => {
-    setCollapsed((current) => {
-      const next = !current
-      try {
-        window.localStorage.setItem(SIDEBAR_STORAGE_KEY, next ? '1' : '0')
-      } catch {
-        warnPreferenceStorageUnavailable()
-      }
-      return next
-    })
-  }, [])
-
-  const toggleMobileNav = React.useCallback(() => {
-    setMobileNavOpen((current) => !current)
-  }, [])
+    setSheetOpen(!mapAvailable || hasPageQuery())
+    setInspector(null)
+  }, [pathname, mapAvailable])
 
   const value = React.useMemo<ConsoleShellContextValue>(
     () => ({
-      collapsed,
-      setSidebarCollapsed: setCollapsed,
-      toggleCollapsed,
-      mobileNavOpen,
-      setMobileNavOpen,
-      toggleMobileNav,
+      mapAvailable,
+      mapKind,
+      sheetOpen,
+      setSheetOpen,
+      inspector,
+      setInspector,
+      shortcutsOpen,
+      setShortcutsOpen,
+      logsOpen,
+      setLogsOpen,
+      logsTab,
+      setLogsTab,
       phoenixDocked,
       setPhoenixDocked,
       crumbSlot,
@@ -101,7 +135,7 @@ export function ConsoleShellProvider({ children }: { children: React.ReactNode }
       actionSlot,
       setActionSlot,
     }),
-    [collapsed, toggleCollapsed, mobileNavOpen, toggleMobileNav, phoenixDocked, crumbSlot, actionSlot],
+    [mapAvailable, mapKind, sheetOpen, inspector, shortcutsOpen, logsOpen, logsTab, phoenixDocked, crumbSlot, actionSlot],
   )
 
   return <ConsoleShellContext.Provider value={value}>{children}</ConsoleShellContext.Provider>

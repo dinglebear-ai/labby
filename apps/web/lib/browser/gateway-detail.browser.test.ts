@@ -9,7 +9,7 @@ import path from 'node:path'
 import os from 'node:os'
 import { publishPreviewExport, exportPath, cleanupPreviewExport } from './preview-export.ts'
 
-import { chromium } from 'playwright'
+import { chromium, type Page } from 'playwright'
 
 const APP_DIR = new URL('../../', import.meta.url)
 let baseUrl = ''
@@ -263,6 +263,18 @@ test('gateway detail uses a compact summary and endpoint control in mock preview
   assert.equal(hasHorizontalOverflow, false)
 })
 
+/** Map pages (Home, Discover) open on their live map on desktop; the dock's button for the active space opens the page's sheet. */
+async function openSpaceSheet(page: Page, space: string) {
+  if (await page.locator('[data-orbit-sheet]').count()) return
+  await page.getByRole('navigation', { name: 'Spaces' }).getByRole('link', { name: space, exact: true }).click()
+  await page.locator('[data-orbit-sheet]').waitFor()
+}
+
+/** The Overview dashboard is in the sheet behind the dock's Home button. */
+async function openHomeSheet(page: Page) {
+  await openSpaceSheet(page, 'Home')
+}
+
 test('desktop shell exposes the full palette trigger, Settings, and Discover vocabulary', { concurrency: false }, async (t) => {
   await startPreviewServer()
 
@@ -271,16 +283,20 @@ test('desktop shell exposes the full palette trigger, Settings, and Discover voc
 
   const page = await browser.newPage({ viewport: { width: 1360, height: 960 } })
   await page.goto(`${baseUrl}/depot/`, { waitUntil: 'networkidle' })
+  await openSpaceSheet(page, 'Catalog')
 
   await assert.doesNotReject(() => page.getByRole('heading', { name: 'Discover', exact: true }).waitFor())
   assert.equal(await page.locator('[data-crumbleaf]').textContent(), 'Discover')
   const paletteTrigger = page.getByRole('button', { name: 'Search and filter' })
   const paletteBox = await paletteTrigger.boundingBox()
   assert.ok(paletteBox && paletteBox.width >= 220, `expected full palette trigger, got ${paletteBox?.width ?? 0}px`)
-  await assert.doesNotReject(() => paletteTrigger.getByText('Search', { exact: true }).waitFor())
+  const paletteLabel = paletteTrigger.locator('[data-search-label]')
+  await assert.doesNotReject(() => paletteLabel.waitFor())
+  assert.match(await paletteLabel.innerText(), /search/i)
 
   await page.getByRole('button', { name: 'Account menu' }).click()
-  const settingsLink = page.getByRole('link', { name: 'Settings', exact: true })
+  // The dock carries its own Settings button; this checks the account menu's link.
+  const settingsLink = page.locator('[data-accountmenu]').getByRole('link', { name: 'Settings', exact: true })
   await assert.doesNotReject(() => settingsLink.waitFor())
   assert.equal(await settingsLink.getAttribute('href'), '/settings/')
   await settingsLink.click()
@@ -291,7 +307,7 @@ test('desktop shell exposes the full palette trigger, Settings, and Discover voc
   const mobilePaletteTrigger = page.getByRole('button', { name: 'Search and filter' })
   const mobilePaletteBox = await mobilePaletteTrigger.boundingBox()
   assert.equal(mobilePaletteBox?.width, 44)
-  assert.equal(await mobilePaletteTrigger.getByText('Search', { exact: true }).isVisible(), false)
+  assert.equal(await mobilePaletteTrigger.locator('[data-search-label]').isVisible(), false)
 })
 
 test('gateway list stays compact without horizontal overflow in mock preview', { concurrency: false }, async (t) => {
@@ -309,7 +325,8 @@ test('gateway list stays compact without horizontal overflow in mock preview', {
   })
   await page.reload({ waitUntil: 'networkidle' })
 
-  const viewControls = page.locator('[data-gateway-hero-controls="1"]')
+  // The view toggle sits in the Servers toolbar.
+  const viewControls = page.locator('[data-gateway-page] .orbit-toolbar')
   assert.equal(await viewControls.getByRole('group', { name: 'Server view' }).count(), 1)
   for (const view of ['List view', 'Card view', 'Table view']) {
     await viewControls.getByRole('button', { name: view, exact: true }).click()
@@ -322,13 +339,16 @@ test('gateway list stays compact without horizontal overflow in mock preview', {
     if (process.env.LABBY_UI_SCREENSHOT_DIR) await page.screenshot({ path: path.join(process.env.LABBY_UI_SCREENSHOT_DIR, `labby-gateway-polish-${theme}.png`) })
   }
 
-  const totalStat = page.locator('[data-gateway-stat="total"]')
-  const toolsStat = page.locator('[data-gateway-stat="tools"]')
-  await assert.doesNotReject(() => totalStat.waitFor())
-  await assert.doesNotReject(() => toolsStat.waitFor())
-  assert.match(await totalStat.innerText(), /^5\s+Total$/i)
-  assert.match(await toolsStat.innerText(), /^24\/39\s+Tools$/i)
-  assert.match(await page.locator('body').innerText(), /Github Server[\s\S]*12/)
+  // The status chips carry the server totals; each row, named by its configured
+  // identifier, carries its exposed / discovered tools.
+  const totalChip = viewControls.getByRole('group', { name: 'Filter' }).getByRole('button', { name: /^All/ })
+  await assert.doesNotReject(() => totalChip.waitFor())
+  assert.match(await totalChip.innerText(), /^All\s*5$/)
+  assert.equal(await totalChip.getAttribute('aria-pressed'), 'true')
+  const githubRow = page.locator('[data-orbit-row="gw-2"]')
+  await assert.doesNotReject(() => githubRow.waitFor())
+  assert.match(await githubRow.innerText(), /github-server/)
+  assert.match(await githubRow.innerText(), /12 \/ 12/)
 
   const hasHorizontalOverflow = await page.evaluate(() => {
     const root = document.documentElement
@@ -343,6 +363,13 @@ test('gateway list stays compact without horizontal overflow in mock preview', {
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > document.documentElement.clientWidth), false)
   if (process.env.LABBY_UI_SCREENSHOT_DIR) await page.screenshot({ path: path.join(process.env.LABBY_UI_SCREENSHOT_DIR, 'labby-gateway-polish-mobile.png') })
   await page.setViewportSize({ width: 1360, height: 960 })
+  await page.goto(`${baseUrl}/`, { waitUntil: 'networkidle' })
+  // Home on desktop shows the live gateway map behind a closed sheet; Workspace's Devices page shows the fleet map.
+  await assert.doesNotReject(() => page.locator('[data-orbit-map="gateway"] [data-server]').first().waitFor())
+  await page.goto(`${baseUrl}/devices/`, { waitUntil: 'networkidle' })
+  await assert.doesNotReject(() => page.locator('[data-orbit-map="fleet"] [data-device]').first().waitFor())
+  await assert.doesNotReject(() => page.locator('[data-orbit-map="fleet"] [data-agent]').first().waitFor())
+  if (process.env.LABBY_UI_SCREENSHOT_DIR) await page.screenshot({ path: path.join(process.env.LABBY_UI_SCREENSHOT_DIR, 'labby-fleet-map.png') })
   await page.goto(`${baseUrl}/`, { waitUntil: 'networkidle' })
   for (const theme of ['dark', 'light']) {
     await page.evaluate((value) => { document.documentElement.classList.remove('dark', 'light'); document.documentElement.classList.add(value) }, theme)
@@ -385,7 +412,14 @@ test('Depot Administration renders live schemas and guards destructive operation
       ] }) })
       return
     }
-    calls.push(route.request().postDataJSON() as { operation: string; params: Record<string, unknown>; destructiveIntent?: { confirmed: boolean; idempotencyKey: string } })
+    const call = route.request().postDataJSON() as { operation: string; params: Record<string, unknown>; destructiveIntent?: { confirmed: boolean; idempotencyKey: string } }
+    // Source administration on this page loads its read-only lists in the background; only operator runs are recorded.
+    if (call.operation === 'depot.sources.list' || call.operation === 'depot.ingest.list') {
+      const result = call.operation === 'depot.sources.list' ? { sources: [] } : { jobs: [] }
+      await route.fulfill({ contentType: 'application/json', body: JSON.stringify({ schemaVersion: 'labby.depot-compatibility/v1', result }) })
+      return
+    }
+    calls.push(call)
     await route.fulfill({ contentType: 'application/json', body: JSON.stringify({ schemaVersion: 'labby.depot-compatibility/v1', result: { ok: true } }) })
   })
 
@@ -515,6 +549,7 @@ test('overview metrics and volume bars drill into exact Usage slices', { concurr
     }) })
   })
   await page.goto(`${baseUrl}/`, { waitUntil: 'networkidle' })
+  await openHomeSheet(page)
   assert.equal(await page.getByRole('tab', { name: '1h', exact: true }).getAttribute('aria-selected'), 'true')
   assert.equal(summaryRequests.length, 0, 'the default volume chart needs no optional server request')
   await page.getByRole('tab', { name: '24h', exact: true }).click()
@@ -540,6 +575,7 @@ test('overview metrics and volume bars drill into exact Usage slices', { concurr
   assert.equal(to - from, 3_599_000, '24h buckets should stop one stored second before the next inclusive bucket')
 
   await page.goto(`${baseUrl}/`, { waitUntil: 'networkidle' })
+  await openHomeSheet(page)
   await page.getByRole('tab', { name: '24h', exact: true }).click()
   await page.getByTitle('Upstream calls — open details').click()
   await page.waitForURL((url) => url.pathname === '/usage/' && url.searchParams.get('window') === '24h')
@@ -556,8 +592,9 @@ test('clicking a server name from the gateway list loads its detail page', { con
   await page.evaluate(() => window.localStorage.clear())
   await page.reload({ waitUntil: 'networkidle' })
 
-  const githubRow = page.locator('[data-gwrow="1"]').filter({ hasText: 'Github Server' }).first()
-  await githubRow.getByRole('link', { name: 'Github Server', exact: true }).click()
+  // Each Servers row is one link named for the server's configured identifier and its status.
+  // A click selects the row and inspects it (the prototype's table behaviour); a double-click opens it.
+  await page.getByRole('table').getByRole('link', { name: /^Open github-server, / }).dblclick()
   await page.waitForURL((url) => url.pathname === '/gateway/' && url.searchParams.get('id') === 'gw-2')
   await assert.doesNotReject(() => page.getByText('12/12').first().waitFor())
   await assert.doesNotReject(() => page.getByRole('tab', { name: /Catalog/ }).waitFor())
@@ -598,38 +635,23 @@ test('compact actions retain labels, responsive targets, and working menus', { c
 
   const page = await browser.newPage({ viewport: { width: 390, height: 844 } })
   await page.goto(`${baseUrl}/library/`, { waitUntil: 'networkidle' })
-  // The mock preview resolves the Library catalog without a network round
-  // trip, so the loading gate cannot be held open here; the compact Refresh
-  // control must still keep a visible label and be operable once loaded.
-  const refresh = page.getByRole('button', { name: 'Refresh', exact: true })
-  await assert.doesNotReject(() => refresh.waitFor())
-  assert.notEqual(await refresh.evaluate((element) => getComputedStyle(element).fontSize), '0px')
-  assert.equal(await refresh.isDisabled(), false)
-
-  const discover = page.locator('[aria-label="Library connection"]').getByRole('link', { name: 'Discover', exact: true })
-  assert.notEqual(await discover.evaluate((element) => getComputedStyle(element).fontSize), '0px')
-  assert.equal(await discover.getAttribute('href'), '/depot')
   const exportButton = page.getByRole('button', { name: 'Export loaded library metadata', exact: true })
+  await assert.doesNotReject(() => exportButton.waitFor())
   const exportBox = await exportButton.boundingBox()
-  assert.ok(exportBox && exportBox.width >= 44 && exportBox.height >= 44, 'mobile export icon retains a 44px touch target')
+  assert.ok(exportBox && exportBox.width >= 44 && exportBox.height >= 44, `mobile export icon retains a 44px touch target, got ${JSON.stringify(exportBox)}`)
 
-  // Phones expose the filter rail from a compact control inside search.
-  const filters = page.getByRole('button', { name: 'Toggle library filters' })
-  await assert.doesNotReject(() => filters.waitFor())
-  const filterBox = await filters.boundingBox()
-  assert.ok(filterBox && filterBox.width >= 24 && filterBox.height >= 24)
-  assert.equal(await filters.getAttribute('aria-expanded'), 'false')
-  await filters.click()
-  assert.equal(await filters.getAttribute('aria-expanded'), 'true')
-  const allArtifacts = page.getByRole('button', { name: /^All artifacts/i }).first()
+  // Phones keep the kind filter chips inline in the toolbar, labelled and operable.
+  const allArtifacts = page.locator('[data-library-page] .orbit-toolbar').getByRole('group', { name: 'Filter' }).getByRole('button', { name: /^All/ })
   await assert.doesNotReject(() => allArtifacts.waitFor())
   assert.notEqual(await allArtifacts.evaluate((element) => getComputedStyle(element).fontSize), '0px')
   assert.equal(await allArtifacts.getAttribute('aria-pressed'), 'true')
-  await filters.click()
-  assert.equal(await filters.getAttribute('aria-expanded'), 'false')
+  const chipBox = await allArtifacts.boundingBox()
+  assert.ok(chipBox && chipBox.width >= 24 && chipBox.height >= 24, `expected an operable kind chip, got ${JSON.stringify(chipBox)}`)
 
-  const textOnly = page.getByRole('navigation', { name: 'Library sections', exact: true }).getByRole('link', { name: /^Artifacts/ })
+  // The sheet's page pills are text-only links and keep a visible label.
+  const textOnly = page.getByRole('navigation', { name: 'Catalog pages', exact: true }).getByRole('link', { name: 'Artifacts', exact: true })
   assert.notEqual(await textOnly.evaluate((element) => getComputedStyle(element).fontSize), '0px')
+  assert.equal(await textOnly.getAttribute('aria-current'), 'page')
 
   await page.goto(`${baseUrl}/create/`, { waitUntil: 'networkidle' })
   // The kind picker keeps its visible label on every viewport, so it is not icon-led;
@@ -648,28 +670,6 @@ test('compact actions retain labels, responsive targets, and working menus', { c
   assert.ok(pickerStyle.width >= 44 && pickerStyle.height >= 24, `expected a labeled compact kind picker with at least 24px target height, got ${pickerStyle.width}x${pickerStyle.height}`)
   await artifactKindPicker.click()
   await assert.doesNotReject(() => page.getByRole('menu').waitFor())
-})
-
-test('Library follows responsive view defaults', { concurrency: false }, async (t) => {
-  await startPreviewServer()
-
-  const browser = await chromium.launch({ headless: true })
-  t.after(async () => { await browser.close() })
-
-  const page = await browser.newPage({ viewport: { width: 1500, height: 800 } })
-  await page.goto(`${baseUrl}/library/`, { waitUntil: 'networkidle' })
-  await assert.doesNotReject(() => page.locator('table').waitFor())
-
-  await page.setViewportSize({ width: 390, height: 844 })
-  await assert.doesNotReject(() => page.locator('table').waitFor({ state: 'detached' }))
-  await page.setViewportSize({ width: 1500, height: 800 })
-  await assert.doesNotReject(() => page.locator('table').waitFor())
-  await page.getByRole('button', { name: 'List view', exact: true }).click()
-  await page.reload({ waitUntil: 'networkidle' })
-  await assert.doesNotReject(() => page.locator('table').waitFor({ state: 'detached' }))
-  assert.equal(await page.getByRole('button', { name: 'List view', exact: true }).getAttribute('aria-pressed'), 'true')
-  await page.setViewportSize({ width: 390, height: 844 })
-  assert.equal(await page.getByRole('button', { name: 'List view', exact: true }).getAttribute('aria-pressed'), 'true')
 })
 
 test('Docs labels historical records and preserves current-document status', { concurrency: false }, async (t) => {
@@ -760,40 +760,24 @@ test('every admin route stays overflow-free on narrow phone, phone, and tablet',
       assert.ok(overflow.document <= 1 && overflow.body <= 1, `${viewport.label} ${route} overflowed horizontally: ${JSON.stringify(overflow)}`)
     }
     await page.goto(`${baseUrl}/`, { waitUntil: 'networkidle' })
-    const menu = page.getByRole('button', { name: 'Open navigation' })
-    // The sidebar only becomes hidden once the client-side viewport effect
-    // has run, which can land after network idle on a loaded runner.
-    await assert.doesNotReject(() => page.locator('aside[data-console-sidebar][aria-hidden="true"]').waitFor({ state: 'attached' }))
-    assert.equal(await page.locator('[data-mobile-nav-backdrop]').count(), 0)
-    const menuBox = await menu.boundingBox()
-    assert.ok(menuBox && menuBox.width >= 44 && menuBox.height >= 44)
-    await page.evaluate(() => { document.body.style.overflow = 'clip' })
-    await menu.click()
-    await assert.doesNotReject(() => page.locator('aside[data-mobile-open="1"]').waitFor())
-    await assert.doesNotReject(() => page.getByRole('dialog', { name: 'Navigation' }).waitFor())
-    await page.waitForFunction(() => document.querySelector('aside[data-console-sidebar]')?.contains(document.activeElement))
-    assert.equal(await page.evaluate(() => document.body.style.overflow), 'hidden')
-    const drawerControls = page.locator('aside[data-console-sidebar] a[href]:visible, aside[data-console-sidebar] button:not([disabled]):visible, aside[data-console-sidebar] [tabindex]:not([tabindex="-1"]):visible')
-    const firstControl = drawerControls.first()
-    const lastControl = drawerControls.last()
-    await lastControl.focus()
-    await page.keyboard.press('Tab')
-    assert.equal(await firstControl.evaluate((element) => element === document.activeElement), true)
-    await page.keyboard.press('Shift+Tab')
-    assert.equal(await lastControl.evaluate((element) => element === document.activeElement), true)
-    await page.keyboard.press('Escape')
-    await page.waitForFunction(() => document.querySelector('aside[data-console-sidebar]')?.getAttribute('data-mobile-open') === '0')
-    await page.waitForFunction(() => document.activeElement === document.querySelector('[data-mobile-menu]'))
-    assert.equal(await page.evaluate(() => document.body.style.overflow), 'clip')
-    await menu.click()
-    await page.setViewportSize({ width: 1000, height: 800 })
-    await page.waitForFunction(() => document.querySelector('aside[data-console-sidebar]')?.getAttribute('data-mobile-open') === '0')
-    await page.setViewportSize({ width: viewport.width, height: viewport.height })
-    await page.locator('aside[data-console-sidebar][aria-hidden="true"]').waitFor({ state: 'attached' })
-    assert.equal(await page.locator('aside[data-console-sidebar]').getAttribute('aria-hidden'), 'true')
-    await menu.click()
-    await page.locator('[data-mobile-nav-backdrop]').click({ position: { x: viewport.width - 2, y: 2 } })
-    await page.waitForFunction(() => document.querySelector('aside[data-console-sidebar]')?.getAttribute('data-mobile-open') === '0')
+    // The bottom dock replaces the mobile navigation drawer: every space is one
+    // tap away, every target is touch-sized, and the sheet sits above the dock.
+    const dock = page.getByRole('navigation', { name: 'Spaces' })
+    await assert.doesNotReject(() => dock.waitFor())
+    assert.equal(await page.locator('aside[data-console-sidebar], [data-mobile-menu]').count(), 0)
+    const dockTargets = dock.locator('a, button')
+    assert.ok(await dockTargets.count() >= 5)
+    for (const box of await dockTargets.evaluateAll((nodes) => nodes.map((node) => node.getBoundingClientRect().toJSON()))) {
+      assert.ok(box.width >= 44 && box.height >= 44, `dock target too small: ${JSON.stringify(box)}`)
+    }
+    const sheet = page.locator('[data-orbit-sheet]')
+    await assert.doesNotReject(() => sheet.waitFor())
+    const sheetBox = await sheet.boundingBox()
+    const dockBox = await dock.boundingBox()
+    assert.ok(sheetBox && dockBox && sheetBox.y + sheetBox.height <= dockBox.y + 1, 'the sheet ends above the dock')
+    await dock.getByRole('link', { name: 'Gateway' }).click()
+    await page.waitForURL(/\/gateways\/?$/)
+    assert.equal(await dock.getByRole('link', { name: 'Gateway' }).getAttribute('aria-current'), 'page')
     await page.goto(`${baseUrl}/gateways/`, { waitUntil: 'networkidle' })
     await page.getByRole('group', { name: 'Server view' }).getByRole('button', { name: 'Card view' }).click()
     await assert.doesNotReject(() => page.getByRole('link', { name: 'Open', exact: true }).first().waitFor())
@@ -812,18 +796,22 @@ test('server list, card, and table choices persist on phone and tablet', { concu
   for (const width of [390, 768]) {
     const page = await browser.newPage({ viewport: { width, height: 844 } })
     await page.goto(`${baseUrl}/gateways/`, { waitUntil: 'networkidle' })
-    for (const [label, section] of [
-      ['List view', 'Server inventory cards'],
-      ['Card view', 'Server inventory cards'],
-      ['Table view', 'Server inventory'],
-    ] as const) {
+    for (const label of ['List view', 'Card view', 'Table view'] as const) {
       await page.getByRole('group', { name: 'Server view' }).getByRole('button', { name: label }).click()
       await page.reload({ waitUntil: 'networkidle' })
       assert.equal(await page.getByRole('button', { name: label, exact: true }).getAttribute('aria-pressed'), 'true', `${width}px ${label} did not persist`)
-      await page.getByRole('region', { name: section, exact: true }).waitFor({ state: 'visible' })
-      assert.ok(await page.getByRole('region', { name: section, exact: true }).count() > 0)
-      if (label === 'Card view') await page.getByRole('region', { name: section }).getByRole('link', { name: 'Open', exact: true }).first().waitFor()
-      if (label === 'List view') assert.equal(await page.getByRole('region', { name: section }).getByRole('link', { name: 'Open', exact: true }).count(), 0)
+      if (label === 'Table view') {
+        // Table view is the Servers grid table: one row per server.
+        const table = page.getByRole('table')
+        await table.waitFor({ state: 'visible' })
+        assert.ok(await table.locator('[data-orbit-row]').count() > 0)
+        assert.equal(await page.getByRole('region', { name: 'Server inventory cards', exact: true }).count(), 0)
+        continue
+      }
+      const section = page.getByRole('region', { name: 'Server inventory cards', exact: true })
+      await section.waitFor({ state: 'visible' })
+      if (label === 'Card view') await section.getByRole('link', { name: 'Open', exact: true }).first().waitFor()
+      if (label === 'List view') assert.equal(await section.getByRole('link', { name: 'Open', exact: true }).count(), 0)
     }
     await page.close()
   }
@@ -901,7 +889,7 @@ test('gateway list row action disable flow opens and completes successfully', { 
   })
   await page.reload({ waitUntil: 'networkidle' })
 
-  const githubRow = page.locator('[data-gwrow="1"]').filter({ has: page.getByText('Github Server') }).first()
+  const githubRow = page.locator('[data-orbit-row]').filter({ hasText: 'github-server' }).first()
   await githubRow.getByRole('button', { name: 'More actions', exact: true }).click()
   await page.getByRole('menuitem', { name: 'Disable server', exact: true }).click()
   await assert.doesNotReject(() => page.getByText('Disable server?').waitFor())
@@ -987,9 +975,11 @@ test('stale Loadouts clients hard-navigate after a new static build is deployed'
   await page.unroute('**/*', blockFlightPrefetch)
   const navigationEvents: string[] = []
   page.on('request', (request) => { navigationEvents.push(`${request.method()} ${request.url()}`) })
+  // The Loadouts page has no section tabs; its client-side link to route management drives the navigation.
+  await page.getByText('Publishing and hosted routes', { exact: true }).click()
   await Promise.all([
-    page.waitForURL((url) => /^\/snippets\/?$/.test(url.pathname), { waitUntil: 'networkidle' }),
-    page.getByRole('navigation', { name: 'Library sections', exact: true }).getByRole('link', { name: /^Snippets/ }).click(),
+    page.waitForURL((url) => /^\/routes\/?$/.test(url.pathname), { waitUntil: 'networkidle' }),
+    page.getByRole('link', { name: 'Manage routes', exact: true }).click(),
   ]).catch(async (error) => { throw new Error(`${error}\nURL: ${page.url()}\nMarker: ${await page.evaluate(() => '__labbySkewMarker' in window)}\nRequests: ${navigationEvents.join('\n')}\nBody: ${(await page.locator('body').innerText()).slice(0, 1600)}`) })
 
   const staleDocumentSurvived = await page.evaluate(
@@ -1265,12 +1255,14 @@ test('Overview pointer drag reorders both directions within lanes and persists a
   t.after(() => browser.close())
   const page = await browser.newPage({ viewport: { width: 1512, height: 1800 } })
   await page.goto(baseUrl, { waitUntil: 'networkidle' })
+  await openHomeSheet(page)
   await page.locator('[data-overview-card="Call outcomes"]').waitFor()
   const order = (lane: string) => page.locator(`[data-overview-lane="${lane}"] > [data-overview-card]`).evaluateAll(elements => elements.map(element => element.getAttribute('data-overview-card')))
   const defaultTelemetry = ['Chart', 'Top Tools', 'Call outcomes', 'Least Used Tools']
   const defaultInsights = ['Most Active Agents', 'Most Active Servers', 'Connected clients', 'Gateway host', 'Recent servers']
   const assertCompact = async () => {
-    const geometry = await page.locator('[data-overview-columns]').evaluate(columns => {
+    // Masonry repacks after measuring cards, so poll briefly for the settled layout before judging it.
+    const measure = () => page.locator('[data-overview-columns]').evaluate(columns => {
       const bounds = columns.getBoundingClientRect()
       const columnCenters = [1 / 6, 1 / 2, 5 / 6].map(ratio => bounds.left + bounds.width * ratio)
       const cards = [...columns.querySelectorAll<HTMLElement>('[data-overview-card]')].map(card => card.getBoundingClientRect())
@@ -1280,6 +1272,12 @@ test('Overview pointer drag reorders both directions within lanes and persists a
       })
       return { counts: stacks.map(stack => stack.count), gaps: stacks.flatMap(stack => stack.gaps) }
     })
+    const settled = (g: { counts: number[]; gaps: number[] }) => g.counts.every(count => count >= 2) && g.gaps.length > 0 && g.gaps.every(gap => gap >= 0 && gap <= 14)
+    let geometry = await measure()
+    for (let attempt = 0; attempt < 20 && !settled(geometry); attempt++) {
+      await page.waitForTimeout(100)
+      geometry = await measure()
+    }
     assert.ok(geometry.counts.every(count => count >= 2), `Overview left a desktop column underfilled: ${geometry.counts.join(', ')}`)
     assert.ok(geometry.gaps.length > 0)
     assert.ok(geometry.gaps.every(gap => gap >= 0 && gap <= 14), `Overview retained interior gaps or overlaps: ${geometry.gaps.join(', ')}`)
@@ -1297,6 +1295,15 @@ test('Overview pointer drag reorders both directions within lanes and persists a
     await page.locator(`[data-overview-card="${target}"] [data-overview-insertion="${edge}"]`).waitFor()
     await page.mouse.up()
   }
+  await page.waitForFunction(count => document.querySelectorAll('[data-overview-lane="telemetry"] > [data-overview-card]').length === count, defaultTelemetry.length, { timeout: 10_000 }).catch(async (error) => {
+    const lanes = await page.evaluate(() => ({
+      url: location.href,
+      lanes: [...document.querySelectorAll<HTMLElement>('[data-overview-lane]')].map(lane => `${lane.dataset.overviewLane}: ${[...lane.children].map(child => (child as HTMLElement).dataset.overviewCard ?? child.tagName).join(', ')}`),
+      cards: [...document.querySelectorAll<HTMLElement>('[data-overview-card]')].map(card => `${card.dataset.overviewCard} in ${card.parentElement?.getAttribute('data-overview-lane') ?? card.parentElement?.className}`),
+      layout: localStorage.getItem('labby:overview-layout:v2') ?? Object.keys(localStorage).join(','),
+    }))
+    throw new Error(`${error}\n${JSON.stringify(lanes, null, 2)}`)
+  })
   assert.deepEqual(await order('telemetry'), defaultTelemetry)
   await assertCompact()
   await page.setViewportSize({ width: 1280, height: 1800 })
@@ -1318,12 +1325,14 @@ test('Overview pointer drag reorders both directions within lanes and persists a
   // Persist an in-lane move and width preference across a full reload.
   await drag('Call outcomes', 'Least Used Tools', 'after')
   await page.reload({ waitUntil: 'networkidle' })
+  await openHomeSheet(page)
   assert.equal((await order('telemetry')).at(-1), 'Call outcomes')
   assert.deepEqual(await order('insights'), defaultInsights)
   await assertCompact()
   const widthToggle = page.locator('[data-overview-card="Call outcomes"] button[aria-label="Toggle width"]')
   await widthToggle.click()
   await page.reload({ waitUntil: 'networkidle' })
+  await openHomeSheet(page)
   assert.equal(await page.locator('[data-overview-card="Call outcomes"] button[aria-label="Toggle width"]').getAttribute('aria-pressed'), 'true')
   assert.equal((await order('telemetry')).at(-1), 'Call outcomes')
 
@@ -1339,31 +1348,6 @@ test('Overview pointer drag reorders both directions within lanes and persists a
   await page.mouse.up()
   assert.deepEqual(await order('telemetry'), beforeCancel)
   assert.equal(await page.locator('[data-overview-insertion]').count(), 0)
-})
-
-
-test('Discovery table labels align with rows and remain usable on phones', { concurrency: false }, async (t) => {
-  await startPreviewServer()
-  const browser = await chromium.launch({ headless: true })
-  t.after(async () => { await browser.close() })
-  const page = await browser.newPage({ viewport: { width: 1500, height: 900 } })
-  await page.goto(`${baseUrl}/depot/`, { waitUntil: 'networkidle' })
-  await page.getByRole('group', { name: 'Discovery layout' }).getByRole('button', { name: 'Table view' }).click()
-  const row = page.locator('[data-discover-result]').first()
-  await row.waitFor()
-  const columns = await row.evaluate((element) => {
-    const header = element.parentElement!.previousElementSibling!
-    const headers = [...header.children].filter(child => child.textContent?.trim())
-    const cells = [...element.querySelector('a')!.children].filter(child => !child.classList.contains('sr-only')).slice(1)
-    return headers.map((head, index) => ({ label: head.textContent, head: head.getBoundingClientRect().x, cell: cells[index].getBoundingClientRect().x }))
-  })
-  for (const column of columns) assert.ok(Math.abs(column.head - column.cell) <= 1, JSON.stringify(column))
-  await page.setViewportSize({ width: 390, height: 844 })
-  assert.equal(await page.getByRole('button', { name: 'Table view', exact: true }).getAttribute('aria-pressed'), 'true')
-  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1))
-  await page.getByRole('button', { name: 'Card view', exact: true }).click()
-  await page.reload({ waitUntil: 'networkidle' })
-  assert.equal(await page.getByRole('button', { name: 'Card view', exact: true }).getAttribute('aria-pressed'), 'true')
 })
 
 
@@ -1413,26 +1397,24 @@ test('phone table has operable targets and ordered table relationships', { concu
   const page = await browser.newPage({ viewport: { width: 390, height: 844 }, hasTouch: true })
   await page.goto(`${baseUrl}/gateways/`, { waitUntil: 'networkidle' })
   await page.getByRole('button', { name: 'Table view', exact: true }).click()
-  const table = page.getByRole('table', { name: 'Server inventory' })
+  const table = page.getByRole('table')
   await table.waitFor()
-  const row = table.locator('[data-gwrow]').first()
-  const select = row.getByRole('checkbox')
-  for (const target of [select, row.getByRole('button', { name: 'More actions', exact: true }), row.getByRole('link', { name: /View logs for/ }), table.getByRole('button', { name: 'Reorder exposed column' })]) {
+  const row = table.locator('[data-orbit-row]').first()
+  const more = row.getByRole('button', { name: 'More actions', exact: true })
+  for (const target of [more, row.getByRole('link', { name: /View logs for/ })]) {
     const rect = await target.boundingBox()
     assert.ok(rect && rect.width >= 44 && rect.height >= 44, JSON.stringify(rect))
   }
-  await select.tap()
-  assert.equal(await select.getAttribute('aria-checked'), 'true')
-  await row.getByRole('button', { name: 'More actions', exact: true }).tap()
-  await page.getByRole('menuitem', { name: 'Expand runtime details' }).waitFor()
+  await more.tap()
+  await page.getByRole('menuitem', { name: 'View details' }).waitFor()
   await page.keyboard.press('Escape')
-  const reorder = table.getByRole('button', { name: 'Reorder exposed column' })
-  await reorder.focus()
-  await page.keyboard.press('ArrowRight')
-  const headers = await table.getByRole('columnheader').allTextContents()
-  assert.ok(headers.findIndex(value => value.includes('Endpoint')) < headers.findIndex(value => value.includes('Exposed')))
-  const cells = await row.getByRole('cell').evaluateAll(cells => cells.map(cell => cell.getAttribute('aria-colindex')))
-  assert.deepEqual(cells, headers.map((_, index) => String(index + 1)))
+  await page.getByRole('menu').waitFor({ state: 'hidden' })
+  // Each column header sits over the cell it labels, in order.
+  const headers = table.getByRole('columnheader')
+  assert.deepEqual(await headers.allTextContents(), ['Server', 'Transport', 'Status', 'Tools', 'Calls 1h', 'p50', 'Up'])
+  const headerX = await headers.evaluateAll(cells => cells.map(cell => Math.round(cell.getBoundingClientRect().x)))
+  const cellX = await row.getByRole('cell').evaluateAll(cells => cells.map(cell => Math.round(cell.getBoundingClientRect().x)))
+  for (const [index, x] of headerX.entries()) assert.ok(Math.abs(cellX[index] - x) <= 1, `column ${index} header at ${x}px, cell at ${cellX[index]}px`)
   assert.match(await table.ariaSnapshot(), /columnheader/)
 })
 

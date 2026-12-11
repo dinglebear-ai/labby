@@ -7,6 +7,7 @@ import {
 import { withRequestTiming } from './request-timing.ts'
 import { queryServerLogs } from './server-logs-client.ts'
 import type { ServerLogEntry } from '../types/traces.ts'
+import type { ConnectedClient } from '../types/gateway.ts'
 import { getBrowserSessionEpoch, getSessionAuthority } from '../auth/session-store.ts'
 import {
   aggregateGatewayUsage,
@@ -25,6 +26,7 @@ import type {
   AgentDetail,
   AgentUsageEntry,
   CallSurface,
+  ClientEdge,
   DashboardMetrics,
   MetricsBucket,
   MetricsWindow,
@@ -389,16 +391,20 @@ function aggregateDashboard(
     .slice(0, 5)
 
   // Upstreams.
-  const upstreamMap = new Map<string, { calls: number; failed: number }>()
+  const upstreamMap = new Map<string, { calls: number; failed: number; elapsed: number; samples: number[] }>()
   for (const r of stream) {
     const name = TOOL_UPSTREAM[r.tool] ?? r.tool
-    const e = upstreamMap.get(name) ?? { calls: 0, failed: 0 }
+    const e = upstreamMap.get(name) ?? { calls: 0, failed: 0, elapsed: 0, samples: [] }
     e.calls += 1
+    e.elapsed += r.elapsed_ms
+    e.samples.push(r.elapsed_ms)
     if (r.outcome === 'failed') e.failed += 1
     upstreamMap.set(name, e)
   }
+  // Nearest-rank median, the rule the gateway uses for p50_elapsed_ms.
+  const median = (samples: number[]) => [...samples].sort((a, b) => a - b)[Math.ceil(samples.length / 2) - 1]
   const upstreams = [...upstreamMap.entries()]
-    .map(([name, v]) => ({ name, ...v }))
+    .map(([name, v]) => ({ name, calls: v.calls, failed: v.failed, avgMs: Math.round(v.elapsed / v.calls), p50Ms: median(v.samples) }))
     .sort((a, b) => b.calls - a.calls)
 
   // Throughput + hourly rhythm.
@@ -665,6 +671,177 @@ function summaryTools(summary: GatewayUsageMetrics): ToolUsageEntry[] {
 
 /** An indexed insertion-order marker, without a COUNT or retained-log scan.
  * Polling this internal gateway action does not produce an upstream usage row. */
+/** Mock `gateway.clients.list`: one row per mock agent and network origin. */
+function mockConnectedClients(now: number): ConnectedClient[] {
+  return MOCK_AGENTS.filter((agent) => agent.kind === 'agent').flatMap((agent) =>
+    agent.ips.map((ip, index) => ({
+      subject: `sub:${agent.id}`,
+      authorized_client_id: null,
+      client_name: agent.label,
+      client_version: '1.0.0',
+      transport: 'http',
+      connected_at: new Date(now - (index + 1) * 3_600_000).toISOString(),
+      last_seen_at: new Date(now - index * 60_000).toISOString(),
+      observation_count: agent.weight,
+      network_origin: ip,
+      user_agent: `${agent.id}/1.0`,
+    })),
+  )
+}
+
+/** Clients observed by the gateway's own MCP endpoint (admin-only). */
+export async function fetchConnectedClients(signal?: AbortSignal): Promise<ConnectedClient[]> {
+  if (USE_MOCK_DATA) return mockConnectedClients(Date.now())
+  return postGatewayUsageAction<ConnectedClient[]>('gateway.clients.list', {}, { signal })
+}
+
+export type ActivityTimeline = {
+  /** 24 hourly buckets, oldest first. */
+  buckets: Array<{ ts: number; calls: number }>
+  /** Hourly calls for the busiest servers (at most four), aligned with `buckets`. */
+  servers: Record<string, number[]>
+  total: number
+}
+
+export type UsageSlice = {
+  upstreams: Array<{ name: string; calls: number; avgMs?: number }>
+  clients: Array<{ name: string; calls: number }>
+  /** Calls, failures, p95 and most-called tools over the whole slice (the Activity hour inspector). */
+  total?: number
+  failed?: number
+  p95Ms?: number
+  top?: Array<{ tool: string; calls: number }>
+}
+
+/** Calls per hour over the last 24 hours, with the busiest servers' own series. */
+export async function fetchActivityTimeline(signal?: AbortSignal, now = Date.now()): Promise<ActivityTimeline> {
+  if (USE_MOCK_DATA) {
+    const start = now - WINDOW_MS['24h']
+    const buckets = Array.from({ length: 24 }, (_, index) => ({ ts: start + index * 3_600_000, calls: 0 }))
+    const perServer = new Map<string, number[]>()
+    for (const record of buildCallStream('24h', now)) {
+      const index = Math.min(23, Math.max(0, Math.floor((record.ts - start) / 3_600_000)))
+      buckets[index].calls += 1
+      const name = TOOL_UPSTREAM[record.tool] ?? record.tool
+      const series = perServer.get(name) ?? Array(24).fill(0)
+      series[index] += 1
+      perServer.set(name, series)
+    }
+    const top = [...perServer.entries()].sort((a, b) => b[1].reduce((x, y) => x + y, 0) - a[1].reduce((x, y) => x + y, 0)).slice(0, 4)
+    return { buckets, servers: Object.fromEntries(top), total: buckets.reduce((sum, bucket) => sum + bucket.calls, 0) }
+  }
+  const result = await fetchServerVolumeMetrics('24h', { signal })
+  const buckets = result.timeseries.map((bucket) => ({ ts: bucket.ts_unix * 1000, calls: bucket.calls }))
+  const servers = Object.fromEntries(Object.entries(result.upstream_timeseries ?? {}).map(([name, series]) => [name, series.map((bucket) => bucket.calls)]))
+  return { buckets, servers, total: result.window_total_calls ?? buckets.reduce((sum, bucket) => sum + bucket.calls, 0) }
+}
+
+/** Calls by server and by client inside one time slice, for scrubbing the Activity map. */
+export async function fetchUsageSlice(sinceMs: number, untilMs: number, signal?: AbortSignal): Promise<UsageSlice> {
+  if (USE_MOCK_DATA) {
+    const upstreams = new Map<string, { calls: number; elapsed: number }>()
+    const clients = new Map<string, number>()
+    const tools = new Map<string, number>()
+    const elapsed: number[] = []
+    let failed = 0
+    for (const record of buildCallStream('24h', untilMs)) {
+      if (record.ts < sinceMs || record.ts >= untilMs) continue
+      elapsed.push(record.elapsed_ms)
+      if (record.outcome === 'failed') failed += 1
+      tools.set(record.tool, (tools.get(record.tool) ?? 0) + 1)
+      const name = TOOL_UPSTREAM[record.tool] ?? record.tool
+      const row = upstreams.get(name) ?? { calls: 0, elapsed: 0 }
+      row.calls += 1
+      row.elapsed += record.elapsed_ms
+      upstreams.set(name, row)
+      if (record.agent_kind === 'agent') clients.set(record.agent_label, (clients.get(record.agent_label) ?? 0) + 1)
+    }
+    return {
+      upstreams: [...upstreams.entries()].map(([name, row]) => ({ name, calls: row.calls, avgMs: Math.round(row.elapsed / row.calls) })),
+      clients: [...clients.entries()].map(([name, calls]) => ({ name, calls })),
+      total: elapsed.length,
+      failed,
+      p95Ms: percentile(elapsed.sort((a, b) => a - b), 95),
+      top: [...tools].sort((a, b) => b[1] - a[1]).slice(0, 3).map(([tool, calls]) => ({ tool, calls })),
+    }
+  }
+  const result = await postGatewayUsageAction<GatewayUsageMetrics>(
+    'gateway.usage.metrics',
+    { since_unix: Math.floor(sinceMs / 1000), until_unix: Math.floor(untilMs / 1000), include_client_edges: true },
+    { signal },
+  )
+  const clients = new Map<string, number>()
+  for (const edge of result.client_edges ?? []) {
+    const name = edge.client_name ?? edge.agent_id ?? 'Unknown client'
+    clients.set(name, (clients.get(name) ?? 0) + edge.calls)
+  }
+  return {
+    upstreams: result.upstreams.map((row) => ({ name: row.upstream, calls: row.calls, ...(typeof row.avg_elapsed_ms === 'number' ? { avgMs: Math.round(row.avg_elapsed_ms) } : {}) })),
+    clients: [...clients.entries()].map(([name, calls]) => ({ name, calls })),
+    total: result.total_calls,
+    failed: result.error_calls,
+    p95Ms: result.p95_elapsed_ms,
+    top: result.top_tools.slice(0, 3).map((tool) => ({ tool: `${tool.upstream}::${tool.tool}`, calls: tool.calls })),
+  }
+}
+
+/** Mock client edges derived from the mock call stream, keyed like the mock clients. */
+function mockClientEdges(window: MetricsWindow, now: number): ClientEdge[] {
+  const agents = new Map(MOCK_AGENTS.map((agent) => [agent.id, agent]))
+  const edges = new Map<string, ClientEdge & { elapsed: number }>()
+  for (const record of buildCallStream(window, now)) {
+    const agent = agents.get(record.agent_id)
+    if (!agent || agent.kind !== 'agent') continue
+    const upstream = TOOL_UPSTREAM[record.tool] ?? record.tool
+    const key = `${agent.id}|${record.ip}|${upstream}`
+    const edge = edges.get(key) ?? {
+      inboundActor: `sub:${agent.id}`,
+      clientName: agent.label,
+      clientVersion: '1.0.0',
+      networkOrigin: record.ip,
+      upstream,
+      calls: 0,
+      failed: 0,
+      avgMs: 0,
+      elapsed: 0,
+    }
+    edge.calls += 1
+    edge.elapsed += record.elapsed_ms
+    if (record.outcome === 'failed') edge.failed += 1
+    edges.set(key, edge)
+  }
+  return [...edges.values()]
+    .map(({ elapsed, ...edge }) => ({ ...edge, avgMs: Math.round(elapsed / edge.calls) }))
+    .sort((a, b) => b.calls - a.calls)
+}
+
+/** Calls grouped by client identity, network origin and upstream (busiest first, at most 500). */
+export async function fetchClientEdges(window: MetricsWindow, signal?: AbortSignal, now = Date.now()): Promise<{ edges: ClientEdge[]; truncated: boolean }> {
+  if (USE_MOCK_DATA) return { edges: mockClientEdges(window, now), truncated: false }
+  const bounds = usageTimeBounds(window, now)
+  const result = await postGatewayUsageAction<GatewayUsageMetrics>(
+    'gateway.usage.metrics',
+    { since_unix: bounds.since_unix, until_unix: bounds.until_unix, include_client_edges: true },
+    { signal },
+  )
+  const optional = (value: string | null | undefined) => value ?? undefined
+  return {
+    edges: (result.client_edges ?? []).map((edge) => ({
+      inboundActor: optional(edge.inbound_actor),
+      clientName: optional(edge.client_name),
+      clientVersion: optional(edge.client_version),
+      authorizedClientId: optional(edge.authorized_client_id),
+      networkOrigin: optional(edge.network_origin),
+      agentId: optional(edge.agent_id),
+      upstream: edge.upstream,
+      calls: edge.calls,
+      failed: edge.failed,
+      avgMs: Math.round(edge.avg_elapsed_ms),
+    })),
+    truncated: Boolean(result.client_edges_truncated),
+  }
+}
+
 export async function fetchDashboardChangeToken(
   options?: MetricsRequestOptions,
 ): Promise<DashboardChangeToken> {
@@ -1009,6 +1186,34 @@ export async function fetchGatewayUsageMetrics(
   )
 }
 
+/** One server's last 24 hours, as the map inspector shows it. */
+export type ServerUsage = { calls: number; p50Ms: number; p95Ms: number; top: Array<{ tool: string; calls: number }>; series: number[] }
+
+const DAY_MS = 86_400_000
+
+/** A server's calls, p50/p95, three most-called tools and hourly calls over 24 h. */
+export async function fetchServerUsage(upstream: string, signal?: AbortSignal, now = Date.now()): Promise<ServerUsage> {
+  if (USE_MOCK_DATA) {
+    const records = buildCallStream('24h', now).filter((record) => (TOOL_UPSTREAM[record.tool] ?? record.tool) === upstream)
+    const sorted = records.map((record) => record.elapsed_ms).sort((a, b) => a - b)
+    const series = Array.from({ length: 24 }, () => 0)
+    const tools = new Map<string, number>()
+    for (const record of records) {
+      series[Math.max(0, Math.min(23, Math.floor((record.ts - (now - DAY_MS)) / 3_600_000)))] += 1
+      tools.set(record.tool, (tools.get(record.tool) ?? 0) + 1)
+    }
+    const top = [...tools].sort((a, b) => b[1] - a[1]).slice(0, 3).map(([tool, calls]) => ({ tool: tool.split('::').pop() ?? tool, calls }))
+    return { calls: records.length, p50Ms: percentile(sorted, 50), p95Ms: percentile(sorted, 95), top, series }
+  }
+  const summary = await fetchGatewayUsageMetrics('24h', upstream, now, { signal })
+  return {
+    calls: summary.total_calls,
+    p50Ms: summary.p50_elapsed_ms,
+    p95Ms: summary.p95_elapsed_ms,
+    top: summary.top_tools.filter((tool) => tool.upstream === upstream).slice(0, 3).map((tool) => ({ tool: tool.tool, calls: tool.calls })),
+    series: summary.timeseries.map((bucket) => bucket.calls),
+  }
+}
 
 /** One transactional total/top-four sample; old gateways must disclose lack of support. */
 export async function fetchServerVolumeMetrics(window: MetricsWindow, options?: MetricsRequestOptions): Promise<GatewayUsageMetrics> {

@@ -4,7 +4,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { AlertCircle, Bell, Loader2, RefreshCw } from 'lucide-react'
 
 import { Button } from '@/components/ui/button'
-import { SettingsCard, SettingsPageHeader } from '@/components/settings/SettingsChrome'
+import { SettingsCard } from '@/components/settings/SettingsChrome'
+import { SettingsPageHead } from '@/components/orbit/pages/settings/settings-nav'
 import { SettingsScalarSection } from '@/components/settings/SettingsScalarSection'
 import { listNotifications, type LabbyNotification } from '@/lib/api/notifications-client'
 import { setupApi, type SettingsSchemaResponse, type SettingsState } from '@/lib/api/setup-client'
@@ -68,17 +69,14 @@ export default function NotificationsSettingsPage(): React.ReactElement {
   const fields = useMemo(() => schema ? fieldsForSection(schema.fields, 'notifications') : [], [schema])
 
   return (
-    <div className="space-y-4">
-      <SettingsPageHeader
-        title="Notifications"
-        description="Record operational events in Labby and optionally send alerts through Apprise. Labby checks Team Depot ingestion runs for new failures using its configured server connection."
-      />
+    <>
+      <SettingsPageHead />
       {loading ? <p className="flex items-center gap-2 text-xs text-aurora-text-muted"><Loader2 className="size-4 animate-spin" />Loading notification settings…</p> : null}
       {error ? <p role="alert" className="text-xs text-aurora-error">{error}</p> : null}
       {settings ? (
         <SettingsScalarSection
           title="Delivery"
-          description="Choose which events are stored, how long Labby keeps them, and where alerts are sent. The Apprise key is write-only; leave it empty if your Apprise service accepts alerts without a configuration key."
+          description="Choose which events are stored, how long Labby keeps them, and where alerts are sent. The Apprise key is write-only; leave it empty if your Apprise service accepts alerts without a configuration key. Labby checks Team Depot ingestion runs for new failures using its configured server connection."
           section="notifications"
           state={settings}
           fields={fields}
@@ -109,6 +107,6 @@ export default function NotificationsSettingsPage(): React.ReactElement {
           </div>
         ))}
       </SettingsCard>
-    </div>
+    </>
   )
 }

@@ -672,6 +672,12 @@ pub const ACTIONS: &[ActionSpec] = &[
                 description: "Include at most four upstream bucket series from the same read transaction as total timeseries; default false",
             },
             ParamSpec {
+                name: "include_client_edges",
+                ty: "boolean",
+                required: false,
+                description: "Include calls grouped by inbound client identity, network origin and upstream (at most 500 rows, busiest first); default false",
+            },
+            ParamSpec {
                 name: "include_facets",
                 ty: "boolean",
                 required: false,

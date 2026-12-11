@@ -8,6 +8,7 @@ import { ExternalClientSetup } from '@/components/settings/ExternalClientSetup'
 import { SettingsScalarSection } from '@/components/settings/SettingsScalarSection'
 import { setupApi, type SettingsSchemaResponse, type SettingsState } from '@/lib/api/setup-client'
 import { fieldsForSection } from '@/lib/settings/schema'
+import { SettingsPageHead } from '@/components/orbit/pages/settings/settings-nav'
 
 export default function SurfacesPage(): React.ReactElement {
   const [schema, setSchema] = useState<SettingsSchemaResponse | undefined>()
@@ -39,6 +40,7 @@ export default function SurfacesPage(): React.ReactElement {
 
   return (
     <>
+      <SettingsPageHead />
       <h2 className="sr-only">Surface settings</h2>
       {loading ? (
         <div className="flex items-center gap-2 text-[11.5px] text-aurora-text-muted">
@@ -46,7 +48,7 @@ export default function SurfacesPage(): React.ReactElement {
         </div>
       ) : null}
       {error ? <p className="text-[11.5px] text-destructive">{error}</p> : null}
-      <div className="flex flex-col gap-4">
+      <div className="hs-stack">
         {settings ? (
           <SettingsScalarSection
             title="Surfaces"

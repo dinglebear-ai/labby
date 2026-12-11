@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { readdirSync, statSync } from 'node:fs'
 import { join, relative, sep } from 'node:path'
 
-import { allowsProjectBoundSessionFallback, capabilityAwareNavSections, capabilityForPath, consoleNavItems, consoleNavSections } from './nav-model'
+import { allowsProjectBoundSessionFallback, capabilityForPath, consoleNavItems, consoleSpaces, spaceForPath, visibleSpaces } from './nav-model'
 
 const ADMIN_APP_ROOT = new URL('../../app/(admin)/', import.meta.url).pathname
 
@@ -23,53 +23,27 @@ function shippedAdminRoutes(dir = ADMIN_APP_ROOT): string[] {
 /** Routes whose pages configure the installation itself; they must never be open to every principal. */
 const ADMIN_ROUTE_PREFIXES = ['/administration', '/browsers', '/design-system', '/docs', '/gateway', '/logs', '/settings']
 
-// bead lab-vl9q6
-test('every nav item kbd accelerator matches its position in the flattened list', () => {
-  // console-sidebar.tsx's ⌘/Ctrl+N handler jumps to
-  // `consoleNavSections.flatMap(section => section.items)[N - 1]` — the
-  // displayed accelerator must match that exact position or the hint lies
-  // about what pressing it does. This previously drifted: Loadouts was
-  // inserted without renumbering what followed it, so Tools/Loadouts both
-  // showed ⌘3 and Usage/Traces both showed ⌘6, none matching the real
-  // handler once Skills, Usage, and Traces were counted in.
-  consoleNavItems.forEach((item, index) => {
-    assert.equal(item.kbd, `⌘${index + 1}`, `${item.id} should show ⌘${index + 1}`)
-    assert.ok(
-      item.tooltip.includes(item.kbd),
-      `${item.id} tooltip should reference its own accelerator`,
-    )
-  })
-})
-
-test('every nav item kbd accelerator is unique', () => {
-  const seen = new Set<string>()
-  for (const item of consoleNavItems) {
-    assert.ok(!seen.has(item.kbd), `duplicate accelerator ${item.kbd} on ${item.id}`)
-    seen.add(item.kbd)
-  }
-})
-
-test('consoleNavItems is the flattened consoleNavSections in section order', () => {
-  const flat = consoleNavSections.flatMap((section) => section.items)
-  assert.deepEqual(
-    consoleNavItems.map((item) => item.id),
-    flat.map((item) => item.id),
-  )
-})
-test('Depot and Workspace navigation match the unified product information architecture', () => {
-  const depot = consoleNavSections.find((section) => section.id === 'Depot')
-  const workspace = consoleNavSections.find((section) => section.id === 'Workspace')
-
-  assert.deepEqual(depot?.items.map((item) => item.label), ['Discover', 'Create', 'Library', 'Administration'])
-  assert.deepEqual(workspace?.items.map((item) => item.label), [
-    'Agents',
-    'Tasks',
-    'Dev Containers',
-    'Stash',
+test('spaces carry keys 1-5 in dock order', () => {
+  assert.deepEqual(consoleSpaces.map((space) => [space.id, space.key]), [
+    ['home', '1'],
+    ['gateway', '2'],
+    ['catalog', '3'],
+    ['workspace', '4'],
+    ['observe', '5'],
   ])
-  assert.equal(consoleNavItems.some((item) => item.href === '/stash'), true)
-  assert.equal(consoleNavItems.some((item) => item.label === 'Loadouts'), false)
-  assert.equal(consoleNavItems.some((item) => item.label === 'Snippets'), false)
+})
+
+test('every nav item belongs to exactly one space, matching the Orbit information architecture', () => {
+  const bySpace = Object.fromEntries(consoleSpaces.map((space) => [space.id, space.items.map((item) => item.label)]))
+  assert.deepEqual(bySpace, {
+    home: ['Map', 'Needs attention', 'Agent requests'],
+    gateway: ['Servers', 'Import queue', 'Browsers', 'Clients', 'Capabilities', 'Loadouts', 'Routes', 'Virtual servers', 'Code Mode'],
+    catalog: ['Discover', 'Create', 'Skills', 'Artifacts', 'Snippets', 'Bundles', 'Sources', 'Publishing', 'Jobs', 'Uploads'],
+    workspace: ['Devices', 'Sessions', 'Definitions', 'Tasks', 'Projects', 'Dev containers', 'Stash', 'Files'],
+    observe: ['Activity', 'Logs', 'Traces', 'Host'],
+  })
+  assert.deepEqual(consoleNavItems.map((item) => item.id), consoleSpaces.flatMap((space) => space.items.map((item) => item.id)))
+  assert.equal(new Set(consoleNavItems.map((item) => item.id)).size, consoleNavItems.length)
 })
 
 test('browser bridge is a real control-plane destination', () => {
@@ -78,16 +52,35 @@ test('browser bridge is a real control-plane destination', () => {
   assert.equal(browsers.href, '/browsers')
 })
 
-test('one filtered model removes denied links and shortcut targets together', () => {
-  const member = capabilityAwareNavSections(['scope.read', 'scope.operate'])
-  const items = member.flatMap((section) => section.items)
-  const ids = items.map((item) => item.id)
-  assert.ok(ids.includes('Agents'))
-  assert.ok(ids.includes('Library'))
-  assert.ok(!ids.includes('Labby'))
+test('visibleSpaces drops denied items and hides a space left empty', () => {
+  const member = visibleSpaces(['scope.read', 'scope.operate'], true, false)
+  const ids = member.flatMap((space) => space.items.map((item) => item.id))
+  assert.ok(ids.includes('Sessions'))
+  assert.ok(ids.includes('Artifacts'))
   assert.ok(!ids.includes('Logs'))
   assert.ok(!ids.includes('Create'))
-  items.forEach((item, index) => assert.equal(item.kbd, `⌘${index + 1}`))
+  const readOnly = visibleSpaces(['scope.read'], true, false)
+  assert.equal(readOnly.some((space) => space.id === 'observe'), false)
+  assert.equal(readOnly.find((space) => space.id === 'catalog')?.key, '3')
+})
+
+test('visibleSpaces returns every space unfiltered in mock mode', () => {
+  assert.equal(visibleSpaces([], false, true), consoleSpaces)
+})
+
+test('spaceForPath maps pill routes and space-only routes, and leaves settings spaceless', () => {
+  assert.equal(spaceForPath('/'), 'home')
+  assert.equal(spaceForPath('/gateways'), 'gateway')
+  assert.equal(spaceForPath('/gateway'), 'gateway')
+  assert.equal(spaceForPath('/tools'), 'gateway')
+  assert.equal(spaceForPath('/skills'), 'catalog')
+  assert.equal(spaceForPath('/loadouts'), 'gateway')
+  assert.equal(spaceForPath('/devices'), 'workspace')
+  assert.equal(spaceForPath('/projects'), 'workspace')
+  assert.equal(spaceForPath('/usage'), 'observe')
+  assert.equal(spaceForPath('/settings/core'), null)
+  assert.equal(spaceForPath('/docs'), null)
+  assert.equal(spaceForPath('/design-system'), null)
 })
 
 test('direct route manifest fails closed for unknown routes and gates known ones', () => {
@@ -129,15 +122,30 @@ test('workspace routes stay reachable for a plain member and admin routes do not
   for (const route of ['/administration', '/settings', '/logs', '/browsers']) assert.ok(!reachable.includes(route), `${route} must not be reachable for a member`)
 })
 
-test('control-plane navigation excludes the redundant Labby settings shortcut', () => {
-  const controlPlane = consoleNavSections.find((section) => section.id === 'Control Plane')
-  assert.deepEqual(controlPlane?.items.map((item) => item.id), ['Overview', 'Gateway', 'Browsers'])
+test('the gateway space excludes the redundant Labby settings shortcut', () => {
+  const gateway = consoleSpaces.find((space) => space.id === 'gateway')
+  assert.deepEqual(gateway?.items.map((item) => item.href), ['/gateways', '/imports', '/browsers', '/clients', '/tools', '/loadouts', '/routes', '/virtual-servers', '/code-mode'])
   assert.equal(consoleNavItems.some((item) => item.id === 'Labby'), false)
   assert.equal(consoleNavItems.some((item) => item.href === '/settings/surfaces'), false)
 })
 
 test('an explicitly unsupported Stash service is omitted without hiding other routes', () => {
-  const items = capabilityAwareNavSections(['scope.read'], false).flatMap(section => section.items)
-  assert.equal(items.some(item => item.id === 'Stash'), false)
-  assert.equal(items.some(item => item.id === 'Overview'), true)
+  const items = visibleSpaces(['scope.read'], false, false).flatMap((space) => space.items)
+  assert.equal(items.some((item) => item.id === 'Stash'), false)
+  assert.equal(items.some((item) => item.id === 'Overview'), true)
+})
+
+test('each space opens on its map page where the prototype has one', async () => {
+  const { mapKindForPath, mapHrefForSpace } = await import('./nav-model.ts')
+  assert.equal(mapKindForPath('/'), 'gateway')
+  assert.equal(mapKindForPath('/devices'), 'fleet')
+  assert.equal(mapKindForPath('/usage'), 'gateway')
+  assert.equal(mapKindForPath('/depot'), 'galaxy')
+  assert.equal(mapKindForPath('/gateways'), null)
+  assert.equal(mapHrefForSpace('workspace'), '/devices')
+  assert.equal(mapHrefForSpace('gateway'), '/')
+  for (const space of consoleSpaces) {
+    const first = space.items[0]
+    if (space.id !== 'gateway') assert.ok(first.map, `${space.id} opens on its map page`)
+  }
 })

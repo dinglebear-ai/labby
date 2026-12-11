@@ -413,6 +413,12 @@ pub struct GatewayUsageUpstreamCount {
     pub upstream: String,
     pub calls: i64,
     pub failed: i64,
+    /// Mean latency of this upstream's calls in the window, in milliseconds.
+    #[serde(default)]
+    pub avg_elapsed_ms: f64,
+    /// Median latency of this upstream's calls in the window, in milliseconds.
+    #[serde(default)]
+    pub p50_elapsed_ms: i64,
 }
 
 #[derive(Debug, Clone, Serialize, JsonSchema, Deserialize, PartialEq)]
@@ -484,7 +490,30 @@ pub struct GatewayUsageMetricsView {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub upstream_timeseries:
         Option<std::collections::BTreeMap<String, Vec<GatewayUsageTimeBucket>>>,
+    /// Calls by inbound client identity, network origin and upstream; present
+    /// only when `include_client_edges` was requested.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client_edges: Option<Vec<GatewayUsageClientEdge>>,
+    /// `true` when `client_edges` was cut at 500 rows.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client_edges_truncated: Option<bool>,
     pub facets: GatewayUsageFacets,
+}
+
+/// One (client identity, network origin, upstream) aggregate. Identity fields
+/// are the redacted actor tag and self-declared client labels; descriptive only.
+#[derive(Debug, Clone, Serialize, JsonSchema, Deserialize, PartialEq)]
+pub struct GatewayUsageClientEdge {
+    pub inbound_actor: Option<String>,
+    pub client_name: Option<String>,
+    pub client_version: Option<String>,
+    pub authorized_client_id: Option<String>,
+    pub network_origin: Option<String>,
+    pub agent_id: Option<String>,
+    pub upstream: String,
+    pub calls: i64,
+    pub failed: i64,
+    pub avg_elapsed_ms: f64,
 }
 
 #[derive(Debug, Clone, Serialize, JsonSchema, Deserialize, PartialEq)]
@@ -670,6 +699,12 @@ pub struct GatewayClientView {
     pub last_seen_at: Option<String>,
     #[serde(default)]
     pub observation_count: u64,
+    /// Client IP as text, or `local`; descriptive only, never authority.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub network_origin: Option<String>,
+    /// Self-declared HTTP `User-Agent`; descriptive only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub user_agent: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, JsonSchema, Deserialize)]

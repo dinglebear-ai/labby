@@ -1,0 +1,170 @@
+/* Orbit page styles for the home-settings space. Use the shared kit in globals.css first; add only what the prototype needs and the kit lacks. Scope every rule to a page attribute. */
+
+/* ── Home › Overview ───────────────────────────────────────────────────────
+   Window chips use the kit's filter chip; they are tabs, so selection is
+   aria-selected rather than aria-pressed. */
+[data-overview-page] .orbit-filter-chip[aria-selected='true'] {
+  color: var(--aurora-text-primary);
+  background: color-mix(in srgb, var(--aurora-accent-primary) 18%, transparent);
+  border-color: color-mix(in srgb, var(--aurora-accent-primary) 30%, transparent);
+}
+
+/* Stat tiles: the prototype's mk-mini (eyebrow over a 24px metric). */
+[data-overview-page] .hs-tiles {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
+  gap: 12px;
+}
+
+[data-overview-page] .hs-tile {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+  padding: 14px 16px;
+  border-radius: var(--radius-2);
+  border: 1px solid var(--aurora-border-default);
+  background: var(--aurora-panel-medium);
+  color: inherit;
+  text-decoration: none;
+  transition: border-color 160ms, background 160ms;
+}
+
+[data-overview-page] a.hs-tile:hover { border-color: var(--aurora-border-strong); background: var(--aurora-hover-bg); }
+[data-overview-page] a.hs-tile:focus-visible { outline: 2px solid var(--aurora-accent-primary); outline-offset: 2px; }
+[data-overview-page] .hs-tile-label { font: 700 10.5px/1.2 var(--font-sans); letter-spacing: 0.14em; text-transform: uppercase; color: var(--console-section-label); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+[data-overview-page] .hs-tile-value { font: 800 24px/1 var(--font-display); letter-spacing: -0.04em; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+
+[data-overview-page] .hs-note { margin: 0; font: 500 12px/1.4 var(--font-sans); color: var(--aurora-warn); }
+[data-overview-page] .hs-note.orbit-muted { color: var(--aurora-text-muted); }
+
+/* Fleet health: one square per server, opening the Gateway space. */
+[data-overview-page] .hs-fleet {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+  padding: 10px 14px;
+  border-radius: var(--radius-2);
+  border: 1px solid var(--aurora-border-default);
+  background: var(--aurora-panel-medium);
+  text-decoration: none;
+}
+
+[data-overview-page] .hs-fleet:hover { border-color: var(--aurora-border-strong); }
+[data-overview-page] .hs-fleet-label { flex: none; font: 700 10.5px/1 var(--font-sans); letter-spacing: 0.14em; text-transform: uppercase; color: var(--console-section-label); }
+[data-overview-page] .hs-fleet-squares { flex: 1; min-width: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(11px, 1fr)); gap: 3px; }
+[data-overview-page] .hs-fleet-squares > span { display: block; aspect-ratio: 1; border-radius: 2.5px; }
+[data-overview-page] .hs-fleet-count { flex: none; font: 500 11px/1 var(--font-sans); font-variant-numeric: tabular-nums; color: var(--aurora-text-muted); }
+
+/* ── Home › Agent requests ─────────────────────────────────────────────── */
+[data-requests-page] .hs-not-reported { margin: 0; font: 500 12px/1.5 var(--font-sans); color: var(--aurora-text-muted); }
+
+/* ── Settings ───────────────────────────────────────────────────────────────
+   The prototype's page pills, then setting rows (mk-setting) inside glass
+   cards, with its switch (mk-switch) and steps (mk-steps). */
+[data-settings-page] .hs-settings-strip {
+  flex: none;
+  margin: -4px 0 0;
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--aurora-border-default);
+}
+
+[data-settings-page] .hs-settings-strip .orbit-pill { gap: 6px; flex: none; }
+[data-settings-page] .hs-stack { display: flex; flex-direction: column; gap: 18px; }
+
+[data-settings-page] .hs-settings-card .orbit-card-head { flex-wrap: wrap; border-bottom: 1px solid var(--aurora-border-default); }
+[data-settings-page] .hs-card-action { display: flex; align-items: center; gap: 8px; font: 400 13px/1.2 var(--font-sans); }
+[data-settings-page] .hs-card-desc { margin: 0; padding: 12px 18px 0; font: 500 12px/1.5 var(--font-sans); color: var(--aurora-text-muted); }
+
+[data-settings-page] .hs-setting {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  padding: 14px 18px;
+  border-top: 1px solid var(--aurora-border-default);
+}
+
+[data-settings-page] .hs-card-body > .hs-setting:first-child,
+[data-settings-page] .hs-card-desc + .hs-setting { border-top: 0; }
+[data-settings-page] .hs-setting-stacked { display: block; }
+[data-settings-page] .hs-setting-body { flex: 1 1 0%; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+[data-settings-page] .hs-setting-title { display: block; font: 600 13px/1.3 var(--font-sans); color: var(--aurora-text-primary); }
+[data-settings-page] .hs-setting-desc { font: 500 12px/1.5 var(--font-sans); color: var(--aurora-text-muted); }
+[data-settings-page] .hs-setting-control { flex: none; display: flex; align-items: center; gap: 8px; }
+[data-settings-page] .hs-setting-control-stacked { margin-top: 10px; display: flex; flex-direction: column; gap: 10px; }
+
+@media (max-width: 639px) {
+  [data-settings-page] .hs-setting { flex-direction: column; align-items: stretch; }
+  [data-settings-page] .hs-setting-control { flex-wrap: wrap; }
+}
+
+[data-settings-page] .hs-value {
+  font: 400 12px/1.4 var(--font-mono);
+  color: var(--aurora-text-muted);
+  overflow-wrap: anywhere;
+}
+
+[data-settings-page] .hs-meta-pill {
+  display: inline-flex;
+  align-items: center;
+  height: 20px;
+  padding: 0 8px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--aurora-border-default);
+  background: var(--aurora-control-surface);
+  font: 600 10.5px/1 var(--font-sans);
+  color: var(--aurora-text-muted);
+  white-space: nowrap;
+}
+
+[data-settings-page] .hs-meta-pill-warn { color: var(--aurora-warn); border-color: color-mix(in srgb, var(--aurora-warn) 40%, transparent); }
+
+[data-settings-page] .hs-switch {
+  position: relative;
+  flex: none;
+  width: 36px;
+  height: 20px;
+  padding: 0;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--aurora-border-strong);
+  background: var(--aurora-control-surface);
+  cursor: pointer;
+  transition: background 160ms, border-color 160ms;
+}
+
+[data-settings-page] .hs-switch::after {
+  content: '';
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 14px;
+  height: 14px;
+  border-radius: var(--radius-pill);
+  background: var(--aurora-text-muted);
+  transition: transform 160ms, background 160ms;
+}
+
+[data-settings-page] .hs-switch[aria-checked='true'] { background: var(--aurora-accent-primary); border-color: var(--aurora-accent-primary); }
+[data-settings-page] .hs-switch[aria-checked='true']::after { transform: translateX(16px); background: var(--aurora-primary-foreground); }
+[data-settings-page] .hs-switch[aria-readonly='true'] { cursor: default; }
+[data-settings-page] .hs-switch:disabled { opacity: 0.5; cursor: not-allowed; }
+[data-settings-page] .hs-switch:focus-visible { outline: 2px solid var(--aurora-accent-primary); outline-offset: 3px; }
+
+[data-settings-page] .hs-alert { margin: 0; padding: 12px 18px; font: 500 12px/1.5 var(--font-sans); color: var(--aurora-error); }
+[data-settings-page] .hs-not-reported { margin: 0; padding: 12px 18px; border-top: 1px solid var(--aurora-border-default); font: 500 12px/1.5 var(--font-sans); color: var(--aurora-text-muted); }
+[data-settings-page] .hs-card-body > .hs-not-reported:first-child { border-top: 0; }
+[data-settings-page] .hs-result { display: flex; align-items: flex-start; gap: 8px; margin: 0; padding: 0 18px 14px; font: 500 12.5px/1.5 var(--font-sans); color: var(--aurora-text-primary); }
+
+/* Setup steps: the prototype's mk-steps. */
+[data-settings-page] .hs-steps { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; margin: 0; padding: 0; list-style: none; }
+[data-settings-page] .hs-step { display: flex; flex-direction: column; gap: 10px; padding: 14px; border-radius: var(--radius-2); border: 1px solid var(--aurora-border-default); background: var(--aurora-panel-medium); }
+[data-settings-page] .hs-step-n { display: grid; place-items: center; width: 26px; height: 26px; border-radius: var(--radius-pill); border: 1px solid var(--aurora-border-strong); font: 700 12px/1 var(--font-sans); color: var(--aurora-text-muted); }
+[data-settings-page] .hs-step-title { font: 800 14px/1.2 var(--font-display); letter-spacing: -0.02em; }
+[data-settings-page] .hs-step-meta { font: 500 11px/1.4 var(--font-sans); color: var(--aurora-text-muted); }
+[data-settings-page] .hs-step-done .hs-step-n { background: var(--aurora-success); border-color: var(--aurora-success); color: var(--aurora-primary-foreground); }
+[data-settings-page] .hs-step-now { border-color: var(--aurora-accent-primary); box-shadow: var(--aurora-active-glow); }
+[data-settings-page] .hs-step-now .hs-step-n { border-color: var(--aurora-accent-primary); color: var(--aurora-accent-primary); }
+
+/* Link-styled actions use the kit's button. */
+:is([data-overview-page], [data-settings-page]) a.orbit-btn { text-decoration: none; }
