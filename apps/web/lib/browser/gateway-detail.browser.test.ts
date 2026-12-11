@@ -1295,7 +1295,15 @@ test('Overview pointer drag reorders both directions within lanes and persists a
     await page.locator(`[data-overview-card="${target}"] [data-overview-insertion="${edge}"]`).waitFor()
     await page.mouse.up()
   }
-  await page.waitForFunction(count => document.querySelectorAll('[data-overview-lane="telemetry"] > [data-overview-card]').length === count, defaultTelemetry.length)
+  await page.waitForFunction(count => document.querySelectorAll('[data-overview-lane="telemetry"] > [data-overview-card]').length === count, defaultTelemetry.length, { timeout: 10_000 }).catch(async (error) => {
+    const lanes = await page.evaluate(() => ({
+      url: location.href,
+      lanes: [...document.querySelectorAll<HTMLElement>('[data-overview-lane]')].map(lane => `${lane.dataset.overviewLane}: ${[...lane.children].map(child => (child as HTMLElement).dataset.overviewCard ?? child.tagName).join(', ')}`),
+      cards: [...document.querySelectorAll<HTMLElement>('[data-overview-card]')].map(card => `${card.dataset.overviewCard} in ${card.parentElement?.getAttribute('data-overview-lane') ?? card.parentElement?.className}`),
+      layout: localStorage.getItem('labby:overview-layout:v2') ?? Object.keys(localStorage).join(','),
+    }))
+    throw new Error(`${error}\n${JSON.stringify(lanes, null, 2)}`)
+  })
   assert.deepEqual(await order('telemetry'), defaultTelemetry)
   await assertCompact()
   await page.setViewportSize({ width: 1280, height: 1800 })
