@@ -412,7 +412,14 @@ test('Depot Administration renders live schemas and guards destructive operation
       ] }) })
       return
     }
-    calls.push(route.request().postDataJSON() as { operation: string; params: Record<string, unknown>; destructiveIntent?: { confirmed: boolean; idempotencyKey: string } })
+    const call = route.request().postDataJSON() as { operation: string; params: Record<string, unknown>; destructiveIntent?: { confirmed: boolean; idempotencyKey: string } }
+    // Source administration on this page loads its read-only lists in the background; only operator runs are recorded.
+    if (call.operation === 'depot.sources.list' || call.operation === 'depot.ingest.list') {
+      const result = call.operation === 'depot.sources.list' ? { sources: [] } : { jobs: [] }
+      await route.fulfill({ contentType: 'application/json', body: JSON.stringify({ schemaVersion: 'labby.depot-compatibility/v1', result }) })
+      return
+    }
+    calls.push(call)
     await route.fulfill({ contentType: 'application/json', body: JSON.stringify({ schemaVersion: 'labby.depot-compatibility/v1', result: { ok: true } }) })
   })
 

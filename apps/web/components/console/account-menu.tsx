@@ -225,7 +225,7 @@ export function AccountMenu({ placement = 'sidebar' }: { placement?: 'sidebar' |
                 <Settings size={14} strokeWidth={1.7} />
               </span>
               <span style={{ flex: 1, whiteSpace: 'nowrap' }}>Settings</span>
-              <kbd className="orbit-kbd">⌘,</kbd>
+              <kbd className="orbit-kbd" aria-hidden="true">⌘,</kbd>
             </Link>
             <Link href="/settings/credentials" data-menurow="1" onClick={() => setOpen(false)} style={{ ...menuRowStyle, textDecoration: 'none' }}>
               <span style={{ flexShrink: 0, display: 'grid', placeItems: 'center', width: 16, height: 16 }}><Lock size={14} strokeWidth={1.7} /></span>
