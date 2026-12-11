@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 
 import type { SkillSource } from '../../../../lib/api/skill-sources-client.ts'
-import { skillSourceFormError, skillSourceStatus, suggestSourceName } from './skill-sources-page.tsx'
+import { allSkillRows, skillSourceFormError, skillSourceStatus, suggestSourceName } from './skill-sources-page.tsx'
 
 const source = (overrides: Partial<SkillSource>): SkillSource => ({
   name: 'team', url: 'https://github.com/acme/skills.git', interval_secs: 300, skills: [], syncing: false, ...overrides,
@@ -34,4 +34,13 @@ test('the add form mirrors the server validation', () => {
   assert.match(skillSourceFormError(form, ['team']) ?? '', /already exists/)
   assert.match(skillSourceFormError({ ...form, interval: '5' }, []) ?? '', /at least 30/)
   assert.equal(skillSourceFormError({ ...form, interval: '600' }, []), null)
+})
+
+test('all skills flattens every source in precedence order', () => {
+  const skill = (name: string, status: 'served' | 'shadowed' | 'invalid' = 'served') => ({ name, uri: `skill://labby/${name}/SKILL.md`, status })
+  const rows = allSkillRows([
+    source({ name: 'a', skills: [skill('one'), skill('two')] }),
+    source({ name: 'b', skills: [skill('one', 'shadowed')] }),
+  ])
+  assert.deepEqual(rows.map(({ source, skill }) => `${source.name}/${skill.name}/${skill.status}`), ['a/one/served', 'a/two/served', 'b/one/shadowed'])
 })

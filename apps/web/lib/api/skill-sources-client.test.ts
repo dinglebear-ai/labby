@@ -17,13 +17,13 @@ test('skill source actions post to /v1/skill_sources and omit blank optional fie
   const previousFetch = globalThis.fetch
   globalThis.fetch = async (input, init) => {
     requests.push({ url: String(input), body: JSON.parse(String(init?.body)) })
-    return new Response(JSON.stringify({ sources: [{ name: 'team', url: 'u', interval_secs: 300, skills: ['a'], syncing: false }] }), { status: 200 })
+    return new Response(JSON.stringify({ sources: [{ name: 'team', url: 'u', interval_secs: 300, skills: [{ name: 'a', uri: 'skill://labby/a/SKILL.md', status: 'served' }], syncing: false }] }), { status: 200 })
   }
 
   try {
     const { addSkillSource, listSkillSources, removeSkillSource, syncSkillSources } = await import('./skill-sources-client.ts')
     const listed = await listSkillSources()
-    assert.deepEqual(listed.map((source) => source.skills), [['a']])
+    assert.deepEqual(listed.map((source) => source.skills.map((skill) => skill.name)), [['a']])
     await addSkillSource({ name: ' team ', url: ' https://x/y.git ', ref: ' ', path: 'skills', interval_secs: 600 })
     await syncSkillSources('team')
     await syncSkillSources()
@@ -47,6 +47,23 @@ test('server errors keep their kind', async () => {
   try {
     const { listSkillSources, SkillSourcesApiError } = await import('./skill-sources-client.ts')
     await assert.rejects(listSkillSources(), (error: unknown) => error instanceof SkillSourcesApiError && error.status === 403 && error.code === 'forbidden')
+  } finally {
+    globalThis.fetch = previousFetch
+  }
+})
+
+test('reading a skill sends the source and skill names', async () => {
+  const bodies: Array<{ action: string; params: Record<string, unknown> }> = []
+  const previousFetch = globalThis.fetch
+  globalThis.fetch = async (_input, init) => {
+    bodies.push(JSON.parse(String(init?.body)))
+    return new Response(JSON.stringify({ source: 'team', skill: { name: 'a', uri: 'u', status: 'served' }, files: ['SKILL.md'], skill_md: '# a' }), { status: 200 })
+  }
+  try {
+    const { readSourceSkill } = await import('./skill-sources-client.ts')
+    const readout = await readSourceSkill('team', 'a')
+    assert.equal(readout.skill_md, '# a')
+    assert.deepEqual(bodies[0], { action: 'skill_sources.read', params: { name: 'team', skill: 'a' } })
   } finally {
     globalThis.fetch = previousFetch
   }

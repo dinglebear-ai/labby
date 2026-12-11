@@ -1,7 +1,7 @@
 'use client'
 
 import * as React from 'react'
-import { Brain, GitBranch, Loader2, MoreHorizontal, Plus, RefreshCw, Trash2 } from 'lucide-react'
+import { Brain, FileText, GitBranch, Loader2, MoreHorizontal, Plus, RefreshCw, Trash2 } from 'lucide-react'
 import { toast } from 'sonner'
 
 import { AppHeader } from '@/components/app-header'
@@ -13,10 +13,27 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
-import { addSkillSource, listSkillSources, removeSkillSource, syncSkillSources, type SkillSource } from '@/lib/api/skill-sources-client'
+import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '@/components/ui/sheet'
+import { addSkillSource, listSkillSources, readSourceSkill, removeSkillSource, syncSkillSources, type SkillReadout, type SkillSource, type SourceSkill } from '@/lib/api/skill-sources-client'
 import { getErrorMessage } from '@/lib/utils'
 
 type SourceChip = 'all' | 'failing'
+type SkillChip = 'all' | 'served' | 'shadowed' | 'invalid'
+type View = 'repos' | 'skills'
+
+/** One row of the All skills view. */
+export type SkillRow = { source: SkillSource; skill: SourceSkill }
+
+const SKILL_STATUS: Record<SourceSkill['status'], { label: string; tone: OrbitTone }> = {
+  served: { label: 'Served', tone: 'success' },
+  shadowed: { label: 'Shadowed', tone: 'neutral' },
+  invalid: { label: 'Invalid', tone: 'error' },
+}
+
+/** Every skill across every source, in source precedence order. */
+export function allSkillRows(sources: readonly SkillSource[]): SkillRow[] {
+  return sources.flatMap((source) => source.skills.map((skill) => ({ source, skill })))
+}
 
 /** Source name rule enforced by the server: lowercase letters, digits and '-'. */
 export const SOURCE_NAME_PATTERN = /^[a-z0-9][a-z0-9-]{0,63}$/
@@ -64,6 +81,22 @@ export function SkillSourcesPage() {
   const [adding, setAdding] = React.useState(false)
   const [form, setForm] = React.useState(EMPTY_FORM)
   const [nameEdited, setNameEdited] = React.useState(false)
+  const [view, setView] = React.useState<View>('repos')
+  const [skillChip, setSkillChip] = React.useState<SkillChip>('all')
+  const [reading, setReading] = React.useState<SkillRow | null>(null)
+  const [readout, setReadout] = React.useState<SkillReadout | null>(null)
+  const [readError, setReadError] = React.useState<string | null>(null)
+
+  React.useEffect(() => {
+    if (!reading) return
+    const controller = new AbortController()
+    setReadout(null)
+    setReadError(null)
+    readSourceSkill(reading.source.name, reading.skill.name, controller.signal)
+      .then((next) => { if (!controller.signal.aborted) setReadout(next) })
+      .catch((cause) => { if (!controller.signal.aborted) setReadError(getErrorMessage(cause, 'The skill could not be read.')) })
+    return () => controller.abort()
+  }, [reading])
 
   const load = React.useCallback(async (signal?: AbortSignal) => {
     setLoading(true)
@@ -152,19 +185,30 @@ export function SkillSourcesPage() {
   const rows = sources.filter((source) => {
     if (chip === 'failing' && !skillSourceStatus(source).failing) return false
     if (!needle) return true
-    return [source.name, source.url, source.ref ?? '', ...source.skills].some((value) => value.toLowerCase().includes(needle))
+    return [source.name, source.url, source.ref ?? '', ...source.skills.map((skill) => skill.name)].some((value) => value.toLowerCase().includes(needle))
   })
+  const skillRows = allSkillRows(sources)
+  const visibleSkills = skillRows.filter(({ source, skill }) => (skillChip === 'all' || skill.status === skillChip)
+    && (!needle || [skill.name, skill.description ?? '', source.name].some((value) => value.toLowerCase().includes(needle))))
+  const skillChipCount = (status: SourceSkill['status']) => skillRows.filter((row) => row.skill.status === status).length
   const failingCount = sources.filter((source) => skillSourceStatus(source).failing).length
-  const skillCount = sources.reduce((total, source) => total + source.skills.length, 0)
+  const skillCount = skillRows.filter((row) => row.skill.status === 'served').length
   const now = Date.now()
 
   const columns: OrbitColumn<SkillSource>[] = [
     { id: 'source', label: 'Repository', width: '1.8fr', render: (source) => <OrbitCellName icon={<GitBranch />} tone="pink"><span title={source.url}>{source.name}<span className="orbit-muted orbit-mono"> · {source.url}</span></span></OrbitCellName> },
     { id: 'status', label: 'Status', width: '1fr', render: (source) => { const status = skillSourceStatus(source); return <OrbitBadge tone={status.tone} pulse={source.syncing}>{status.label}</OrbitBadge> } },
-    { id: 'skills', label: 'Skills', width: '.6fr', render: (source) => <span title={source.skills.join(', ')}>{source.skills.length}</span> },
+    { id: 'skills', label: 'Skills', width: '.6fr', render: (source) => <span title={source.skills.map((skill) => skill.name).join(', ')}>{source.skills.length}</span> },
     { id: 'commit', label: 'Commit', width: '.7fr', render: (source) => source.commit ? <span className="orbit-mono" title={source.commit}>{source.commit.slice(0, 10)}</span> : <span className="orbit-muted">—</span> },
     { id: 'synced', label: 'Checked', width: '.9fr', render: (source) => <span className="orbit-muted">{source.last_success_at ? catalogAge(source.last_success_at, now) : 'Never'}</span> },
     { id: 'cadence', label: 'Cadence', width: '.8fr', render: (source) => <span className="orbit-muted">{formatCadence(source.interval_secs)}</span> },
+  ]
+
+  const skillColumns: OrbitColumn<SkillRow>[] = [
+    { id: 'skill', label: 'Skill', width: '1.1fr', render: ({ skill }) => <OrbitCellName icon={<Brain />} tone="pink" mono>{skill.name}</OrbitCellName> },
+    { id: 'description', label: 'Description', width: '2.2fr', render: ({ skill }) => <span className="orbit-muted" title={skill.description}>{skill.description ?? '—'}</span> },
+    { id: 'source', label: 'Repository', width: '.9fr', render: ({ source }) => <span className="orbit-mono orbit-muted" title={source.url}>{source.name}</span> },
+    { id: 'status', label: 'Status', width: '.8fr', render: ({ skill }) => { const status = SKILL_STATUS[skill.status]; return <span title={skill.reason}><OrbitBadge tone={status.tone}>{status.label}</OrbitBadge></span> } },
   ]
 
   return (
@@ -177,6 +221,10 @@ export function SkillSourcesPage() {
           badge={sources.length ? { tone: failingCount ? 'error' : 'success', label: `${skillCount} skills from ${sources.length} ${sources.length === 1 ? 'repo' : 'repos'}` } : undefined}
           sub="Git repositories whose skills this gateway serves to every client. Labby checks each repo on its cadence and publishes new commits without a restart."
           actions={<>
+            <div className="orbit-chips" role="group" aria-label="View">
+              <button type="button" className="orbit-filter-chip" aria-pressed={view === 'repos'} onClick={() => setView('repos')}>Repositories<span className="orbit-chip-count">{sources.length}</span></button>
+              <button type="button" className="orbit-filter-chip" aria-pressed={view === 'skills'} onClick={() => setView('skills')}>All skills<span className="orbit-chip-count">{skillRows.length}</span></button>
+            </div>
             <OrbitButton icon={busy === 'sync-all' ? <Loader2 className="animate-spin" /> : <RefreshCw />} disabled={busy !== null || sources.length === 0} onClick={() => void syncAll()}>Sync all</OrbitButton>
             <OrbitButton tone="primary" icon={<Plus />} onClick={() => setAdding(true)}>Add repository</OrbitButton>
           </>}
@@ -185,13 +233,24 @@ export function SkillSourcesPage() {
         <OrbitToolbar
           search={filter}
           onSearch={setFilter}
-          placeholder="Filter repositories and skills"
-          chips={[{ id: 'all', label: 'All', count: sources.length }, { id: 'failing', label: 'Failing', count: failingCount }]}
-          active={chip}
-          onChip={(id) => setChip(id as SourceChip)}>
+          placeholder={view === 'repos' ? 'Filter repositories and skills' : 'Filter skills by name, description or repository'}
+          chips={view === 'repos'
+            ? [{ id: 'all', label: 'All', count: sources.length }, { id: 'failing', label: 'Failing', count: failingCount }]
+            : [{ id: 'all', label: 'All', count: skillRows.length }, { id: 'served', label: 'Served', count: skillChipCount('served') }, { id: 'shadowed', label: 'Shadowed', count: skillChipCount('shadowed') }, { id: 'invalid', label: 'Invalid', count: skillChipCount('invalid') }]}
+          active={view === 'repos' ? chip : skillChip}
+          onChip={(id) => (view === 'repos' ? setChip(id as SourceChip) : setSkillChip(id as SkillChip))}>
           <OrbitButton tone="ghost" aria-label="Refresh" title="Refresh" icon={loading ? <Loader2 className="animate-spin" /> : <RefreshCw />} disabled={loading} onClick={() => void load()} />
         </OrbitToolbar>
-        <OrbitTable
+        {view === 'skills' ? (
+          <OrbitTable
+            columns={skillColumns}
+            rows={visibleSkills}
+            rowKey={({ source, skill }) => `${source.name}/${skill.name}`}
+            rowLabel={({ source, skill }) => `${skill.name} from ${source.name}, ${SKILL_STATUS[skill.status].label}`}
+            onOpen={setReading}
+            empty={loading ? 'Loading skills…' : skillRows.length === 0 ? 'No skills yet. Add a repository, or sync one that has not been fetched.' : undefined}
+          />
+        ) : <OrbitTable
           columns={columns}
           rows={rows}
           rowKey={(source) => source.name}
@@ -211,8 +270,38 @@ export function SkillSourcesPage() {
               </DropdownMenuContent>
             </DropdownMenu>
           )}
-        />
+        />}
       </div>
+
+      <Sheet open={Boolean(reading)} onOpenChange={(open) => { if (!open) setReading(null) }}>
+        <SheetContent side="right" className="w-full overflow-y-auto sm:max-w-[min(820px,92vw)]">
+          {reading ? <>
+            <SheetHeader>
+              <SheetTitle className="font-mono">{reading.skill.name}</SheetTitle>
+              <SheetDescription>{reading.skill.description ?? 'No description'} · from {reading.source.name}</SheetDescription>
+            </SheetHeader>
+            <div className="grid gap-4 px-4 pb-6">
+              <div className="flex flex-wrap items-center gap-2 text-xs">
+                <OrbitBadge tone={SKILL_STATUS[reading.skill.status].tone}>{SKILL_STATUS[reading.skill.status].label}</OrbitBadge>
+                <span className="font-mono text-aurora-text-muted">{reading.skill.uri}</span>
+              </div>
+              {reading.skill.reason ? <p className="text-xs text-aurora-text-muted">{reading.skill.reason}</p> : null}
+              {readError ? <OrbitBanner title="The skill could not be read.">{readError}</OrbitBanner> : null}
+              {!readout && !readError ? <p className="text-sm text-aurora-text-muted"><Loader2 className="mr-1.5 inline size-3.5 animate-spin" aria-hidden="true" />Reading SKILL.md…</p> : null}
+              {readout ? <>
+                <section className="grid gap-1.5">
+                  <h3 className="text-xs font-semibold uppercase tracking-wide text-aurora-text-muted">Files</h3>
+                  <ul className="grid gap-1">{readout.files.map((file) => <li key={file} className="flex items-center gap-1.5 font-mono text-xs"><FileText className="size-3.5 text-aurora-text-muted" aria-hidden="true" />{file}</li>)}</ul>
+                </section>
+                <section className="grid gap-1.5">
+                  <h3 className="text-xs font-semibold uppercase tracking-wide text-aurora-text-muted">SKILL.md</h3>
+                  <pre className="max-h-[60vh] overflow-auto whitespace-pre-wrap break-words rounded-lg border border-aurora-border-strong bg-aurora-panel-strong p-3 font-mono text-xs leading-relaxed">{readout.skill_md}</pre>
+                </section>
+              </> : null}
+            </div>
+          </> : null}
+        </SheetContent>
+      </Sheet>
 
       <Dialog open={Boolean(detail)} onOpenChange={(open) => { if (!open) setDetail(null) }}>
         <DialogContent className="max-w-xl">
@@ -227,7 +316,7 @@ export function SkillSourcesPage() {
               <dt className="text-aurora-text-muted">Last success</dt><dd>{detail.last_success_at ? new Date(detail.last_success_at).toLocaleString() : 'Never'}</dd>
               {detail.last_error ? <><dt className="text-aurora-text-muted">Last error</dt><dd className="break-words text-aurora-error">{detail.last_error}</dd></> : null}
               <dt className="text-aurora-text-muted">Skills</dt>
-              <dd>{detail.skills.length ? <ul className="grid gap-1">{detail.skills.map((skill) => <li key={skill} className="flex items-center gap-1.5 font-mono text-xs"><Brain className="size-3.5 text-aurora-text-muted" aria-hidden="true" />{skill}</li>)}</ul> : <span className="text-aurora-text-muted">None found</span>}</dd>
+              <dd>{detail.skills.length ? <ul className="grid gap-1">{detail.skills.map((skill) => <li key={skill.name}><button type="button" className="flex items-center gap-1.5 font-mono text-xs hover:underline" onClick={() => { setDetail(null); setReading({ source: detail, skill }) }}><Brain className="size-3.5 text-aurora-text-muted" aria-hidden="true" />{skill.name}{skill.status !== 'served' ? <span className="text-aurora-text-muted"> · {SKILL_STATUS[skill.status].label.toLowerCase()}</span> : null}</button></li>)}</ul> : <span className="text-aurora-text-muted">None found</span>}</dd>
             </dl>
             <p className="text-xs text-aurora-text-muted">A skill in <span className="font-mono">$LABBY_HOME/skills</span> with the same name wins over a repository skill.</p>
           </> : null}
