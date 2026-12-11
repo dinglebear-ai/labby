@@ -146,7 +146,13 @@ fn real_dir(path: &Path) -> bool {
 fn confined(checkout: &Path, relative: &str) -> Option<PathBuf> {
     let mut path = checkout.to_path_buf();
     for part in relative.split('/').filter(|part| !part.is_empty()) {
-        if part == "." || part == ".." {
+        // Only plain names: a prefix or root component (such as `C:` on
+        // Windows) would replace the checkout path instead of joining it.
+        let mut components = Path::new(part).components();
+        if !matches!(
+            (components.next(), components.next()),
+            (Some(std::path::Component::Normal(_)), None)
+        ) {
             return None;
         }
         path.push(part);

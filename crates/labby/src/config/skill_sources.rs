@@ -114,6 +114,9 @@ impl SkillsPreferences {
                 let trimmed = path.trim_matches('/');
                 if path.starts_with('/')
                     || path.contains('\\')
+                    // A drive prefix such as `C:` would replace the checkout
+                    // path on Windows instead of joining it.
+                    || path.contains(':')
                     || trimmed
                         .split('/')
                         .any(|part| part == ".." || part == "." || part.starts_with('-'))
@@ -195,6 +198,9 @@ mod tests {
         let mut bad_path = source("a", "https://x/y");
         bad_path.path = Some("../../etc".into());
         assert!(check(vec![bad_path]).is_err());
+        let mut drive = source("a", "https://x/y");
+        drive.path = Some("C:private-skills".into());
+        assert!(check(vec![drive]).is_err());
         let mut fast = source("a", "https://x/y");
         fast.interval_secs = Some(1);
         assert!(check(vec![fast]).is_err());
