@@ -141,7 +141,7 @@ const CONSOLE_SPACE_SOURCE: ConsoleSpaceSource[] = [
     key: '4',
     alsoResolves: [],
     items: [
-      { id: 'Fleet', label: 'Fleet', href: '/fleet', icon: RadioTower, capability: 'platform.manage', tooltipDetail: 'devices, agents and servers', map: 'fleet' },
+      { id: 'Devices', label: 'Devices', href: '/devices', icon: RadioTower, capability: 'platform.manage', tooltipDetail: 'devices, agents and servers', map: 'fleet' },
       { id: 'Sessions', label: 'Sessions', href: '/agents', icon: Bot, capability: 'scope.operate', tooltipDetail: 'agent sessions' },
       { id: 'Definitions', label: 'Definitions', href: '/definitions', icon: FileBadge, capability: 'scope.operate', tooltipDetail: 'agent definitions' },
       { id: 'Tasks', label: 'Tasks', href: '/tasks', icon: Clock3, capability: 'scope.operate', tooltipDetail: 'scheduled agent tasks' },

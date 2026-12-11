@@ -21,7 +21,7 @@ function entries(group: PaletteGroup, count: number, label = group.toLowerCase()
 }
 
 test('the palette lists groups in the prototype order and caps each at four rows without a query', () => {
-  assert.deepEqual([...PALETTE_GROUPS], ['Servers', 'Fleet', 'Actions', 'Tools', 'Catalog', 'Commands', 'Go to'])
+  assert.deepEqual([...PALETTE_GROUPS], ['Servers', 'Devices', 'Actions', 'Tools', 'Catalog', 'Commands', 'Go to'])
   // Supplied out of order and over the cap.
   const items = [...PALETTE_GROUPS].reverse().flatMap((group) => entries(group, 6))
   const { scope, items: list } = buildPaletteList(items, '')
