@@ -37,13 +37,26 @@ fn sources_array(
     let skills = document["skills"]
         .as_table_mut()
         .ok_or_else(|| EditError::Invalid("[skills] is not a table".into()))?;
-    // `sources = []` is a valid empty list but parses as an inline array.
-    let empty_inline = skills
-        .get("sources")
-        .and_then(toml_edit::Item::as_array)
-        .is_some_and(toml_edit::Array::is_empty);
-    if skills.get("sources").is_none() || empty_inline {
-        skills["sources"] = toml_edit::Item::ArrayOfTables(toml_edit::ArrayOfTables::new());
+    // `sources = []` and `sources = [{ name = .. }, ..]` are valid TOML that
+    // load fine but parse as an inline array; convert them to
+    // `[[skills.sources]]` so entries accepted at startup stay editable.
+    match skills.get_mut("sources") {
+        None => {
+            skills["sources"] = toml_edit::Item::ArrayOfTables(toml_edit::ArrayOfTables::new());
+        }
+        Some(item) if item.is_array() => {
+            let taken = std::mem::take(item);
+            let empty = taken.as_array().is_some_and(toml_edit::Array::is_empty);
+            *item = if empty {
+                toml_edit::Item::ArrayOfTables(toml_edit::ArrayOfTables::new())
+            } else {
+                match taken.into_array_of_tables() {
+                    Ok(tables) => toml_edit::Item::ArrayOfTables(tables),
+                    Err(original) => original,
+                }
+            };
+        }
+        Some(_) => {}
     }
     skills["sources"]
         .as_array_of_tables_mut()
@@ -151,6 +164,22 @@ mod tests {
         let path = dir.path().join("config.toml");
         std::fs::write(&path, "[skills]\nsources = []\n").unwrap();
         let prefs = upsert(&path, &source("team")).unwrap();
+        assert_eq!(prefs.sources, vec![source("team")]);
+    }
+
+    #[test]
+    fn edits_a_populated_inline_sources_list() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        std::fs::write(
+            &path,
+            "[skills]\nsources = [{ name = \"old\", url = \"https://github.com/acme/old.git\" }]\n",
+        )
+        .unwrap();
+        let prefs = upsert(&path, &source("team")).unwrap();
+        let names: Vec<_> = prefs.sources.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(names, ["old", "team"]);
+        let prefs = remove(&path, "old").unwrap();
         assert_eq!(prefs.sources, vec![source("team")]);
     }
 
