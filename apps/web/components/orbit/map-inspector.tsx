@@ -233,7 +233,7 @@ export function ClientInspector({ clientKey, onClose }: { clientKey: string; onC
         ...(client.lastSeenAt ? [{ label: 'Last seen', value: formatUiRelativeTime(client.lastSeenAt) }] : []),
       ]}
       secondary={command ? { label: 'Copy config', run: () => void copy() } : { label: 'Connect clients', href: '/clients' }}
-      primary={{ label: 'Show fleet', href: '/fleet' }}
+      primary={{ label: 'Show devices', href: '/devices' }}
       onClose={onClose}
     />
   )

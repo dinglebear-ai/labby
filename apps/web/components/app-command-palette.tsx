@@ -292,7 +292,7 @@ export function AppCommandPalette({ initialOpen = false }: AppCommandPaletteProp
   const { createGateway, testGateway, reloadGateway, enableGateway, disableGateway } =
     useGatewayMutations()
 
-  // Fleet devices come from `gateway.clients.list`, the source the Fleet map
+  // Fleet devices come from `gateway.clients.list`, the source the Devices map
   // groups by network origin. `useConnectedClients` always fetches, so the
   // palette reads the same SWR key only while it is open.
   const { data: clients } = useSWR<ConnectedClient[]>(
@@ -579,11 +579,11 @@ export function AppCommandPalette({ initialOpen = false }: AppCommandPaletteProp
         const agents = `${device.agentIds.length} ${device.agentIds.length === 1 ? 'agent' : 'agents'}`
         items.push({
           id: `device:${device.id}`,
-          group: 'Fleet',
+          group: 'Devices',
           label: device.label,
           meta: `Device · ${[devicePlatform(device.userAgents), agents].filter(Boolean).join(' · ')}`,
           icon: MonitorSmartphone,
-          run: () => go('/fleet'),
+          run: () => go('/devices'),
         })
       }
     }

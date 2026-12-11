@@ -8,7 +8,7 @@ import type { FleetAgent } from '@/lib/fleet/fleet-model'
 import { useFleetMapData } from './use-fleet-map-data'
 
 /**
- * Fleet's sheet, for when the map is not showing (narrow screens, or the
+ * The Devices page's sheet, for when the map is not showing (narrow screens, or the
  * sheet opened from the dock): the same agents as a table.
  */
 export function FleetSheet() {
@@ -23,10 +23,10 @@ export function FleetSheet() {
   ]
   return (
     <div className="orbit-page">
-      <AppHeader breadcrumbs={[{ label: 'Fleet' }]} />
+      <AppHeader breadcrumbs={[{ label: 'Devices' }]} />
       <OrbitPageHead
         eyebrow="Workspace"
-        title="Fleet"
+        title="Devices"
         sub="Devices, the agents running on them, and the servers they reach. Close this sheet for the live map."
       />
       <OrbitTable

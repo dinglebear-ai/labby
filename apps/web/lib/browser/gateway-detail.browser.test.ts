@@ -364,9 +364,9 @@ test('gateway list stays compact without horizontal overflow in mock preview', {
   if (process.env.LABBY_UI_SCREENSHOT_DIR) await page.screenshot({ path: path.join(process.env.LABBY_UI_SCREENSHOT_DIR, 'labby-gateway-polish-mobile.png') })
   await page.setViewportSize({ width: 1360, height: 960 })
   await page.goto(`${baseUrl}/`, { waitUntil: 'networkidle' })
-  // Home on desktop shows the live gateway map behind a closed sheet; Workspace's Fleet page shows the fleet map.
+  // Home on desktop shows the live gateway map behind a closed sheet; Workspace's Devices page shows the fleet map.
   await assert.doesNotReject(() => page.locator('[data-orbit-map="gateway"] [data-server]').first().waitFor())
-  await page.goto(`${baseUrl}/fleet/`, { waitUntil: 'networkidle' })
+  await page.goto(`${baseUrl}/devices/`, { waitUntil: 'networkidle' })
   await assert.doesNotReject(() => page.locator('[data-orbit-map="fleet"] [data-device]').first().waitFor())
   await assert.doesNotReject(() => page.locator('[data-orbit-map="fleet"] [data-agent]').first().waitFor())
   if (process.env.LABBY_UI_SCREENSHOT_DIR) await page.screenshot({ path: path.join(process.env.LABBY_UI_SCREENSHOT_DIR, 'labby-fleet-map.png') })
@@ -1261,7 +1261,8 @@ test('Overview pointer drag reorders both directions within lanes and persists a
   const defaultTelemetry = ['Chart', 'Top Tools', 'Call outcomes', 'Least Used Tools']
   const defaultInsights = ['Most Active Agents', 'Most Active Servers', 'Connected clients', 'Gateway host', 'Recent servers']
   const assertCompact = async () => {
-    const geometry = await page.locator('[data-overview-columns]').evaluate(columns => {
+    // Masonry repacks after measuring cards, so poll briefly for the settled layout before judging it.
+    const measure = () => page.locator('[data-overview-columns]').evaluate(columns => {
       const bounds = columns.getBoundingClientRect()
       const columnCenters = [1 / 6, 1 / 2, 5 / 6].map(ratio => bounds.left + bounds.width * ratio)
       const cards = [...columns.querySelectorAll<HTMLElement>('[data-overview-card]')].map(card => card.getBoundingClientRect())
@@ -1271,6 +1272,12 @@ test('Overview pointer drag reorders both directions within lanes and persists a
       })
       return { counts: stacks.map(stack => stack.count), gaps: stacks.flatMap(stack => stack.gaps) }
     })
+    const settled = (g: { counts: number[]; gaps: number[] }) => g.counts.every(count => count >= 2) && g.gaps.length > 0 && g.gaps.every(gap => gap >= 0 && gap <= 14)
+    let geometry = await measure()
+    for (let attempt = 0; attempt < 20 && !settled(geometry); attempt++) {
+      await page.waitForTimeout(100)
+      geometry = await measure()
+    }
     assert.ok(geometry.counts.every(count => count >= 2), `Overview left a desktop column underfilled: ${geometry.counts.join(', ')}`)
     assert.ok(geometry.gaps.length > 0)
     assert.ok(geometry.gaps.every(gap => gap >= 0 && gap <= 14), `Overview retained interior gaps or overlaps: ${geometry.gaps.join(', ')}`)
@@ -1288,6 +1295,7 @@ test('Overview pointer drag reorders both directions within lanes and persists a
     await page.locator(`[data-overview-card="${target}"] [data-overview-insertion="${edge}"]`).waitFor()
     await page.mouse.up()
   }
+  await page.waitForFunction(count => document.querySelectorAll('[data-overview-lane="telemetry"] > [data-overview-card]').length === count, defaultTelemetry.length)
   assert.deepEqual(await order('telemetry'), defaultTelemetry)
   await assertCompact()
   await page.setViewportSize({ width: 1280, height: 1800 })

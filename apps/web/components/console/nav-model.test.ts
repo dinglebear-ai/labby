@@ -39,7 +39,7 @@ test('every nav item belongs to exactly one space, matching the Orbit informatio
     home: ['Map', 'Needs attention', 'Agent requests'],
     gateway: ['Servers', 'Skills', 'Import queue', 'Browsers', 'Clients', 'Capabilities', 'Loadouts', 'Routes', 'Virtual servers', 'Code Mode'],
     catalog: ['Discover', 'Create', 'Skills', 'Artifacts', 'Snippets', 'Bundles', 'Sources', 'Publishing', 'Jobs', 'Uploads'],
-    workspace: ['Fleet', 'Sessions', 'Definitions', 'Tasks', 'Projects', 'Dev containers', 'Stash', 'Files'],
+    workspace: ['Devices', 'Sessions', 'Definitions', 'Tasks', 'Projects', 'Dev containers', 'Stash', 'Files'],
     observe: ['Activity', 'Logs', 'Traces', 'Host'],
   })
   assert.deepEqual(consoleNavItems.map((item) => item.id), consoleSpaces.flatMap((space) => space.items.map((item) => item.id)))
@@ -75,7 +75,7 @@ test('spaceForPath maps pill routes and space-only routes, and leaves settings s
   assert.equal(spaceForPath('/tools'), 'gateway')
   assert.equal(spaceForPath('/skills'), 'catalog')
   assert.equal(spaceForPath('/loadouts'), 'gateway')
-  assert.equal(spaceForPath('/fleet'), 'workspace')
+  assert.equal(spaceForPath('/devices'), 'workspace')
   assert.equal(spaceForPath('/projects'), 'workspace')
   assert.equal(spaceForPath('/usage'), 'observe')
   assert.equal(spaceForPath('/settings/core'), null)
@@ -138,11 +138,11 @@ test('an explicitly unsupported Stash service is omitted without hiding other ro
 test('each space opens on its map page where the prototype has one', async () => {
   const { mapKindForPath, mapHrefForSpace } = await import('./nav-model.ts')
   assert.equal(mapKindForPath('/'), 'gateway')
-  assert.equal(mapKindForPath('/fleet'), 'fleet')
+  assert.equal(mapKindForPath('/devices'), 'fleet')
   assert.equal(mapKindForPath('/usage'), 'gateway')
   assert.equal(mapKindForPath('/depot'), 'galaxy')
   assert.equal(mapKindForPath('/gateways'), null)
-  assert.equal(mapHrefForSpace('workspace'), '/fleet')
+  assert.equal(mapHrefForSpace('workspace'), '/devices')
   assert.equal(mapHrefForSpace('gateway'), '/')
   for (const space of consoleSpaces) {
     const first = space.items[0]

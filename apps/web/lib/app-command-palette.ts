@@ -6,7 +6,7 @@ import type { CreateGatewayInput } from '@/lib/types/gateway'
 // ── Result list (Orbit prototype `paletteItems`) ─────────────────────────────
 
 /** The prototype's groups, in the order the palette lists them. */
-export const PALETTE_GROUPS = ['Servers', 'Fleet', 'Actions', 'Tools', 'Catalog', 'Commands', 'Go to'] as const
+export const PALETTE_GROUPS = ['Servers', 'Devices', 'Actions', 'Tools', 'Catalog', 'Commands', 'Go to'] as const
 
 export type PaletteGroup = (typeof PALETTE_GROUPS)[number]
 
