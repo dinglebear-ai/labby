@@ -32,7 +32,7 @@ An assertion about one role is not accepted as evidence for another role.
 | Component | Pin |
 |---|---|
 | MCP protocol | `2026-07-28` |
-| Labby rmcp dependency | fork `3.9.0`, Git revision [`dc4c6dac4a25ef91b4dab795df799dc008fb3661`](https://github.com/dinglebear-ai/rust-sdk/commit/dc4c6dac4a25ef91b4dab795df799dc008fb3661) |
+| Labby rmcp dependency | fork `3.12.1`, Git revision [`561a3df6e4f436bf1d16db682b8829f8a55b3e92`](https://github.com/dinglebear-ai/rust-sdk/commit/561a3df6e4f436bf1d16db682b8829f8a55b3e92) |
 | rmcp conformance fixture | stock upstream `3.7.0` |
 | rmcp fixture tag commit | `5d6a11f2ae022f513aec0f6e0f10f89a57891a7f` |
 | MCP conformance package | `0.2.0-alpha.12` |
@@ -60,7 +60,7 @@ a fresh Labby binary, and then runs:
 6. Tasks and Skills server extension scenarios against the stock fixture
 7. legacy `2025-11-25` session lifecycle and SSE retry scenarios
 8. client authorization extensions against the stock SDK client
-9. client authorization extensions against the exact production fork, with no expected failures
+9. client authorization extensions against the exact production fork, with a strict DPoP-only baseline
 10. official Skills client scenarios against Labby's production gateway
 11. the direct stdio proxy probe
 
@@ -180,7 +180,12 @@ moved into rmcp's in-process `TaskManager` and returned as a
 These handles are not persisted: a restart, deploy, or crash drops them and
 cancels their runs, after which `tasks/get` returns the ordinary not-found
 error. They advertise a 10-minute TTL; see
-[Code Mode](../dev/CODE_MODE.md#long-runs-as-mcp-tasks). The rest of this
+[Code Mode](../dev/CODE_MODE.md#long-runs-as-mcp-tasks). When an upstream
+tool inside the run returns `input_required`, the prompt is forwarded to the
+caller: as task `input_required` answered with `tasks/update` for
+tasks-capable clients, or as an inline `input_required` result with an opaque
+`requestState` for other `2026-07-28` clients. See
+[Upstream input requests](../dev/CODE_MODE.md#upstream-input-requests). The rest of this
 section describes upstream task handles.
 
 For upstream tasks, Labby does not create a second task scheduler. An upstream task receives an
@@ -320,15 +325,15 @@ The expected-failure entries for enterprise-managed authorization, DPoP,
 DPoP nonce, and WIF JWT-bearer belong only to the independent stock upstream
 fixture. Its client rejects these scenario names before sending OAuth requests.
 A separate production-fork extension gate runs all six authorization extensions
-without an expected-failure baseline. It builds the client from the exact
-production SDK Git revision and runs after the stock client, preserving the
-stock server fixture and reporting both implementations separately.
+against `expected-failures-production.yaml`, which lists only `auth/dpop` and
+`auth/dpop-nonce`. It builds the client from the exact production SDK Git
+revision and runs after the stock client, preserving the stock server fixture
+and reporting both implementations separately.
 
-The fork provides enterprise and external workload JWT grants, plus opt-in
-DPoP proof-bound HTTP clients. Labby exposes workload grants through its existing
-unattended, caller-scoped credential lifecycle. Labby's current gateway OAuth
-client remains a bearer client; the SDK's DPoP conformance pass does not claim
-that Labby has a DPoP session or persistent proof-key mode. These outbound
+The fork provides enterprise and external workload JWT grants. Its DPoP patch
+was dropped in the 3.12.1 rebase because Labby never enables `auth-dpop`.
+Labby exposes workload grants through its existing unattended, caller-scoped
+credential lifecycle. Labby's gateway OAuth client remains a bearer client. These outbound
 fixtures do not qualify Labby's inbound authorization server.
 
 ### Authorization requirement denominator
@@ -382,8 +387,11 @@ RFC 9207 issuer binding and returns the exact issuer. Explicit Codex issuer
 compatibility mode disables that advertisement and omits the response issuer;
 it does not claim stable-callback eligibility through issuer identification.
 `refresh_openai_auth_denominator.py --check` fetches the live guide in the
-nightly and manually dispatched CI runs and rejects any digest or
-retained-clause drift. Pull requests and main pushes skip that fetch, because an
+nightly and manually dispatched CI runs. It fails when any retained clause
+excerpt is missing; a digest change with every excerpt intact (an added example
+or formatting edit) is a workflow warning that asks for a re-review and
+re-capture, so routine guide edits do not fail the nightly. `--strict` also
+fails on digest-only drift. Pull requests and main pushes skip that fetch, because an
 upstream edit to the guide is not caused by the change under review; they still
 run the requirement-specific OpenAI auth suites. `--source-file <captured-guide>`
 applies the same checks offline to reviewed bytes; it does not establish that the

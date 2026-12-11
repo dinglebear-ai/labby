@@ -50,6 +50,8 @@ pub use bootstrap::{
 };
 pub use caller::{SetupCaller, SetupCallerEvidence};
 pub use catalog::{ACTIONS, LOCAL_ONLY_ACTIONS};
+#[cfg(feature = "gateway")]
+pub(crate) use dispatch::refresh_built_in_upstream_registry;
 pub use dispatch::{dispatch, dispatch_for_caller};
 pub use token::generate_mcp_token;
 pub use types::{

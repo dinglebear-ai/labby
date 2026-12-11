@@ -1919,6 +1919,15 @@ impl UpstreamPool {
             }));
         };
         params.uri = original_uri;
+        // Same widget-trust gate as every other read path: a relay must not
+        // become the way around `proxy_apps` or the reserved Labby hosts.
+        if let Some(refusal) = super::resources_read::ui_widget_read_refusal(
+            &config.name,
+            &params.uri,
+            config.proxy_apps,
+        ) {
+            return Some(Err(refusal));
+        }
         // Same gate as `read_upstream_resource` / `subject_scoped_read_resource`
         // — the relay branch must not become the way around `expose_resources`.
         if !resource_exposed(
@@ -3012,8 +3021,10 @@ mod tests {
     struct TrivialServer;
 
     impl ServerHandler for TrivialServer {
+        // rmcp 3.11+ default handlers reject unadvertised methods; fixtures
+        // activate the server with `tools/list`.
         fn get_info(&self) -> ServerConfig {
-            ServerConfig::default()
+            ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
         }
     }
 

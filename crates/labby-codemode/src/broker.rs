@@ -28,6 +28,9 @@ pub struct CodeModeBroker<'a, H: CodeModeHost> {
     /// this execution. Recorded by the host at the `call_tool` boundary
     /// (last-wins), then surfaced in the Code Mode result.
     pub(crate) ui_capture: std::sync::Arc<std::sync::Mutex<Option<UiLink>>>,
+    /// Surface-installed broker that forwards upstream input requests
+    /// (elicitation) to a person. `None` keeps input requests unsupported.
+    pub(crate) input: Option<std::sync::Arc<dyn crate::input::CodeModeInputBroker>>,
 }
 
 impl<'a, H: CodeModeHost> CodeModeBroker<'a, H> {
@@ -38,6 +41,19 @@ impl<'a, H: CodeModeHost> CodeModeBroker<'a, H> {
             host,
             discovery_render: std::sync::Arc::new(std::sync::Mutex::new(None)),
             ui_capture: std::sync::Arc::new(std::sync::Mutex::new(None)),
+            input: None,
         }
+    }
+
+    /// Forward upstream input requests raised during this run through
+    /// `broker`. While a request waits on a person the run's execution budget
+    /// is paused.
+    #[must_use]
+    pub fn with_input_broker(
+        mut self,
+        broker: std::sync::Arc<dyn crate::input::CodeModeInputBroker>,
+    ) -> Self {
+        self.input = Some(broker);
+        self
     }
 }

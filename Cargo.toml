@@ -4,7 +4,7 @@ exclude = ["tools/verification"]
 members = ["crates/labby-tailcat", "crates/labby-apis", "crates/labby", "crates/labby-auth", "crates/labby-browser", "crates/labby-codemode", "crates/labby-gateway", "crates/labby-model", "crates/labby-openapi", "crates/labby-web", "crates/labby-runtime", "crates/labby-winjob", "crates/labby-primitives", "crates/xtask"]
 
 [workspace.package]
-version = "2.8.2"
+version = "2.9.1"
 edition = "2024"
 rust-version = "1.99.1"
 keywords = ["mcp", "gateway", "homelab", "labby", "agents"]
@@ -87,7 +87,7 @@ toml = "1.1"
 serde-saphyr = { version = "1.2.0", default-features = false, features = ["deserialize"] }
 
 # mcp
-rmcp = { version = "=3.9.0", git = "https://github.com/dinglebear-ai/rust-sdk.git", rev = "dc4c6dac4a25ef91b4dab795df799dc008fb3661", features = [
+rmcp = { version = "=3.12.1", git = "https://github.com/dinglebear-ai/rust-sdk.git", rev = "561a3df6e4f436bf1d16db682b8829f8a55b3e92", features = [
   "server",
   "transport-io",
   "transport-child-process",

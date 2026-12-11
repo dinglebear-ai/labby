@@ -708,11 +708,15 @@ impl ServerHandler for LabMcpServer {
             builder
         };
         #[cfg(feature = "gateway")]
-        let mut capabilities = if self.events_visible() {
-            builder.enable_events().build()
-        } else {
-            builder.build()
-        };
+        let mut capabilities = builder.build();
+        #[cfg(feature = "gateway")]
+        if self.events_visible() {
+            // rmcp keeps unmodelled capabilities such as `events` in `extra`.
+            capabilities.extra.insert(
+                "events".to_owned(),
+                serde_json::Value::Object(Default::default()),
+            );
+        }
         #[cfg(not(feature = "gateway"))]
         let capabilities = builder.build();
         #[cfg(feature = "gateway")]
@@ -1319,7 +1323,13 @@ impl ServerHandler for LabMcpServer {
             Some(LabTaskFamily::Native) => {
                 return Box::pin(self.update_native_task(&request.task_id, &context)).await;
             }
-            Some(LabTaskFamily::Tool) => return self.update_tool_task(&request.task_id, &context),
+            Some(LabTaskFamily::Tool) => {
+                return self.update_tool_task(
+                    &request.task_id,
+                    request.input_responses.clone(),
+                    &context,
+                );
+            }
             None => {}
         }
         let gateway_task_id = request.task_id.clone();

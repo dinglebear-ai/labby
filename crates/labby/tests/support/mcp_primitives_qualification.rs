@@ -764,7 +764,7 @@ impl PrimitiveQualification {
         config.push_str(RAW_GATEWAY_TOOL_CONFIG);
         for fixture in fixtures {
             config.push_str(&format!(
-                "[[upstream]]\nname = {}\nenabled = true\nurl = {}\nproxy_resources = true\nproxy_prompts = true\n\n",
+                "[[upstream]]\nname = {}\nenabled = true\nurl = {}\nproxy_resources = true\nproxy_prompts = true\nproxy_apps = true\n\n",
                 serde_json::to_string(fixture.name()).map_err(|error| error.to_string())?,
                 serde_json::to_string(&fixture.url()).map_err(|error| error.to_string())?,
             ));

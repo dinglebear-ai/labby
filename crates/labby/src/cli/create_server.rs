@@ -96,6 +96,8 @@ fn invocation(args: &GatewayAddArgs) -> String {
         args.proxy_resources.to_string(),
         "--proxy-skills".to_owned(),
         args.proxy_skills.to_string(),
+        "--proxy-apps".to_owned(),
+        args.proxy_apps.to_string(),
     ]);
     if args.dry_run {
         words.push("--dry-run".to_owned());
@@ -205,6 +207,7 @@ mod tests {
             env: Vec::new(),
             proxy_resources: true,
             proxy_skills: false,
+            proxy_apps: false,
             expose_skills: vec![],
             dry_run: false,
         }

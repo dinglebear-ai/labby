@@ -217,7 +217,7 @@ const emptyCustomState = {
   proxyPrompts: true,
   proxySkills: false,
   exposeAllSkills: true,
-  proxyMcpUi: true,
+  proxyApps: false,
 }
 
 export function GatewayFormDialog({
@@ -272,7 +272,7 @@ export function GatewayFormDialog({
   const [proxySkills, setProxySkills] = useState(false)
   const [exposeAllSkills, setExposeAllSkills] = useState(true)
   const [skillPatternsText, setSkillPatternsText] = useState('')
-  const [proxyMcpUi, setProxyMcpUi] = useState(true)
+  const [proxyApps, setProxyApps] = useState(false)
   const [uiState, dispatchUi] = useReducer(gatewayFormUiReducer, initialGatewayFormUiState)
   const setUi = useCallback(<Key extends keyof GatewayFormUiState,>(
     key: Key,
@@ -578,7 +578,7 @@ export function GatewayFormDialog({
         setProxySkills(gateway.config.proxy_skills ?? false)
         setExposeAllSkills(gateway.config.expose_skills == null)
         setSkillPatternsText(formatSkillPatterns(gateway.config.expose_skills))
-        setProxyMcpUi(gateway.config.proxy_mcp_ui ?? true)
+        setProxyApps(gateway.config.proxy_apps ?? false)
         setProxySkills(gateway.config.proxy_skills ?? false)
       }
       } else {
@@ -601,7 +601,7 @@ export function GatewayFormDialog({
         setProxySkills(emptyCustomState.proxySkills)
         setExposeAllSkills(emptyCustomState.exposeAllSkills)
         setSkillPatternsText('')
-        setProxyMcpUi(emptyCustomState.proxyMcpUi)
+        setProxyApps(emptyCustomState.proxyApps)
         setProxySkills(emptyCustomState.proxySkills)
         setSelectedService('')
         setServiceValues({})
@@ -820,7 +820,7 @@ export function GatewayFormDialog({
         proxy_prompts: proxyPrompts,
         proxy_skills: proxySkills,
         expose_skills: exposeAllSkills ? null : (parseSkillPatternsText(skillPatternsText) ?? []),
-        proxy_mcp_ui: proxyMcpUi,
+        proxy_apps: proxyApps,
         ...(proxySkills || gateway?.config.proxy_skills
           ? { proxy_skills: proxySkills }
           : {}),
@@ -1093,9 +1093,9 @@ export function GatewayFormDialog({
     cfg.proxy_prompts = proxyPrompts
     cfg.proxy_skills = proxySkills
     cfg.expose_skills = exposeAllSkills ? null : (parseSkillPatternsText(skillPatternsText) ?? [])
-    cfg.proxy_mcp_ui = proxyMcpUi
+    cfg.proxy_apps = proxyApps
     return { [n]: cfg }
-  }, [command, exposeAllSkills, name, proxyMcpUi, proxyPrompts, proxyResources, proxySkills, skillPatternsText, stdioEnv, transport, url])
+  }, [command, exposeAllSkills, name, proxyApps, proxyPrompts, proxyResources, proxySkills, skillPatternsText, stdioEnv, transport, url])
 
   const isJsonEditorFocused = useCallback(() => (
     jsonDrawerOpen &&
@@ -1156,7 +1156,7 @@ export function GatewayFormDialog({
         : null
       setExposeAllSkills(cfg.expose_skills == null)
       setSkillPatternsText(formatSkillPatterns(parsedSkillPatterns))
-      if (typeof cfg.proxy_mcp_ui === 'boolean') setProxyMcpUi(cfg.proxy_mcp_ui)
+      if (typeof cfg.proxy_apps === 'boolean') setProxyApps(cfg.proxy_apps)
       if (typeof cfg.proxy_skills === 'boolean') setProxySkills(cfg.proxy_skills)
       // Defer reset — same reason as onFormChange: the useEffect fires after React
       // flushes the setName/setUrl/setTransport calls; guard must still be true then.
@@ -1722,17 +1722,17 @@ export function GatewayFormDialog({
 
                 <div className="flex items-center justify-between gap-4">
                   <div className="space-y-0.5">
-                    <Label htmlFor="proxy-mcp-ui" className="font-medium">
-                      Proxy MCP-UI
+                    <Label htmlFor="proxy-apps" className="font-medium">
+                      Trust MCP App widgets
                     </Label>
                     <p className="text-sm text-aurora-text-muted">
-                      Forward MCP-UI resources through this gateway when available
+                      Let hosts render this server&apos;s interactive widgets. A trusted widget can call any app-callable tool on Labby, so enable this only for servers you trust.
                     </p>
                   </div>
                   <Switch
-                    id="proxy-mcp-ui"
-                    checked={proxyMcpUi}
-                    onCheckedChange={setProxyMcpUi}
+                    id="proxy-apps"
+                    checked={proxyApps}
+                    onCheckedChange={setProxyApps}
                   />
                 </div>
               </div>

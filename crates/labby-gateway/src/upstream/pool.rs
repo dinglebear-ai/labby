@@ -41,6 +41,7 @@ mod capability_call;
 mod catalog_pagination;
 mod catalog_publication;
 mod checked_call;
+mod checked_call_input;
 mod completion;
 mod connect;
 mod connect_stdio;
@@ -180,6 +181,7 @@ pub use helpers::{
 };
 pub(crate) use helpers::{
     install_max_response_bytes_default, install_upstream_discovery_concurrency_default,
+    published_max_response_bytes_default, published_upstream_discovery_concurrency_default,
     upstream_discovery_timeout,
 };
 pub use list_changed_refresh::{
@@ -191,13 +193,15 @@ pub(crate) use prompts_get::ExactPromptCallError;
 pub use prompts_list::ListedUpstreamPrompt;
 pub use resources_list::{ListedUpstreamResource, ListedUpstreamResourceTemplate};
 pub(crate) use resources_read::ExactResourceReadError;
-pub(crate) use stdio_stderr::install_upstream_stderr_level_default;
+pub(crate) use stdio_stderr::{
+    install_upstream_stderr_level_default, published_upstream_stderr_level_default,
+};
 pub use task_route::{TaskCallContext, TaskRouteAuthorization};
 pub use task_route_store::TaskRouteStore;
 #[cfg(test)]
 pub(crate) use tools::MAX_UPSTREAM_RESOURCES;
 pub use tools::{
-    MAX_UPSTREAM_TOOLS, tool_is_mcp_app_host_visible_for_config,
+    MAX_UPSTREAM_TOOLS, is_reserved_labby_ui_uri, tool_is_mcp_app_host_visible_for_config,
     upstream_has_mcp_app_ui_owner_for_config,
 };
 pub(crate) use tools_call_exact::ExactToolCallError;

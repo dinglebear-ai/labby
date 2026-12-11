@@ -132,6 +132,7 @@ The unit runs:
 User=labby
 Group=labby
 ExecStart=/usr/local/bin/labby serve
+ExecReload=/bin/kill -USR1 $MAINPID
 WorkingDirectory=/home/labby
 WantedBy=multi-user.target
 ```

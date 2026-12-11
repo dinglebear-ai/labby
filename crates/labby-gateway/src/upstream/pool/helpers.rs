@@ -8,6 +8,7 @@
 
 use std::collections::HashMap;
 use std::io::Write;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
@@ -264,51 +265,52 @@ pub(super) fn estimate_task_response_size(result: &rmcp::model::GetTaskResult) -
     serde_json::to_writer(&mut counter, result).map_or(0, |()| counter.0)
 }
 
-/// Cached max response size (resolved once from env on first call).
-///
-/// `LABBY_UPSTREAM_MAX_RESPONSE_BYTES` is read at most once per process.
-/// Tests that need a different cap should use `max_response_bytes_override`
-/// (cfg(test) only) to replace the cached value before the first call.
-static MAX_RESPONSE_BYTES_CACHE: OnceLock<usize> = OnceLock::new();
-static MAX_SKILL_RESPONSE_BYTES_CACHE: OnceLock<usize> = OnceLock::new();
+/// `LABBY_UPSTREAM_MAX_RESPONSE_BYTES`, read at most once per process.
 static EXPLICIT_RESPONSE_BYTES_CACHE: OnceLock<Option<usize>> = OnceLock::new();
 
-/// `[gateway].upstream_max_response_bytes` from `config.toml`, seeded once by
-/// `install_max_response_bytes_default` before the pool does any real work
-/// (see `GatewayManager::reload_with_origin_unlocked`). Consulted by
-/// `max_response_bytes()` as a fallback below the env var, above the
-/// hardcoded default.
-static MAX_RESPONSE_BYTES_CONFIG_DEFAULT: OnceLock<Option<usize>> = OnceLock::new();
+/// `[gateway].upstream_max_response_bytes` from `config.toml`, republished by
+/// every gateway reload (see `GatewayManager::reload_with_origin_unlocked`).
+/// Zero means "not configured", since the config value must be positive.
+/// Consulted by `max_response_bytes()` below the env var and above the
+/// hardcoded default, so an edit takes effect on the next request.
+static MAX_RESPONSE_BYTES_CONFIG_DEFAULT: AtomicUsize = AtomicUsize::new(0);
 
-/// Seed the config.toml fallback for `max_response_bytes()`. Call once, early
-/// (config load time) — a no-op if already seeded, matching the "resolved
-/// once per process" contract this cache already has for the env var.
+/// Publish the config.toml fallback for `max_response_bytes()`. Called on
+/// startup and on every reload; the latest value wins.
 pub(crate) fn install_max_response_bytes_default(value: Option<usize>) {
-    let _ = MAX_RESPONSE_BYTES_CONFIG_DEFAULT.set(value);
+    MAX_RESPONSE_BYTES_CONFIG_DEFAULT.store(value.unwrap_or(0), Ordering::Relaxed);
+}
+
+/// The `[gateway].upstream_max_response_bytes` value the last reload published.
+pub(crate) fn published_max_response_bytes_default() -> Option<usize> {
+    configured_response_bytes()
+}
+
+fn configured_response_bytes() -> Option<usize> {
+    match MAX_RESPONSE_BYTES_CONFIG_DEFAULT.load(Ordering::Relaxed) {
+        0 => None,
+        value => Some(value),
+    }
 }
 
 /// Return the max upstream response size.
 ///
 /// Priority: `LABBY_UPSTREAM_MAX_RESPONSE_BYTES` env var > `config.toml`
 /// `[gateway].upstream_max_response_bytes` (via `install_max_response_bytes_default`)
-/// > hardcoded default. Resolved once and cached for the lifetime of the
-/// process; subsequent calls return the cached value with no syscall overhead.
+/// > hardcoded default. The env var is read once per process; the config
+/// value follows the latest reload.
 pub(super) fn max_response_bytes() -> usize {
-    *MAX_RESPONSE_BYTES_CACHE.get_or_init(|| {
-        explicit_response_bytes()
-            .or_else(|| MAX_RESPONSE_BYTES_CONFIG_DEFAULT.get().copied().flatten())
-            .unwrap_or(DEFAULT_MAX_RESPONSE_BYTES)
-    })
+    explicit_response_bytes()
+        .or_else(configured_response_bytes)
+        .unwrap_or(DEFAULT_MAX_RESPONSE_BYTES)
 }
 
 /// Return the Skills wire-response cap. An explicit operator cap applies to
 /// every capability; otherwise Skills receive the larger SEP-2640 allowance.
 pub(super) fn max_skill_response_bytes() -> usize {
-    *MAX_SKILL_RESPONSE_BYTES_CACHE.get_or_init(|| {
-        explicit_response_bytes()
-            .or_else(|| MAX_RESPONSE_BYTES_CONFIG_DEFAULT.get().copied().flatten())
-            .unwrap_or(DEFAULT_MAX_SKILL_RESPONSE_BYTES)
-    })
+    explicit_response_bytes()
+        .or_else(configured_response_bytes)
+        .unwrap_or(DEFAULT_MAX_SKILL_RESPONSE_BYTES)
 }
 
 fn explicit_response_bytes() -> Option<usize> {
@@ -343,17 +345,6 @@ fn parse_response_bytes(raw: &str) -> Result<usize, &'static str> {
 /// tools, prompts, and non-Skills resources.
 pub(super) fn max_transport_response_bytes() -> usize {
     max_response_bytes().max(max_skill_response_bytes())
-}
-
-/// Override the cached max-response-bytes value for tests.
-///
-/// Must be called before `max_response_bytes()` is first invoked in the test
-/// process.  If the cache is already initialised the call is a no-op — use a
-/// fresh process (e.g. a dedicated `#[test]` binary shard) if you need a
-/// different value after first use.
-#[cfg(test)]
-pub(super) fn max_response_bytes_override(value: usize) -> bool {
-    MAX_RESPONSE_BYTES_CACHE.set(value).is_ok()
 }
 
 /// Classify a raw transport/connect error for breaker, backoff, and operator
@@ -409,16 +400,24 @@ pub(super) fn upstream_transport(config: &UpstreamConfig) -> &'static str {
     }
 }
 
-/// `[gateway].upstream_discovery_concurrency` from `config.toml`, seeded by
-/// `install_max_response_bytes_default`'s sibling call in
-/// `GatewayManager::reload_with_origin_unlocked`, consulted by call sites
-/// that don't have a live `GatewayConfig` handy (e.g. `pool/discover.rs`).
-static DISCOVERY_CONCURRENCY_CONFIG_DEFAULT: OnceLock<Option<usize>> = OnceLock::new();
+/// `[gateway].upstream_discovery_concurrency` from `config.toml`, republished
+/// by every gateway reload (see `GatewayManager::reload_with_origin_unlocked`)
+/// and consulted by call sites that don't have a live `GatewayConfig` handy
+/// (e.g. `pool/discover.rs`). Zero means "not configured".
+static DISCOVERY_CONCURRENCY_CONFIG_DEFAULT: AtomicUsize = AtomicUsize::new(0);
 
-/// Seed the config.toml fallback consulted when `upstream_discovery_concurrency`
-/// is called with `config_value: None`. Safe to call on every reload.
+/// Publish the config.toml fallback consulted when `upstream_discovery_concurrency`
+/// is called with `config_value: None`. Called on every reload; the latest value wins.
 pub(crate) fn install_upstream_discovery_concurrency_default(value: Option<usize>) {
-    let _ = DISCOVERY_CONCURRENCY_CONFIG_DEFAULT.set(value);
+    DISCOVERY_CONCURRENCY_CONFIG_DEFAULT.store(value.unwrap_or(0), Ordering::Relaxed);
+}
+
+/// The `[gateway].upstream_discovery_concurrency` value the last reload published.
+pub(crate) fn published_upstream_discovery_concurrency_default() -> Option<usize> {
+    match DISCOVERY_CONCURRENCY_CONFIG_DEFAULT.load(Ordering::Relaxed) {
+        0 => None,
+        value => Some(value),
+    }
 }
 
 /// `config_value` is the caller's own resolved `[gateway].upstream_discovery_concurrency`
@@ -430,12 +429,12 @@ pub fn upstream_discovery_concurrency(config_value: Option<usize>) -> usize {
         .ok()
         .and_then(|value| value.parse::<usize>().ok())
         .or(config_value)
-        .or_else(|| {
-            DISCOVERY_CONCURRENCY_CONFIG_DEFAULT
-                .get()
-                .copied()
-                .flatten()
-        })
+        .or_else(
+            || match DISCOVERY_CONCURRENCY_CONFIG_DEFAULT.load(Ordering::Relaxed) {
+                0 => None,
+                value => Some(value),
+            },
+        )
         .filter(|value| *value > 0)
         .unwrap_or(DEFAULT_UPSTREAM_DISCOVERY_CONCURRENCY)
 }
@@ -726,6 +725,42 @@ mod tests {
         );
     }
 
+    // Writes process-wide pool defaults, so it runs alone in a subprocess.
+    #[tokio::test]
+    async fn reloaded_config_defaults_replace_earlier_ones() {
+        if crate::upstream::test_isolation::run(
+            "upstream::pool::helpers::tests::reloaded_config_defaults_replace_earlier_ones",
+            &[],
+        )
+        .await
+        {
+            return;
+        }
+        if std::env::var_os("LABBY_UPSTREAM_MAX_RESPONSE_BYTES").is_some()
+            || std::env::var_os("LABBY_UPSTREAM_DISCOVERY_CONCURRENCY").is_some()
+        {
+            return;
+        }
+        install_max_response_bytes_default(Some(4096));
+        assert_eq!(max_response_bytes(), 4096);
+        assert_eq!(max_skill_response_bytes(), 4096);
+        install_max_response_bytes_default(Some(8192));
+        assert_eq!(max_response_bytes(), 8192, "a later reload must win");
+        install_max_response_bytes_default(None);
+        assert_eq!(max_response_bytes(), DEFAULT_MAX_RESPONSE_BYTES);
+        assert_eq!(max_skill_response_bytes(), DEFAULT_MAX_SKILL_RESPONSE_BYTES);
+
+        install_upstream_discovery_concurrency_default(Some(3));
+        assert_eq!(upstream_discovery_concurrency(None), 3);
+        install_upstream_discovery_concurrency_default(Some(5));
+        assert_eq!(upstream_discovery_concurrency(None), 5);
+        install_upstream_discovery_concurrency_default(None);
+        assert_eq!(
+            upstream_discovery_concurrency(None),
+            DEFAULT_UPSTREAM_DISCOVERY_CONCURRENCY
+        );
+    }
+
     #[test]
     fn upstream_discovery_concurrency_uses_config_value_when_env_unset() {
         assert_eq!(upstream_discovery_concurrency(Some(7)), 7);
@@ -734,8 +769,7 @@ mod tests {
             upstream_discovery_concurrency(Some(0)),
             DEFAULT_UPSTREAM_DISCOVERY_CONCURRENCY
         );
-        // No config value and no seeded default (test binaries never call
-        // install_upstream_discovery_concurrency_default) falls to default.
+        // No config value and no published default falls to default.
         assert_eq!(
             upstream_discovery_concurrency(None),
             DEFAULT_UPSTREAM_DISCOVERY_CONCURRENCY
@@ -764,6 +798,7 @@ mod tests {
             expose_resources: None,
             expose_prompts: None,
             proxy_skills: false,
+            proxy_apps: false,
             expose_skills: None,
             code_mode_hint: None,
             oauth: None,
@@ -954,6 +989,27 @@ mod tests {
             cached.destructive,
             "missing upstream annotations must be treated as destructive"
         );
+    }
+
+    #[test]
+    fn cached_upstream_tool_drops_output_schema_without_object_type() {
+        let upstream_name: Arc<str> = Arc::from("github");
+        let with_schema = |schema: Value| {
+            let mut tool = rmcp::model::Tool::new("t", "d", Arc::new(serde_json::Map::new()));
+            tool.output_schema = Some(Arc::new(schema.as_object().unwrap().clone()));
+            cached_upstream_tool(tool, &upstream_name).1
+        };
+
+        // GitHub's remote MCP ships a bare top-level `oneOf`.
+        let bare_one_of = with_schema(serde_json::json!({"oneOf": [{"type": "object"}]}));
+        assert!(bare_one_of.tool.output_schema.is_none());
+        assert!(bare_one_of.output_schema.is_none());
+        let string = with_schema(serde_json::json!({"type": "string"}));
+        assert!(string.tool.output_schema.is_none());
+
+        let object = with_schema(serde_json::json!({"type": "object", "oneOf": []}));
+        assert!(object.tool.output_schema.is_some());
+        assert!(object.output_schema.is_some());
     }
 
     #[test]

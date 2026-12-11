@@ -352,6 +352,15 @@
   },
   {
     "service": "lab",
+    "env_var": "LABBY_CONFIG_WATCH",
+    "required": false,
+    "secret": false,
+    "description": "Reload the running gateway when config.toml or .env is saved; 0 turns the watcher off (SIGUSR1 and gateway.reload still work)",
+    "example": "1",
+    "default_port": null
+  },
+  {
+    "service": "lab",
     "env_var": "LABBY_LOG",
     "required": false,
     "secret": false,

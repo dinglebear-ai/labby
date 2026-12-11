@@ -1257,6 +1257,7 @@ fn skills_config(
         display_name: None,
         lifecycle: None,
         proxy_skills: true,
+        proxy_apps: false,
         expose_skills: expose.map(|p| p.into_iter().map(str::to_string).collect()),
         ..named_test_upstream_config(name)
     }
@@ -1318,6 +1319,7 @@ async fn skills_are_not_fetched_at_all_unless_the_upstream_opts_in() {
         display_name: None,
         lifecycle: None,
         proxy_skills: false,
+        proxy_apps: false,
         ..named_test_upstream_config("up")
     };
     let exposed = pool.upstream_skills(&config, None).await.expect("no error");

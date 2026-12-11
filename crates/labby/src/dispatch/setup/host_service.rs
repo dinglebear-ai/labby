@@ -1920,6 +1920,7 @@ Type=simple
 User=labby
 Group=labby
 ExecStart=/usr/local/bin/labby serve
+ExecReload=/bin/kill -USR1 $MAINPID
 WorkingDirectory=/home/labby
 Environment=HOME=/home/labby
 Environment=LABBY_HOME=/home/labby/.labby
@@ -3906,6 +3907,7 @@ mod tests {
         assert!(unit.contains("User=labby"));
         assert!(unit.contains("Group=labby"));
         assert!(unit.contains("ExecStart=/usr/local/bin/labby serve"));
+        assert!(unit.contains("ExecReload=/bin/kill -USR1 $MAINPID"));
         assert!(unit.contains("WorkingDirectory=/home/labby"));
         assert!(unit.contains("Environment=HOME=/home/labby"));
         assert!(

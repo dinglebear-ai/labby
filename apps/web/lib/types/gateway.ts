@@ -12,7 +12,7 @@ export interface GatewayConfig {
   proxy_resources?: boolean
   proxy_prompts?: boolean
   proxy_skills?: boolean
-  proxy_mcp_ui?: boolean
+  proxy_apps?: boolean
   // All four are the same tri-state: absent/null = no filter (expose all),
   // [] = an allowlist matching nothing (expose none), values = allowlist.
   // `expose_tools` lacked `| null`, so `buildGatewayPatch` could not express

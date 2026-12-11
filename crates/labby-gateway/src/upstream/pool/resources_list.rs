@@ -677,10 +677,18 @@ impl UpstreamPool {
                     {
                         subscription_refreshes.push(observed);
                     }
+                    let proxy_apps = self
+                        .catalog
+                        .read()
+                        .await
+                        .get(&name)
+                        .is_some_and(|entry| entry.proxy_apps);
                     let mut hidden_count = 0usize;
                     let mut exposed_count = 0usize;
                     for mut resource in upstream_resources {
-                        if !resource_exposed(&policy, bare_upstream_resource_uri(&resource.uri)) {
+                        if !resource_exposed(&policy, bare_upstream_resource_uri(&resource.uri))
+                            || (!proxy_apps && is_ui_resource_uri(&resource.uri))
+                        {
                             hidden_count += 1;
                             continue;
                         }
@@ -1197,6 +1205,14 @@ impl UpstreamPool {
                 if current_peer().await != Some(epoch) {
                     return (config.name, policy, Err("subject resource connection changed".into()));
                 }
+                // Untrusted upstreams (`proxy_apps = false`) never advertise
+                // MCP App widgets downstream.
+                let result = result.map(|mut resources| {
+                    if !config.proxy_apps {
+                        resources.retain(|resource| !is_ui_resource_uri(&resource.uri));
+                    }
+                    resources
+                });
                 (config.name.clone(), policy, result)
             }
         }).buffer_unordered(super::helpers::upstream_discovery_concurrency(None));
@@ -1621,6 +1637,7 @@ mod tests {
             expose_resources: None,
             expose_prompts: None,
             proxy_skills: false,
+            proxy_apps: false,
             expose_skills: None,
             code_mode_hint: None,
             oauth: Some(UpstreamOauthConfig {
@@ -2832,6 +2849,7 @@ mod tests {
     #[tokio::test]
     async fn cached_listing_applies_exposure_policy_to_ui_rows() {
         let pool = catalog_pool_with_server("apps", UiCatalogServer).await;
+        trust_apps(&pool, "apps", true).await;
         pool.list_upstream_resources().await;
         async fn set_policy(pool: &UpstreamPool, patterns: &[&str]) {
             let mut catalog = pool.catalog_write().await;
@@ -2909,9 +2927,40 @@ mod tests {
         }
     }
 
+    async fn trust_apps(pool: &UpstreamPool, upstream: &str, trusted: bool) {
+        pool.catalog_write()
+            .await
+            .get_mut(upstream)
+            .expect("upstream entry")
+            .proxy_apps = trusted;
+    }
+
+    #[tokio::test]
+    async fn untrusted_upstream_lists_no_ui_rows() {
+        let pool = catalog_pool_with_server("apps", UiCatalogServer).await;
+        trust_apps(&pool, "apps", false).await;
+        let live = pool.list_upstream_resources().await;
+        let live_uris = live
+            .iter()
+            .map(|resource| resource.uri.to_string())
+            .collect::<Vec<_>>();
+        assert!(
+            live_uris.iter().all(|uri| !uri.starts_with("ui://")),
+            "live listing leaked an untrusted widget: {live_uris:?}"
+        );
+        let cached = pool
+            .cached_upstream_resources_with_provenance_allowed(None)
+            .await
+            .into_iter()
+            .map(|listed| listed.native_uri)
+            .collect::<Vec<_>>();
+        assert_eq!(cached, ["file:///tmp/regular"]);
+    }
+
     #[tokio::test]
     async fn cached_listing_keeps_ui_rows_with_their_native_uri() {
         let pool = catalog_pool_with_server("apps", UiCatalogServer).await;
+        trust_apps(&pool, "apps", true).await;
         pool.list_upstream_resources().await;
         let cached = pool
             .cached_upstream_resources_with_provenance_allowed(None)

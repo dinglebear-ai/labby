@@ -193,6 +193,7 @@ command changes.
 | `proxy_resources` | bool | no | Whether to proxy resources from this upstream. Default: `true`. Also gates direct `lab://upstream/<name>/...` reads; a tools-only upstream's resources read as unknown. |
 | `proxy_prompts` | bool | no | Whether to proxy prompts from this upstream. Default: `true`. |
 | `proxy_skills` | bool | no | Whether to aggregate this upstream's Agent Skills (SEP-2640). Default: **`false`**, unlike the other `proxy_*` flags — see below. |
+| `proxy_apps` | bool | no | Whether to pass this upstream's MCP App widgets (`ui://` resources) through to hosts. Newly added upstreams default to **`false`**; an entry saved before this flag existed (key absent) keeps its widgets (`true`). Labby always writes the key. Requires `proxy_resources`. See [MCP App trust](../surfaces/MCP.md#upstream-mcp-app-trust). |
 | `expose_tools` | string[] | no | Optional allowlist of tool names/patterns to expose from this upstream. Supports exact names and `*` wildcards. An empty list exposes nothing; omit the key to expose all. |
 | `expose_resources` | string[] | no | Optional allowlist of bare upstream resource URIs/patterns to expose. Same matching rules as `expose_tools`. An empty list exposes nothing; omit the key to expose all. |
 | `expose_prompts` | string[] | no | Optional allowlist of prompt names/patterns to expose. Accepts the bare or `{upstream}/{name}` spelling. An empty list exposes nothing; omit the key to expose all. |
@@ -281,7 +282,7 @@ does not fall back to an older file value. Errors contain the reference name,
 not credential bytes or file paths. Restore the credential and reload the
 upstream rather than removing the reference to bypass the failure.
 
-Changing a bearer-token env var does not hot-apply by itself. Use `gateway.reload` when you want the live pool to re-read `bearer_token_env`.
+Saving a changed bearer token in `.env` reconnects the upstreams that reference it, through the config watcher. This includes the host service: a key that systemd's `EnvironmentFile=` pre-loaded with the same value as the file counts as file-managed. A token set to a different value in the external process environment does not hot-apply; restart Labby. `gateway.reload` still re-reads every `bearer_token_env` on demand.
 
 ### Lifecycle and transport failures
 
@@ -809,10 +810,12 @@ URI.
 
 Labby serves first-party skills under the reserved `labby` origin: those
 embedded in the binary, plus any operator-provided skill directories under
-`$LABBY_HOME/skills`. Operator skills are read and digested in a single pass at
-startup, so adding one requires a restart — re-reading per request would let a
-file change between publishing a digest and serving the file it describes,
-which is exactly the mismatch a conforming client must refuse. A skill is
+`$LABBY_HOME/skills`. Operator skills are read and digested in a single pass
+into an immutable snapshot — re-reading per request would let a file change
+between publishing a digest and serving the file it describes, which is exactly
+the mismatch a conforming client must refuse. The daemon watches the directory
+and publishes a fresh snapshot when a skill is added, edited, or removed, so no
+restart is needed; see [Skills](SKILLS.md#storage-and-recovery). A skill is
 skipped, with a logged reason, if it contains a symlink at any depth, omits
 `SKILL.md`, exceeds the size or file-count caps, or its directory name
 disagrees with its frontmatter `name`.

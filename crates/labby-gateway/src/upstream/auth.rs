@@ -16,6 +16,15 @@ pub fn register_external_environment_keys(keys: BTreeSet<String>) {
     drop(EXTERNAL_ENVIRONMENT_KEYS.set(keys));
 }
 
+/// Whether a process environment value, not the installation `.env`, decides
+/// `env_name`. A `.env` edit to such a key changes no effective credential.
+pub fn environment_key_overrides_dotenv(env_name: &str) -> bool {
+    EXTERNAL_ENVIRONMENT_KEYS.get().map_or_else(
+        || std::env::var_os(env_name).is_some(),
+        |keys| labby_runtime::helpers::environment_keys_contain(keys, env_name),
+    )
+}
+
 use labby_runtime::error::ToolError;
 use labby_runtime::gateway_config::UpstreamConfig;
 
@@ -343,6 +352,7 @@ mod tests {
             expose_resources: None,
             expose_prompts: None,
             proxy_skills: false,
+            proxy_apps: false,
             expose_skills: None,
             code_mode_hint: None,
             oauth: None,

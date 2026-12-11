@@ -138,20 +138,33 @@ fn persist_channel(directory: &Path, channel: UpdateChannel) -> Result<()> {
 }
 
 fn select_release(releases: &[Release], current: Version, channel: UpdateChannel) -> Option<&str> {
+    select_release_for_asset(releases, Some(current), channel, ASSET)
+}
+
+// Manual "latest" may reinstall the selected release; automatic updates only
+// accept newer versions. Both use the same channel and asset selection policy.
+fn select_release_for_asset<'a>(
+    releases: &'a [Release],
+    current: Option<Version>,
+    channel: UpdateChannel,
+    asset: &str,
+) -> Option<&'a str> {
+    let checksum = format!("{asset}.sha256");
     releases
         .iter()
         .filter(|r| !r.draft && r.prerelease == (channel == UpdateChannel::Dev))
         .filter(|r| validate_requested_release(&r.tag_name, channel).is_ok())
         .filter(|r| {
-            [ASSET.to_string(), format!("{ASSET}.sha256")]
+            [asset, checksum.as_str()]
                 .iter()
-                .all(|name| r.assets.iter().any(|a| &a.name == name))
+                .all(|name| r.assets.iter().any(|a| a.name == *name))
         })
         .filter_map(|r| {
             version(&r.tag_name)
                 .ok()
                 .filter(|v| {
-                    v.revision.is_some() == (channel == UpdateChannel::Dev) && newer(*v, current)
+                    v.revision.is_some() == (channel == UpdateChannel::Dev)
+                        && current.is_none_or(|current| newer(*v, current))
                 })
                 .map(|v| (v, r.tag_name.as_str()))
         })
@@ -165,6 +178,15 @@ fn select_release(releases: &[Release], current: Version, channel: UpdateChannel
             }
         })
         .map(|(_, tag)| tag)
+}
+
+fn host_release_asset() -> Result<&'static str> {
+    match (std::env::consts::OS, std::env::consts::ARCH) {
+        ("macos", "aarch64") => Ok(ASSET),
+        ("linux", "x86_64") => Ok("lab-x86_64-unknown-linux-gnu.tar.gz"),
+        ("linux", "aarch64") => Ok("lab-aarch64-unknown-linux-gnu.tar.gz"),
+        (os, arch) => bail!("Unsupported host update platform: {os}/{arch}"),
+    }
 }
 
 pub(crate) fn require_macos() -> Result<()> {
@@ -216,6 +238,30 @@ pub(crate) async fn install_requested_release(
     let temp = tempfile::tempdir()?;
     let script = temp.path().join("install.sh");
     fs::write(&script, INSTALL_SCRIPT)?;
+    // Recover any interrupted activation before network discovery, just as the
+    // standalone installer and automatic path do.
+    if tag == "latest"
+        && directory
+            .join(".labby-install/activation-journal")
+            .try_exists()?
+    {
+        let mut command = installer_command(&script, tag, directory, channel);
+        command.env("LABBY_INSTALL_RECOVER_ONLY", "1");
+        run_installer(command, lock.try_clone()?).await?;
+    }
+    let releases;
+    let tag = if tag == "latest" {
+        let asset = host_release_asset()?;
+        releases = fetch_releases().await?;
+        select_release_for_asset(&releases, None, channel, asset).with_context(|| {
+            format!(
+                "No {} release containing {asset} and its checksum",
+                channel.as_str()
+            )
+        })?
+    } else {
+        tag
+    };
     install_release(&script, tag, directory, lock.try_clone()?, channel).await?;
     Ok(())
 }

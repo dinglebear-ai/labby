@@ -14,26 +14,29 @@ use super::params::GatewayUpdatePatch;
 
 pub fn load_gateway_config(path: &Path) -> Result<GatewayConfig, ToolError> {
     match std::fs::read_to_string(path) {
-        Ok(raw) => {
-            let mut cfg = toml::from_str::<GatewayConfig>(&raw).map_err(|e| ToolError::Sdk {
-                sdk_kind: "internal_error".to_string(),
-                message: format!("failed to parse {}: {e}", path.display()),
-            })?;
-            cfg.normalize_protected_mcp_routes()
-                .map_err(|e| ToolError::Sdk {
-                    sdk_kind: "internal_error".to_string(),
-                    message: format!("invalid config {}: {e}", path.display()),
-                })?;
-            normalize_config(&mut cfg)?;
-            validate_config(&cfg).map_err(|error| name_config_file(error, path))?;
-            Ok(cfg)
-        }
+        Ok(raw) => parse_gateway_config(&raw, path),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(GatewayConfig::default()),
         Err(e) => Err(ToolError::Sdk {
             sdk_kind: "internal_error".to_string(),
             message: format!("failed to read {}: {e}", path.display()),
         }),
     }
+}
+
+/// Parse, normalize, and validate gateway config text already read from `path`.
+pub(crate) fn parse_gateway_config(raw: &str, path: &Path) -> Result<GatewayConfig, ToolError> {
+    let mut cfg = toml::from_str::<GatewayConfig>(raw).map_err(|e| ToolError::Sdk {
+        sdk_kind: "internal_error".to_string(),
+        message: format!("failed to parse {}: {e}", path.display()),
+    })?;
+    cfg.normalize_protected_mcp_routes()
+        .map_err(|e| ToolError::Sdk {
+            sdk_kind: "internal_error".to_string(),
+            message: format!("invalid config {}: {e}", path.display()),
+        })?;
+    normalize_config(&mut cfg)?;
+    validate_config(&cfg).map_err(|error| name_config_file(error, path))?;
+    Ok(cfg)
 }
 
 // Gateway-owned top-level keys. This is the labby-gateway FS-store render path
@@ -281,6 +284,9 @@ pub(crate) fn update_upstream(
     }
     if let Some(proxy_skills) = patch.proxy_skills {
         cfg.upstream[index].proxy_skills = proxy_skills;
+    }
+    if let Some(proxy_apps) = patch.proxy_apps {
+        cfg.upstream[index].proxy_apps = proxy_apps;
     }
     // All four exposure fields share one tri-state: null = expose all,
     // [] = expose none, values = allowlist. `deserialize_nullable` on the patch

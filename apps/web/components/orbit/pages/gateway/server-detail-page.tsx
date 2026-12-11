@@ -869,7 +869,7 @@ export function ServerDetailPage({ gatewayId }: GatewayDetailContentProps) {
                       ['tools', toolsTabLabel, Wrench, capabilityValue(gateway.status, 'tools').state === 'known' ? capabilityValue(gateway.status, 'tools').discovered : '…'],
                       ['prompts', 'Prompts', MessageSquare, capabilityValue(gateway.status, 'prompts').state === 'known' ? capabilityValue(gateway.status, 'prompts').discovered : '…'],
                       ['resources', 'Resources', FileText, capabilityValue(gateway.status, 'resources').state === 'known' ? capabilityValue(gateway.status, 'resources').discovered : '…'],
-                      ['ui-resources', 'UI Resources', Braces, gateway.config.proxy_mcp_ui ? 1 : 0],
+                      ['ui-resources', 'UI Resources', Braces, gateway.config.proxy_apps ? 1 : 0],
                     ] as const).map(([value, label, Icon, count]) => (
                       <button
                         key={value}
@@ -1050,7 +1050,7 @@ export function ServerDetailPage({ gatewayId }: GatewayDetailContentProps) {
               {inventoryFilter === 'ui-resources' ? (
                 <DetailCard padding="18px 20px">
                   <div className="flex items-center gap-2"><Braces className="size-4 text-aurora-accent-primary"/><h2 className="text-lg font-semibold">UI Resources</h2></div>
-                  <p className="mt-2 text-sm text-aurora-text-muted">{gateway.config.proxy_mcp_ui ? 'UI resource proxying is enabled, but no individual UI resources were returned.' : 'Nothing of this type discovered.'}</p>
+                  <p className="mt-2 text-sm text-aurora-text-muted">{gateway.config.proxy_apps ? 'UI resource proxying is enabled, but no individual UI resources were returned.' : 'Nothing of this type discovered.'}</p>
                 </DetailCard>
               ) : null}
             </div> : null}

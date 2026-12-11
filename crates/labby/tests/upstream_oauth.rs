@@ -265,6 +265,7 @@ impl Harness {
             expose_resources: None,
             expose_prompts: None,
             proxy_skills: false,
+            proxy_apps: false,
             expose_skills: None,
             code_mode_hint: None,
             oauth: Some(UpstreamOauthConfig {
@@ -710,13 +711,14 @@ async fn build_auth_client_with_skips_live_retry_after_a_recent_failure() {
         .await;
 
     // First /token call (the initial code exchange) succeeds with a token
-    // that's already within the proactive refresh window.
+    // that's already within the proactive refresh window. rmcp 3.11+ refreshes
+    // once under min(30s, lifetime/2) remains, so use an expired token.
     Mock::given(method("POST"))
         .and(path("/token"))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({
             "access_token": "access-xyz",
             "token_type": "Bearer",
-            "expires_in": 10,
+            "expires_in": 0,
             "refresh_token": "refresh-xyz",
             "scope": "read"
         })))

@@ -885,23 +885,30 @@ fn optional_pull_request_lanes_route_on_their_own_inputs() {
         ),
         (
             "crates/labby/Cargo.toml",
-            &["rust_features", "rust_api", "codemode", "mcp_conformance"],
-            &["installer"],
+            &["rust_features", "rust_api"],
+            &[
+                "installer",
+                "codemode",
+                "mcp_conformance",
+                "lifecycle_conformance",
+            ],
         ),
         (
             "crates/labby-codemode/src/lib.rs",
             &["codemode"],
             &["mcp_conformance"],
         ),
+        // Product surfaces run the conformance lanes and the Code Mode smoke
+        // through `extended` on main pushes and nightly, not on pull requests.
         (
             "crates/labby/src/mcp/handlers_tools.rs",
-            &["mcp_conformance"],
-            &["codemode"],
+            &["rust_test"],
+            &["codemode", "mcp_conformance", "lifecycle_conformance"],
         ),
         (
             "crates/labby-auth/src/lib.rs",
-            &["mcp_conformance"],
-            &["lifecycle_conformance"],
+            &["rust_test"],
+            &["mcp_conformance", "lifecycle_conformance"],
         ),
         (
             "tools/verification/conformance/expected-failures-dated.yaml",
@@ -909,14 +916,19 @@ fn optional_pull_request_lanes_route_on_their_own_inputs() {
             &["lifecycle_conformance"],
         ),
         (
-            "crates/labby-browser/src/lib.rs",
+            "scripts/ci/refresh_openai_auth_denominator.py",
+            &["mcp_conformance"],
+            &["lifecycle_conformance"],
+        ),
+        (
+            "crates/labby/tests/lifecycle_conformance.rs",
             &["lifecycle_conformance"],
             &["mcp_conformance"],
         ),
         (
             "crates/labby-gateway/src/lib.rs",
-            &["lifecycle_conformance"],
-            &["installer"],
+            &["rust_test"],
+            &["installer", "lifecycle_conformance", "mcp_conformance"],
         ),
         (
             "crates/labby/src/self_update.rs",
@@ -1194,21 +1206,27 @@ fn ci_workflow_uses_changed_path_classifier_and_stable_gate() {
         .nth(1)
         .and_then(|section| section.split("\n  test:\n").next())
         .expect("test-build job");
+    // Every warm-up must select exactly what the archive selects. A
+    // per-package or `cargo build` warm-up resolves different features, so
+    // the archive recompiled `labby` and its ~10 GB lib-test harness in
+    // parallel with other harnesses and exhausted the runner.
     let warm = test_build_job
-        .find("cargo build -p labby --all-features --lib --bins --locked")
-        .expect("test-build must warm normal Labby/Gateway targets");
-    let gateway_harness = test_build_job
-        .find("cargo test -p labby-gateway --all-features --lib --no-run --locked")
-        .expect("test-build must link the gateway lib-test harness on its own");
-    let labby_harness = test_build_job
-        .find("cargo test -p labby --all-features --lib --no-run --locked")
-        .expect("test-build must link the Labby lib-test harness on its own");
+        .find("cargo test --workspace --all-features --no-run --locked --bins")
+        .expect("test-build must warm dependencies with the archive's exact selection");
+    let harnesses = test_build_job
+        .find("cargo test --workspace --all-features --no-run --locked --lib -j 1")
+        .expect("test-build must build the lib-test harnesses one at a time");
     let archive = test_build_job
         .find("cargo nextest archive --workspace --all-features --locked")
         .expect("test-build must archive every workspace test target");
     assert!(
-        warm < gateway_harness && gateway_harness < labby_harness && labby_harness < archive,
-        "test-build must link the largest targets one at a time before the archive pass"
+        warm < harnesses && harnesses < archive,
+        "test-build must warm dependencies, then lib-test harnesses, before the archive pass"
+    );
+    assert!(
+        !test_build_job.contains("cargo build -p labby")
+            && !test_build_job.contains("cargo test -p labby"),
+        "test-build warm-ups must not select single packages; their features differ from the archive's"
     );
     assert!(
         !workflow.contains("\n  test-fork:\n"),

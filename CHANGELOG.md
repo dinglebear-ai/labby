@@ -13,6 +13,15 @@ identifiers were removed. Commit links remain the authoritative historical recor
 
 ### Added
 
+- **mcp/codemode:** an upstream tool's MCP elicitation (`input_required`)
+  raised inside a Code Mode run is now forwarded to the caller over HTTP and
+  stdio instead of failing the call. Tasks-capable clients answer through
+  `tasks/update`; other `2026-07-28` clients get an inline `input_required`
+  result and answer on retry. Time spent waiting for a person no longer
+  counts against `code_mode.timeout_ms`; the new `code_mode.input_wait_ms`
+  (default 30 minutes) bounds each wait. Older clients get a clear
+  `input_required_unsupported` error.
+
 - **mcp/codemode:** for clients that declare MCP Tasks, a `codemode` run longer
   than `code_mode.task_after_ms` (default 2 s) returns a process-scoped
   `labby:tooltask:` Task that is polled with `tasks/get` and stopped with
@@ -133,6 +142,32 @@ identifiers were removed. Commit links remain the authoritative historical recor
 ### Licensing
 
 - Relicense Dinglebear-owned original work under AGPL-3.0-only and document separate commercial licensing; third-party material retains its original terms.
+
+## [2.9.1](https://github.com/dinglebear-ai/labby/compare/v2.9.0...v2.9.1) (2026-12-10)
+
+
+### Fixed
+
+* discover public releases without GitHub credentials ([#1058](https://github.com/dinglebear-ai/labby/issues/1058)) ([49ca74a](https://github.com/dinglebear-ai/labby/commit/49ca74a7cd11d3cea63d2d8905dc5988b4fb57e2))
+
+## [2.9.0](https://github.com/dinglebear-ai/labby/compare/v2.8.2...v2.9.0) (2026-12-10)
+
+
+### Added
+
+* **config:** reload config.toml automatically when it is saved ([#1026](https://github.com/dinglebear-ai/labby/issues/1026)) ([cc142a8](https://github.com/dinglebear-ai/labby/commit/cc142a8a21f80862492e6e9c40231fdeb84884ac))
+* **skills:** load skills from $LABBY_HOME/skills without a restart ([#1032](https://github.com/dinglebear-ai/labby/issues/1032)) ([6b9c90d](https://github.com/dinglebear-ai/labby/commit/6b9c90d233cee515635c8078a7c5a14783d77992))
+
+
+### Fixed
+
+* **deps:** bump serde_json to 1.0.157 for RUSTSEC-2026-0649/0650 ([#1042](https://github.com/dinglebear-ai/labby/issues/1042)) ([e9fa3bf](https://github.com/dinglebear-ai/labby/commit/e9fa3bf9f83c10da8d47fdd9a3ce52086b56ea1e))
+* **deps:** bump the desktop app's serde_json to 1.0.157 for the same advisories ([#1051](https://github.com/dinglebear-ai/labby/issues/1051)) ([88a982c](https://github.com/dinglebear-ai/labby/commit/88a982c2d66d80728155833c4bf3ecec622a8413))
+* **deps:** pin rmcp fork with strict Origin port parsing ([#1036](https://github.com/dinglebear-ai/labby/issues/1036)) ([3448255](https://github.com/dinglebear-ai/labby/commit/3448255605860ca21867ffa914e268ccda260786))
+* **gateway:** drop upstream outputSchema whose top-level type is not object ([#1041](https://github.com/dinglebear-ai/labby/issues/1041)) ([6a0323f](https://github.com/dinglebear-ai/labby/commit/6a0323f9d7fcf166a9c47fc0a96684f435db3e4d))
+* **mcp:** isolate upstream MCP App widgets behind per-upstream trust ([#1034](https://github.com/dinglebear-ai/labby/issues/1034)) ([a1a24a6](https://github.com/dinglebear-ai/labby/commit/a1a24a630b7b1baa2a2093e11d0efff49dd6acef))
+* SQLite first-open WAL race and two flaky concurrency tests ([#1023](https://github.com/dinglebear-ai/labby/issues/1023)) ([b417f73](https://github.com/dinglebear-ai/labby/commit/b417f739ac912290c087f865a58eb243e8ebf604))
+* **usage:** raise exact metrics row ceiling to 1,000,000 ([#1048](https://github.com/dinglebear-ai/labby/issues/1048)) ([14e40c7](https://github.com/dinglebear-ai/labby/commit/14e40c76098d6d0542a4acb0e9ee894e1cdf81c1))
 
 ## [2.8.2](https://github.com/dinglebear-ai/labby/compare/v2.8.1...v2.8.2) (2026-12-03)
 

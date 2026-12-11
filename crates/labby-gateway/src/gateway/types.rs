@@ -96,6 +96,9 @@ pub struct GatewayConfigView {
     /// reading `config.toml`; unlike them it defaults to false.
     #[serde(default)]
     pub proxy_skills: bool,
+    /// Whether this upstream's MCP App widgets are trusted for proxying.
+    #[serde(default)]
+    pub proxy_apps: bool,
     #[serde(default)]
     pub expose_skills: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

@@ -20,6 +20,10 @@ pub(crate) mod catalog_coalesce;
 pub(crate) mod catalog_notifications;
 #[cfg(feature = "gateway")]
 pub(crate) mod claude_channel;
+#[cfg(feature = "gateway")]
+pub(crate) mod codemode_input;
+#[cfg(feature = "gateway")]
+pub(crate) mod codemode_input_inline;
 pub mod completion;
 pub mod context;
 pub mod elicitation;

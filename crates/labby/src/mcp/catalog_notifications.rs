@@ -83,6 +83,9 @@ pub(crate) struct CatalogNotificationChanges {
     pub(crate) prompts_changed: bool,
     resource_upstreams: Option<std::sync::Arc<std::collections::BTreeSet<String>>>,
     prompt_upstreams: Option<std::sync::Arc<std::collections::BTreeSet<String>>>,
+    /// The resource change is only to Labby's own `skill://` manifests, so it
+    /// reaches only peers whose route exposes skills.
+    resources_skills_only: bool,
 }
 
 impl CatalogNotificationChanges {
@@ -97,7 +100,15 @@ impl CatalogNotificationChanges {
             prompts_changed,
             resource_upstreams: None,
             prompt_upstreams: None,
+            resources_skills_only: false,
         }
+    }
+
+    /// A change to Labby's own skill manifests in `resources/list`.
+    pub(crate) const fn skills_resources() -> Self {
+        let mut changes = Self::new(false, true, false);
+        changes.resources_skills_only = true;
+        changes
     }
 
     pub(crate) fn for_upstream(mut self, upstream: impl Into<String>) -> Self {
@@ -134,10 +145,18 @@ impl CatalogNotificationChanges {
                 self.prompts_changed.then_some(self.prompt_upstreams),
                 other.prompts_changed.then_some(other.prompt_upstreams),
             ),
+            // Narrow only while every active resource trigger is skills-only;
+            // any other resource change is visible beyond skills.
+            resources_skills_only: resources_changed
+                && (!self.resources_changed || self.resources_skills_only)
+                && (!other.resources_changed || other.resources_skills_only),
         }
     }
 
     fn resource_visible_to(&self, registered: &RegisteredPeer) -> bool {
+        if self.resources_skills_only {
+            return registered.contract.route_scope.exposes_skills();
+        }
         self.resource_upstreams.as_ref().is_none_or(|upstreams| {
             upstreams
                 .iter()
@@ -1103,6 +1122,61 @@ mod tests {
         beta_service.cancel().await.expect("beta cancels");
         alpha_handle.abort();
         beta_handle.abort();
+    }
+
+    #[tokio::test]
+    async fn skill_resource_changes_only_notify_routes_that_expose_skills() {
+        let _catalog_lock = serial_catalog();
+        let peers = Default::default();
+        let (shown, shown_service, shown_handle) = connect_peer(&peers, false).await;
+        let (hidden, hidden_service, hidden_handle) = connect_peer(&peers, false).await;
+        {
+            let mut registered = peers.write().await;
+            let mut scope = crate::mcp::route_scope::McpRouteScope::protected_subset(
+                "no-skills",
+                ["alpha"],
+                std::iter::empty::<&str>(),
+                false,
+            );
+            if let crate::mcp::route_scope::McpRouteScope::ProtectedSubset {
+                expose_skills, ..
+            } = &mut scope
+            {
+                *expose_skills = false;
+            }
+            registered[1].contract.route_scope = scope;
+        }
+
+        notify_catalog_peers(
+            &peers,
+            CatalogNotificationChanges::skills_resources(),
+            labby_runtime::catalog_notify::SOURCE_SKILLS_DIRECTORY,
+        )
+        .await;
+        shown.wait_for_notifications(1).await;
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert_eq!(shown.resource_count.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            hidden.total(),
+            0,
+            "a route without skills sees no skill churn"
+        );
+
+        // Merged with an ordinary resource change, the signal is global again.
+        notify_catalog_peers(
+            &peers,
+            CatalogNotificationChanges::skills_resources()
+                .merged_with(CatalogNotificationChanges::new(false, true, false)),
+            labby_runtime::catalog_notify::SOURCE_COALESCED,
+        )
+        .await;
+        hidden.wait_for_notifications(1).await;
+        assert_eq!(hidden.resource_count.load(Ordering::SeqCst), 1);
+
+        shown_service.cancel().await.expect("shown cancels");
+        hidden_service.cancel().await.expect("hidden cancels");
+        shown_handle.abort();
+        hidden_handle.abort();
     }
 
     #[tokio::test]

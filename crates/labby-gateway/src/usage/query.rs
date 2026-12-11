@@ -12,8 +12,10 @@ pub const MAX_CALLS_LIMIT: usize = 1000;
 /// Max buckets returned by one aggregate metrics query.
 pub const MAX_METRICS_BUCKETS: usize = 168;
 /// Maximum rows an exact aggregate request may inspect. Callers can narrow the
-/// time window or add filters when a deployment retains more telemetry.
-pub const MAX_METRICS_MATCHING_ROWS: i64 = 250_000;
+/// time window or add filters when a deployment retains more telemetry. Sized so a
+/// busy gateway (about 25,000 calls a day) can still read a full month; a query at
+/// the ceiling takes several seconds, so it stays a fail-closed bound.
+pub const MAX_METRICS_MATCHING_ROWS: i64 = 1_000_000;
 /// Maximum values returned for each optional filter facet.
 pub const MAX_METRICS_FACETS: i64 = 1_000;
 

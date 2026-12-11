@@ -1,8 +1,8 @@
 name: Native Linux ARM64 package smoke
 
 # Pull requests build the native ARM64 archive only when packaging, toolchain,
-# dependency, or native build inputs change. Every merge to main smokes the
-# archive, and the release workflow qualifies ARM64 again before publication.
+# or native build inputs change. Main is smoked nightly, and the release
+# workflow qualifies ARM64 again before publication.
 on:
   pull_request:
     paths:
@@ -10,16 +10,14 @@ on:
       - .github/workflows/release.yml
       - .github/actions/build-gateway-admin/**
       - .github/actions/setup-rust-kache/**
-      - Cargo.toml
-      - Cargo.lock
       - rust-toolchain.toml
       - .cargo/**
-      - crates/*/Cargo.toml
       - crates/*/build.rs
       - install.sh
       - scripts/install.sh
-  # Nightly on main instead of on every merge; the release matrix builds
-  # ARM64 natively for every release as well.
+  # Dependency and version bumps (Cargo.toml, Cargo.lock, crate manifests)
+  # do not smoke on pull requests; the nightly run on main covers them, and
+  # the release matrix builds ARM64 natively for every release as well.
   schedule:
     - cron: '17 8 * * *'
   workflow_dispatch:

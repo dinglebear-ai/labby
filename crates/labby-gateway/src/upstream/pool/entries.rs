@@ -50,6 +50,7 @@ pub(super) fn lazy_upstream_entry(config: &UpstreamConfig, name: Arc<str>) -> Up
             config.expose_skills.clone(),
         ),
         proxy_skills: config.proxy_skills,
+        proxy_apps: config.proxy_apps,
         supports_skills: None,
         proxy_resources: config.proxy_resources,
         prompt_count: 0,
@@ -85,6 +86,9 @@ pub(super) fn healthy_in_process_entry(
         prompt_exposure_policy: ToolExposurePolicy::All,
         skill_exposure_policy: SkillExposurePolicy::all(),
         proxy_skills: false,
+        // In-process peers are Labby's own compiled-in services, so their
+        // MCP Apps are first-party and trusted like Labby's `ui://lab/` apps.
+        proxy_apps: true,
         supports_skills: None,
         proxy_resources: true,
         prompt_count: 0,
@@ -117,6 +121,9 @@ pub(super) fn failed_in_process_entry(name: Arc<str>, error_message: String) -> 
         prompt_exposure_policy: ToolExposurePolicy::All,
         skill_exposure_policy: SkillExposurePolicy::all(),
         proxy_skills: false,
+        // In-process peers are Labby's own compiled-in services, so their
+        // MCP Apps are first-party and trusted like Labby's `ui://lab/` apps.
+        proxy_apps: true,
         supports_skills: None,
         proxy_resources: true,
         prompt_count: 0,

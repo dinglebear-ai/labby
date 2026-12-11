@@ -400,6 +400,12 @@ pub const ACTIONS: &[ActionSpec] = &[
                 description: "Milliseconds a Tasks-capable codemode run stays inline before it becomes an MCP Task",
             },
             ParamSpec {
+                name: "input_wait_ms",
+                ty: "integer",
+                required: false,
+                description: "Milliseconds a codemode run waits for the caller to answer one forwarded upstream input request; the wait does not count against timeout_ms",
+            },
+            ParamSpec {
                 name: "trace_params",
                 ty: "boolean",
                 required: false,
@@ -555,7 +561,7 @@ pub const ACTIONS: &[ActionSpec] = &[
     },
     ActionSpec {
         name: "gateway.usage.metrics",
-        description: "Aggregate exact gateway usage analytics; rejects queries above 250000 matching rows, and facet requests whose unfiltered time window exceeds 250000 rows",
+        description: "Aggregate exact gateway usage analytics; rejects queries above 1000000 matching rows, and facet requests whose unfiltered time window exceeds 1000000 rows",
         destructive: false,
         requires_admin: true,
         returns: "GatewayUsageMetricsView",
@@ -2091,6 +2097,7 @@ mod tests {
             "read_tool_enabled",
             "task_promotion",
             "task_after_ms",
+            "input_wait_ms",
             "trace_params",
             "result_shape_policy",
             "timeout_ms",
