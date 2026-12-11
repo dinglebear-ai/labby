@@ -131,11 +131,11 @@ test('production Discover uses retrieved catalog evidence and recovers on deskto
     const banner = discover.getByRole('status').filter({ hasText: 'Search coverage incomplete.' })
     await banner.getByText('The catalog index is still preparing.', { exact: false }).waitFor()
     if (width < 640) {
-      const message = await banner.getByText('The catalog index is still preparing.', { exact: false }).boundingBox()
+      // The explanation is an inline span whose box hugs its wrapped lines (font-dependent), so measure the
+      // block that holds it: it must span the banner rather than share a row with the actions.
+      const message = await banner.getByText('The catalog index is still preparing.', { exact: false }).locator('xpath=ancestor::*[contains(@class, "orbit-banner-text")][1]').boundingBox()
       const retry = await banner.getByRole('button', { name: 'Retry search', exact: true }).boundingBox()
-      // Measure against the sheet's scroll container: a classic scrollbar (as on CI runners) narrows it below the window width.
-      const layoutWidth = await banner.evaluate((el) => (el.closest('.orbit-sheet-body') ?? document.documentElement).clientWidth)
-      assert.ok(message && retry && message.width >= layoutWidth - 90 && retry.y >= message.y + message.height, `mobile failure explanation must remain readable above actions: layout width ${layoutWidth}, message ${JSON.stringify(message)}, retry ${JSON.stringify(retry)}`)
+      assert.ok(message && retry && message.width >= width - 90 && retry.y >= message.y + message.height, `mobile failure explanation must remain readable above actions: message ${JSON.stringify(message)}, retry ${JSON.stringify(retry)}`)
     }
     await snapshot('failed-dark')
     // A failed search is not reported as an empty catalog.
