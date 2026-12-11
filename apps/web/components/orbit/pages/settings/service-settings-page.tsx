@@ -26,7 +26,7 @@ export function ServiceSettingsPage(): React.ReactElement {
         <SettingsRow label="Process" description="Process ID on the gateway host." control={<SettingsValue>{data?.pid ?? 'Not reported'}</SettingsValue>} />
         <SettingsRow label="Uptime" description="Time since the process started." control={<SettingsValue>{typeof data?.uptime_s === 'number' ? connectionAge(data.uptime_s) : 'Not reported'}</SettingsValue>} />
         <SettingsRow label="Mode" description="How the gateway is serving." control={<SettingsValue>{data?.mode ?? 'Not reported'}</SettingsValue>} />
-        <SettingsRow label="Update" description="Updates install on the gateway host; the browser cannot update or restart it." control={<SettingsValue>labby update</SettingsValue>} />
+        <SettingsRow label="Update" description="Updates install on the gateway host; the browser cannot update or restart it." control={<SettingsValue>labby host update</SettingsValue>} />
       </SettingsCard>
     </>
   )
