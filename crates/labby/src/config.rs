@@ -26,6 +26,7 @@ pub mod host_write;
 mod host_write_tests;
 mod paths;
 pub(crate) mod secret_files;
+pub mod skill_sources;
 pub mod tailcat;
 #[cfg(feature = "gateway")]
 pub(crate) mod watch;
@@ -491,6 +492,12 @@ pub struct LabConfig {
     /// Optional server-held exact-revision Skill acquisition connections.
     #[serde(default)]
     pub artifacts: ArtifactPreferences,
+    /// Git repositories whose skills are served and kept in sync.
+    #[serde(
+        default,
+        skip_serializing_if = "skill_sources::SkillsPreferences::is_empty"
+    )]
+    pub skills: skill_sources::SkillsPreferences,
     /// Container-local Codex App Server used by the Phoenix assistant.
     #[serde(default)]
     pub phoenix: PhoenixPreferences,
@@ -792,6 +799,11 @@ impl LabConfig {
         }
         self.code_mode.validate()?;
         self.phoenix.validate()?;
+        self.skills
+            .validate()
+            .map_err(|reason| ConfigError::InvalidProxyConfig {
+                reason: format!("invalid [skills] configuration: {reason}"),
+            })?;
         self.dev_containers
             .validate()
             .map_err(|reason| ConfigError::InvalidProxyConfig {
@@ -2461,6 +2473,7 @@ pub(crate) const OWNED_TOP_LEVEL_KEYS: &[&str] = &[
     "artifacts",
     "phoenix",
     "skill_library",
+    "skills",
     "upstream_request_timeout_ms",
     "upstream_relay_timeout_ms",
     "upstream",
