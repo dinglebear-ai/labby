@@ -922,6 +922,7 @@ async fn every_api_action_reaches_live_http_or_proves_auth_denial() {
             "dev_containers".into(),
             "gateway".into(),
             "setup".into(),
+            "skill_sources".into(),
             "snippets".into(),
         ]);
         assert!(
