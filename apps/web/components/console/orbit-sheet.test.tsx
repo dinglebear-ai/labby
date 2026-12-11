@@ -36,8 +36,8 @@ async function mountSheet(pathname: string, spaceId: string | null, child?: Reac
 test('the sheet shows the space pills with the current page marked', async () => {
   const { view } = await mountSheet('/browsers', 'gateway')
   const pills = [...view.container.querySelectorAll<HTMLAnchorElement>('.orbit-pills a')]
-  assert.deepEqual(pills.map((pill) => pill.getAttribute('href')), ['/gateways', '/imports', '/browsers', '/clients', '/tools', '/loadouts', '/routes', '/virtual-servers', '/code-mode'])
-  assert.equal(pills[2].getAttribute('aria-current'), 'page')
+  assert.deepEqual(pills.map((pill) => pill.getAttribute('href')), ['/gateways', '/skill-sources', '/imports', '/browsers', '/clients', '/tools', '/loadouts', '/routes', '/virtual-servers', '/code-mode'])
+  assert.equal(pills[3].getAttribute('aria-current'), 'page')
   assert.equal(pills[0].hasAttribute('aria-current'), false)
   assert.equal(view.container.querySelector('[data-orbit-sheet]')?.getAttribute('aria-label'), 'Gateway')
   await view.unmount()
