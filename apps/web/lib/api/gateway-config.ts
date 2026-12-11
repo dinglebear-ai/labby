@@ -27,6 +27,10 @@ export function browserActionUrl(baseUrl?: string): string {
   return `${normalizeGatewayApiBase(baseUrl)}/browser`
 }
 
+export function skillSourcesActionUrl(baseUrl?: string): string {
+  return `${normalizeGatewayApiBase(baseUrl)}/skill_sources`
+}
+
 export function serverLogsActionUrl(baseUrl?: string): string {
   return `${normalizeGatewayApiBase(baseUrl)}/server_logs`
 }

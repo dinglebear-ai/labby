@@ -37,7 +37,7 @@ test('every nav item belongs to exactly one space, matching the Orbit informatio
   const bySpace = Object.fromEntries(consoleSpaces.map((space) => [space.id, space.items.map((item) => item.label)]))
   assert.deepEqual(bySpace, {
     home: ['Map', 'Needs attention', 'Agent requests'],
-    gateway: ['Servers', 'Import queue', 'Browsers', 'Clients', 'Capabilities', 'Loadouts', 'Routes', 'Virtual servers', 'Code Mode'],
+    gateway: ['Servers', 'Skills', 'Import queue', 'Browsers', 'Clients', 'Capabilities', 'Loadouts', 'Routes', 'Virtual servers', 'Code Mode'],
     catalog: ['Discover', 'Create', 'Skills', 'Artifacts', 'Snippets', 'Bundles', 'Sources', 'Publishing', 'Jobs', 'Uploads'],
     workspace: ['Fleet', 'Sessions', 'Definitions', 'Tasks', 'Projects', 'Dev containers', 'Stash', 'Files'],
     observe: ['Activity', 'Logs', 'Traces', 'Host'],
@@ -124,7 +124,7 @@ test('workspace routes stay reachable for a plain member and admin routes do not
 
 test('the gateway space excludes the redundant Labby settings shortcut', () => {
   const gateway = consoleSpaces.find((space) => space.id === 'gateway')
-  assert.deepEqual(gateway?.items.map((item) => item.href), ['/gateways', '/imports', '/browsers', '/clients', '/tools', '/loadouts', '/routes', '/virtual-servers', '/code-mode'])
+  assert.deepEqual(gateway?.items.map((item) => item.href), ['/gateways', '/skill-sources', '/imports', '/browsers', '/clients', '/tools', '/loadouts', '/routes', '/virtual-servers', '/code-mode'])
   assert.equal(consoleNavItems.some((item) => item.id === 'Labby'), false)
   assert.equal(consoleNavItems.some((item) => item.href === '/settings/surfaces'), false)
 })
