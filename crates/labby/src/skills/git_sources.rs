@@ -113,20 +113,41 @@ fn cached_root(home: &Path, source: &GitSkillSourceConfig) -> Option<SkillRoot> 
         return None;
     }
     let checkout = layout.checkouts().join(&current.commit);
-    if !checkout.is_dir() {
+    if !real_dir(&checkout) {
         return None;
     }
     let path = match source.path.as_deref().map(|p| p.trim_matches('/')) {
-        Some(path) if !path.is_empty() => checkout.join(path),
+        Some(path) if !path.is_empty() => confined(&checkout, path)?,
         Some(_) => checkout,
         // Repositories commonly keep skills under `skills/`.
-        None if checkout.join("skills").is_dir() => checkout.join("skills"),
-        None => checkout,
+        None => confined(&checkout, "skills").unwrap_or(checkout),
     };
     Some(SkillRoot {
         path,
         source: Some(source.name.clone()),
     })
+}
+
+/// Whether `path` is a directory and not a symlink.
+fn real_dir(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_ok_and(|meta| meta.is_dir())
+}
+
+/// `checkout/relative`, if every component is a real directory inside the
+/// checkout. A repository controls its own tree, so a symlinked component
+/// could otherwise point the scan at any directory on the host.
+fn confined(checkout: &Path, relative: &str) -> Option<PathBuf> {
+    let mut path = checkout.to_path_buf();
+    for part in relative.split('/').filter(|part| !part.is_empty()) {
+        if part == "." || part == ".." {
+            return None;
+        }
+        path.push(part);
+        if !real_dir(&path) {
+            return None;
+        }
+    }
+    Some(path)
 }
 
 /// Roots for every configured source with a usable checkout, in order.
@@ -416,12 +437,10 @@ struct SyncState {
     last_error: Option<String>,
 }
 
-/// One running source: its configuration, sync loop, and sync gate.
+/// One running source: its configuration and sync loop.
 struct Running {
     config: GitSkillSourceConfig,
     task: tokio::task::JoinHandle<()>,
-    /// One sync at a time, whether scheduled or requested.
-    gate: Arc<tokio::sync::Mutex<()>>,
 }
 
 /// Process-wide sync runtime, set once at startup.
@@ -431,6 +450,11 @@ struct Runtime {
     /// Configured sources in precedence order, with their loops.
     sources: Mutex<Vec<Running>>,
     state: Mutex<BTreeMap<String, SyncState>>,
+    /// One sync per source name at a time, whether scheduled or requested.
+    /// Kept across edits of a source, so a request still running against
+    /// the old configuration finishes before the new one starts writing the
+    /// same cache.
+    gates: Mutex<BTreeMap<String, Arc<tokio::sync::Mutex<()>>>>,
 }
 
 static RUNTIME: OnceLock<Runtime> = OnceLock::new();
@@ -459,11 +483,15 @@ impl Runtime {
         }
     }
 
-    fn lookup(&self, name: &str) -> Option<(GitSkillSourceConfig, Arc<tokio::sync::Mutex<()>>)> {
+    fn lookup(&self, name: &str) -> Option<GitSkillSourceConfig> {
         lock(&self.sources)
             .iter()
             .find(|running| running.config.name == name)
-            .map(|running| (running.config.clone(), Arc::clone(&running.gate)))
+            .map(|running| running.config.clone())
+    }
+
+    fn gate(&self, name: &str) -> Arc<tokio::sync::Mutex<()>> {
+        Arc::clone(lock(&self.gates).entry(name.to_string()).or_default())
     }
 
     fn status(&self, source: &GitSkillSourceConfig) -> SourceStatus {
@@ -503,10 +531,11 @@ impl Runtime {
     /// Sync one source now, publish any change, and record the outcome.
     /// Returns `None` when the source was removed meanwhile.
     async fn sync(&self, name: &str) -> Option<Result<SyncOutcome, String>> {
-        let (_, gate) = self.lookup(name)?;
+        self.lookup(name)?;
+        let gate = self.gate(name);
         let _held = gate.lock().await;
         // Re-read under the gate: the source may have been edited meanwhile.
-        let (source, _) = self.lookup(name)?;
+        let source = self.lookup(name)?;
         self.update(name, |state| {
             state.syncing = true;
             state.last_attempt_at = Some(now());
@@ -573,11 +602,7 @@ impl Runtime {
                 tokio::time::sleep(interval).await;
             }
         });
-        Running {
-            config,
-            task,
-            gate: Arc::default(),
-        }
+        Running { config, task }
     }
 
     /// Make the running sources match `prefs`: stop removed or edited ones,
@@ -674,7 +699,7 @@ pub(crate) async fn sync_now(name: Option<&str>) -> Result<Vec<SourceStatus>, Sy
     Ok(selected
         .iter()
         .filter_map(|source| runtime.lookup(&source.name))
-        .map(|(source, _)| runtime.status(&source))
+        .map(|source| runtime.status(&source))
         .collect())
 }
 
@@ -719,6 +744,7 @@ pub(crate) fn spawn(prefs: &SkillsPreferences, on_change: impl Fn() + Send + Syn
         on_change: Arc::new(on_change),
         sources: Mutex::new(Vec::new()),
         state: Mutex::new(BTreeMap::new()),
+        gates: Mutex::new(BTreeMap::new()),
     };
     if RUNTIME.set(runtime).is_err() {
         tracing::warn!(
@@ -930,6 +956,38 @@ mod tests {
             Some("operator")
         );
         assert_eq!(loaded.rejections.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_symlinked_path_component_never_leaves_the_checkout() {
+        let outside = tempfile::tempdir().unwrap();
+        write(
+            &outside.path().join("skills/secret/SKILL.md"),
+            &skill_md("secret", "host file"),
+        );
+        let remote = upstream();
+        std::os::unix::fs::symlink(outside.path(), remote.path().join("nested")).unwrap();
+        std::fs::remove_dir_all(remote.path().join("skills")).unwrap();
+        std::os::unix::fs::symlink(outside.path().join("skills"), remote.path().join("skills"))
+            .unwrap();
+        run(remote.path(), &["add", "-A"]);
+        run(remote.path(), &["commit", "--quiet", "-m", "links"]);
+
+        let home = tempfile::tempdir().unwrap();
+        let mut nested = source(remote.path());
+        nested.path = Some("nested/skills".into());
+        sync_source(home.path(), &nested).await.unwrap();
+        assert_eq!(cached_root(home.path(), &nested), None);
+
+        // The default `skills/` is a symlink too: fall back to the checkout
+        // root, which holds no skills.
+        let default = source(remote.path());
+        let mut default_named = default.clone();
+        default_named.name = "other".into();
+        sync_source(home.path(), &default_named).await.unwrap();
+        let root = cached_root(home.path(), &default_named).unwrap();
+        assert!(!root.path.ends_with("skills"));
+        assert_eq!(names(&root), Vec::<String>::new());
     }
 
     #[test]
