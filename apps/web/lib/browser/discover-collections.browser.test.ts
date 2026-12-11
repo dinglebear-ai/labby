@@ -133,8 +133,8 @@ test('production Discover uses retrieved catalog evidence and recovers on deskto
     if (width < 640) {
       const message = await banner.getByText('The catalog index is still preparing.', { exact: false }).boundingBox()
       const retry = await banner.getByRole('button', { name: 'Retry search', exact: true }).boundingBox()
-      // Measure against the layout viewport: a classic scrollbar (as on CI runners) narrows it below the window width.
-      const layoutWidth = await page.evaluate(() => document.documentElement.clientWidth)
+      // Measure against the sheet's scroll container: a classic scrollbar (as on CI runners) narrows it below the window width.
+      const layoutWidth = await banner.evaluate((el) => (el.closest('.orbit-sheet-body') ?? document.documentElement).clientWidth)
       assert.ok(message && retry && message.width >= layoutWidth - 90 && retry.y >= message.y + message.height, `mobile failure explanation must remain readable above actions: layout width ${layoutWidth}, message ${JSON.stringify(message)}, retry ${JSON.stringify(retry)}`)
     }
     await snapshot('failed-dark')
