@@ -73,8 +73,15 @@ impl Layout {
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Current {
     commit: String,
+    /// SHA-256 of the url, never the url itself: a url may carry a token.
     url: String,
     git_ref: String,
+}
+
+/// The form of a source url stored in `current`.
+fn url_key(url: &str) -> String {
+    use sha2::Digest as _;
+    hex::encode(sha2::Sha256::digest(url.trim().as_bytes()))
 }
 
 impl Current {
@@ -109,7 +116,7 @@ fn read_current(layout: &Layout) -> Option<Current> {
 fn cached_root(home: &Path, source: &GitSkillSourceConfig) -> Option<SkillRoot> {
     let layout = Layout::new(home, &source.name);
     let current = read_current(&layout)?;
-    if current.url != source.url.trim() || current.git_ref != ref_key(source) {
+    if current.url != url_key(&source.url) || current.git_ref != ref_key(source) {
         return None;
     }
     let checkout = layout.checkouts().join(&current.commit);
@@ -255,6 +262,10 @@ async fn sync_source(home: &Path, source: &GitSkillSourceConfig) -> Result<SyncO
     tokio::fs::create_dir_all(layout.checkouts())
         .await
         .map_err(|error| format!("cannot create the source cache: {error}"))?;
+    if let Some(cache) = layout.dir.parent() {
+        restrict_to_owner(cache).await;
+    }
+    restrict_to_owner(&layout.dir).await;
     if !repo.join("HEAD").is_file() {
         let _ignored = tokio::fs::remove_dir_all(&repo).await;
         git(&[os(&"init"), os(&"--bare"), os(&"--quiet"), repo.as_os_str()]).await?;
@@ -294,7 +305,7 @@ async fn sync_source(home: &Path, source: &GitSkillSourceConfig) -> Result<SyncO
     }
     let record = Current {
         commit: commit.clone(),
-        url: url.to_string(),
+        url: url_key(url),
         git_ref: ref_key(source),
     };
     let checkout = layout.checkouts().join(&commit);
@@ -357,6 +368,27 @@ async fn sync_source(home: &Path, source: &GitSkillSourceConfig) -> Result<SyncO
     )
     .await;
     Ok(SyncOutcome::Updated { commit, previous })
+}
+
+/// Keep the source cache private to the service user: checkouts can hold
+/// files from private repositories.
+async fn restrict_to_owner(dir: &Path) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        if let Err(error) =
+            tokio::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700)).await
+        {
+            tracing::debug!(
+                subsystem = "skills",
+                action = "skills.git_sync",
+                error = %error,
+                "could not restrict the skill source cache to its owner"
+            );
+        }
+    }
+    #[cfg(not(unix))]
+    let _unused = dir;
 }
 
 /// Point `current` at a checkout atomically.
@@ -526,7 +558,7 @@ fn source_skills(
             let (status, reason) = if taken.contains(&name) {
                 (
                     "shadowed",
-                    Some("a skill with the same name from an earlier source is served".into()),
+                    Some("a skill with the same name is already served by Labby, the skills directory, or an earlier source".into()),
                 )
             } else if let Some(reason) = invalid {
                 ("invalid", Some(reason))
@@ -662,7 +694,7 @@ impl Runtime {
             .unwrap_or_default();
         let commit = read_current(&Layout::new(&self.home, &source.name))
             .filter(|current| {
-                current.url == source.url.trim() && current.git_ref == ref_key(source)
+                current.url == url_key(&source.url) && current.git_ref == ref_key(source)
             })
             .map(|current| current.commit);
         SourceStatus {
@@ -699,6 +731,12 @@ impl Runtime {
                 })
             })
             .collect::<std::collections::BTreeSet<_>>();
+        // Bundled skills are always served first.
+        taken.extend(
+            super::EMBEDDED_FILES
+                .iter()
+                .map(|(name, _, _)| (*name).to_string()),
+        );
         self.prefs()
             .sources
             .iter()
@@ -1097,6 +1135,15 @@ mod tests {
         let first = sync_source(home.path(), &source).await.unwrap();
         assert!(matches!(first, SyncOutcome::Updated { .. }));
         let root = cached_root(home.path(), &source).expect("a live checkout");
+        // `current` never stores the url, and the cache is private.
+        let layout = Layout::new(home.path(), &source.name);
+        let recorded = std::fs::read_to_string(layout.current()).unwrap();
+        assert!(!recorded.contains(&source.url));
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let mode = std::fs::metadata(&layout.dir).unwrap().permissions().mode();
+            assert_eq!(mode & 0o077, 0);
+        }
         assert!(root.path.ends_with("skills"), "defaults to skills/");
         assert_eq!(names(&root), ["alpha"]);
         assert_eq!(
