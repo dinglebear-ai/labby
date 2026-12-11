@@ -58,6 +58,7 @@ fn every_current_multi_surface_service_has_a_parity_partition() {
                 "projects",
                 "server_logs",
                 "setup",
+                "skill_sources",
                 "snippets",
                 "sources",
                 "stash",
