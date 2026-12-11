@@ -502,7 +502,7 @@ fn feature_shape_intent_is_explicit_without_the_live_harness() {
             }
             "fs" => assert!(intent.applicable_features.contains("fs")),
             "lab_admin" => assert!(intent.applicable_features.contains("lab-admin")),
-            "artifacts" | "bundles" | "jobs" | "skills" | "sources" | "uploads" => {
+            "artifacts" | "bundles" | "jobs" | "skill_sources" | "skills" | "sources" | "uploads" => {
                 assert!(intent.applicable_features.contains("skills"));
             }
             "browser" | "gateway" | "snippets" => {
@@ -543,6 +543,7 @@ fn independently_defined_feature_shapes_match_intent_projections() {
         "setup",
         "snippets",
         "sources",
+        "skill_sources",
         "stash",
         "uploads",
         "tasks",
@@ -584,6 +585,7 @@ fn independently_defined_feature_shapes_match_intent_projections() {
                 "server_logs",
                 "setup",
                 "sources",
+                "skill_sources",
                 "stash",
                 "uploads",
                 "tasks",
@@ -625,6 +627,7 @@ fn independently_defined_feature_shapes_match_intent_projections() {
                 "jobs",
                 "snippets",
                 "sources",
+                "skill_sources",
                 "stash",
                 "uploads",
                 "tasks",

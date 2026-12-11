@@ -110,6 +110,8 @@ const KNOWN_SERVICES: &[&str] = &[
     "server_logs",
     "setup",
     "skill_library",
+    // Git skill sources: config edits and sync of `[[skills.sources]]`.
+    "skill_sources",
     "skills",
     "snippets",
     "tasks",
