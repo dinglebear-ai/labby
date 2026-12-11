@@ -417,8 +417,8 @@ pub(crate) struct SourceStatus {
     /// Commit being served, if any.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) commit: Option<String>,
-    /// Skill folders in the served checkout.
-    pub(crate) skills: Vec<String>,
+    /// Skills in the served checkout, with whether each one is served.
+    pub(crate) skills: Vec<SourceSkill>,
     pub(crate) syncing: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) last_attempt_at: Option<String>,
@@ -426,6 +426,123 @@ pub(crate) struct SourceStatus {
     pub(crate) last_success_at: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) last_error: Option<String>,
+}
+
+/// One skill folder in a source's checkout.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub(crate) struct SourceSkill {
+    pub(crate) name: String,
+    /// Frontmatter `description`, when `SKILL.md` parses.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) description: Option<String>,
+    /// `skill://` URI clients load it by.
+    pub(crate) uri: String,
+    /// `served`, `shadowed` (an earlier root has the same name), or `invalid`.
+    pub(crate) status: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) reason: Option<String>,
+}
+
+/// Largest `SKILL.md` read for a listing or a read.
+const MAX_SKILL_MD_BYTES: u64 = labby_runtime::skills::limits::MAX_SKILL_RESOURCE_BYTES as u64;
+
+/// Read a regular, non-symlink file under the size cap.
+fn read_capped(path: &Path) -> Option<String> {
+    let meta = std::fs::symlink_metadata(path).ok()?;
+    if !meta.is_file() || meta.len() > MAX_SKILL_MD_BYTES {
+        return None;
+    }
+    std::fs::read_to_string(path).ok()
+}
+
+fn skill_description(dir: &Path) -> Option<String> {
+    let body = read_capped(&dir.join("SKILL.md"))?;
+    labby_runtime::skills::parse_skill_md_frontmatter(&body)
+        .ok()?
+        .get("description")?
+        .as_str()
+        .map(str::to_string)
+}
+
+/// Skills in one root, marked against names earlier roots already serve and
+/// the current generation's rejections. Adds the served names to `taken`.
+fn source_skills(
+    root: &Path,
+    taken: &mut std::collections::BTreeSet<String>,
+    rejected: &[super::local::LocalSkillRejection],
+) -> Vec<SourceSkill> {
+    skill_dirs(root)
+        .into_iter()
+        .map(|name| {
+            let dir = root.join(&name);
+            let invalid = rejected
+                .iter()
+                .find(|rejection| {
+                    rejection.skill == name && !rejection.reason.contains("earlier skill root")
+                })
+                .map(|rejection| rejection.reason.clone());
+            let (status, reason) = if taken.contains(&name) {
+                (
+                    "shadowed",
+                    Some("a skill with the same name from an earlier source is served".into()),
+                )
+            } else if let Some(reason) = invalid {
+                ("invalid", Some(reason))
+            } else {
+                taken.insert(name.clone());
+                ("served", None)
+            };
+            SourceSkill {
+                description: skill_description(&dir),
+                uri: format!(
+                    "skill://{}/{name}/SKILL.md",
+                    labby_runtime::skills::FIRST_PARTY_ORIGIN
+                ),
+                name,
+                status,
+                reason,
+            }
+        })
+        .collect()
+}
+
+/// One skill's `SKILL.md` and file list, read from the served checkout.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub(crate) struct SkillReadout {
+    pub(crate) source: String,
+    pub(crate) skill: SourceSkill,
+    /// Paths relative to the skill folder, sorted; at most 256.
+    pub(crate) files: Vec<String>,
+    pub(crate) skill_md: String,
+}
+
+/// Files under `dir`, relative and sorted, skipping symlinks.
+fn skill_files(dir: &Path) -> Vec<String> {
+    fn walk(base: &Path, dir: &Path, out: &mut Vec<String>) {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            if out.len() >= 256 {
+                return;
+            }
+            let path = entry.path();
+            let Ok(meta) = std::fs::symlink_metadata(&path) else {
+                continue;
+            };
+            if meta.is_dir() {
+                walk(base, &path, out);
+            } else if meta.is_file()
+                && let Ok(relative) = path.strip_prefix(base)
+            {
+                out.push(relative.to_string_lossy().replace('\\', "/"));
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(dir, dir, &mut out);
+    out.sort();
+    out
 }
 
 /// Times and errors of the most recent syncs, by source name.
@@ -494,7 +611,7 @@ impl Runtime {
         Arc::clone(lock(&self.gates).entry(name.to_string()).or_default())
     }
 
-    fn status(&self, source: &GitSkillSourceConfig) -> SourceStatus {
+    fn status(&self, source: &GitSkillSourceConfig, skills: Vec<SourceSkill>) -> SourceStatus {
         let state = lock(&self.state)
             .get(&source.name)
             .cloned()
@@ -511,14 +628,34 @@ impl Runtime {
             path: source.path.clone(),
             interval_secs: source.interval_secs(),
             commit,
-            skills: cached_root(&self.home, source)
-                .map(|root| skill_dirs(&root.path))
-                .unwrap_or_default(),
+            skills,
             syncing: state.syncing,
             last_attempt_at: state.last_attempt_at,
             last_success_at: state.last_success_at,
             last_error: state.last_error,
         }
+    }
+
+    /// Status of every source, in precedence order, with each skill marked
+    /// served, shadowed, or invalid against the live generation.
+    fn statuses(&self) -> Vec<SourceStatus> {
+        let rejected = first_party_generation_manager()
+            .generation()
+            .rejected
+            .clone();
+        let mut taken = skill_dirs(&self.home.join("skills"))
+            .into_iter()
+            .collect::<std::collections::BTreeSet<_>>();
+        self.prefs()
+            .sources
+            .iter()
+            .map(|source| {
+                let skills = cached_root(&self.home, source)
+                    .map(|root| source_skills(&root.path, &mut taken, &rejected))
+                    .unwrap_or_default();
+                self.status(source, skills)
+            })
+            .collect()
     }
 
     /// Point the skill registry at the current checkouts and rescan.
@@ -659,13 +796,36 @@ fn skill_dirs(root: &Path) -> Vec<String> {
 
 /// Status of every configured git skill source, in configured order.
 pub(crate) fn statuses() -> Vec<SourceStatus> {
-    RUNTIME.get().map_or_else(Vec::new, |runtime| {
-        runtime
-            .prefs()
-            .sources
-            .iter()
-            .map(|source| runtime.status(source))
-            .collect()
+    RUNTIME.get().map_or_else(Vec::new, Runtime::statuses)
+}
+
+/// Read one skill of one source from its served checkout.
+pub(crate) fn read_skill(source: &str, skill: &str) -> Result<SkillReadout, SyncRequestError> {
+    let runtime = RUNTIME.get().ok_or(SyncRequestError::NotRunning)?;
+    let config = runtime
+        .lookup(source)
+        .ok_or_else(|| SyncRequestError::UnknownSource(source.to_string()))?;
+    let missing = || SyncRequestError::UnknownSkill(skill.to_string());
+    if skill.is_empty() || skill.starts_with('.') || skill.contains(['/', '\\']) {
+        return Err(missing());
+    }
+    let root = cached_root(&runtime.home, &config).ok_or_else(missing)?;
+    let dir = root.path.join(skill);
+    if !real_dir(&dir) {
+        return Err(missing());
+    }
+    let skill_md = read_capped(&dir.join("SKILL.md")).ok_or_else(missing)?;
+    let listed = runtime
+        .statuses()
+        .into_iter()
+        .find(|status| status.name == source)
+        .and_then(|status| status.skills.into_iter().find(|item| item.name == skill))
+        .ok_or_else(missing)?;
+    Ok(SkillReadout {
+        source: source.to_string(),
+        skill: listed,
+        files: skill_files(&dir),
+        skill_md,
     })
 }
 
@@ -676,6 +836,8 @@ pub(crate) enum SyncRequestError {
     UnknownSource(String),
     /// Git skill sources are not running in this process.
     NotRunning,
+    /// The source's served checkout has no skill folder with this name.
+    UnknownSkill(String),
 }
 
 /// Fetch one source, or every source, right now and return the new status.
@@ -696,10 +858,14 @@ pub(crate) async fn sync_now(name: Option<&str>) -> Result<Vec<SourceStatus>, Sy
     for source in &selected {
         let _reported = runtime.sync(&source.name).await;
     }
-    Ok(selected
+    let wanted = selected
         .iter()
-        .filter_map(|source| runtime.lookup(&source.name))
-        .map(|source| runtime.status(&source))
+        .map(|source| source.name.as_str())
+        .collect::<Vec<_>>();
+    Ok(runtime
+        .statuses()
+        .into_iter()
+        .filter(|status| wanted.contains(&status.name.as_str()))
         .collect())
 }
 
@@ -988,6 +1154,38 @@ mod tests {
         let root = cached_root(home.path(), &default_named).unwrap();
         assert!(!root.path.ends_with("skills"));
         assert_eq!(names(&root), Vec::<String>::new());
+    }
+
+    #[test]
+    fn source_skills_report_description_shadowing_and_invalid_skills() {
+        let root = tempfile::tempdir().unwrap();
+        write(
+            &root.path().join("alpha/SKILL.md"),
+            &skill_md("alpha", "does alpha"),
+        );
+        write(&root.path().join("alpha/references/notes.md"), "notes");
+        write(
+            &root.path().join("taken/SKILL.md"),
+            &skill_md("taken", "dup"),
+        );
+        write(&root.path().join("broken/SKILL.md"), "no frontmatter");
+        let mut taken = std::collections::BTreeSet::from(["taken".to_string()]);
+        let rejected = vec![super::super::local::LocalSkillRejection {
+            skill: "broken".into(),
+            reason: "frontmatter: missing".into(),
+        }];
+        let skills = source_skills(root.path(), &mut taken, &rejected);
+        let by_name = |name: &str| skills.iter().find(|skill| skill.name == name).unwrap();
+        assert_eq!(by_name("alpha").status, "served");
+        assert_eq!(by_name("alpha").description.as_deref(), Some("does alpha"));
+        assert_eq!(by_name("alpha").uri, "skill://labby/alpha/SKILL.md");
+        assert_eq!(by_name("taken").status, "shadowed");
+        assert_eq!(by_name("broken").status, "invalid");
+        assert!(taken.contains("alpha"));
+        assert_eq!(
+            skill_files(&root.path().join("alpha")),
+            ["SKILL.md", "references/notes.md"]
+        );
     }
 
     #[test]

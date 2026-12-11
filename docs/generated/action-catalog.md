@@ -272,6 +272,7 @@ This is a global inventory, not the active runtime exposure. `Admin` and `Requir
 | `skill_sources` | `schema` | false | false | false |  | `transport` | `-` | `-` | `action*: string` | `Schema` | mcp, api |
 | `skill_sources` | `skill_sources.add` | false | false | true | lab:admin | `transport_admin` | `-` | `-` | `name*: string`<br>`url*: string`<br>`ref: string`<br>`path: string`<br>`interval_secs: integer` | `SkillSourceList` | mcp, api |
 | `skill_sources` | `skill_sources.list` | false | false | true | lab:admin | `transport_admin` | `-` | `-` |  | `SkillSourceList` | mcp, api |
+| `skill_sources` | `skill_sources.read` | false | false | true | lab:admin | `transport_admin` | `-` | `-` | `name*: string`<br>`skill*: string` | `SkillSourceSkill` | mcp, api |
 | `skill_sources` | `skill_sources.remove` | false | true | true | lab:admin | `transport_admin` | `-` | `-` | `name*: string` | `SkillSourceList` | mcp, api |
 | `skill_sources` | `skill_sources.sync` | false | false | true | lab:admin | `transport_admin` | `-` | `-` | `name: string` | `SkillSourceList` | mcp, api |
 | `snippets` | `help` | false | false | false |  | `transport` | `-` | `-` |  | `Catalog` | mcp, api |

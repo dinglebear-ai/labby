@@ -56,6 +56,28 @@ pub const ACTIONS: &[ActionSpec] = &[
         output_schema: None,
     },
     ActionSpec {
+        name: "skill_sources.read",
+        description: "Read one skill's SKILL.md and file list from a git skill source's served commit",
+        destructive: false,
+        requires_admin: true,
+        params: &[
+            ParamSpec {
+                name: "name",
+                ty: "string",
+                required: true,
+                description: "Source name",
+            },
+            ParamSpec {
+                name: "skill",
+                ty: "string",
+                required: true,
+                description: "Skill folder name in that source",
+            },
+        ],
+        returns: "SkillSourceSkill",
+        output_schema: None,
+    },
+    ActionSpec {
         name: "skill_sources.add",
         description: "Add or update a git skill source in config.toml and start syncing it",
         destructive: false,

@@ -17,7 +17,8 @@ owns the configuration keys, fetch behavior, precedence, and credential rules.
 
 | Action | Effect |
 | --- | --- |
-| `skill_sources.list` | Each source with its redacted url, ref, path, interval, served commit, skill folders, and last sync time and error |
+| `skill_sources.list` | Each source with its redacted url, ref, path, interval, served commit, last sync time and error, and every skill in the commit with its description, `skill://` URI, and whether it is served, shadowed by an earlier source, or invalid |
+| `skill_sources.read` | One skill's `SKILL.md` and file list, read from the source's served commit |
 | `skill_sources.sync` | Fetch one named source, or every source, now; a failed fetch is reported in the status and keeps the last commit live |
 | `skill_sources.add` | Add a source, or update the one with the same name, in `config.toml`, then start syncing it |
 | `skill_sources.remove` | Remove a source from `config.toml`; its skills stop being served and its cache is deleted (destructive) |

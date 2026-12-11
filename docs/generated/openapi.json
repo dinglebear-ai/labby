@@ -10997,6 +10997,7 @@
               "schema",
               "skill_sources.list",
               "skill_sources.sync",
+              "skill_sources.read",
               "skill_sources.add",
               "skill_sources.remove"
             ]
@@ -11037,6 +11038,21 @@
             "type": "string"
           },
           "url": {
+            "type": "string"
+          }
+        }
+      },
+      "Skill_sourcesSkill_sourcesReadParams": {
+        "type": "object",
+        "required": [
+          "name",
+          "skill"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "skill": {
             "type": "string"
           }
         }

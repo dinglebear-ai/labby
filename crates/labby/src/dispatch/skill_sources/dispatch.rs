@@ -65,6 +65,10 @@ fn sync_error(error: SyncRequestError) -> ToolError {
             sdk_kind: "not_found".to_string(),
             message: format!("no git skill source is named `{name}`"),
         },
+        SyncRequestError::UnknownSkill(name) => ToolError::Sdk {
+            sdk_kind: "not_found".to_string(),
+            message: format!("that source serves no skill named `{name}`"),
+        },
         SyncRequestError::NotRunning => ToolError::Sdk {
             sdk_kind: "unavailable".to_string(),
             message: "git skill sources run only in the Labby server".to_string(),
@@ -129,6 +133,19 @@ pub async fn dispatch(action: &str, params: Value) -> Result<Value, ToolError> {
                 .await
                 .map_err(sync_error)?;
             to_json(SourceList { sources })
+        }
+        "skill_sources.read" => {
+            let source = require_str(&params, "name")?.trim().to_string();
+            let skill = require_str(&params, "skill")?.trim().to_string();
+            let readout =
+                tokio::task::spawn_blocking(move || git_sources::read_skill(&source, &skill))
+                    .await
+                    .map_err(|error| ToolError::Sdk {
+                        sdk_kind: "internal_error".to_string(),
+                        message: format!("skill read worker failed: {error}"),
+                    })?
+                    .map_err(sync_error)?;
+            to_json(readout)
         }
         "skill_sources.add" => {
             let params: AddParams = parse(params)?;

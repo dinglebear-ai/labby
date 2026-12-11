@@ -6804,6 +6804,30 @@
           "returns": "SkillSourceList"
         },
         {
+          "name": "skill_sources.read",
+          "description": "Read one skill's SKILL.md and file list from a git skill source's served commit",
+          "destructive": false,
+          "requires_admin": true,
+          "required_scopes": [
+            "lab:admin"
+          ],
+          "params": [
+            {
+              "name": "name",
+              "ty": "string",
+              "required": true,
+              "description": "Source name"
+            },
+            {
+              "name": "skill",
+              "ty": "string",
+              "required": true,
+              "description": "Skill folder name in that source"
+            }
+          ],
+          "returns": "SkillSourceSkill"
+        },
+        {
           "name": "skill_sources.add",
           "description": "Add or update a git skill source in config.toml and start syncing it",
           "destructive": false,

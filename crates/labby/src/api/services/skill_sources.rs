@@ -92,6 +92,7 @@ mod tests {
         for action in [
             "skill_sources.list",
             "skill_sources.sync",
+            "skill_sources.read",
             "skill_sources.add",
             "skill_sources.remove",
             "skill_sources.unknown",
