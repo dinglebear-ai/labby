@@ -211,6 +211,11 @@ fn redact(text: &str) -> String {
 
 /// Run git with prompts, hooks, and the `ext` helper disabled.
 async fn git(args: &[&std::ffi::OsStr]) -> Result<String, String> {
+    git_with_index(args, None).await
+}
+
+/// Like [`git`], with `GIT_INDEX_FILE` pointed at `index` when given.
+async fn git_with_index(args: &[&std::ffi::OsStr], index: Option<&Path>) -> Result<String, String> {
     #[cfg(windows)]
     const NO_HOOKS: &str = "core.hooksPath=NUL";
     #[cfg(not(windows))]
@@ -234,6 +239,9 @@ async fn git(args: &[&std::ffi::OsStr]) -> Result<String, String> {
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
+    if let Some(index) = index {
+        command.env("GIT_INDEX_FILE", index);
+    }
     if std::env::var_os("GIT_SSH_COMMAND").is_none() && std::env::var_os("GIT_SSH").is_none() {
         // Never wait on an SSH passphrase or host-key prompt.
         command.env("GIT_SSH_COMMAND", "ssh -o BatchMode=yes");
@@ -342,17 +350,31 @@ async fn sync_source(home: &Path, source: &GitSkillSourceConfig) -> Result<SyncO
             arg.push(&staging);
             arg
         };
-        let extracted = git(&[
-            &git_dir,
-            &work_tree,
-            os(&"checkout"),
-            os(&"--quiet"),
-            os(&"--force"),
-            os(&commit),
-            os(&"--"),
-            os(&"."),
-        ])
+        // A throwaway index per extraction: a killed or timed-out checkout
+        // can leave `index.lock` behind, and a shared index would then block
+        // every later sync.
+        let index = layout
+            .dir
+            .join(format!(".index-{commit}-{}", std::process::id()));
+        let index_lock = index.with_extension("lock");
+        let _ignored = tokio::fs::remove_file(&index).await;
+        let _ignored = tokio::fs::remove_file(&index_lock).await;
+        let extracted = git_with_index(
+            &[
+                &git_dir,
+                &work_tree,
+                os(&"checkout"),
+                os(&"--quiet"),
+                os(&"--force"),
+                os(&commit),
+                os(&"--"),
+                os(&"."),
+            ],
+            Some(&index),
+        )
         .await;
+        let _ignored = tokio::fs::remove_file(&index).await;
+        let _ignored = tokio::fs::remove_file(&index_lock).await;
         if let Err(error) = extracted {
             let _ignored = tokio::fs::remove_dir_all(&staging).await;
             return Err(error);
@@ -1145,6 +1167,8 @@ mod tests {
         let layout = Layout::new(home.path(), &source.name);
         let recorded = std::fs::read_to_string(layout.current()).unwrap();
         assert!(!recorded.contains(&source.url));
+        // Extraction never touches the shared repository index.
+        assert!(!layout.repo().join("index").exists());
         {
             use std::os::unix::fs::PermissionsExt as _;
             let mode = std::fs::metadata(&layout.dir).unwrap().permissions().mode();
