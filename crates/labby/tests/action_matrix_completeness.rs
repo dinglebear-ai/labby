@@ -502,7 +502,8 @@ fn feature_shape_intent_is_explicit_without_the_live_harness() {
             }
             "fs" => assert!(intent.applicable_features.contains("fs")),
             "lab_admin" => assert!(intent.applicable_features.contains("lab-admin")),
-            "artifacts" | "bundles" | "jobs" | "skill_sources" | "skills" | "sources" | "uploads" => {
+            "artifacts" | "bundles" | "jobs" | "skill_sources" | "skills" | "sources"
+            | "uploads" => {
                 assert!(intent.applicable_features.contains("skills"));
             }
             "browser" | "gateway" | "snippets" => {
