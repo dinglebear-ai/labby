@@ -1,7 +1,9 @@
 use super::*;
 use crate::dispatch::agent_events::subscriptions::activate;
 use crate::dispatch::agent_events::tests::{input, owner};
-use crate::dispatch::codemode_notices::{NoticeLevel, NoticeProducer, NoticeStore};
+use crate::dispatch::codemode_notices::{
+    NoticeLevel, NoticeProducer, NoticeStore, retry_contended,
+};
 
 const OWNER_KEYS: &str = r#"["test-process"]"#;
 
@@ -30,30 +32,39 @@ async fn atomic_enqueue_and_retry_survive_independent_connections() {
     let worker = NoticeStore::open_at(directory.path()).unwrap();
     let who = owner("worker-owner");
     let now = now_ms();
-    let mut spec = input("ci", 1);
-    spec.expires = now + 3_600_000;
-    let sub = worker
-        .activate_event_subscription(who.clone(), spec, now)
+    // Activation is keyed by its target and recipient, so a repeat refreshes
+    // the same subscription.
+    let sub = retry_contended(|| {
+        let mut spec = input("ci", 1);
+        spec.expires = now + 3_600_000;
+        worker.activate_event_subscription(who.clone(), spec, now)
+    })
+    .await
+    .unwrap();
+    let inbox = retry_contended(|| publisher.register(who.recipient.clone()))
         .await
-        .unwrap();
-    let inbox = publisher.register(who.recipient.clone()).await.unwrap().id;
-    publisher
-        .publish(producer(), message(inbox.clone(), "logs", "not-matched"))
-        .await
-        .unwrap();
+        .unwrap()
+        .id;
+    retry_contended(|| {
+        publisher.publish(producer(), message(inbox.clone(), "logs", "not-matched"))
+    })
+    .await
+    .unwrap();
 
     // Fail the enqueue in SQLite. Neither the inbox notice nor its outbox row
-    // may commit separately.
-    worker
-        .run(|db| {
+    // may commit separately. The fixture trigger retries on contention like
+    // the store calls; IF NOT EXISTS keeps a repeat safe.
+    retry_contended(|| {
+        worker.run(|db| {
             db.execute_batch(
-                "CREATE TRIGGER reject_enqueue BEFORE INSERT ON agent_event_deliveries
+                "CREATE TRIGGER IF NOT EXISTS reject_enqueue BEFORE INSERT ON agent_event_deliveries
             BEGIN SELECT RAISE(ABORT,'fixture'); END;",
             )?;
             Ok(())
         })
-        .await
-        .unwrap();
+    })
+    .await
+    .unwrap();
     assert_eq!(
         publisher
             .publish(producer(), message(inbox.clone(), "ci", "event"))
@@ -61,13 +72,14 @@ async fn atomic_enqueue_and_retry_survive_independent_connections() {
             .unwrap_err(),
         NoticeError::Unavailable
     );
-    worker
-        .run(|db| {
-            db.execute_batch("DROP TRIGGER reject_enqueue;")?;
+    retry_contended(|| {
+        worker.run(|db| {
+            db.execute_batch("DROP TRIGGER IF EXISTS reject_enqueue;")?;
             Ok(())
         })
-        .await
-        .unwrap();
+    })
+    .await
+    .unwrap();
     let notice = publisher
         .publish(producer(), message(inbox.clone(), "ci", "event"))
         .await

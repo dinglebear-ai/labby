@@ -53,6 +53,7 @@ fn make_entry(name: &str, tools: Vec<UpstreamTool>, policy: ToolExposurePolicy) 
         prompt_exposure_policy: ToolExposurePolicy::All,
         skill_exposure_policy: SkillExposurePolicy::all(),
         proxy_skills: false,
+        proxy_apps: false,
         supports_skills: None,
         proxy_resources: true,
         prompt_count: 0,

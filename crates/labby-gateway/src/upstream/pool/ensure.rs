@@ -94,6 +94,7 @@ impl UpstreamPool {
                 entry.prompt_exposure_policy = exposure_policies.prompts;
                 entry.skill_exposure_policy = exposure_policies.skills;
                 entry.proxy_skills = config.proxy_skills;
+                entry.proxy_apps = config.proxy_apps;
                 if supports_skills.is_some() {
                     entry.supports_skills = supports_skills;
                 }
@@ -748,6 +749,7 @@ impl UpstreamPool {
             entry.prompt_exposure_policy = exposure_policies.prompts;
             entry.skill_exposure_policy = exposure_policies.skills;
             entry.proxy_skills = config.proxy_skills;
+            entry.proxy_apps = config.proxy_apps;
             if supports_skills.is_some() {
                 entry.supports_skills = supports_skills;
             }

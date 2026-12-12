@@ -43,28 +43,16 @@ import * as React from 'react'
 // Card
 // ---------------------------------------------------------------------------
 
-/**
- * The console card chrome the mock uses for the gateway table and every
- * top-level panel: radius-2, a 45%-blended border, the panel-strong gradient,
- * and the strong shadow with a 5% inset top highlight.
- */
-export const DETAIL_CARD_STYLE: React.CSSProperties = {
-  borderRadius: 'var(--radius-2)',
-  border:
-    '1px solid color-mix(in srgb, var(--aurora-border-default) 45%, var(--aurora-page-bg))',
-  background:
-    'linear-gradient(180deg, var(--aurora-panel-strong-top), var(--aurora-panel-strong))',
-  boxShadow: 'var(--aurora-shadow-strong), inset 0 1px 0 rgba(255,255,255,0.05)',
-}
-
 export function DetailCard({
   children,
   padding = '16px 20px',
   style,
+  className,
   ...rest
 }: React.HTMLAttributes<HTMLDivElement> & { padding?: string }) {
+  // Orbit glass card (`.orbit-card`), the prototype's `mk-card`.
   return (
-    <div style={{ ...DETAIL_CARD_STYLE, padding, minWidth: 0, ...style }} {...rest}>
+    <div className={['orbit-card', className].filter(Boolean).join(' ')} style={{ padding, minWidth: 0, ...style }} {...rest}>
       {children}
     </div>
   )

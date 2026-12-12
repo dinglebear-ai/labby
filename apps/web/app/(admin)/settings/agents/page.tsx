@@ -4,7 +4,9 @@ import Link from 'next/link'
 import { useEffect, useRef, useState } from 'react'
 import { ArrowUpRight, CheckCircle2, CircleAlert, Loader2 } from 'lucide-react'
 
-import { Button } from '@/components/ui/button'
+import { OrbitButton } from '@/components/orbit/orbit-page'
+import { SettingsCard, SettingsRow } from '@/components/settings/SettingsChrome'
+import { SettingsPageHead } from '@/components/orbit/pages/settings/settings-nav'
 import { SettingsScalarSection } from '@/components/settings/SettingsScalarSection'
 import { isAbortError } from '@/lib/api/service-action-client'
 import { setupApi, type SettingsSchemaResponse, type SettingsState } from '@/lib/api/setup-client'
@@ -90,6 +92,7 @@ export default function AgentProviderSettingsPage(): React.ReactElement {
   }
 
   return <>
+    <SettingsPageHead />
     {loading ? <p className="flex items-center gap-2 text-sm text-aurora-text-muted"><Loader2 className="size-4 animate-spin" />Loading Agent provider settings…</p> : null}
     {error ? <p role="alert" className="text-sm text-aurora-error">{error}</p> : null}
     {schema && settings ? <>
@@ -101,16 +104,19 @@ export default function AgentProviderSettingsPage(): React.ReactElement {
         fields={fieldsForSection(schema.fields, 'agents')}
         onSaved={(next) => { invalidateProbe(); setSettings(next) }}
       />
-      <div className="space-y-4 rounded-aurora-2 border border-aurora-border-subtle bg-aurora-panel-low p-5 sm:p-6">
-        <h2 className="text-sm font-semibold text-aurora-text-primary">Check available models</h2>
-        <p className="max-w-prose text-sm leading-relaxed text-aurora-text-muted">Labby requests the model list from the provider using the saved connection and any service environment overrides. New Agent runs use this connection immediately; existing runs keep their original connection. A model list confirms access to models; run an Agent to verify generation.</p>
-        <Button data-visible-label type="button" size="sm" variant="outline" className="h-9" disabled={checking || !principalId} onClick={() => void checkProvider()}>
-          {checking ? <Loader2 className="mr-2 size-4 animate-spin" /> : null}
-          Check models
-        </Button>
-        {checkResult ? <p role={checkFailed ? "alert" : "status"} className="flex items-start gap-2 text-sm leading-relaxed text-aurora-text-primary">{checkFailed ? <CircleAlert aria-hidden="true" className="mt-0.5 size-4 shrink-0 text-aurora-error" /> : <CheckCircle2 aria-hidden="true" className="mt-0.5 size-4 shrink-0 text-aurora-text-muted" />}{checkResult}</p> : null}
-      </div>
-      <Link href="/agents/" className="inline-flex min-h-9 items-center gap-2 text-sm font-medium text-aurora-accent-strong underline-offset-4 hover:underline">Open Agents to verify the provider<ArrowUpRight aria-hidden="true" className="size-4" /></Link>
+      <SettingsCard title="Models">
+        <SettingsRow
+          label="Available models"
+          description="Ask the provider which models it serves, using the saved connection and any service environment overrides. New Agent runs use this connection immediately; existing runs keep their original connection. A model list confirms access to models; run an Agent to verify generation."
+          control={<OrbitButton disabled={checking || !principalId} icon={checking ? <Loader2 className="animate-spin" /> : undefined} onClick={() => void checkProvider()}>Check models</OrbitButton>}
+        />
+        {checkResult ? <p role={checkFailed ? "alert" : "status"} className="hs-result">{checkFailed ? <CircleAlert aria-hidden="true" className="mt-0.5 size-4 shrink-0 text-aurora-error" /> : <CheckCircle2 aria-hidden="true" className="mt-0.5 size-4 shrink-0 text-aurora-text-muted" />}{checkResult}</p> : null}
+        <SettingsRow
+          label="Verify with an Agent"
+          description="Run an Agent to confirm the provider generates a response."
+          control={<Link href="/agents/" className="orbit-btn orbit-btn-outline">Open Agents<ArrowUpRight aria-hidden="true" /></Link>}
+        />
+      </SettingsCard>
     </> : null}
   </>
 }

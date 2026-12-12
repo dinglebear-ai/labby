@@ -16,7 +16,7 @@ async function mountProbeView(kind: 'list' | 'detail', observation?: CapabilityO
   const { SidebarProvider } = await import('../ui/sidebar')
   const { renderClient } = await import('../../lib/testing/dom-test-utils.tsx')
   const { GatewayListContent } = await import('./gateway-list-content')
-  const { GatewayDetailContent } = await import('./gateway-detail-content')
+  const { ServerDetailPage: GatewayDetailContent } = await import('../orbit/pages/gateway/server-detail-page')
   const { toast } = await import('sonner')
   const { __setBrowserSessionStateForTests } = await import('../../lib/auth/session-store')
   __setBrowserSessionStateForTests({ status: 'unauthenticated' })
@@ -61,8 +61,8 @@ async function mountProbeView(kind: 'list' | 'detail', observation?: CapabilityO
   }
   const start = async (name = 'alpha') => {
     if (kind === 'list') {
-      await wait(() => assert.ok([...view.container.querySelectorAll('[data-gwrow], article')].find(item => [...item.querySelectorAll('a')].some(link => link.textContent === name))))
-      const row = [...view.container.querySelectorAll('[data-gwrow], article')].find(item => [...item.querySelectorAll('a')].some(link => link.textContent === name))!
+      await wait(() => assert.ok([...view.container.querySelectorAll('[data-gwrow], [data-orbit-row], article')].find(item => [...item.querySelectorAll('a')].some(link => link.textContent === name || link.getAttribute('aria-label')?.startsWith(`Open ${name},`)))))
+      const row = [...view.container.querySelectorAll('[data-gwrow], [data-orbit-row], article')].find(item => [...item.querySelectorAll('a')].some(link => link.textContent === name || link.getAttribute('aria-label')?.startsWith(`Open ${name},`)))!
       const trigger = [...row.querySelectorAll<HTMLElement>('button')].find(item => item.textContent?.trim() === 'More actions' || item.getAttribute('aria-label') === `More actions for ${name}`)!
       await act(async () => trigger.dispatchEvent(new window.PointerEvent('pointerdown', { bubbles: true, button: 0, pointerType: 'mouse' }) as unknown as Event))
       await click('Test connection')

@@ -1,0 +1,40 @@
+/* Orbit page styles for the catalog space. Use the shared kit in globals.css first; add only what the prototype needs and the kit lacks. Scope every rule to a page attribute. */
+
+/* Card grid (the prototype's mk-grid / mk-tile) for Discover-style, Create,
+   Library card views and Bundles. */
+[data-catalog-page] .catalog-tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 260px), 1fr)); gap: 16px; }
+[data-catalog-page] .catalog-tile {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+  padding: 18px;
+  border-radius: var(--radius-2);
+  background: var(--aurora-panel-medium);
+  border: 1px solid var(--aurora-border-default);
+  box-shadow: var(--aurora-shadow-medium), var(--aurora-highlight-strong);
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  text-decoration: none;
+  cursor: pointer;
+  transition: border-color 160ms, transform 160ms, box-shadow 160ms;
+}
+[data-catalog-page] .catalog-tile:hover { border-color: var(--aurora-border-strong); transform: translateY(-2px); box-shadow: var(--aurora-shadow-strong), var(--aurora-highlight-strong); }
+[data-catalog-page] .catalog-tile:focus-visible { outline: 2px solid var(--aurora-accent-primary); outline-offset: 2px; }
+[data-catalog-page] .catalog-tile[aria-pressed='true'] { border-color: var(--aurora-accent-primary); box-shadow: var(--aurora-active-glow), var(--aurora-shadow-medium); }
+[data-catalog-page] .catalog-tile-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+[data-catalog-page] .catalog-tile-title { margin: 0; font: 800 15px/1.16 var(--font-display); letter-spacing: -0.02em; color: var(--aurora-text-primary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+[data-catalog-page] .catalog-tile p { margin: 0; color: var(--aurora-text-muted); font-size: 13px; line-height: 1.5; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+[data-catalog-page] .catalog-tile-foot { display: flex; gap: 12px; justify-content: space-between; margin-top: auto; font: 500 11px/1.4 var(--font-sans); color: var(--aurora-text-muted); min-width: 0; }
+[data-catalog-page] .catalog-tile-foot > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+[data-catalog-page] .catalog-tile .orbit-icon-box { width: 38px; height: 38px; border-radius: 11px; }
+[data-catalog-page] .catalog-tile .orbit-icon-box svg { width: 18px; height: 18px; }
+
+/* Link styled as an Orbit button (the kit's OrbitButton is a <button>). */
+[data-catalog-page] a.orbit-btn { text-decoration: none; }
+
+/* Selected row with an expanded detail panel under it (Snippets). */
+[data-catalog-page] .orbit-tr[aria-pressed='true'] { background: color-mix(in srgb, var(--aurora-accent-primary) 8%, transparent); }
+[data-catalog-page] .catalog-th-sort { display: inline-flex; align-items: center; gap: 4px; padding: 0; border: 0; background: none; color: inherit; font: inherit; letter-spacing: inherit; text-transform: inherit; cursor: pointer; }
+

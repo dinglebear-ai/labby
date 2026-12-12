@@ -8,18 +8,10 @@ import { gatewayAction } from '@/lib/api/gateway-client'
 import { normalizeGatewayApiBase } from '@/lib/api/gateway-config'
 import { clientApplicationLabel } from '@/lib/dashboard/gateway-usage-adapter'
 import { DashboardPanel } from './panel'
+import { useConnectedClients } from '@/lib/hooks/use-connected-clients'
+import type { ConnectedClient } from '@/lib/types/gateway'
 
-/** Serialized GatewayClientView; connected_at is the observed connection time. */
-export interface ConnectedClient {
-  subject: string | null
-  authorized_client_id: string | null
-  client_name: string | null
-  client_version: string | null
-  transport: string
-  connected_at: string
-  last_seen_at?: string | null
-  observation_count?: number
-}
+export type { ConnectedClient } from '@/lib/types/gateway'
 export interface HostMetrics { hostname?: string | null; platform?: string; cpu_cores?: number | null; memory_limit_is_cgroup?: boolean; child_process_count?: number | null; child_rss_bytes?: number | null; available: boolean; scope: string; cpu_percent: number | null; memory_used_bytes: number | null; memory_total_bytes: number | null; disk_used_bytes: number | null; disk_total_bytes: number | null; network_rx_bytes_per_second: number | null; network_tx_bytes_per_second: number | null; sample_ms: number }
 interface HostHealth { status: string; pid?: number; uptime_s?: number; mode?: string }
 
@@ -50,7 +42,7 @@ export function useOverviewRuntime() {
   const context = getBrowserSessionContextIdentity()
   const base = normalizeGatewayApiBase()
   const lightRefresh = { revalidateOnFocus: true, focusThrottleInterval: 15_000, refreshWhenHidden: false, refreshWhenOffline: false, shouldRetryOnError: false }
-  const clients = useSWR<ConnectedClient[]>(overviewRuntimeKey('overview-connected-clients', base, context, epoch), () => gatewayAction('gateway.clients.list', {}), { ...lightRefresh, refreshInterval: 10_000 })
+  const clients = useConnectedClients()
   const health = useSWR<HostHealth>(overviewRuntimeKey('overview-host-health', base, context, epoch), async () => {
     const response = await fetch(overviewHealthUrl(base, window.location.href), { credentials: 'include', cache: 'no-store' })
     if (!response.ok) throw new Error('Host health is unavailable')

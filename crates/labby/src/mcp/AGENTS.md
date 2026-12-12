@@ -226,9 +226,14 @@ Resources are read-only. Do not use them for mutations.
   `setup settings.*` dispatch actions; do not add a second configuration model.
 - any other `ui://<upstream>/…` — an upstream MCP App widget resource. Owners may
   bind through standard `ui.resourceUri` or OpenAI `openai/outputTemplate`; the
-  native URI is preserved. Under synthetic Code Mode, an owner passes through
-  only when the route allows its upstream, `proxy_resources` is enabled, and the
-  exact binding passes `expose_resources`. Callback-only metadata is accepted
+  native URI is preserved. An owner passes through only when the route allows
+  its upstream, both `proxy_resources` and the operator trust flag `proxy_apps`
+  are enabled, and the exact binding passes `expose_resources`. Every widget
+  shares Labby's one connection, so Labby-owned tools that no Labby widget
+  calls back must stay `visibility: ["model"]` (`permanent_tools.rs`
+  `model_only_tool`); add a service to `APP_CALLBACK_SERVICES` only when a
+  Labby widget calls it. Hosts `lab`/`labby` are reserved
+  (`is_reserved_labby_ui_uri`). Callback-only metadata is accepted
   only when the same upstream has an exposed owner, ambiguous tool names are
   omitted, and destructive app tools require execute scope. OAuth app discovery
   and native `ui://` reads stay on the same subject-scoped cached connection; a

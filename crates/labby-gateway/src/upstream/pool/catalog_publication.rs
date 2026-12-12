@@ -1787,7 +1787,9 @@ impl UpstreamPool {
             let mut rows = source
                 .resources
                 .iter()
-                .chain(source.ui_resources.iter())
+                // Untrusted upstreams (`proxy_apps = false`) keep their
+                // ordinary resources but never advertise MCP App widgets.
+                .chain(source.ui_resources.iter().filter(|_| entry.proxy_apps))
                 .filter(|resource| {
                     super::entries::resource_exposed(&entry.resource_exposure_policy, &resource.uri)
                 })

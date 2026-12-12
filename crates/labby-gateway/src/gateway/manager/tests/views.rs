@@ -34,10 +34,14 @@ async fn clients_reflects_entries_pushed_to_the_wired_registry() {
             connected_at: "2026-01-01T00:00:00Z".to_string(),
             last_seen_at: None,
             observation_count: 1,
+            network_origin: Some("100.64.0.7".to_string()),
+            user_agent: Some("claude-code/2.1".to_string()),
         })
         .await;
 
     let clients = manager.clients().await.expect("clients");
+    assert_eq!(clients[0].network_origin.as_deref(), Some("100.64.0.7"));
+    assert_eq!(clients[0].user_agent.as_deref(), Some("claude-code/2.1"));
     assert_eq!(clients.len(), 1);
     assert_eq!(
         clients[0].authorized_client_id.as_deref(),
@@ -110,6 +114,7 @@ async fn manager_get_preserves_bearer_token_env_reference() {
             expose_resources: None,
             expose_prompts: None,
             proxy_skills: false,
+            proxy_apps: false,
             expose_skills: None,
             code_mode_hint: None,
             oauth: None,
@@ -158,6 +163,7 @@ async fn manager_get_redacts_sensitive_stdio_arguments() {
             expose_resources: None,
             expose_prompts: None,
             proxy_skills: false,
+            proxy_apps: false,
             expose_skills: None,
             code_mode_hint: None,
             oauth: None,
@@ -202,6 +208,7 @@ async fn server_view_redacts_sensitive_target_url_components() {
         expose_resources: None,
         expose_prompts: None,
         proxy_skills: false,
+        proxy_apps: false,
         expose_skills: None,
         code_mode_hint: None,
         oauth: None,
@@ -240,6 +247,7 @@ async fn server_view_redacts_invalid_target_urls() {
         expose_resources: None,
         expose_prompts: None,
         proxy_skills: false,
+        proxy_apps: false,
         expose_skills: None,
         code_mode_hint: None,
         oauth: None,
@@ -282,6 +290,7 @@ async fn server_view_redacts_stdio_env_targets() {
         expose_resources: None,
         expose_prompts: None,
         proxy_skills: false,
+        proxy_apps: false,
         expose_skills: None,
         code_mode_hint: None,
         oauth: None,

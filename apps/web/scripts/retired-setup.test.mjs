@@ -17,8 +17,9 @@ for (const path of [
 test('console components have no legacy public setup mode', () => {
   for (const path of [
     'components/console/console-shell.tsx',
-    'components/console/console-sidebar.tsx',
     'components/console/console-topbar.tsx',
+    'components/console/orbit-dock.tsx',
+    'components/console/orbit-sheet.tsx',
   ]) {
     assert.doesNotMatch(readFileSync(new URL(path, appRoot), 'utf8'), /publicSetup/)
   }

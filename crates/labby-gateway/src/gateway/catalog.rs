@@ -561,7 +561,7 @@ pub const ACTIONS: &[ActionSpec] = &[
     },
     ActionSpec {
         name: "gateway.usage.metrics",
-        description: "Aggregate exact gateway usage analytics; rejects queries above 250000 matching rows, and facet requests whose unfiltered time window exceeds 250000 rows",
+        description: "Aggregate exact gateway usage analytics; rejects queries above 1000000 matching rows, and facet requests whose unfiltered time window exceeds 1000000 rows",
         destructive: false,
         requires_admin: true,
         returns: "GatewayUsageMetricsView",
@@ -670,6 +670,12 @@ pub const ACTIONS: &[ActionSpec] = &[
                 ty: "boolean",
                 required: false,
                 description: "Include at most four upstream bucket series from the same read transaction as total timeseries; default false",
+            },
+            ParamSpec {
+                name: "include_client_edges",
+                ty: "boolean",
+                required: false,
+                description: "Include calls grouped by inbound client identity, network origin and upstream (at most 500 rows, busiest first); default false",
             },
             ParamSpec {
                 name: "include_facets",

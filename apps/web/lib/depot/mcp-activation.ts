@@ -21,7 +21,7 @@ export function catalogGatewayInput(artifact: FederatedArtifact, name: string, t
       url: connection.url,
       ...(connection.authentication === 'bearer' ? { bearer_token_value: token } : {}),
       // The reviewed first-use scope is tools only. Broader capabilities remain explicit settings.
-      proxy_resources: false, proxy_prompts: false, proxy_mcp_ui: false, proxy_skills: false,
+      proxy_resources: false, proxy_prompts: false, proxy_apps: false, proxy_skills: false,
     },
   }
 }

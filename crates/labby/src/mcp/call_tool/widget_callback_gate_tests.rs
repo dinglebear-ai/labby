@@ -40,10 +40,18 @@ fn tool_with_visibility(
 }
 
 fn classify(tool: UpstreamTool) -> Option<WidgetCallbackGate> {
+    classify_with_sole_trusted(tool, Some("connexin"))
+}
+
+fn classify_with_sole_trusted(
+    tool: UpstreamTool,
+    sole_trusted_app_upstream: Option<&str>,
+) -> Option<WidgetCallbackGate> {
     classify_widget_callback_candidates(
         "upstream_widget_sibling_callback",
         true,
         vec![("connexin".to_string(), tool)],
+        sole_trusted_app_upstream,
     )
 }
 
@@ -93,6 +101,24 @@ fn destructive_app_only_tool_is_allowed_through_the_widget_callback() {
             );
         }
         other => panic!("expected Allowed, got {}", gate_name(other.as_ref())),
+    }
+}
+
+#[test]
+fn app_only_exemption_requires_its_upstream_to_be_the_sole_trusted_ui_source() {
+    // With several trusted UI upstreams (or a different one), any of their
+    // widgets could issue this call over Labby's shared connection, so the
+    // destructive gate applies again.
+    for sole_trusted in [None, Some("other-app")] {
+        let gate = classify_with_sole_trusted(
+            tool_with_visibility("write_connexin_input", true, Some(&["app"])),
+            sole_trusted,
+        );
+        assert!(
+            matches!(gate, Some(WidgetCallbackGate::Destructive { .. })),
+            "sole trusted {sole_trusted:?} must stay gated, got {}",
+            gate_name(gate.as_ref())
+        );
     }
 }
 

@@ -1,0 +1,30 @@
+/* Command palette additions from the Orbit prototype (`lb-palette-*`, `mk-act-head`). The palette's base styles live in components/palette/palette-styles.tsx; these rules add only what the prototype's rows, footer and action form need. Scope every rule to [data-palette]. */
+
+/* Scope chip on the input's right edge: "Everything" or "Actions" (prototype `.lb-scope-chip`). */
+[data-palette] .pal-scope-chip { flex: none; padding: 5px 8px; border: 1px solid var(--aurora-tint-medium); border-radius: 999px; background: var(--aurora-tint-subtle); color: var(--aurora-accent-primary); font: 700 10px/1 var(--font-sans); letter-spacing: 0.14em; text-transform: uppercase; }
+
+/* Row meta on the right (prototype `.lb-meta`). */
+[data-palette] .pal-meta { flex: none; max-width: 45%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--aurora-text-muted); font: 500 11px/1.2 var(--font-sans); }
+
+/* Identifiers (servers, actions, tools) are monospace, as in the prototype. */
+[data-palette] .pal-label.pal-mono { font-family: var(--font-mono); font-weight: 500; }
+
+/* Destructive badge (prototype `.lb-badge-error`). */
+[data-palette] .pal-danger-badge { flex: none; padding: 3px 6px; border: 1px solid color-mix(in srgb, var(--aurora-error) 40%, transparent); border-radius: 999px; background: color-mix(in srgb, var(--aurora-error) 10%, transparent); color: var(--aurora-error); font: 700 9.5px/1 var(--font-sans); letter-spacing: 0.08em; text-transform: uppercase; }
+
+/* Footer key hints and catalog count (prototype `.lb-palette-foot`). */
+[data-palette] .pal-foot.pal-keys { justify-content: flex-start; gap: 18px; padding: 10px 16px; }
+[data-palette] .pal-keys > span { display: inline-flex; align-items: center; gap: 6px; }
+[data-palette] .pal-keys kbd { padding: 2px 5px; border: 1px solid var(--aurora-border-default); border-radius: 5px; background: var(--aurora-panel-medium); color: var(--aurora-text-primary); font: 600 10px/1 var(--font-sans); }
+[data-palette] .pal-keys .pal-keys-count, [data-palette] .pal-keys .pal-btn { margin-left: auto; }
+
+/* Action form head (prototype `.mk-act-head`). */
+[data-palette] .pal-act-head { display: flex; align-items: center; gap: 10px; padding: 14px 16px; border-bottom: 1px solid color-mix(in srgb, var(--aurora-border-default) 70%, var(--aurora-page-bg)); }
+[data-palette] .pal-act-head .pal-meta { margin-left: auto; }
+[data-palette] .pal-act-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 500 14px/1.2 var(--font-mono); color: var(--aurora-text-primary); }
+[data-palette] .pal-act-code { font-family: var(--font-mono); color: var(--aurora-text-primary); }
+[data-palette] .pal-btn[data-primary='1'][data-danger='1'] { border-color: color-mix(in srgb, var(--aurora-error) 55%, var(--aurora-border-strong)); background: color-mix(in srgb, var(--aurora-error) 12%, var(--aurora-panel-strong)); color: var(--aurora-error); }
+
+@media (max-width: 900px) {
+  [data-palette] .pal-foot.pal-keys { flex-wrap: wrap; gap: 10px 14px; }
+}

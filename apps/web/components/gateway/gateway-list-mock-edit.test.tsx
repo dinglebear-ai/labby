@@ -35,8 +35,8 @@ test('mock list edit hydrates mock overrides without making a real API request',
     throw last
   }
   try {
-    await wait(() => assert.ok([...document.querySelectorAll('[data-gwrow]')].some(item => item.querySelector('[aria-label="Select github-server"]') != null)))
-    const tableRow = [...document.querySelectorAll('[data-gwrow]')].find(item => item.querySelector('[aria-label="Select github-server"]') != null)!
+    await wait(() => assert.ok(document.querySelector('[data-orbit-row="gw-2"]')))
+    const tableRow = document.querySelector('[data-orbit-row="gw-2"]')!
     const menu = [...tableRow.querySelectorAll('button')].find(item => item.textContent?.trim() === 'More actions')!
     await act(async () => menu.dispatchEvent(new window.PointerEvent('pointerdown', { bubbles: true, button: 0, pointerType: 'mouse' }) as unknown as Event))
     const edit = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find(item => item.textContent?.trim() === 'Edit server')!

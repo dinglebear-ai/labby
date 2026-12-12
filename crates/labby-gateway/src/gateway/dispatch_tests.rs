@@ -584,6 +584,63 @@ async fn gateway_usage_metrics_returns_zeroed_view_with_no_calls() {
 }
 
 #[tokio::test]
+async fn gateway_usage_metrics_returns_client_edges_only_when_requested() {
+    let manager = test_manager();
+    let usage_store = std::sync::Arc::new(
+        crate::usage::UsageStore::open(tempfile::tempdir().unwrap().path().join("usage.db"))
+            .await
+            .unwrap(),
+    );
+    usage_store
+        .record_call(crate::usage::UpstreamCallRecord {
+            attribution: Some(labby_runtime::usage_actor::UsageAttribution {
+                client_name: Some("claude-code".into()),
+                network_origin: Some("100.64.0.7".into()),
+                ..Default::default()
+            }),
+            ts_unix: 1_000,
+            upstream_name: "github".to_string(),
+            tool_name: "search_repos".to_string(),
+            capability: "tools".to_string(),
+            operation: "tool.call".to_string(),
+            subject_scoped: false,
+            actor: "alice".to_string(),
+            outcome: "ok".to_string(),
+            elapsed_ms: 10,
+            response_bytes: None,
+        })
+        .await
+        .unwrap();
+    let manager = manager.with_usage_store(usage_store);
+
+    let plain = dispatch_with_manager(&manager, "gateway.usage.metrics", json!({}))
+        .await
+        .expect("dispatch succeeds");
+    assert!(plain.get("client_edges").is_none());
+
+    let with_edges = dispatch_with_manager(
+        &manager,
+        "gateway.usage.metrics",
+        json!({ "include_client_edges": true }),
+    )
+    .await
+    .expect("dispatch succeeds");
+    assert_eq!(with_edges["client_edges_truncated"], false);
+    assert_eq!(with_edges["client_edges"][0]["upstream"], "github");
+    assert_eq!(
+        with_edges["client_edges"][0]["network_origin"],
+        "100.64.0.7"
+    );
+    assert_eq!(with_edges["client_edges"][0]["calls"], 1);
+
+    let action = ACTIONS
+        .iter()
+        .find(|action| action.name == "gateway.usage.metrics")
+        .unwrap();
+    assert!(action.requires_admin);
+}
+
+#[tokio::test]
 async fn gateway_usage_metrics_and_calls_expose_exact_filtered_contract() {
     let manager = test_manager();
     manager
@@ -785,6 +842,11 @@ async fn gateway_usage_metrics_fails_closed_when_store_not_wired() {
         .await
         .expect_err("no usage store wired must fail, not silently return empty data");
     assert_eq!(error.kind(), "usage_store_unavailable");
+    let message = error.to_string();
+    assert!(
+        message.contains("LABBY_GATEWAY_USAGE_DISABLED") && message.contains("failed to open"),
+        "the error must name both causes of a missing store, got {message}"
+    );
 }
 
 #[tokio::test]
@@ -1546,6 +1608,7 @@ fn oauth_upstream_fixture(name: &str, enabled: bool) -> UpstreamConfig {
         expose_resources: None,
         expose_prompts: None,
         proxy_skills: false,
+        proxy_apps: false,
         expose_skills: None,
         code_mode_hint: None,
         oauth: Some(UpstreamOauthConfig {
@@ -1880,6 +1943,7 @@ async fn gateway_servers_marks_oauth_catalog_rows_as_request_scoped_not_healthy_
             prompt_exposure_policy: crate::upstream::types::ToolExposurePolicy::All,
             skill_exposure_policy: crate::upstream::types::SkillExposurePolicy::all(),
             proxy_skills: false,
+            proxy_apps: false,
             supports_skills: None,
             proxy_resources: false,
             prompt_count: 0,
@@ -1951,6 +2015,7 @@ async fn gateway_list_returns_array() {
             expose_resources: None,
             expose_prompts: None,
             proxy_skills: false,
+            proxy_apps: false,
             expose_skills: None,
             code_mode_hint: None,
             oauth: None,
@@ -2000,6 +2065,7 @@ async fn gateway_client_config_get_returns_http_and_stdio_configs() {
                 expose_resources: None,
                 expose_prompts: None,
                 proxy_skills: false,
+                proxy_apps: false,
                 expose_skills: None,
                 code_mode_hint: None,
                 oauth: None,
@@ -2027,6 +2093,7 @@ async fn gateway_client_config_get_returns_http_and_stdio_configs() {
                 expose_resources: None,
                 expose_prompts: None,
                 proxy_skills: false,
+                proxy_apps: false,
                 expose_skills: None,
                 code_mode_hint: None,
                 oauth: None,
@@ -2763,6 +2830,7 @@ async fn gateway_server_get_returns_custom_gateway_row() {
             expose_resources: None,
             expose_prompts: None,
             proxy_skills: false,
+            proxy_apps: false,
             expose_skills: None,
             code_mode_hint: None,
             oauth: None,
@@ -2814,6 +2882,7 @@ async fn gateway_list_and_mcp_runtime_are_snapshot_only_until_status_refresh() {
             expose_resources: None,
             expose_prompts: None,
             proxy_skills: false,
+            proxy_apps: false,
             expose_skills: None,
             code_mode_hint: None,
             oauth: None,
@@ -2920,6 +2989,7 @@ async fn gateway_status_catalog_refresh_reprobes_healthy_upstream_tool_growth() 
             expose_resources: None,
             expose_prompts: None,
             proxy_skills: false,
+            proxy_apps: false,
             expose_skills: None,
             code_mode_hint: None,
             oauth: None,
@@ -3148,6 +3218,7 @@ async fn fleet_catalog_refresh_continues_after_response_timeout() {
             expose_resources: None,
             expose_prompts: None,
             proxy_skills: false,
+            proxy_apps: false,
             expose_skills: None,
             code_mode_hint: None,
             oauth: None,
@@ -3213,6 +3284,7 @@ async fn gateway_list_surfaces_cached_custom_gateway_summary_counts() {
             expose_resources: None,
             expose_prompts: None,
             proxy_skills: false,
+            proxy_apps: false,
             expose_skills: None,
             code_mode_hint: None,
             oauth: None,
@@ -3251,6 +3323,7 @@ async fn gateway_list_surfaces_cached_custom_gateway_summary_counts() {
             prompt_exposure_policy: crate::upstream::types::ToolExposurePolicy::All,
             skill_exposure_policy: crate::upstream::types::SkillExposurePolicy::all(),
             proxy_skills: false,
+            proxy_apps: false,
             supports_skills: None,
             proxy_resources: true,
             prompt_count: 3,
@@ -3763,6 +3836,7 @@ async fn gateway_test_spec_stdio_executes_command_and_name_routes_to_config() {
                 expose_resources: None,
                 expose_prompts: None,
                 proxy_skills: false,
+                proxy_apps: false,
                 expose_skills: None,
                 code_mode_hint: None,
                 oauth: None,
@@ -3790,6 +3864,7 @@ async fn gateway_test_spec_stdio_executes_command_and_name_routes_to_config() {
                 expose_resources: None,
                 expose_prompts: None,
                 proxy_skills: false,
+                proxy_apps: false,
                 expose_skills: None,
                 code_mode_hint: None,
                 oauth: None,
@@ -4069,6 +4144,7 @@ async fn only_reload_promises_to_pick_up_changed_bearer_token_env_vars() {
             expose_resources: None,
             expose_prompts: None,
             proxy_skills: false,
+            proxy_apps: false,
             expose_skills: None,
             code_mode_hint: None,
             oauth: None,
@@ -4140,6 +4216,7 @@ async fn gateway_mcp_cleanup_dispatch_returns_cleanup_payload() {
             expose_resources: None,
             expose_prompts: None,
             proxy_skills: false,
+            proxy_apps: false,
             expose_skills: None,
             code_mode_hint: None,
             oauth: None,
@@ -4231,6 +4308,7 @@ async fn gateway_mcp_disable_with_cleanup_returns_gateway_and_cleanup_payload() 
             expose_resources: None,
             expose_prompts: None,
             proxy_skills: false,
+            proxy_apps: false,
             expose_skills: None,
             code_mode_hint: None,
             oauth: None,
@@ -4893,6 +4971,7 @@ fn make_discovered_http(name: &str) -> DiscoveredServer {
             expose_resources: None,
             expose_prompts: None,
             proxy_skills: false,
+            proxy_apps: false,
             expose_skills: None,
             code_mode_hint: None,
             oauth: None,
@@ -4929,6 +5008,7 @@ fn make_discovered_stdio(name: &str, command: &str) -> DiscoveredServer {
             expose_resources: None,
             expose_prompts: None,
             proxy_skills: false,
+            proxy_apps: false,
             expose_skills: None,
             code_mode_hint: None,
             oauth: None,
@@ -5235,6 +5315,7 @@ fn upstream_fixture(name: &str, url: Option<String>, command: Option<String>) ->
         expose_resources: None,
         expose_prompts: None,
         proxy_skills: false,
+        proxy_apps: false,
         expose_skills: None,
         code_mode_hint: None,
         oauth: None,
@@ -5497,6 +5578,8 @@ async fn clients_list_dispatch_returns_observed_redacted_client_projection() {
             connected_at: "2026-09-13T05:00:00Z".into(),
             last_seen_at: None,
             observation_count: 1,
+            network_origin: None,
+            user_agent: None,
         })
         .await;
     let manager = test_manager().with_client_registry(registry);

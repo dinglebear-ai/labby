@@ -138,15 +138,15 @@ test('snippets page renders fetched snippets and typed inputs', async () => {
   assert.ok(hostInput, 'expected an input for the `host` snippet input')
   assert.equal(hostInput.getAttribute('placeholder'), 'node-a')
 
-  // Mock table chrome: six columns, with the metric columns dashed out because
-  // the snippets API exposes no run telemetry.
+  // Orbit table: the prototype's five columns. Run columns come from recent
+  // receipts; a snippet with no receipt in the window is dashed out.
   const bodyText = view.container.textContent ?? ''
-  for (const column of ['Snippet', 'Servers', 'Runs', 'Fails', 'Avg', 'History']) {
+  for (const column of ['Snippet', 'Calls', 'Runs', 'Last run', 'Status']) {
     assert.match(bodyText, new RegExp(column), `expected a ${column} column header`)
   }
   assert.match(bodyText, /1 of 1 snippets/)
   assert.equal(
-    view.container.querySelectorAll('[title^="Runs — the snippets API"]').length,
+    view.container.querySelectorAll('[title^="Runs — "]').length,
     1,
     'expected the runs column to render a missing-value cell',
   )
@@ -257,9 +257,9 @@ test('snippets table filters by tag pill and search, and dashes out absent metri
   })
   await waitFor(() => assert.match(view.container.textContent ?? '', /2 of 2 snippets/))
 
-  const search = view.container.querySelector<HTMLInputElement>('input[aria-label="Search snippets"]')
+  const search = view.container.querySelector<HTMLInputElement>('input[aria-label="Filter snippets"]')
   assert.ok(search, 'expected a search input')
-  assert.equal(search.getAttribute('placeholder'), 'Search snippets, tools, tags…')
+  assert.equal(search.getAttribute('placeholder'), 'Filter snippets')
 
   await view.unmount()
 })
@@ -957,4 +957,16 @@ test('guided save drops schema-sensitive aliased defaults while preserving ephem
     assert.match(String(saved?.body), /settings:\n {4}type: json\n {4}required: true/)
     assert.equal(saved?.expected_digest, 'saved-digest')
   } finally { await view.unmount() }
+})
+
+test('snippet run stats summarize the latest receipt per snippet', async () => {
+  const { snippetRunStats } = await import('./snippets-page-content.tsx')
+  const receipt = (name: string, at: number, status: string, calls: number, errorKind: string | null = null) => ({
+    execution_id: `${name}-${at}`, snippet_name: name, snippet_digest: 'd', input_digest: 'i', effective_scope_fingerprint: 'f', runtime_version: '1',
+    surface: 'api', created_at_ms: at, elapsed_ms: 5, status, error_kind: errorKind, result_digest: null, result_bytes: null, calls: [], tool_calls: calls, omitted_calls: 0, artifacts: [],
+  })
+  const stats = snippetRunStats([receipt('alpha', 10, 'ok', 2), receipt('alpha', 30, 'failed', 4, 'tool_error'), receipt('beta', 20, 'ok', 1)])
+  assert.deepEqual(stats.get('alpha'), { runs: 2, calls: 4, lastRunMs: 30, status: 'failed' })
+  assert.deepEqual(stats.get('beta'), { runs: 1, calls: 1, lastRunMs: 20, status: 'ok' })
+  assert.equal(stats.get('gamma'), undefined)
 })

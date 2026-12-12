@@ -783,27 +783,43 @@ async fn receiver_can_ack_before_http_response() {
         load_key(&STANDARD.encode([b't'; 32])).unwrap(),
         Arc::new(sender),
     ));
-    let params = serde_json::from_value(subscribe_request_with_secret(&callback, &secret)).unwrap();
-    events
-        .subscribe(
-            recipient.clone(),
-            Arc::new(EventAuthority::StaticBearer),
-            params,
-            None,
+    // Repeat-safe store calls retry on contention, per the store's contract.
+    // A repeated subscribe reuses the cached verification, so the receiver
+    // still sees one challenge.
+    use super::super::codemode_notices::retry_contended as retry;
+    let store_only = |result: Result<serde_json::Value, EventError>| match result {
+        Err(EventError::Store(error)) => Err(error),
+        other => Ok(other),
+    };
+    retry(|| async {
+        store_only(
+            events
+                .subscribe(
+                    recipient.clone(),
+                    Arc::new(EventAuthority::StaticBearer),
+                    serde_json::from_value(subscribe_request_with_secret(&callback, &secret))
+                        .unwrap(),
+                    None,
+                )
+                .await,
         )
-        .await
-        .unwrap();
+    })
+    .await
+    .unwrap()
+    .unwrap();
     let (_, verification) = requests.recv().await.unwrap();
     assert_eq!(verification["type"], "verification");
-    let inbox = publisher.register(recipient.clone()).await.unwrap();
-    let notice = publisher
-        .publish(
+    let inbox = retry(|| publisher.register(recipient.clone()))
+        .await
+        .unwrap();
+    let notice = retry(|| {
+        publisher.publish(
             NoticeProducer {
                 actor: "fixture".into(),
                 admin: true,
             },
             PublishNotice {
-                inbox_id: inbox.id,
+                inbox_id: inbox.id.clone(),
                 source: "ci".into(),
                 level: NoticeLevel::Info,
                 message: "Build finished.".into(),
@@ -811,8 +827,9 @@ async fn receiver_can_ack_before_http_response() {
                 ttl_seconds: 3600,
             },
         )
-        .await
-        .unwrap();
+    })
+    .await
+    .unwrap();
     let cancel = tokio_util::sync::CancellationToken::new();
     let guard = cancel.clone().drop_guard();
     let work = tokio::spawn(events.run(cancel));

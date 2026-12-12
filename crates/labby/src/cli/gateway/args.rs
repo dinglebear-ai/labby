@@ -578,6 +578,13 @@ pub struct GatewayAddArgs {
     /// on from the CLI at all.
     #[arg(long, default_value_t = false, action = clap::ArgAction::Set)]
     pub proxy_skills: bool,
+    /// Pass this upstream's MCP App widgets (`ui://` resources) through.
+    ///
+    /// Defaults to false: every proxied widget shares Labby's one MCP
+    /// connection and can call any app-visible tool on it, so trusting an
+    /// upstream's UI is a deliberate decision.
+    #[arg(long, default_value_t = false, action = clap::ArgAction::Set)]
+    pub proxy_apps: bool,
     /// Initial skill-name exposure allowlist. Repeat for multiple patterns.
     #[arg(long = "expose-skill")]
     pub expose_skills: Vec<String>,
@@ -634,6 +641,9 @@ pub struct GatewayUpdateArgs {
     /// Turn Agent Skills aggregation on or off for this upstream.
     #[arg(long)]
     pub proxy_skills: Option<bool>,
+    /// Trust or stop trusting this upstream's MCP App widgets.
+    #[arg(long)]
+    pub proxy_apps: Option<bool>,
     /// Replace the skill-name exposure allowlist. Repeat for multiple patterns.
     #[arg(long = "expose-skill", conflicts_with = "clear_expose_skills")]
     pub expose_skills: Vec<String>,

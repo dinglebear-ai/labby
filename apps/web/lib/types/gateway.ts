@@ -12,7 +12,7 @@ export interface GatewayConfig {
   proxy_resources?: boolean
   proxy_prompts?: boolean
   proxy_skills?: boolean
-  proxy_mcp_ui?: boolean
+  proxy_apps?: boolean
   // All four are the same tri-state: absent/null = no filter (expose all),
   // [] = an allowlist matching nothing (expose none), values = allowlist.
   // `expose_tools` lacked `| null`, so `buildGatewayPatch` could not express
@@ -431,4 +431,21 @@ export interface ExposurePolicyPreview {
   filtered_tools: string[]
   exposed_count: number
   filtered_count: number
+}
+
+/** Serialized `GatewayClientView` from `gateway.clients.list`; connected_at is the first observation. */
+export interface ConnectedClient {
+  /** Redacted actor tag — the same value usage rows carry as `inbound_actor`. */
+  subject: string | null
+  authorized_client_id: string | null
+  client_name: string | null
+  client_version: string | null
+  transport: string
+  connected_at: string
+  last_seen_at?: string | null
+  observation_count?: number
+  /** Client IP as text, or `local`; descriptive only. Absent on older gateways. */
+  network_origin?: string | null
+  /** Self-declared HTTP User-Agent. */
+  user_agent?: string | null
 }

@@ -119,6 +119,7 @@ impl Harness {
                     proxy_resources: false,
                     proxy_prompts: false,
                     proxy_skills: false,
+                    proxy_apps: false,
                     expose_tools: None,
                     expose_resources: None,
                     expose_prompts: None,

@@ -1,11 +1,11 @@
 import { Suspense } from 'react'
 
-import { LibraryPageContent } from '@/components/depot/library-page-content'
+import { CatalogArtifactsPage } from '@/components/orbit/pages/catalog/artifacts-page'
 
 export default function Page() {
   return (
     <Suspense fallback={null}>
-      <LibraryPageContent />
+      <CatalogArtifactsPage />
     </Suspense>
   )
 }

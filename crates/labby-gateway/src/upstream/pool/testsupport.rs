@@ -53,6 +53,7 @@ pub(super) fn test_upstream_config() -> UpstreamConfig {
         expose_resources: None,
         expose_prompts: None,
         proxy_skills: false,
+        proxy_apps: false,
         expose_skills: None,
         code_mode_hint: None,
         oauth: None,

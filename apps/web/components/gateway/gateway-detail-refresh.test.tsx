@@ -15,7 +15,7 @@ for (const initialFailure of [false, true]) {
   const { SearchParamsContext } = await import('next/dist/shared/lib/hooks-client-context.shared-runtime')
   const { SidebarProvider } = await import('../ui/sidebar')
   const { renderClient } = await import('../../lib/testing/dom-test-utils.tsx')
-  const { GatewayDetailContent } = await import('./gateway-detail-content')
+  const { ServerDetailPage: GatewayDetailContent } = await import('../orbit/pages/gateway/server-detail-page')
   const { __setBrowserSessionStateForTests } = await import('../../lib/auth/session-store')
   __setBrowserSessionStateForTests({ status: 'unauthenticated' })
   let failDetail = initialFailure
@@ -36,7 +36,7 @@ for (const initialFailure of [false, true]) {
       result = { id: 'refresh-detail', name: 'refresh-detail', source: 'custom_gateway', configured: true, enabled: true }
     } else if (action === 'gateway.get') {
       result = {
-        config: { name: 'refresh-detail', display_name: 'Retained server', url: 'https://example.test/mcp', args: [], proxy_resources: true, proxy_prompts: true, proxy_mcp_ui: true },
+        config: { name: 'refresh-detail', display_name: 'Retained server', url: 'https://example.test/mcp', args: [], proxy_resources: true, proxy_prompts: true, proxy_apps: true },
         runtime: { name: 'refresh-detail', connected: true, tool_count: 0, resource_count: 0, prompt_count: 0 },
       }
     } else if (action === 'gateway.usage.metrics') {

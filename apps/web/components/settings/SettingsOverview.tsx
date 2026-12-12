@@ -1,11 +1,10 @@
 'use client'
 
-import type { ReactNode } from 'react'
 import { useEffect, useState } from 'react'
 
 import { isAbortError } from '@/lib/api/service-action-client'
 import { setupApi } from '@/lib/api/setup-client'
-import { CodeModeSearchSettings } from '@/components/gateway/code-mode-search-settings'
+import { OrbitBadge } from '@/components/orbit/orbit-page'
 import {
   SettingsCard,
   SettingsRow,
@@ -59,23 +58,41 @@ function describeFailure(section: string, result: PromiseSettledResult<unknown>)
   return `${section}: ${reason instanceof Error ? reason.message : String(reason)}${status}`
 }
 
+/**
+ * The prototype's Settings Overview rows: readiness, the public MCP endpoint,
+ * Code Mode, and the config file this gateway reads. Values the server did not
+ * report say so instead of assuming a default.
+ */
 export function SettingsOverviewCards({
   snapshot,
-  console,
-  codeModeSearch,
+  readiness,
 }: {
   snapshot: SettingsOverviewSnapshot
-  console: ReactNode
-  codeModeSearch?: ReactNode
+  /** Verified first-use checks, or undefined while unread or unavailable. */
+  readiness?: { verified: number; total: number; ready: boolean }
 }): React.ReactElement {
   return (
     <>
       {snapshot.errors.length ? (
-        <p role="alert" className="text-[11.5px] text-destructive">
+        <p role="alert" className="hs-alert">
           Some settings could not be read. {snapshot.errors.join(' · ')}
         </p>
       ) : null}
       <SettingsCard title="Gateway">
+        <SettingsRow
+          label="Readiness"
+          description="First-use checks: provider, Agent, applications, Discover and a working tool."
+          control={
+            readiness
+              ? <OrbitBadge tone={readiness.ready ? 'success' : 'warn'}>{readiness.ready ? 'OK' : `${readiness.verified} of ${readiness.total}`}</OrbitBadge>
+              : <SettingsValue>Not reported</SettingsValue>
+          }
+        />
+        <SettingsRow
+          label="Gateway endpoint"
+          description="Public MCP endpoint downstream clients connect to."
+          control={<SettingsValue>{snapshot.gatewayEndpoint ?? 'Not configured'}</SettingsValue>}
+        />
         <SettingsRow
           label="Code Mode"
           description="Expose the catalog as a single code-execution tool instead of individual tool schemas."
@@ -86,19 +103,7 @@ export function SettingsOverviewCards({
           }
         />
         <SettingsRow
-          label="Gateway Endpoint"
-          description="Public MCP endpoint downstream clients connect to."
-          control={<SettingsValue>{snapshot.gatewayEndpoint ?? 'Not configured'}</SettingsValue>}
-        />
-      </SettingsCard>
-
-      {console}
-
-      {codeModeSearch}
-
-      <SettingsCard title="Diagnostics">
-        <SettingsRow
-          label="Config Path"
+          label="Config path"
           description="Gateway configuration file on disk."
           control={<SettingsValue>{snapshot.configPath ?? 'Not reported'}</SettingsValue>}
         />
@@ -107,7 +112,8 @@ export function SettingsOverviewCards({
   )
 }
 
-export function SettingsOverview({ console }: { console: ReactNode }): React.ReactElement {
+/** Reads the Features, Surfaces and Core sections the Overview rows summarize. */
+export function useSettingsOverviewSnapshot(): SettingsOverviewSnapshot {
   const [snapshot, setSnapshot] = useState<SettingsOverviewSnapshot>(EMPTY_SNAPSHOT)
 
   useEffect(() => {
@@ -133,13 +139,5 @@ export function SettingsOverview({ console }: { console: ReactNode }): React.Rea
     return () => controller.abort()
   }, [])
 
-  return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
-      <SettingsOverviewCards
-        snapshot={snapshot}
-        console={console}
-        codeModeSearch={<CodeModeSearchSettings />}
-      />
-    </div>
-  )
+  return snapshot
 }

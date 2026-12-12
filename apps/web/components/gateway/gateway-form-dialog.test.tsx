@@ -620,7 +620,7 @@ test('saving a custom HTTP server with no auth sends no bearer credential', asyn
           proxy_prompts: true,
           proxy_skills: false,
           expose_skills: null,
-          proxy_mcp_ui: true,
+          proxy_apps: false,
         },
       })
     })
@@ -631,7 +631,7 @@ test('saving a custom HTTP server with no auth sends no bearer credential', asyn
   }
 })
 
-test('saving a custom server preserves the MCP-UI proxy toggle', async () => {
+test('saving a custom server saves the MCP App trust toggle', async () => {
   const window = installGatewayDialogDom()
   const originalFetch = globalThis.fetch
   globalThis.fetch = (async (input, init) => {
@@ -657,22 +657,22 @@ test('saving a custom server preserves the MCP-UI proxy toggle', async () => {
 
     const nameInput = document.querySelector('#name') as HTMLInputElement | null
     const urlInput = document.querySelector('#url') as HTMLInputElement | null
-    const proxyMcpUiSwitch = document.querySelector('#proxy-mcp-ui') as HTMLElement | null
+    const proxyAppsSwitch = document.querySelector('#proxy-apps') as HTMLElement | null
     assert.ok(nameInput)
     assert.ok(urlInput)
-    assert.ok(proxyMcpUiSwitch)
+    assert.ok(proxyAppsSwitch)
 
     await setInputValue(window, nameInput, 'deepwiki')
     await setInputValue(window, urlInput, 'https://mcp.deepwiki.com/mcp')
     await act(async () => {
-      proxyMcpUiSwitch.click()
+      proxyAppsSwitch.click()
       await new Promise((resolve) => setTimeout(resolve, 0))
     })
     await clickSave()
 
     await waitFor(() => {
       assert.equal(onSaveInputs.length, 1)
-      assert.equal((onSaveInputs[0] as CreateGatewayInput).config.proxy_mcp_ui, false)
+      assert.equal((onSaveInputs[0] as CreateGatewayInput).config.proxy_apps, true)
     })
 
     await view.unmount()
@@ -851,7 +851,7 @@ test('inline environment editor applies stdio env vars to gateway saves', async 
           proxy_prompts: true,
           proxy_skills: false,
           expose_skills: null,
-          proxy_mcp_ui: true,
+          proxy_apps: false,
         },
       })
     })
@@ -1307,7 +1307,7 @@ function gatewayFixture(name: string): Gateway {
       url: `https://${name}.example/mcp`,
       proxy_resources: true,
       proxy_prompts: true,
-      proxy_mcp_ui: true,
+      proxy_apps: true,
     },
     status: {
       healthy: true,
@@ -1399,7 +1399,7 @@ for (const argv of [
     const window = installGatewayDialogDom()
     const existing = gatewayFixture('masked-argv')
     existing.transport = 'stdio'
-    existing.config = { command: 'node', args: argv, proxy_resources: true, proxy_prompts: true, proxy_mcp_ui: true }
+    existing.config = { command: 'node', args: argv, proxy_resources: true, proxy_prompts: true, proxy_apps: true }
     const inputs: Array<CreateGatewayInput | UpdateGatewayInput> = []
     const originalFetch = globalThis.fetch
     globalThis.fetch = (async (_input, init) => gatewayActionResponse(init, {})) as typeof fetch
@@ -1422,7 +1422,7 @@ for (const replacement of ['node --safe', 'node', 'node --safe [REDACTED]']) {
     const window = installGatewayDialogDom()
     const existing = gatewayFixture('masked-replacement')
     existing.transport = 'stdio'
-    existing.config = { command: 'node', args: ['[REDACTED]'], proxy_resources: true, proxy_prompts: true, proxy_mcp_ui: true }
+    existing.config = { command: 'node', args: ['[REDACTED]'], proxy_resources: true, proxy_prompts: true, proxy_apps: true }
     const inputs: Array<CreateGatewayInput | UpdateGatewayInput> = []
     const originalFetch = globalThis.fetch
     globalThis.fetch = (async (_input, init) => gatewayActionResponse(init, {})) as typeof fetch

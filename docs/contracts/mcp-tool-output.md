@@ -199,7 +199,9 @@ adds MCP App metadata.
 ## C5. Upstream (proxied) tools
 
 - An upstream tool's `outputSchema` is relayed as declared (`list_tools_impl`).
-  Labby MUST NOT synthesize, widen, or narrow it.
+  Labby MUST NOT synthesize, widen, or narrow it. Exception: a schema whose top-level `type`
+  is not `"object"` violates MCP and is dropped, because strict clients reject the whole
+  `tools/list` over it.
 - A **successful** relayed result's `structuredContent` MUST reach the downstream client
   byte-identically.
 - **Error results are explicitly excluded** from that guarantee:

@@ -380,6 +380,10 @@ pub struct UpstreamEntry {
     /// MCP App tools depend on their `ui://` resources being readable through the
     /// gateway, so top-level UI tool promotion also uses this flag.
     pub proxy_resources: bool,
+    /// Whether this upstream's MCP App widgets are trusted for downstream
+    /// proxying (`proxy_apps`). Gates `ui://` listing, reads, and app-tool
+    /// promotion; ordinary resources only need `proxy_resources`.
+    pub proxy_apps: bool,
     /// Last successfully discovered upstream prompt count.
     pub prompt_count: usize,
     /// Last successfully discovered upstream resource count.

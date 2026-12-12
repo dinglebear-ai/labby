@@ -40,6 +40,7 @@
     "@codemirror/view": "^6.38.6",
     "@hookform/resolvers": "^5.9.2",
     "@lezer/highlight": "1.2.3",
+    "@lobehub/icons-static-svg": "1.107.0",
     "@radix-ui/react-accordion": "1.2.12",
     "@radix-ui/react-alert-dialog": "1.1.15",
     "@radix-ui/react-aspect-ratio": "1.1.8",

@@ -506,10 +506,23 @@ impl LabMcpServer {
         } else {
             None
         };
+        let sole_trusted_app_upstream =
+            if widget_resolved && let Some(manager) = &self.gateway_manager {
+                manager
+                    .sole_trusted_app_upstream(self.route_scope.allowed_upstreams())
+                    .await
+            } else {
+                None
+            };
         let confirm_resolved = raw_resolved.as_ref().is_some_and(|resolved| {
-            resolved.as_ref().is_ok_and(|(_, tool, _)| {
+            resolved.as_ref().is_ok_and(|(upstream, tool, _)| {
                 tool.destructive
-                    && !(widget_resolved && super::call_tool::upstream_tool_is_app_only(&tool.tool))
+                    && !(widget_resolved
+                        && super::call_tool::app_only_confirmation_exempt(
+                            upstream,
+                            &tool.tool,
+                            sole_trusted_app_upstream.as_deref(),
+                        ))
             })
         });
         let pre_resolved_safety = raw_resolved

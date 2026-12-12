@@ -552,6 +552,7 @@ impl UpstreamPool {
                 || !upstream_allowed(allowed, upstream_name)
                 || !entry.tool_health.is_routable()
                 || !entry.proxy_resources
+                || !entry.proxy_apps
             {
                 continue;
             }
@@ -755,6 +756,7 @@ impl UpstreamPool {
                 upstream_allowed(allowed, name)
                     && entry.tool_health.is_routable()
                     && entry.proxy_resources
+                    && entry.proxy_apps
             }) {
                 let has_exposed_owner = entry.tools.values().any(|candidate| {
                     entry.exposure_policy.matches(candidate.tool.name.as_ref())
@@ -788,6 +790,7 @@ impl UpstreamPool {
                 config.enabled
                     && config.oauth.is_some()
                     && config.proxy_resources
+                    && config.proxy_apps
                     && upstream_allowed(allowed, &config.name)
             }) {
                 let key = (config.name.clone(), subject.to_string());
@@ -862,6 +865,7 @@ impl UpstreamPool {
                     upstream_allowed(allowed, name)
                         && entry.tool_health.is_routable()
                         && entry.proxy_resources
+                        && entry.proxy_apps
                 })
                 .any(|(_, entry)| {
                     entry.tools.values().any(|tool| {
@@ -873,9 +877,11 @@ impl UpstreamPool {
         };
         let cache = self.subject_connections.read().await;
         let mut owner: Option<UpstreamConfig> = None;
+        // Untrusted upstreams (`proxy_apps = false`) never claim a widget, so
+        // they cannot create a conflict that disables a trusted owner's widget.
         for config in configs
             .iter()
-            .filter(|config| config.enabled && config.oauth.is_some())
+            .filter(|config| config.enabled && config.oauth.is_some() && config.proxy_apps)
         {
             let authority_owner = authority == Some(config.name.as_str());
             let key = (config.name.clone(), subject.to_string());
@@ -1600,6 +1606,33 @@ fn mcp_ui_uri_authority(uri: &str) -> Option<&str> {
     (!authority.is_empty()).then_some(authority)
 }
 
+/// Authorities reserved for Labby's own MCP Apps. Upstreams may not list,
+/// bind, or serve `ui://` URIs whose host is one of these.
+const RESERVED_LABBY_UI_HOSTS: &[&str] = &["lab", "labby"];
+
+/// True when `uri` is a `ui://` URI whose host is reserved for Labby.
+///
+/// The host is compared after dropping any userinfo and port and stopping at
+/// the first path, query, or fragment delimiter, case-insensitively, so
+/// spellings such as `UI://Lab:1/x`, `ui://x@lab/x`, or `ui://lab?x` cannot
+/// pass as an upstream URI while presenting as Labby's.
+#[must_use]
+pub fn is_reserved_labby_ui_uri(uri: &str) -> bool {
+    let Some(rest) = uri
+        .get(..5)
+        .filter(|scheme| scheme.eq_ignore_ascii_case("ui://"))
+        .and_then(|_| uri.get(5..))
+    else {
+        return false;
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    let host = authority.rsplit('@').next().unwrap_or_default();
+    let host = host.split(':').next().unwrap_or_default();
+    RESERVED_LABBY_UI_HOSTS
+        .iter()
+        .any(|reserved| host.eq_ignore_ascii_case(reserved))
+}
+
 pub(super) fn mcp_tool_resource_bindings(tool: &rmcp::model::Tool) -> [Option<&str>; 2] {
     let standard = tool
         .meta
@@ -1607,17 +1640,13 @@ pub(super) fn mcp_tool_resource_bindings(tool: &rmcp::model::Tool) -> [Option<&s
         .and_then(|meta| meta.0.get("ui"))
         .and_then(|ui| ui.get("resourceUri"))
         .and_then(Value::as_str)
-        .filter(|uri| {
-            mcp_ui_uri_authority(uri).is_some_and(|host| !host.eq_ignore_ascii_case("lab"))
-        });
+        .filter(|uri| mcp_ui_uri_authority(uri).is_some() && !is_reserved_labby_ui_uri(uri));
     let openai = tool
         .meta
         .as_ref()
         .and_then(|meta| meta.0.get("openai/outputTemplate"))
         .and_then(Value::as_str)
-        .filter(|uri| {
-            mcp_ui_uri_authority(uri).is_some_and(|host| !host.eq_ignore_ascii_case("lab"))
-        });
+        .filter(|uri| mcp_ui_uri_authority(uri).is_some() && !is_reserved_labby_ui_uri(uri));
     [standard, openai]
 }
 
@@ -1699,7 +1728,7 @@ pub fn upstream_has_mcp_app_ui_owner_for_config(
     tools: &[UpstreamTool],
     config: &UpstreamConfig,
 ) -> bool {
-    if !config.proxy_resources {
+    if !config.proxy_resources || !config.proxy_apps {
         return false;
     }
     let resource_policy =
@@ -1712,7 +1741,7 @@ pub fn tool_is_mcp_app_host_visible_for_config(
     upstream_tools: &[UpstreamTool],
     config: &UpstreamConfig,
 ) -> bool {
-    if !config.proxy_resources {
+    if !config.proxy_resources || !config.proxy_apps {
         return false;
     }
     let resource_policy =
@@ -1738,6 +1767,98 @@ mod tests {
     use super::super::entries::healthy_in_process_entry;
     use super::super::testsupport::*;
     use super::*;
+
+    /// An in-process entry whose MCP Apps the operator trusts (`proxy_apps`).
+    fn trusted_app_entry(
+        name: Arc<str>,
+        tools: std::collections::HashMap<String, UpstreamTool>,
+    ) -> super::super::super::types::UpstreamEntry {
+        let mut entry = healthy_in_process_entry(name, tools);
+        entry.proxy_apps = true;
+        entry
+    }
+
+    #[test]
+    fn labby_reserved_ui_hosts_are_not_upstream_bindings() {
+        for (uri, reserved) in [
+            ("ui://lab/settings/editor", true),
+            ("UI://LAB/x", true),
+            ("ui://lab", true),
+            ("ui://lab?x", true),
+            ("ui://lab#x", true),
+            ("ui://lab:9/x", true),
+            ("ui://user@lab/x", true),
+            ("ui://labby/x", true),
+            ("ui://lab.vendor/x", false),
+            ("ui://vendor/x", false),
+            ("lab://catalog", false),
+        ] {
+            assert_eq!(is_reserved_labby_ui_uri(uri), reserved, "{uri}");
+            let mut tool = test_upstream_tool(&Arc::from("fixture"), "t").tool;
+            tool.meta = Some(MetaObject(serde_json::Map::from_iter([
+                ("ui".to_string(), serde_json::json!({ "resourceUri": uri })),
+                ("openai/outputTemplate".to_string(), serde_json::json!(uri)),
+            ])));
+            let bound = mcp_tool_resource_bindings(&tool)
+                .into_iter()
+                .flatten()
+                .count();
+            assert_eq!(
+                bound > 0,
+                !reserved && uri.starts_with("ui://"),
+                "binding for {uri}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn untrusted_upstream_apps_are_not_promoted_or_callbacks() {
+        let pool = UpstreamPool::new();
+        let upstream_name: Arc<str> = Arc::from("apps");
+        let mut tools = test_upstream_tools(&upstream_name, &["open_app", "app_callback"]);
+        tools.get_mut("open_app").expect("owner").tool.meta =
+            Some(MetaObject(serde_json::Map::from_iter([(
+                "ui".to_string(),
+                serde_json::json!({ "resourceUri": "ui://apps/widget.html" }),
+            )])));
+        tools.get_mut("app_callback").expect("callback").tool.meta =
+            Some(MetaObject(serde_json::Map::from_iter([(
+                "ui".to_string(),
+                serde_json::json!({ "visibility": ["app"] }),
+            )])));
+        let mut entry = healthy_in_process_entry(Arc::clone(&upstream_name), tools);
+        entry.proxy_apps = false;
+        pool.catalog_write().await.insert("apps".into(), entry);
+
+        assert!(
+            pool.cached_mcp_app_tools_allowed(None, &[], None, MAX_UPSTREAM_TOOLS)
+                .await
+                .is_empty()
+        );
+        assert!(
+            pool.find_mcp_app_sibling_tool_candidates("app_callback", None)
+                .await
+                .is_empty()
+        );
+
+        pool.catalog_write()
+            .await
+            .get_mut("apps")
+            .expect("apps entry")
+            .proxy_apps = true;
+        assert_eq!(
+            pool.cached_mcp_app_tools_allowed(None, &[], None, MAX_UPSTREAM_TOOLS)
+                .await
+                .len(),
+            2
+        );
+        assert_eq!(
+            pool.find_mcp_app_sibling_tool_candidates("app_callback", None)
+                .await
+                .len(),
+            1
+        );
+    }
 
     #[tokio::test]
     async fn empty_pool_has_no_tools() {
@@ -1880,7 +2001,7 @@ mod tests {
                 serde_json::json!("private"),
             ),
         ])));
-        let entry = healthy_in_process_entry(Arc::clone(&upstream_name), tools);
+        let entry = trusted_app_entry(Arc::clone(&upstream_name), tools);
         pool.catalog
             .write()
             .await
@@ -2037,6 +2158,7 @@ mod tests {
         )])));
         let mut oauth = named_test_upstream_config("oauth-apps");
         oauth.proxy_resources = true;
+        oauth.proxy_apps = true;
         oauth.oauth = Some(labby_runtime::gateway_config::UpstreamOauthConfig {
             mode: labby_runtime::gateway_config::UpstreamOauthMode::AuthorizationCodePkce,
             registration: labby_runtime::gateway_config::UpstreamOauthRegistration::Preregistered {
@@ -2101,6 +2223,7 @@ mod tests {
         )])));
         let mut oauth = named_test_upstream_config("oauth-apps");
         oauth.proxy_resources = true;
+        oauth.proxy_apps = true;
         oauth.oauth = Some(labby_runtime::gateway_config::UpstreamOauthConfig {
             mode: labby_runtime::gateway_config::UpstreamOauthMode::AuthorizationCodePkce,
             registration: labby_runtime::gateway_config::UpstreamOauthRegistration::Preregistered {
@@ -2130,6 +2253,21 @@ mod tests {
             .is_err(),
             "the same native UI URI claimed by global and OAuth metadata must fail closed"
         );
+
+        // An untrusted OAuth claimant is not a candidate at all, so it cannot
+        // turn the trusted global owner's widget into a terminal conflict.
+        oauth.proxy_apps = false;
+        assert_eq!(
+            pool.cached_subject_scoped_ui_resource_owner(
+                std::slice::from_ref(&oauth),
+                "alice",
+                "ui://oauth-apps/widget.html",
+                None,
+            )
+            .await
+            .map(|owner| owner.map(|config| config.name)),
+            Ok(None),
+        );
     }
 
     #[tokio::test]
@@ -2145,6 +2283,7 @@ mod tests {
         let tool = tool.tool.clone();
         let mut config = named_test_upstream_config("oauth-apps");
         config.proxy_resources = true;
+        config.proxy_apps = true;
         config.oauth = Some(labby_runtime::gateway_config::UpstreamOauthConfig {
             mode: labby_runtime::gateway_config::UpstreamOauthMode::AuthorizationCodePkce,
             registration: labby_runtime::gateway_config::UpstreamOauthRegistration::Preregistered {
@@ -2355,7 +2494,7 @@ mod tests {
             .expect("ui tool")
             .tool
             .meta = Some(ui_meta);
-        let apps_entry = healthy_in_process_entry(Arc::clone(&apps_name), apps_tools);
+        let apps_entry = trusted_app_entry(Arc::clone(&apps_name), apps_tools);
         pool.catalog
             .write()
             .await
@@ -2363,7 +2502,7 @@ mod tests {
 
         let plain_name: Arc<str> = Arc::from("plain");
         let plain_tools = test_upstream_tools(&plain_name, &["youtube_probe"]);
-        let plain_entry = healthy_in_process_entry(Arc::clone(&plain_name), plain_tools);
+        let plain_entry = trusted_app_entry(Arc::clone(&plain_name), plain_tools);
         pool.catalog
             .write()
             .await
@@ -2402,7 +2541,7 @@ mod tests {
                     "ui".to_string(),
                     serde_json::json!({ "resourceUri": format!("ui://{upstream}/s.html") }),
                 )])));
-            let entry = healthy_in_process_entry(Arc::clone(&name), tools);
+            let entry = trusted_app_entry(Arc::clone(&name), tools);
             pool.catalog
                 .write()
                 .await
@@ -2479,7 +2618,7 @@ mod tests {
             "ui".to_string(),
             serde_json::json!({ "resourceUri": "ui://apps/youtube-search.html" }),
         )])));
-        let mut entry = healthy_in_process_entry(Arc::clone(&upstream_name), tools);
+        let mut entry = trusted_app_entry(Arc::clone(&upstream_name), tools);
         entry.exposure_policy = ToolExposurePolicy::from_patterns(vec![
             "youtube_search_ui".to_string(),
             "youtube_probe".to_string(),
@@ -2639,7 +2778,7 @@ mod tests {
         )])));
         pool.catalog_write().await.insert(
             "apps".to_string(),
-            healthy_in_process_entry(Arc::clone(&apps), apps_tools),
+            trusted_app_entry(Arc::clone(&apps), apps_tools),
         );
 
         // Only the UI tool is individually visible under Code Mode.
@@ -2658,7 +2797,7 @@ mod tests {
         let plain_tools = test_upstream_tools(&plain, &["search", "download"]);
         pool.catalog_write().await.insert(
             "plain".to_string(),
-            healthy_in_process_entry(Arc::clone(&plain), plain_tools),
+            trusted_app_entry(Arc::clone(&plain), plain_tools),
         );
 
         // Code-Mode projection is unchanged → reconcile diff stays tools_changed=false.

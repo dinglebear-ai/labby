@@ -10,7 +10,7 @@ import { Button } from '@/components/ui/button'
 import { Progress } from '@/components/ui/progress'
 import { SettingsCard } from './SettingsChrome'
 
-const TASKS: Record<ReadinessCheckName, { label: string; description: string; href: string }> = {
+export const FIRST_USE_TASKS: Record<ReadinessCheckName, { label: string; description: string; href: string }> = {
   gateway_authenticated: { label: 'Labby is running and authenticated', description: 'This server accepted your current identity and found your active Labby account.', href: '/settings/doctor/' },
   agent_provider: { label: 'Connect your Agent provider', description: 'Test the provider from the Labby server and retrieve its available models. Saving a credential alone leaves this step pending.', href: '/settings/agents/' },
   agent_run: { label: 'Create and test your starter Agent', description: 'Run an Agent using your connected provider and confirm it returns a response. This test may incur your provider’s usage charges.', href: '/agents/' },
@@ -78,12 +78,12 @@ export function FirstUseReadiness(): React.ReactElement {
         <Button data-visible-label className="self-start sm:self-auto" size="sm" variant="outline" disabled={loading || saving || session.status !== 'authenticated'} onClick={() => setRefresh((value) => value + 1)}><RefreshCw className="size-3.5" aria-hidden="true" />Refresh checks</Button>
       </div>
       <Progress value={completed / READINESS_CHECKS.length * 100} aria-label="Verified setup checks" aria-valuetext={`${completed} of ${READINESS_CHECKS.length} checks verified`} className="h-1.5" />
-      {nextCheck && !loading && <Link href={TASKS[nextCheck].href} className="flex items-center justify-between gap-3 rounded-lg bg-aurora-control-surface px-4 py-3 text-sm text-aurora-text-primary hover:bg-aurora-hover-bg focus-visible:outline-2 focus-visible:outline-aurora-accent-primary"><span><span className="mb-1 block text-xs text-aurora-text-muted">Next step</span><span className="font-medium">{TASKS[nextCheck].label}</span></span><ArrowRight className="size-4 shrink-0 text-aurora-accent-strong" aria-hidden="true" /></Link>}
+      {nextCheck && !loading && <Link href={FIRST_USE_TASKS[nextCheck].href} className="flex items-center justify-between gap-3 rounded-lg bg-aurora-control-surface px-4 py-3 text-sm text-aurora-text-primary hover:bg-aurora-hover-bg focus-visible:outline-2 focus-visible:outline-aurora-accent-primary"><span><span className="mb-1 block text-xs text-aurora-text-muted">Next step</span><span className="font-medium">{FIRST_USE_TASKS[nextCheck].label}</span></span><ArrowRight className="size-4 shrink-0 text-aurora-accent-strong" aria-hidden="true" /></Link>}
       {error && <p className="text-sm text-aurora-error" role="alert">{error}</p>}
     </div>
     <ol className="m-0 list-none p-0">
       {READINESS_CHECKS.map((name, index) => {
-        const task = TASKS[name]
+        const task = FIRST_USE_TASKS[name]
         const evidence = state?.checks.find((item) => item.check === name)
         const verified = evidence?.status === 'verified'
         const status = loading ? 'Checking' : evidence?.status === 'deferred' ? 'Deferred' : evidence?.status === 'needs_recheck' ? 'Check again' : verified ? 'Verified' : state ? 'Pending' : 'Unverified'

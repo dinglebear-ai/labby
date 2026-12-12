@@ -2,48 +2,55 @@
 set -euo pipefail
 
 repo_root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
+
+# Opt-in live smoke test (no installation, no credentials, no release artifacts).
+# Keep separate from deterministic fixtures so GitHub outages do not break CI.
+if [ "${1:-}" = --live-release-discovery ]; then
+    python3 - "$repo_root/scripts/install.sh" <<'PYTHON'
+import os, pathlib, re, subprocess, sys, tempfile
+
+source = pathlib.Path(sys.argv[1]).read_text()
+def function(name):
+    start = source.index("\n" + name + "() {") + 1
+    return source[start:source.index("\n}", start) + 2]
+
+start = source.index("\nensure_discovery_parser() {") + 1
+end = source.index("\n}", source.index("\nlatest_release_with_asset() {")) + 2
+script = "\n".join([
+    'say() { printf "%s\\n" "$*" >&2; }',
+    'fail() { say "$*"; exit 1; }',
+    function("sha256_check"),
+    source[start:end],
+    'REPO=dinglebear-ai/labby',
+    'CHANNEL=stable',
+    'latest_release_with_asset lab-aarch64-apple-darwin.tar.gz "$1"',
+])
+with tempfile.TemporaryDirectory() as tmp:
+    env = dict(os.environ, GH_TOKEN="invalid", GITHUB_TOKEN="invalid")
+    result = subprocess.run(
+        ["/bin/sh", "-c", script, "smoke", tmp], env=env,
+        text=True, stdout=subprocess.PIPE, check=True, timeout=230,
+    )
+    tag = result.stdout.strip()
+    if not re.fullmatch(r"v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)", tag):
+        raise SystemExit("live release discovery returned no canonical stable tag")
+    print("Anonymous live release discovery:", tag)
+PYTHON
+    exit
+fi
+
 test_root=$(mktemp -d)
-# Exercise the real gh embedded jq evaluator against a task-local HTTP fixture.
-LABBY_TEST_REAL_GH=$(command -v gh)
-export LABBY_TEST_REAL_GH
+# Exercise the real JSON parser against deterministic curl fixtures.
+LABBY_TEST_REAL_JQ=$(command -v jq)
+export LABBY_TEST_REAL_JQ
 LABBY_TEST_PYTHON=$(command -v python3)
 export LABBY_TEST_PYTHON
-export LABBY_TEST_ROOT=$test_root
-cat >"$test_root/fixture-server.py" <<'PYTHON'
-import http.server, pathlib, sys
-root = pathlib.Path(sys.argv[1])
-class Handler(http.server.BaseHTTPRequestHandler):
-    def do_GET(self):
-        name = self.path.split("?", 1)[0].lstrip("/")
-        path = root / name
-        if not path.is_file():
-            self.send_error(404); return
-        self.send_response(200); self.end_headers(); self.wfile.write(path.read_bytes())
-    def log_message(self, *args): pass
-server = http.server.HTTPServer(("127.0.0.1", 0), Handler)
-(root / "port").write_text(str(server.server_port))
-server.serve_forever()
-PYTHON
-"$LABBY_TEST_PYTHON" "$test_root/fixture-server.py" "$test_root" >"$test_root/fixture-server.log" 2>&1 &
-fixture_server=$!
-trap 'rc=$?; kill "$fixture_server" 2>/dev/null || true; wait "$fixture_server" 2>/dev/null || true; if [ "$rc" -ne 0 ]; then cat "$test_root/fixture-server.log" >&2; tail -n 20 "$test_root"/verifier-*/err 2>/dev/null || true; fi; rm -rf "$test_root"' EXIT
-# A cold Python on hosted macOS can take longer than two seconds to import the
-# HTTP server. Fail at readiness, rather than exporting an empty port and masking
-# the error until release discovery. Keep startup bounded and detect early exit.
-for _ in $(seq 1 400); do
-    [ ! -s "$test_root/port" ] || break
-    if ! kill -0 "$fixture_server" 2>/dev/null; then
-        echo "FAIL: installer HTTP fixture exited before readiness" >&2
-        exit 1
-    fi
-    sleep 0.05
-done
-if [ ! -s "$test_root/port" ]; then
-    echo "FAIL: installer HTTP fixture did not become ready within 20 seconds" >&2
-    exit 1
-fi
-LABBY_TEST_HTTP_PORT=$(cat "$test_root/port")
-export LABBY_TEST_HTTP_PORT
+cleanup_tests() {
+    local rc=$?
+    if [ "$rc" -ne 0 ]; then tail -n 20 "$test_root"/verifier-*/err 2>/dev/null || true; fi
+    rm -rf "$test_root"
+}
+trap cleanup_tests EXIT
 
 fail() {
     echo "FAIL: $*" >&2
@@ -79,6 +86,7 @@ make_release() {
 make_fake_tools() {
     local bin=$1 fixtures=$2
     mkdir -p "$bin"
+    ln -sf "$LABBY_TEST_REAL_JQ" "$bin/jq"
     cat >"$bin/uname" <<'EOF'
 #!/bin/sh
 case "${1:-}" in
@@ -92,10 +100,13 @@ EOF
 out=
 url=
 write_status=
+first_argument=${1:-}
+request_auth=0
 while [ "$#" -gt 0 ]; do
     case "$1" in
         -o) out=$2; shift 2 ;;
         -w|--write-out) write_status=1; shift 2 ;;
+        --header|-H) case "$2" in [Aa]uthorization:*) request_auth=1 ;; esac; shift 2 ;;
         -*) shift ;;
         *) url=$1; shift ;;
     esac
@@ -111,7 +122,22 @@ case "$url" in
 esac
 case "$url" in
     */cli/cli/releases/download/v2.102.0/gh_2.102.0_linux_amd64.tar.gz) source_path="$LABBY_TEST_FIXTURES/verifier.tar.gz" ;;
-    */releases\?per_page=20) source_path="$LABBY_TEST_FIXTURES/releases.json" ;;
+    */jqlang/jq/releases/download/jq-1.8.2/jq-linux-amd64) source_path="$LABBY_TEST_FIXTURES/jq" ;;
+    https://api.github.com/repos/*/releases\?per_page=100\&page=*)
+        # Discovery must disable curl configuration and never supply credentials.
+        [ "$first_argument" = -q ] && [ "$request_auth" -eq 0 ] || exit 97
+        if [ -n "${LABBY_TEST_API_HANG:-}" ]; then
+            printf '%s\n' "$$" >"$LABBY_TEST_API_HANG"
+            exec "$LABBY_TEST_PYTHON" -c 'import signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); time.sleep(30)'
+        fi
+        if [ -n "${LABBY_TEST_API_STATUS:-}" ]; then
+            [ -z "$write_status" ] || printf '%s' "$LABBY_TEST_API_STATUS"
+            exit "${LABBY_TEST_API_EXIT:-22}"
+        fi
+        page=${url##*page=}
+        source_path="$LABBY_TEST_FIXTURES/releases.json"
+        if [ "$page" != 1 ]; then source_path="$LABBY_TEST_FIXTURES/releases-$page.json"; fi
+        ;;
     */releases/download/*)
         suffix=${url#*/releases/download/}
         source_path="$LABBY_TEST_FIXTURES/releases/$suffix"
@@ -129,26 +155,7 @@ case "$*" in
   "--version") echo "gh version 2.102.0"; exit 0 ;;
   "attestation verify "*) exit 0 ;;
   "auth status --hostname github.com") exit 0 ;;
-  "api "*)
-    if [ -n "${LABBY_TEST_API_HANG:-}" ]; then
-      printf '%s\n' "$$" >"$LABBY_TEST_API_HANG"
-      exec "$LABBY_TEST_PYTHON" -c 'import signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); time.sleep(30)'
-    fi
-    query=
-    page=1
-    while [ "$#" -gt 0 ]; do
-      case "$1" in
-        --jq) query=$2; shift 2 ;;
-        *page=*) page=${1##*page=}; shift ;;
-        *) shift ;;
-      esac
-    done
-    fixture="$LABBY_TEST_FIXTURES/releases.json"
-    if [ "$page" != 1 ]; then fixture="$LABBY_TEST_FIXTURES/releases-$page.json"; fi
-    relative=${fixture#"$LABBY_TEST_ROOT/"}
-    GH_TOKEN=fixture GH_CONFIG_DIR="$LABBY_TEST_ROOT/gh-config" "$LABBY_TEST_REAL_GH" api \
-      "http://127.0.0.1:$LABBY_TEST_HTTP_PORT/$relative" --jq "$query"
-    exit $? ;;
+  "api "*) exit 97 ;; # Public discovery must never invoke gh api.
   *) exit 64 ;;
 esac
 EOF
@@ -259,7 +266,7 @@ test_root_installer_is_self_contained_when_piped_from_arbitrary_cwd() {
 # installer would find next and then fail one probe later with a different
 # message than the missing-tool one this case verifies.
 make_path_without_gh() {
-    local sysbin=$1 dir entry
+    local sysbin=$1 dir
     mkdir -p "$sysbin"
     for name in awk basename cat chmod cp curl date dirname env find grep gzip head id install kill ln mkdir mktemp mv ps readlink rm sed shasum sha256sum sleep sort stat sync tail tar tr uname unzip wc; do
         for dir in /usr/bin /bin /usr/sbin /sbin; do
@@ -713,10 +720,8 @@ run_installer() {
     shift 3
     env -i \
         HOME="$home" \
-        LABBY_TEST_REAL_GH="$LABBY_TEST_REAL_GH" \
+        LABBY_TEST_REAL_JQ="$LABBY_TEST_REAL_JQ" \
         LABBY_TEST_PYTHON="$LABBY_TEST_PYTHON" \
-        LABBY_TEST_ROOT="$LABBY_TEST_ROOT" \
-        LABBY_TEST_HTTP_PORT="$LABBY_TEST_HTTP_PORT" \
         PATH="$fake_bin:/usr/bin:/bin:/usr/sbin:/sbin" \
         LABBY_TEST_FIXTURES="$fixtures" \
         LABBY_INSTALL_DIR="$home/bin" \
@@ -840,6 +845,66 @@ test_expected_installation_guard() {
     [ "$(cat "$home/bin/.labby-update-channel")" = dev ] || fail "matching guard failed to publish new marker"
 }
 
+test_anonymous_discovery_fails_closed_and_ignores_tokens() {
+    local case_root="$test_root/anonymous-discovery"
+    local fixtures="$case_root/fixtures" fake_bin="$case_root/bin" home="$case_root/home" pair
+    mkdir -p "$fixtures" "$home"
+    make_release "$fixtures" v1.0.0 release-v1
+    make_fake_tools "$fake_bin" "$fixtures"
+    printf '%s\n' '[{"tag_name":"v1.0.0","draft":false,"prerelease":false,"assets":[{"name":"lab-x86_64-unknown-linux-gnu.tar.gz"}]}]' >"$fixtures/releases.json"
+    # Even an invalid inherited credential must not affect public metadata.
+    run_installer "$home" "$fixtures" "$fake_bin" GH_TOKEN=invalid GITHUB_TOKEN=invalid \
+        LABBY_TEST_GH_LOG="$case_root/gh.log" >"$case_root/out" 2>"$case_root/err"
+    [ "$("$home/bin/labby")" = release-v1 ] || fail "anonymous discovery failed with inherited token"
+    ! grep -q '^api ' "$case_root/gh.log" || fail "discovery invoked authenticated gh API"
+    cp "$home/bin/.labby-install/receipt" "$case_root/receipt.before"
+    for pair in 401:22 403:22 429:22 500:22 302:0; do
+        if run_installer "$home" "$fixtures" "$fake_bin" \
+            LABBY_TEST_API_STATUS="${pair%:*}" LABBY_TEST_API_EXIT="${pair#*:}" \
+            >"$case_root/out" 2>"$case_root/err"; then
+            fail "release discovery accepted HTTP $pair"
+        fi
+        cmp "$case_root/receipt.before" "$home/bin/.labby-install/receipt" || fail "API failure changed receipt"
+    done
+    for payload in '{"message":"rate limited"}' '[broken' '[] []' ''; do
+        printf '%s' "$payload" >"$fixtures/releases.json"
+        if run_installer "$home" "$fixtures" "$fake_bin" >"$case_root/out" 2>"$case_root/err"; then
+            fail "malformed release catalog accepted"
+        fi
+        cmp "$case_root/receipt.before" "$home/bin/.labby-install/receipt" || fail "bad catalog changed receipt"
+    done
+}
+
+test_pinned_jq_bootstrap_and_checksum() {
+    local case_root="$test_root/jq-bootstrap"
+    local fixtures="$case_root/fixtures" fake_bin="$case_root/bin" home="$case_root/home" sysbin="$case_root/sysbin" digest
+    mkdir -p "$fixtures" "$home"
+    make_release "$fixtures" v1.0.0 release-v1
+    make_fake_tools "$fake_bin" "$fixtures"
+    rm "$fake_bin/jq"
+    make_path_without_gh "$sysbin"
+    printf '%s\n' '[{"tag_name":"v1.0.0","draft":false,"prerelease":false,"assets":[{"name":"lab-x86_64-unknown-linux-gnu.tar.gz"}]}]' >"$fixtures/releases.json"
+    cat >"$fixtures/jq" <<'EOF'
+#!/bin/sh
+: >"$HOME/jq-executed"
+exec "$LABBY_TEST_REAL_JQ" "$@"
+EOF
+    digest=$(shasum -a 256 "$fixtures/jq" | awk '{print $1}')
+    local fixture_installer="$case_root/install.sh"
+    sed "s/b1c22172dd303f3be49e935aa56aa48a8b7a46e0bc838b4997d3bb451495870f/$digest/g" "$repo_root/scripts/install.sh" >"$fixture_installer"
+    run_installer "$home" "$fixtures" "$fake_bin" PATH="$fake_bin:$sysbin" >"$case_root/out" 2>"$case_root/err"
+    [ -e "$home/jq-executed" ] || fail "verified parser was not executed"
+    [ "$("$home/bin/labby")" = release-v1 ] || fail "verified parser bootstrap did not install"
+    rm "$home/jq-executed"
+    printf 'corruption' >>"$fixtures/jq"
+    if run_installer "$home" "$fixtures" "$fake_bin" PATH="$fake_bin:$sysbin" >"$case_root/out" 2>"$case_root/err"; then
+        fail "corrupt parser accepted"
+    fi
+    assert_contains "$case_root/err" "Pinned jq checksum FAILED"
+    [ ! -e "$home/jq-executed" ] || fail "corrupt parser executed"
+    [ "$("$home/bin/labby")" = release-v1 ] || fail "corrupt parser altered installation"
+}
+
 test_release_discovery_timeout() {
     local case_root="$test_root/api-timeout"
     local fixtures="$case_root/fixtures" fake_bin="$case_root/bin" home="$case_root/home"
@@ -866,12 +931,12 @@ import os, pathlib, signal, subprocess, sys
 source = pathlib.Path(sys.argv[1]).read_text()
 root = pathlib.Path(sys.argv[2]) / "api-cancellation"
 root.mkdir()
-api = root / "gh"
+api = root / "curl"
 api.write_text("#!/usr/bin/env python3\nimport os, pathlib, signal, time\nsignal.signal(signal.SIGTERM, signal.SIG_IGN)\npathlib.Path(__file__).with_suffix('.pid').write_text(str(os.getpid()))\nos.kill(os.getppid(), signal.SIGTERM)\ntime.sleep(30)\n")
 api.chmod(0o755)
 function = source[source.index("fetch_release_page() ("):source.index("\nlatest_release_with_asset()")]
 script = root / "request.sh"
-script.write_text(function + '\nGH_VERIFIER="$1"\ndiscovery_dir="$2"\nREPO=fixture/labby\ndiscovery_page=1\ndiscovery_query=.\nfetch_release_page\n')
+script.write_text(function + '\nPATH="$2:$PATH"\ndiscovery_dir="$2"\nREPO=fixture/labby\ndiscovery_page=1\ndiscovery_query=.\nfetch_release_page\n')
 process = subprocess.Popen(["/bin/sh", str(script), str(api), str(root)], start_new_session=True, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
 try:
     try:
@@ -1349,6 +1414,8 @@ test_checksum_mismatch_fails_closed_and_preserves_prior_binary
 test_latest_selects_newest_release_with_platform_asset
 test_release_channels
 test_expected_installation_guard
+test_anonymous_discovery_fails_closed_and_ignores_tokens
+test_pinned_jq_bootstrap_and_checksum
 test_release_discovery_timeout
 test_release_discovery_cancellation
 test_receipt_and_offline_rollback_restore_exact_prior_binary
