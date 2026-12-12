@@ -4,7 +4,7 @@ use crate::upstream::manager::CredentialSaveFence;
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use jsonwebtoken::{Algorithm, EncodingKey, Header, encode};
 use rsa::{
-    RsaPrivateKey,
+    PrivateKey,
     pkcs8::EncodePrivateKey,
     rand_core::{TryCryptoRng, TryRng, UnwrapErr},
     traits::PublicKeyParts,
@@ -44,9 +44,9 @@ async fn database() -> (tempfile::TempDir, SqliteStore) {
     (root, store)
 }
 
-fn key() -> &'static RsaPrivateKey {
-    static KEY: OnceLock<RsaPrivateKey> = OnceLock::new();
-    KEY.get_or_init(|| RsaPrivateKey::new(&mut UnwrapErr(FixtureRng), 2048).unwrap())
+fn key() -> &'static PrivateKey {
+    static KEY: OnceLock<PrivateKey> = OnceLock::new();
+    KEY.get_or_init(|| PrivateKey::new(&mut UnwrapErr(FixtureRng), 2048).unwrap())
 }
 
 fn callback_credentials(subject: &str, verified: bool) -> StoredCredentials {
