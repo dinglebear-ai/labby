@@ -1,2 +1,2 @@
-import { AgentsPage } from '@/components/depot/depot-workspace-pages'
-export default function Page() { return <AgentsPage /> }
+import { SessionsPage } from '@/components/orbit/pages/workspace/sessions-page'
+export default function Page() { return <SessionsPage /> }

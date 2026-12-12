@@ -239,7 +239,7 @@ Aurora is built on deep blue-black surfaces, cool cyan interaction color, and mu
 ### Dark foundation
 
 - **Page (`page-bg`, #07131C):** deepest working canvas. It should visually recede behind every operator surface.
-- **Navigation (`nav-bg`, #07111A):** slightly distinct shell tone for persistent navigation.
+- **Navigation (`nav-bg`, #07111A):** slightly distinct shell tone for chrome that is not glass, such as menus anchored to the dock or top chrome.
 - **Medium panel (`panel-medium`, #102330):** normal cards, support panels, and standard grouped content.
 - **Strong panel (`panel-strong`, #13293A):** primary panels, inspectors, dialogs, and featured working surfaces.
 - **Control (`control-surface`, #0C1A24):** inputs, filter rails, toolbars, compact controls, and inset utility surfaces.
@@ -319,6 +319,18 @@ Aurora uses a compact operator layout rather than spacious marketing composition
 
 The shell owns the global content measure and page padding. Product pages should not declare a second max-width or duplicate shell padding. Within a page, use a simple vertical frame with a 16px default gap and the spacing scale from frontmatter.
 
+### Orbit shell
+
+The console shell is Orbit: floating chrome and a bottom dock over an animated backdrop, with every page in one glass sheet.
+
+- **Top chrome:** the brand mark (wordmark and realm badge) on the left, the command pill centred (440×46, `--radius-1`), and status, notifications, workspace and account on the right.
+- **Dock:** centred 24px above the bottom, `--radius-2`, 44px buttons. It holds the five spaces — Home, Gateway, Catalog, Workspace, Observe, bound to ⌘/Ctrl+1–5 — then Logs, Settings and Shortcuts. Only the active space shows its label.
+- **Sheet:** top 84px, bottom 96px, 24px from each side, `--radius-3`. Its header carries the space, the space's page pills, and the AppHeader breadcrumb and action slots; its body is the single scroll container and `main` landmark. While Phoenix is docked on the right, the sheet's right edge moves to `calc(min(420px, 36vw) + 24px)`.
+- **Home map:** on desktop, for admins, Home opens with the sheet closed over a live map. Gateway mode shows clients, the gateway core and servers; fleet mode (`?map=fleet`) shows devices (network origins), agents (client identities) and servers. A server's orbit radius encodes latency (150px at 30ms to 360px at 2s, 372px when offline) and its orb size encodes traffic. Selecting a node opens the floating inspector on the right.
+- **Mobile (≤900px):** the dock becomes a full-width bottom bar of icons, the sheet fills between the chrome and the dock, and no map is mounted.
+
+Glass (`.orbit-glass`) belongs to this shell chrome — dock, command pill, sheet and inspector. It is not a card treatment; content inside the sheet keeps the panel tokens.
+
 ### Spacing rhythm
 
 The core spacing steps are 4, 8, 10, 12, 16, 20, and 24 pixels. They cover micro alignment through section separation. Repeated values outside this scale should become a deliberate token rather than recurring arbitrary CSS.
@@ -381,7 +393,7 @@ Light mode softens the shadows to cool gray, lower-opacity values while keeping 
 
 Active controls may use a restrained cyan outer glow. Do not use large ambient glows, glossy sheen, frosted-glass blur as a default card treatment, or heavy gradient fills for ordinary controls.
 
-Layering order for application overlays is: sidebar/navigation, popovers, modal/sheet surfaces, then toast/urgent non-blocking feedback. Do not solve layering with page-local `z-[999]` values.
+Layering order is: backdrop, map, page sheet (10), inspector (`--z-sidebar`), chrome and dock (`--z-popover`), modal surfaces such as the palette and dialogs (`--z-modal`), then toast/urgent non-blocking feedback (`--z-toast`). Do not solve layering with page-local `z-[999]` values.
 
 Motion is functional and short. Use approximately 100ms for immediate state, 160ms for hover/color, 240ms for popovers or expand/collapse, and 360ms only for larger panel transitions. Reduced-motion preferences must collapse these durations and disable shimmer or transform-heavy effects.
 

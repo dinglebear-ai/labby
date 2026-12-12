@@ -1,2 +1,3 @@
-import { CreatePage } from '@/components/depot/depot-workspace-pages'
-export default function Page() { return <CreatePage /> }
+import { CatalogCreatePage } from '@/components/orbit/pages/catalog/create-page'
+
+export default function Page() { return <CatalogCreatePage /> }

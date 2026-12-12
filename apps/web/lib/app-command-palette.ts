@@ -3,383 +3,93 @@ import { parseStdioCommandLine } from '@/lib/stdio-command'
 import { describeGatewayOperationalState } from '@/lib/gateway-operational-state'
 import type { CreateGatewayInput } from '@/lib/types/gateway'
 
-export type AppCommandKind = 'destination' | 'action'
+// ── Result list (Orbit prototype `paletteItems`) ─────────────────────────────
 
-export type AppCommandGroupKey = 'best-match' | 'actions' | 'destinations'
+/** The prototype's groups, in the order the palette lists them. */
+export const PALETTE_GROUPS = ['Servers', 'Devices', 'Actions', 'Tools', 'Catalog', 'Commands', 'Go to'] as const
 
-export type AppCommandIconKey =
-  | 'docs'
-  | 'gateway'
-  | 'overview'
-  | 'settings'
-  | 'snippets'
-  | 'usage'
+export type PaletteGroup = (typeof PALETTE_GROUPS)[number]
 
-export type AppCommandItem = {
+/** Without a query, each group shows at most this many rows. */
+export const PALETTE_GROUP_CAP = 4
+
+/** The whole list is capped, as in the prototype. */
+export const PALETTE_RESULT_LIMIT = 40
+
+/** The minimum every row carries; the palette attaches what it runs. */
+export type PaletteEntry = {
   id: string
-  kind: AppCommandKind
-  title: string
-  description: string
-  keywords: string[]
-  group: AppCommandGroupKey
-  icon: AppCommandIconKey
-  href: string
-  actionHint: string
-  priority: number
-}
-
-export type AppCommandGroup = {
-  key: AppCommandGroupKey
+  group: PaletteGroup
   label: string
-  items: AppCommandItem[]
+  meta: string
+  /** Extra text the query also matches (descriptions, endpoints, tool names). */
+  keywords?: readonly string[]
 }
 
-export type AppCommandState = {
-  items: AppCommandItem[]
-  groups: AppCommandGroup[]
-  activeItemId: string | null
-}
+/** The label on the input's right edge. */
+export type PaletteScope = 'Everything' | 'Actions'
 
-const GROUP_LABELS: Record<AppCommandGroupKey, string> = {
-  'best-match': 'Best match',
-  actions: 'Actions',
-  destinations: 'Destinations',
-}
-
-export const appCommandItems: AppCommandItem[] = [
-  {
-    id: 'destination-overview',
-    kind: 'destination',
-    title: 'Overview',
-    description: 'Open the Labby dashboard with server health, activity, and quick actions.',
-    keywords: ['home', 'dashboard', 'overview', 'summary'],
-    group: 'destinations',
-    icon: 'overview',
-    href: '/',
-    actionHint: 'Open',
-    priority: 100,
-  },
-  {
-    id: 'destination-gateways',
-    kind: 'destination',
-    title: 'Gateway',
-    description: 'Open the gateway that hosts upstream servers, policies, and runtime exposure.',
-    keywords: ['server', 'servers', 'gateway', 'gateways', 'routes', 'upstream', 'policy'],
-    group: 'destinations',
-    icon: 'gateway',
-    href: '/gateways',
-    actionHint: 'Open',
-    priority: 98,
-  },
-  {
-    id: 'destination-snippets',
-    kind: 'destination',
-    title: 'Snippets',
-    description: 'Open executable Code Mode snippets with typed inputs, validation, and smoke checks.',
-    keywords: ['snippets', 'snippet', 'code mode', 'workflow', 'workflows', 'execute', 'validate', 'test'],
-    group: 'destinations',
-    icon: 'snippets',
-    href: '/snippets',
-    actionHint: 'Open',
-    priority: 87,
-  },
-  {
-    id: 'destination-usage',
-    kind: 'destination',
-    title: 'Usage',
-    description: 'Open the gateway usage explorer with tool-call volume, tokens, and per-tool detail.',
-    keywords: ['usage', 'telemetry', 'metrics', 'tool calls', 'tokens', 'analytics'],
-    group: 'destinations',
-    icon: 'usage',
-    href: '/usage',
-    actionHint: 'Open',
-    priority: 86,
-  },
-  {
-    id: 'destination-settings',
-    kind: 'destination',
-    title: 'Settings',
-    description: 'Review auth mode, environment configuration, and control-plane defaults.',
-    keywords: ['settings', 'config', 'configuration', 'auth', 'preferences'],
-    group: 'destinations',
-    icon: 'settings',
-    href: '/settings',
-    actionHint: 'Open',
-    priority: 80,
-  },
-  {
-    id: 'destination-docs',
-    kind: 'destination',
-    title: 'Documentation',
-    description: 'Read Labby docs, setup guidance, conventions, and operator references.',
-    keywords: ['docs', 'documentation', 'help', 'reference', 'guide'],
-    group: 'destinations',
-    icon: 'docs',
-    href: '/docs',
-    actionHint: 'Open',
-    priority: 78,
-  },
-  {
-    id: 'action-review-gateways',
-    kind: 'action',
-    title: 'Review gateway',
-    description: 'Inspect gateway-hosted servers, upstreams, and exposure state.',
-    keywords: ['review', 'server', 'servers', 'gateway', 'gateways', 'health', 'runtime'],
-    group: 'actions',
-    icon: 'gateway',
-    href: '/gateways',
-    actionHint: 'Run',
-    priority: 87,
-  },
-]
-
-function normalize(value: string): string {
-  return value.trim().toLowerCase()
-}
-
-function scoreItem(item: AppCommandItem, query: string): { baseScore: number; totalScore: number } {
-  if (!query) {
-    return { baseScore: 0, totalScore: item.priority }
-  }
-
-  const normalizedTitle = item.title.toLowerCase()
-  const normalizedDescription = item.description.toLowerCase()
-  let baseScore = 0
-  let matched = false
-
-  if (normalizedTitle === query) {
-    baseScore += 220
-    matched = true
-  }
-  if (normalizedTitle.startsWith(query)) {
-    baseScore += 130
-    matched = true
-  }
-  if (normalizedTitle.includes(query)) {
-    baseScore += 80
-    matched = true
-  }
-  if (normalizedDescription.includes(query)) {
-    baseScore += 20
-    matched = true
-  }
-
-  for (const keyword of item.keywords) {
-    const normalizedKeyword = keyword.toLowerCase()
-    if (normalizedKeyword === query) {
-      baseScore += 100
-      matched = true
-    } else if (normalizedKeyword.startsWith(query)) {
-      baseScore += 58
-      matched = true
-    } else if (normalizedKeyword.includes(query)) {
-      baseScore += 32
-      matched = true
-    }
-  }
-
-  if (!matched) return { baseScore: 0, totalScore: 0 }
-
-  let totalScore = baseScore + item.priority
-  if (item.kind === 'destination') totalScore += 6
-  if (item.kind === 'action') totalScore += 3
-
-  return { baseScore, totalScore }
-}
-
-function filterItems(query: string, items: AppCommandItem[]): AppCommandItem[] {
-  const normalizedQuery = normalize(query)
-  if (!normalizedQuery) {
-    return [...items].sort((a, b) => b.priority - a.priority)
-  }
-
-  return [...items]
-    .map((item) => ({ item, ...scoreItem(item, normalizedQuery) }))
-    .filter(({ baseScore }) => baseScore > 40)
-    .sort((a, b) => b.totalScore - a.totalScore)
-    .map(({ item }) => item)
-}
-
-export function buildAppCommandState(
-  query: string,
-  items: AppCommandItem[] = appCommandItems,
-): AppCommandState {
-  const ranked = filterItems(query, items)
-  if (!ranked.length) {
-    return {
-      items: [],
-      groups: [],
-      activeItemId: null,
-    }
-  }
-
-  const [bestMatch, ...rest] = ranked
-  const grouped = new Map<AppCommandGroupKey, AppCommandItem[]>([
-    ['best-match', [bestMatch]],
-    ['actions', []],
-    ['destinations', []],
-  ])
-
-  for (const item of rest) {
-    grouped.get(item.group)?.push(item)
-  }
-
-  const groups = [...grouped.entries()]
-    .filter(([, groupItems]) => groupItems.length > 0)
-    .map(([key, groupItems]) => ({
-      key,
-      label: GROUP_LABELS[key],
-      items: groupItems,
-    }))
-
-  return {
-    items: ranked,
-    groups,
-    activeItemId: bestMatch.id,
-  }
-}
-
-export function findAppCommandItemById(
-  itemId: string | null,
-  items: AppCommandItem[],
-): AppCommandItem | null {
-  if (!itemId) return null
-  return items.find((item) => item.id === itemId) ?? null
-}
-
-// ── Catalog browse helpers (pure — no React/SWR imports) ─────────────────────
-
-export type CatalogBrowseItem = {
-  kind: 'catalog-service' | 'catalog-action'
-  id: string
-  /** Display name: service name or dotted action name. */
-  title: string
-  description: string
-  /** Service name (both service and action items carry this). */
-  service: string
-  /** Action name for `catalog-action` items; empty for `catalog-service`. */
-  actionName: string
-  /** True when the action is destructive (only set for `catalog-action`). */
-  destructive: boolean
-}
-
-/**
- * Transform a flat list of CatalogService entries into CatalogBrowseItems.
- * Returns service-level items for the root browse page.
- * Pure function — safe to call from node:test context.
- */
-export function buildCatalogServiceItems(
-  services: ReadonlyArray<{ name: string; description: string }>,
-): CatalogBrowseItem[] {
-  return services.map((svc) => ({
-    kind: 'catalog-service' as const,
-    id: `catalog-svc:${svc.name}`,
-    title: svc.name,
-    description: svc.description,
-    service: svc.name,
-    actionName: '',
-    destructive: false,
-  }))
-}
-
-/**
- * Transform a service's actions into CatalogBrowseItems for the action page.
- * Pure function — safe to call from node:test context.
- */
-export function buildCatalogActionItems(
-  service: string,
-  actions: ReadonlyArray<{ action: string; description: string; destructive: boolean }>,
-): CatalogBrowseItem[] {
-  return actions.map((a) => ({
-    kind: 'catalog-action' as const,
-    id: `catalog-act:${service}:${a.action}`,
-    title: a.action,
-    description: a.description,
-    service,
-    actionName: a.action,
-    destructive: a.destructive,
-  }))
-}
-
-// ── Scoped-prefix parsing (mock parity: `>` actions · `#` servers · `/` pages) ─
-
-export type PaletteScope = 'actions' | 'servers' | 'pages'
-
-export type PaletteScopeState = {
-  /** Active scope, or null when the query carries no recognised prefix. */
-  scope: PaletteScope | null
-  /** The query with the scope prefix stripped and trimmed. */
-  query: string
-}
-
-const SCOPE_PREFIXES: Record<string, PaletteScope> = {
-  '>': 'actions',
-  '#': 'servers',
-  '/': 'pages',
-}
-
-/**
- * Hint rendered in the counts strip. The mock also advertises `@ sessions`;
- * this console has no agent-session surface, so that scope is omitted.
- */
-export const PALETTE_SCOPE_HINT = '> actions · # servers · / pages'
-
-export const PALETTE_SCOPE_LABELS: Record<PaletteScope, string> = {
-  actions: 'Actions only',
-  servers: 'Servers only',
-  pages: 'Pages only',
-}
-
-/** Split a raw palette query into its scope prefix and the residual query. */
-export function parsePaletteScope(raw: string): PaletteScopeState {
+/** A leading `>` narrows the palette to Actions and Commands. */
+export function parsePaletteQuery(raw: string): { scope: PaletteScope; query: string } {
   const trimmed = raw.trim()
-  const scope = SCOPE_PREFIXES[trimmed.charAt(0)] ?? null
-  return {
-    scope,
-    query: (scope ? trimmed.slice(1) : trimmed).trim(),
+  if (trimmed.startsWith('>')) return { scope: 'Actions', query: trimmed.slice(1).trim().toLowerCase() }
+  return { scope: 'Everything', query: trimmed.toLowerCase() }
+}
+
+/**
+ * Filter, order and cap the palette's rows. A query matches the label, the
+ * meta line or a keyword; with no query each group keeps its first four rows.
+ */
+export function buildPaletteList<T extends PaletteEntry>(items: readonly T[], raw: string): { scope: PaletteScope; items: T[] } {
+  const { scope, query } = parsePaletteQuery(raw)
+  const order = (item: T) => PALETTE_GROUPS.indexOf(item.group)
+  let list = [...items].sort((a, b) => order(a) - order(b))
+  if (scope === 'Actions') list = list.filter((item) => item.group === 'Actions' || item.group === 'Commands')
+  if (query) {
+    list = list.filter((item) =>
+      [item.label, item.meta, ...(item.keywords ?? [])].some((field) => field.toLowerCase().includes(query)),
+    )
+  } else {
+    const seen = new Map<PaletteGroup, number>()
+    list = list.filter((item) => {
+      const count = (seen.get(item.group) ?? 0) + 1
+      seen.set(item.group, count)
+      return count <= PALETTE_GROUP_CAP
+    })
   }
-}
-
-/** True when `kind` should be rendered under the active scope. */
-export function paletteScopeShows(scope: PaletteScope | null, kind: PaletteScope): boolean {
-  return scope === null || scope === kind
-}
-
-// ── Counts strip + footer label ───────────────────────────────────────────────
-
-export type PaletteCountsInput = {
-  servers: number
-  actions: number
-  pages: number
-  alerts: number
-}
-
-export type PaletteCount = { key: string; value: number }
-
-/** Counts shown in the palette meta strip. Zero-valued buckets are dropped. */
-export function buildPaletteCounts(input: PaletteCountsInput): PaletteCount[] {
-  return (
-    [
-      { key: 'Servers', value: input.servers },
-      { key: 'Actions', value: input.actions },
-      { key: 'Pages', value: input.pages },
-      { key: 'Alerts', value: input.alerts },
-    ] as PaletteCount[]
-  ).filter((count) => count.value > 0)
+  return { scope, items: list.slice(0, PALETTE_RESULT_LIMIT) }
 }
 
 function plural(count: number, one: string, many: string): string {
   return `${count} ${count === 1 ? one : many}`
 }
 
-/** Footer summary line, e.g. `5 servers · 2 actions match`. */
-export function buildPaletteFooterLabel(input: PaletteCountsInput): string {
-  const parts: string[] = []
-  if (input.servers) parts.push(plural(input.servers, 'server', 'servers'))
-  if (input.actions) parts.push(plural(input.actions, 'action', 'actions'))
-  if (input.pages) parts.push(plural(input.pages, 'page', 'pages'))
-  return parts.length ? `${parts.join(' · ')} match` : 'No matches'
+/** Footer count, e.g. `320 actions · 21 services`, from the live action catalog. */
+export function paletteCatalogSummary(services: ReadonlyArray<{ actions: readonly unknown[] }>): string {
+  const actions = services.reduce((sum, service) => sum + service.actions.length, 0)
+  return `${plural(actions, 'action', 'actions')} · ${plural(services.length, 'service', 'services')}`
 }
+
+/** Go-to meta line: the page's space and its dock shortcut. */
+export function paletteSpaceMeta(space: { label: string; key: string }): string {
+  return /^[1-9]$/.test(space.key) ? `${space.label} · ⌘${space.key}` : space.label
+}
+
+/**
+ * What a destructive action's typed confirmation asks for: the first required
+ * parameter's value (the server name for `gateway.remove`), as the prototype
+ * confirms against the action's subject. Falls back to the action name.
+ */
+export function paletteConfirmPhrase(
+  action: { action: string; params: ReadonlyArray<{ name: string; required: boolean }> },
+  params: Record<string, unknown>,
+): string {
+  const first = action.params.find((param) => param.required)
+  const value = first ? params[first.name] : undefined
+  return typeof value === 'string' && value.trim() ? value.trim() : action.action
+}
+
+export type PaletteCount = { key: string; value: number }
 
 // ── Gateway connection status (mock parity: the per-service detail header) ────
 
@@ -432,101 +142,6 @@ export function describeGatewayConnection(gateway: GatewayConnectionInput): Gate
   return { label: 'healthy', tone: 'success' }
 }
 
-// ── Server filters (mock parity: the palette's filter panel) ─────────────────
-
-export type PaletteStatusFilter = 'healthy' | 'disconnected' | 'enabled' | 'disabled'
-export type PaletteTransportFilter = 'stdio' | 'http'
-
-export type PaletteServerFilters = {
-  status: PaletteStatusFilter[]
-  transport: PaletteTransportFilter[]
-}
-
-export const EMPTY_PALETTE_FILTERS: PaletteServerFilters = { status: [], transport: [] }
-
-export const PALETTE_STATUS_FILTERS: Array<{ value: PaletteStatusFilter; label: string }> = [
-  { value: 'healthy', label: 'Healthy' },
-  { value: 'disconnected', label: 'Disconnected' },
-  { value: 'enabled', label: 'Enabled' },
-  { value: 'disabled', label: 'Disabled' },
-]
-
-/**
- * The mock also offers a `Source` group (Gateway / Registry). This console has
- * no equivalent taxonomy on `Gateway.source`, so that group is omitted.
- */
-export const PALETTE_TRANSPORT_FILTERS: Array<{ value: PaletteTransportFilter; label: string }> = [
-  { value: 'stdio', label: 'stdio' },
-  { value: 'http', label: 'HTTP' },
-]
-
-export type PaletteFilterableGateway = GatewayConnectionInput & { transport: string }
-
-function matchesStatusFilter(
-  gateway: PaletteFilterableGateway,
-  value: PaletteStatusFilter,
-): boolean {
-  switch (value) {
-    case 'healthy':
-      return describeGatewayConnection(gateway).tone === 'success'
-    case 'disconnected':
-      return describeGatewayOperationalState(gateway).kind === 'disconnected'
-    case 'enabled':
-      return gateway.enabled !== false
-    case 'disabled':
-      return gateway.enabled === false
-  }
-}
-
-/** OR within a filter group, AND across groups — the mock's behaviour. */
-export function gatewayMatchesPaletteFilters(
-  gateway: PaletteFilterableGateway,
-  filters: PaletteServerFilters,
-): boolean {
-  if (filters.status.length && !filters.status.some((v) => matchesStatusFilter(gateway, v))) {
-    return false
-  }
-  if (
-    filters.transport.length &&
-    !filters.transport.some((v) => gateway.transport === v || (v === 'http' && gateway.transport === 'in_process'))
-  ) {
-    return false
-  }
-  return true
-}
-
-/** Count of gateways a given pill would match, shown beside the pill label. */
-export function countPaletteFilterMatches(
-  gateways: ReadonlyArray<PaletteFilterableGateway>,
-  group: 'status' | 'transport',
-  value: string,
-): number {
-  return gateways.filter((gateway) =>
-    group === 'status'
-      ? matchesStatusFilter(gateway, value as PaletteStatusFilter)
-      : gatewayMatchesPaletteFilters(gateway, {
-          status: [],
-          transport: [value as PaletteTransportFilter],
-        }),
-  ).length
-}
-
-export function paletteFiltersActive(filters: PaletteServerFilters): boolean {
-  return filters.status.length > 0 || filters.transport.length > 0
-}
-
-/** Toggle a value inside one filter group, returning a new filters object. */
-export function togglePaletteFilter(
-  filters: PaletteServerFilters,
-  group: 'status' | 'transport',
-  value: string,
-): PaletteServerFilters {
-  const current = filters[group] as string[]
-  const next = current.includes(value)
-    ? current.filter((entry) => entry !== value)
-    : [...current, value]
-  return { ...filters, [group]: next } as PaletteServerFilters
-}
 
 // ── Inline "Add Server" flow (mock parity: the palette's add-server sheet) ────
 
@@ -623,33 +238,4 @@ function hostnameOf(url: string): string {
   } catch {
     return url
   }
-}
-
-export type PaletteAlert = {
-  id: string
-  gatewayId: string
-  label: string
-  tone: PaletteTone
-}
-
-/**
- * Derive the "Needs Attention" rows from shared gateway operational state.
- * Disabled and transient discovery states are excluded; disconnected, degraded,
- * warning, and stale-runtime states are eligible. The section is capped at three rows.
- */
-export function buildGatewayAlerts(
-  gateways: ReadonlyArray<GatewayConnectionInput & { id: string; name: string }>,
-  limit = 3,
-): PaletteAlert[] {
-  return gateways
-    .filter((gateway) => gateway.enabled !== false)
-    .map((gateway) => ({ gateway, connection: describeGatewayConnection(gateway) }))
-    .filter(({ connection }) => connection.tone === 'error' || connection.tone === 'warn')
-    .slice(0, limit)
-    .map(({ gateway, connection }) => ({
-      id: `alert-${gateway.id}`,
-      gatewayId: gateway.id,
-      label: `${gateway.name} ${connection.label}`,
-      tone: connection.tone,
-    }))
 }

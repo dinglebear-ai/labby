@@ -732,6 +732,20 @@ fn build_registry(apply_runtime_conditions: bool) -> ToolRegistry {
         });
     }
 
+    #[cfg(feature = "skills")]
+    {
+        let meta = crate::dispatch::skill_sources::META;
+        reg.register(RegisteredService {
+            name: meta.name,
+            description: meta.description,
+            category: category_slug(meta.category),
+            kind: registered_service_kind(meta.name, meta.category),
+            status: "available",
+            actions: crate::dispatch::skill_sources::ACTIONS,
+            dispatch: dispatch_fn!(crate::dispatch::skill_sources::dispatch),
+        });
+    }
+
     #[cfg(feature = "lab-admin")]
     if !apply_runtime_conditions || lab_admin_enabled() {
         reg.register(RegisteredService {
@@ -1105,6 +1119,8 @@ mod tests {
             s.insert("snippets");
             #[cfg(feature = "skills")]
             s.extend(["artifacts", "bundles", "jobs", "sources", "uploads"]);
+            #[cfg(feature = "skills")]
+            s.insert(crate::dispatch::skill_sources::META.name);
             s.insert(crate::dispatch::doctor::META.name); // always-on
             s.insert(crate::dispatch::server_logs::META.name); // always-on
             s.insert(crate::dispatch::setup::META.name); // always-on

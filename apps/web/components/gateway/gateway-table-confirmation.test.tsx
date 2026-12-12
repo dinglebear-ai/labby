@@ -251,6 +251,14 @@ test('gateway table asks before removing a persisted server', async () => {
   assert.ok(dialog)
   const confirmButton = [...dialog.querySelectorAll('button')]
     .find((button) => button.textContent?.trim() === 'Remove server')
+  // Removal is irreversible for a console-added server: the button waits for the typed name.
+  assert.equal(confirmButton?.disabled, true)
+  const phrase = dialog.querySelector<HTMLInputElement>(`input[aria-label="Type ${gateway.name} to confirm"]`)
+  assert.ok(phrase)
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value')!.set!.call(phrase, gateway.name)
+    phrase.dispatchEvent(new window.Event('input', { bubbles: true }))
+  })
   click(confirmButton ?? null)
 
   assert.equal(deleteCalls, 1)

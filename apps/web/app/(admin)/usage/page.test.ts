@@ -2,47 +2,39 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 
-const source = readFileSync(new URL('./page.tsx', import.meta.url), 'utf8')
+const route = readFileSync(new URL('./page.tsx', import.meta.url), 'utf8')
+const source = readFileSync(new URL('../../../components/orbit/pages/observe/activity-page.tsx', import.meta.url), 'utf8')
 
-test('Activity reference composition places explanation and complete-window status in the hero', () => {
-  const explanation = 'Every retained upstream call in the selected slice.'
-  assert.equal(source.split(explanation).length - 1, 1)
-  assert.match(source, /breadcrumbs=\{\[\{ label: 'Activity' \}\]\}/)
-  assert.match(source, /complete-window analytics/)
-  assert.match(source, /style=\{\{ gap: 14 \}\}/)
-  assert.match(source, /title="Usage Explorer"\s+description="Every retained upstream call/)
-  assert.match(source, /aria-label="Search upstream calls"/)
+test('the /usage route renders the Orbit Activity page inside Suspense for search params', () => {
+  assert.match(route, /<Suspense fallback=\{null\}>\s*<ActivityPage \/>\s*<\/Suspense>/)
+})
+
+test('Activity follows the prototype head, tool table columns and Export action', () => {
+  assert.match(source, /eyebrow="Observe"\s+title="Activity"\s+sub="Calls, latency, tokens and outcomes by server, tool, caller, scope and IP\."/)
+  assert.match(source, />Export<\/OrbitButton>/)
+  for (const label of ['Tool', 'Server', 'Calls', 'Avg', 'Share']) assert.match(source, new RegExp(`label: '${label}'`))
+  assert.doesNotMatch(source, /ConsoleHero|observe-tiles/)
+  assert.match(source, /onOpen=\{\(row\) => \{ setTool\(row\.name\); resetPaging\(\) \}\}/)
+})
+
+test('Activity keeps drill-downs, URL-scoped filters, call inspector and bounded cursor pagination', () => {
+  assert.match(source, /<b>Metric drill-down:<\/b>/)
+  assert.match(source, /if \(focus\) next\.set\('focus', focus\)/)
+  assert.match(source, /if \(focusPercentile\) next\.set\('percentile', focusPercentile\)/)
+  assert.match(source, /if \(outcome !== ALL\) next\.set\('outcome', outcome\)/)
+  assert.match(source, /router\.replace\(query \? `\/usage\/\?\$\{query\}` : '\/usage\/', \{ scroll: false \}\)/)
+  assert.match(source, /placeholder="Search upstream calls"/)
   assert.match(source, /aria-label="Server"/)
-  assert.match(source, /aria-label="Outcome"/)
-})
-
-test('Activity dense desktop table retains mobile cards, Surface, and a call inspector', () => {
-  assert.match(source, /aurora-scrollbar hidden overflow-x-auto md:block/)
-  assert.match(source, /Table data-density="default"/)
-  assert.match(source, /bodyStyle=\{\{ padding: 0, gap: 0 \}\}/)
-  assert.match(source, /data-activity-filters="1"/)
-  assert.match(source, /const activityGridColumns = \[/)
-  assert.match(source, /showSurfaces \? '70px' : null/)
-  assert.match(source, /gridTemplateColumns: activityGridColumns/)
-  assert.match(source, /height: 28,/)
-  assert.match(source, /minHeight: 44,/)
-  assert.match(source, /<UsageCallCards calls=\{data\?\.calls\}/)
-  assert.match(source, /\{showSurfaces \? <TableHead className="w-\[70px\]">Surface<\/TableHead> : null\}/)
-  assert.match(source, /\{showSurfaces \? <TableCell><SurfaceTag surface=\{call\.surface\} \/><\/TableCell> : null\}/)
-  // The visible label is the relative time, so the accessible name must contain it (WCAG 2.5.3).
-  assert.match(source, /aria-label=\{`Inspect call \$\{\[call\.tool, call\.action\]\.filter\(Boolean\)\.join\('\.'\)\} from \$\{formatRelativeTime\(call\.ts\)\}`\}/)
-  assert.match(source, /<UsageCallDetail/)
-  assert.match(source, /setSelectedCall\(call\)/)
-  assert.match(source, /showTokens \? <TableHead/)
-  assert.match(source, /<TableHead>Scope<\/TableHead>/)
-  assert.match(source, /call\.subject_scoped \? 'OAuth subject' : 'Shared'/)
-  assert.doesNotMatch(source, /<TableHead>Agent<\/TableHead>/)
+  assert.match(source, /\{ id: 'failed', label: 'Failed' \}/)
   assert.match(source, /<SelectValue placeholder="Caller"/)
-})
-
-test('Activity presentation keeps URL-scoped filters and bounded cursor pagination', () => {
   assert.match(source, /const PAGE_SIZE = 50/)
   assert.match(source, /limit: PAGE_SIZE,\s+cursor,/)
-  assert.match(source, /router\.replace\(query \? `\/usage\/\?\$\{query\}` : '\/usage\/', \{ scroll: false \}\)/)
   assert.match(source, /disabled=\{!data\?\.next_cursor\}/)
+  assert.match(source, /<UsageCallCards calls=\{data\?\.calls\}/)
+  assert.match(source, /<UsageCallDetail/)
+  assert.match(source, /onOpen=\{\(call\) => setSelectedCall\(call\)\}/)
+  assert.match(source, /rowLabel=\{\(call\) => `Inspect call \$\{callTarget\(call\)\} from \$\{formatRelativeTime\(call\.ts\)\}`\}/)
+  assert.match(source, /call\.subject_scoped \? 'OAuth subject' : 'Shared'/)
+  assert.match(source, /showSurfaces \? \[\{ id: 'surface'/)
+  assert.match(source, /showTokens \? \[\{ id: 'tokens'/)
 })

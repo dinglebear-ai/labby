@@ -1,2 +1,2 @@
-import { DevContainersPage } from '@/components/depot/depot-workspace-pages'
+import { DevContainersPage } from '@/components/orbit/pages/workspace/dev-containers-page'
 export default function Page() { return <DevContainersPage /> }

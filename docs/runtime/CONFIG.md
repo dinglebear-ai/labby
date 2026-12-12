@@ -174,11 +174,48 @@ environment is an external override and stays authoritative until restart.
 - `[public_urls]`: canonical external URLs.
 - `[[artifacts.sources]]`: server-owned exact Artifact acquisition
   connections used by durable Skill Library imports.
+- `[[skills.sources]]`: git repositories whose skills Labby serves and keeps
+  in sync. See [Git skill sources](#git-skill-sources).
 - `[phoenix]`: enablement, provider selection, and launch preferences for the
   Phoenix assistant.
 
 Top-level gateway timeouts, import mode, tombstones, pending imports, and
 quarantined virtual servers are serialized alongside those sections.
+
+## Git skill sources
+
+Labby can serve skills straight from git repositories and keep them current:
+
+```toml
+[[skills.sources]]
+name = "team"                                   # lowercase letters, digits, '-'
+url = "https://github.com/acme/agent-skills.git"
+ref = "main"          # optional; default: the remote's default branch
+path = "skills"       # optional; default: skills/ when present, else the repo root
+interval_secs = 300   # optional; default 300, minimum 30
+```
+
+The daemon fetches each source with the host's `git` (shallow, no tags, no
+submodules) into `$LABBY_HOME/skill-sources/<name>/` and serves every
+directory under `path` that holds a `SKILL.md`, with the same loader, limits,
+and publication as `$LABBY_HOME/skills`. A new commit is published without a
+restart and reaches clients as `notifications/resources/list_changed`; skills
+removed upstream disappear. Skills from git sources share the `skill://labby/`
+namespace: a skill in `$LABBY_HOME/skills` wins a name collision, then
+sources in the order they are listed.
+
+Credentials come from the host's git setup, such as a credential helper or SSH
+agent; never put a token in `url`. Git never prompts, runs no hooks, and may not
+use the `ext::` remote helper. A failed fetch logs a warning and keeps the last
+fetched commit live, and a restart serves the cached commit before the first
+fetch, so a git host outage never removes skills. Saved edits to
+`[[skills.sources]]` apply without a restart: added sources start syncing and
+removed ones stop being served and lose their cache.
+
+Admins can also manage sources through the `skill_sources` service (MCP tool,
+`POST /v1/skill_sources`): `skill_sources.list` reports each source's commit,
+skills, and last sync result; `skill_sources.sync` fetches now;
+`skill_sources.add` and `skill_sources.remove` edit `config.toml` in place.
 
 ## Notification settings
 

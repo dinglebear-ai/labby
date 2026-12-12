@@ -21,6 +21,7 @@ This directory documents Labby's current first-party product services. The gener
 | `proxy` | [../guides/STDIO_MCP_PROXY.md](../guides/STDIO_MCP_PROXY.md) |
 | `server_logs` | [SERVER_LOGS.md](./SERVER_LOGS.md) |
 | `setup` | [SETUP.md](./SETUP.md) |
+| `skill_sources` | [SKILL_SOURCES.md](./SKILL_SOURCES.md) |
 | `snippets` | [SNIPPETS.md](./SNIPPETS.md) |
 | `stash` | [STASH.md](./STASH.md) |
 

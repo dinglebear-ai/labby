@@ -1596,16 +1596,21 @@ fn codemode_result_value(result: rmcp::model::CallToolResult) -> Result<Value, T
         .unwrap_or_default();
     let payload = result
         .structured_content
-        .unwrap_or_else(|| serde_json::from_str(&text).unwrap_or(Value::String(text)));
+        .unwrap_or_else(|| serde_json::from_str(&text).unwrap_or(Value::String(text.clone())));
     if result.is_error == Some(true) {
         let sdk_kind = payload
             .get("kind")
             .and_then(Value::as_str)
             .unwrap_or("bridge_transport_error")
             .to_string();
+        // Most MCP servers report a failure as plain text content, not a
+        // `{kind, message}` payload; surface that text so the caller can act.
         let message = payload
             .get("message")
             .and_then(Value::as_str)
+            .or_else(|| payload.as_str())
+            .or(Some(text.as_str()))
+            .filter(|message| !message.trim().is_empty())
             .map(labby_runtime::redact::redact_secret_like_segments)
             .unwrap_or_else(|| "remote Code Mode tool returned an error".to_string());
         return Err(ToolError::Sdk { sdk_kind, message });
@@ -2190,6 +2195,79 @@ pub(crate) mod tests {
             error.to_agent_value()["recovery"]["action"],
             "reauthenticate"
         );
+    }
+
+    fn codemode_error_parts(result: rmcp::model::CallToolResult) -> (String, String) {
+        match codemode_result_value(result).expect_err("isError must fail") {
+            ToolError::Sdk { sdk_kind, message } => (sdk_kind, message),
+            other => panic!("unexpected error variant: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn codemode_plain_text_error_surfaces_its_text() {
+        let result = rmcp::model::CallToolResult::error(vec![rmcp::model::ContentBlock::text(
+            "start refused: needs a ready image",
+        )]);
+
+        assert_eq!(
+            codemode_error_parts(result),
+            (
+                "bridge_transport_error".to_string(),
+                "start refused: needs a ready image".to_string()
+            )
+        );
+    }
+
+    #[test]
+    fn codemode_json_text_error_keeps_kind_and_message() {
+        let result = rmcp::model::CallToolResult::error(vec![rmcp::model::ContentBlock::text(
+            json!({ "kind": "auth_failed", "message": "configured token was rejected" })
+                .to_string(),
+        )]);
+
+        assert_eq!(
+            codemode_error_parts(result),
+            (
+                "auth_failed".to_string(),
+                "configured token was rejected".to_string()
+            )
+        );
+    }
+
+    #[test]
+    fn codemode_structured_error_message_is_used() {
+        let result = rmcp::model::CallToolResult::structured_error(json!({
+            "message": "structured failure detail"
+        }));
+
+        assert_eq!(
+            codemode_error_parts(result),
+            (
+                "bridge_transport_error".to_string(),
+                "structured failure detail".to_string()
+            )
+        );
+    }
+
+    #[test]
+    fn codemode_error_without_text_keeps_generic_message() {
+        let result = rmcp::model::CallToolResult::error(vec![]);
+
+        assert_eq!(
+            codemode_error_parts(result).1,
+            "remote Code Mode tool returned an error"
+        );
+    }
+
+    #[test]
+    fn codemode_plain_text_error_redacts_secret_like_segments() {
+        let result = rmcp::model::CallToolResult::error(vec![rmcp::model::ContentBlock::text(
+            "token ghp_fixturefixturefixture was rejected",
+        )]);
+
+        let (_, message) = codemode_error_parts(result);
+        assert_eq!(message, "token [REDACTED] was rejected");
     }
 
     #[test]

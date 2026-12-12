@@ -9,6 +9,7 @@ import {
   MoreHorizontal,
   Plus,
   RefreshCw,
+  ScanSearch,
   Search,
   SlidersHorizontal,
 } from 'lucide-react'
@@ -18,17 +19,12 @@ import { CollectionViewToggle, type CollectionViewMode } from '@/components/cons
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
-import { GatewayFleetMetadata } from './gateway-fleet-metadata'
 import { useGateways, useGatewayMutations } from '@/lib/hooks/use-gateways'
 import { useGatewayProbe } from '@/lib/hooks/use-gateway-probe'
 import type { Gateway, CreateGatewayInput, UpdateGatewayInput, DiscoveredMcpServer, GatewayImportResult } from '@/lib/types/gateway'
 import { fetchGateway } from '@/lib/hooks/use-gateways'
 import { cn, getErrorMessage } from '@/lib/utils'
-import {
-  AURORA_PAGE_FRAME,
-  AURORA_PAGE_SHELL,
-  AURORA_STRONG_PANEL,
-} from '@/components/aurora/tokens'
+import { AURORA_STRONG_PANEL } from '@/components/aurora/tokens'
 import {
   aggregateToolsFromGateways,
   filterGateways,
@@ -44,7 +40,8 @@ import {
 } from './gateway-list-state'
 import { EmptyState } from './empty-state'
 import { GatewayFilters } from './gateway-filters'
-import { GatewayHero } from './gateway-hero'
+import { ServersOrbitTable, type ServerStatusChip } from './servers-orbit-table'
+import { OrbitBanner, OrbitButton, OrbitPageHead, OrbitToolbar } from '@/components/orbit/orbit-page'
 import type { GatewaySaveRollback } from './gateway-form-dialog'
 import { GatewayTable } from './gateway-table'
 import { GatewayTableSkeleton } from './table-skeleton'
@@ -772,7 +769,7 @@ export function GatewayListView({
   const [layout, setLayout] = useState<GatewayLayout>('table')
   const [showToolbar, setShowToolbar] = useState(false)
   useEffect(() => {
-    const revealSearch = () => { setShowToolbar(true); requestAnimationFrame(() => document.querySelector<HTMLInputElement>('input[name="gateways-search"]')?.focus()) }
+    const revealSearch = () => { setShowToolbar(true); requestAnimationFrame(() => document.querySelector<HTMLInputElement>('[data-gateway-page] .orbit-search input')?.focus()) }
     const keydown = (event: KeyboardEvent) => {
       if (event.key === '/' && !(event.target instanceof HTMLElement && (event.target.isContentEditable || /INPUT|TEXTAREA|SELECT/.test(event.target.tagName)))) { event.preventDefault(); revealSearch() }
     }
@@ -798,129 +795,100 @@ export function GatewayListView({
       toast.warning('Gateway layout changed for this session but could not be saved.')
     }
   }
+  const chipLens: Record<ServerStatusChip, GatewayPrimaryLens> = { all: 'configured', connected: 'healthy', degraded: 'attention', offline: 'disconnected' }
+  const activeChip = (Object.keys(chipLens) as ServerStatusChip[]).find((chip) => chipLens[chip] === gatewayFilters.primaryLens) ?? 'all'
+  const degradedCount = summary.serverStates.filter((state) => state.state === 'needs attention').length
+  const downloadSnapshot = () => {
+    const blob = new Blob([JSON.stringify(filteredGateways, null, 2)], { type: 'application/json' })
+    const href = URL.createObjectURL(blob)
+    const anchor = document.createElement('a')
+    anchor.href = href
+    anchor.download = 'labby-gateway-snapshot.json'
+    anchor.click()
+    URL.revokeObjectURL(href)
+  }
   return (
     <>
-      <AppHeader
-        breadcrumbs={[{ label: 'Gateway' }]}
-        actions={
-          <div className="flex items-center gap-2">
-            {showToolsView ? (
-              <Button
-                variant="outline"
-                size="sm"
-                onClick={onBackToGateways}
-                className={cn(
-                  gatewayActionTone(),
-                  'h-10 px-3 text-aurora-text-primary hover:bg-aurora-hover-bg',
-                )}
-              >
-                <ArrowLeft className="mr-1.5 size-4" />
-                Back to servers
-              </Button>
-            ) : null}
-            {!showToolsView ? (
-              <Button
-                variant="outline"
-                size="icon"
-                onClick={() => onPrimaryLensChange('tools')}
-                className={cn(
-                  gatewayActionTone(),
-                  'size-9 lg:hidden hover:bg-aurora-hover-bg hover:text-aurora-text-primary',
-                )}
-                aria-label="Switch to tools view"
-              >
-                <SlidersHorizontal className="size-3.5" />
-              </Button>
-            ) : null}
-          </div>
-        }
-      />
-      <h1 className="sr-only">Servers</h1>
+      <AppHeader breadcrumbs={[{ label: showToolsView ? 'Tools' : 'Servers' }]} />
 
-      <div
-        className={cn(
-          'relative min-h-[calc(100vh-3.5rem)] w-full overflow-hidden bg-aurora-page-bg text-aurora-text-primary',
-          AURORA_PAGE_SHELL,
+      <div className="orbit-page" data-gateway-page>
+        {showToolsView ? (
+          <OrbitPageHead
+            eyebrow="Gateway"
+            title="Tools"
+            sub="Every tool your servers expose, and whether callers can reach it."
+            actions={<OrbitButton icon={<ArrowLeft />} onClick={onBackToGateways}>Back to servers</OrbitButton>}
+          />
+        ) : (
+          <OrbitPageHead
+            eyebrow="Gateway"
+            title="Servers"
+            sub="Upstream MCP servers over HTTP, stdio, Unix socket or OpenAPI. Labby routes every call through them."
+            actions={
+              <>
+                <OrbitButton icon={<ScanSearch />} disabled={isDiscoveringConfigs || isImportingConfigs} onClick={onDiscoverConfigs}>Scan configs</OrbitButton>
+                <OrbitButton icon={<RefreshCw />} aria-label="Reload visible servers" disabled={isReloadingVisible || filteredGateways.length === 0} onClick={() => onReloadVisible(filteredGateways)}>Reload all</OrbitButton>
+                <OrbitButton tone="primary" icon={<Plus />} onClick={onCreate}>Add server</OrbitButton>
+              </>
+            }
+          />
         )}
-      >
-        <div className={cn(AURORA_PAGE_FRAME, 'relative z-10 gap-[30px]')}>
-          <div>
-            {(summary.incompleteCapabilities ?? 0) > 0 ? <p className="text-xs text-aurora-text-muted" role="status">Capability totals are incomplete; some catalogs have not been discovered or need refresh.</p> : null}
-            <GatewayHero
-              totalServers={summary.totalServers}
-              healthy={summary.healthy}
-              enabled={summary.enabled}
-              disconnected={summary.disconnected}
-              discoveredTools={summary.tools}
-              exposedTools={summary.exposedTools}
-              discoveredPrompts={summary.discoveredPrompts}
-              exposedPrompts={summary.exposedPrompts}
-              discoveredResources={summary.discoveredResources}
-              exposedResources={summary.exposedResources}
-              discoveredSkills={summary.discoveredSkills}
-              exposedSkills={summary.exposedSkills}
-              serverStates={summary.serverStates}
-              activeLens={gatewayFilters.primaryLens}
-              toolsViewActive={showToolsView}
-              onLensChange={onPrimaryLensChange}
-              actions={
-                <div className="flex flex-col items-end gap-[9px]">
-                  <div className="flex flex-wrap items-center justify-end gap-2" data-gateway-hero-controls="1">
-                    {!showToolsView ? <CollectionViewToggle value={layout} onChange={selectLayout} ariaLabel="Server view" /> : null}
-                    <div className="inline-flex gap-1">
-                      <Button variant="outline" size="icon" data-visible-label className="size-6 rounded-lg" title="Reload visible servers" aria-label="Reload visible servers" disabled={isReloadingVisible || filteredGateways.length === 0} onClick={() => onReloadVisible(filteredGateways)}><RefreshCw className={cn('size-3', isReloadingVisible && 'animate-spin')} /></Button>
-                      <DropdownMenu>
-                        <DropdownMenuTrigger asChild><Button variant="outline" size="icon" data-visible-label className="size-6 rounded-lg" title="Gateway actions" aria-label="Gateway actions, search and filters"><MoreHorizontal className="size-3" /></Button></DropdownMenuTrigger>
-                        <DropdownMenuContent align="end">
-                          <DropdownMenuItem onClick={onCreate}><Plus className="size-3.5"/>Add server</DropdownMenuItem>
-                          <DropdownMenuItem disabled={isDiscoveringConfigs || isImportingConfigs} onClick={onDiscoverConfigs}><Search className="size-3.5"/>Scan MCP configs</DropdownMenuItem>
-                          <DropdownMenuItem onClick={() => setShowToolbar((value) => !value)}><SlidersHorizontal className="size-3.5"/>{showToolbar ? 'Hide search and filters' : 'Search and filters'}</DropdownMenuItem>
-                          <DropdownMenuSeparator/>
-                          <div className="px-2 py-1.5"><CodeModeHeaderToggle /></div>
-                        </DropdownMenuContent>
-                      </DropdownMenu>
-                      <Button variant="outline" size="icon" data-visible-label className="size-6 rounded-lg" title="Download gateway diagnostics snapshot" aria-label="Download gateway diagnostics snapshot" onClick={() => {
-                        const blob = new Blob([JSON.stringify(filteredGateways, null, 2)], { type: 'application/json' })
-                        const href = URL.createObjectURL(blob)
-                        const anchor = document.createElement('a')
-                        anchor.href = href
-                        anchor.download = 'labby-gateway-snapshot.json'
-                        anchor.click()
-                        URL.revokeObjectURL(href)
-                      }}><Download className="size-3" /></Button>
-                    </div>
-                  </div>
-                  <GatewayFleetMetadata />
-                </div>
-              }
-            />
-          </div>
 
-          <div className="grid gap-4">
-            {showToolbar || activeSearch || mobileSheetOpen ? (
-              <div className="flex min-w-0 flex-col items-stretch gap-2 sm:flex-row sm:items-start">
-                {showToolbar || activeSearch || mobileSheetOpen ? (
-                  <div data-gateway-filters="all-viewports" className="min-w-0 sm:flex-1">
-                    <GatewayFilters
-                      mode={showToolsView ? 'tools' : 'gateways'}
-                      search={activeSearch}
-                      gatewayFilters={{
-                        status: gatewayFilters.status,
-                        source: gatewayFilters.source,
-                        transport: gatewayFilters.transport,
-                      }}
-                      toolFilters={toolFilters}
-                      gatewayOptions={gatewayOptions}
-                      mobileSheetOpen={mobileSheetOpen}
-                      onMobileSheetOpenChange={onMobileSheetOpenChange}
-                      onSearchChange={onSearchChange}
-                      onGatewayFilterToggle={onGatewayFilterToggle}
-                      onToolFilterToggle={onToolFilterToggle}
-                      onExposureChange={onExposureChange}
-                      onClearFilters={onClearFilters}
-                    />
-                  </div>
-                ) : null}
+        {(summary.incompleteCapabilities ?? 0) > 0 ? (
+          <OrbitBanner title="Capability totals are incomplete.">Some catalogs have not been discovered or need a refresh.</OrbitBanner>
+        ) : null}
+
+        {showToolsView ? null : (
+          <OrbitToolbar
+            search={activeSearch}
+            onSearch={onSearchChange}
+            placeholder="Filter servers"
+            chips={[
+              { id: 'all', label: 'All', count: summary.totalServers },
+              { id: 'connected', label: 'Connected', count: summary.healthy },
+              { id: 'degraded', label: 'Degraded', count: degradedCount },
+              { id: 'offline', label: 'Offline', count: summary.disconnected },
+            ]}
+            active={activeChip}
+            onChip={(id) => onPrimaryLensChange(chipLens[id as ServerStatusChip])}
+          >
+            <CollectionViewToggle value={layout} onChange={selectLayout} ariaLabel="Server view" />
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <button type="button" className="orbit-icon-btn" title="Gateway actions" aria-label="Gateway actions, search and filters"><MoreHorizontal size={16} aria-hidden="true" /></button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end">
+                <DropdownMenuItem onClick={() => onPrimaryLensChange('tools')}><SlidersHorizontal className="size-3.5" />Tools inventory</DropdownMenuItem>
+                <DropdownMenuItem onClick={() => setShowToolbar((value) => !value)}><Search className="size-3.5" />{showToolbar ? 'Hide more filters' : 'More filters'}</DropdownMenuItem>
+                <DropdownMenuItem onClick={downloadSnapshot}><Download className="size-3.5" />Download diagnostics snapshot</DropdownMenuItem>
+                <DropdownMenuSeparator />
+                <div className="px-2 py-1.5"><CodeModeHeaderToggle /></div>
+              </DropdownMenuContent>
+            </DropdownMenu>
+          </OrbitToolbar>
+        )}
+
+        <div className="grid gap-4">
+            {showToolsView || showToolbar || mobileSheetOpen ? (
+              <div data-gateway-filters="all-viewports" className="min-w-0">
+                <GatewayFilters
+                  mode={showToolsView ? 'tools' : 'gateways'}
+                  search={activeSearch}
+                  gatewayFilters={{
+                    status: gatewayFilters.status,
+                    source: gatewayFilters.source,
+                    transport: gatewayFilters.transport,
+                  }}
+                  toolFilters={toolFilters}
+                  gatewayOptions={gatewayOptions}
+                  mobileSheetOpen={mobileSheetOpen}
+                  onMobileSheetOpenChange={onMobileSheetOpenChange}
+                  onSearchChange={onSearchChange}
+                  onGatewayFilterToggle={onGatewayFilterToggle}
+                  onToolFilterToggle={onToolFilterToggle}
+                  onExposureChange={onExposureChange}
+                  onClearFilters={onClearFilters}
+                />
               </div>
             ) : null}
 
@@ -971,6 +939,18 @@ export function GatewayListView({
                     description="Try adjusting your filters to find what you're looking for."
                   />
                 )
+              ) : layout === 'table' ? (
+                <ServersOrbitTable
+                  gateways={filteredGateways}
+                  cleanupSummaryByGatewayId={cleanupSummaryByGatewayId}
+                  onEdit={onEdit}
+                  onTest={onTest}
+                  onReload={onReload}
+                  onCleanup={onCleanup}
+                  onClearCleanupHistory={onClearCleanupHistory}
+                  onToggleEnabled={onToggleEnabled}
+                  onDelete={onDelete}
+                />
               ) : (
                   <GatewayTable
                     gateways={filteredGateways}
@@ -989,7 +969,6 @@ export function GatewayListView({
                 />
               )}
             </div>
-          </div>
         </div>
       </div>
     </>

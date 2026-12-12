@@ -34,10 +34,14 @@ async fn clients_reflects_entries_pushed_to_the_wired_registry() {
             connected_at: "2026-01-01T00:00:00Z".to_string(),
             last_seen_at: None,
             observation_count: 1,
+            network_origin: Some("100.64.0.7".to_string()),
+            user_agent: Some("claude-code/2.1".to_string()),
         })
         .await;
 
     let clients = manager.clients().await.expect("clients");
+    assert_eq!(clients[0].network_origin.as_deref(), Some("100.64.0.7"));
+    assert_eq!(clients[0].user_agent.as_deref(), Some("claude-code/2.1"));
     assert_eq!(clients.len(), 1);
     assert_eq!(
         clients[0].authorized_client_id.as_deref(),

@@ -32,7 +32,7 @@ deliberate `node = "lts"` pin documented in the global CLAUDE.md.
   (was 6/8/10), plus `--aurora-accent-pink*`, `--axon-orange*`, tints,
   spacing, motion, z-index, line-heights, and the `--gw*` scrim ramp.
 - Console chrome CSS ported from the mock's inline `<style>`.
-- Shell: `ConsoleSidebar` (224/58px), `ConsoleTopbar`, `ConsoleShell`.
+- Shell: the Orbit dock (`OrbitDock`), glass sheet (`OrbitSheet`), floating `ConsoleTopbar` chrome and `ConsoleShell`; the 224/58px sidebar is retired.
 - `DashboardPanel` rewritten to the mock's card + header-bar chrome.
 - Overview hero and body split; Gateway hero; Snippets hero (`ConsoleHero`).
 

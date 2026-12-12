@@ -65,12 +65,12 @@ function LifecycleRail({ selected, validation, libraryPublished = false }: { sel
   )
 }
 
-export function SkillLibraryPageContent() {
+export function SkillLibraryPageContent({ initialAction }: { initialAction?: 'create' | 'import' } = {}) {
   // Key the project-scoped editor to the session scope (caller, authority,
   // project) so workspace, login, or policy changes cannot leave stale
   // Artifacts or in-flight editor state visible in a new context.
   const scope = useProjectBoundSessionScope()
-  if (scope) return <ProjectScopedSkillLibraryPageContent key={scope} />
+  if (scope) return <ProjectScopedSkillLibraryPageContent key={scope} initialAction={initialAction} />
 
   return (
     <div className="grid gap-4">
@@ -83,7 +83,7 @@ export function SkillLibraryPageContent() {
   )
 }
 
-function ProjectScopedSkillLibraryPageContent() {
+function ProjectScopedSkillLibraryPageContent({ initialAction }: { initialAction?: 'create' | 'import' }) {
   const [page, setPage] = useState<SkillLibraryPage | null>(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
@@ -175,6 +175,17 @@ function ProjectScopedSkillLibraryPageContent() {
     setActiveFile(0)
     setValidation(null)
   }
+
+  // The Skills page opens this library to create or import directly.
+  const initialActionApplied = useRef(false)
+  useEffect(() => {
+    if (!initialAction || initialActionApplied.current || !page) return
+    initialActionApplied.current = true
+    if (initialAction === 'create') { if (page.can_create) newSkill() }
+    else { invalidateEditorLoad(); setImporting(true); setEditing(false) }
+    // Runs once, after the first page loads; newSkill reads that page.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [initialAction, page])
 
   async function editLatest() {
     if (!selected) return

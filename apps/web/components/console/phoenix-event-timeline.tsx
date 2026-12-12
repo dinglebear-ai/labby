@@ -100,6 +100,74 @@ export function phoenixContextWindow(events: PhoenixEvent[]): number | undefined
   return numberAt(usage, ['modelContextWindow', 'model_context_window', 'contextWindow', 'context_window'])
 }
 
+/** One MCP or dynamic tool call, merged from its started and completed items. */
+export type PhoenixToolCall = { id: string; name: string; args?: string; server?: string; status?: string; durationMs?: number }
+
+export function isPhoenixToolCallEvent(event: PhoenixEvent): boolean {
+  if (event.method !== 'item/started' && event.method !== 'item/completed') return false
+  const type = firstText(item(event), ['type'])?.toLowerCase()
+  return type === 'mcptoolcall' || type === 'dynamictoolcall'
+}
+
+/** Scalar argument values, e.g. `youtube · warn`; nested objects are left out. */
+function argumentSummary(fields: Record<string, unknown>): string | undefined {
+  const text = Object.values(fields)
+    .filter((value): value is string | number | boolean => ['string', 'number', 'boolean'].includes(typeof value))
+    .map((value) => String(value).trim())
+    .filter(Boolean)
+    .join(' · ')
+  if (!text) return undefined
+  return text.length > 60 ? text.slice(0, 59) + '…' : text
+}
+
+/**
+ * Tool calls in event order. A Labby router call (`gateway` with an `action`)
+ * reads as `gateway.server.get`; duration comes from the item's `durationMs`,
+ * or the gap between its started and completed notifications.
+ */
+export function phoenixToolCalls(events: PhoenixEvent[]): PhoenixToolCall[] {
+  const calls = new Map<string, PhoenixToolCall & { startedAt?: number; completedAt?: number }>()
+  for (const event of events) {
+    if (!isPhoenixToolCallEvent(event)) continue
+    const entry = item(event)
+    const id = firstText(entry, ['id', 'callId', 'call_id']) ?? 'call-' + String(calls.size)
+    const args = record(entry.arguments)
+    const action = firstText(args, ['action'])
+    const tool = firstText(entry, ['tool', 'toolName', 'name']) ?? 'tool'
+    const call = calls.get(id) ?? { id, name: [tool, action].filter(Boolean).join('.') }
+    const rest = Object.fromEntries(Object.entries(args).filter(([key]) => key !== 'action' && key !== 'params'))
+    call.args = argumentSummary({ ...record(args.params), ...rest }) ?? call.args
+    call.server = firstText(entry, ['server', 'serverName']) ?? call.server
+    call.status = firstText(entry, ['status']) ?? call.status
+    call.durationMs = numberAt(entry, ['durationMs', 'duration_ms']) ?? call.durationMs
+    const at = phoenixEventTime(event)
+    if (event.method === 'item/started') call.startedAt ??= at
+    else call.completedAt = at ?? call.completedAt
+    calls.set(id, call)
+  }
+  return [...calls.values()].map(({ startedAt, completedAt, ...call }) => ({
+    ...call,
+    durationMs: call.durationMs ?? (startedAt !== undefined && completedAt !== undefined ? Math.max(0, completedAt - startedAt) : undefined),
+  }))
+}
+
+export function formatPhoenixDuration(ms: number): string {
+  return ms < 1000 ? String(Math.round(ms)) + ' ms' : (ms / 1000).toFixed(1) + ' s'
+}
+
+/**
+ * Approval requests the App Server raised. Phoenix runs with a never-approval
+ * policy, so the gateway declines each one and reports it with this event;
+ * there is no pending approval for the operator to answer.
+ */
+export function phoenixDeclinedApprovals(events: PhoenixEvent[]): Array<{ key: string; method: string }> {
+  return events.flatMap((event, index) => {
+    const params = record(event.params)
+    if (event.method !== 'phoenix/serverRequestDeclined' || params.category !== 'approval') return []
+    return [{ key: String(event.sequence ?? index), method: firstText(params, ['requestMethod']) ?? 'approval request' }]
+  })
+}
+
 function summarize(event: PhoenixEvent): EventView | undefined {
   const params = record(event.params)
   const eventItem = item(event)

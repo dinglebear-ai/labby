@@ -3,8 +3,8 @@
 import { useEffect, useState } from 'react'
 import { Loader2 } from 'lucide-react'
 
-import { ConsolePreferences } from '@/components/settings/ConsolePreferences'
-import { SettingsOverview } from '@/components/settings/SettingsOverview'
+import { CodeModeSearchSettings } from '@/components/gateway/code-mode-search-settings'
+import { SettingsPageHead } from '@/components/orbit/pages/settings/settings-nav'
 import { SettingsScalarSection } from '@/components/settings/SettingsScalarSection'
 import { isAbortError } from '@/lib/api/service-action-client'
 import { setupApi, type SettingsSchemaResponse, type SettingsState } from '@/lib/api/setup-client'
@@ -41,7 +41,7 @@ export default function CorePage(): React.ReactElement {
 
   return (
     <>
-      <SettingsOverview console={<ConsolePreferences />} />
+      <SettingsPageHead />
       <h2 className="sr-only">Core settings</h2>
       {loading ? (
         <div className="flex items-center gap-2 text-[11.5px] text-aurora-text-muted">
@@ -59,6 +59,7 @@ export default function CorePage(): React.ReactElement {
           onSaved={setSettings}
         />
       ) : null}
+      <CodeModeSearchSettings />
     </>
   )
 }

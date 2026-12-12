@@ -1,38 +1,36 @@
 'use client'
 
-import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useReducer, useRef, useState, useSyncExternalStore } from 'react'
 import { usePathname, useRouter } from 'next/navigation'
 import * as DialogPrimitive from '@radix-ui/react-dialog'
+import useSWR from 'swr'
+import { useTheme } from 'next-themes'
 import {
-  Activity,
   ArrowLeft,
   BookOpen,
-  Cable,
   Check,
-  ChevronDown,
   Copy,
-  ExternalLink,
-  FileCode2,
-  LayoutDashboard,
+  Keyboard,
   Loader2,
+  MessageSquareText,
+  MonitorSmartphone,
   Play,
   Plus,
   Power,
   RefreshCw,
+  ScrollText,
   Search,
   Settings,
-  SlidersHorizontal,
+  Sparkles,
+  SunMoon,
+  Wrench,
   X,
+  Zap,
   type LucideIcon,
 } from 'lucide-react'
 import { toast } from 'sonner'
 
-import {
-  Command,
-  CommandEmpty,
-  CommandItem,
-  CommandList,
-} from '@/components/ui/command'
+import { Command, CommandEmpty, CommandItem, CommandList } from '@/components/ui/command'
 import {
   Dialog,
   DialogDescription,
@@ -41,93 +39,46 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog'
 import { Kbd, KbdGroup } from '@/components/ui/kbd'
+import { ActionConfirmationDialog } from '@/components/action-confirmation-dialog'
+import { REMOVE_GATEWAY_CONFIRM_LABEL, removeGatewayDescription } from '@/components/gateway/gateway-confirmations'
 import { PaletteAddServer } from '@/components/palette/palette-add-server'
-import {
-  PaletteCountsStrip,
-  PaletteDot,
-  PaletteFooter,
-  PaletteSectionHeader,
-  PaletteSplit,
-  paletteToneVar,
-} from '@/components/palette/palette-parts'
-import {
-  PaletteAlertRow,
-  PaletteCommandRow,
-  PaletteServerRow,
-} from '@/components/palette/palette-rows'
+import { PaletteDot, PaletteSectionHeader } from '@/components/palette/palette-parts'
 import { PaletteStyles } from '@/components/palette/palette-styles'
+import { useOptionalConsoleShell } from '@/components/console/console-shell-context'
+import { capabilityForPath, visibleSpaces } from '@/components/console/nav-model'
+import { useStashSupported } from '@/components/console/use-stash-supported'
+import { settingsPagesFor } from '@/components/orbit/pages/settings/settings-nav'
 import {
-  EMPTY_PALETTE_FILTERS,
-  PALETTE_SCOPE_HINT,
-  PALETTE_SCOPE_LABELS,
-  PALETTE_STATUS_FILTERS,
-  PALETTE_TRANSPORT_FILTERS,
-  type AppCommandIconKey,
-  type AppCommandItem,
-  type CatalogBrowseItem,
-  type PaletteServerFilters,
-  appCommandItems,
-  buildAppCommandState,
-  buildCatalogActionItems,
-  buildCatalogServiceItems,
-  buildGatewayAlerts,
-  buildPaletteCounts,
-  buildPaletteFooterLabel,
-  countPaletteFilterMatches,
+  type PaletteEntry,
+  type PaletteTone,
+  buildPaletteList,
   describeGatewayConnection,
-  findAppCommandItemById,
-  gatewayMatchesPaletteFilters,
-  paletteFiltersActive,
-  paletteScopeShows,
-  parsePaletteScope,
-  togglePaletteFilter,
+  paletteCatalogSummary,
+  paletteConfirmPhrase,
+  paletteSpaceMeta,
 } from '@/lib/app-command-palette'
 import type { CatalogAction, CatalogParam } from '@/lib/types/command-catalog'
 import { useCommandCatalog } from '@/lib/hooks/use-command-catalog'
 import { useCopyTimeout } from '@/lib/hooks/use-copy-timeout'
+import { connectedClientsKey } from '@/lib/hooks/use-connected-clients'
 import { useGateways, useGatewayMutations } from '@/lib/hooks/use-gateways'
 import { confirmGatewayParams } from '@/lib/api/gateway-request'
 import { gatewayDetailHref, normalizeGatewayApiBase } from '@/lib/api/gateway-config'
 import { buildGatewayClientConfig } from '@/lib/api/gateway-client-config'
 import { buildGatewayEndpointPreview } from '@/lib/api/gateway-mobile'
+import { fetchConnectedClients } from '@/lib/api/metrics-client'
+import { searchCodeModeTools } from '@/lib/api/tool-browser-client'
+import { skillLibrary } from '@/lib/api/skill-library-client'
 import {
   isAbortError,
   performServiceAction,
   type ServiceActionError,
 } from '@/lib/api/service-action-client'
-import type { CreateGatewayInput, Gateway } from '@/lib/types/gateway'
-import { isCommandK, OPEN_COMMAND_PALETTE_EVENT } from '@/lib/command-palette-events'
-import { capabilityForPath } from '@/components/console/nav-model'
+import { buildFleetModel, devicePlatform } from '@/lib/fleet/fleet-model'
+import type { ConnectedClient, CreateGatewayInput, Gateway } from '@/lib/types/gateway'
+import { isCommandK, OPEN_COMMAND_PALETTE_EVENT, OPEN_PHOENIX_EVENT } from '@/lib/command-palette-events'
 import { getBrowserSessionContextIdentity, useBrowserSession } from '@/lib/auth/session'
-
-// ── Constants ─────────────────────────────────────────────────────────────────
-
-const ICONS: Record<AppCommandIconKey, LucideIcon> = {
-  docs: BookOpen,
-  gateway: Cable,
-  overview: LayoutDashboard,
-  settings: Settings,
-  snippets: FileCode2,
-  usage: Activity,
-}
-
-const KIND_LABELS: Record<AppCommandItem['kind'], string> = {
-  action: 'Action',
-  destination: 'Page',
-}
-
-/** Mock parity: the server list is capped at seven rows. */
-const SERVER_ROW_LIMIT = 7
-
-/**
- * Filter groups shown in the palette's filter panel. The mock also carries a
- * `Source` group (Gateway / Registry); this console has no equivalent
- * taxonomy on `Gateway.source`, so it is omitted rather than faked.
- */
-const FILTER_GROUPS = [
-  { group: 'status' as const, label: 'Status', pills: PALETTE_STATUS_FILTERS },
-  { group: 'transport' as const, label: 'Transport', pills: PALETTE_TRANSPORT_FILTERS },
-]
+import { getBrowserSessionEpoch, subscribeToBrowserSession } from '@/lib/auth/session-store'
 
 export { OPEN_COMMAND_PALETTE_EVENT }
 
@@ -136,27 +87,46 @@ export { OPEN_COMMAND_PALETTE_EVENT }
 type PaletteMode =
   | { kind: 'browse' }
   | { kind: 'add_server' }
-  | { kind: 'service_pane'; gatewayId: string }
   | { kind: 'param_prompt'; service: string; action: CatalogAction }
 
 type PaletteAction =
   | { type: 'BROWSE' }
   | { type: 'ADD_SERVER' }
-  | { type: 'SERVICE_PANE'; gatewayId: string }
   | { type: 'PARAM_PROMPT'; service: string; action: CatalogAction }
 
-function paletteReducer(state: PaletteMode, action: PaletteAction): PaletteMode {
+function paletteReducer(_state: PaletteMode, action: PaletteAction): PaletteMode {
   switch (action.type) {
     case 'BROWSE':
       return { kind: 'browse' }
     case 'ADD_SERVER':
       return { kind: 'add_server' }
-    case 'SERVICE_PANE':
-      return { kind: 'service_pane', gatewayId: action.gatewayId }
     case 'PARAM_PROMPT':
       return { kind: 'param_prompt', service: action.service, action: action.action }
   }
 }
+
+/** A destructive action waiting on its typed confirmation. */
+type PendingConfirmation = {
+  service: string
+  action: CatalogAction
+  params: Record<string, unknown>
+  phrase: string
+}
+
+/** One palette row: the shared entry plus what it shows and runs. */
+type PaletteRow = PaletteEntry & {
+  icon?: LucideIcon
+  /** Server rows show a status dot instead of an icon. */
+  tone?: PaletteTone
+  mono?: boolean
+  danger?: boolean
+  /** Server rows: hover controls and ⌘↵ inspect. */
+  gateway?: Gateway
+  run: () => void
+}
+
+/** The search box drives the tool and skill searches after a short pause. */
+const SEARCH_DEBOUNCE_MS = 200
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
@@ -219,11 +189,7 @@ function parseInstanceLabels(description: string): string[] {
     .filter((s) => s.length > 0 && s.length <= 64)
 }
 
-function matchesQuery(query: string, ...fields: string[]): boolean {
-  if (!query) return true
-  const q = query.toLowerCase()
-  return fields.some((field) => field.toLowerCase().includes(q))
-}
+
 
 // ── Public components ─────────────────────────────────────────────────────────
 
@@ -257,41 +223,50 @@ export interface AppCommandPaletteProps { initialOpen?: boolean }
 export function AppCommandPalette({ initialOpen = false }: AppCommandPaletteProps = {}) {
   const router = useRouter()
   const pathname = usePathname()
+  const shell = useOptionalConsoleShell()
+  const { resolvedTheme, setTheme } = useTheme()
   const [open, setOpen] = useState(initialOpen)
   const openRef = useRef(open)
   openRef.current = open
   const openerRef = useRef<HTMLElement | null>(
     initialOpen && typeof document !== 'undefined' && document.activeElement instanceof HTMLElement ? document.activeElement : null,
   )
-  const [query, setQuery] = useState('')
-  const [pages, setPages] = useState<string[]>([])
+  const [query, setQueryState] = useState('')
+  const [searchQuery, setSearchQuery] = useState('')
+  const [activeItemId, setActiveItemId] = useState<string | null>(null)
+  // A new query starts the cursor at the top, as in the prototype.
+  const setQuery = useCallback((next: string) => {
+    setQueryState(next)
+    setActiveItemId(null)
+  }, [])
   const [mode, dispatch] = useReducer(paletteReducer, { kind: 'browse' })
+  const [confirmation, setConfirmation] = useState<PendingConfirmation | null>(null)
   const [showAdvanced, setShowAdvanced] = useState(false)
-  const [alertsExpanded, setAlertsExpanded] = useState(false)
   const [isDispatching, setIsDispatching] = useState(false)
   const [pendingGatewayId, setPendingGatewayId] = useState<string | null>(null)
-  const [filters, setFilters] = useState<PaletteServerFilters>(EMPTY_PALETTE_FILTERS)
-  // null = auto: the panel opens by itself once a filter is active (mock parity).
-  const [filtersOpenOverride, setFiltersOpenOverride] = useState<boolean | null>(null)
   const [copiedId, setCopiedId] = useState<string | null>(null)
   const [isCopied, markCopied] = useCopyTimeout(1500)
   const abortRef = useRef<AbortController | null>(null)
   const session = useBrowserSession()
+  const authority = session.status === 'authenticated' ? session.authority : undefined
   const capabilities = useMemo(
     () => session.status === 'authenticated' ? session.authority?.capabilities ?? [] : [],
     [session],
   )
-  const allowedCommands = useMemo(() => appCommandItems.filter((item) => {
-    if (!item.href) return capabilities.includes('scope.operate')
-    const required = capabilityForPath(item.href)
-    return required === null || (required !== undefined && capabilities.includes(required))
-  }), [capabilities])
+  // Mock data shows every surface unfiltered, as the shell's dock does.
+  const mock = process.env.NEXT_PUBLIC_MOCK_DATA === 'true'
+  const can = useCallback((capability: string) => mock || capabilities.includes(capability), [mock, capabilities])
+  const canManageGateways = can('scope.manage') || can('platform.manage')
+  const canOperate = can('scope.operate')
+  const canManagePlatform = can('platform.manage')
+  const canRead = can('scope.read')
 
   // Any authority or project-context change — a local workspace switch or a
   // server-side change observed on session refresh — discards the palette's
-  // query, drill-down, and pending mutation. The shared browser context
+  // query, form, and pending mutation. The shared browser context
   // identity also covers project-bound sessions without an authority projection.
   const workspaceIdentity = getBrowserSessionContextIdentity()
+  const sessionEpoch = useSyncExternalStore(subscribeToBrowserSession, getBrowserSessionEpoch, () => 0)
   const lastWorkspaceIdentity = useRef(workspaceIdentity)
   useEffect(() => {
     if (lastWorkspaceIdentity.current === workspaceIdentity) return
@@ -301,10 +276,10 @@ export function AppCommandPalette({ initialOpen = false }: AppCommandPaletteProp
     openerRef.current = null
     setOpen(false)
     setQuery('')
-    setPages([])
     dispatch({ type: 'BROWSE' })
+    setConfirmation(null)
     setPendingGatewayId(null)
-  }, [workspaceIdentity])
+  }, [workspaceIdentity, setQuery])
 
   // Issue 4: destructure error so we can surface catalog fetch failures
   const { data: catalogServices, isLoading: catalogLoading, error: catalogError } = useCommandCatalog()
@@ -313,97 +288,40 @@ export function AppCommandPalette({ initialOpen = false }: AppCommandPaletteProp
   // mounted by the admin layout on every page, so fetching on mount undid the
   // deliberate gating the Loadouts page added and made each navigation spawn
   // the fleet. Fetch when the operator actually opens the palette.
-  const canManageGateways = capabilities.includes('scope.manage') || capabilities.includes('platform.manage')
-  const canOperate = capabilities.includes('scope.operate')
   const { data: gateways = [], isLoading: gatewaysLoading } = useGateways(open && canManageGateways)
   const { createGateway, testGateway, reloadGateway, enableGateway, disableGateway } =
     useGatewayMutations()
 
-  // Scoped prefixes — `>` actions · `#` servers · `/` pages (mock parity).
-  const { scope, query: scopedQuery } = useMemo(() => parsePaletteScope(query), [query])
-
-  const scopedCommandItems = useMemo(() => {
-    if (scope === null) return undefined
-    if (scope === 'actions') return allowedCommands.filter((item) => item.kind === 'action')
-    if (scope === 'pages') return allowedCommands.filter((item) => item.kind === 'destination')
-    return []
-  }, [allowedCommands, scope])
-
-  const state = useMemo(
-    () => buildAppCommandState(scopedQuery, scopedCommandItems ?? allowedCommands),
-    [allowedCommands, scopedQuery, scopedCommandItems],
-  )
-  const [activeItemId, setActiveItemId] = useState<string | null>(state.activeItemId)
-
-  // Current page: top of page stack, or '' for root browse
-  const currentPage = pages[pages.length - 1] ?? ''
-
-  // Catalog items for the current page
-  const catalogItems = useMemo<CatalogBrowseItem[]>(() => {
-    if (!canOperate) return []
-    if (currentPage === '') {
-      if (!paletteScopeShows(scope, 'actions')) return []
-      return buildCatalogServiceItems(catalogServices)
-    }
-    const svc = catalogServices.find((s) => s.name === currentPage)
-    if (!svc) return []
-    return buildCatalogActionItems(svc.name, svc.actions)
-  }, [canOperate, currentPage, catalogServices, scope])
-
-  const visibleCatalogItems = useMemo(
-    () =>
-      catalogItems.filter((item) => matchesQuery(scopedQuery, item.title, item.description)),
-    [catalogItems, scopedQuery],
+  // Fleet devices come from `gateway.clients.list`, the source the Devices map
+  // groups by network origin. `useConnectedClients` always fetches, so the
+  // palette reads the same SWR key only while it is open.
+  const { data: clients } = useSWR<ConnectedClient[]>(
+    open && canManagePlatform ? connectedClientsKey(normalizeGatewayApiBase(), workspaceIdentity, sessionEpoch) : null,
+    () => fetchConnectedClients(),
+    { revalidateOnFocus: false, shouldRetryOnError: false },
   )
 
-  const hasFilters = paletteFiltersActive(filters)
-  const filtersOpen = filtersOpenOverride ?? hasFilters
-  const activeFilterChips = useMemo(
-    () =>
-      FILTER_GROUPS.flatMap((group) =>
-        group.pills
-          .filter((pill) => (filters[group.group] as string[]).includes(pill.value))
-          .map((pill) => ({ group: group.group, value: pill.value, label: pill.label })),
-      ),
-    [filters],
+  // Tools and skills are searched server-side, as the Capabilities and Skills
+  // pages do. Neither has a mock backend, so mock mode leaves them out.
+  useEffect(() => {
+    const timer = window.setTimeout(() => setSearchQuery(query), SEARCH_DEBOUNCE_MS)
+    return () => window.clearTimeout(timer)
+  }, [query])
+  const searchTerm = searchQuery.trim().startsWith('>') ? null : searchQuery.trim()
+  const searchable = open && mode.kind === 'browse' && searchTerm !== null && !mock
+  const { data: toolHits } = useSWR(
+    searchable && canRead ? (['palette-tools', workspaceIdentity, sessionEpoch, searchTerm] as const) : null,
+    ([, , , term]) => searchCodeModeTools(term).then((response) => response.results),
+    { revalidateOnFocus: false, shouldRetryOnError: false, keepPreviousData: true },
+  )
+  const { data: skillItems } = useSWR(
+    searchable && canRead ? (['palette-skills', workspaceIdentity, sessionEpoch, searchTerm] as const) : null,
+    ([, , , term]) => skillLibrary.list(term).then((page) => page.items.filter((item) => !item.archived)),
+    { revalidateOnFocus: false, shouldRetryOnError: false, keepPreviousData: true },
   )
 
-  const gatewayItems = useMemo(() => {
-    if (currentPage !== '' || !paletteScopeShows(scope, 'servers')) return []
-    return gateways
-      .filter((gateway) => gatewayMatchesPaletteFilters(gateway, filters))
-      .filter((gateway) => {
-        const endpoint = buildGatewayEndpointPreview(gateway)
-        return matchesQuery(
-          scopedQuery,
-          gateway.name,
-          endpoint,
-          gateway.transport,
-          gateway.source ?? '',
-          ...gateway.discovery.tools.map((tool) => tool.name),
-        )
-      })
-      .slice(0, SERVER_ROW_LIMIT)
-  }, [currentPage, gateways, scopedQuery, scope, filters])
-
-  // "Needs Attention" rows — derived from live gateway health, empty query only.
-  const alerts = useMemo(() => {
-    if (currentPage !== '' || query.trim() || mode.kind !== 'browse') return []
-    return buildGatewayAlerts(gateways)
-  }, [currentPage, gateways, query, mode.kind])
-
-  const showAddServerRow =
-    currentPage === '' &&
-    paletteScopeShows(scope, 'actions') &&
-    matchesQuery(scopedQuery, 'Add Server')
-
-  const paneGateway = useMemo(
-    () =>
-      mode.kind === 'service_pane'
-        ? (gateways.find((gateway) => gateway.id === mode.gatewayId) ?? null)
-        : null,
-    [mode, gateways],
-  )
+  const stashSupported = useStashSupported(authority)
+  const spaces = useMemo(() => visibleSpaces(capabilities, stashSupported, mock), [capabilities, stashSupported, mock])
 
   // ── Abort management ───────────────────────────────────────────────────────
 
@@ -419,30 +337,26 @@ export function AppCommandPalette({ initialOpen = false }: AppCommandPaletteProp
   const openPalette = useCallback(() => {
     if (!openRef.current && document.activeElement instanceof HTMLElement && !document.activeElement.closest('[data-palette="1"]')) openerRef.current = document.activeElement
     abortPending()
-    setPages([])
     setQuery('')
     dispatch({ type: 'BROWSE' })
+    setConfirmation(null)
     setShowAdvanced(false)
     setIsDispatching(false)
     setPendingGatewayId(null)
-    setFilters(EMPTY_PALETTE_FILTERS)
-    setFiltersOpenOverride(null)
     setOpen(true)
-  }, [abortPending])
+  }, [abortPending, setQuery])
 
   const closePalette = useCallback((restoreFocus = true) => {
     if (!restoreFocus) openerRef.current = null
     abortPending()
     setOpen(false)
     setQuery('')
-    setPages([])
     dispatch({ type: 'BROWSE' })
+    setConfirmation(null)
     setShowAdvanced(false)
     setIsDispatching(false)
     setPendingGatewayId(null)
-    setFilters(EMPTY_PALETTE_FILTERS)
-    setFiltersOpenOverride(null)
-  }, [abortPending])
+  }, [abortPending, setQuery])
 
   // ── Event listeners ────────────────────────────────────────────────────────
 
@@ -480,24 +394,17 @@ export function AppCommandPalette({ initialOpen = false }: AppCommandPaletteProp
     previousPathname.current = pathname
   }, [pathname, closePalette])
 
-  // Sync active item when state changes
-  useEffect(() => {
-    if (!open) return
-    setActiveItemId((current) => {
-      if (current && state.items.some((item) => item.id === current)) return current
-      return state.activeItemId
-    })
-  }, [open, state.activeItemId, state.items])
+  // ── Navigation ─────────────────────────────────────────────────────────────
 
-  // ── Page-stack keyboard: Backspace-when-empty pops page ────────────────────
+  const go = useCallback((href: string) => {
+    closePalette(false)
+    router.push(href)
+  }, [closePalette, router])
 
-  function handleCommandKeyDown(event: React.KeyboardEvent) {
-    if (event.key === 'Backspace' && !query && pages.length > 0) {
-      event.preventDefault()
-      setPages((prev) => prev.slice(0, -1))
-      setQuery('')
-    }
-  }
+  /** Open the Home map with this server's inspector (row ↵ and ⌘↵). */
+  const inspectServer = useCallback((gatewayId: string) => {
+    go(`/?server=${encodeURIComponent(gatewayId)}`)
+  }, [go])
 
   // ── Dispatch (catalog action execution) ────────────────────────────────────
 
@@ -511,8 +418,7 @@ export function AppCommandPalette({ initialOpen = false }: AppCommandPaletteProp
       const url = serviceActionUrl(service)
       const finalParams = action.destructive ? confirmGatewayParams(params) : params
       // The response body is intentionally discarded: this path reports via
-      // toast and closes. The reducer's `RESULT` mode is reached from the
-      // catalog drill-down, not from here.
+      // toast and closes.
       await performServiceAction<unknown, ServiceActionError>({
         action: action.action,
         params: finalParams,
@@ -530,6 +436,7 @@ export function AppCommandPalette({ initialOpen = false }: AppCommandPaletteProp
       if (isAbortError(err)) return
       const message = err instanceof Error ? err.message : 'Unknown error'
       toast.error(`${service} ${action.action} failed`, { description: message })
+      setConfirmation(null)
       dispatch({ type: 'PARAM_PROMPT', service, action })
     } finally {
       setIsDispatching(false)
@@ -537,47 +444,7 @@ export function AppCommandPalette({ initialOpen = false }: AppCommandPaletteProp
     }
   }
 
-  // ── Catalog item selection ─────────────────────────────────────────────────
-
-  function handleCatalogItemSelect(item: CatalogBrowseItem) {
-    if (item.kind === 'catalog-service') {
-      setPages((prev) => [...prev, item.service])
-      setQuery('')
-      return
-    }
-
-    // catalog-action
-    const svc = catalogServices.find((s) => s.name === item.service)
-    const action = svc?.actions.find((a) => a.action === item.actionName)
-    if (!svc || !action) return
-
-    const requiredParams = action.params.filter((p) => p.required)
-
-    if (requiredParams.length === 0) {
-      void executeAction(svc.name, action, {})
-      return
-    }
-
-    dispatch({ type: 'PARAM_PROMPT', service: svc.name, action })
-  }
-
-  // ── Destination item selection ─────────────────────────────────────────────
-
-  function executeDestination(item: AppCommandItem | null) {
-    if (!item) return
-    closePalette(false)
-    router.push(item.href)
-    if (item.kind === 'action') {
-      toast.message(item.title, { description: item.description })
-    }
-  }
-
-  function executeGatewayDestination(gatewayId: string) {
-    closePalette(false)
-    router.push(gatewayDetailHref(gatewayId))
-  }
-
-  // ── Gateway row / service-pane operations (all backed by real mutations) ───
+  // ── Gateway row operations (all backed by real mutations) ──────────────────
 
   async function runGatewayOp(
     gateway: Gateway,
@@ -673,7 +540,214 @@ export function AppCommandPalette({ initialOpen = false }: AppCommandPaletteProp
       return
     }
 
+    // Destructive actions wait for the operator to type the subject's name.
+    if (mode.action.destructive) {
+      setConfirmation({
+        service: mode.service,
+        action: mode.action,
+        params,
+        phrase: paletteConfirmPhrase(mode.action, params),
+      })
+      return
+    }
+
     void executeAction(mode.service, mode.action, params)
+  }
+
+  // ── Rows (prototype `paletteItems`) ────────────────────────────────────────
+
+  const rows = useMemo<PaletteRow[]>(() => {
+    const items: PaletteRow[] = []
+
+    for (const gateway of gateways) {
+      const endpoint = buildGatewayEndpointPreview(gateway)
+      items.push({
+        id: `server:${gateway.id}`,
+        group: 'Servers',
+        label: gateway.name,
+        meta: `Gateway · ${gateway.status.exposed_tool_count} tools`,
+        keywords: [endpoint, gateway.transport, gateway.source ?? '', ...gateway.discovery.tools.map((tool) => tool.name)],
+        tone: describeGatewayConnection(gateway).tone,
+        mono: true,
+        gateway,
+        run: () => inspectServer(gateway.id),
+      })
+    }
+
+    if (clients?.length) {
+      for (const device of buildFleetModel({ clients, edges: [], servers: [] }).devices) {
+        const agents = `${device.agentIds.length} ${device.agentIds.length === 1 ? 'agent' : 'agents'}`
+        items.push({
+          id: `device:${device.id}`,
+          group: 'Devices',
+          label: device.label,
+          meta: `Device · ${[devicePlatform(device.userAgents), agents].filter(Boolean).join(' · ')}`,
+          icon: MonitorSmartphone,
+          run: () => go('/devices'),
+        })
+      }
+    }
+
+    if (canOperate && !catalogLoading && !catalogError) {
+      for (const service of catalogServices) {
+        for (const action of service.actions) {
+          items.push({
+            id: `action:${service.name}:${action.action}`,
+            group: 'Actions',
+            label: action.action,
+            meta: action.description,
+            keywords: [service.name],
+            icon: Zap,
+            mono: true,
+            danger: action.destructive,
+            run: () => {
+              setShowAdvanced(false)
+              dispatch({ type: 'PARAM_PROMPT', service: service.name, action })
+            },
+          })
+        }
+      }
+    }
+
+    for (const hit of toolHits ?? []) {
+      items.push({
+        id: `tool:${hit.id}`,
+        group: 'Tools',
+        label: hit.name,
+        meta: `Tool on ${hit.namespace}`,
+        keywords: [hit.path, hit.description, ...hit.tags],
+        icon: Wrench,
+        mono: true,
+        run: () => go(`/tools?q=${encodeURIComponent(hit.name)}`),
+      })
+    }
+
+    for (const skill of skillItems ?? []) {
+      items.push({
+        id: `skill:${skill.artifact_id}`,
+        group: 'Catalog',
+        label: skill.name,
+        meta: `Skill · ${skill.access_label}`,
+        icon: Sparkles,
+        run: () => go('/skills'),
+      })
+    }
+
+    items.push({
+      id: 'command:theme',
+      group: 'Commands',
+      label: 'Toggle light and dark',
+      meta: 'Console',
+      icon: SunMoon,
+      run: () => {
+        closePalette(false)
+        setTheme(resolvedTheme === 'light' ? 'dark' : 'light')
+      },
+    })
+    items.push({
+      id: 'command:phoenix',
+      group: 'Commands',
+      label: 'Ask Phoenix about this',
+      meta: 'Console',
+      icon: MessageSquareText,
+      run: () => {
+        closePalette(false)
+        window.dispatchEvent(new Event(OPEN_PHOENIX_EVENT))
+      },
+    })
+    // The drawer and the shortcuts dialog belong to the console shell; the
+    // drawer only exists for callers who may read the logs.
+    if (shell && canManagePlatform) {
+      items.push({
+        id: 'command:logs',
+        group: 'Commands',
+        label: 'Open the logs drawer',
+        meta: 'Console',
+        icon: ScrollText,
+        run: () => {
+          closePalette(false)
+          shell.setLogsOpen(true)
+        },
+      })
+    }
+    if (canManageGateways) {
+      items.push({
+        id: 'command:add-server',
+        group: 'Commands',
+        label: 'Add server',
+        meta: 'Console',
+        keywords: ['upstream', 'mcp'],
+        icon: Plus,
+        run: () => dispatch({ type: 'ADD_SERVER' }),
+      })
+    }
+    if (shell) {
+      items.push({
+        id: 'command:shortcuts',
+        group: 'Commands',
+        label: 'Keyboard shortcuts',
+        meta: 'Console',
+        icon: Keyboard,
+        run: () => {
+          closePalette(false)
+          shell.setShortcutsOpen(true)
+        },
+      })
+    }
+
+    for (const space of spaces) {
+      for (const item of space.items) {
+        items.push({
+          id: `page:${item.href}`,
+          group: 'Go to',
+          label: item.label,
+          meta: paletteSpaceMeta(space),
+          keywords: [item.tooltip],
+          icon: item.icon,
+          run: () => go(item.href),
+        })
+      }
+    }
+    if (canManagePlatform) {
+      for (const page of settingsPagesFor(session).filter((candidate) => !candidate.unlisted)) {
+        items.push({
+          id: `page:${page.href}`,
+          group: 'Go to',
+          label: page.label,
+          meta: 'Settings',
+          keywords: [page.sub],
+          icon: page.icon ?? Settings,
+          run: () => go(page.href),
+        })
+      }
+    }
+    const docsCapability = capabilityForPath('/docs')
+    if (docsCapability && can(docsCapability)) {
+      items.push({ id: 'page:/docs', group: 'Go to', label: 'Documentation', meta: 'Docs', icon: BookOpen, run: () => go('/docs') })
+    }
+
+    return items
+  }, [
+    gateways, clients, canOperate, catalogLoading, catalogError, catalogServices, toolHits, skillItems,
+    shell, canManagePlatform, canManageGateways, spaces, session, can, resolvedTheme, setTheme,
+    closePalette, go, inspectServer,
+  ])
+
+  const { scope, items: visibleRows } = useMemo(() => buildPaletteList(rows, query), [rows, query])
+
+  // Keep the cursor on a visible row, else the first one.
+  useEffect(() => {
+    if (!open) return
+    setActiveItemId((current) => (current && visibleRows.some((row) => row.id === current) ? current : visibleRows[0]?.id ?? null))
+  }, [open, visibleRows])
+
+  // ⌘↵ / Ctrl+↵ inspects the highlighted server on the map instead of running the row.
+  function handleCommandKeyDown(event: React.KeyboardEvent) {
+    if (event.key !== 'Enter' || !(event.metaKey || event.ctrlKey)) return
+    const row = visibleRows.find((candidate) => candidate.id === activeItemId)
+    if (!row?.gateway) return
+    event.preventDefault()
+    inspectServer(row.gateway.id)
   }
 
   // ── Render ─────────────────────────────────────────────────────────────────
@@ -681,50 +755,18 @@ export function AppCommandPalette({ initialOpen = false }: AppCommandPaletteProp
   const showParamForm = mode.kind === 'param_prompt'
   const showAddForm = mode.kind === 'add_server'
   const showList = !showParamForm && !showAddForm
+  const catalogSummary = catalogServices.length ? paletteCatalogSummary(catalogServices) : null
+  const actionsInScope = canOperate
 
-  const placeholder = showAddForm
-    ? 'Adding a server…'
-    : currentPage
-      ? `Search ${currentPage} actions...`
-      : 'Search pages, actions, and operational context...'
+  const confirmGateway = confirmation?.action.action === 'gateway.remove'
+    ? gateways.find((gateway) => gateway.name === confirmation.phrase)
+    : undefined
 
-  const actionCount =
-    (showList && currentPage === '' ? state.items.length + visibleCatalogItems.length : 0) +
-    (showAddServerRow ? 1 : 0)
-  const pageCount = 0
-  const counts = buildPaletteCounts({
-    servers: gatewayItems.length,
-    actions: actionCount,
-    pages: pageCount,
-    alerts: alerts.length,
-  })
-  const footerLabel = buildPaletteFooterLabel({
-    servers: gatewayItems.length,
-    actions: actionCount,
-    pages: pageCount,
-    alerts: alerts.length,
-  })
-  const showCounts = mode.kind === 'browse' && (query.trim().length > 0 || alerts.length > 0)
-
-  const backTarget =
-    showAddForm || mode.kind === 'service_pane' ? 'mode' : pages.length > 0 ? 'page' : null
-
-  function goBack() {
-    if (backTarget === 'mode') {
-      dispatch({ type: 'BROWSE' })
-      return
-    }
-    if (backTarget === 'page') {
-      setPages((prev) => prev.slice(0, -1))
-      setQuery('')
-    }
-  }
-
-  // Row index feeds the mock's zebra striping across the whole flat list.
-  let zebra = 0
-  const nextZebra = () => zebra++
+  // Section headers sit between groups, as in the prototype's flat list.
+  let lastGroup: string | null = null
 
   return (
+    <>
     <Dialog open={open} onOpenChange={(next) => { if (!next) closePalette() }}>
       <DialogPortal>
         <PaletteStyles />
@@ -739,12 +781,12 @@ export function AppCommandPalette({ initialOpen = false }: AppCommandPaletteProp
             const active = document.activeElement
             if (opener?.isConnected && (!active || active === document.body || active.closest('[data-palette="1"]'))) opener.focus()
           }}
-          aria-label="Search and filter servers"
+          aria-label="Command palette"
           className="data-[state=open]:animate-in data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=open]:fade-in-0 text-aurora-text-primary duration-200"
         >
           <DialogTitle className="sr-only">Command Palette</DialogTitle>
           <DialogDescription className="sr-only">
-            Search Labby destinations, actions, and gateway servers.
+            Search servers, tools, skills, pages, or run an action.
           </DialogDescription>
 
           <Command
@@ -754,118 +796,42 @@ export function AppCommandPalette({ initialOpen = false }: AppCommandPaletteProp
             onKeyDown={handleCommandKeyDown}
             className="block h-auto w-full overflow-visible rounded-none bg-transparent text-aurora-text-primary"
           >
-            {/* Header — search field, clear, Esc hint */}
-            <div className="pal-head">
-              {backTarget ? (
-                <button
-                  type="button"
-                  className="pal-back"
-                  aria-label="Back"
-                  title="Back to palette — Esc"
-                  onClick={goBack}
-                >
-                  <ArrowLeft size={14} />
-                </button>
-              ) : null}
-              <div className="pal-field">
-                <span className="pal-field-icon">
-                  <Search size={14} />
-                </span>
-                <PaletteInput value={query} onValueChange={setQuery} placeholder={placeholder} />
-                <kbd className="pal-kbd">↑↓ · ↵</kbd>
-              </div>
-              {showList ? (
-                <button
-                  type="button"
-                  className="pal-filterbtn"
-                  aria-pressed={filtersOpen}
-                  aria-label="Toggle filters"
-                  title="Filters"
-                  onClick={() => setFiltersOpenOverride(!filtersOpen)}
-                >
-                  <SlidersHorizontal size={13} />
-                </button>
-              ) : null}
-              {query ? (
-                <button
-                  type="button"
-                  className="pal-iconbtn"
-                  aria-label="Clear search"
-                  onClick={() => setQuery('')}
-                >
-                  <X size={13} />
-                </button>
-              ) : null}
-              <kbd className="pal-kbd-esc">Esc</kbd>
-            </div>
-
-            {/* Counts strip */}
-            {showCounts ? (
-              <PaletteCountsStrip
-                counts={counts}
-                scopeLabel={scope ? PALETTE_SCOPE_LABELS[scope] : null}
-                onClearScope={() => setQuery('')}
-                hint={PALETTE_SCOPE_HINT}
-              />
-            ) : null}
-
-            {/* Active filter chips — shown when filters are set but the panel is closed */}
-            {showList && hasFilters && !filtersOpen ? (
-              <div className="pal-chips">
-                {activeFilterChips.map((chip) => (
+            {/* Header — search field and scope chip (hidden while an action form is open) */}
+            {!showParamForm ? (
+              <div className="pal-head">
+                {showAddForm ? (
                   <button
-                    key={`${chip.group}:${chip.value}`}
                     type="button"
-                    className="pal-chipbtn"
-                    title="Remove filter"
-                    onClick={() =>
-                      setFilters((current) => togglePaletteFilter(current, chip.group, chip.value))
-                    }
+                    className="pal-back"
+                    aria-label="Back"
+                    title="Back to palette — Esc"
+                    onClick={() => dispatch({ type: 'BROWSE' })}
                   >
-                    {chip.label}
-                    <X size={9} strokeWidth={2.4} />
+                    <ArrowLeft size={14} />
                   </button>
-                ))}
-                <span className="pal-grow" />
-                <button
-                  type="button"
-                  className="pal-clear"
-                  onClick={() => setFilters(EMPTY_PALETTE_FILTERS)}
-                >
-                  Clear All
-                </button>
-              </div>
-            ) : null}
-
-            {/* Filter panel — scopes the palette's own Servers list */}
-            {showList && filtersOpen ? (
-              <div className="pal-filters">
-                {FILTER_GROUPS.map((group) => (
-                  <div key={group.group} className="pal-filterrow">
-                    <span className="pal-filterlabel">{group.label}</span>
-                    <div className="pal-filterpills">
-                      {group.pills.map((pill) => {
-                        const active = (filters[group.group] as string[]).includes(pill.value)
-                        return (
-                          <button
-                            key={pill.value}
-                            type="button"
-                            className="pal-pill"
-                            aria-pressed={active}
-                            onClick={() =>
-                              setFilters((current) =>
-                                togglePaletteFilter(current, group.group, pill.value),
-                              )
-                            }
-                          >
-                            {active ? <Check size={11} strokeWidth={2.2} /> : null}
-                            {pill.label} {countPaletteFilterMatches(gateways, group.group, pill.value)}
-                          </button>
-                        )
-                      })}
-                    </div>
-                  </div>
-                ))}
+                ) : null}
+                <div className="pal-field">
+                  <span className="pal-field-icon">
+                    <Search size={14} />
+                  </span>
+                  <PaletteInput
+                    value={query}
+                    onValueChange={setQuery}
+                    placeholder={showAddForm ? 'Adding a server…' : 'Search servers, tools, skills, pages, or run an action'}
+                  />
+                  {query ? (
+                    <button
+                      type="button"
+                      className="pal-iconbtn"
+                      aria-label="Clear search"
+                      onClick={() => setQuery('')}
+                    >
+                      <X size={13} />
+                    </button>
+                  ) : null}
+                  {showList ? <span className="pal-scope-chip" data-palette-scope>{scope}</span> : null}
+                </div>
+                <kbd className="pal-kbd-esc">Esc</kbd>
               </div>
             ) : null}
 
@@ -874,251 +840,107 @@ export function AppCommandPalette({ initialOpen = false }: AppCommandPaletteProp
               <PaletteAddServer isSubmitting={isDispatching} onSubmit={submitAddServer} />
             ) : null}
 
-            {/* Param form — rendered OUTSIDE CommandList to avoid cmdk arrow-key interception.
+            {/* Action form — rendered OUTSIDE CommandList to avoid cmdk arrow-key interception.
                 The `mode.kind === 'param_prompt'` check is needed for TypeScript narrowing even
                 though showParamForm already captures this condition. */}
             {showParamForm && mode.kind === 'param_prompt' && (
               <ParamPromptForm
                 service={mode.service}
                 action={mode.action}
+                endpoint={serviceActionUrl(mode.service)}
                 isDispatching={isDispatching}
                 showAdvanced={showAdvanced}
                 onToggleAdvanced={() => setShowAdvanced((v) => !v)}
                 onSubmit={handleParamSubmit}
-                onCancel={() => {
-                  setPages((prev) => prev.slice(0, -1))
-                  dispatch({ type: 'BROWSE' })
-                }}
+                onBack={() => dispatch({ type: 'BROWSE' })}
               />
             )}
 
             {showList && (
               <div className="pal-listwrap">
                 <CommandList data-pallist="1" className="aurora-scrollbar">
-                  {/* Per-service pane header (mock: palSvcOpen) */}
-                  {paneGateway ? (
-                    <ServicePaneHeader
-                      gateway={paneGateway}
-                      onBack={() => dispatch({ type: 'BROWSE' })}
-                    />
-                  ) : null}
+                  {visibleRows.map((row) => {
+                    const header = row.group !== lastGroup ? row.group : null
+                    lastGroup = row.group
+                    return (
+                      <PaletteListRow
+                        key={row.id}
+                        row={row}
+                        header={header}
+                        copied={isCopied && copiedId === row.gateway?.id}
+                        pending={Boolean(row.gateway && pendingGatewayId === row.gateway.id)}
+                        onCopy={() => row.gateway && void copyGatewayConfig(row.gateway)}
+                        onTogglePower={() => row.gateway && togglePower(row.gateway)}
+                        onTest={() => row.gateway && testConnection(row.gateway)}
+                        onReload={() => row.gateway && reload(row.gateway)}
+                      />
+                    )
+                  })}
 
-                  {/* Catalog drill-down header */}
-                  {!paneGateway && currentPage !== '' ? (
-                    <div className="pal-svchead">
-                      <button
-                        type="button"
-                        className="pal-rowbtn"
-                        aria-label="Back"
-                        title="Back to palette"
-                        onClick={() => { setPages((prev) => prev.slice(0, -1)); setQuery('') }}
-                      >
-                        <ArrowLeft size={13} />
-                      </button>
-                      <span className="pal-svcname">{currentPage}</span>
-                      <span className="pal-grow" />
-                      <kbd className="pal-kbd">Esc</kbd>
+                  {catalogLoading && actionsInScope ? (
+                    <div className="pal-empty">
+                      <Loader2 className="mr-2 inline size-4 animate-spin" />
+                      Loading actions...
                     </div>
                   ) : null}
 
-                  {/* Per-service actions */}
-                  {paneGateway
-                    ? renderServicePaneRows({
-                        gateway: paneGateway,
-                        pending: pendingGatewayId === paneGateway.id,
-                        onTest: () => testConnection(paneGateway),
-                        onReload: () => reload(paneGateway),
-                        onTogglePower: () => togglePower(paneGateway),
-                        onCopy: () => void copyGatewayConfig(paneGateway),
-                        onOpen: () => executeGatewayDestination(paneGateway.id),
-                        nextZebra,
-                      })
-                    : null}
+                  {/* Issue 4: surface catalog fetch error instead of silently showing empty list */}
+                  {catalogError && !catalogLoading && actionsInScope ? (
+                    <div className="pal-empty" style={{ color: 'var(--aurora-error)' }}>
+                      Failed to load actions — check server connection
+                    </div>
+                  ) : null}
 
-                  {!paneGateway && (
-                    <>
-                      {/* Loading skeleton while catalog is loading */}
-                      {catalogLoading && currentPage === '' && paletteScopeShows(scope, 'actions') && (
-                        <div className="pal-empty">
-                          <Loader2 className="mr-2 inline size-4 animate-spin" />
-                          Loading services...
-                        </div>
-                      )}
+                  {/* Servers are fetched on first open, so say so rather
+                      than rendering as if the fleet were empty. */}
+                  {gatewaysLoading && scope === 'Everything' ? (
+                    <div className="pal-empty">
+                      <Loader2 className="mr-2 inline size-4 animate-spin" />
+                      Loading servers...
+                    </div>
+                  ) : null}
 
-                      {/* Issue 4: surface catalog fetch error instead of silently showing empty list */}
-                      {catalogError && !catalogLoading && paletteScopeShows(scope, 'actions') && (
-                        <div className="pal-empty" style={{ color: 'var(--aurora-error)' }}>
-                          Failed to load actions — check server connection
-                        </div>
-                      )}
-
-                      {/* Needs Attention */}
-                      {alerts.length > 0 && (
-                        <>
-                          <button
-                            type="button"
-                            aria-expanded={alertsExpanded}
-                            onClick={() => setAlertsExpanded(value => !value)}
-                            className="flex w-full items-center border-0 bg-transparent p-0 text-left"
-                          >
-                            <PaletteSectionHeader label={`Needs Attention · ${alerts.length}`} />
-                            <ChevronDown
-                              size={14}
-                              className="mr-3 shrink-0 transition-transform"
-                              style={{ transform: alertsExpanded ? 'rotate(180deg)' : undefined }}
-                            />
-                          </button>
-                          {alertsExpanded ? alerts.map((alert) => (
-                            <PaletteAlertRow
-                              key={alert.id}
-                              value={alert.id}
-                              label={alert.label}
-                              tone={alert.tone}
-                              onSelect={() =>
-                                dispatch({ type: 'SERVICE_PANE', gatewayId: alert.gatewayId })
-                              }
-                            />
-                          )) : null}
-                          <PaletteSplit />
-                        </>
-                      )}
-
-                      {/* Add Server — backed by the real createGateway mutation */}
-                      {showAddServerRow && (
-                        <PaletteCommandRow
-                          value="palette-add-server"
-                          keywords={['add', 'server', 'upstream', 'mcp']}
-                          zebra={nextZebra()}
-                          icon={<Plus size={12} />}
-                          label="Add Server"
-                          trailing="Action"
-                          onSelect={() => dispatch({ type: 'ADD_SERVER' })}
-                        />
-                      )}
-
-                      {/* Static destinations / actions, grouped by rank */}
-                      {currentPage === '' &&
-                        state.groups.map((group) => (
-                          <div key={group.key}>
-                            <PaletteSectionHeader label={group.label} />
-                            {group.items.map((item) => {
-                              const Icon = ICONS[item.icon]
-                              return (
-                                <PaletteCommandRow
-                                  key={item.id}
-                                  value={item.id}
-                                  keywords={item.keywords}
-                                  zebra={nextZebra()}
-                                  icon={<Icon size={12} />}
-                                  iconTone={item.kind === 'action' ? 'accent' : 'muted'}
-                                  label={item.title}
-                                  trailing={KIND_LABELS[item.kind]}
-                                  onSelect={(() => {
-                                    const itemId = item.id
-                                    return () =>
-                                      executeDestination(
-                                        findAppCommandItemById(itemId, state.items),
-                                      )
-                                  })()}
-                                />
-                              )
-                            })}
-                          </div>
-                        ))}
-
-                      {/* Catalog services (root) or a service's actions (drill-down) */}
-                      {!catalogLoading && !catalogError && visibleCatalogItems.length > 0 && (
-                        <>
-                          {currentPage === '' ? <PaletteSectionHeader label="Services" /> : null}
-                          {visibleCatalogItems.map((item) => (
-                            <PaletteCommandRow
-                              key={item.id}
-                              value={item.id}
-                              zebra={nextZebra()}
-                              icon={<Cable size={12} />}
-                              label={item.title}
-                              trailing={
-                                item.kind === 'catalog-service'
-                                  ? 'Browse'
-                                  : item.destructive
-                                    ? 'Destructive'
-                                    : 'Run'
-                              }
-                              onSelect={() => handleCatalogItemSelect(item)}
-                            />
-                          ))}
-                        </>
-                      )}
-
-                      {/* Servers are fetched on first open, so say so rather
-                          than rendering as if the fleet were empty. */}
-                      {gatewaysLoading && currentPage === '' && paletteScopeShows(scope, 'servers') && (
-                        <div className="pal-empty">
-                          <Loader2 className="mr-2 inline size-4 animate-spin" />
-                          Loading servers...
-                        </div>
-                      )}
-
-                      {/* Servers */}
-                      {gatewayItems.length > 0 && (
-                        <>
-                          <PaletteSectionHeader label="Servers" />
-                          {gatewayItems.map((gateway) => (
-                            <PaletteServerRow
-                              key={gateway.id}
-                              gateway={gateway}
-                              endpoint={buildGatewayEndpointPreview(gateway)}
-                              connection={describeGatewayConnection(gateway)}
-                              zebra={nextZebra()}
-                              copied={isCopied && copiedId === gateway.id}
-                              pending={pendingGatewayId === gateway.id}
-                              onSelect={() => executeGatewayDestination(gateway.id)}
-                              onCopy={() => void copyGatewayConfig(gateway)}
-                              onTogglePower={() => togglePower(gateway)}
-                              onTest={() => testConnection(gateway)}
-                              onReload={() => reload(gateway)}
-                            />
-                          ))}
-                        </>
-                      )}
-
-                      {/* Empty state */}
-                      {!catalogLoading &&
-                        !gatewaysLoading &&
-                        alerts.length === 0 &&
-                        !showAddServerRow &&
-                        state.items.length === 0 &&
-                        visibleCatalogItems.length === 0 &&
-                        gatewayItems.length === 0 && (
-                          <CommandEmpty className="pal-empty">
-                            {currentPage
-                              ? `No actions available for ${currentPage}.`
-                              : 'No matching commands. Try gateway, snippets, usage, or settings.'}
-                          </CommandEmpty>
-                        )}
-                    </>
-                  )}
+                  {visibleRows.length === 0 && !catalogLoading && !gatewaysLoading ? (
+                    <CommandEmpty className="pal-empty">Nothing matches “{query}”.</CommandEmpty>
+                  ) : null}
                 </CommandList>
               </div>
             )}
 
             {showList ? (
-              <PaletteFooter label={footerLabel}>
-                {hasFilters ? (
-                  <button
-                    type="button"
-                    className="pal-footclear"
-                    onClick={() => setFilters(EMPTY_PALETTE_FILTERS)}
-                  >
-                    Clear All
-                  </button>
-                ) : null}
-              </PaletteFooter>
+              <div className="pal-foot pal-keys" data-palette-foot>
+                <span><kbd>↑↓</kbd>Move</span>
+                <span><kbd>↵</kbd>Open</span>
+                <span><kbd>⌘↵</kbd>Inspect</span>
+                <span><kbd>&gt;</kbd>Actions</span>
+                {catalogSummary ? <span className="pal-keys-count">{catalogSummary}</span> : null}
+              </div>
             ) : null}
           </Command>
         </DialogPrimitive.Content>
       </DialogPortal>
     </Dialog>
+    <ActionConfirmationDialog
+      open={confirmation !== null}
+      title={
+        confirmation?.action.action === 'gateway.remove'
+          ? `Remove ${confirmation.phrase}?`
+          : `Run ${confirmation?.action.action ?? ''}?`
+      }
+      description={
+        confirmation?.action.action === 'gateway.remove'
+          ? removeGatewayDescription(confirmation.phrase, confirmGateway?.config.imported_from?.client)
+          : `${confirmation?.action.description ?? ''}. Labby marks this action destructive.`
+      }
+      confirmLabel={confirmation?.action.action === 'gateway.remove' ? REMOVE_GATEWAY_CONFIRM_LABEL : 'Run action'}
+      confirmPhrase={confirmation?.phrase}
+      busy={isDispatching}
+      onOpenChange={(next) => { if (!next) setConfirmation(null) }}
+      onConfirm={() => {
+        if (confirmation) void executeAction(confirmation.service, confirmation.action, confirmation.params)
+      }}
+    />
+    </>
   )
 }
 
@@ -1147,135 +969,130 @@ function PaletteInput({
   )
 }
 
-// ── Service pane ──────────────────────────────────────────────────────────────
+// ── Rows ──────────────────────────────────────────────────────────────────────
 
-function ServicePaneHeader({ gateway, onBack }: { gateway: Gateway; onBack: () => void }) {
-  const connection = describeGatewayConnection(gateway)
+function stop(event: React.MouseEvent) {
+  event.stopPropagation()
+  event.preventDefault()
+}
+
+function PaletteListRow({
+  row,
+  header,
+  copied,
+  pending,
+  onCopy,
+  onTogglePower,
+  onTest,
+  onReload,
+}: {
+  row: PaletteRow
+  header: string | null
+  copied: boolean
+  pending: boolean
+  onCopy: () => void
+  onTogglePower: () => void
+  onTest: () => void
+  onReload: () => void
+}) {
+  const Icon = row.icon
+  const gateway = row.gateway
+  const enabled = gateway?.enabled ?? true
   return (
-    <div className="pal-svchead">
-      <button
-        type="button"
-        className="pal-rowbtn"
-        aria-label="Back"
-        title="Back to palette"
-        onClick={onBack}
+    <>
+      {header ? <PaletteSectionHeader label={header} /> : null}
+      <CommandItem
+        data-palrow="1"
+        data-hoverrow={gateway ? '1' : undefined}
+        data-palette-group={row.group}
+        value={row.id}
+        onSelect={row.run}
       >
-        <ArrowLeft size={13} />
-      </button>
-      <PaletteDot tone={connection.tone} />
-      <span className="pal-svcname">{gateway.name}</span>
-      <span className="pal-svcstatus" style={{ color: paletteToneVar(connection.tone) }}>
-        {connection.label}
-      </span>
-      <span className="pal-grow" />
-      <kbd className="pal-kbd">Esc</kbd>
-    </div>
+        {row.tone ? (
+          <span className="pal-chip" data-tone="bare"><PaletteDot tone={row.tone} variant="halo" /></span>
+        ) : Icon ? (
+          <span className="pal-chip" data-tone="muted"><Icon size={12} /></span>
+        ) : null}
+        <span className={row.mono ? 'pal-label pal-mono' : 'pal-label'}>{row.label}</span>
+        {row.danger ? <span className="pal-danger-badge">Destructive</span> : null}
+        <span className="pal-grow" />
+        {gateway ? (
+          <span className="inline-flex flex-shrink-0 items-center gap-[3px]">
+            <button
+              type="button"
+              className="pal-rowbtn"
+              data-hoverreveal="1"
+              aria-label={`Copy connection JSON for ${gateway.name}`}
+              title={`Copy .mcp.json entry for ${gateway.name}`}
+              disabled={pending}
+              onClick={(event) => { stop(event); onCopy() }}
+            >
+              {copied ? <Check size={12} /> : <Copy size={12} />}
+            </button>
+            <button
+              type="button"
+              className="pal-rowbtn"
+              data-hoverreveal="1"
+              aria-label={enabled ? `Disable ${gateway.name}` : `Enable ${gateway.name}`}
+              title={enabled ? 'Disable server' : 'Enable server'}
+              disabled={pending}
+              onClick={(event) => { stop(event); onTogglePower() }}
+            >
+              <Power size={12} />
+            </button>
+            <button
+              type="button"
+              className="pal-rowbtn"
+              data-hoverreveal="1"
+              aria-label={`Test connection for ${gateway.name}`}
+              title="Test connection"
+              disabled={pending}
+              onClick={(event) => { stop(event); onTest() }}
+            >
+              <Play size={12} />
+            </button>
+            <button
+              type="button"
+              className="pal-rowbtn"
+              data-hoverreveal="1"
+              aria-label={`Reload ${gateway.name}`}
+              title="Reload server"
+              disabled={pending}
+              onClick={(event) => { stop(event); onReload() }}
+            >
+              <RefreshCw size={12} />
+            </button>
+          </span>
+        ) : null}
+        <span className="pal-meta">{row.meta}</span>
+      </CommandItem>
+    </>
   )
 }
 
-function renderServicePaneRows({
-  gateway,
-  pending,
-  onTest,
-  onReload,
-  onTogglePower,
-  onCopy,
-  onOpen,
-  nextZebra,
-}: {
-  gateway: Gateway
-  pending: boolean
-  onTest: () => void
-  onReload: () => void
-  onTogglePower: () => void
-  onCopy: () => void
-  onOpen: () => void
-  nextZebra: () => number
-}) {
-  const enabled = gateway.enabled ?? true
-  const rows: Array<{
-    key: string
-    icon: React.ReactNode
-    label: string
-    sub: string
-    onSelect: () => void
-  }> = [
-    {
-      key: 'test',
-      icon: <Play size={12} />,
-      label: 'Test Connection',
-      sub: gateway.transport === 'stdio' ? 'spawn + initialize' : 'initialize + tools/list',
-      onSelect: onTest,
-    },
-    {
-      key: 'reload',
-      icon: <RefreshCw size={12} />,
-      label: 'Reload Server',
-      sub: 'Re-probe catalog',
-      onSelect: onReload,
-    },
-    {
-      key: 'power',
-      icon: <Power size={12} />,
-      label: enabled ? 'Disable Server' : 'Enable Server',
-      sub: enabled ? 'Stop exposing this upstream' : 'Expose this upstream again',
-      onSelect: onTogglePower,
-    },
-    {
-      key: 'copy',
-      icon: <Copy size={12} />,
-      label: 'Copy Connection JSON',
-      sub: '.mcp.json entry',
-      onSelect: onCopy,
-    },
-    {
-      key: 'open',
-      icon: <ExternalLink size={12} />,
-      label: 'Open Server Page',
-      sub: 'Full detail hub',
-      onSelect: onOpen,
-    },
-  ]
-
-  return rows.map((row) => (
-    <CommandItem
-      key={row.key}
-      data-palrow="1"
-      data-palzebra={nextZebra() % 2 === 1 ? '1' : '0'}
-      value={`svcaction:${gateway.id}:${row.key}`}
-      disabled={pending}
-      onSelect={row.onSelect}
-    >
-      <span className="pal-chip">{row.icon}</span>
-      <span className="pal-label">{row.label}</span>
-      <span className="pal-grow" />
-      <span className="pal-sub" data-plain="1">
-        {row.sub}
-      </span>
-    </CommandItem>
-  ))
-}
-
-// ── ParamPromptForm ───────────────────────────────────────────────────────────
+// ── ParamPromptForm (prototype action form) ───────────────────────────────────
 
 type ParamPromptFormProps = {
   service: string
   action: CatalogAction
+  /** The HTTP endpoint the action runs through. */
+  endpoint: string
   isDispatching: boolean
   showAdvanced: boolean
   onToggleAdvanced: () => void
   onSubmit: (event: React.FormEvent<HTMLFormElement>) => void
-  onCancel: () => void
+  onBack: () => void
 }
 
 function ParamPromptForm({
   service,
   action,
+  endpoint,
   isDispatching,
   showAdvanced,
   onToggleAdvanced,
   onSubmit,
-  onCancel,
+  onBack,
 }: ParamPromptFormProps) {
   const requiredParams = action.params.filter((p) => p.required)
   const optionalParams = action.params.filter((p) => !p.required)
@@ -1289,17 +1106,22 @@ function ParamPromptForm({
   const showAdvancedToggle = optionalParams.length > 0 && (requiredParams.length >= 3 || totalParams >= 5)
 
   return (
-    <div className="pal-form">
-      <div>
-        <div className="pal-svcname">
-          {service} / {action.action}
-        </div>
-        {action.description && (
-          <p className="mt-1 text-[12px] text-aurora-text-muted">{action.description}</p>
-        )}
+    <form onSubmit={onSubmit} data-palette-action-form>
+      <div className="pal-act-head">
+        <button type="button" className="pal-rowbtn" aria-label="Back" title="Back to palette" onClick={onBack}>
+          <ArrowLeft size={13} />
+        </button>
+        <span className="pal-chip"><Zap size={12} /></span>
+        <span className="pal-act-name">{action.action}</span>
+        {action.destructive ? <span className="pal-danger-badge">Destructive</span> : null}
+        <span className="pal-meta">{service} service</span>
       </div>
 
-      <form onSubmit={onSubmit} className="flex flex-col gap-3">
+      <div className="pal-form">
+        {action.description ? (
+          <p className="text-[13px] text-aurora-text-muted">{action.description}</p>
+        ) : null}
+
         {/* Required params */}
         {requiredParams.map((param) => (
           <ParamField key={param.name} param={param} actionName={action.action} />
@@ -1327,18 +1149,19 @@ function ParamPromptForm({
           </>
         )}
 
-        <div className="pal-add-foot">
-          <span className="pal-grow" />
-          <button type="button" className="pal-btn" onClick={onCancel}>
-            Cancel
-          </button>
-          <button type="submit" className="pal-btn" data-primary="1" disabled={isDispatching}>
-            {isDispatching && <Loader2 size={11} className="mr-1 inline animate-spin" />}
-            {action.destructive ? 'Continue...' : 'Run'}
-          </button>
-        </div>
-      </form>
-    </div>
+        {totalParams === 0 ? <span className="pal-meta">No parameters.</span> : null}
+      </div>
+
+      <div className="pal-foot pal-keys">
+        {/* The catalog does not say which CLI command, if any, runs an action
+            (most have none), so the hint names the endpoint this form calls. */}
+        <span data-palette-surface-hint>Same as <code className="pal-act-code">POST {endpoint}</code></span>
+        <button type="submit" className="pal-btn" data-primary="1" data-danger={action.destructive ? '1' : undefined} disabled={isDispatching}>
+          {isDispatching ? <Loader2 size={11} className="mr-1 inline animate-spin" /> : <Play size={11} className="mr-1 inline" />}
+          {action.destructive ? 'Review and run' : 'Run'}
+        </button>
+      </div>
+    </form>
   )
 }
 

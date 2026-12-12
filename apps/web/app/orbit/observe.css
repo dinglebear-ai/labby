@@ -1,0 +1,92 @@
+/* Orbit page styles for the observe space. Use the shared kit in globals.css first; add only what the prototype needs and the kit lacks. Scope every rule to a page attribute. */
+
+/* Host gauges (prototype mk-gauges / mk-gauge / mk-meter). */
+[data-observe-page] .observe-gauges { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 16px; }
+[data-observe-page] .observe-gauge { display: flex; flex-direction: column; gap: 10px; min-width: 0; padding: 18px; border-radius: var(--radius-2); background: var(--aurora-panel-medium); border: 1px solid var(--aurora-border-default); box-shadow: var(--aurora-shadow-medium); }
+[data-observe-page] .observe-tile-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; color: var(--aurora-text-muted); }
+[data-observe-page] .observe-tile-top svg { width: 16px; height: 16px; flex: none; }
+[data-observe-page] .observe-tile-value { font: 800 28px/1 var(--font-display); letter-spacing: -0.04em; font-variant-numeric: tabular-nums; color: var(--aurora-text-primary); }
+[data-observe-page] .observe-gauge-meter { display: block; height: 8px; border-radius: var(--radius-pill); background: var(--aurora-control-surface); overflow: hidden; }
+[data-observe-page] .observe-gauge-meter > span { display: block; height: 100%; border-radius: inherit; background: linear-gradient(90deg, var(--aurora-accent-deep), var(--aurora-accent-primary)); }
+[data-observe-page] .observe-gauge-meter-warn > span { background: linear-gradient(90deg, var(--aurora-warn), var(--aurora-protocol)); }
+@media (max-width: 1100px) { [data-observe-page] .observe-gauges { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (max-width: 480px) { [data-observe-page] .observe-gauges { grid-template-columns: minmax(0, 1fr); } }
+
+/* Informational notes (drill-down, identity, time slice): the kit banner with an accent icon. */
+[data-observe-page] .observe-note > svg { flex: none; color: var(--aurora-accent-strong); }
+
+/* Pagination / summary footer under a table. */
+[data-observe-page] .observe-footer { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; font: 500 12px/1.4 var(--font-sans); color: var(--aurora-text-muted); }
+[data-observe-page] .observe-footer-pager { display: flex; align-items: center; gap: 8px; }
+
+/* Logs: the prototype's mono log rows (mk-log-row, mk-lvl). */
+[data-observe-page] .observe-log-scroll { overflow: auto; min-height: 0; flex: 1; }
+
+[data-observe-page] .observe-log-row {
+  display: grid;
+  grid-template-columns: 96px 56px 120px minmax(0, 1fr) 72px 28px;
+  gap: 12px;
+  align-items: center;
+  min-width: 720px;
+  padding: 0 18px;
+  min-height: 30px;
+  border-top: 1px solid var(--aurora-border-default);
+  font: 400 12px/1.4 var(--font-mono);
+  color: var(--aurora-text-primary);
+}
+
+[data-observe-page] .observe-log-head {
+  min-height: 36px;
+  border-top: 0;
+  border-bottom: 1px solid var(--aurora-border-default);
+  background: var(--aurora-panel-medium);
+  font: 700 10.5px/1 var(--font-sans);
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--aurora-text-muted);
+}
+
+[data-observe-page] .observe-log-head + div > .observe-log-row { border-top: 0; }
+[data-observe-page] .observe-log-line { cursor: pointer; }
+[data-observe-page] .observe-log-line:hover, [data-observe-page] .observe-log-line:focus-visible { background: var(--aurora-hover-bg); outline: none; }
+[data-observe-page] .observe-log-line:focus-visible { box-shadow: inset 3px 0 0 var(--aurora-accent-primary); }
+[data-observe-page] .observe-log-line > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+[data-observe-page] .observe-log-row-error { background: color-mix(in srgb, var(--aurora-error) 6%, transparent); }
+[data-observe-page] .observe-log-row-warn { background: color-mix(in srgb, var(--aurora-warn) 5%, transparent); }
+
+[data-observe-page] .observe-lvl { font: 700 10px/1 var(--font-sans); letter-spacing: 0.12em; color: var(--aurora-text-muted); }
+[data-observe-page] .observe-lvl-info { color: var(--aurora-accent-primary); }
+[data-observe-page] .observe-lvl-warn { color: var(--aurora-warn); }
+[data-observe-page] .observe-lvl-error { color: var(--aurora-error); }
+
+[data-observe-page] .observe-log-copy { display: grid; place-items: center; width: 22px; height: 22px; border: 0; border-radius: 6px; background: transparent; color: var(--aurora-text-muted); cursor: pointer; opacity: 0; }
+[data-observe-page] .observe-log-line:hover .observe-log-copy, [data-observe-page] .observe-log-copy:focus-visible { opacity: 1; }
+[data-observe-page] .observe-log-copy:hover { color: var(--aurora-accent-strong); background: var(--aurora-hover-bg); }
+
+[data-observe-page] .observe-log-detail {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 4px 16px;
+  margin: 2px 18px 8px 126px;
+  padding: 8px 12px;
+  border-radius: 9px;
+  border: 1px solid var(--aurora-border-default);
+  background: var(--aurora-control-surface);
+  font: 400 11px/1.5 var(--font-mono);
+}
+
+[data-observe-page] .observe-log-foot { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 10px 18px; border-top: 1px solid var(--aurora-border-default); font: 500 11px/1.4 var(--font-mono); color: var(--aurora-text-muted); }
+
+/* Traces: expandable grid rows and the waterfall cell (prototype mk-wf). */
+[data-observe-page] summary.orbit-tr { list-style: none; }
+[data-observe-page] summary.orbit-tr::-webkit-details-marker { display: none; }
+[data-observe-page] details[open] > summary.orbit-tr { background: var(--aurora-selected-bg); }
+[data-observe-page] details[open] .observe-row-chevron { transform: rotate(90deg); }
+[data-observe-page] .observe-row-chevron { color: var(--aurora-text-muted); transition: transform 120ms; }
+[data-observe-page] .observe-trace-detail { padding: 12px 20px 16px 62px; border-top: 1px solid var(--aurora-border-default); background: var(--aurora-control-surface); }
+
+[data-observe-page] .observe-wf { position: relative; display: block; width: 100%; max-width: 220px; height: 14px; border-radius: 4px; background: var(--aurora-control-surface); overflow: hidden; }
+[data-observe-page] .observe-wf-seg { position: absolute; top: 3px; height: 8px; border-radius: 3px; background: var(--aurora-accent-primary); }
+[data-observe-page] .observe-wf-seg-protocol { background: var(--aurora-protocol); }
+[data-observe-page] .observe-wf-seg-warn { background: var(--aurora-warn); }
+[data-observe-page] .observe-wf-seg-error { background: var(--aurora-error); }

@@ -1,6 +1,6 @@
 'use client'
 
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useState, type ReactNode } from 'react'
 import { CheckCircle2, Loader2, Plus, Radar, Save, ShieldCheck, Trash2, X } from 'lucide-react'
 import { toast } from 'sonner'
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from '@/components/ui/dialog'
@@ -202,7 +202,21 @@ function protectedRouteDraftHints(
   return hints
 }
 
-export function ProtectedMcpRoutesPanel({ upstreamNames }: { upstreamNames?: string[] } = {}) {
+/** What a page layout needs to render the route list around this panel's editor and handlers. */
+export type ProtectedMcpRoutesView = {
+  routes: ProtectedMcpRoute[]
+  isLoading: boolean
+  error: unknown
+  pendingRestartCount: number
+  pendingAction: string | null
+  startCreate: () => void
+  startEdit: (route: ProtectedMcpRoute) => void
+  remove: (route: ProtectedMcpRoute) => Promise<void>
+  /** The add/edit editor inside its dialog; render it once. */
+  editorDialog: ReactNode
+}
+
+export function ProtectedMcpRoutesPanel({ upstreamNames, renderPage }: { upstreamNames?: string[]; renderPage?: (view: ProtectedMcpRoutesView) => ReactNode } = {}) {
   const { data: routes = [], isLoading, error } = useProtectedMcpRoutes()
   const { data: loadouts = [] } = useLoadouts()
   const {
@@ -606,6 +620,11 @@ export function ProtectedMcpRoutesPanel({ upstreamNames }: { upstreamNames?: str
         </div>
   )
 
+  const editorDialog = <Dialog open={editorOpen} onOpenChange={setEditorOpen}><DialogContent className="max-h-[85vh] overflow-y-auto sm:max-w-2xl"><DialogHeader><DialogTitle>{isEditing ? 'Edit route' : 'Add route'}</DialogTitle><DialogDescription>{upstreamNames ? 'Configure a protected MCP route for this server.' : 'Configure a protected MCP route.'}</DialogDescription></DialogHeader>{routeEditor}</DialogContent></Dialog>
+  if (renderPage) {
+    return <div data-protected-routes-panel>{renderPage({ routes: sortedRoutes, isLoading, error, pendingRestartCount, pendingAction, startCreate, startEdit, remove: handleRemove, editorDialog })}</div>
+  }
+
   return (
     <div
       id="protected-mcp-routes"
@@ -744,7 +763,7 @@ export function ProtectedMcpRoutesPanel({ upstreamNames }: { upstreamNames?: str
           </Table>
         </div>) }
 
-        {upstreamNames ? <Dialog open={editorOpen} onOpenChange={setEditorOpen}><DialogContent className="max-h-[85vh] overflow-y-auto sm:max-w-2xl"><DialogHeader><DialogTitle>{isEditing ? 'Edit route' : 'Add route'}</DialogTitle><DialogDescription>Configure a protected MCP route for this server.</DialogDescription></DialogHeader>{routeEditor}</DialogContent></Dialog> : routeEditor}
+        {upstreamNames ? editorDialog : routeEditor}
       </div>
     </div>
   )
