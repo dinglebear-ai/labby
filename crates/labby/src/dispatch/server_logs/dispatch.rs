@@ -216,15 +216,7 @@ fn query_from_dir(dir: &Path, params: QueryParams) -> Result<QueryResult, ToolEr
         scanned_bytes,
         max_scan_bytes: params.max_scan_bytes,
         truncated,
-        oversized_files: files
-            .iter()
-            .rev()
-            .filter(|file| file.bytes >= super::LOG_DAY_WARN_BYTES)
-            .map(|file| super::OversizedLogFile {
-                name: file.name.clone(),
-                bytes: file.bytes,
-            })
-            .collect(),
+        oversized_files: super::oversized_of(&files, super::LOG_DAY_WARN_BYTES),
     })
 }
 

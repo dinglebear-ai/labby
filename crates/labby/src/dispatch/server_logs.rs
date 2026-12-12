@@ -36,16 +36,21 @@ pub(crate) fn oversized_log_files_in(
     dir: &std::path::Path,
     threshold: u64,
 ) -> Result<Vec<OversizedLogFile>, crate::dispatch::error::ToolError> {
-    let mut files = client::log_files(dir)?
-        .into_iter()
+    Ok(oversized_of(&client::log_files(dir)?, threshold))
+}
+
+/// The files at or above `threshold`, newest first (`log_files` lists oldest
+/// first).
+fn oversized_of(files: &[client::LogFile], threshold: u64) -> Vec<OversizedLogFile> {
+    files
+        .iter()
+        .rev()
         .filter(|file| file.bytes >= threshold)
         .map(|file| OversizedLogFile {
-            name: file.name,
+            name: file.name.clone(),
             bytes: file.bytes,
         })
-        .collect::<Vec<_>>();
-    files.sort_by(|left, right| right.name.cmp(&left.name));
-    Ok(files)
+        .collect()
 }
 
 /// Run the deployment-aware systemd journal tail used by the CLI adapter.

@@ -792,22 +792,21 @@ fn log_size_finding(
 ) -> Finding {
     let limit_mb = crate::dispatch::server_logs::LOG_DAY_WARN_BYTES / (1024 * 1024);
     let (severity, message) = match oversized {
-        Ok(files) if files.is_empty() => (
-            Severity::Ok,
-            format!("every retained daily log is under {limit_mb} MB"),
-        ),
-        Ok(files) => (
-            Severity::Warn,
-            format!(
-                "{} daily log(s) at or over {limit_mb} MB, largest {} at {} MB; check `labby logs` for a flooding event",
-                files.len(),
-                files
-                    .iter()
-                    .max_by_key(|file| file.bytes)
-                    .map_or("", |file| file.name.as_str()),
-                files.iter().map(|file| file.bytes).max().unwrap_or(0) / (1024 * 1024),
+        Ok(files) => match files.iter().max_by_key(|file| file.bytes) {
+            None => (
+                Severity::Ok,
+                format!("every retained daily log is under {limit_mb} MB"),
             ),
-        ),
+            Some(largest) => (
+                Severity::Warn,
+                format!(
+                    "{} daily log(s) at or over {limit_mb} MB, largest {} at {} MB; check `labby logs` for a flooding event",
+                    files.len(),
+                    largest.name,
+                    largest.bytes / (1024 * 1024),
+                ),
+            ),
+        },
         Err(error) => (
             Severity::Warn,
             format!("log sizes could not be read: {error}"),

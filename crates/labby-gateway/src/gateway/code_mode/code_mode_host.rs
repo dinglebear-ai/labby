@@ -958,8 +958,11 @@ impl CodeModeHost for GatewayManager {
             })
         })
         .await
-        .map_err(|err| ToolError::internal_message(format!("snippet resolve task failed: {err}")))
-        .and_then(|resolved| resolved);
+        .unwrap_or_else(|err| {
+            Err(ToolError::internal_message(format!(
+                "snippet resolve task failed: {err}"
+            )))
+        });
         // The script runs the snippet's code itself, so this counts the call
         // and times only the resolve. `snippets.exec` records full runs.
         self.record_capability_use(crate::gateway::manager::CapabilityUse {

@@ -198,8 +198,8 @@ The usage store, not the file log, is the durable per-call record, so routine
 start lines and sweep finishes stay out of the default `labby=info` file log.
 A healthy heartbeat (`upstream reprobe succeeded` with `attempt = 0`) and the
 per-session `server.info` capability advertisement are `DEBUG` for the same
-reason; a reprobe that succeeds after failures logs at `INFO` with
-`recovered = true`.
+reason; a reprobe that succeeds after failures also logs one `INFO`
+`upstream reprobe recovered` line.
 
 Required fields:
 
@@ -287,8 +287,10 @@ Labby also records the skills and snippets it serves itself, through
 | `snippets` | `snippet.call` | `labby` / snippet name | `codemode.run(name)` in a script, timed for the resolve only |
 
 Every MCP, API, CLI and Code Mode path reaches the skill facade
-(`resolve_visible_skill`, `read_visible_skill_file`), so each read is counted
-once. A `gateway.usage.metrics` call with `capability = "skills"` or
+(`resolve_visible_skill`, `read_visible_skill_file`), so each get or read is
+counted once there. The upstream pool does not write rows for its own skills
+RPCs (catalog sweeps, `skills/get`, file reads): those are transport for the
+facade's use and appear only in the request log. A `gateway.usage.metrics` call with `capability = "skills"` or
 `"snippets"` returns per-name totals, failures and hourly activity. Skill
 rows for the first-party `labby` origin are visible only to unscoped callers.
 

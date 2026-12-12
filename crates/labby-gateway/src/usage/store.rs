@@ -73,9 +73,9 @@ impl UsageStore {
         })
     }
 
-    /// `pub(crate)` accessor so `upstream/pool/usage_record.rs` (a sibling
-    /// module tree in this crate) can acquire a permit before spawning a
-    /// fire-and-forget write, without exposing the field itself.
+    /// Test seam for saturating the write bound; production writes go
+    /// through [`Self::record_detached`].
+    #[cfg(test)]
     pub(crate) fn write_semaphore(&self) -> Arc<tokio::sync::Semaphore> {
         Arc::clone(&self.write_semaphore)
     }
@@ -101,7 +101,7 @@ impl UsageStore {
     /// saturated store drops the record with a warning: telemetry is
     /// best-effort. Must be called inside a Tokio runtime.
     pub fn record_detached(self: Arc<Self>, record: UpstreamCallRecord) {
-        let Ok(permit) = self.write_semaphore().try_acquire_owned() else {
+        let Ok(permit) = Arc::clone(&self.write_semaphore).try_acquire_owned() else {
             tracing::warn!(
                 upstream = %record.upstream_name,
                 tool = %record.tool_name,

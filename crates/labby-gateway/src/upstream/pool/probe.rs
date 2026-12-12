@@ -129,29 +129,32 @@ impl UpstreamPool {
                     Ok(true) => {
                         // A healthy heartbeat repeats every interval for every
                         // upstream, so it is DEBUG. A success after failures is
-                        // a recovery and stays INFO.
-                        macro_rules! reprobe_succeeded {
-                            ($level:ident) => {
-                                tracing::$level!(
-                                    surface = "dispatch",
-                                    service = "upstream.pool",
-                                    action = "upstream.reprobe",
-                                    event = "finish",
-                                    operation = "health",
-                                    upstream = %config.name,
-                                    transport = upstream_transport(&config),
-                                    attempt,
-                                    elapsed_ms = reprobe_started.elapsed().as_millis(),
-                                    changed = true,
-                                    recovered = attempt > 0,
-                                    "upstream reprobe succeeded"
-                                )
-                            };
-                        }
-                        if attempt == 0 {
-                            reprobe_succeeded!(debug);
-                        } else {
-                            reprobe_succeeded!(info);
+                        // a recovery and gets its own INFO line.
+                        tracing::debug!(
+                            surface = "dispatch",
+                            service = "upstream.pool",
+                            action = "upstream.reprobe",
+                            event = "finish",
+                            operation = "health",
+                            upstream = %config.name,
+                            transport = upstream_transport(&config),
+                            attempt,
+                            elapsed_ms = reprobe_started.elapsed().as_millis(),
+                            changed = true,
+                            "upstream reprobe succeeded"
+                        );
+                        if attempt > 0 {
+                            tracing::info!(
+                                surface = "dispatch",
+                                service = "upstream.pool",
+                                action = "upstream.reprobe",
+                                event = "recovered",
+                                operation = "health",
+                                upstream = %config.name,
+                                transport = upstream_transport(&config),
+                                attempt,
+                                "upstream reprobe recovered"
+                            );
                         }
                         attempt = 0;
                     }

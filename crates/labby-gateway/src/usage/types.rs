@@ -43,8 +43,9 @@ impl UpstreamCallRecord {
     /// Callers fill in the call identity and outcome.
     #[must_use]
     pub fn attributed_now() -> Self {
+        let actor = labby_runtime::usage_actor::current();
         let mut attribution = labby_runtime::usage_actor::attribution().unwrap_or_default();
-        attribution.inbound_actor = labby_runtime::usage_actor::current();
+        attribution.inbound_actor.clone_from(&actor);
         attribution.upstream_subject_tag = None;
         Self {
             ts_unix: SystemTime::now()
@@ -56,8 +57,7 @@ impl UpstreamCallRecord {
             capability: CAPABILITY_TOOLS.to_string(),
             operation: String::new(),
             subject_scoped: false,
-            actor: labby_runtime::usage_actor::current()
-                .unwrap_or_else(|| "unattributed".to_string()),
+            actor: actor.unwrap_or_else(|| "unattributed".to_string()),
             attribution: Some(attribution),
             outcome: String::new(),
             elapsed_ms: 0,

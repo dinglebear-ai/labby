@@ -267,7 +267,10 @@ pub(super) async fn execute_prepared_outcome(
             (_, Some(kind)) => kind,
             _ => "failed",
         },
-        elapsed: started.elapsed(),
+        // The receipt's timing, so the usage row and the receipt agree.
+        elapsed: std::time::Duration::from_millis(
+            u64::try_from(receipt.elapsed_ms).unwrap_or(u64::MAX),
+        ),
     });
     let outcome = outcome.map_err(|error| {
         let mut error = error.into_contract_tool_error();

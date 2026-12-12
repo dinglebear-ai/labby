@@ -1045,7 +1045,7 @@ pub(crate) async fn resolve_visible_skill(
 /// Record one skill use under its origin and name. URIs that do not parse are
 /// invalid input, not a use, and are skipped. A context without a gateway
 /// manager has no usage store.
-#[cfg_attr(not(feature = "gateway"), allow(unused_variables))]
+#[cfg(feature = "gateway")]
 fn record_skill_use(
     context: &SkillRegistryContext,
     operation: &'static str,
@@ -1053,26 +1053,33 @@ fn record_skill_use(
     outcome: &str,
     started: std::time::Instant,
 ) {
-    #[cfg(feature = "gateway")]
-    {
-        let Some(manager) = context.manager.as_deref() else {
-            return;
-        };
-        let Ok(parsed) = parse_skill_uri(skill_uri) else {
-            return;
-        };
-        let name = parsed
-            .skill_md_parts()
-            .map_or_else(|| parsed.path(), |(_, name)| name);
-        manager.record_capability_use(labby_gateway::gateway::manager::CapabilityUse {
-            capability: labby_gateway::usage::CAPABILITY_SKILLS,
-            operation,
-            origin: parsed.origin(),
-            name,
-            outcome,
-            elapsed: started.elapsed(),
-        });
-    }
+    let Some(manager) = context.manager.as_deref() else {
+        return;
+    };
+    let Ok(parsed) = parse_skill_uri(skill_uri) else {
+        return;
+    };
+    let name = parsed
+        .skill_md_parts()
+        .map_or_else(|| parsed.path(), |(_, name)| name);
+    manager.record_capability_use(labby_gateway::gateway::manager::CapabilityUse {
+        capability: labby_gateway::usage::CAPABILITY_SKILLS,
+        operation,
+        origin: parsed.origin(),
+        name,
+        outcome,
+        elapsed: started.elapsed(),
+    });
+}
+
+#[cfg(not(feature = "gateway"))]
+fn record_skill_use(
+    _context: &SkillRegistryContext,
+    _operation: &'static str,
+    _skill_uri: &str,
+    _outcome: &str,
+    _started: std::time::Instant,
+) {
 }
 
 async fn resolve_visible_skill_unrecorded(
@@ -1202,13 +1209,18 @@ pub(crate) async fn read_visible_skill_file(
 ) -> Result<VisibleSkillFile, ToolError> {
     let started = std::time::Instant::now();
     let read = read_visible_skill_file_unrecorded(context, uri).await;
-    let is_skill_md =
-        |uri: &str| parse_skill_uri(uri).is_ok_and(|parsed| parsed.skill_md_parts().is_some());
-    let (operation, skill_uri, outcome) = match &read {
-        Ok(file) if file.uri == file.skill_uri => ("skill.read", file.skill_uri.as_str(), "ok"),
-        Ok(file) => ("skill.file.read", file.skill_uri.as_str(), "ok"),
-        Err(error) if is_skill_md(uri) => ("skill.read", uri, error.kind()),
-        Err(error) => ("skill.file.read", uri, error.kind()),
+    let (is_skill_md, skill_uri, outcome) = match &read {
+        Ok(file) => (file.uri == file.skill_uri, file.skill_uri.as_str(), "ok"),
+        Err(error) => (
+            parse_skill_uri(uri).is_ok_and(|parsed| parsed.is_skill_md()),
+            uri,
+            error.kind(),
+        ),
+    };
+    let operation = if is_skill_md {
+        "skill.read"
+    } else {
+        "skill.file.read"
     };
     record_skill_use(context, operation, skill_uri, outcome, started);
     read
