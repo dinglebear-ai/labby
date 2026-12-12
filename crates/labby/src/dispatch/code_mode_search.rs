@@ -127,46 +127,58 @@ where
     (skill_result, artifact_result, depot_result)
 }
 
-// Run each provider's buckets at most `PROVIDER_CALLS` wide, and all of them at
-// most `ADMISSION_CALLS` wide: the admission skips calls beyond either limit
-// instead of queueing them, so a wider fan-out fails the surplus as `pending`.
-// Keying by provider keeps a stalled provider from holding more than its own
-// slots, and a bucket's deadline starts only once it can actually call.
+// Start buckets in request order (`interleave_sources` alternates sources),
+// at most `PROVIDER_CALLS` per provider and `ADMISSION_CALLS` in all: the
+// admission skips calls beyond either limit instead of queueing them, so a
+// wider fan-out would fail the surplus as `pending`. A bucket whose provider is
+// full is passed over, not waited on, so a stalled provider holds only its own
+// slots, and a bucket's deadline starts only once it actually calls.
 async fn bounded_ordered_until<K, T, F>(
     futures: Vec<(K, F)>,
     max_wait: std::time::Duration,
 ) -> (Vec<(usize, T)>, Vec<usize>)
 where
-    K: Ord,
+    K: Ord + Clone,
     F: Future<Output = T>,
 {
+    use crate::dispatch::depot::scheduler::{ADMISSION_CALLS, PROVIDER_CALLS};
+
     let count = futures.len();
     let deadline = tokio::time::Instant::now() + max_wait;
-    let mut by_provider = std::collections::BTreeMap::<K, Vec<(usize, F)>>::new();
-    for (index, (key, future)) in futures.into_iter().enumerate() {
-        by_provider.entry(key).or_default().push((index, future));
-    }
-    let calls = tokio::sync::Semaphore::new(crate::dispatch::depot::scheduler::ADMISSION_CALLS);
-    let calls = &calls;
-    let requests = stream::select_all(by_provider.into_values().map(|bucket_futures| {
-        Box::pin(
-            stream::iter(bucket_futures)
-                .map(|(index, future)| async move {
-                    // Never closed, so acquire cannot fail.
-                    let _call = calls.acquire().await;
-                    (
-                        index,
-                        tokio::time::timeout(DEPOT_BUCKET_DEADLINE, future)
-                            .await
-                            .ok(),
-                    )
-                })
-                .buffer_unordered(crate::dispatch::depot::scheduler::PROVIDER_CALLS),
-        )
-    }));
-    tokio::pin!(requests);
+    let mut queued = futures
+        .into_iter()
+        .enumerate()
+        .map(|(index, (key, future))| Some((index, key, future)))
+        .collect::<Vec<_>>();
+    let mut running = std::collections::BTreeMap::<K, usize>::new();
+    let mut in_flight = stream::FuturesUnordered::new();
     let mut completed = Vec::new();
-    while let Ok(Some((index, result))) = tokio::time::timeout_at(deadline, requests.next()).await {
+    loop {
+        while in_flight.len() < ADMISSION_CALLS {
+            let Some(next) = queued.iter_mut().find(|entry| {
+                entry.as_ref().is_some_and(|(_, key, _)| {
+                    running.get(key).copied().unwrap_or(0) < PROVIDER_CALLS
+                })
+            }) else {
+                break;
+            };
+            let (index, key, future) = next.take().expect("found a queued bucket");
+            *running.entry(key.clone()).or_default() += 1;
+            in_flight.push(async move {
+                let result = tokio::time::timeout(DEPOT_BUCKET_DEADLINE, future)
+                    .await
+                    .ok();
+                (index, key, result)
+            });
+        }
+        let Ok(Some((index, key, result))) =
+            tokio::time::timeout_at(deadline, in_flight.next()).await
+        else {
+            break;
+        };
+        if let Some(running) = running.get_mut(&key) {
+            *running -= 1;
+        }
         if let Some(result) = result {
             completed.push((index, result));
         }
@@ -2559,6 +2571,31 @@ mod tests {
                 .any(|(index, source)| *index == 1 && *source == 1)
         );
         assert!(pending.contains(&0));
+    }
+
+    #[tokio::test]
+    async fn stalled_team_providers_do_not_starve_public_buckets() {
+        use std::time::Duration;
+
+        // Four stalled Team providers sort before `public` and have two
+        // buckets each; public's six fast buckets must still all run.
+        let bucket = |id: &str| {
+            let public = id == "public";
+            (id.to_owned(), async move {
+                if !public {
+                    tokio::time::sleep(Duration::from_secs(3)).await;
+                }
+                public
+            })
+        };
+        let public = (0..6).map(|_| bucket("public")).collect();
+        let team = ["a", "b", "c", "d"]
+            .into_iter()
+            .flat_map(|id| [bucket(id), bucket(id)])
+            .collect();
+        let requests = interleave_sources(vec![public, team]);
+        let (completed, _) = bounded_ordered_until(requests, Duration::from_secs(2)).await;
+        assert_eq!(completed.iter().filter(|(_, public)| *public).count(), 6);
     }
 
     #[tokio::test]
