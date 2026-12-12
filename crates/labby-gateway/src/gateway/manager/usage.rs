@@ -73,6 +73,16 @@ impl GatewayManager {
         });
     }
 
+    /// Wait, at most `timeout`, for queued usage writes to land. For one-shot
+    /// processes such as the CLI; a long-running server never needs it.
+    pub async fn flush_usage_writes(&self, timeout: std::time::Duration) {
+        if let Some(store) = &self.usage_store
+            && !store.flush_pending_writes(timeout).await
+        {
+            tracing::warn!("usage writes still pending at exit; some rows may be lost");
+        }
+    }
+
     pub async fn usage_metrics(
         &self,
         params: GatewayUsageMetricsParams,

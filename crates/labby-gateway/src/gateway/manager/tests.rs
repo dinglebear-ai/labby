@@ -450,7 +450,7 @@ async fn capability_use_lands_in_the_usage_store_with_caller_attribution() {
 }
 
 #[tokio::test]
-async fn code_mode_snippet_call_is_counted_even_when_it_fails_to_resolve() {
+async fn code_mode_snippet_call_misses_are_counted_without_the_requested_name() {
     use labby_codemode::CodeModeHost as _;
     let dir = tempfile::tempdir().unwrap();
     let usage_store = Arc::new(
@@ -463,10 +463,8 @@ async fn code_mode_snippet_call_is_counted_even_when_it_fails_to_resolve() {
         GatewayRuntimeHandle::default(),
     )
     .with_usage_store(Arc::clone(&usage_store));
-    let error = manager
-        .resolve_snippet("fixture-missing-snippet-7f3a", serde_json::json!({}))
-        .await
-        .unwrap_err();
+    manager.record_snippet_call(None, "not_found", Duration::from_millis(2));
+    manager.record_snippet_call(Some("fixture-snippet"), "ok", Duration::from_millis(3));
     usage_store.drain_pending_writes().await;
     let (rows, _, _) = usage_store
         .list_calls(crate::usage::query::UsageCallsQuery {
@@ -475,12 +473,38 @@ async fn code_mode_snippet_call_is_counted_even_when_it_fails_to_resolve() {
         })
         .await
         .unwrap();
-    assert_eq!(rows.len(), 1);
-    assert_eq!(rows[0].capability, "snippets");
-    assert_eq!(rows[0].operation, "snippet.call");
-    assert_eq!(rows[0].upstream, "labby");
-    assert_eq!(rows[0].tool, "fixture-missing-snippet-7f3a");
-    assert_eq!(rows[0].outcome, error.kind());
+    let mut rows = rows
+        .into_iter()
+        .map(|row| {
+            (
+                row.capability,
+                row.operation,
+                row.upstream,
+                row.tool,
+                row.outcome,
+            )
+        })
+        .collect::<Vec<_>>();
+    rows.sort();
+    assert_eq!(
+        rows,
+        vec![
+            (
+                "snippets".into(),
+                "snippet.call".into(),
+                "labby".into(),
+                "(unresolved)".into(),
+                "not_found".into(),
+            ),
+            (
+                "snippets".into(),
+                "snippet.call".into(),
+                "labby".into(),
+                "fixture-snippet".into(),
+                "ok".into(),
+            ),
+        ]
+    );
 }
 
 #[test]

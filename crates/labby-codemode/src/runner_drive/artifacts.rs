@@ -144,15 +144,29 @@ async fn resolve_snippet_for_runner<H: CodeModeHost>(
     }
     state.snippet_resolves = state.snippet_resolves.saturating_add(1);
     let started = std::time::Instant::now();
-    let resolved = host.resolve_snippet(name, input).await?;
+    let resolved = host.resolve_snippet(name, input).await;
+    // Count the call once its outcome is final, budget refusal included, and
+    // name it only when it resolved: the requested name is caller input.
+    let resolved_name = resolved.as_ref().ok().map(|resolved| resolved.name.clone());
+    let budgeted = resolved.and_then(|resolved| {
+        state.snippet_resolved_bytes = state
+            .snippet_resolved_bytes
+            .saturating_add(resolved.code.len());
+        if state.snippet_resolved_bytes > cfg.snippet_max_bytes {
+            return Err(ToolError::Sdk {
+                sdk_kind: "snippet_budget_exceeded".to_string(),
+                message: "resolved snippet code budget exceeded".to_string(),
+            });
+        }
+        Ok(resolved)
+    });
+    host.record_snippet_call(
+        resolved_name.as_deref(),
+        budgeted.as_ref().map_or_else(ToolError::kind, |_| "ok"),
+        started.elapsed(),
+    );
+    let resolved = budgeted?;
     let (name, code, input) = (resolved.name, resolved.code, resolved.input);
-    state.snippet_resolved_bytes = state.snippet_resolved_bytes.saturating_add(code.len());
-    if state.snippet_resolved_bytes > cfg.snippet_max_bytes {
-        return Err(ToolError::Sdk {
-            sdk_kind: "snippet_budget_exceeded".to_string(),
-            message: "resolved snippet code budget exceeded".to_string(),
-        });
-    }
     tracing::info!(
         surface = "dispatch",
         service = "code_mode",
@@ -314,5 +328,126 @@ mod tests {
     fn artifact_writes_are_blocked_for_read_only_runs() {
         assert!(artifact_writes_allowed(&ToolScope::default()));
         assert!(!artifact_writes_allowed(&ToolScope::default().read_only()));
+    }
+
+    mod snippet_call_usage {
+        use super::super::resolve_snippet_for_runner;
+        use crate::host::{NoopHost, ResolvedSnippet, ToolsRender};
+        use crate::runner_drive::tests::test_config;
+        use crate::runner_drive::*;
+        use std::sync::Mutex;
+
+        /// Resolves `big` to oversized code and records every counted call.
+        struct CountingHost {
+            inner: NoopHost,
+            recorded: Mutex<Vec<(Option<String>, String)>>,
+        }
+
+        impl CodeModeHost for CountingHost {
+            async fn list_tools(
+                &self,
+                _: &CodeModeCaller,
+                _: CodeModeSurface,
+                _: &ToolScope,
+                _: bool,
+                _: bool,
+            ) -> Result<ToolsRender, ToolError> {
+                Ok(ToolsRender::empty())
+            }
+
+            async fn call_tool(
+                &self,
+                id: &str,
+                params: Value,
+                caller: &CodeModeCaller,
+                surface: CodeModeSurface,
+                scope: &ToolScope,
+                ctx: ExecCtx,
+            ) -> Result<ToolCallOutcome, CodeModeCallError> {
+                self.inner
+                    .call_tool(id, params, caller, surface, scope, ctx)
+                    .await
+            }
+
+            async fn resolve_snippet(
+                &self,
+                name: &str,
+                input: Value,
+            ) -> Result<ResolvedSnippet, ToolError> {
+                if name == "big" {
+                    return Ok(ResolvedSnippet {
+                        name: "big".to_string(),
+                        code: "x".repeat(64),
+                        input,
+                    });
+                }
+                self.inner.resolve_snippet(name, input).await
+            }
+
+            fn record_snippet_call(&self, name: Option<&str>, outcome: &str, _: Duration) {
+                self.recorded
+                    .lock()
+                    .unwrap()
+                    .push((name.map(str::to_string), outcome.to_string()));
+            }
+
+            async fn semantic_rank(
+                &self,
+                query: String,
+                top_k: usize,
+                kinds: &[crate::CodeModeCatalogKind],
+                caller: &CodeModeCaller,
+                surface: CodeModeSurface,
+                scope: &ToolScope,
+            ) -> Result<Vec<(String, f32)>, ToolError> {
+                self.inner
+                    .semantic_rank(query, top_k, kinds, caller, surface, scope)
+                    .await
+            }
+
+            async fn config(&self) -> labby_runtime::CodeModeConfig {
+                self.inner.config().await
+            }
+            fn runner_pool(&self) -> &RunnerPool {
+                self.inner.runner_pool()
+            }
+            fn openapi_registry(&self) -> labby_openapi::OpenApiRegistry {
+                self.inner.openapi_registry()
+            }
+            fn openapi_http_client(&self) -> reqwest::Client {
+                self.inner.openapi_http_client()
+            }
+        }
+
+        #[tokio::test]
+        async fn snippet_calls_are_counted_with_their_final_outcome() {
+            let host = CountingHost {
+                inner: NoopHost::default(),
+                recorded: Mutex::new(Vec::new()),
+            };
+            let broker = CodeModeBroker::new(Some(&host));
+            let mut cfg = test_config(Duration::from_secs(5));
+            cfg.snippet_max_bytes = 8;
+            let mut state = DriveState::for_config(&cfg);
+
+            let refused =
+                resolve_snippet_for_runner(&broker, "big", json!({}), &cfg, &mut state).await;
+            assert_eq!(refused.unwrap_err().kind(), "snippet_budget_exceeded");
+            let missing =
+                resolve_snippet_for_runner(&broker, "missing", json!({}), &cfg, &mut state).await;
+            let missing_kind = missing.unwrap_err().kind().to_string();
+
+            assert_eq!(
+                *host.recorded.lock().unwrap(),
+                vec![
+                    (
+                        Some("big".to_string()),
+                        "snippet_budget_exceeded".to_string()
+                    ),
+                    (None, missing_kind),
+                ],
+                "a budget refusal is not an ok call, and a miss stores no name"
+            );
+        }
     }
 }

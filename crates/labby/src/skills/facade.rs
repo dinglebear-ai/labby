@@ -1020,10 +1020,14 @@ pub(crate) async fn get_visible_skill(
     context: &SkillRegistryContext,
     uri: &str,
 ) -> Result<Option<SkillEntry>, ToolError> {
-    let Some(entry) = resolve_visible_skill(context, uri).await? else {
-        return Ok(None);
-    };
-    Ok((entry.uri == uri).then_some(entry))
+    let started = std::time::Instant::now();
+    // A supporting-file URI resolves to its owning skill, but `skills/get`
+    // answers only for the skill's own URI: record the miss, not a get.
+    let resolved = resolve_visible_skill_unrecorded(context, uri)
+        .await
+        .map(|entry| entry.filter(|entry| entry.uri == uri));
+    record_skill_get(context, uri, &resolved, started).await;
+    resolved
 }
 
 /// Resolve the skill that owns `uri`, recording a `skill.get` use.
@@ -1033,50 +1037,77 @@ pub(crate) async fn resolve_visible_skill(
 ) -> Result<Option<SkillEntry>, ToolError> {
     let started = std::time::Instant::now();
     let resolved = resolve_visible_skill_unrecorded(context, uri).await;
-    let (skill_uri, outcome) = match &resolved {
-        Ok(Some(entry)) => (entry.uri.as_str(), "ok"),
-        Ok(None) => (uri, "not_found"),
-        Err(error) => (uri, error.kind()),
-    };
-    record_skill_use(context, "skill.get", skill_uri, outcome, started);
+    record_skill_get(context, uri, &resolved, started).await;
     resolved
 }
 
-/// Record one skill use under its origin and name. URIs that do not parse are
-/// invalid input, not a use, and are skipped. A context without a gateway
-/// manager has no usage store.
+async fn record_skill_get(
+    context: &SkillRegistryContext,
+    uri: &str,
+    resolved: &Result<Option<SkillEntry>, ToolError>,
+    started: std::time::Instant,
+) {
+    let (skill_uri, outcome) = match resolved {
+        Ok(Some(entry)) => (Some(entry.uri.as_str()), "ok"),
+        Ok(None) => (None, "not_found"),
+        Err(error) => (None, error.kind()),
+    };
+    record_skill_use(context, "skill.get", skill_uri, uri, outcome, started).await;
+}
+
+/// Record one skill use.
+///
+/// A resolved use is counted under its origin and skill path (the URI path
+/// without `/SKILL.md`, so same-named skills in different folders stay
+/// apart). A lookup that resolved nothing names only what the caller typed,
+/// so it is counted under the placeholder name, and only for an origin that
+/// exists: otherwise any reader could mint unbounded usage rows. Malformed
+/// URIs are invalid input, not a use. A context without a gateway manager has
+/// no usage store.
 #[cfg(feature = "gateway")]
-fn record_skill_use(
+async fn record_skill_use(
     context: &SkillRegistryContext,
     operation: &'static str,
-    skill_uri: &str,
+    resolved_skill_uri: Option<&str>,
+    requested_uri: &str,
     outcome: &str,
     started: std::time::Instant,
 ) {
     let Some(manager) = context.manager.as_deref() else {
         return;
     };
-    let Ok(parsed) = parse_skill_uri(skill_uri) else {
+    let elapsed = started.elapsed();
+    let Ok(parsed) = parse_skill_uri(resolved_skill_uri.unwrap_or(requested_uri)) else {
         return;
     };
-    let name = parsed
-        .skill_md_parts()
-        .map_or_else(|| parsed.path(), |(_, name)| name);
+    let origin = parsed.origin();
+    let name = if resolved_skill_uri.is_some() {
+        let path = parsed.path();
+        path.strip_suffix("/SKILL.md").unwrap_or(path)
+    } else {
+        if origin != labby_gateway::usage::LABBY_ORIGIN
+            && manager.upstream_config(origin).await.is_none()
+        {
+            return;
+        }
+        labby_gateway::usage::UNRESOLVED_NAME
+    };
     manager.record_capability_use(labby_gateway::gateway::manager::CapabilityUse {
         capability: labby_gateway::usage::CAPABILITY_SKILLS,
         operation,
-        origin: parsed.origin(),
+        origin,
         name,
         outcome,
-        elapsed: started.elapsed(),
+        elapsed,
     });
 }
 
 #[cfg(not(feature = "gateway"))]
-fn record_skill_use(
+async fn record_skill_use(
     _context: &SkillRegistryContext,
     _operation: &'static str,
-    _skill_uri: &str,
+    _resolved_skill_uri: Option<&str>,
+    _requested_uri: &str,
     _outcome: &str,
     _started: std::time::Instant,
 ) {
@@ -1210,10 +1241,14 @@ pub(crate) async fn read_visible_skill_file(
     let started = std::time::Instant::now();
     let read = read_visible_skill_file_unrecorded(context, uri).await;
     let (is_skill_md, skill_uri, outcome) = match &read {
-        Ok(file) => (file.uri == file.skill_uri, file.skill_uri.as_str(), "ok"),
+        Ok(file) => (
+            file.uri == file.skill_uri,
+            Some(file.skill_uri.as_str()),
+            "ok",
+        ),
         Err(error) => (
             parse_skill_uri(uri).is_ok_and(|parsed| parsed.is_skill_md()),
-            uri,
+            None,
             error.kind(),
         ),
     };
@@ -1222,7 +1257,7 @@ pub(crate) async fn read_visible_skill_file(
     } else {
         "skill.file.read"
     };
-    record_skill_use(context, operation, skill_uri, outcome, started);
+    record_skill_use(context, operation, skill_uri, uri, outcome, started).await;
     read
 }
 
@@ -2907,14 +2942,20 @@ mod tests {
                 .await
                 .is_err()
         );
-        // Invalid input is not a use.
+        // Invalid input is not a use, and neither is a miss on an origin that
+        // does not exist: callers must not be able to mint usage rows.
         assert!(
             read_visible_skill_file(&context, "not a skill uri")
                 .await
                 .is_err()
         );
+        drop(read_visible_skill_file(&context, "skill://no-such-origin/x/SKILL.md").await);
+        // `skills/get` answers only for the skill's own URI.
+        if let Some(uri) = &supporting {
+            assert!(get_visible_skill(&context, uri).await.unwrap().is_none());
+        }
 
-        let expected = 3 + usize::from(supporting.is_some());
+        let expected = 3 + 2 * usize::from(supporting.is_some());
         let rows = usage_rows(&store, expected).await;
         let mut seen = rows
             .iter()
@@ -2932,10 +2973,11 @@ mod tests {
         let mut want = vec![
             ("skill.get", "labby", "using-labby", "ok"),
             ("skill.read", "labby", "using-labby", "ok"),
-            ("skill.read", "labby", "no-such-skill", "not_found"),
+            ("skill.read", "labby", "(unresolved)", "not_found"),
         ];
         if supporting.is_some() {
             want.push(("skill.file.read", "labby", "using-labby", "ok"));
+            want.push(("skill.get", "labby", "(unresolved)", "not_found"));
         }
         want.sort_unstable();
         assert_eq!(rows.len(), expected, "{seen:?}");
@@ -2943,16 +2985,18 @@ mod tests {
         assert_eq!(seen, want);
     }
 
-    #[test]
-    fn first_party_only_context_records_nothing_and_never_panics() {
+    #[tokio::test]
+    async fn first_party_only_context_records_nothing_and_never_panics() {
         // No manager means no usage store; recording must be a silent no-op.
         let context = SkillRegistryContext::first_party_only();
         record_skill_use(
             &context,
             "skill.read",
+            Some("skill://labby/using-labby/SKILL.md"),
             "skill://labby/using-labby/SKILL.md",
             "ok",
             std::time::Instant::now(),
-        );
+        )
+        .await;
     }
 }

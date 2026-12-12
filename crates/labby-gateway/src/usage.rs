@@ -9,5 +9,6 @@ pub mod types;
 
 pub use store::UsageStore;
 pub use types::{
-    CAPABILITY_SKILLS, CAPABILITY_SNIPPETS, CAPABILITY_TOOLS, LABBY_ORIGIN, UpstreamCallRecord,
+    CAPABILITY_SKILLS, CAPABILITY_SNIPPETS, CAPABILITY_TOOLS, LABBY_ORIGIN, UNRESOLVED_NAME,
+    UpstreamCallRecord,
 };

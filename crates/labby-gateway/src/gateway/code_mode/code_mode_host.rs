@@ -945,10 +945,9 @@ impl CodeModeHost for GatewayManager {
     ) -> Result<ResolvedSnippet, ToolError> {
         let lab_home = lab_home();
         let builtin_dir = builtin_snippet_dir();
-        let requested = name.to_string();
-        let started = std::time::Instant::now();
-        let resolved = tokio::task::spawn_blocking(move || {
-            let resolved = resolve_snippet(&lab_home, &builtin_dir, &requested)?;
+        let name = name.to_string();
+        tokio::task::spawn_blocking(move || {
+            let resolved = resolve_snippet(&lab_home, &builtin_dir, &name)?;
             let input = merge_snippet_input(&resolved, input)?;
             let code = code_for_snippet(&resolved)?;
             Ok::<_, ToolError>(ResolvedSnippet {
@@ -958,24 +957,18 @@ impl CodeModeHost for GatewayManager {
             })
         })
         .await
-        .unwrap_or_else(|err| {
-            Err(ToolError::internal_message(format!(
-                "snippet resolve task failed: {err}"
-            )))
-        });
-        // The script runs the snippet's code itself, so this counts the call
-        // and times only the resolve. `snippets.exec` records full runs.
+        .map_err(|err| ToolError::internal_message(format!("snippet resolve task failed: {err}")))?
+    }
+
+    fn record_snippet_call(&self, name: Option<&str>, outcome: &str, elapsed: Duration) {
         self.record_capability_use(crate::gateway::manager::CapabilityUse {
             capability: crate::usage::CAPABILITY_SNIPPETS,
             operation: "snippet.call",
             origin: crate::usage::LABBY_ORIGIN,
-            name: resolved
-                .as_ref()
-                .map_or(name, |resolved| resolved.name.as_str()),
-            outcome: resolved.as_ref().map_or_else(ToolError::kind, |_| "ok"),
-            elapsed: started.elapsed(),
+            name: name.unwrap_or(crate::usage::UNRESOLVED_NAME),
+            outcome,
+            elapsed,
         });
-        resolved
     }
 
     async fn semantic_rank(

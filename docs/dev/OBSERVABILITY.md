@@ -280,19 +280,31 @@ Labby also records the skills and snippets it serves itself, through
 
 | `capability` | `operation` | `upstream_name` / `tool_name` | When |
 |--------------|-------------|-------------------------------|------|
-| `skills` | `skill.get` | skill origin / skill name | `skills/get`, `skills.get`, Code Mode `getSkill` |
-| `skills` | `skill.read` | skill origin / skill name | a read of the skill's `SKILL.md` |
-| `skills` | `skill.file.read` | skill origin / skill name | a read of one of its supporting files |
-| `snippets` | `snippet.run` | `labby` / snippet name | `snippets.exec`, timed end to end |
-| `snippets` | `snippet.call` | `labby` / snippet name | `codemode.run(name)` in a script, timed for the resolve only |
+| `skills` | `skill.get` | skill origin / skill path | MCP `skills/get`, CLI `skills get`, Code Mode `getSkill` |
+| `skills` | `skill.read` | skill origin / skill path | a read of the skill's `SKILL.md` |
+| `skills` | `skill.file.read` | skill origin / skill path | a read of one of its supporting files |
+| `snippets` | `snippet.run` | `labby` / snippet name | a `snippets.exec` or live `snippets.test` run, with its receipt timing |
+| `snippets` | `snippet.call` | `labby` / snippet name | `codemode.run(name)` in a script, after the runner's budget check, timed for the resolve only |
 
-Every MCP, API, CLI and Code Mode path reaches the skill facade
-(`resolve_visible_skill`, `read_visible_skill_file`), so each get or read is
-counted once there. The upstream pool does not write rows for its own skills
-RPCs (catalog sweeps, `skills/get`, file reads): those are transport for the
-facade's use and appear only in the request log. A `gateway.usage.metrics` call with `capability = "skills"` or
-`"snippets"` returns per-name totals, failures and hourly activity. Skill
-rows for the first-party `labby` origin are visible only to unscoped callers.
+The skill path is the URI path without the origin and `/SKILL.md`, so two
+skills that share a folder name stay apart. A lookup that resolves nothing
+is stored as `(unresolved)` rather than the requested name, and a skill miss
+is recorded only for `labby` or a configured upstream origin: the requested
+name is caller input, and storing it would let any reader mint unbounded
+distinct rows. A `snippet.run` row is written with the run receipt, so a
+request refused before a run starts (unknown snippet, invalid input) is not
+counted as a run.
+
+MCP, CLI and Code Mode skill reads all reach the skill facade
+(`resolve_visible_skill`, `get_visible_skill`, `read_visible_skill_file`), so
+each get or read is counted once there, attributed to the inbound caller. The
+upstream pool does not write rows for its own skills RPCs (catalog sweeps,
+`skills/get`, file reads): those are transport for the facade's use and
+appear only in the request log. A one-shot CLI command waits up to two
+seconds at exit for queued rows to land. A `gateway.usage.metrics` call with
+`capability = "skills"` or `"snippets"` returns per-name totals, failures and
+hourly activity. Skill rows for the first-party `labby` origin are visible
+only to unscoped callers.
 
 Query it via `gateway.usage.metrics` and `gateway.usage.calls` — both admin-gated, same as `gateway.enrich.*`. `gateway.usage.metrics` computes complete-window totals, failures, latency percentiles, top/least/slow targets, actors, upstream distribution (calls, failures, mean and nearest-rank median latency per upstream), throughput, hourly activity, time buckets, and optional stable filter facets from the durable store. Exact aggregation is limited to 1,000,000 matching rows; broader queries return `invalid_param` and must be narrowed. Optional facets also return `invalid_param` when any facet exceeds 1,000 distinct values rather than silently returning an incomplete inventory. Hourly activity accepts an IANA timezone for DST-correct local-hour buckets, with `timezone_offset_minutes` retained as a fixed-offset compatibility fallback in the inclusive range -1440 to 1440. `gateway.usage.calls` is the bounded keyset-paginated event explorer and supports the same upstream/target/capability/operation/subject-scope/actor/outcome/search filters. Metrics facets enumerate capability, operation, and shared-versus-subject scope alongside targets, actors, upstreams, and outcomes; slowest-target rows preserve that complete dimensional identity. CLI: `labby gateway usage metrics` / `labby gateway usage calls`; the CLI exposes the same filters and aggregate bucket/facet options as the shared action contract. Both actions enforce the same route-scope restriction as `gateway.enrich.*` — a route-scoped caller only sees usage data for the upstreams visible on their route.
 
@@ -606,7 +618,8 @@ uses a 3-second connect timeout and 8-second request timeout. Pending deliveries
 are retried on later polls, with at most four attempts per poll; the queue is
 bounded to 2000 entries and logs overflow when it drops the oldest. A failing
 endpoint logs one WARN when an outage starts, DEBUG on each retry, and one INFO
-when delivery recovers. Unset `APPRISE_URL` to turn delivery off. Settings
+when delivery recovers. A record the endpoint refuses while it delivers others
+warns once and then retries at DEBUG. Unset `APPRISE_URL` to turn delivery off. Settings
 metadata is owned by `dispatch/setup/settings.rs`; runtime and setup documentation
 own the full configuration contract.
 

@@ -81,8 +81,8 @@ impl UsageStore {
     }
 
     /// Wait until every fire-and-forget usage write that acquired a permit has
-    /// finished. This is a test-only synchronization seam; production callers
-    /// retain best-effort, non-blocking telemetry semantics.
+    /// finished. Test-only; production callers use the bounded
+    /// [`Self::flush_pending_writes`].
     #[cfg(test)]
     pub(crate) async fn drain_pending_writes(&self) {
         let permits = self
@@ -92,6 +92,15 @@ impl UsageStore {
             .await
             .expect("usage write semaphore remains open");
         drop(permits);
+    }
+
+    /// Wait, at most `timeout`, for in-flight detached writes to finish.
+    /// A one-shot process calls this before it exits so the rows its last
+    /// calls queued are not lost with the runtime. Returns false on timeout.
+    pub async fn flush_pending_writes(&self, timeout: std::time::Duration) -> bool {
+        let all =
+            Arc::clone(&self.write_semaphore).acquire_many_owned(WRITE_SEMAPHORE_PERMITS as u32);
+        matches!(tokio::time::timeout(timeout, all).await, Ok(Ok(_)))
     }
 
     /// Fire-and-forget write that never blocks or fails the caller.

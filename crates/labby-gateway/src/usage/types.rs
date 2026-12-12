@@ -15,6 +15,10 @@ pub const CAPABILITY_SNIPPETS: &str = "snippets";
 /// `upstream_name` for capabilities Labby serves itself, such as snippets and
 /// its bundled skills. Matches the reserved first-party skill origin.
 pub const LABBY_ORIGIN: &str = "labby";
+/// `tool_name` for a skill or snippet lookup that resolved nothing. The
+/// requested name is caller input, so it is not stored: recording it would
+/// let any caller mint unbounded distinct names.
+pub const UNRESOLVED_NAME: &str = "(unresolved)";
 
 /// One recorded call proxied through the gateway's `UpstreamPool`.
 #[derive(Debug, Clone, PartialEq, Eq)]
