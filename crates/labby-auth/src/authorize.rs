@@ -1088,7 +1088,7 @@ pub mod tests {
     use axum::http::{Request, StatusCode, header};
     use base64::Engine;
     use jsonwebtoken::{Algorithm, EncodingKey, Header, encode};
-    use rsa::RsaPrivateKey;
+    use rsa::PrivateKey;
     use rsa::pkcs8::{EncodePrivateKey, LineEnding};
     use rsa::traits::PublicKeyParts;
     use serde_json::json;
@@ -4653,13 +4653,13 @@ pub mod tests {
         })
     }
 
-    fn test_rsa_key() -> RsaPrivateKey {
+    fn test_rsa_key() -> PrivateKey {
         use std::sync::OnceLock;
 
-        static KEY: OnceLock<RsaPrivateKey> = OnceLock::new();
+        static KEY: OnceLock<PrivateKey> = OnceLock::new();
         KEY.get_or_init(|| {
             let mut rng = rand::rng();
-            RsaPrivateKey::new(&mut rng, 2048).expect("generate Google RS256 fixture key")
+            PrivateKey::new(&mut rng, 2048).expect("generate Google RS256 fixture key")
         })
         .clone()
     }
