@@ -1,7 +1,8 @@
-//! `GatewayManager` facade over `UsageStore`'s query side, backing the
-//! `gateway.usage.metrics` / `gateway.usage.calls` actions. Read-only: this
-//! module never writes — writes happen inline in `UpstreamPool` (see
-//! `upstream/pool/usage_record.rs`).
+//! `GatewayManager` facade over `UsageStore`, backing the
+//! `gateway.usage.metrics` / `gateway.usage.calls` actions. Proxied upstream
+//! calls are written inline in `UpstreamPool` (see
+//! `upstream/pool/usage_record.rs`); skill reads and snippet runs, which Labby
+//! serves itself, are written through [`GatewayManager::record_capability_use`].
 
 use labby_runtime::error::ToolError;
 
@@ -22,6 +23,30 @@ use crate::gateway::types::{
     GatewayUsageUpstreamCount,
 };
 
+/// One use of a capability Labby serves itself, such as a skill read or a
+/// snippet run. See the `CAPABILITY_*` constants in `crate::usage` for the
+/// operations each capability records.
+#[derive(Debug, Clone, Copy)]
+pub struct CapabilityUse<'a> {
+    pub capability: &'static str,
+    pub operation: &'static str,
+    /// The serving origin: a skill's origin label, or `labby` for snippets.
+    pub origin: &'a str,
+    /// The skill or snippet name.
+    pub name: &'a str,
+    /// `ok`, `not_found`, or the failure's error kind.
+    pub outcome: &'a str,
+    pub elapsed: std::time::Duration,
+    /// Whether the use ran on a per-subject OAuth upstream connection. Only
+    /// the fact is stored, never the subject.
+    pub subject_scoped: bool,
+}
+
+/// Callers pass validated identities (a skill path is at most 1,024
+/// characters, like its URI) or `UNRESOLVED_NAME`, so this cap never splits a
+/// real name; it only bounds a misbehaving caller.
+const MAX_CAPABILITY_NAME_CHARS: usize = 1_024;
+
 /// Telemetry is on by default, so a missing store has one of two causes, and the
 /// operator needs to know which: the opt-out variable, or a store that failed to
 /// open (for example a usage.db written by a newer binary after a rollback).
@@ -36,6 +61,34 @@ fn usage_store_unavailable() -> ToolError {
 }
 
 impl GatewayManager {
+    /// Record one skill or snippet use in the usage store, attributed to the
+    /// inbound caller. Fire-and-forget: a disabled or saturated store drops it.
+    pub fn record_capability_use(&self, usage: CapabilityUse<'_>) {
+        let Some(store) = self.usage_store.clone() else {
+            return;
+        };
+        store.record_detached(crate::usage::UpstreamCallRecord {
+            upstream_name: usage.origin.to_string(),
+            tool_name: usage.name.chars().take(MAX_CAPABILITY_NAME_CHARS).collect(),
+            capability: usage.capability.to_string(),
+            operation: usage.operation.to_string(),
+            outcome: usage.outcome.to_string(),
+            elapsed_ms: i64::try_from(usage.elapsed.as_millis()).unwrap_or(i64::MAX),
+            subject_scoped: usage.subject_scoped,
+            ..crate::usage::UpstreamCallRecord::attributed_now()
+        });
+    }
+
+    /// Wait, at most `timeout`, for queued usage writes to land. For one-shot
+    /// processes such as the CLI; a long-running server never needs it.
+    pub async fn flush_usage_writes(&self, timeout: std::time::Duration) {
+        if let Some(store) = &self.usage_store
+            && !store.flush_pending_writes(timeout).await
+        {
+            tracing::warn!("usage writes still pending at exit; some rows may be lost");
+        }
+    }
+
     pub async fn usage_metrics(
         &self,
         params: GatewayUsageMetricsParams,

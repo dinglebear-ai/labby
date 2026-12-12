@@ -257,6 +257,22 @@ pub(super) async fn execute_prepared_outcome(
         .flush_step_journal(&execution_id, &journal_owner)
         .await;
     let receipt_status = persist(manager, &receipt, &owner).await;
+    manager.record_capability_use(labby_gateway::gateway::manager::CapabilityUse {
+        capability: labby_gateway::usage::CAPABILITY_SNIPPETS,
+        operation: "snippet.run",
+        origin: labby_gateway::usage::LABBY_ORIGIN,
+        name,
+        outcome: match (receipt.status.as_str(), receipt.error_kind.as_deref()) {
+            ("succeeded", _) => "ok",
+            (_, Some(kind)) => kind,
+            _ => "failed",
+        },
+        // The receipt's timing, so the usage row and the receipt agree.
+        elapsed: std::time::Duration::from_millis(
+            u64::try_from(receipt.elapsed_ms).unwrap_or(u64::MAX),
+        ),
+        subject_scoped: false,
+    });
     let outcome = outcome.map_err(|error| {
         let mut error = error.into_contract_tool_error();
         if let ToolError::Contract { payload, .. } = &mut error {

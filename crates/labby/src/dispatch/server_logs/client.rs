@@ -106,6 +106,33 @@ mod tests {
     use super::*;
 
     #[test]
+    fn oversized_log_files_lists_only_lab_logs_over_the_threshold() {
+        let dir = tempfile::tempdir().unwrap();
+        for (name, bytes) in [
+            ("lab.2026-12-05.log", 50),
+            ("lab.2026-12-06.log", 300),
+            ("lab.2026-12-07.log", 100),
+            ("other.log", 500),
+        ] {
+            std::fs::File::create(dir.path().join(name))
+                .unwrap()
+                .set_len(bytes)
+                .unwrap();
+        }
+        let files = crate::dispatch::server_logs::oversized_log_files_in(dir.path(), 100).unwrap();
+        let names = files
+            .iter()
+            .map(|file| file.name.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(names, ["lab.2026-12-07.log", "lab.2026-12-06.log"]);
+        assert!(
+            crate::dispatch::server_logs::oversized_log_files_in(&dir.path().join("missing"), 1)
+                .is_err(),
+            "an unreadable directory is an error, not an empty list"
+        );
+    }
+
+    #[test]
     fn log_files_skip_symlinked_lab_logs() {
         let dir = tempfile::tempdir().expect("tempdir");
         let real = dir.path().join("lab.real.log");

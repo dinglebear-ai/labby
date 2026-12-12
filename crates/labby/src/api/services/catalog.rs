@@ -166,7 +166,7 @@ async fn get_catalog(
 ) -> impl IntoResponse {
     let start = Instant::now();
 
-    tracing::info!(
+    tracing::debug!(
         surface = "api",
         service = "catalog",
         action = "list",

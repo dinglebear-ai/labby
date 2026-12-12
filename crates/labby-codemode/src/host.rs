@@ -422,6 +422,15 @@ pub trait CodeModeHost: Send + Sync {
         input: Value,
     ) -> impl Future<Output = Result<ResolvedSnippet, ToolError>> + Send;
 
+    /// Count one `codemode.run(name)` call after the runner has settled its
+    /// outcome, including a budget refusal of the resolved code. `name` is the
+    /// resolved snippet name, or `None` when nothing resolved. The elapsed time
+    /// covers the resolve only: the script runs the snippet code itself. Hosts
+    /// without usage telemetry keep the default no-op.
+    fn record_snippet_call(&self, name: Option<&str>, outcome: &str, elapsed: std::time::Duration) {
+        let _ = (name, outcome, elapsed);
+    }
+
     /// Rank the host's Code Mode catalog by semantic similarity to `query`,
     /// for the exact same `caller`/`surface`/`scope` that would be passed to
     /// `list_tools`/`call_tool` for this execution. Returns `(entry_id,

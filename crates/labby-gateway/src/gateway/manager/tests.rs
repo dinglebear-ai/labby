@@ -356,6 +356,188 @@ async fn new_base_pool_carries_the_manager_usage_store() {
     );
 }
 
+#[tokio::test]
+async fn capability_use_lands_in_the_usage_store_with_caller_attribution() {
+    let dir = tempfile::tempdir().unwrap();
+    let usage_store = Arc::new(
+        crate::usage::UsageStore::open(dir.path().join("usage.db"))
+            .await
+            .unwrap(),
+    );
+    let manager = GatewayManager::new(
+        dir.path().join("config.toml"),
+        GatewayRuntimeHandle::default(),
+    )
+    .with_usage_store(Arc::clone(&usage_store));
+    let long_name = "x".repeat(2_000);
+    labby_runtime::usage_actor::scope(Some("sub:fixture-actor".into()), async {
+        manager.record_capability_use(super::CapabilityUse {
+            capability: crate::usage::CAPABILITY_SNIPPETS,
+            operation: "snippet.run",
+            origin: crate::usage::LABBY_ORIGIN,
+            name: "fixture-snippet",
+            outcome: "ok",
+            elapsed: Duration::from_millis(42),
+            subject_scoped: false,
+        });
+        manager.record_capability_use(super::CapabilityUse {
+            capability: crate::usage::CAPABILITY_SKILLS,
+            operation: "skill.read",
+            origin: "fixture-upstream",
+            name: &long_name,
+            outcome: "not_found",
+            elapsed: Duration::from_millis(3),
+            subject_scoped: true,
+        });
+    })
+    .await;
+    usage_store.drain_pending_writes().await;
+    let (rows, _, _) = usage_store
+        .list_calls(crate::usage::query::UsageCallsQuery {
+            limit: 10,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let scoped = rows
+        .iter()
+        .filter(|row| row.subject_scoped)
+        .map(|row| row.capability.as_str())
+        .collect::<Vec<_>>();
+    assert_eq!(
+        scoped,
+        ["skills"],
+        "subject scope is carried, not defaulted"
+    );
+    let mut rows = rows
+        .into_iter()
+        .map(|row| {
+            (
+                row.capability,
+                row.operation,
+                row.upstream,
+                row.tool.len(),
+                row.outcome,
+                row.elapsed_ms,
+                row.actor,
+            )
+        })
+        .collect::<Vec<_>>();
+    rows.sort();
+    assert_eq!(
+        rows,
+        vec![
+            (
+                "skills".into(),
+                "skill.read".into(),
+                "fixture-upstream".into(),
+                1_024,
+                "not_found".into(),
+                3,
+                "sub:fixture-actor".into(),
+            ),
+            (
+                "snippets".into(),
+                "snippet.run".into(),
+                "labby".into(),
+                "fixture-snippet".len(),
+                "ok".into(),
+                42,
+                "sub:fixture-actor".into(),
+            ),
+        ]
+    );
+
+    let metrics = manager
+        .usage_metrics(crate::gateway::params::GatewayUsageMetricsParams {
+            capability: Some("snippets".into()),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        metrics.total_calls, 1,
+        "capability filter isolates snippet runs"
+    );
+}
+
+#[tokio::test]
+async fn code_mode_snippet_call_misses_are_counted_without_the_requested_name() {
+    use labby_codemode::CodeModeHost as _;
+    let dir = tempfile::tempdir().unwrap();
+    let usage_store = Arc::new(
+        crate::usage::UsageStore::open(dir.path().join("usage.db"))
+            .await
+            .unwrap(),
+    );
+    let manager = GatewayManager::new(
+        dir.path().join("config.toml"),
+        GatewayRuntimeHandle::default(),
+    )
+    .with_usage_store(Arc::clone(&usage_store));
+    manager.record_snippet_call(None, "not_found", Duration::from_millis(2));
+    manager.record_snippet_call(Some("fixture-snippet"), "ok", Duration::from_millis(3));
+    usage_store.drain_pending_writes().await;
+    let (rows, _, _) = usage_store
+        .list_calls(crate::usage::query::UsageCallsQuery {
+            limit: 10,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let mut rows = rows
+        .into_iter()
+        .map(|row| {
+            (
+                row.capability,
+                row.operation,
+                row.upstream,
+                row.tool,
+                row.outcome,
+            )
+        })
+        .collect::<Vec<_>>();
+    rows.sort();
+    assert_eq!(
+        rows,
+        vec![
+            (
+                "snippets".into(),
+                "snippet.call".into(),
+                "labby".into(),
+                "(unresolved)".into(),
+                "not_found".into(),
+            ),
+            (
+                "snippets".into(),
+                "snippet.call".into(),
+                "labby".into(),
+                "fixture-snippet".into(),
+                "ok".into(),
+            ),
+        ]
+    );
+}
+
+#[test]
+fn capability_use_without_a_usage_store_is_a_no_op() {
+    let dir = tempfile::tempdir().unwrap();
+    let manager = GatewayManager::new(
+        dir.path().join("config.toml"),
+        GatewayRuntimeHandle::default(),
+    );
+    // No runtime is needed: the disabled store returns before spawning.
+    manager.record_capability_use(super::CapabilityUse {
+        capability: crate::usage::CAPABILITY_SKILLS,
+        operation: "skill.get",
+        origin: "labby",
+        name: "fixture",
+        outcome: "ok",
+        elapsed: Duration::ZERO,
+        subject_scoped: false,
+    });
+}
+
 #[test]
 fn new_base_pool_shares_header_recovery_metrics_across_generations() {
     let dir = tempfile::tempdir().unwrap();

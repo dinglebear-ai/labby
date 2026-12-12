@@ -29,7 +29,7 @@ const SCHEMA_VERSION: i64 = 4;
 /// loop, so a large prune backlog doesn't hold the writer lock in one shot.
 const PRUNE_BATCH_SIZE: i64 = 5_000;
 /// Caps in-flight fire-and-forget usage-write tasks (see
-/// `upstream/pool/usage_record.rs`). Telemetry writes are best-effort: when
+/// `UsageStore::record_detached`). Telemetry writes are best-effort: when
 /// saturated, a write is dropped and logged rather than the caller blocking
 /// or an unbounded number of tasks/connections piling up under a burst.
 const WRITE_SEMAPHORE_PERMITS: usize = 64;
@@ -73,16 +73,16 @@ impl UsageStore {
         })
     }
 
-    /// `pub(crate)` accessor so `upstream/pool/usage_record.rs` (a sibling
-    /// module tree in this crate) can acquire a permit before spawning a
-    /// fire-and-forget write, without exposing the field itself.
+    /// Test seam for saturating the write bound; production writes go
+    /// through [`Self::record_detached`].
+    #[cfg(test)]
     pub(crate) fn write_semaphore(&self) -> Arc<tokio::sync::Semaphore> {
         Arc::clone(&self.write_semaphore)
     }
 
     /// Wait until every fire-and-forget usage write that acquired a permit has
-    /// finished. This is a test-only synchronization seam; production callers
-    /// retain best-effort, non-blocking telemetry semantics.
+    /// finished. Test-only; production callers use the bounded
+    /// [`Self::flush_pending_writes`].
     #[cfg(test)]
     pub(crate) async fn drain_pending_writes(&self) {
         let permits = self
@@ -92,6 +92,39 @@ impl UsageStore {
             .await
             .expect("usage write semaphore remains open");
         drop(permits);
+    }
+
+    /// Wait, at most `timeout`, for in-flight detached writes to finish.
+    /// A one-shot process calls this before it exits so the rows its last
+    /// calls queued are not lost with the runtime. Returns false on timeout.
+    pub async fn flush_pending_writes(&self, timeout: std::time::Duration) -> bool {
+        let all =
+            Arc::clone(&self.write_semaphore).acquire_many_owned(WRITE_SEMAPHORE_PERMITS as u32);
+        matches!(tokio::time::timeout(timeout, all).await, Ok(Ok(_)))
+    }
+
+    /// Fire-and-forget write that never blocks or fails the caller.
+    ///
+    /// Acquires an owned permit *before* spawning so a saturated semaphore
+    /// bounds the number of spawned tasks, not just concurrent DB writes. A
+    /// saturated store drops the record with a warning: telemetry is
+    /// best-effort. Must be called inside a Tokio runtime.
+    pub fn record_detached(self: Arc<Self>, record: UpstreamCallRecord) {
+        let Ok(permit) = Arc::clone(&self.write_semaphore).try_acquire_owned() else {
+            tracing::warn!(
+                upstream = %record.upstream_name,
+                tool = %record.tool_name,
+                capability = %record.capability,
+                "usage store write dropped: too many in-flight writes"
+            );
+            return;
+        };
+        tokio::spawn(async move {
+            let _permit = permit;
+            if let Err(error) = self.record_call(record).await {
+                tracing::warn!(error = %error, "usage store record_call failed");
+            }
+        });
     }
 
     pub async fn record_call(&self, record: UpstreamCallRecord) -> Result<(), ToolError> {

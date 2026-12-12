@@ -960,6 +960,18 @@ impl CodeModeHost for GatewayManager {
         .map_err(|err| ToolError::internal_message(format!("snippet resolve task failed: {err}")))?
     }
 
+    fn record_snippet_call(&self, name: Option<&str>, outcome: &str, elapsed: Duration) {
+        self.record_capability_use(crate::gateway::manager::CapabilityUse {
+            capability: crate::usage::CAPABILITY_SNIPPETS,
+            operation: "snippet.call",
+            origin: crate::usage::LABBY_ORIGIN,
+            name: name.unwrap_or(crate::usage::UNRESOLVED_NAME),
+            outcome,
+            elapsed,
+            subject_scoped: false,
+        });
+    }
+
     async fn semantic_rank(
         &self,
         query: String,

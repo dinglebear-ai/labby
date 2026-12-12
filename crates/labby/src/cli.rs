@@ -310,7 +310,21 @@ impl Command {
 
 /// Route parsed inputs into the established operations without duplicating policy.
 pub fn dispatch(cli: Cli, config: LabConfig) -> impl Future<Output = Result<ExitCode>> {
-    Box::pin(helpers::INTERACTIVE.scope(!cli.no_input && !cli.json, dispatch_inner(cli, config)))
+    Box::pin(async move {
+        let result = helpers::INTERACTIVE
+            .scope(!cli.no_input && !cli.json, dispatch_inner(cli, config))
+            .await;
+        // Usage rows are written on detached tasks. A one-shot command that
+        // built a local gateway manager (snippet runs, skill reads, upstream
+        // calls) must let them land before the runtime goes away.
+        #[cfg(feature = "gateway")]
+        if let Some(manager) = crate::dispatch::gateway::current_gateway_manager() {
+            manager
+                .flush_usage_writes(std::time::Duration::from_secs(2))
+                .await;
+        }
+        result
+    })
 }
 
 fn dispatch_inner(mut cli: Cli, mut config: LabConfig) -> impl Future<Output = Result<ExitCode>> {

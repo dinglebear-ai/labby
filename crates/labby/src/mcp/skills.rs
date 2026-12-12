@@ -431,7 +431,13 @@ impl LabMcpServer {
             "skills.list"
         };
         let subject_log = self.request_subject_log_tag(context);
-        let outcome = self.dispatch_skills_request(request, context).await;
+        // Attribute the facade's skill usage rows to this caller, like
+        // read_resource and call_tool.
+        let outcome = labby_runtime::usage_actor::scope_attributed(
+            self.request_usage_attribution(context),
+            self.dispatch_skills_request(request, context),
+        )
+        .await;
 
         match &outcome {
             Ok(_) => tracing::info!(

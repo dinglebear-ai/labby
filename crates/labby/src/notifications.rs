@@ -388,6 +388,8 @@ async fn deliver_pending_apprise(
     target: &AppriseTarget,
     attempted: &mut BTreeSet<String>,
 ) -> std::result::Result<(), String> {
+    let mut delivered = false;
+    let mut failures = Vec::new();
     for record in center.pending_apprise().await {
         if attempted.len() >= MAX_APPRISE_ATTEMPTS_PER_POLL {
             break;
@@ -396,17 +398,100 @@ async fn deliver_pending_apprise(
             continue;
         }
         match target.send(&record).await {
-            Ok(()) => center
-                .mark_apprise_delivered(&record.dedupe_key)
-                .await
-                .map_err(|error| format!("notification delivery state: {error:#}"))?,
-            Err(error) => {
-                tracing::warn!(subsystem = "notifications", source = "apprise", error = %error,
-                "Apprise notification delivery failed; will retry")
+            Ok(()) => {
+                delivered = true;
+                note_apprise_rejection(&APPRISE_REJECTED, &record.dedupe_key, None);
+                center
+                    .mark_apprise_delivered(&record.dedupe_key)
+                    .await
+                    .map_err(|error| format!("notification delivery state: {error:#}"))?;
             }
+            Err(error) => failures.push((record.dedupe_key, error)),
         }
     }
+    // The outage state moves once per poll: a poll with any delivery means the
+    // endpoint is up, so a record it still refuses is that record's problem
+    // and warns once on its own instead of flipping the outage every poll.
+    if delivered {
+        note_apprise_delivery(&APPRISE_OUTAGE, None);
+        for (key, error) in &failures {
+            note_apprise_rejection(&APPRISE_REJECTED, key, Some(error));
+        }
+    } else if let Some((_, error)) = failures.first() {
+        note_apprise_delivery(&APPRISE_OUTAGE, Some(error));
+    }
     Ok(())
+}
+
+/// Records the endpoint refused while it delivered others, so each warns once.
+static APPRISE_REJECTED: std::sync::Mutex<BTreeSet<String>> =
+    std::sync::Mutex::new(BTreeSet::new());
+
+/// Track one record's delivery while the endpoint is up; returns true when it
+/// logged a WARN. A delivered record is forgotten.
+fn note_apprise_rejection(
+    warned: &std::sync::Mutex<BTreeSet<String>>,
+    key: &str,
+    error: Option<&anyhow::Error>,
+) -> bool {
+    let mut warned = warned
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let Some(error) = error else {
+        warned.remove(key);
+        return false;
+    };
+    if warned.contains(key) {
+        tracing::debug!(subsystem = "notifications", source = "apprise", error = %error,
+            "Apprise still refuses this notification; will retry");
+        return false;
+    }
+    // The pending queue holds at most 2000 records; keep the memory bounded
+    // even if keys are never delivered.
+    if warned.len() >= 2_000 {
+        warned.clear();
+    }
+    warned.insert(key.to_string());
+    tracing::warn!(subsystem = "notifications", source = "apprise", error = %error,
+        "Apprise refused one notification while delivering others; will retry it quietly");
+    true
+}
+
+/// Whether Apprise delivery is currently failing. A down or unconfigured
+/// endpoint fails on every poll, so one WARN marks the start of an outage,
+/// retries log at DEBUG, and one INFO marks the recovery.
+static APPRISE_OUTAGE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Record one delivery outcome; returns true when it changed the outage state.
+fn note_apprise_delivery(
+    outage: &std::sync::atomic::AtomicBool,
+    error: Option<&anyhow::Error>,
+) -> bool {
+    use std::sync::atomic::Ordering;
+    match error {
+        Some(error) => {
+            let started = !outage.swap(true, Ordering::Relaxed);
+            if started {
+                tracing::warn!(subsystem = "notifications", source = "apprise", error = %error,
+                    "Apprise notification delivery failed; retrying quietly until it recovers (unset APPRISE_URL to turn Apprise off)");
+            } else {
+                tracing::debug!(subsystem = "notifications", source = "apprise", error = %error,
+                    "Apprise notification delivery still failing; will retry");
+            }
+            started
+        }
+        None => {
+            let recovered = outage.swap(false, Ordering::Relaxed);
+            if recovered {
+                tracing::info!(
+                    subsystem = "notifications",
+                    source = "apprise",
+                    "Apprise notification delivery recovered"
+                );
+            }
+            recovered
+        }
+    }
 }
 
 fn history_key(source_id: &str, event: &Value) -> String {
@@ -610,6 +695,53 @@ mod tests {
     fn apprise_client() -> reqwest::Client {
         drop(rustls::crypto::ring::default_provider().install_default());
         reqwest::Client::new()
+    }
+
+    #[test]
+    fn apprise_rejected_record_warns_once_until_delivered() {
+        let warned = std::sync::Mutex::new(BTreeSet::new());
+        let error = anyhow::anyhow!("Apprise returned HTTP 400");
+        assert!(note_apprise_rejection(&warned, "a", Some(&error)));
+        assert!(
+            !note_apprise_rejection(&warned, "a", Some(&error)),
+            "repeat is quiet"
+        );
+        assert!(
+            note_apprise_rejection(&warned, "b", Some(&error)),
+            "another record warns"
+        );
+        assert!(!note_apprise_rejection(&warned, "a", None));
+        assert!(
+            note_apprise_rejection(&warned, "a", Some(&error)),
+            "a delivered record warns again if it fails later"
+        );
+    }
+
+    #[test]
+    fn apprise_outage_warns_once_and_reports_recovery_once() {
+        let outage = std::sync::atomic::AtomicBool::new(false);
+        let error = anyhow::anyhow!("Apprise request failed (transport)");
+        assert!(
+            note_apprise_delivery(&outage, Some(&error)),
+            "first failure starts an outage"
+        );
+        assert!(
+            !note_apprise_delivery(&outage, Some(&error)),
+            "retries stay quiet"
+        );
+        assert!(!note_apprise_delivery(&outage, Some(&error)));
+        assert!(
+            note_apprise_delivery(&outage, None),
+            "first success ends it"
+        );
+        assert!(
+            !note_apprise_delivery(&outage, None),
+            "healthy deliveries stay quiet"
+        );
+        assert!(
+            note_apprise_delivery(&outage, Some(&error)),
+            "a new outage warns again"
+        );
     }
 
     #[tokio::test]
