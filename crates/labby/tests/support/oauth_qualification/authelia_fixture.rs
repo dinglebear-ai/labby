@@ -4,7 +4,7 @@ use std::sync::{Arc, Mutex};
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use jsonwebtoken::{Algorithm, EncodingKey, Header, encode};
-use rsa::RsaPrivateKey;
+use rsa::PrivateKey;
 use rsa::pkcs8::EncodePrivateKey as _;
 use rsa::rand_core::{TryCryptoRng, TryRng, UnwrapErr};
 use rsa::traits::PublicKeyParts as _;
@@ -76,7 +76,7 @@ impl AutheliaFixture {
             "https://localhost:{}",
             listener.local_addr().unwrap().port()
         );
-        let key = Arc::new(RsaPrivateKey::new(&mut UnwrapErr(FixtureRng), 2048).unwrap());
+        let key = Arc::new(PrivateKey::new(&mut UnwrapErr(FixtureRng), 2048).unwrap());
         let requests = Arc::new(Mutex::new(Vec::new()));
         let nonce = Arc::new(Mutex::new(String::new()));
         let expected = Arc::new(Mutex::new(None));

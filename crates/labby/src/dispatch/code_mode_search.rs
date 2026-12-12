@@ -127,28 +127,58 @@ where
     (skill_result, artifact_result, depot_result)
 }
 
-async fn bounded_ordered_until<T, F>(
-    futures: Vec<F>,
+// Start buckets in request order (`interleave_sources` alternates sources),
+// at most `PROVIDER_CALLS` per provider and `ADMISSION_CALLS` in all: the
+// admission skips calls beyond either limit instead of queueing them, so a
+// wider fan-out would fail the surplus as `pending`. A bucket whose provider is
+// full is passed over, not waited on, so a stalled provider holds only its own
+// slots, and a bucket's deadline starts only once it actually calls.
+async fn bounded_ordered_until<K, T, F>(
+    futures: Vec<(K, F)>,
     max_wait: std::time::Duration,
 ) -> (Vec<(usize, T)>, Vec<usize>)
 where
+    K: Ord + Clone,
     F: Future<Output = T>,
 {
+    use crate::dispatch::depot::scheduler::{ADMISSION_CALLS, PROVIDER_CALLS};
+
     let count = futures.len();
     let deadline = tokio::time::Instant::now() + max_wait;
-    let requests = stream::iter(futures.into_iter().enumerate())
-        .map(|(index, future)| async move {
-            (
-                index,
-                tokio::time::timeout(DEPOT_BUCKET_DEADLINE, future)
-                    .await
-                    .ok(),
-            )
-        })
-        .buffer_unordered(DEPOT_SEARCH_CONCURRENCY);
-    tokio::pin!(requests);
+    let mut queued = futures
+        .into_iter()
+        .enumerate()
+        .map(|(index, (key, future))| Some((index, key, future)))
+        .collect::<Vec<_>>();
+    let mut running = std::collections::BTreeMap::<K, usize>::new();
+    let mut in_flight = stream::FuturesUnordered::new();
     let mut completed = Vec::new();
-    while let Ok(Some((index, result))) = tokio::time::timeout_at(deadline, requests.next()).await {
+    loop {
+        while in_flight.len() < ADMISSION_CALLS {
+            let Some(next) = queued.iter_mut().find(|entry| {
+                entry.as_ref().is_some_and(|(_, key, _)| {
+                    running.get(key).copied().unwrap_or(0) < PROVIDER_CALLS
+                })
+            }) else {
+                break;
+            };
+            let (index, key, future) = next.take().expect("found a queued bucket");
+            *running.entry(key.clone()).or_default() += 1;
+            in_flight.push(async move {
+                let result = tokio::time::timeout(DEPOT_BUCKET_DEADLINE, future)
+                    .await
+                    .ok();
+                (index, key, result)
+            });
+        }
+        let Ok(Some((index, key, result))) =
+            tokio::time::timeout_at(deadline, in_flight.next()).await
+        else {
+            break;
+        };
+        if let Some(running) = running.get_mut(&key) {
+            *running -= 1;
+        }
         if let Some(result) = result {
             completed.push((index, result));
         }
@@ -467,90 +497,99 @@ impl ProductCodeModeArtifactSearchProvider {
             .collect::<Vec<_>>();
         let request_futures = requests
             .into_iter()
-            .map(|(source, request)| async move {
-                let bucket = match request {
-                    DepotSearchRequest::Skills(provider_id) => {
-                        if let Some(provider) = topology.providers.get(&provider_id) {
-                            match provider
-                                .runtime
-                                .search_skills(query, usize::from(page_limit), &admission)
-                                .await
-                            {
-                                Ok(value) => Ok(DepotSearchBucket {
-                                    entries: project_depot_skill_search(
-                                        &provider_id,
-                                        value,
-                                        usize::from(page_limit),
-                                    ),
-                                    failure: None,
-                                }),
-                                Err(error) => {
-                                    tracing::warn!(
-                                        surface = surface.tag(),
-                                        provider = %provider_id,
-                                        error = %error,
-                                        "Code Mode Depot Skill index search degraded"
-                                    );
-                                    let provider_kind =
-                                        crate::dispatch::depot::discovery::failure_kind(error);
-                                    let kind = if provider_kind == "pending" {
-                                        "capacity"
-                                    } else {
-                                        provider_kind
-                                    };
-                                    Err(ToolError::contract(
-                                        kind,
-                                        "Depot Skill search failed",
-                                        serde_json::Map::from_iter([
-                                            ("providerId".into(), serde_json::json!(provider_id)),
-                                            (
-                                                "providerFailure".into(),
-                                                serde_json::json!(provider_kind),
-                                            ),
-                                        ]),
-                                        None,
-                                        None,
-                                        None,
-                                    ))
+            .map(|(source, request)| {
+                let (DepotSearchRequest::Skills(provider_id)
+                | DepotSearchRequest::Artifacts(provider_id, _, _)) = &request;
+                (provider_id.clone(), async move {
+                    let bucket = match request {
+                        DepotSearchRequest::Skills(provider_id) => {
+                            if let Some(provider) = topology.providers.get(&provider_id) {
+                                match provider
+                                    .runtime
+                                    .search_skills(query, usize::from(page_limit), &admission)
+                                    .await
+                                {
+                                    Ok(value) => Ok(DepotSearchBucket {
+                                        entries: project_depot_skill_search(
+                                            &provider_id,
+                                            value,
+                                            usize::from(page_limit),
+                                        ),
+                                        failure: None,
+                                    }),
+                                    Err(error) => {
+                                        tracing::warn!(
+                                            surface = surface.tag(),
+                                            provider = %provider_id,
+                                            error = %error,
+                                            "Code Mode Depot Skill index search degraded"
+                                        );
+                                        let provider_kind =
+                                            crate::dispatch::depot::discovery::failure_kind(error);
+                                        let kind = if provider_kind == "pending" {
+                                            "capacity"
+                                        } else {
+                                            provider_kind
+                                        };
+                                        Err(ToolError::contract(
+                                            kind,
+                                            "Depot Skill search failed",
+                                            serde_json::Map::from_iter([
+                                                (
+                                                    "providerId".into(),
+                                                    serde_json::json!(provider_id),
+                                                ),
+                                                (
+                                                    "providerFailure".into(),
+                                                    serde_json::json!(provider_kind),
+                                                ),
+                                            ]),
+                                            None,
+                                            None,
+                                            None,
+                                        ))
+                                    }
                                 }
-                            }
-                        } else {
-                            Err(search_error(
-                                "upstream_error",
-                                "Depot provider disappeared during search",
-                            ))
-                        }
-                    }
-                    DepotSearchRequest::Artifacts(provider_id, wire_kind, catalog_kind) => {
-                        match crate::dispatch::depot::discovery::discover_selected_admitted(
-                            topology,
-                            &[provider_id],
-                            query,
-                            wire_kind,
-                            page_limit,
-                            &admission,
-                        )
-                        .await
-                        {
-                            Ok(response) => project_depot_artifact_search(response, catalog_kind),
-                            Err(error) => {
-                                tracing::warn!(
-                                    surface = surface.tag(),
-                                    artifact_kind = wire_kind,
-                                    error = %error,
-                                    "Code Mode Depot search provider degraded"
-                                );
+                            } else {
                                 Err(search_error(
                                     "upstream_error",
-                                    "Depot artifact search failed",
+                                    "Depot provider disappeared during search",
                                 ))
                             }
                         }
-                    }
-                };
-                (source, bucket)
+                        DepotSearchRequest::Artifacts(provider_id, wire_kind, catalog_kind) => {
+                            match crate::dispatch::depot::discovery::discover_selected_admitted(
+                                topology,
+                                &[provider_id],
+                                query,
+                                wire_kind,
+                                page_limit,
+                                &admission,
+                            )
+                            .await
+                            {
+                                Ok(response) => {
+                                    project_depot_artifact_search(response, catalog_kind)
+                                }
+                                Err(error) => {
+                                    tracing::warn!(
+                                        surface = surface.tag(),
+                                        artifact_kind = wire_kind,
+                                        error = %error,
+                                        "Code Mode Depot search provider degraded"
+                                    );
+                                    Err(search_error(
+                                        "upstream_error",
+                                        "Depot artifact search failed",
+                                    ))
+                                }
+                            }
+                        }
+                    };
+                    (source, bucket)
+                })
             })
-            .collect();
+            .collect::<Vec<_>>();
         let mut request_buckets = Vec::new();
         let mut failures = Vec::new();
         let mut failed = 0usize;
@@ -1931,6 +1970,155 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn depot_search_fan_out_queues_to_provider_call_permits() {
+        use axum::{
+            Json, Router,
+            extract::State,
+            routing::{get, post},
+        };
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        const KINDS: [&str; 5] = [
+            "command",
+            "prompt",
+            "agent-definition",
+            "agent",
+            "agent-runtime",
+        ];
+        fn identity() -> Value {
+            serde_json::json!({
+                "contractVersion": "depot.discovery/v1",
+                "deploymentId": "catalog", "deploymentEpoch": "boot",
+                "authorityEpoch": "read", "listingEpoch": "1",
+                "snapshotContinuations": true, "maxPageSize": 200,
+                "supportedKinds": ["skill", "command", "prompt", "agent-definition",
+                    "agent", "agent-runtime"]
+            })
+        }
+        // (in flight, peak)
+        type Load = Arc<(AtomicUsize, AtomicUsize)>;
+        async fn slow<T>(load: &Load, reply: T) -> T {
+            let now = load.0.fetch_add(1, Ordering::SeqCst) + 1;
+            load.1.fetch_max(now, Ordering::SeqCst);
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            load.0.fetch_sub(1, Ordering::SeqCst);
+            reply
+        }
+        let load: Load = Arc::default();
+        let depot = || {
+            Router::new()
+            .route("/api/discovery", get(|| async { Json(identity()) }))
+            .route(
+                "/api/discovery/list",
+                post(|State(load): State<Load>, Json(request): Json<Value>| async move {
+                    let kind = request["kind"].as_str().unwrap().to_owned();
+                    let mut reply = identity();
+                    reply["result"] = serde_json::json!({
+                        "artifacts": [{"id": format!("public-{kind}"), "name": format!("deep {kind}"), "kind": kind}],
+                        "total": 1
+                    });
+                    slow(&load, Json(reply)).await
+                }),
+            )
+            .route(
+                "/api/operations/depot.skills.search",
+                post(|State(load): State<Load>| async move {
+                    slow(&load, Json(serde_json::json!({"result": {"results": [{
+                        "uri": "skill://depot/public/deep/SKILL.md",
+                        "namespace": "public", "name": "deep-skill", "description": "indexed"
+                    }]}})))
+                    .await
+                }),
+            )
+            .with_state(Arc::clone(&load))
+        };
+        // One fake Depot per provider: providers must not share an endpoint.
+        let mut endpoints = Vec::new();
+        let mut servers = Vec::new();
+        for _ in 0..3 {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            endpoints.push(format!("http://{}", listener.local_addr().unwrap()));
+            let router = depot();
+            servers.push(tokio::spawn(async move {
+                axum::serve(listener, router).await.unwrap()
+            }));
+        }
+        let preferences = crate::config::depot::DepotPreferences {
+            read_project_id: Some("catalog-project".into()),
+            public_read_binding: Some(crate::config::depot::PublicReadBinding {
+                endpoint: endpoints[0].clone(),
+                bearer_token_env: "LABBY_DEPOT_TEST_PUBLIC_TOKEN".into(),
+                deployment_id: "catalog".to_owned().try_into().unwrap(),
+            }),
+            // Three providers with six buckets each outrun the admission's
+            // shared call permits, not only each provider's own.
+            local_providers: [("team-a", 1), ("team-b", 2)]
+                .map(|(id, server)| crate::config::depot::LocalProviderConfig {
+                    id: id.into(),
+                    name: id.into(),
+                    endpoint: endpoints[server].clone(),
+                    bearer_token_env: format!("LABBY_DEPOT_TEST_TEAM_{server}_TOKEN"),
+                })
+                .into(),
+            ..Default::default()
+        };
+        let secrets = crate::dispatch::depot::manager::SecretSnapshot::from_values(
+            [
+                (
+                    "LABBY_DEPOT_TEST_PUBLIC_TOKEN".into(),
+                    "public-token".into(),
+                ),
+                (
+                    "LABBY_DEPOT_TEST_TEAM_1_TOKEN".into(),
+                    "team-1-token".into(),
+                ),
+                (
+                    "LABBY_DEPOT_TEST_TEAM_2_TOKEN".into(),
+                    "team-2-token".into(),
+                ),
+            ]
+            .into_iter()
+            .collect(),
+        );
+        let temp = tempfile::tempdir().unwrap();
+        let provider = ProductCodeModeArtifactSearchProvider {
+            depot: Arc::new(Manager::new(&preferences, secrets, Default::default())),
+            artifacts: Arc::new(ArtifactStore::new(temp.path().join("artifacts")).unwrap()),
+        };
+        let results = provider
+            .depot_artifacts(
+                "deep",
+                20,
+                &[
+                    CodeModeCatalogKind::Skill,
+                    CodeModeCatalogKind::Command,
+                    CodeModeCatalogKind::Prompt,
+                    CodeModeCatalogKind::Subagent,
+                ],
+                &[
+                    CodeModeSearchSource::PublicDepot,
+                    CodeModeSearchSource::TeamDepot,
+                ]
+                .into_iter()
+                .collect(),
+                &CodeModeCaller::TrustedLocal,
+                CodeModeSurface::Cli,
+            )
+            .await
+            .unwrap();
+
+        assert!(
+            results.incomplete_sources.is_empty(),
+            "every bucket must wait for a call permit, not fail as pending: {:?}",
+            results.incomplete_sources
+        );
+        assert!(results.entries.len() > KINDS.len());
+        for server in servers {
+            server.abort();
+        }
+    }
+
+    #[tokio::test]
     async fn depot_skill_search_uses_each_provider_index_with_query_and_limit() {
         use axum::{
             Json, Router,
@@ -2293,7 +2481,7 @@ mod tests {
         let requests = (0..12).map(|index| {
             let active = Arc::clone(&active);
             let peak = Arc::clone(&peak);
-            async move {
+            (index / 6, async move {
                 let now = active.fetch_add(1, Ordering::SeqCst) + 1;
                 peak.fetch_max(now, Ordering::SeqCst);
                 // The first six model Public's default Skill, Command, Prompt,
@@ -2318,7 +2506,7 @@ mod tests {
                         Vec::new(),
                     )],
                 )
-            }
+            })
         });
 
         let (completed, pending) =
@@ -2343,11 +2531,13 @@ mod tests {
     #[tokio::test]
     async fn bounded_depot_requests_keep_fast_bucket_when_another_stalls() {
         let started = std::time::Instant::now();
-        let requests = (0..2).map(|index| async move {
-            if index == 1 {
-                tokio::time::sleep(std::time::Duration::from_secs(3)).await;
-            }
-            index
+        let requests = (0..2).map(|index| {
+            (index, async move {
+                if index == 1 {
+                    tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+                }
+                index
+            })
         });
         let (completed, missing) =
             bounded_ordered_until(requests.collect(), std::time::Duration::from_millis(100)).await;
@@ -2362,11 +2552,13 @@ mod tests {
 
         let make_requests = |source| {
             (0..6)
-                .map(|_| async move {
-                    if source == 0 {
-                        tokio::time::sleep(Duration::from_secs(3)).await;
-                    }
-                    source
+                .map(|_| {
+                    (source, async move {
+                        if source == 0 {
+                            tokio::time::sleep(Duration::from_secs(3)).await;
+                        }
+                        source
+                    })
                 })
                 .collect()
         };
@@ -2382,14 +2574,42 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn stalled_team_providers_do_not_starve_public_buckets() {
+        use std::time::Duration;
+
+        // Four stalled Team providers sort before `public` and have two
+        // buckets each; public's six fast buckets must still all run.
+        let bucket = |id: &str| {
+            let public = id == "public";
+            (id.to_owned(), async move {
+                if !public {
+                    tokio::time::sleep(Duration::from_secs(3)).await;
+                }
+                public
+            })
+        };
+        let public = (0..6).map(|_| bucket("public")).collect();
+        let team = ["a", "b", "c", "d"]
+            .into_iter()
+            .flat_map(|id| [bucket(id), bucket(id)])
+            .collect();
+        let requests = interleave_sources(vec![public, team]);
+        let (completed, _) = bounded_ordered_until(requests, Duration::from_secs(2)).await;
+        assert_eq!(completed.iter().filter(|(_, public)| *public).count(), 6);
+    }
+
+    #[tokio::test]
     async fn stalled_team_providers_do_not_starve_later_fast_provider() {
         use std::time::Duration;
 
-        let requests = (0..5).map(|index| async move {
-            if index < DEPOT_SEARCH_CONCURRENCY {
-                tokio::time::sleep(Duration::from_secs(3)).await;
-            }
-            index
+        // Each request models a different Team provider.
+        let requests = (0..5).map(|index| {
+            (index, async move {
+                if index < DEPOT_SEARCH_CONCURRENCY {
+                    tokio::time::sleep(Duration::from_secs(3)).await;
+                }
+                index
+            })
         });
         let (completed, pending) =
             bounded_ordered_until(requests.collect(), Duration::from_secs(2)).await;

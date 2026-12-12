@@ -88,7 +88,7 @@ pub(super) fn isolated(name: &str, future: impl Future<Output = ()>) {
             );
         if name.contains("private_key") {
             use rsa::pkcs8::{EncodePrivateKey, EncodePublicKey};
-            let key = rsa::RsaPrivateKey::new(&mut rand::rng(), 2048).unwrap();
+            let key = rsa::PrivateKey::new(&mut rand::rng(), 2048).unwrap();
             command
                 .env(
                     "LABBY_MACHINE_GRANT_FIXTURE_KEY",
