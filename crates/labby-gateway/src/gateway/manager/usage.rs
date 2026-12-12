@@ -22,6 +22,19 @@ use crate::gateway::types::{
     GatewayUsageUpstreamCount,
 };
 
+/// Telemetry is on by default, so a missing store has one of two causes, and the
+/// operator needs to know which: the opt-out variable, or a store that failed to
+/// open (for example a usage.db written by a newer binary after a rollback).
+fn usage_store_unavailable() -> ToolError {
+    ToolError::Sdk {
+        sdk_kind: "usage_store_unavailable".to_string(),
+        message: "gateway usage telemetry is not recording on this instance: either \
+                  LABBY_GATEWAY_USAGE_DISABLED=1 turned it off, or the usage store failed \
+                  to open at startup (the server's health and startup log name the reason)"
+            .to_string(),
+    }
+}
+
 impl GatewayManager {
     pub async fn usage_metrics(
         &self,
@@ -37,10 +50,7 @@ impl GatewayManager {
         scope: GatewayEnrichmentScope,
     ) -> Result<GatewayUsageMetricsView, ToolError> {
         let Some(store) = &self.usage_store else {
-            return Err(ToolError::Sdk {
-                sdk_kind: "usage_store_unavailable".to_string(),
-                message: "gateway usage telemetry is disabled for this instance".to_string(),
-            });
+            return Err(usage_store_unavailable());
         };
         let allowed_upstreams = scoped_allowed_upstreams(&scope, params.upstream.as_deref())?;
         let attribution_filters = attribution_filter_echo(
@@ -244,10 +254,7 @@ impl GatewayManager {
         scope: GatewayEnrichmentScope,
     ) -> Result<GatewayUsageCallsView, ToolError> {
         let Some(store) = &self.usage_store else {
-            return Err(ToolError::Sdk {
-                sdk_kind: "usage_store_unavailable".to_string(),
-                message: "gateway usage telemetry is disabled for this instance".to_string(),
-            });
+            return Err(usage_store_unavailable());
         };
         let allowed_upstreams = scoped_allowed_upstreams(&scope, params.upstream.as_deref())?;
         let attribution_filters = attribution_filter_echo(

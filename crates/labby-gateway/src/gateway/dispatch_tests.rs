@@ -842,6 +842,11 @@ async fn gateway_usage_metrics_fails_closed_when_store_not_wired() {
         .await
         .expect_err("no usage store wired must fail, not silently return empty data");
     assert_eq!(error.kind(), "usage_store_unavailable");
+    let message = error.to_string();
+    assert!(
+        message.contains("LABBY_GATEWAY_USAGE_DISABLED") && message.contains("failed to open"),
+        "the error must name both causes of a missing store, got {message}"
+    );
 }
 
 #[tokio::test]
