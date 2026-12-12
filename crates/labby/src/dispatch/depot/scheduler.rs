@@ -40,13 +40,17 @@ impl Default for Scheduler {
     }
 }
 
+/// Concurrent upstream calls one provider admits. `try_call` skips a busy
+/// provider rather than waiting, so a fan-out wider than this fails as pending.
+pub const PROVIDER_CALLS: usize = 2;
+
 /// One instance belongs to one provider incarnation and all of its callers.
 #[derive(Clone)]
 pub struct ProviderAdmission(Arc<Semaphore>);
 
 impl Default for ProviderAdmission {
     fn default() -> Self {
-        Self(Arc::new(Semaphore::new(2)))
+        Self(Arc::new(Semaphore::new(PROVIDER_CALLS)))
     }
 }
 
