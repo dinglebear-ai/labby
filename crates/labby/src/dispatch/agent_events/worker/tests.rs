@@ -66,8 +66,7 @@ async fn atomic_enqueue_and_retry_survive_independent_connections() {
     .await
     .unwrap();
     assert_eq!(
-        publisher
-            .publish(producer(), message(inbox.clone(), "ci", "event"))
+        retry_contended(|| publisher.publish(producer(), message(inbox.clone(), "ci", "event")))
             .await
             .unwrap_err(),
         NoticeError::Unavailable
@@ -80,15 +79,19 @@ async fn atomic_enqueue_and_retry_survive_independent_connections() {
     })
     .await
     .unwrap();
-    let notice = publisher
-        .publish(producer(), message(inbox.clone(), "ci", "event"))
-        .await
-        .unwrap();
-    assert!(!notice.duplicate);
-    let duplicate = publisher
-        .publish(producer(), message(inbox, "ci", "event"))
-        .await
-        .unwrap();
+    let attempts = std::sync::atomic::AtomicUsize::new(0);
+    let notice = retry_contended(|| {
+        attempts.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        publisher.publish(producer(), message(inbox.clone(), "ci", "event"))
+    })
+    .await
+    .unwrap();
+    // A retried attempt after a `Deadline` may find its own earlier commit.
+    assert!(!notice.duplicate || attempts.into_inner() > 1);
+    let duplicate =
+        retry_contended(|| publisher.publish(producer(), message(inbox.clone(), "ci", "event")))
+            .await
+            .unwrap();
     assert!(duplicate.duplicate);
     assert_eq!(notice.id, duplicate.id);
     let id = notice.id.clone();
