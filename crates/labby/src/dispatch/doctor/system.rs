@@ -1772,14 +1772,38 @@ pub fn run_auth_checks_with_config(
         let workspace_id = linear
             .map(|config| config.workspace_id.to_string())
             .unwrap_or_else(|| std::env::var("LABBY_LINEAR_WORKSPACE_ID").unwrap_or_default());
-        for (id, value, key) in [
-            ("auth:linear-client-id", client_id, "LABBY_LINEAR_CLIENT_ID"),
-            (
-                "auth:linear-workspace-id",
-                workspace_id,
-                "LABBY_LINEAR_WORKSPACE_ID",
-            ),
-        ] {
+        // A sign-in through a Linear MCP upstream needs no Linear OAuth app, so
+        // no client ID: the auth config accepts either one (see validate).
+        let mcp_upstream = linear.map_or_else(
+            || std::env::var("LABBY_LINEAR_MCP_UPSTREAM").unwrap_or_default(),
+            |config| {
+                config
+                    .mcp
+                    .as_ref()
+                    .map(|mcp| mcp.upstream.clone())
+                    .unwrap_or_default()
+            },
+        );
+        let mut checks = vec![(
+            "auth:linear-workspace-id",
+            workspace_id,
+            "LABBY_LINEAR_WORKSPACE_ID",
+        )];
+        if mcp_upstream.trim().is_empty() || !client_id.is_empty() {
+            checks.insert(
+                0,
+                ("auth:linear-client-id", client_id, "LABBY_LINEAR_CLIENT_ID"),
+            );
+        } else {
+            findings.push(auth_finding(
+                "auth:linear-client-id",
+                Severity::Ok,
+                format!(
+                    "LABBY_LINEAR_CLIENT_ID not needed — Linear sign-in goes through the {mcp_upstream} upstream (LABBY_LINEAR_MCP_UPSTREAM)"
+                ),
+            ));
+        }
+        for (id, value, key) in checks {
             let (severity, message) = oauth_required_env(
                 &value,
                 is_oauth,
@@ -2175,6 +2199,55 @@ mod auth_tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn linear_sign_in_through_an_mcp_upstream_needs_no_client_id() {
+        let dir = tempfile::tempdir().unwrap();
+        let linear = |extra: &[(&str, &str)]| {
+            let mut sources: Vec<(String, String)> = [
+                ("LABBY_AUTH_MODE", "oauth"),
+                ("LABBY_AUTH_PROVIDER", "linear"),
+                ("LABBY_PUBLIC_URL", "https://lab.example.com"),
+                ("LABBY_AUTH_ADMIN_EMAIL", "admin@example.com"),
+                (
+                    "LABBY_LINEAR_WORKSPACE_ID",
+                    "00000000-0000-0000-0000-000000000001",
+                ),
+                (
+                    "LABBY_TOKEN_ENCRYPTION_KEY",
+                    "0000000000000000000000000000000000000000000000000000000000000000",
+                ),
+            ]
+            .iter()
+            .chain(extra)
+            .map(|(key, value)| ((*key).to_string(), (*value).to_string()))
+            .collect();
+            sources.sort();
+            labby_auth::config::AuthConfigBuilder::new()
+                .env_prefix("LABBY")
+                .default_data_dir(dir.path())
+                .build_from_sources(sources)
+                .unwrap()
+        };
+        let client_id = |config: &labby_auth::config::AuthConfig| {
+            run_auth_checks_with_config(Some(config))
+                .into_iter()
+                .find(|finding| finding.check == "auth:linear-client-id")
+                .unwrap()
+        };
+
+        let finding = client_id(&linear(&[
+            ("LABBY_LINEAR_MCP_UPSTREAM", "linear"),
+            ("LABBY_LINEAR_MCP_URL", "https://linear-mcp.example.com/mcp"),
+        ]));
+        assert!(matches!(finding.severity, Severity::Ok), "{finding:?}");
+        assert!(finding.message.contains("linear upstream"), "{finding:?}");
+
+        // With a client ID and no MCP upstream, the client ID is still checked.
+        let finding = client_id(&linear(&[("LABBY_LINEAR_CLIENT_ID", "linear-client")]));
+        assert!(matches!(finding.severity, Severity::Ok), "{finding:?}");
+        assert!(finding.message.contains("is set"), "{finding:?}");
     }
 
     #[test]

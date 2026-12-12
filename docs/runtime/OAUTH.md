@@ -44,7 +44,7 @@ OAuth mode is configured through env vars and/or `config.toml`. Env vars take pr
 | `LABBY_GOOGLE_CLIENT_ID` | Google provider | Google OAuth client ID. |
 | `LABBY_GOOGLE_CLIENT_SECRET` | Google provider | Google OAuth client secret. |
 | `LABBY_AUTH_PROVIDER` | no | Select exactly one inbound provider: `google`, `authelia`, or `linear`. Legacy Google-only configuration remains valid. |
-| `LABBY_LINEAR_CLIENT_ID` | Linear | Client ID of the Linear OAuth app configured for PKCE. |
+| `LABBY_LINEAR_CLIENT_ID` | Linear, unless `LABBY_LINEAR_MCP_UPSTREAM` is set | Client ID of the Linear OAuth app configured for PKCE. `labby doctor` does not ask for it when sign-in goes through an MCP upstream. |
 | `LABBY_LINEAR_WORKSPACE_ID` | Linear | Exact UUID of the Linear workspace allowed to sign in. |
 | `LABBY_LINEAR_MCP_UPSTREAM` | Linear | Name of a gateway upstream to sign in through instead of a Linear OAuth app. |
 | `LABBY_AUTHELIA_ISSUER_URL` | Authelia | Exact OIDC issuer URL. Discovery, token, and JWKS endpoints must remain on this origin. |
