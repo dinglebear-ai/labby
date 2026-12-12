@@ -44,6 +44,10 @@ impl Default for Scheduler {
 /// provider rather than waiting, so a fan-out wider than this fails as pending.
 pub const PROVIDER_CALLS: usize = 2;
 
+/// Concurrent upstream calls one federation admission allows across all of
+/// its providers; `try_call` fails the surplus as pending, too.
+pub const ADMISSION_CALLS: usize = 4;
+
 /// One instance belongs to one provider incarnation and all of its callers.
 #[derive(Clone)]
 pub struct ProviderAdmission(Arc<Semaphore>);
@@ -113,7 +117,7 @@ impl Scheduler {
         Ok(Admission {
             deadline,
             calls: self.calls.clone(),
-            local_calls: Arc::new(Semaphore::new(4)),
+            local_calls: Arc::new(Semaphore::new(ADMISSION_CALLS)),
             _held: vec![global_total, actor_total, actor_active, global_active],
             _actor: Some(actor),
         })

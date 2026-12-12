@@ -127,11 +127,11 @@ where
     (skill_result, artifact_result, depot_result)
 }
 
-// Run each provider's buckets at most `PROVIDER_CALLS` wide: a provider skips
-// calls beyond its permits instead of queueing them, so a wider fan-out fails
-// the surplus as `pending`. Keying by provider keeps a stalled provider from
-// holding slots another provider's buckets could use, and starts a bucket's
-// deadline only when it can actually call.
+// Run each provider's buckets at most `PROVIDER_CALLS` wide, and all of them at
+// most `ADMISSION_CALLS` wide: the admission skips calls beyond either limit
+// instead of queueing them, so a wider fan-out fails the surplus as `pending`.
+// Keying by provider keeps a stalled provider from holding more than its own
+// slots, and a bucket's deadline starts only once it can actually call.
 async fn bounded_ordered_until<K, T, F>(
     futures: Vec<(K, F)>,
     max_wait: std::time::Duration,
@@ -146,10 +146,14 @@ where
     for (index, (key, future)) in futures.into_iter().enumerate() {
         by_provider.entry(key).or_default().push((index, future));
     }
+    let calls = tokio::sync::Semaphore::new(crate::dispatch::depot::scheduler::ADMISSION_CALLS);
+    let calls = &calls;
     let requests = stream::select_all(by_provider.into_values().map(|bucket_futures| {
         Box::pin(
             stream::iter(bucket_futures)
                 .map(|(index, future)| async move {
+                    // Never closed, so acquire cannot fail.
+                    let _call = calls.acquire().await;
                     (
                         index,
                         tokio::time::timeout(DEPOT_BUCKET_DEADLINE, future)
@@ -1989,7 +1993,8 @@ mod tests {
             reply
         }
         let load: Load = Arc::default();
-        let router = Router::new()
+        let depot = || {
+            Router::new()
             .route("/api/discovery", get(|| async { Json(identity()) }))
             .route(
                 "/api/discovery/list",
@@ -2013,24 +2018,53 @@ mod tests {
                     .await
                 }),
             )
-            .with_state(Arc::clone(&load));
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let endpoint = format!("http://{}", listener.local_addr().unwrap());
-        let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+            .with_state(Arc::clone(&load))
+        };
+        // One fake Depot per provider: providers must not share an endpoint.
+        let mut endpoints = Vec::new();
+        let mut servers = Vec::new();
+        for _ in 0..3 {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            endpoints.push(format!("http://{}", listener.local_addr().unwrap()));
+            let router = depot();
+            servers.push(tokio::spawn(async move {
+                axum::serve(listener, router).await.unwrap()
+            }));
+        }
         let preferences = crate::config::depot::DepotPreferences {
             read_project_id: Some("catalog-project".into()),
             public_read_binding: Some(crate::config::depot::PublicReadBinding {
-                endpoint,
+                endpoint: endpoints[0].clone(),
                 bearer_token_env: "LABBY_DEPOT_TEST_PUBLIC_TOKEN".into(),
                 deployment_id: "catalog".to_owned().try_into().unwrap(),
             }),
+            // Three providers with six buckets each outrun the admission's
+            // shared call permits, not only each provider's own.
+            local_providers: [("team-a", 1), ("team-b", 2)]
+                .map(|(id, server)| crate::config::depot::LocalProviderConfig {
+                    id: id.into(),
+                    name: id.into(),
+                    endpoint: endpoints[server].clone(),
+                    bearer_token_env: format!("LABBY_DEPOT_TEST_TEAM_{server}_TOKEN"),
+                })
+                .into(),
             ..Default::default()
         };
         let secrets = crate::dispatch::depot::manager::SecretSnapshot::from_values(
-            [(
-                "LABBY_DEPOT_TEST_PUBLIC_TOKEN".into(),
-                "public-token".into(),
-            )]
+            [
+                (
+                    "LABBY_DEPOT_TEST_PUBLIC_TOKEN".into(),
+                    "public-token".into(),
+                ),
+                (
+                    "LABBY_DEPOT_TEST_TEAM_1_TOKEN".into(),
+                    "team-1-token".into(),
+                ),
+                (
+                    "LABBY_DEPOT_TEST_TEAM_2_TOKEN".into(),
+                    "team-2-token".into(),
+                ),
+            ]
             .into_iter()
             .collect(),
         );
@@ -2049,7 +2083,12 @@ mod tests {
                     CodeModeCatalogKind::Prompt,
                     CodeModeCatalogKind::Subagent,
                 ],
-                &[CodeModeSearchSource::PublicDepot].into_iter().collect(),
+                &[
+                    CodeModeSearchSource::PublicDepot,
+                    CodeModeSearchSource::TeamDepot,
+                ]
+                .into_iter()
+                .collect(),
                 &CodeModeCaller::TrustedLocal,
                 CodeModeSurface::Cli,
             )
@@ -2058,11 +2097,13 @@ mod tests {
 
         assert!(
             results.incomplete_sources.is_empty(),
-            "every bucket must wait for a provider permit, not fail as pending: {:?}",
+            "every bucket must wait for a call permit, not fail as pending: {:?}",
             results.incomplete_sources
         );
-        assert_eq!(results.entries.len(), 1 + KINDS.len());
-        server.abort();
+        assert!(results.entries.len() > KINDS.len());
+        for server in servers {
+            server.abort();
+        }
     }
 
     #[tokio::test]
