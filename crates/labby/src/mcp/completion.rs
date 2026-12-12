@@ -171,7 +171,7 @@ impl LabMcpServer {
         let reference_type = request.r#ref.reference_type();
         let prompt_name = request.r#ref.as_prompt_name().map(str::to_string);
 
-        tracing::info!(
+        tracing::debug!(
             surface = "mcp",
             service = "labby",
             action = "completion.complete",

@@ -183,9 +183,23 @@ shared HTTP requests.
 
 Every proxied upstream RMCP operation must emit:
 
-- one start event before the outbound RPC
-- one finish event on success
-- one error event on failure or timeout
+- one start event before the outbound RPC, at `DEBUG`
+- one finish event on success, at `INFO` for item operations (`tool.call`,
+  `resource.read`, `prompt.get`, ...) and at `DEBUG` for catalog sweeps
+  (`tools.list`, `resources.list`, `prompts.list`, `skills.list`)
+- one error event on failure or timeout, at `WARN`
+
+Inbound dispatch follows the same rule: MCP, API and Code Mode `dispatch start`,
+`dispatch route selected` and `gateway codemode start` are `DEBUG`, and the
+`dispatch ok` / `gateway codemode ok` finish (or the warning on failure) carries
+the timing and outcome at `INFO`.
+
+The usage store, not the file log, is the durable per-call record, so routine
+start lines and sweep finishes stay out of the default `labby=info` file log.
+A healthy heartbeat (`upstream reprobe succeeded` with `attempt = 0`) and the
+per-session `server.info` capability advertisement are `DEBUG` for the same
+reason; a reprobe that succeeds after failures also logs one `INFO`
+`upstream reprobe recovered` line.
 
 Required fields:
 
@@ -213,8 +227,8 @@ Resource catalog fan-out uses `operation = "resources.list"`. It runs on
 connect, reconnect, gateway reload, an upstream `resources/list_changed`, and
 the discovery warm-up of cold snapshots, not on every downstream
 `resources/list`, which is served from the cached snapshot. Each upstream
-emits `upstream.request.start` followed by `upstream.request.finish` or
-`upstream.request.error`, including `subject_scoped = true` for OAuth resource
+emits a DEBUG `upstream.request.start` followed by a DEBUG
+`upstream.request.finish` or a WARN `upstream.request.error`, including `subject_scoped = true` for OAuth resource
 passes. When proxy policy permits an optional capability that the upstream did
 not advertise during initialize, the gateway does not probe the missing method;
 it emits a DEBUG upstream.request.skipped event with
@@ -260,6 +274,37 @@ capture, saturation, write failure, or process exit can leave missing rows. A
 write failure is logged (`usage store record_call failed`) and dropped rather
 than surfaced to the caller. Exact aggregates describe retained rows, not a
 guaranteed lossless audit of every request.
+
+Labby also records the skills and snippets it serves itself, through
+`GatewayManager::record_capability_use`, in the same table:
+
+| `capability` | `operation` | `upstream_name` / `tool_name` | When |
+|--------------|-------------|-------------------------------|------|
+| `skills` | `skill.get` | skill origin / skill path | MCP `skills/get`, CLI `skills get`, Code Mode `getSkill` |
+| `skills` | `skill.read` | skill origin / skill path | a read of the skill's `SKILL.md` |
+| `skills` | `skill.file.read` | skill origin / skill path | a read of one of its supporting files |
+| `snippets` | `snippet.run` | `labby` / snippet name | a `snippets.exec` or live `snippets.test` run, with its receipt timing |
+| `snippets` | `snippet.call` | `labby` / snippet name | `codemode.run(name)` in a script, after the runner's budget check, timed for the resolve only |
+
+The skill path is the URI path without the origin and `/SKILL.md`, so two
+skills that share a folder name stay apart. A lookup that resolves nothing
+is stored as `(unresolved)` rather than the requested name, and a skill miss
+is recorded only for `labby` or a configured upstream origin: the requested
+name is caller input, and storing it would let any reader mint unbounded
+distinct rows. A `snippet.run` row is written with the run receipt, so a
+request refused before a run starts (unknown snippet, invalid input) is not
+counted as a run.
+
+MCP, CLI and Code Mode skill reads all reach the skill facade
+(`resolve_visible_skill`, `get_visible_skill`, `read_visible_skill_file`), so
+each get or read is counted once there, attributed to the inbound caller. The
+upstream pool does not write rows for its own skills RPCs (catalog sweeps,
+`skills/get`, file reads): those are transport for the facade's use and
+appear only in the request log. A one-shot CLI command waits up to two
+seconds at exit for queued rows to land. A `gateway.usage.metrics` call with
+`capability = "skills"` or `"snippets"` returns per-name totals, failures and
+hourly activity. Skill rows for the first-party `labby` origin are visible
+only to unscoped callers.
 
 Query it via `gateway.usage.metrics` and `gateway.usage.calls` — both admin-gated, same as `gateway.enrich.*`. `gateway.usage.metrics` computes complete-window totals, failures, latency percentiles, top/least/slow targets, actors, upstream distribution (calls, failures, mean and nearest-rank median latency per upstream), throughput, hourly activity, time buckets, and optional stable filter facets from the durable store. Exact aggregation is limited to 1,000,000 matching rows; broader queries return `invalid_param` and must be narrowed. Optional facets also return `invalid_param` when any facet exceeds 1,000 distinct values rather than silently returning an incomplete inventory. Hourly activity accepts an IANA timezone for DST-correct local-hour buckets, with `timezone_offset_minutes` retained as a fixed-offset compatibility fallback in the inclusive range -1440 to 1440. `gateway.usage.calls` is the bounded keyset-paginated event explorer and supports the same upstream/target/capability/operation/subject-scope/actor/outcome/search filters. Metrics facets enumerate capability, operation, and shared-versus-subject scope alongside targets, actors, upstreams, and outcomes; slowest-target rows preserve that complete dimensional identity. CLI: `labby gateway usage metrics` / `labby gateway usage calls`; the CLI exposes the same filters and aggregate bucket/facet options as the shared action contract. Both actions enforce the same route-scope restriction as `gateway.enrich.*` — a route-scoped caller only sees usage data for the upstreams visible on their route.
 
@@ -571,7 +616,10 @@ Optional `APPRISE_URL` delivery posts beneath the configured base path to
 The token is a path key, not a bearer header. Delivery disables redirects and
 uses a 3-second connect timeout and 8-second request timeout. Pending deliveries
 are retried on later polls, with at most four attempts per poll; the queue is
-bounded to 2000 entries and logs overflow when it drops the oldest. Settings
+bounded to 2000 entries and logs overflow when it drops the oldest. A failing
+endpoint logs one WARN when an outage starts, DEBUG on each retry, and one INFO
+when delivery recovers. A record the endpoint refuses while it delivers others
+warns once and then retries at DEBUG. Unset `APPRISE_URL` to turn delivery off. Settings
 metadata is owned by `dispatch/setup/settings.rs`; runtime and setup documentation
 own the full configuration contract.
 

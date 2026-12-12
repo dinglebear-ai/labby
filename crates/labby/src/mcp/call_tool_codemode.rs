@@ -689,7 +689,7 @@ impl LabMcpServer {
         let mut step_buffer_guard =
             StepBufferDropGuard::new(Arc::clone(manager), execution_id.clone());
         let capability_filter_fingerprint = capability_filter.fingerprint();
-        tracing::info!(
+        tracing::debug!(
             surface = "mcp",
             service = CODE_MODE_SERVICE,
             code_mode_tool = %service,

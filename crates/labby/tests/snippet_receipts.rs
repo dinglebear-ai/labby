@@ -57,6 +57,11 @@ async fn new_manager(home: &Path) -> GatewayManager {
         )),
     )
     .with_step_journal(Arc::new(store))
+    .with_usage_store(Arc::new(
+        labby_gateway::usage::UsageStore::open(home.join("usage.db"))
+            .await
+            .unwrap(),
+    ))
     .with_code_mode_runner_spawn(RunnerSpawn {
         program: env!("CARGO_BIN_EXE_labby").into(),
         args: vec!["internal".into(), "code-mode-runner".into()],
@@ -156,6 +161,33 @@ fn run_receipt_contract(home: &Path) {
         )
         .await;
         assert_eq!(receipt["status"], "succeeded");
+        // The run is counted by name in the usage store, without its input.
+        let usage = labby_gateway::usage::UsageStore::open(home.join("usage.db"))
+            .await
+            .unwrap();
+        let mut runs = Vec::new();
+        for _ in 0..200 {
+            runs = usage
+                .list_calls(labby_gateway::usage::query::UsageCallsQuery {
+                    capability: Some("snippets".into()),
+                    limit: 10,
+                    ..Default::default()
+                })
+                .await
+                .unwrap()
+                .0;
+            if !runs.is_empty() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        assert_eq!(runs.len(), 1, "one snippets.exec is one counted run");
+        assert_eq!(runs[0].operation, "snippet.run");
+        assert_eq!(runs[0].upstream, "labby");
+        assert_eq!(runs[0].tool, "receipt-demo");
+        assert_eq!(runs[0].outcome, "ok");
+        assert!(runs[0].elapsed_ms >= 250, "a run is timed end to end");
+        assert!(!format!("{runs:?}").contains(SECRET));
         assert_eq!(receipt["snippet_digest"], digest(source_body.as_bytes()));
         assert_eq!(
             receipt["input_digest"],

@@ -643,7 +643,7 @@ impl LabMcpServer {
         let actor_key = self.request_actor_key(context);
         let openai_session_key = openai_session_fingerprint(request.meta.as_ref());
         let param_key_count = request.arguments.as_ref().map_or(0, serde_json::Map::len);
-        tracing::info!(
+        tracing::debug!(
             surface = "mcp",
             service,
             action = "call_tool",
@@ -2147,7 +2147,7 @@ impl LabMcpServer {
         } else {
             "call_tool"
         };
-        tracing::info!(
+        tracing::debug!(
             surface = "mcp",
             service,
             action = dispatch_action,
@@ -2169,7 +2169,7 @@ impl LabMcpServer {
             }
 
             let mut native_task = None;
-            tracing::info!(
+            tracing::debug!(
                 surface = "mcp",
                 service,
                 action = action.as_str(),
