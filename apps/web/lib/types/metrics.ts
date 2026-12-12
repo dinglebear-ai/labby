@@ -249,6 +249,10 @@ export interface UpstreamUsage {
   name: string
   calls: number
   failed: number
+  /** Mean latency of this upstream's calls in the window; absent when the backend omits it. */
+  avgMs?: number
+  /** Median latency of this upstream's calls in the window; absent from older gateways. */
+  p50Ms?: number
 }
 
 export interface HourBucket {
@@ -385,4 +389,18 @@ export interface ToolCallFacets {
 export interface ToolCallAgentFacet {
   id: string
   label: string
+}
+
+/** One client identity × network origin × upstream aggregate from `gateway.usage.metrics` `client_edges`. */
+export interface ClientEdge {
+  inboundActor?: string
+  clientName?: string
+  clientVersion?: string
+  authorizedClientId?: string
+  networkOrigin?: string
+  agentId?: string
+  upstream: string
+  calls: number
+  failed: number
+  avgMs: number
 }

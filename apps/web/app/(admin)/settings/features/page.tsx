@@ -6,6 +6,7 @@ import { Loader2 } from 'lucide-react'
 import { SettingsScalarSection } from '@/components/settings/SettingsScalarSection'
 import { setupApi, type SettingsSchemaResponse, type SettingsState } from '@/lib/api/setup-client'
 import { fieldsForSection } from '@/lib/settings/schema'
+import { SettingsPageHead } from '@/components/orbit/pages/settings/settings-nav'
 
 export default function FeaturesPage(): React.ReactElement {
   const [schema, setSchema] = useState<SettingsSchemaResponse | undefined>()
@@ -37,6 +38,7 @@ export default function FeaturesPage(): React.ReactElement {
 
   return (
     <>
+      <SettingsPageHead />
       <h2 className="sr-only">Feature settings</h2>
       {loading ? (
         <div className="flex items-center gap-2 text-[11.5px] text-aurora-text-muted">

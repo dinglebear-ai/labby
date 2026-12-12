@@ -32,15 +32,19 @@ async fn atomic_enqueue_and_retry_survive_independent_connections() {
     let worker = NoticeStore::open_at(directory.path()).unwrap();
     let who = owner("worker-owner");
     let now = now_ms();
-    let mut spec = input("ci", 1);
-    spec.expires = now + 3_600_000;
-    let sub = worker
-        .activate_event_subscription(who.clone(), spec, now)
+    // Activation is keyed by its target and recipient, so a repeat refreshes
+    // the same subscription.
+    let sub = retry_contended(|| {
+        let mut spec = input("ci", 1);
+        spec.expires = now + 3_600_000;
+        worker.activate_event_subscription(who.clone(), spec, now)
+    })
+    .await
+    .unwrap();
+    let inbox = retry_contended(|| publisher.register(who.recipient.clone()))
         .await
-        .unwrap();
-    let inbox = publisher.register(who.recipient.clone()).await.unwrap().id;
-    // The worker holds its own handle on the same file, so a publish can miss
-    // the store's bound on a loaded runner: retry it as the contract says.
+        .unwrap()
+        .id;
     retry_contended(|| {
         publisher.publish(producer(), message(inbox.clone(), "logs", "not-matched"))
     })
@@ -48,30 +52,33 @@ async fn atomic_enqueue_and_retry_survive_independent_connections() {
     .unwrap();
 
     // Fail the enqueue in SQLite. Neither the inbox notice nor its outbox row
-    // may commit separately.
-    worker
-        .run(|db| {
+    // may commit separately. The fixture trigger retries on contention like
+    // the store calls; IF NOT EXISTS keeps a repeat safe.
+    retry_contended(|| {
+        worker.run(|db| {
             db.execute_batch(
-                "CREATE TRIGGER reject_enqueue BEFORE INSERT ON agent_event_deliveries
+                "CREATE TRIGGER IF NOT EXISTS reject_enqueue BEFORE INSERT ON agent_event_deliveries
             BEGIN SELECT RAISE(ABORT,'fixture'); END;",
             )?;
             Ok(())
         })
-        .await
-        .unwrap();
+    })
+    .await
+    .unwrap();
     assert_eq!(
         retry_contended(|| publisher.publish(producer(), message(inbox.clone(), "ci", "event")))
             .await
             .unwrap_err(),
         NoticeError::Unavailable
     );
-    worker
-        .run(|db| {
-            db.execute_batch("DROP TRIGGER reject_enqueue;")?;
+    retry_contended(|| {
+        worker.run(|db| {
+            db.execute_batch("DROP TRIGGER IF EXISTS reject_enqueue;")?;
             Ok(())
         })
-        .await
-        .unwrap();
+    })
+    .await
+    .unwrap();
     let attempts = std::sync::atomic::AtomicUsize::new(0);
     let notice = retry_contended(|| {
         attempts.fetch_add(1, std::sync::atomic::Ordering::Relaxed);

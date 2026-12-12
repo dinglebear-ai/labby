@@ -106,3 +106,13 @@ test('fetchToolCalls mock honors capability operation and subject scope filters'
   const unsupported = await fetchToolCalls({ window: '24h', capability: 'resources' })
   assert.equal(unsupported.filtered, 0)
 })
+
+test('mock upstreams carry a positive average latency', async () => {
+  const { fetchDashboardMetrics } = await client()
+  const m = await fetchDashboardMetrics('24h')
+  assert.ok(m.upstreams.length > 0)
+  for (const upstream of m.upstreams) {
+    assert.equal(typeof upstream.avgMs, 'number')
+    assert.ok((upstream.avgMs ?? 0) > 0)
+  }
+})

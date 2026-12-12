@@ -1,0 +1,1 @@
+{"service":"skill_sources","api_path":"/v1/skill_sources","cli_probe":null,"can_mutate":true,"success_action":"skill_sources.list","invalid_action":"schema","policy_action":"skill_sources.sync","workflow":[],"parameters":{"action":"help","name":"matrix-source","skill":"matrix-skill","url":"https://example.invalid/skills.git"},"action_params":{}}

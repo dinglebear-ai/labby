@@ -21,7 +21,11 @@ const canRetryTelemetry = (error: unknown) => {
 const metricsSubscribers = new Map<string, number>()
 const metricsRequests = new Map<string, Set<AbortController>>()
 
-/** One sampler and one change-signal loop for the Overview's sole metrics consumer. */
+/**
+ * One sampler and one change-signal loop per authority and window. Consumers:
+ * the Overview dashboard and the Home map (with its inspector), which share a
+ * window's request through the subscriber count.
+ */
 export function useDashboardMetrics(window: MetricsWindow) {
   const epoch = useSyncExternalStore(subscribeToBrowserSession, getBrowserSessionEpoch, () => 0)
   const context = getBrowserSessionContextIdentity()

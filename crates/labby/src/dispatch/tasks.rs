@@ -781,6 +781,8 @@ async fn execute_queued(
         agent_id: Some(definition.id.to_string()),
         task_id: Some(record.intent.id.to_string()),
         harness_id: Some(definition.revision.harness_digest.clone()),
+        // Agent Tasks execute inside the gateway process.
+        network_origin: Some("local".into()),
         ..Default::default()
     };
     labby_runtime::usage_actor::scope_attributed(

@@ -112,6 +112,9 @@
     "setup": {
       "ownerScopes": ["installation"]
     },
+    "skill_source": {
+      "ownerScopes": ["installation"]
+    },
     "snippet": {
       "ownerScopes": ["team", "project", "personal"]
     },
@@ -242,6 +245,13 @@
       "service": "setup",
       "resourceFamily": "setup",
       "readCapability": "platform.read",
+      "operateCapability": "platform.manage",
+      "manageCapability": "platform.manage"
+    },
+    {
+      "service": "skill_sources",
+      "resourceFamily": "skill_source",
+      "readCapability": "platform.manage",
       "operateCapability": "platform.manage",
       "manageCapability": "platform.manage"
     },

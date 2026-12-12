@@ -109,8 +109,7 @@ test('list import renders errors and skips from a successful API envelope', asyn
     return defaultResponse(action)
   })
   try {
-    await view.click('Gateway actions, search and filters')
-    await view.click('Scan MCP configs')
+    await view.click('Scan configs')
     await view.wait(() => assert.ok(document.querySelector('[aria-label="Import all MCP configs"]')))
     await view.click('Import all MCP configs')
     await view.wait(() => {
@@ -144,7 +143,6 @@ test('creating a server supersedes an outstanding edit hydration', async () => {
     await view.click('Edit server')
     await view.wait(() => assert.match(document.body.textContent ?? '', /Loading configuration for restricted/))
     assert.equal(document.querySelector('#name'), null)
-    await view.click('Gateway actions, search and filters')
     await view.click('Add server')
     await view.wait(() => assert.ok(document.querySelector('#name')))
     const { act } = await import('react')
@@ -220,8 +218,7 @@ for (const result of [
       return defaultResponse(action)
     })
     try {
-      await view.click('Gateway actions, search and filters')
-      await view.click('Scan MCP configs')
+      await view.click('Scan configs')
       await view.wait(() => assert.ok(document.querySelector('[aria-label="Import all MCP configs"]')))
       await view.click('Import all MCP configs')
       await view.wait(() => assert.match(document.querySelector('[aria-label="MCP config import results"]')?.textContent ?? '',

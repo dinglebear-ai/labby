@@ -370,7 +370,7 @@ fn builtin_service_annotations(service: &RegisteredService) -> ToolAnnotations {
             (false, derived_destructive, false, false)
         }
         "browser" | "gateway" | "setup" | "snippets" | "artifacts" | "bundles" | "jobs"
-        | "sources" | "uploads" | "artifact_publish" | "depot_publish" => {
+        | "sources" | "uploads" | "artifact_publish" | "depot_publish" | "skill_sources" => {
             (false, derived_destructive, false, true)
         }
         // `server_logs` is operationally read-only, but advertising it as such
@@ -1170,6 +1170,7 @@ mod tests {
         ("jobs", false, false, false, true),
         ("lab_admin", true, false, true, false),
         ("server_logs", false, true, false, false),
+        ("skill_sources", false, true, false, true),
         ("setup", false, true, false, true),
         ("snippets", false, true, false, true),
         ("sources", false, false, false, true),

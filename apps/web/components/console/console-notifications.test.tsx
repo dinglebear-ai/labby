@@ -22,11 +22,12 @@ async function openNotifications(state: ConsoleStatusState) {
   return view
 }
 
-test('notifications show actual disconnected upstream names and preserve the Gateway destination', async () => {
+test('notifications show actual disconnected upstream names and open them on the map', async () => {
   const view = await openNotifications({ kind: 'ready', snapshot: { connected: 1, total: 2, tools: 7 }, attention: ['source-alpha'] })
   assert.match(document.body.textContent ?? '', /source-alpha/)
   assert.match(document.body.textContent ?? '', /Enabled upstream is disconnected/)
-  assert.equal(document.body.querySelector('[data-slot="popover-content"] a')?.getAttribute('href'), '/gateway?id=source-alpha')
+  // As in the prototype, a server notification opens that server on the Home map.
+  assert.equal(document.body.querySelector('[data-slot="popover-content"] a')?.getAttribute('href'), '/?server=source-alpha')
   assert.equal(view.container.querySelector('[aria-label="Notifications"]')?.getAttribute('title'), 'Notifications — 1 needs attention')
   await view.unmount()
 })

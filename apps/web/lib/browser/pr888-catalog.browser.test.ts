@@ -64,7 +64,7 @@ for (const width of [1360, 390]) {
     await page.getByRole('button', { name: 'Search and filter', exact: true }).click()
     const palette = page.getByRole('dialog')
     await palette.getByRole('textbox', { name: 'Search command palette' }).fill('> fixture')
-    await palette.getByRole('option').filter({ has: page.getByText('fixture', { exact: true }) }).click()
+    // Catalog actions are flat rows under Actions; each opens its form.
     await palette.getByRole('option').filter({ hasText: 'fixture.inspect' }).click()
     const limit = palette.locator('#param-limit')
     await limit.waitFor()
@@ -110,9 +110,10 @@ test('malformed lazy catalog fails closed and reload accepts repaired data', { c
   await page.reload({ waitUntil: 'networkidle' })
   await page.getByRole('button', { name: 'Search and filter', exact: true }).click()
   await palette.getByRole('textbox', { name: 'Search command palette' }).fill('> fixture')
-  await palette.getByRole('option').filter({ has: page.getByText('fixture', { exact: true }) }).click()
-  const sent = page.waitForResponse(response => response.url().endsWith('/v1/fixture'))
   await palette.getByRole('option').filter({ hasText: 'fixture.inspect' }).click()
+  // A parameterless action still opens its form; Run dispatches it.
+  const sent = page.waitForResponse(response => response.url().endsWith('/v1/fixture'))
+  await palette.getByRole('button', { name: 'Run', exact: true }).click()
   await sent
   await palette.waitFor({ state: 'hidden' })
   assert.equal(executions, 1)
@@ -129,8 +130,9 @@ test('matching static navigation build retains document and survives reload', { 
   await page.evaluate(() => { Object.assign(window, { __pr888NavigationMarker: true }) })
   await page.getByRole('button', { name: 'Search and filter', exact: true }).click()
   const palette = page.getByRole('dialog')
-  await palette.getByRole('textbox', { name: 'Search command palette' }).fill('/ snippets')
-  await palette.getByRole('option').filter({ hasText: 'Snippets' }).first().click()
+  // Pages are the palette's Go to group (the `/` prefix is gone); Snippets is a Catalog page.
+  await palette.getByRole('textbox', { name: 'Search command palette' }).fill('snippets')
+  await palette.getByRole('option').filter({ hasText: 'Catalog · ⌘3' }).filter({ hasText: 'Snippets' }).click()
   await page.waitForURL(url => /^\/snippets\/?$/.test(url.pathname), { waitUntil: 'networkidle' })
   assert.equal(await page.evaluate(() => '__pr888NavigationMarker' in window), true, 'matching build must support client navigation')
   await page.reload({ waitUntil: 'networkidle' })

@@ -16,10 +16,24 @@ use crate::gateway::params::{
 };
 use crate::gateway::types::{
     GatewayUsageActorCount, GatewayUsageAttributionFilters, GatewayUsageCallView,
-    GatewayUsageCallsView, GatewayUsageErrorCount, GatewayUsageFacets, GatewayUsageHourCount,
-    GatewayUsageLatencyStat, GatewayUsageMetricsView, GatewayUsageTimeBucket,
-    GatewayUsageToolCount, GatewayUsageToolFacet, GatewayUsageUpstreamCount,
+    GatewayUsageCallsView, GatewayUsageClientEdge, GatewayUsageErrorCount, GatewayUsageFacets,
+    GatewayUsageHourCount, GatewayUsageLatencyStat, GatewayUsageMetricsView,
+    GatewayUsageTimeBucket, GatewayUsageToolCount, GatewayUsageToolFacet,
+    GatewayUsageUpstreamCount,
 };
+
+/// Telemetry is on by default, so a missing store has one of two causes, and the
+/// operator needs to know which: the opt-out variable, or a store that failed to
+/// open (for example a usage.db written by a newer binary after a rollback).
+fn usage_store_unavailable() -> ToolError {
+    ToolError::Sdk {
+        sdk_kind: "usage_store_unavailable".to_string(),
+        message: "gateway usage telemetry is not recording on this instance: either \
+                  LABBY_GATEWAY_USAGE_DISABLED=1 turned it off, or the usage store failed \
+                  to open at startup (the server's health and startup log name the reason)"
+            .to_string(),
+    }
+}
 
 impl GatewayManager {
     pub async fn usage_metrics(
@@ -36,10 +50,7 @@ impl GatewayManager {
         scope: GatewayEnrichmentScope,
     ) -> Result<GatewayUsageMetricsView, ToolError> {
         let Some(store) = &self.usage_store else {
-            return Err(ToolError::Sdk {
-                sdk_kind: "usage_store_unavailable".to_string(),
-                message: "gateway usage telemetry is disabled for this instance".to_string(),
-            });
+            return Err(usage_store_unavailable());
         };
         let allowed_upstreams = scoped_allowed_upstreams(&scope, params.upstream.as_deref())?;
         let attribution_filters = attribution_filter_echo(
@@ -69,6 +80,7 @@ impl GatewayManager {
                 timezone_offset_minutes,
                 include_facets: params.include_facets.unwrap_or(false),
                 include_upstream_timeseries: params.include_upstream_timeseries,
+                include_client_edges: params.include_client_edges,
                 allowed_upstreams,
             })
             .await?;
@@ -132,6 +144,8 @@ impl GatewayManager {
                     upstream: u.upstream,
                     calls: u.calls,
                     failed: u.failed,
+                    avg_elapsed_ms: u.avg_elapsed_ms,
+                    p50_elapsed_ms: u.p50_elapsed_ms,
                 })
                 .collect(),
             hourly: metrics
@@ -185,6 +199,27 @@ impl GatewayManager {
                     })
                     .collect()
             }),
+            client_edges_truncated: metrics
+                .client_edges
+                .as_ref()
+                .map(|(_, truncated)| *truncated),
+            client_edges: metrics.client_edges.map(|(edges, _)| {
+                edges
+                    .into_iter()
+                    .map(|edge| GatewayUsageClientEdge {
+                        inbound_actor: edge.inbound_actor,
+                        client_name: edge.client_name,
+                        client_version: edge.client_version,
+                        authorized_client_id: edge.authorized_client_id,
+                        network_origin: edge.network_origin,
+                        agent_id: edge.agent_id,
+                        upstream: edge.upstream,
+                        calls: edge.calls,
+                        failed: edge.failed,
+                        avg_elapsed_ms: edge.avg_elapsed_ms,
+                    })
+                    .collect()
+            }),
             facets: GatewayUsageFacets {
                 tools: metrics
                     .facets
@@ -219,10 +254,7 @@ impl GatewayManager {
         scope: GatewayEnrichmentScope,
     ) -> Result<GatewayUsageCallsView, ToolError> {
         let Some(store) = &self.usage_store else {
-            return Err(ToolError::Sdk {
-                sdk_kind: "usage_store_unavailable".to_string(),
-                message: "gateway usage telemetry is disabled for this instance".to_string(),
-            });
+            return Err(usage_store_unavailable());
         };
         let allowed_upstreams = scoped_allowed_upstreams(&scope, params.upstream.as_deref())?;
         let attribution_filters = attribution_filter_echo(

@@ -33,22 +33,23 @@ test('settings overview follows the Gateway, Console, Diagnostics order', async 
     errors: [],
   }
   const view = await renderClient(
-    <SettingsOverviewCards snapshot={snapshot} console={<section data-test-console>Console</section>} />,
+    <SettingsOverviewCards snapshot={snapshot} readiness={{ verified: 6, total: 6, ready: true }} />,
   )
   try {
     const text = view.container.textContent ?? ''
-    assert.ok(text.indexOf('Gateway') < text.indexOf('Console'))
-    assert.ok(text.indexOf('Console') < text.indexOf('Diagnostics'))
-    assert.match(text, /Gateway Endpoint/)
+    // The prototype's Overview rows, in order.
+    const order = ['Readiness', 'Gateway endpoint', 'Code Mode', 'Config path'].map((label) => text.indexOf(label))
+    assert.deepEqual([...order].sort((a, b) => a - b), order)
+    assert.ok(order.every((index) => index >= 0))
+    assert.match(text, /OK/)
     assert.match(text, /https:\/\/labby\.example\.test\/mcp/)
-    assert.match(text, /Config Path/)
     const switches = Array.from(view.container.querySelectorAll('[role="switch"]'))
     assert.deepEqual(switches.map((element) => element.getAttribute('aria-label')), ['Code Mode'])
     assert.ok(switches.every((element) => element.getAttribute('aria-readonly') === 'true'))
     assert.equal(view.container.querySelector('[role="alert"]'), null)
     const values = Array.from(view.container.querySelectorAll('code'))
     assert.equal(values.length, 2)
-    assert.ok(values.every((element) => element.style.lineHeight === 'normal'))
+    assert.ok(values.every((element) => element.classList.contains('hs-value')))
   } finally {
     await view.unmount()
   }
@@ -57,7 +58,7 @@ test('settings overview follows the Gateway, Console, Diagnostics order', async 
 test('settings overview reports unread sections instead of asserting defaults', async () => {
   installTestDom()
   const view = await renderClient(
-    <SettingsOverviewCards snapshot={{ errors: ['Features: HTTP 401'] }} console={null} />,
+    <SettingsOverviewCards snapshot={{ errors: ['Features: HTTP 401'] }} />,
   )
   try {
     const text = view.container.textContent ?? ''
