@@ -143,6 +143,20 @@ identifiers were removed. Commit links remain the authoritative historical recor
 
 - Relicense Dinglebear-owned original work under AGPL-3.0-only and document separate commercial licensing; third-party material retains its original terms.
 
+## [2.10.0](https://github.com/dinglebear-ai/labby/compare/v2.9.1...v2.10.0) (2026-12-12)
+
+
+### Added
+
+* **skills:** ingest and sync skills from git repositories ([#1064](https://github.com/dinglebear-ai/labby/issues/1064)) ([f9e5809](https://github.com/dinglebear-ai/labby/commit/f9e5809c745c00a3f37924a983a32bb05e29c687))
+* **web:** Gateway › Skills tab for git skill sources ([#1065](https://github.com/dinglebear-ai/labby/issues/1065)) ([2100af0](https://github.com/dinglebear-ai/labby/commit/2100af0951698bb4f6b74614131b678e00503d36))
+* **web:** Orbit shell redesign for the operator console ([#1063](https://github.com/dinglebear-ai/labby/issues/1063)) ([4a41c1f](https://github.com/dinglebear-ai/labby/commit/4a41c1f871c424bf064ff06d0079024ed3440ee0))
+
+
+### Fixed
+
+* **usage:** say why gateway usage telemetry is not recording ([#1069](https://github.com/dinglebear-ai/labby/issues/1069)) ([3b3e284](https://github.com/dinglebear-ai/labby/commit/3b3e2840b4f943ac2a5589bea023b85bfd112e7e))
+
 ## [2.9.1](https://github.com/dinglebear-ai/labby/compare/v2.9.0...v2.9.1) (2026-12-10)
 
 
