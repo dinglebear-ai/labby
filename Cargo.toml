@@ -102,7 +102,7 @@ rmcp = { version = "=3.12.1", git = "https://github.com/dinglebear-ai/rust-sdk.g
 ] }
 # oauth / jwt
 jsonwebtoken = { version = "10", features = ["rust_crypto"] }
-rsa = "0.10.0-rc.16"
+rsa = "0.10.0"
 ed25519-dalek = { version = "2.2", features = ["pkcs8", "pem"] }
 rand = "0.10"
 rusqlite = { version = "0.41", features = ["bundled"] }

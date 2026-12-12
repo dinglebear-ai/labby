@@ -3,7 +3,7 @@ use std::sync::{Arc, Mutex};
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use jsonwebtoken::{Algorithm, EncodingKey, Header, encode};
-use rsa::RsaPrivateKey;
+use rsa::PrivateKey;
 use rsa::pkcs8::EncodePrivateKey as _;
 use rsa::rand_core::{TryCryptoRng, TryRng, UnwrapErr};
 use rsa::traits::PublicKeyParts as _;
@@ -52,7 +52,7 @@ impl GoogleFixture {
     pub(crate) async fn start(client_id: &str, subject: &str, email: &str) -> Self {
         let _ = jsonwebtoken::crypto::aws_lc::DEFAULT_PROVIDER.install_default();
         let server = MockServer::start().await;
-        let key = RsaPrivateKey::new(&mut UnwrapErr(FixtureRng), 2048).expect("fixture RSA key");
+        let key = PrivateKey::new(&mut UnwrapErr(FixtureRng), 2048).expect("fixture RSA key");
         let public_key = key.to_public_key();
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
