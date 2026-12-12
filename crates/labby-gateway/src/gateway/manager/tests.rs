@@ -369,7 +369,7 @@ async fn capability_use_lands_in_the_usage_store_with_caller_attribution() {
         GatewayRuntimeHandle::default(),
     )
     .with_usage_store(Arc::clone(&usage_store));
-    let long_name = "x".repeat(400);
+    let long_name = "x".repeat(2_000);
     labby_runtime::usage_actor::scope(Some("sub:fixture-actor".into()), async {
         manager.record_capability_use(super::CapabilityUse {
             capability: crate::usage::CAPABILITY_SNIPPETS,
@@ -378,6 +378,7 @@ async fn capability_use_lands_in_the_usage_store_with_caller_attribution() {
             name: "fixture-snippet",
             outcome: "ok",
             elapsed: Duration::from_millis(42),
+            subject_scoped: false,
         });
         manager.record_capability_use(super::CapabilityUse {
             capability: crate::usage::CAPABILITY_SKILLS,
@@ -386,6 +387,7 @@ async fn capability_use_lands_in_the_usage_store_with_caller_attribution() {
             name: &long_name,
             outcome: "not_found",
             elapsed: Duration::from_millis(3),
+            subject_scoped: true,
         });
     })
     .await;
@@ -397,6 +399,16 @@ async fn capability_use_lands_in_the_usage_store_with_caller_attribution() {
         })
         .await
         .unwrap();
+    let scoped = rows
+        .iter()
+        .filter(|row| row.subject_scoped)
+        .map(|row| row.capability.as_str())
+        .collect::<Vec<_>>();
+    assert_eq!(
+        scoped,
+        ["skills"],
+        "subject scope is carried, not defaulted"
+    );
     let mut rows = rows
         .into_iter()
         .map(|row| {
@@ -419,7 +431,7 @@ async fn capability_use_lands_in_the_usage_store_with_caller_attribution() {
                 "skills".into(),
                 "skill.read".into(),
                 "fixture-upstream".into(),
-                128,
+                1_024,
                 "not_found".into(),
                 3,
                 "sub:fixture-actor".into(),
@@ -522,6 +534,7 @@ fn capability_use_without_a_usage_store_is_a_no_op() {
         name: "fixture",
         outcome: "ok",
         elapsed: Duration::ZERO,
+        subject_scoped: false,
     });
 }
 

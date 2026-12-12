@@ -1081,17 +1081,26 @@ async fn record_skill_use(
         return;
     };
     let origin = parsed.origin();
+    let upstream = if origin == labby_gateway::usage::LABBY_ORIGIN {
+        None
+    } else {
+        manager.upstream_config(origin).await
+    };
     let name = if resolved_skill_uri.is_some() {
         let path = parsed.path();
         path.strip_suffix("/SKILL.md").unwrap_or(path)
     } else {
-        if origin != labby_gateway::usage::LABBY_ORIGIN
-            && manager.upstream_config(origin).await.is_none()
-        {
+        if origin != labby_gateway::usage::LABBY_ORIGIN && upstream.is_none() {
             return;
         }
         labby_gateway::usage::UNRESOLVED_NAME
     };
+    // The pool runs a federated skill on a per-subject connection exactly
+    // when the upstream uses OAuth and the caller has a subject.
+    let subject_scoped = upstream
+        .as_ref()
+        .is_some_and(|config| config.oauth.is_some())
+        && context.scope.subject().is_some();
     manager.record_capability_use(labby_gateway::gateway::manager::CapabilityUse {
         capability: labby_gateway::usage::CAPABILITY_SKILLS,
         operation,
@@ -1099,6 +1108,7 @@ async fn record_skill_use(
         name,
         outcome,
         elapsed,
+        subject_scoped,
     });
 }
 

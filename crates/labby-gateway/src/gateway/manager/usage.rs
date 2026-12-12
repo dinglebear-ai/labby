@@ -37,9 +37,15 @@ pub struct CapabilityUse<'a> {
     /// `ok`, `not_found`, or the failure's error kind.
     pub outcome: &'a str,
     pub elapsed: std::time::Duration,
+    /// Whether the use ran on a per-subject OAuth upstream connection. Only
+    /// the fact is stored, never the subject.
+    pub subject_scoped: bool,
 }
 
-const MAX_CAPABILITY_NAME_CHARS: usize = 128;
+/// Callers pass validated identities (a skill path is at most 1,024
+/// characters, like its URI) or `UNRESOLVED_NAME`, so this cap never splits a
+/// real name; it only bounds a misbehaving caller.
+const MAX_CAPABILITY_NAME_CHARS: usize = 1_024;
 
 /// Telemetry is on by default, so a missing store has one of two causes, and the
 /// operator needs to know which: the opt-out variable, or a store that failed to
@@ -63,12 +69,12 @@ impl GatewayManager {
         };
         store.record_detached(crate::usage::UpstreamCallRecord {
             upstream_name: usage.origin.to_string(),
-            // A failed lookup records the caller's raw name; keep it bounded.
             tool_name: usage.name.chars().take(MAX_CAPABILITY_NAME_CHARS).collect(),
             capability: usage.capability.to_string(),
             operation: usage.operation.to_string(),
             outcome: usage.outcome.to_string(),
             elapsed_ms: i64::try_from(usage.elapsed.as_millis()).unwrap_or(i64::MAX),
+            subject_scoped: usage.subject_scoped,
             ..crate::usage::UpstreamCallRecord::attributed_now()
         });
     }

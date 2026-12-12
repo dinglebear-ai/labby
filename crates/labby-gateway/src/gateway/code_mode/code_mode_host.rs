@@ -968,6 +968,7 @@ impl CodeModeHost for GatewayManager {
             name: name.unwrap_or(crate::usage::UNRESOLVED_NAME),
             outcome,
             elapsed,
+            subject_scoped: false,
         });
     }
 
