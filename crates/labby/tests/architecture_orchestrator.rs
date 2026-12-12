@@ -140,6 +140,10 @@ const ALLOWED_EDGES: &[(&str, &str)] = &[
     // doctor → gateway: doctor reads the live GatewayManager
     //   (current_gateway_manager) to audit configured upstreams.
     ("doctor", "gateway"),
+    // doctor → server_logs: the `logs:daily-size` check reuses
+    //   server_logs::oversized_log_files, which owns the log directory and
+    //   file listing, so doctor and `server_logs.query` share one threshold.
+    ("doctor", "server_logs"),
     // setup → gateway: setup.settings.update refreshes the gateway's built-in
     //   service registry via current_gateway_manager after a config change.
     ("setup", "gateway"),
