@@ -14,7 +14,7 @@ test('a new turn does not claim a previous turn\'s unfinished stream', () => {
       { role: 'assistant', text: 'Second answer', created_at_ms: 500, turn_id: 'second' },
     ]}
     events={[{ method: 'item/agentMessage/delta', received_at_ms: 200, params: { turnId: 'first', delta: 'Unfinished first answer' } }]}
-    mark={<span>PX</span>} onCopy={noop} onRetry={noop} onEdit={noop}
+    onCopy={noop} onRetry={noop} onEdit={noop}
   />)
   assert.match(html, /Unfinished first answer/)
   assert.match(html, /Second answer/)
@@ -32,7 +32,7 @@ for (const suffix of ['second', 'partial']) {
         { method: 'item/agentMessage/delta', received_at_ms: 200, params: { turnId: 'first', delta: 'First ' } },
         { method: 'item/agentMessage/delta', received_at_ms: 400, params: { turnId: 'first', delta: suffix } },
       ]}
-      mark={<span>PX</span>} onCopy={noop} onRetry={noop} onEdit={noop}
+      onCopy={noop} onRetry={noop} onEdit={noop}
     />)
     assert.equal((html.match(/First /g) ?? []).length, 1, 'steering must not leave a duplicated prefix')
     assert.equal((html.match(/aria-label="Copy answer"/g) ?? []).length, 1)
@@ -63,7 +63,7 @@ test('each completed streamed turn keeps its own copy and regenerate controls', 
       { method: 'item/agentMessage/delta', received_at_ms: 200, params: { turnId: 'first', delta: 'First answer' } },
       { method: 'item/agentMessage/delta', received_at_ms: 500, params: { turnId: 'second', delta: 'Second answer' } },
     ]}
-    mark={<span>PX</span>} onCopy={(text, index) => copied.push([text, index])} onRetry={index => retried.push(index)} onEdit={noop}
+    onCopy={(text, index) => copied.push([text, index])} onRetry={index => retried.push(index)} onEdit={noop}
   />)
   try {
     const copies = [...view.container.querySelectorAll<HTMLButtonElement>('button[aria-label="Copy answer"]')]
@@ -84,7 +84,7 @@ for (const delta of ['First ', 'Earlier answer']) {
         { role: 'assistant', text: 'First second', created_at_ms: 300 },
       ]}
       events={[{ method: 'item/agentMessage/delta', received_at_ms: 200, params: { turnId: 'first', delta } }]}
-      mark={<span>PX</span>} onCopy={noop} onRetry={noop} onEdit={noop}
+      onCopy={noop} onRetry={noop} onEdit={noop}
     />)
     assert.match(html, /First second/)
     assert.equal((html.match(/aria-label="Copy answer"/g) ?? []).length, 1)
@@ -104,7 +104,7 @@ test('Phoenix interleaves streamed assistant text and tool activity in execution
       { method: 'item/completed', received_at_ms: 350, sequence: 3, params: { turnId: 't1', item: { id: 'tool-1', type: 'mcpToolCall', server: 'labby', tool: 'gateway.status', status: 'completed' } } },
       { method: 'item/agentMessage/delta', received_at_ms: 400, sequence: 4, params: { turnId: 't1', delta: 'second chunk' } },
     ]}
-    mark={<span>PX</span>} copiedIndex={undefined} onRetry={noop} onCopy={noop} onEdit={noop}
+    copiedIndex={undefined} onRetry={noop} onCopy={noop} onEdit={noop}
   />)
   const first = html.indexOf('First chunk')
   const tool = html.indexOf('labby · gateway.status')
@@ -121,7 +121,7 @@ test('Phoenix keeps reasoning collapsed while preserving its chronological slot'
       { method: 'item/reasoning/textDelta', received_at_ms: 30, sequence: 2, params: { turnId: 't2', delta: 'hidden reasoning details' } },
       { method: 'item/agentMessage/delta', received_at_ms: 40, sequence: 3, params: { turnId: 't2', delta: 'after' } },
     ]}
-    mark={<span>PX</span>} copiedIndex={undefined} onRetry={noop} onCopy={noop} onEdit={noop}
+    copiedIndex={undefined} onRetry={noop} onCopy={noop} onEdit={noop}
   />)
   assert.ok(html.indexOf('Before') < html.indexOf('aria-label="Reasoning. 1 event"'))
   assert.ok(html.indexOf('aria-label="Reasoning. 1 event"') < html.indexOf('after'))
@@ -139,7 +139,7 @@ test('Phoenix renders a hydrated direct MCP App inline while preserving tool act
         resource: { contents: [{ uri: 'ui://connexin/echo.html', mimeType: 'text/html;profile=mcp-app', text: '<main>Connexin Echo</main>' }] },
       }],
     }]}
-    mark={<span>PX</span>} copiedIndex={undefined} onRetry={noop} onCopy={noop} onEdit={noop}
+    copiedIndex={undefined} onRetry={noop} onCopy={noop} onEdit={noop}
   />)
   assert.match(html, /connexin · echo/)
   assert.match(html, /data-phoenix-mcp-app="ready"/)
@@ -158,7 +158,7 @@ test('Phoenix renders nested Code Mode MCP Apps from hydrated events', () => {
         resource: { contents: [{ uri: 'ui://connexin/countdown.html', mime_type: 'text/html;profile=mcp-app', text: '<main>Countdown</main>' }] },
       }],
     }]}
-    mark={<span>PX</span>} copiedIndex={undefined} onRetry={noop} onCopy={noop} onEdit={noop}
+    copiedIndex={undefined} onRetry={noop} onCopy={noop} onEdit={noop}
   />)
   assert.match(html, /labby · codemode/)
   assert.match(html, /ui:\/\/connexin\/countdown\.html MCP UI/)
@@ -173,10 +173,51 @@ test('Phoenix falls back safely when MCP App hydration fails', () => {
       params: { item: { type: 'mcpToolCall', server: 'connexin', tool: 'shutdown', status: 'completed' } },
       mcp_apps: [{ resourceUri: 'ui://connexin/shutdown.html', errorKind: 'upstream_error' }],
     }]}
-    mark={<span>PX</span>} copiedIndex={undefined} onRetry={noop} onCopy={noop} onEdit={noop}
+    copiedIndex={undefined} onRetry={noop} onCopy={noop} onEdit={noop}
   />)
   assert.match(html, /connexin · shutdown/)
   assert.match(html, /data-phoenix-mcp-app="fallback"/)
   assert.match(html, /upstream_error/)
   assert.match(html, /underlying tool result is still preserved/)
+})
+
+test('tool calls render as one card with monospace calls and durations, not in the icon rail', () => {
+  const html = renderToStaticMarkup(<PhoenixConversation
+    messages={[
+      { role: 'user', text: 'Why is youtube slow?', created_at_ms: 100 },
+      { role: 'assistant', text: 'youtube is rate limited.', created_at_ms: 900 },
+    ]}
+    events={[
+      { method: 'item/started', received_at_ms: 200, sequence: 1, params: { item: { id: 'a', type: 'mcpToolCall', server: 'labby', tool: 'gateway', arguments: { action: 'server.get', params: { name: 'youtube' } }, status: 'inProgress' } } },
+      { method: 'item/completed', received_at_ms: 230, sequence: 2, params: { item: { id: 'a', type: 'mcpToolCall', server: 'labby', tool: 'gateway', arguments: { action: 'server.get', params: { name: 'youtube' } }, status: 'completed', durationMs: 18 } } },
+      { method: 'item/started', received_at_ms: 300, sequence: 3, params: { item: { id: 'b', type: 'mcpToolCall', server: 'labby', tool: 'server_logs', arguments: { action: 'query', params: { server: 'youtube', level: 'warn' } }, status: 'inProgress' } } },
+      { method: 'item/completed', received_at_ms: 800, sequence: 4, params: { item: { id: 'b', type: 'mcpToolCall', server: 'labby', tool: 'server_logs', arguments: { action: 'query', params: { server: 'youtube', level: 'warn' } }, status: 'failed' } } },
+      { method: 'item/completed', received_at_ms: 400, sequence: 5, params: { item: { id: 'r', type: 'reasoning', summary: 'thinking' } } },
+    ]}
+    copiedIndex={undefined} onRetry={noop} onCopy={noop} onEdit={noop}
+  />)
+  assert.match(html, /aria-label="Phoenix tool calls"/)
+  assert.match(html, />2 CALLS</)
+  assert.match(html, /gateway\.server\.get youtube<\/span><span class="phoenix-meta">18 ms</)
+  assert.match(html, /server_logs\.query youtube · warn<\/span><span class="phoenix-meta">failed · 500 ms</)
+  assert.match(html, /orbit-dot orbit-dot-error/)
+  assert.doesNotMatch(html, /aria-label="labby · gateway/, 'calls leave the icon rail')
+  assert.match(html, /aria-label="Reasoning\. 1 event"/, 'other activity stays in the rail')
+  assert.ok(html.indexOf('Why is youtube slow?') < html.indexOf('2 CALLS'))
+  assert.ok(html.indexOf('2 CALLS') < html.indexOf('youtube is rate limited.'))
+})
+
+test('an approval the read-only runtime declined is shown without Approve or Deny controls', () => {
+  const html = renderToStaticMarkup(<PhoenixConversation
+    messages={[]}
+    events={[
+      { method: 'phoenix/serverRequestDeclined', received_at_ms: 200, sequence: 1, params: { requestMethod: 'item/commandExecution/requestApproval', category: 'approval', decision: 'declined' } },
+      { method: 'phoenix/serverRequestDeclined', received_at_ms: 210, sequence: 2, params: { requestMethod: 'item/tool/call', category: 'tool', decision: 'declined' } },
+    ]}
+    copiedIndex={undefined} onRetry={noop} onCopy={noop} onEdit={noop}
+  />)
+  assert.equal((html.match(/data-phoenix-approval="declined"/g) ?? []).length, 1)
+  assert.match(html, /APPROVAL DECLINED/)
+  assert.match(html, /item\/commandExecution\/requestApproval/)
+  assert.doesNotMatch(html, />Approve<|>Deny</)
 })

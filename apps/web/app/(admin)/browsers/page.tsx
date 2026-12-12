@@ -1,5 +1,5 @@
-import { BrowserBridgePage } from '@/components/browser/browser-bridge-page'
+import { BrowsersPage } from '@/components/orbit/pages/gateway/browsers-page'
 
-export default function BrowsersPage() {
-  return <BrowserBridgePage />
+export default function BrowsersRoute() {
+  return <BrowsersPage />
 }

@@ -38,45 +38,47 @@ function setControlValue(window: ReturnType<typeof installTestDom>, control: HTM
   control.dispatchEvent(new window.InputEvent('input', { bubbles: true, data: value }) as unknown as Event)
 }
 
-test('artifact title and metadata live in the document header without enabling publishing', () => {
-  const html = renderToStaticMarkup(<ArtifactComposer />)
+test('Create renders the prototype head and cards above the composer without enabling publishing', async () => {
+  const { CatalogCreatePage } = await import('@/components/orbit/pages/catalog/create-page')
+  const html = renderToStaticMarkup(<CatalogCreatePage />)
+  assert.match(html, /data-orbit-page-head/)
+  assert.match(html, /<h1 class="orbit-page-title">Create<\/h1>/)
+  assert.match(html, />Catalog</)
+  assert.match(html, /aria-label="What do you want to make\?"/)
+  for (const title of ['Skill', 'Snippet', 'Loadout', 'Bundle', 'Agent']) assert.match(html, new RegExp(`class="catalog-tile-title">${title}<`))
+  // Snippet, Loadout and Agent open the pages that own them; Skill and Bundle switch the composer.
+  for (const href of ['/snippets/', '/loadouts/', '/agents/']) assert.match(html, new RegExp(`href="${href}" class="catalog-tile"`))
+  assert.match(html, /aria-label="Creation workspace"/)
+  assert.match(html, /<button type="button" class="catalog-tile" aria-pressed="true">/)
+  assert.doesNotMatch(html, /data-console-hero/)
   assert.match(html, /aria-label="Show artifact metadata"/)
   assert.match(html, /Click for metadata · double-click to rename/)
   assert.doesNotMatch(html, /aria-label="Artifact metadata"/)
-  // Publishing stays disabled until a capability is confirmed; the action is
-  // icon-only, so the accessible name and the disabled state carry the contract.
-  assert.match(html, /<button(?=[^>]*aria-label="Publish skill")(?=[^>]*disabled="")(?=[^>]*bg-aurora-accent-pink)[^>]*><svg[^>]*lucide-upload[^>]*>[\s\S]*?<\/svg><\/button>/)
+  // Publishing stays disabled until a capability is confirmed.
+  assert.match(html, /<button(?=[^>]*aria-label="Publish skill")(?=[^>]*disabled="")[^>]*>/)
   assert.match(html, /aria-label="Change artifact kind: Skill" data-visible-label="1"/)
-  assert.doesNotMatch(html, /mx-auto mt-4 max-w-5xl/)
-  // Writing tips start collapsed, so the editor owns the full width until opened.
   assert.match(html, /grid items-start gap-3/)
   assert.doesNotMatch(html, /lg:grid-cols-\[minmax\(0,1fr\)_272px\]/)
-  assert.match(html, /data-console-hero-variant="authoring"/)
-  assert.match(html, /Labby · Authoring/)
-  assert.doesNotMatch(html, /Creation toolbar/)
-  assert.doesNotMatch(html, /compiles to every install format/)
   assert.ok(html.indexOf('aria-label="Catalog operations"') > -1)
   assert.ok(html.indexOf('aria-label="Catalog operations"') < html.indexOf('aria-label="More artifact actions"'))
   assert.ok(html.indexOf('aria-label="More artifact actions"') < html.indexOf('aria-label="Publish skill"'))
-  assert.doesNotMatch(html, /aria-label="Artifact type:/)
-  assert.match(html, /aurora-accent-pink-deep/)
   assert.match(html, /aria-label="Source"/)
   assert.match(html, /aria-label="Preview"/)
   assert.match(html, /aria-label="Insert a section"/)
   assert.ok(html.indexOf('aria-label="Italic"') < html.indexOf('aria-label="Inline code"'))
   assert.ok(html.indexOf('aria-label="Inline code"') < html.indexOf('aria-label="Bulleted list"'))
   assert.doesNotMatch(html, /Checking publishing access|Publishing is unavailable for this session/)
-  assert.doesNotMatch(html, />\/ When to use<|>\/ Steps<|>\/ Examples<|>\/ Constraints</)
   assert.match(html, /aria-label="Artifact document status"/)
   assert.match(html, /skills\/repo-triage\/SKILL.md/)
-  assert.match(html, /min-h-\[360px\]/)
-  assert.match(html, /text-\[12.5px\] leading-\[1.7\]/)
-  const kindStat = html.indexOf('data-console-hero-stat="Kind"')
-  const validationStat = html.indexOf('data-console-hero-stat="Validation"')
-  const formatStat = html.indexOf('data-console-hero-stat="Formats"')
-  assert.ok(kindStat < validationStat && validationStat < formatStat)
-  assert.doesNotMatch(html, /data-console-hero-stat="Workspace"/)
-  assert.match(html, /Markdown source/)
+  assert.match(html, /Skill · Markdown source/)
+  assert.match(html, /Passing · \d+\/\d+ checks|Needs work · \d+\/\d+ checks/)
+})
+
+test('Create card filter narrows the five choices by name and purpose', async () => {
+  const { matchCreateChoices } = await import('@/components/orbit/pages/catalog/create-page')
+  assert.equal(matchCreateChoices('').length, 5)
+  assert.deepEqual(matchCreateChoices('tool').map(choice => choice.id), ['snippet', 'loadout'])
+  assert.deepEqual(matchCreateChoices('zzz'), [])
 })
 
 test('writing tips toggle reclaims editor width without resetting the draft', async () => {
@@ -96,7 +98,8 @@ test('writing tips toggle reclaims editor width without resetting the draft', as
     },
   })
   let webMcpSignal: AbortSignal | undefined
-  const view = await renderClient(<ArtifactComposer />)
+  const { CatalogCreatePage } = await import('@/components/orbit/pages/catalog/create-page')
+  const view = await renderClient(<CatalogCreatePage />)
   try {
     assert.deepEqual([...registeredTools.keys()], ['read_create_draft', 'configure_create_draft', 'complete_skill_publish'])
     webMcpSignal = registeredTools.get('read_create_draft')!.signal

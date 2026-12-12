@@ -11,10 +11,9 @@ export default function AdminLayout({
 }) {
   return (
     <AuthBootstrap>
-      <ConsoleShell>
+      <ConsoleShell overlay={<AppCommandPaletteEntry />}>
         <CapabilityRouteBoundary>{children}</CapabilityRouteBoundary>
       </ConsoleShell>
-      <AppCommandPaletteEntry />
       <Toaster />
     </AuthBootstrap>
   )

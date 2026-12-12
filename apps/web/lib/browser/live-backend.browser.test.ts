@@ -69,7 +69,7 @@ async function exerciseSnippetReplayThroughUi(page: Page, csrfToken: string, nam
     // Rows toggle on click and the first listed snippet starts expanded, so
     // only click when this row is not already the selected one.
     const openSnippetRow = async () => {
-      await page.getByLabel('Search snippets', { exact: true }).fill(name)
+      await page.getByLabel('Filter snippets', { exact: true }).fill(name)
       const row = page.getByRole('button').filter({ has: page.getByText(name, { exact: true }) }).first()
       await row.waitFor({ state: 'visible', timeout: 10_000 })
       if (await row.getAttribute('aria-pressed') !== 'true') await row.click()
@@ -195,7 +195,8 @@ async function removeProtectedRouteThroughUi(page: Page, name: string) {
 
 async function exerciseArtifactLibraryThroughUi(page: Page, csrfToken: string, name: string) {
   await page.goto('/skills/', { waitUntil: 'domcontentloaded', timeout: 15_000 })
-  await page.getByRole('button', { name: 'Create skill', exact: true }).click()
+  // New skill opens the skill library sheet straight into the editor.
+  await page.getByRole('button', { name: 'New skill', exact: true }).click()
   await page.getByLabel('Skill name').fill(name)
   await page.getByLabel('Contents').fill(`---\nname: ${name}\ndescription: Live browser Artifact lifecycle\n---\n\n# First revision\n`)
   await page.getByRole('button', { name: 'Validate', exact: true }).click()
@@ -303,7 +304,7 @@ async function exerciseStashThroughUi(page: Page, descriptor: Awaited<ReturnType
   await row.waitFor({ state: 'visible', timeout: 10_000 })
   const uri = await row.getByTitle('Copy canonical URI').locator('code').innerText()
   assert.match(uri, /^stash:\/\/me\/files\/[A-Z0-9]+$/)
-  await assert.doesNotReject(page.locator('[data-console-hero-stat="Files"] [data-console-hero-stat-value="1"][title="1"]').waitFor({ state: 'visible' }))
+  await assert.doesNotReject(page.locator('[data-stash-stat="files"][data-value="1"]').waitFor({ state: 'visible' }))
   await assert.doesNotReject(page.getByText(`${Buffer.byteLength(contents)} B`, { exact: true }).first().waitFor({ state: 'visible' }))
 
   const emptyName = `browser-stash-empty-${descriptor.run_id}.txt`
@@ -705,12 +706,9 @@ test('nightly mobile viewport has no overflow and essential landmarks', {
     await page.goto('/gateways/', { waitUntil: 'domcontentloaded', timeout: 15_000 })
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > document.documentElement.clientWidth), false)
     await page.getByRole('main').waitFor({ state: 'visible', timeout: 10_000 })
-    const navigationToggle = page.getByRole('button', { name: 'Open navigation' })
-    await navigationToggle.waitFor({ state: 'visible', timeout: 10_000 })
-    await navigationToggle.click()
-    const navigationDialog = page.getByRole('dialog', { name: 'Navigation' })
-    await navigationDialog.waitFor({ state: 'visible', timeout: 10_000 })
-    await navigationDialog.getByRole('navigation').waitFor({ state: 'visible', timeout: 10_000 })
+    const dock = page.getByRole('navigation', { name: 'Spaces' })
+    await dock.waitFor({ state: 'visible', timeout: 10_000 })
+    await dock.getByRole('link', { name: 'Gateway' }).waitFor({ state: 'visible', timeout: 10_000 })
     await context.close()
     })
   }, 'nightly live Gateway Admin journey')

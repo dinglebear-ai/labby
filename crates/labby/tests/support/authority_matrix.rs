@@ -139,7 +139,7 @@ pub(crate) fn classify_labby(action: &CatalogAction) -> Option<AuthorityClassifi
         "projects" => (ResourceFamily::Project, TEAM_OWNED, false),
         "stash" => (ResourceFamily::Stash, USER_OWNED, false),
         "tasks" => (ResourceFamily::Task, USER_OWNED, false),
-        "doctor" | "fs" | "lab_admin" | "server_logs" | "setup" => {
+        "doctor" | "fs" | "lab_admin" | "server_logs" | "setup" | "skill_sources" => {
             (ResourceFamily::Platform, INSTALLATION, false)
         }
         _ => return None,

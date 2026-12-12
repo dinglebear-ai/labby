@@ -191,6 +191,7 @@ pub(crate) fn fixtures() -> BTreeMap<String, ServiceFixture> {
         include_str!("../fixtures/e2e_actions/tasks.json"),
         include_str!("../fixtures/e2e_actions/artifacts.json"),
         include_str!("../fixtures/e2e_actions/sources.json"),
+        include_str!("../fixtures/e2e_actions/skill_sources.json"),
         include_str!("../fixtures/e2e_actions/jobs.json"),
         include_str!("../fixtures/e2e_actions/uploads.json"),
         include_str!("../fixtures/e2e_actions/bundles.json"),

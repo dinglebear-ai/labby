@@ -15,7 +15,7 @@ for (const initialFailure of [false, true]) {
   const { SearchParamsContext } = await import('next/dist/shared/lib/hooks-client-context.shared-runtime')
   const { SidebarProvider } = await import('../ui/sidebar')
   const { renderClient } = await import('../../lib/testing/dom-test-utils.tsx')
-  const { GatewayDetailContent } = await import('./gateway-detail-content')
+  const { ServerDetailPage: GatewayDetailContent } = await import('../orbit/pages/gateway/server-detail-page')
   const { __setBrowserSessionStateForTests } = await import('../../lib/auth/session-store')
   __setBrowserSessionStateForTests({ status: 'unauthenticated' })
   let failDetail = initialFailure

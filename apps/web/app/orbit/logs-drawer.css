@@ -1,0 +1,156 @@
+/* The Orbit logs drawer above the dock (prototype LOGS DRAWER: ob-glass, lb-tab, mk-dock-line, mk-lvl, mk-pulse). The glass and badge come from the shared kit in globals.css. */
+
+.orbit-logs-drawer {
+  position: absolute;
+  z-index: var(--z-popover);
+  left: 50%;
+  bottom: 96px;
+  width: 900px;
+  margin-left: -450px;
+  height: 236px;
+  border-radius: 22px;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  animation: orbit-logs-drawer-rise 240ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+@keyframes orbit-logs-drawer-rise {
+  from { opacity: 0; transform: translateY(24px); }
+  to { opacity: 1; transform: none; }
+}
+
+.orbit-logs-drawer-head {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  height: 40px;
+  flex: none;
+  padding: 0 10px 0 14px;
+  border-bottom: 1px solid rgba(103, 203, 250, 0.12);
+}
+
+.light .orbit-logs-drawer-head { border-bottom-color: var(--aurora-border-default); }
+
+.orbit-logs-drawer-tabs { display: flex; gap: 4px; height: 100%; }
+
+.orbit-logs-drawer-tab {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  height: 39px;
+  padding: 0 var(--space-4);
+  border: 0;
+  background: none;
+  color: var(--aurora-text-muted);
+  font: 600 13px/1.2 var(--font-sans);
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.orbit-logs-drawer-tab:hover,
+.orbit-logs-drawer-tab[aria-selected='true'] { color: var(--aurora-text-primary); }
+
+.orbit-logs-drawer-tab[aria-selected='true']::after {
+  content: "";
+  position: absolute;
+  left: var(--space-3);
+  right: var(--space-3);
+  bottom: -1px;
+  height: 2px;
+  border-radius: 2px;
+  background: var(--aurora-accent-primary);
+  box-shadow: var(--aurora-active-glow);
+}
+
+/* "All servers": the prototype's lb-meta text, made a picker. */
+.orbit-logs-drawer .orbit-logs-drawer-filter {
+  height: 26px;
+  max-width: 200px;
+  margin-right: 8px;
+  gap: 6px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  box-shadow: none;
+  color: var(--aurora-text-muted);
+  font: 500 11px/1.4 var(--font-sans);
+}
+
+.orbit-logs-drawer .orbit-logs-drawer-filter:hover { background: var(--aurora-hover-bg); color: var(--aurora-text-primary); }
+.orbit-logs-drawer .orbit-logs-drawer-filter > svg { width: 11px; height: 11px; }
+
+.orbit-logs-drawer-link {
+  margin-right: 8px;
+  color: var(--aurora-text-muted);
+  font: 500 11px/1.4 var(--font-sans);
+  white-space: nowrap;
+  text-decoration: none;
+}
+
+.orbit-logs-drawer-link:hover { color: var(--aurora-accent-strong); }
+
+/* The prototype's lb-badge-accent carries a tinted rim and fill. */
+.orbit-logs-drawer .orbit-badge-accent {
+  margin-right: 4px;
+  border-color: color-mix(in srgb, var(--aurora-accent-primary) var(--aurora-tint-medium), transparent);
+  background: color-mix(in srgb, var(--aurora-accent-primary) var(--aurora-tint-subtle), transparent);
+}
+
+.orbit-logs-drawer-body { flex: 1; min-height: 0; overflow: auto; padding: 8px 16px; }
+
+.orbit-logs-drawer-line {
+  display: grid;
+  grid-template-columns: 96px 52px 80px minmax(0, 1fr) 64px;
+  gap: 12px;
+  font: 400 12px/1.85 var(--font-mono);
+  color: var(--aurora-text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.orbit-logs-drawer-clip { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.orbit-logs-drawer-msg { color: var(--aurora-text-primary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+.orbit-logs-drawer-lvl {
+  align-self: center;
+  font: 700 10px/1 var(--font-sans);
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+}
+
+.orbit-logs-drawer-lvl-info { color: var(--aurora-accent-primary); }
+.orbit-logs-drawer-lvl-warn { color: var(--aurora-warn); }
+.orbit-logs-drawer-lvl-error { color: var(--aurora-error); }
+
+.orbit-logs-drawer-note { margin: 0; padding: 6px 0; color: var(--aurora-text-muted); font: 500 12px/1.6 var(--font-sans); }
+.orbit-logs-drawer-note a { color: var(--aurora-accent-strong); }
+.orbit-logs-drawer-error { color: var(--aurora-error); font-family: var(--font-mono); }
+
+/* The dock's Logs toggle shows the active ring while the drawer is open. */
+.orbit-dock-btn[aria-pressed='true'] {
+  background: rgba(41, 182, 246, 0.16);
+  color: var(--aurora-text-primary);
+  box-shadow: inset 0 0 0 1px rgba(41, 182, 246, 0.35);
+}
+
+@media (max-width: 932px) {
+  .orbit-logs-drawer { left: 16px; right: 16px; width: auto; margin-left: 0; }
+}
+
+/* Mobile: the dock is a full-width bar at the bottom edge. */
+@media (max-width: 900px) {
+  .orbit-logs-drawer { bottom: calc(72px + env(safe-area-inset-bottom)); left: 0; right: 0; border-radius: 0; border-inline: 0; }
+  .orbit-logs-drawer-head { padding: 0 4px 0 6px; }
+  .orbit-logs-drawer-tab { padding: 0 10px; }
+  .orbit-logs-drawer-tab > svg, .orbit-logs-drawer-live { display: none; }
+  .orbit-logs-drawer .orbit-logs-drawer-filter { max-width: 110px; margin-right: 0; }
+  .orbit-logs-drawer-line { grid-template-columns: 96px 44px 72px minmax(0, 1fr); }
+  .orbit-logs-drawer-line > :last-child { display: none; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .orbit-logs-drawer { animation: none; }
+  .orbit-logs-drawer .orbit-pulse { animation: none; }
+}

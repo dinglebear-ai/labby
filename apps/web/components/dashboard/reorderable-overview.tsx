@@ -292,7 +292,7 @@ export function ReorderableOverview({ cards }: { cards: Card[] }) {
   }
   const controlClass = 'rounded p-1 text-aurora-text-muted hover:bg-aurora-hover-bg hover:text-aurora-text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-aurora-accent-primary disabled:opacity-30'
 
-  return <section ref={root} aria-label="Customizable overview cards" onKeyDown={event => { if (event.key === 'Escape' && pending.current) { clearDrag(); setAnnouncement('Card move cancelled.') } }}>
+  return <section ref={root} aria-label="Customizable overview cards" onKeyDown={event => { if (event.key === 'Escape' && pending.current) { event.preventDefault(); clearDrag(); setAnnouncement('Card move cancelled.') } }}>
     <p className={storageWarning ? 'mb-2 text-[10px] text-aurora-text-muted' : 'sr-only'}>{storageWarning ? 'Layout changes work for this session, but this device could not read or save them.' : 'Drag a card to rearrange it within its mock-defined lane. Alt+Arrow keys provide the keyboard equivalent. Layout is saved on this device.'}</p>
     <span role="status" aria-live="polite" className="sr-only">{announcement}</span>
     <div data-overview-columns className="grid min-w-0 items-start gap-3 min-[1100px]:grid-cols-[minmax(0,2fr)_minmax(260px,1fr)]">

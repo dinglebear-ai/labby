@@ -22,6 +22,12 @@ pub struct UsageAttribution {
     pub task_id: Option<String>,
     pub harness_id: Option<String>,
     pub upstream_subject_tag: Option<String>,
+    /// Client IP as text, or `local`; descriptive only, never authority.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub network_origin: Option<String>,
+    /// Verified OAuth `azp` of the inbound caller, when present.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub authorized_client_id: Option<String>,
 }
 impl UsageAttribution {
     pub fn inbound(actor: Option<String>, surface: &str, client: Option<(&str, &str)>) -> Self {

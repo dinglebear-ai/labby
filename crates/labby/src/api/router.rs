@@ -515,6 +515,12 @@ fn build_v1_router(
         #[cfg(feature = "skills")]
         {
             v1 = v1.nest("/artifacts", services::skills::routes(state.clone()));
+            if state.enabled_services.contains("skill_sources") {
+                v1 = v1.nest(
+                    "/skill_sources",
+                    services::skill_sources::routes(state.clone()),
+                );
+            }
             for service in ["bundles", "jobs", "sources", "uploads"] {
                 if state.enabled_services.contains(service) {
                     v1 = v1.nest(
@@ -1578,7 +1584,9 @@ mod tests {
             "stash" => "/v1/stash/stats".to_string(),
             name @ ("access" | "agents" | "dev_containers" | "projects" | "tasks" | "artifacts"
             | "browser" | "bundles" | "doctor" | "gateway" | "jobs" | "server_logs"
-            | "setup" | "snippets" | "sources" | "uploads") => service_dispatch_path(name),
+            | "setup" | "skill_sources" | "snippets" | "sources" | "uploads") => {
+                service_dispatch_path(name)
+            }
             unknown => panic!(
                 "registered service `{unknown}` has no reviewed HTTP auth probe; add its mounted dispatch route or explicitly classify it as MCP-only"
             ),
@@ -5610,6 +5618,43 @@ mod tests {
             let text = String::from_utf8(body.to_vec()).unwrap();
             assert!(text.contains("Labby"));
         }
+    }
+
+    #[tokio::test]
+    async fn every_web_console_page_is_a_navigation_route() {
+        // Each top-level page under apps/web/app/(admin) must reload from a
+        // bookmark or URL bar; otherwise the server returns 404 for it.
+        let pages =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/web/app/(admin)");
+        let Ok(entries) = fs::read_dir(&pages) else {
+            return; // Source checkout without the web app.
+        };
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("index.html"), "<html>Labby</html>").unwrap();
+        let state = AppState::new().with_web_assets_dir(dir.path().to_path_buf());
+        let app = build_router_with_bearer(state, None, None);
+        let mut checked = 0;
+        for entry in entries.flatten() {
+            if !entry.path().is_dir() {
+                continue;
+            }
+            let route = format!("/{}/", entry.file_name().to_string_lossy());
+            let response = app
+                .clone()
+                .oneshot(Request::builder().uri(&route).body(Body::empty()).unwrap())
+                .await
+                .unwrap();
+            assert_eq!(
+                response.status(),
+                StatusCode::OK,
+                "web console page {route} is not a navigation route"
+            );
+            checked += 1;
+        }
+        assert!(
+            checked > 20,
+            "expected the web console's page directories, found {checked}"
+        );
     }
 
     #[tokio::test]

@@ -13,10 +13,10 @@ import type { ServerLogEntry } from '@/lib/types/traces'
 import { cn, getErrorMessage } from '@/lib/utils'
 
 const LEVELS = ['ALL', 'ERROR', 'WARN', 'INFO', 'DEBUG'] as const
-const LOG_LEVELS = LEVELS.slice(1)
-type LogLevel = (typeof LOG_LEVELS)[number]
+export const LOG_LEVELS = LEVELS.slice(1)
+export type LogLevel = (typeof LOG_LEVELS)[number]
 
-function logSource(entry: ServerLogEntry) {
+export function logSource(entry: ServerLogEntry) {
   return entry.service ?? entry.target ?? 'unknown'
 }
 
@@ -27,13 +27,13 @@ export function mergeKnownLogSources(current: string[], entries: ServerLogEntry[
   ])].sort()
 }
 
-function logLineText(entry: ServerLogEntry) {
+export function logLineText(entry: ServerLogEntry) {
   return [entry.timestamp, entry.level, logSource(entry), entry.message ?? entry.action]
     .filter(Boolean)
     .join(' ')
 }
 
-function fieldValue(value: unknown) {
+export function fieldValue(value: unknown) {
   if (typeof value === 'string') return value
   if (value === null || value === undefined) return '—'
   if (typeof value === 'number' || typeof value === 'boolean') return String(value)
@@ -50,7 +50,7 @@ function formatBytes(bytes: number) {
   return `${bytes} B`
 }
 
-function logDetailFields(entry: ServerLogEntry) {
+export function logDetailFields(entry: ServerLogEntry) {
   const fields = new Map<string, unknown>([
     ['timestamp', entry.timestamp],
     ['source', logSource(entry)],
@@ -63,7 +63,11 @@ function logDetailFields(entry: ServerLogEntry) {
   return [...fields].filter(([, value]) => value !== null && value !== undefined)
 }
 
-export function LogsPageContent({ embedded = false, upstream }: { embedded?: boolean; upstream?: string }) {
+/**
+ * Server log query state shared by the Logs page and the embedded per-server
+ * logs tab: filters, 5 s follow polling, session fencing and source facets.
+ */
+export function useLogStream({ embedded = false, upstream }: { embedded?: boolean; upstream?: string }) {
   const [entries, setEntries] = useState<ServerLogEntry[]>([])
   const [query, setQuery] = useState('')
   const [levels, setLevels] = useState<LogLevel[]>([])
@@ -71,8 +75,6 @@ export function LogsPageContent({ embedded = false, upstream }: { embedded?: boo
   const [following, setFollowing] = useState(true)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
-  const [expandedLine, setExpandedLine] = useState<string | null>(null)
-  const [copiedLine, setCopiedLine] = useState<string | null>(null)
   const [knownSources, setKnownSources] = useState<string[]>([])
   const [sourceFacetComplete, setSourceFacetComplete] = useState<boolean | null>(null)
   const [sessionKey, setSessionKey] = useState(() => getBrowserSessionContextIdentity())
@@ -177,6 +179,22 @@ export function LogsPageContent({ embedded = false, upstream }: { embedded?: boo
     anchor.click()
     URL.revokeObjectURL(href)
   }
+
+  return {
+    entries, query, setQuery, levels, setLevels, source, setSource, following, setFollowing, loading, error, meta, load,
+    streamRef, sourceOptions, observedSources, failures, levelCounts, streamEntries, sourceLabel, pollingLabel, hasFilters,
+    sourceFacetLabel, download,
+  }
+}
+
+export function LogsPageContent({ embedded = false, upstream }: { embedded?: boolean; upstream?: string }) {
+  const {
+    entries, query, setQuery, levels, setLevels, source, setSource, following, setFollowing, loading, error, meta, load,
+    streamRef, sourceOptions, observedSources, failures, levelCounts, streamEntries, sourceLabel, pollingLabel, hasFilters,
+    sourceFacetLabel, download,
+  } = useLogStream({ embedded, upstream })
+  const [expandedLine, setExpandedLine] = useState<string | null>(null)
+  const [copiedLine, setCopiedLine] = useState<string | null>(null)
 
   return <>
     {!embedded ? <AppHeader breadcrumbs={[{ label: 'Logs' }]} /> : null}

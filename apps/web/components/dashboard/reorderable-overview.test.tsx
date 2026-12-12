@@ -169,8 +169,11 @@ test('Escape and unmount release an owned pointer capture', async () => {
   })
 
   await act(async () => handle.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, button: 0, pointerId: 3, clientX: 10, clientY: 10 })))
-  await act(async () => handle.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })))
+  const escape = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })
+  await act(async () => handle.dispatchEvent(escape))
   assert.deepEqual(releases, [3])
+  // The cancel consumes Escape so the shell does not also close the sheet.
+  assert.equal(escape.defaultPrevented, true)
   assert.equal(document.querySelector('[role="status"]')?.textContent, 'Card move cancelled.')
 
   await act(async () => handle.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, button: 0, pointerId: 4, clientX: 10, clientY: 10 })))

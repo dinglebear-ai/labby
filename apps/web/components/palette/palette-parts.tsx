@@ -8,7 +8,7 @@
 
 import type { ReactNode } from 'react'
 
-import type { PaletteCount, PaletteTone } from '@/lib/app-command-palette'
+import type { PaletteTone } from '@/lib/app-command-palette'
 
 /** Maps a palette tone to the Aurora colour variable the mock uses. */
 export function paletteToneVar(tone: PaletteTone): string {
@@ -46,25 +46,8 @@ export function PaletteSectionHeader({
   )
 }
 
-export function PaletteSplit() {
-  return <div className="pal-split" />
-}
 
-export function PaletteChip({
-  tone = 'accent',
-  children,
-}: {
-  tone?: 'accent' | 'muted' | 'bare'
-  children: ReactNode
-}) {
-  return (
-    <span className="pal-chip" data-tone={tone}>
-      {children}
-    </span>
-  )
-}
 
-/** 7px status dot. `glow` reproduces the alert-row halo; `halo` the server-row ring. */
 export function PaletteDot({
   tone,
   variant = 'glow',
@@ -84,44 +67,5 @@ export function PaletteDot({
             : `0 0 0 3px color-mix(in srgb, ${color} 10%, transparent)`,
       }}
     />
-  )
-}
-
-export function PaletteCountsStrip({
-  counts,
-  scopeLabel,
-  onClearScope,
-  hint,
-}: {
-  counts: PaletteCount[]
-  scopeLabel: string | null
-  onClearScope: () => void
-  hint: string
-}) {
-  return (
-    <div className="pal-counts">
-      {scopeLabel ? (
-        <button type="button" className="pal-scope" title="Clear scope" onClick={onClearScope}>
-          {scopeLabel}
-        </button>
-      ) : null}
-      {counts.map((count) => (
-        <span key={count.key} className="pal-count">
-          {count.key}
-          <b>{count.value}</b>
-        </span>
-      ))}
-      <span className="pal-grow" />
-      <span className="pal-hint">{hint}</span>
-    </div>
-  )
-}
-
-export function PaletteFooter({ label, children }: { label: string; children?: ReactNode }) {
-  return (
-    <div className="pal-foot">
-      <span>{label}</span>
-      {children}
-    </div>
   )
 }

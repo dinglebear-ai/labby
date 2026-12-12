@@ -78,6 +78,15 @@ pub struct ConnectedClient {
     /// Number of observations folded into this row.
     #[serde(default)]
     pub observation_count: u64,
+    /// Client IP as text, or `"local"` for stdio, in-process, Unix-socket and
+    /// loopback peers. Descriptive only: a trusted `X-Forwarded-For` hop is
+    /// client-supplied. Part of the fold key, so one client on two origins is
+    /// two rows.
+    #[serde(default)]
+    pub network_origin: Option<String>,
+    /// Self-declared HTTP `User-Agent`. Descriptive only.
+    #[serde(default)]
+    pub user_agent: Option<String>,
 }
 
 #[derive(Hash, PartialEq, Eq)]
@@ -87,6 +96,7 @@ enum ObservationKey {
         Option<String>,
         Option<String>,
         String,
+        Option<String>,
         Option<String>,
     ),
     Anonymous(u64),
@@ -129,6 +139,8 @@ impl ClientRegistryHandle {
                 .or_else(|| Some(client.connected_at.clone())),
             connected_at: client.connected_at,
             observation_count: client.observation_count.max(1),
+            network_origin: client.network_origin.map(truncate_field),
+            user_agent: client.user_agent.map(truncate_field),
         };
         let key = match scope_key {
             Some(scope) => ObservationKey::Authenticated(
@@ -137,6 +149,7 @@ impl ClientRegistryHandle {
                 client.client_version.clone(),
                 client.transport.clone(),
                 client.authorized_client_id.clone(),
+                client.network_origin.clone(),
             ),
             None => {
                 static ANONYMOUS: AtomicU64 = AtomicU64::new(0);
@@ -178,7 +191,26 @@ mod tests {
             connected_at: "2026-01-01T00:00:00Z".to_string(),
             last_seen_at: None,
             observation_count: 1,
+            network_origin: None,
+            user_agent: None,
         }
+    }
+
+    #[tokio::test]
+    async fn same_actor_and_client_from_two_origins_are_two_rows() {
+        let handle = ClientRegistryHandle::default();
+        for origin in ["100.64.0.7", "100.64.0.8", "100.64.0.7"] {
+            let mut client = sample("claude-code");
+            client.network_origin = Some(origin.to_string());
+            handle.observe(client, Some("actor:k".to_string())).await;
+        }
+        let clients = handle.list().await;
+        assert_eq!(clients.len(), 2);
+        let first = clients
+            .iter()
+            .find(|c| c.network_origin.as_deref() == Some("100.64.0.7"))
+            .unwrap();
+        assert_eq!(first.observation_count, 2);
     }
 
     #[tokio::test]
