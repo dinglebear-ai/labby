@@ -119,9 +119,16 @@ pub(crate) fn validate_resource(
         return Ok(canonical);
     };
     let requested = requested.trim_end_matches('/');
-    if requested == canonical || state.is_allowed_resource_url(requested) {
-        debug!(requested_resource_id = %fingerprint(requested), protected_resource = requested != canonical, "oauth resource accepted");
+    if requested == canonical {
+        debug!(requested_resource_id = %fingerprint(requested), protected_resource = false, "oauth resource accepted");
         return Ok(requested.to_string());
+    }
+    // Return the registry's spelling, not the caller's: tokens carry it as
+    // `aud`, and protected routes compare `aud` against their normalized
+    // resource (lowercase host, no `:443`).
+    if let Some(resource) = state.allowed_canonical_resource(requested) {
+        debug!(requested_resource_id = %fingerprint(requested), protected_resource = true, "oauth resource accepted");
+        return Ok(resource);
     }
     warn!(requested_resource_id = %fingerprint(requested), "oauth request rejected: resource does not match an allowed MCP endpoint");
     Err(AuthError::Validation(format!(

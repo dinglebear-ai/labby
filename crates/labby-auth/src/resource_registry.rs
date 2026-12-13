@@ -200,6 +200,15 @@ impl ResourceRegistry {
         before - inner.leases.len()
     }
 
+    /// The registry's spelling of `resource` (lowercase host, no `:443`, no
+    /// trailing slash) when it is configured or leased, so issued token
+    /// audiences match what protected routes validate against.
+    #[must_use]
+    pub fn allowed_canonical_resource(&self, resource: &str) -> Option<String> {
+        self.effective_resource_scopes(resource)?;
+        canonical_resource(resource).ok()
+    }
+
     #[must_use]
     pub fn effective_resource_scopes(&self, resource: &str) -> Option<Vec<String>> {
         self.effective_resource_scopes_at(resource, SystemTime::now())

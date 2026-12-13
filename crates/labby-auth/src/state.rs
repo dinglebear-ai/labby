@@ -589,6 +589,10 @@ impl AuthState {
             .is_some()
     }
 
+    pub fn allowed_canonical_resource(&self, resource: &str) -> Option<String> {
+        self.resource_registry.allowed_canonical_resource(resource)
+    }
+
     pub fn allowed_resource_scopes(&self, resource: &str) -> Option<Vec<String>> {
         self.resource_registry.effective_resource_scopes(resource)
     }
