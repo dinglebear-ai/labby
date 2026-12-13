@@ -12,7 +12,7 @@ impl ProtectedRouteIndex {
     pub fn from_routes(routes: &[ProtectedMcpRouteConfig]) -> Self {
         let mut index = Self::default();
         for route in routes.iter().filter(|route| route.enabled) {
-            let host = normalize_host(&route.public_host)
+            let host = normalize_route_host(&route.public_host)
                 .unwrap_or_else(|| route.public_host.to_ascii_lowercase());
             index.routes.entry(host).or_default().push(route.clone());
         }
@@ -22,16 +22,30 @@ impl ProtectedRouteIndex {
         index
     }
 
+    /// Resolve a request by `Host` and path. A route with a port matches only
+    /// requests for that port; a route without one (HTTPS default) matches
+    /// its host on any port, as before ports were allowed.
     #[must_use]
     pub fn resolve(&self, host: &str, path: &str) -> Option<ProtectedMcpRouteConfig> {
-        let host = normalize_host(host)?;
         let path = normalize_request_path(path);
-        self.routes.get(&host).and_then(|routes| {
+        self.candidate_routes(host)?.find_map(|routes| {
             routes
                 .iter()
                 .find(|route| path_matches_prefix(&path, &route.public_path))
                 .cloned()
         })
+    }
+
+    fn candidate_routes<'a>(
+        &'a self,
+        host: &str,
+    ) -> Option<impl Iterator<Item = &'a Vec<ProtectedMcpRouteConfig>>> {
+        let (with_port, bare) = request_host_keys(host)?;
+        let exact = self.routes.get(&with_port);
+        let fallback = (bare != with_port)
+            .then(|| self.routes.get(&bare))
+            .flatten();
+        Some(exact.into_iter().chain(fallback))
     }
 
     #[must_use]
@@ -43,8 +57,7 @@ impl ProtectedRouteIndex {
         const PREFIX: &str = "/.well-known/oauth-protected-resource";
         let suffix = metadata_path.strip_prefix(PREFIX)?;
         let public_path = if suffix.is_empty() { "/mcp" } else { suffix };
-        let host = normalize_host(host)?;
-        self.routes.get(&host).and_then(|routes| {
+        self.candidate_routes(host)?.find_map(|routes| {
             routes
                 .iter()
                 .find(|route| route.public_path == public_path)
@@ -53,23 +66,27 @@ impl ProtectedRouteIndex {
     }
 }
 
-fn normalize_host(raw: &str) -> Option<String> {
-    let host = raw
-        .split(',')
-        .next()
-        .unwrap_or(raw)
-        .trim()
-        .trim_end_matches('.');
-    if host.is_empty() {
-        return None;
-    }
-    Some(host.split(':').next().unwrap_or(host).to_ascii_lowercase())
+/// Index key for a configured route: lowercase host plus any non-443 port.
+fn normalize_route_host(raw: &str) -> Option<String> {
+    labby_runtime::gateway_config::normalize_public_host_port(raw)
+}
+
+/// Keys for a request's `Host` (or first `X-Forwarded-Host`) value: the host
+/// with its port, and the host alone.
+fn request_host_keys(raw: &str) -> Option<(String, String)> {
+    let first = raw.split(',').next().unwrap_or(raw);
+    let with_port = labby_runtime::gateway_config::normalize_public_host_port(first)?;
+    let bare = match with_port.rsplit_once(':') {
+        Some((host, port)) if port.bytes().all(|b| b.is_ascii_digit()) => host.to_string(),
+        _ => with_port.clone(),
+    };
+    Some((with_port, bare))
 }
 
 pub(crate) fn canonical_route_resource(route: &ProtectedMcpRouteConfig) -> Option<String> {
     Some(format!(
         "https://{}{}",
-        normalize_host(&route.public_host)?,
+        normalize_route_host(&route.public_host)?,
         normalize_request_path(&route.public_path)
     ))
 }
@@ -109,6 +126,49 @@ mod tests {
             health_path: None,
             target: None,
         }
+    }
+
+    #[test]
+    fn route_with_port_matches_only_that_port() {
+        let index = ProtectedRouteIndex::from_routes(&[
+            route("vml", "Mac.Example.ts.net:5300", "/vml"),
+            route("default", "mac.example.ts.net", "/other"),
+        ]);
+
+        assert_eq!(
+            index
+                .resolve("mac.example.ts.net:5300", "/vml/mcp")
+                .expect("port route")
+                .name,
+            "vml"
+        );
+        assert!(index.resolve("mac.example.ts.net", "/vml").is_none());
+        assert!(index.resolve("mac.example.ts.net:8443", "/vml").is_none());
+        assert_eq!(
+            index
+                .resolve("mac.example.ts.net:5300", "/other")
+                .expect("portless route still matches any port")
+                .name,
+            "default"
+        );
+        assert_eq!(
+            index
+                .resolve_exact_metadata_path(
+                    "mac.example.ts.net:5300",
+                    "/.well-known/oauth-protected-resource/vml"
+                )
+                .expect("metadata")
+                .name,
+            "vml"
+        );
+        assert_eq!(
+            canonical_route_resource(&route("vml", "MAC.example.ts.net:5300", "/vml")).as_deref(),
+            Some("https://mac.example.ts.net:5300/vml")
+        );
+        assert_eq!(
+            canonical_route_resource(&route("vml", "mac.example.ts.net:443", "/vml")).as_deref(),
+            Some("https://mac.example.ts.net/vml")
+        );
     }
 
     #[test]

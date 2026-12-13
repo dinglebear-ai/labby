@@ -967,7 +967,7 @@ Fields:
 |-------|---------|
 | `name` | Stable operator-facing route id. |
 | `enabled` | Whether the route participates in metadata, challenge, auth, and proxy resolution. Defaults to `true`. |
-| `public_host` | Bare public host only. Do not include scheme, port, or path. |
+| `public_host` | Public host, with an optional port (for example `mcp.example.com` or `mac.example.ts.net:5300`). Do not include a scheme, path, or user info. `:443` is folded into the bare host. The route's OAuth `resource` is `https://<public_host><public_path>`, port included, and Labby issues tokens only for that exact URL. Request routing: a route with a port matches only requests for that port; a route without one keeps matching its host on any port. |
 | `public_path` | Public MCP path prefix. Must include a service segment and cannot use Labby-reserved paths like `/.well-known/*` or `/v1/*`. |
 | `upstream` | Optional named Gateway upstream to publish at this path. If the upstream uses OAuth, Labby uses the shared Gateway upstream OAuth credential when proxying. Mutually exclusive with `backend_url`; when set, `backend_url` is intentionally empty. |
 | `backend_url` | Full backend Streamable HTTP MCP endpoint URL, for example `http://node.internal.example:3100/mcp`. Origin-only URLs are accepted as legacy input and default to `/mcp`. Mutually exclusive with `upstream`. |

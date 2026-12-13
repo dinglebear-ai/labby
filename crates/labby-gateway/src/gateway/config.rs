@@ -1069,19 +1069,13 @@ fn normalize_name_list(values: Vec<String>, param: &str) -> Result<Vec<String>, 
 }
 
 fn normalize_public_host(raw: &str) -> Result<String, ToolError> {
-    let trimmed = raw.trim().trim_end_matches('.');
-    if trimmed.is_empty()
-        || trimmed.contains('/')
-        || trimmed.contains('\\')
-        || trimmed.contains(':')
-        || trimmed.contains('@')
-    {
-        return Err(ToolError::InvalidParam {
-            message: "public_host must be a bare host without scheme, port, or path".to_string(),
+    labby_runtime::gateway_config::normalize_public_host_port(raw.trim()).ok_or_else(|| {
+        ToolError::InvalidParam {
+            message: "public_host must be a host with an optional port, without scheme, path, or user info"
+                .to_string(),
             param: "public_host".to_string(),
-        });
-    }
-    Ok(trimmed.to_ascii_lowercase())
+        }
+    })
 }
 
 fn normalize_route_path(raw: &str, param: &str) -> Result<String, ToolError> {
