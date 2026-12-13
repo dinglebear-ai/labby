@@ -200,6 +200,15 @@ impl ResourceRegistry {
         before - inner.leases.len()
     }
 
+    /// The registry's spelling of `resource` (lowercase host, no `:443`, no
+    /// trailing slash) when it is configured or leased, so issued token
+    /// audiences match what protected routes validate against.
+    #[must_use]
+    pub fn allowed_canonical_resource(&self, resource: &str) -> Option<String> {
+        self.effective_resource_scopes(resource)?;
+        canonical_resource(resource).ok()
+    }
+
     #[must_use]
     pub fn effective_resource_scopes(&self, resource: &str) -> Option<Vec<String>> {
         self.effective_resource_scopes_at(resource, SystemTime::now())
@@ -284,7 +293,18 @@ fn canonical_resource(resource: &str) -> Result<String, ResourceRegistryError> {
     {
         return Err(ResourceRegistryError::InvalidResource);
     }
-    Ok(canonical.to_string())
+    // Compare origins the way URLs do: host case and an explicit default
+    // port (`:443`) never make two spellings of one resource differ, while a
+    // non-default port is part of the resource.
+    let host = parsed
+        .host_str()
+        .ok_or(ResourceRegistryError::InvalidResource)?;
+    let port = parsed
+        .port()
+        .map(|port| format!(":{port}"))
+        .unwrap_or_default();
+    let path = parsed.path().trim_end_matches('/');
+    Ok(format!("https://{host}{port}{path}"))
 }
 
 fn validated_scopes(

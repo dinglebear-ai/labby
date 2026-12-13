@@ -223,3 +223,45 @@ fn canonicalization_preserves_exact_port_and_path_and_removes_one_slash() {
             .is_none()
     );
 }
+
+#[test]
+fn configured_resource_matches_exact_port_and_folds_default_port() {
+    let registry = ResourceRegistry::new();
+    registry
+        .replace_configured_resource_scopes([
+            (
+                "https://mac.example.ts.net:5300/vml".to_string(),
+                vec!["lab".to_string()],
+            ),
+            (
+                "https://mcp.example.com:443/svc".to_string(),
+                vec!["mcp:read".to_string()],
+            ),
+        ])
+        .unwrap();
+
+    assert_eq!(
+        registry.effective_resource_scopes("https://Mac.Example.ts.net:5300/vml"),
+        Some(vec!["lab".to_string()])
+    );
+    assert_eq!(
+        registry.effective_resource_scopes("https://mac.example.ts.net/vml"),
+        None
+    );
+    assert_eq!(
+        registry.effective_resource_scopes("https://mac.example.ts.net:8443/vml"),
+        None
+    );
+    assert_eq!(
+        registry.effective_resource_scopes("http://mac.example.ts.net:5300/vml"),
+        None
+    );
+    assert_eq!(
+        registry.effective_resource_scopes("https://mac.example.ts.net:5300/other"),
+        None
+    );
+    assert_eq!(
+        registry.effective_resource_scopes("https://mcp.example.com/svc"),
+        Some(vec!["mcp:read".to_string()])
+    );
+}

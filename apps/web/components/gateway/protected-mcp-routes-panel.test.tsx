@@ -4,7 +4,7 @@ import React from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { SWRConfig } from 'swr'
 
-import { ProtectedMcpRoutesPanel } from './protected-mcp-routes-panel'
+import { isHostWithOptionalPort, ProtectedMcpRoutesPanel } from './protected-mcp-routes-panel'
 
 test('protected MCP routes panel renders management controls', () => {
   const markup = renderToStaticMarkup(
@@ -28,4 +28,13 @@ test('upstream route view keeps the editor closed until Add route is used', () =
   assert.match(markup, /Add route/)
   assert.doesNotMatch(markup, /id="protected-route-public-host"/)
   assert.doesNotMatch(markup, /<table/)
+})
+
+test('public host accepts an optional port but not a scheme, path or user info', () => {
+  for (const host of ['mcp.example.com', 'mac.example.ts.net:5300', '10.0.0.1:8443', '[::1]:8443']) {
+    assert.equal(isHostWithOptionalPort(host), true, host)
+  }
+  for (const host of ['https://mcp.example.com', 'mcp.example.com/mcp', 'user@mcp.example.com', 'mcp.example.com:', 'mcp.example.com:0', 'mcp.example.com:70000', 'mcp.example.com:http']) {
+    assert.equal(isHostWithOptionalPort(host), false, host)
+  }
 })

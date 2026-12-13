@@ -883,6 +883,11 @@ impl LabConfig {
 
     pub fn normalize_protected_mcp_routes(&mut self) -> Result<(), ConfigError> {
         for route in &mut self.protected_mcp_routes {
+            if let Some(host) =
+                labby_runtime::gateway_config::normalize_public_host_port(&route.public_host)
+            {
+                route.public_host = host;
+            }
             route.upstream = route
                 .upstream
                 .take()
@@ -5716,6 +5721,38 @@ backend_mcp_path = "/mcp"
             "http://10.0.0.12:3100/mcp"
         );
         assert_eq!(cfg.protected_mcp_routes[0].backend_mcp_path, "/mcp");
+    }
+
+    #[test]
+    fn protected_route_public_host_keeps_port_and_folds_default_port() {
+        let mut cfg = toml::from_str::<LabConfig>(
+            r#"
+[[protected_mcp_routes]]
+name = "vml"
+public_host = "Mac.Example.ts.net:5300"
+public_path = "/vml"
+backend_url = "http://10.0.0.12:3100/mcp"
+
+[[protected_mcp_routes]]
+name = "tools"
+public_host = "mcp.example.com:443"
+public_path = "/tools"
+backend_url = "http://10.0.0.12:3100/mcp"
+"#,
+        )
+        .expect("protected routes parse");
+
+        cfg.normalize_protected_mcp_routes()
+            .expect("protected routes normalize");
+
+        assert_eq!(
+            cfg.protected_mcp_routes[0].public_resource(),
+            "https://mac.example.ts.net:5300/vml"
+        );
+        assert_eq!(
+            cfg.protected_mcp_routes[1].public_resource(),
+            "https://mcp.example.com/tools"
+        );
     }
 
     #[test]

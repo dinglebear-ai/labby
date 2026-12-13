@@ -1771,6 +1771,36 @@ pub fn is_canonical_project_id(project_id: &str) -> bool {
         && !project_id.chars().any(char::is_control)
 }
 
+/// Normalize a protected route's `public_host`: a host with an optional port.
+///
+/// Returns the lowercase host (trailing dot removed, IPv6 kept in brackets),
+/// followed by `:port` when the port is not HTTPS's default 443. Returns
+/// `None` for anything that is not a bare `host[:port]`: a scheme, path,
+/// query, fragment, user info, an empty or zero port, or an unparseable host.
+#[must_use]
+pub fn normalize_public_host_port(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed.ends_with(':')
+        || trimmed
+            .chars()
+            .any(|c| matches!(c, '/' | '\\' | '@' | '?' | '#') || c.is_whitespace())
+    {
+        return None;
+    }
+    let parsed = url::Url::parse(&format!("https://{trimmed}/")).ok()?;
+    let host = parsed.host_str()?.trim_end_matches('.');
+    if host.is_empty() || parsed.path() != "/" {
+        return None;
+    }
+    let host = host.to_ascii_lowercase();
+    match parsed.port() {
+        Some(0) => None,
+        Some(port) => Some(format!("{host}:{port}")),
+        None => Some(host),
+    }
+}
+
 /// Resolved runtime target after legacy protected-route fields are normalized.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ProtectedMcpRouteEffectiveTarget {
@@ -1796,7 +1826,8 @@ pub struct ProtectedMcpRouteConfig {
     /// Whether this route is active for metadata, auth, and proxy resolution.
     #[serde(default = "default_true")]
     pub enabled: bool,
-    /// Public host that reaches Lab through the edge proxy, e.g. `mcp.example.com`.
+    /// Public host that reaches Lab through the edge proxy, e.g. `mcp.example.com`,
+    /// with an optional port such as `mcp.example.com:8443`.
     pub public_host: String,
     /// Public path prefix on that host, e.g. `/syslog`.
     pub public_path: String,
@@ -2686,6 +2717,44 @@ fn normalize_string_list(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn public_host_port_normalizes_host_and_keeps_non_default_ports() {
+        use super::normalize_public_host_port as norm;
+        assert_eq!(
+            norm(" MCP.Example.com. ").as_deref(),
+            Some("mcp.example.com")
+        );
+        assert_eq!(
+            norm("mcp.example.com:443").as_deref(),
+            Some("mcp.example.com")
+        );
+        assert_eq!(
+            norm("Host.Example.ts.net:5300").as_deref(),
+            Some("host.example.ts.net:5300")
+        );
+        assert_eq!(
+            norm("host.example.:5300").as_deref(),
+            Some("host.example:5300")
+        );
+        assert_eq!(norm("[::1]:8443").as_deref(), Some("[::1]:8443"));
+        assert_eq!(norm("10.0.0.1:8080").as_deref(), Some("10.0.0.1:8080"));
+        for bad in [
+            "",
+            "https://mcp.example.com",
+            "mcp.example.com/mcp",
+            "user@mcp.example.com",
+            "mcp.example.com:",
+            "mcp.example.com:0",
+            "mcp.example.com:99999",
+            "mcp.example.com:http",
+            "mcp.example.com?x=1",
+            "mcp.example.com#x",
+            "mcp example.com",
+        ] {
+            assert_eq!(norm(bad), None, "{bad}");
+        }
+    }
+
     #[test]
     fn invalid_upstream_url_error_never_carries_its_credentials() {
         let upstream: UpstreamConfig = toml::from_str(

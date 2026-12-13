@@ -2488,6 +2488,46 @@ pub mod tests {
     }
 
     #[tokio::test]
+    async fn validate_resource_returns_the_configured_spelling_for_token_audiences() {
+        let state = test_auth_state_with_registered_client().await;
+        state.set_allowed_resource_scopes([
+            (
+                "https://mac.example.ts.net:5300/vml".to_string(),
+                vec!["lab".to_string()],
+            ),
+            (
+                "https://mcp.example.com/svc".to_string(),
+                vec!["mcp:read".to_string()],
+            ),
+        ]);
+
+        assert_eq!(
+            crate::authorize::validate_resource(
+                &state,
+                Some("https://Mac.Example.ts.net:5300/vml/")
+            )
+            .unwrap(),
+            "https://mac.example.ts.net:5300/vml"
+        );
+        assert_eq!(
+            crate::authorize::validate_resource(&state, Some("https://MCP.example.com:443/svc"))
+                .unwrap(),
+            "https://mcp.example.com/svc"
+        );
+        assert!(
+            crate::authorize::validate_resource(&state, Some("https://mac.example.ts.net/vml"))
+                .is_err()
+        );
+        assert!(
+            crate::authorize::validate_resource(
+                &state,
+                Some("https://mac.example.ts.net:8443/vml")
+            )
+            .is_err()
+        );
+    }
+
+    #[tokio::test]
     async fn authorize_is_rate_limited_after_configured_burst() {
         let mut config = test_auth_config();
         config.authorize_requests_per_minute = 1;

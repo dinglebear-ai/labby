@@ -216,11 +216,16 @@ async fn enterprise_managed_grant(
         ));
     }
     let resource = crate::authorize::validate_resource(&state, Some(&claims.resource))?;
-    if request
+    let requested = request
         .resource
         .as_deref()
-        .is_some_and(|requested| requested.trim_end_matches('/') != resource)
-    {
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(|value| {
+            crate::authorize::validate_resource(&state, Some(value))
+                .unwrap_or_else(|_| value.trim_end_matches('/').to_string())
+        });
+    if requested.is_some_and(|requested| requested != resource) {
         return Err(AuthError::InvalidGrant(
             "requested resource does not match ID-JAG".to_string(),
         ));
@@ -981,13 +986,15 @@ async fn authorization_code_grant(
     state: AuthState,
     request: TokenRequest,
 ) -> Result<TokenResponse, AuthError> {
+    // The code stores the canonical resource validate_resource returned at
+    // /authorize, so redeem with that same spelling.
     let requested_resource = request
         .resource
         .as_deref()
         .map(str::trim)
         .filter(|value| !value.is_empty())
-        .map(|value| value.trim_end_matches('/').to_string());
-    crate::authorize::validate_resource(&state, request.resource.as_deref())?;
+        .map(|value| crate::authorize::validate_resource(&state, Some(value)))
+        .transpose()?;
     let code = require_field(request.code, "code")?;
     let client_id = require_field(request.client_id, "client_id")?;
     let redirect_uri = require_field(request.redirect_uri, "redirect_uri")?;
@@ -3380,6 +3387,55 @@ mod tests {
             .claims;
         assert_eq!(claims.aud, "https://mcp.example.com/syslog");
         assert_eq!(claims.scope, "mcp:read mcp:write");
+    }
+
+    #[tokio::test]
+    async fn token_endpoint_redeems_protected_code_with_another_spelling_of_its_resource() {
+        let state = test_auth_state_with_registered_client().await;
+        state.set_allowed_resource_scopes([(
+            "https://mcp.example.com/syslog".to_string(),
+            vec!["mcp:read".to_string()],
+        )]);
+        install_google_provider_credential(&state).await;
+        state
+            .store
+            .insert_auth_code(crate::types::AuthorizationCodeRow {
+                code: "lab-code".to_string(),
+                client_id: "client".to_string(),
+                subject: "google-subject-123".to_string(),
+                redirect_uri: "http://127.0.0.1:7777/callback".to_string(),
+                resource: "https://mcp.example.com/syslog".to_string(),
+                scope: "mcp:read".to_string(),
+                code_challenge: super::pkce_challenge("verifier"),
+                code_challenge_method: "S256".to_string(),
+                provider_refresh_token: None,
+                created_at: 1_700_000_000,
+                expires_at: 4_102_444_800,
+            })
+            .await
+            .unwrap();
+        let response = router(state)
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/token")
+                    .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+                    .body(Body::from("grant_type=authorization_code&code=lab-code&client_id=client&resource=https%3A%2F%2FMCP.example.com%3A443%2Fsyslog%2F&redirect_uri=http://127.0.0.1:7777/callback&code_verifier=verifier"))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        let claims = insecure_decode::<crate::jwt::AccessClaims>(
+            json["access_token"].as_str().expect("access token string"),
+        )
+        .expect("decode access token")
+        .claims;
+        assert_eq!(claims.aud, "https://mcp.example.com/syslog");
     }
 
     #[tokio::test]

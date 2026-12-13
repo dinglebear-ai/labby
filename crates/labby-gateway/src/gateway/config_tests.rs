@@ -1225,6 +1225,52 @@ fn insert_protected_route_normalizes_defaults_and_lan_backend() {
 }
 
 #[test]
+fn insert_protected_route_accepts_public_host_with_port() {
+    let mut cfg = GatewayConfig::default();
+    let mut route = sample_protected_route("vml");
+    route.public_host = "Mac.Example.ts.net:5300".to_string();
+    let route = insert_protected_mcp_route(&mut cfg, route).expect("port is allowed");
+    assert_eq!(route.public_host, "mac.example.ts.net:5300");
+    assert_eq!(
+        route.public_resource(),
+        "https://mac.example.ts.net:5300/syslog"
+    );
+
+    let mut default_port = sample_protected_route("default-port");
+    default_port.public_host = "mac.example.ts.net:443".to_string();
+    let default_port =
+        insert_protected_mcp_route(&mut cfg, default_port).expect("443 folds to the bare host");
+    assert_eq!(default_port.public_host, "mac.example.ts.net");
+    assert_eq!(
+        cfg.protected_mcp_routes.len(),
+        2,
+        "different ports are different routes"
+    );
+
+    let mut same = sample_protected_route("same");
+    same.public_host = "mac.example.ts.net:5300".to_string();
+    let err = insert_protected_mcp_route(&mut cfg, same).expect_err("same host, port and path");
+    assert_eq!(err.kind(), "conflict");
+}
+
+#[test]
+fn insert_protected_route_rejects_scheme_path_or_bad_port_in_public_host() {
+    for host in [
+        "https://mcp.example.com",
+        "mcp.example.com/mcp",
+        "user@mcp.example.com",
+        "mcp.example.com:0",
+        "mcp.example.com:http",
+    ] {
+        let mut cfg = GatewayConfig::default();
+        let mut route = sample_protected_route("bad");
+        route.public_host = host.to_string();
+        let err = insert_protected_mcp_route(&mut cfg, route).expect_err("host should be rejected");
+        assert_eq!(err.kind(), "invalid_param", "{host}");
+    }
+}
+
+#[test]
 fn insert_protected_route_accepts_named_upstream_without_backend_url() {
     let mut cfg = GatewayConfig::default();
     let mut route = sample_protected_route("axon");

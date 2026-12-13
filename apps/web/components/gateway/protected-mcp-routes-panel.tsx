@@ -125,7 +125,15 @@ const LAB_RESERVED_PATH_PREFIXES = [
 ]
 
 function normalizedHost(value: string) {
-  return value.trim().replace(/\.$/, '').toLowerCase()
+  return value.trim().toLowerCase().replace(/:443$/, '').replace(/\.(?=:\d+$|$)/, '')
+}
+
+export function isHostWithOptionalPort(host: string) {
+  if (/[/\\@?#\s]/.test(host)) return false
+  const match = /^(\[[0-9a-f:.]+\]|[^:\[\]]+)(?::(\d{1,5}))?$/i.exec(host)
+  if (!match) return false
+  const port = match[2]
+  return port === undefined || (Number(port) >= 1 && Number(port) <= 65535)
 }
 
 function normalizedPath(value: string) {
@@ -149,8 +157,8 @@ function protectedRouteDraftHints(
     hints.push(`A protected route named ${name} already exists.`)
   }
 
-  if (publicHost.includes('/') || publicHost.includes(':') || publicHost.includes('@')) {
-    hints.push('Public host should be a bare host without scheme, port, path, or user info.')
+  if (publicHost && !isHostWithOptionalPort(publicHost)) {
+    hints.push('Public host should be a host with an optional port, without scheme, path, or user info.')
   }
 
   if (publicPath && !publicPath.startsWith('/')) {
