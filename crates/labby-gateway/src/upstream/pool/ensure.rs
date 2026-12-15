@@ -336,6 +336,7 @@ impl UpstreamPool {
             let (conn, tools) = match connect_result {
                 Ok(Ok(connected)) => connected,
                 Ok(Err(error)) => {
+                    self.hold_after_rate_limit(&config.name, "", &error.to_string());
                     self.record_failure_for(
                         &config.name,
                         UpstreamCapability::Tools,

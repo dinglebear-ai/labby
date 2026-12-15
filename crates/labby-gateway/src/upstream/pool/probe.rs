@@ -348,6 +348,14 @@ impl UpstreamPool {
                 Heartbeat::Published
             }
             Err(error) => {
+                // The peer answered with a 429: it is alive, and a reconnect
+                // would be one more request against the same limit.
+                if self
+                    .hold_after_rate_limit(&config.name, "", &error.bounded_text())
+                    .is_some()
+                {
+                    return Heartbeat::Stale;
+                }
                 if self
                     .apply_to_observed_entry(&observed, |entry| {
                         super::health::record_failure_on_entry(
@@ -392,6 +400,11 @@ impl UpstreamPool {
         runtime_owner: Option<&UpstreamRuntimeOwner>,
     ) -> anyhow::Result<()> {
         let started = Instant::now();
+        // Held after a 429: keep the current connection and its catalog, and
+        // send nothing until the hold ends.
+        if let Some(wait) = self.rate_limit_holds.remaining(&config.name, "") {
+            anyhow::bail!(super::rate_limit::held_message(&config.name, wait));
+        }
         let stale_connection = self.remove_connection_binding(&config.name).await;
         if let Some(connection) = stale_connection {
             connection
@@ -418,7 +431,11 @@ impl UpstreamPool {
                 request_timeout: self.request_timeout,
             },
         )
-        .await?;
+        .await
+        .inspect_err(|error| {
+            self.hold_after_rate_limit(&config.name, "", &error.to_string());
+        })?;
+        self.rate_limit_holds.clear(&config.name, "");
         anyhow::ensure!(
             self.upstream_config_matches(config),
             "upstream configuration changed while reconnect was being built"

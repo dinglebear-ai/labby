@@ -1,0 +1,276 @@
+//! Connect holds after an upstream answers HTTP 429.
+//!
+//! A rate limit is the upstream saying "slow down", not a broken peer. Without
+//! a hold, every caller that finds no live connection opens a new one, and each
+//! new `initialize`/`discover` is another request against the same limit, so a
+//! burst of Code Mode runs keeps the upstream limited and every run fails at
+//! catalog refresh. A hold makes those callers fail at once, with the wait, and
+//! sends nothing until it ends.
+
+use std::collections::HashMap;
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+
+/// First wait after a 429 that names none.
+const FIRST_HOLD: Duration = Duration::from_secs(15);
+/// Longest wait this gateway picks itself (doubling from `FIRST_HOLD`).
+const LONGEST_HOLD: Duration = Duration::from_mins(5);
+/// Longest wait an upstream's own `Retry-After` may set.
+const LONGEST_NAMED_HOLD: Duration = Duration::from_mins(15);
+/// Most `(upstream, subject)` holds kept at once; expired ones go first.
+const MOST_HOLDS: usize = 1024;
+
+/// Whether ERROR text is an upstream rate limit (HTTP 429).
+pub(crate) fn is_rate_limited(error: &str) -> bool {
+    let lower = error.to_ascii_lowercase();
+    lower.contains("http 429") || lower.contains("too many requests")
+}
+
+/// The wait an upstream named in ERROR text (`retry after N s`), if any.
+pub(super) fn named_wait(error: &str) -> Option<Duration> {
+    let lower = error.to_ascii_lowercase();
+    let rest = &lower[lower.find("retry after ")? + "retry after ".len()..];
+    let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
+    digits.parse::<u64>().ok().map(Duration::from_secs)
+}
+
+/// The message a held caller gets: names the upstream, the 429 and the wait,
+/// in the `retry after N s` form callers (and `named_wait`) read.
+pub(super) fn held_message(upstream: &str, wait: Duration) -> String {
+    format!(
+        "{upstream} is rate limiting this gateway (HTTP 429 Too Many Requests); retry after {} s",
+        wait.as_secs().max(1)
+    )
+}
+
+#[derive(Clone, Copy)]
+struct Hold {
+    until: Instant,
+    strikes: u32,
+}
+
+/// Holds by `(upstream, subject)`; the shared pool uses an empty subject.
+#[derive(Default)]
+pub(super) struct RateLimitHolds {
+    holds: Mutex<HashMap<(String, String), Hold>>,
+}
+
+impl RateLimitHolds {
+    /// The time left on KEY's hold, or `None` when nothing holds it.
+    pub(super) fn remaining(&self, upstream: &str, subject: &str) -> Option<Duration> {
+        let holds = self
+            .holds
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let hold = holds.get(&(upstream.to_owned(), subject.to_owned()))?;
+        hold.until
+            .checked_duration_since(Instant::now())
+            .filter(|left| !left.is_zero())
+    }
+
+    /// Hold KEY after a 429 whose text is ERROR. The wait is the one the
+    /// upstream named, else `FIRST_HOLD` doubling per 429 in a row.
+    pub(super) fn record(&self, upstream: &str, subject: &str, error: &str) -> Duration {
+        let mut holds = self
+            .holds
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let now = Instant::now();
+        let key = (upstream.to_owned(), subject.to_owned());
+        let strikes = holds.get(&key).map_or(0, |hold| hold.strikes);
+        let wait = named_wait(error).map_or_else(
+            || {
+                FIRST_HOLD
+                    .saturating_mul(1_u32 << strikes.min(16))
+                    .min(LONGEST_HOLD)
+            },
+            |named| named.min(LONGEST_NAMED_HOLD),
+        );
+        if holds.len() >= MOST_HOLDS && !holds.contains_key(&key) {
+            holds.retain(|_, hold| hold.until > now);
+            if holds.len() >= MOST_HOLDS
+                && let Some(oldest) = holds
+                    .iter()
+                    .min_by_key(|(_, hold)| hold.until)
+                    .map(|(key, _)| key.clone())
+            {
+                holds.remove(&oldest);
+            }
+        }
+        holds.insert(
+            key,
+            Hold {
+                until: now + wait,
+                strikes: strikes.saturating_add(1),
+            },
+        );
+        wait
+    }
+
+    /// A connect for KEY succeeded: forget its hold and its strikes.
+    pub(super) fn clear(&self, upstream: &str, subject: &str) {
+        self.holds
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .remove(&(upstream.to_owned(), subject.to_owned()));
+    }
+}
+
+impl super::UpstreamPool {
+    /// When ERROR is a 429 from UPSTREAM, hold new connects for SUBJECT (empty
+    /// for the shared pool) and return the wait; otherwise `None`.
+    pub(super) fn hold_after_rate_limit(
+        &self,
+        upstream: &str,
+        subject: &str,
+        error: &str,
+    ) -> Option<Duration> {
+        if !is_rate_limited(error) {
+            return None;
+        }
+        let wait = self.rate_limit_holds.record(upstream, subject, error);
+        tracing::warn!(
+            surface = "dispatch",
+            service = "upstream.pool",
+            action = "upstream.rate_limit",
+            event = "held",
+            upstream = %upstream,
+            subject_scoped = !subject.is_empty(),
+            kind = "rate_limited",
+            hold_ms = wait.as_millis(),
+            "upstream answered HTTP 429; new connects held"
+        );
+        Some(wait)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn recognizes_429_text_from_the_transport() {
+        assert!(is_rate_limited(
+            "Send message error Transport [x] error: unexpected server response: HTTP 429 Too Many Requests, when send discover request"
+        ));
+        assert!(!is_rate_limited("HTTP 503 Service Unavailable"));
+        assert!(!is_rate_limited("issue U8-429 not found"));
+    }
+
+    #[test]
+    fn reads_the_wait_an_upstream_named() {
+        assert_eq!(
+            named_wait("HTTP 429 Too Many Requests; retry after 42 s"),
+            Some(Duration::from_secs(42))
+        );
+        assert_eq!(named_wait("HTTP 429 Too Many Requests"), None);
+    }
+
+    #[test]
+    fn doubles_from_fifteen_seconds_up_to_five_minutes() {
+        let holds = RateLimitHolds::default();
+        let waits: Vec<u64> = (0..7)
+            .map(|_| holds.record("linear", "sub", "HTTP 429").as_secs())
+            .collect();
+        assert_eq!(waits, vec![15, 30, 60, 120, 240, 300, 300]);
+    }
+
+    #[test]
+    fn keeps_a_named_wait_up_to_fifteen_minutes() {
+        let holds = RateLimitHolds::default();
+        assert_eq!(
+            holds.record("linear", "sub", "HTTP 429; retry after 90 s"),
+            Duration::from_secs(90)
+        );
+        assert_eq!(
+            holds.record("linear", "sub", "HTTP 429; retry after 7200 s"),
+            Duration::from_mins(15)
+        );
+    }
+
+    #[test]
+    fn holds_one_pair_until_a_connect_succeeds() {
+        let holds = RateLimitHolds::default();
+        assert_eq!(holds.remaining("linear", "sub"), None);
+        holds.record("linear", "sub", "HTTP 429");
+        let left = holds.remaining("linear", "sub").expect("held");
+        assert!(left <= Duration::from_secs(15) && left > Duration::from_secs(14));
+        assert_eq!(holds.remaining("linear", "other"), None);
+        assert_eq!(holds.remaining("github", "sub"), None);
+        holds.clear("linear", "sub");
+        assert_eq!(holds.remaining("linear", "sub"), None);
+        assert_eq!(
+            holds.record("linear", "sub", "HTTP 429"),
+            Duration::from_secs(15)
+        );
+    }
+
+    #[test]
+    fn held_message_says_the_wait_in_the_form_it_reads() {
+        let message = held_message("linear", Duration::from_millis(29_400));
+        assert_eq!(
+            message,
+            "linear is rate limiting this gateway (HTTP 429 Too Many Requests); retry after 29 s"
+        );
+        assert!(is_rate_limited(&message));
+        assert_eq!(named_wait(&message), Some(Duration::from_secs(29)));
+    }
+
+    /// The bug: after a 429, every Code Mode run opened another session
+    /// against the same limit. Now the first 429 holds the pair, and the next
+    /// connect is refused with the wait without sending anything.
+    #[tokio::test]
+    async fn a_429_on_connect_holds_the_next_connect_without_a_request() {
+        use wiremock::matchers::method;
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(429).insert_header("retry-after", "40"))
+            .mount(&server)
+            .await;
+        let config = labby_runtime::gateway_config::UpstreamConfig {
+            name: "made-up-tracker".into(),
+            url: Some(format!("{}/mcp", server.uri())),
+            command: None,
+            ..super::super::testsupport::test_upstream_config()
+        };
+        let pool = super::super::UpstreamPool::new();
+        pool.upstream_config_fingerprints.insert(
+            config.name.clone(),
+            crate::gateway::code_mode::catalog_cache::fingerprint(&config),
+        );
+
+        let first = pool
+            .acquire_or_connect_subject(&config, "made-up-subject")
+            .await
+            .expect_err("the upstream answers 429")
+            .to_string();
+        assert!(is_rate_limited(&first), "got: {first}");
+        let sent = server.received_requests().await.expect("recorded").len();
+        assert!(sent > 0);
+
+        let second = pool
+            .acquire_or_connect_subject(&config, "made-up-subject")
+            .await
+            .expect_err("held")
+            .to_string();
+        assert!(
+            second.starts_with(
+                "made-up-tracker is rate limiting this gateway (HTTP 429 Too Many Requests); retry after "
+            ),
+            "got: {second}"
+        );
+        let left = named_wait(&second).expect("names the wait");
+        assert!(left <= Duration::from_secs(40) && left >= Duration::from_secs(38));
+        assert_eq!(
+            server.received_requests().await.expect("recorded").len(),
+            sent
+        );
+        // Another subject has its own limit and is not held.
+        assert_eq!(
+            pool.rate_limit_holds.remaining("made-up-tracker", "other"),
+            None
+        );
+    }
+}

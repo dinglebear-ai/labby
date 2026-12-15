@@ -144,6 +144,20 @@ fn sanitized_transport_error(status: reqwest::StatusCode, body: &[u8]) -> String
     )
 }
 
+/// The delay-seconds form of a 429's `Retry-After`, as `; retry after N s` for
+/// the pool's rate-limit hold to read. An HTTP-date or other value is dropped:
+/// the hold then picks its own wait.
+fn retry_after_suffix(status: reqwest::StatusCode, headers: &reqwest::header::HeaderMap) -> String {
+    if status != reqwest::StatusCode::TOO_MANY_REQUESTS {
+        return String::new();
+    }
+    headers
+        .get(reqwest::header::RETRY_AFTER)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.trim().parse::<u32>().ok())
+        .map_or_else(String::new, |secs| format!("; retry after {secs} s"))
+}
+
 /// Return the session or lifecycle hint an upstream error body carries, if any.
 ///
 /// These hints mean reconnecting or renegotiating, not revising the request,
@@ -970,6 +984,7 @@ impl StreamableHttpClient for BodyCappedHttpClient {
         }
         // Non-success: read body with cap so a hostile error response can't OOM.
         if !status.is_success() {
+            let retry_after = retry_after_suffix(status, response.headers());
             let _permit = self.acquire_response_budget().await?;
             let body_bytes = read_body_capped(response, self.max_bytes).await?;
             let lifecycle_status_must_not_downgrade = is_discover_request
@@ -1012,7 +1027,10 @@ impl StreamableHttpClient for BodyCappedHttpClient {
             // structured rejection message; every other transport failure
             // exposes stable metadata, never raw body text.
             return Err(StreamableHttpError::UnexpectedServerResponse(Cow::Owned(
-                sanitized_transport_error(status, &body_bytes),
+                format!(
+                    "{}{retry_after}",
+                    sanitized_transport_error(status, &body_bytes)
+                ),
             )));
         }
         match content_type.as_deref() {
@@ -2053,6 +2071,45 @@ mod tests {
                 "HTTP {status}: {text}"
             );
             assert!(text.contains(&format!("HTTP {status}")), "got: {text}");
+        }
+    }
+
+    #[tokio::test]
+    async fn rate_limit_keeps_the_upstreams_retry_after_seconds() {
+        for (retry_after, expected) in [
+            (Some("42"), "HTTP 429 Too Many Requests; retry after 42 s"),
+            (
+                Some("Wed, 21 Oct 2026 07:28:00 GMT"),
+                "HTTP 429 Too Many Requests",
+            ),
+            (None, "HTTP 429 Too Many Requests"),
+        ] {
+            let server = MockServer::start().await;
+            let mut response = ResponseTemplate::new(429).set_body_string("slow down");
+            if let Some(value) = retry_after {
+                response = response.insert_header("retry-after", value);
+            }
+            Mock::given(method("POST"))
+                .and(path("/mcp"))
+                .respond_with(response)
+                .mount(&server)
+                .await;
+
+            let error = build(1024)
+                .post_message(
+                    format!("{}/mcp", server.uri()).into(),
+                    jsonrpc_request_with_method("tools/call"),
+                    None,
+                    None,
+                    HashMap::new(),
+                )
+                .await
+                .expect_err("a 429 is an error");
+
+            assert_eq!(
+                error.to_string(),
+                format!("unexpected server response: {expected}")
+            );
         }
     }
 
