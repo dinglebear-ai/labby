@@ -20,10 +20,11 @@ const LONGEST_NAMED_HOLD: Duration = Duration::from_mins(15);
 /// Most `(upstream, subject)` holds kept at once; expired ones go first.
 const MOST_HOLDS: usize = 1024;
 
-/// Whether ERROR text is an upstream rate limit (HTTP 429).
+/// Whether ERROR text is an upstream rate limit: the `HTTP 429` status the
+/// HTTP transport writes. Callers only pass errors from HTTP upstreams (see
+/// `hold_after_rate_limit`), so a stdio child's stderr is never read as one.
 pub(crate) fn is_rate_limited(error: &str) -> bool {
-    let lower = error.to_ascii_lowercase();
-    lower.contains("http 429") || lower.contains("too many requests")
+    error.to_ascii_lowercase().contains("http 429")
 }
 
 /// The wait an upstream named in ERROR text (`retry after N s`), if any.
@@ -117,7 +118,25 @@ impl RateLimitHolds {
 }
 
 impl super::UpstreamPool {
-    /// When ERROR is a 429 from UPSTREAM, hold new connects for SUBJECT (empty
+    /// `hold_after_rate_limit` for a failed connect of CONFIG. Only an HTTP
+    /// upstream answers with a status: a stdio upstream's connect error quotes
+    /// its child's stderr, which may merely mention one.
+    pub(super) fn hold_after_connect_rate_limit(
+        &self,
+        config: &labby_runtime::gateway_config::UpstreamConfig,
+        subject: &str,
+        error: &str,
+    ) -> Option<Duration> {
+        if config.effective_transport()
+            != Some(labby_runtime::gateway_config::UpstreamTransport::Http)
+        {
+            return None;
+        }
+        self.hold_after_rate_limit(&config.name, subject, error)
+    }
+
+    /// When ERROR, a call's transport failure on a live UPSTREAM session, is
+    /// a 429 from UPSTREAM, hold new connects for SUBJECT (empty
     /// for the shared pool) and return the wait; otherwise `None`.
     pub(super) fn hold_after_rate_limit(
         &self,
@@ -271,6 +290,30 @@ mod tests {
         assert_eq!(
             pool.rate_limit_holds.remaining("made-up-tracker", "other"),
             None
+        );
+    }
+
+    /// A stdio child that logs a 429 and then fails is not an HTTP 429.
+    #[test]
+    fn a_stdio_connect_error_that_mentions_429_holds_nothing() {
+        let pool = super::super::UpstreamPool::new();
+        let stdio = super::super::testsupport::named_test_upstream_config("made-up-stdio");
+        let said = "stdio upstream exited: stderr: upstream API said HTTP 429 Too Many Requests";
+        assert_eq!(pool.hold_after_connect_rate_limit(&stdio, "", said), None);
+        assert_eq!(pool.rate_limit_holds.remaining("made-up-stdio", ""), None);
+
+        let http = labby_runtime::gateway_config::UpstreamConfig {
+            url: Some("https://tracker.example.invalid/mcp".into()),
+            command: None,
+            ..super::super::testsupport::named_test_upstream_config("made-up-http")
+        };
+        assert_eq!(
+            pool.hold_after_connect_rate_limit(
+                &http,
+                "",
+                "unexpected server response: HTTP 429 Too Many Requests"
+            ),
+            Some(Duration::from_secs(15))
         );
     }
 }

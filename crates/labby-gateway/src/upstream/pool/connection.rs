@@ -490,7 +490,7 @@ impl UpstreamPool {
             let (conn, tools) = match connected {
                 Ok(connected) => connected,
                 Err(error) => {
-                    self.hold_after_rate_limit(&config.name, subject, &error.to_string());
+                    self.hold_after_connect_rate_limit(config, subject, &error.to_string());
                     return Err(error);
                 }
             };

@@ -305,6 +305,12 @@ impl UpstreamPool {
                 );
             }
 
+            // Held after a 429: keep whatever connection there is and send
+            // nothing until the hold ends.
+            if let Some(wait) = self.rate_limit_holds.remaining(&config.name, "") {
+                anyhow::bail!(super::rate_limit::held_message(&config.name, wait));
+            }
+
             self.ensure_lazy_upstream_entry(config).await;
             let stale_connection = self.remove_connection_binding(&config.name).await;
             if let Some(connection) = stale_connection {
@@ -336,7 +342,7 @@ impl UpstreamPool {
             let (conn, tools) = match connect_result {
                 Ok(Ok(connected)) => connected,
                 Ok(Err(error)) => {
-                    self.hold_after_rate_limit(&config.name, "", &error.to_string());
+                    self.hold_after_connect_rate_limit(config, "", &error.to_string());
                     self.record_failure_for(
                         &config.name,
                         UpstreamCapability::Tools,

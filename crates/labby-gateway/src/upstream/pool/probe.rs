@@ -351,7 +351,7 @@ impl UpstreamPool {
                 // The peer answered with a 429: it is alive, and a reconnect
                 // would be one more request against the same limit.
                 if self
-                    .hold_after_rate_limit(&config.name, "", &error.bounded_text())
+                    .hold_after_connect_rate_limit(config, "", &error.bounded_text())
                     .is_some()
                 {
                     return Heartbeat::Stale;
@@ -433,7 +433,7 @@ impl UpstreamPool {
         )
         .await
         .inspect_err(|error| {
-            self.hold_after_rate_limit(&config.name, "", &error.to_string());
+            self.hold_after_connect_rate_limit(config, "", &error.to_string());
         })?;
         self.rate_limit_holds.clear(&config.name, "");
         anyhow::ensure!(
