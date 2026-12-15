@@ -81,6 +81,7 @@ impl UpstreamPool {
             self.upstream_config_fingerprints.remove(upstream);
             self.upstream_bearer_authorities.remove(upstream);
             self.configured_upstreams.remove(upstream);
+            self.rate_limit_holds.clear_upstream(upstream);
         }
     }
 
@@ -139,6 +140,7 @@ impl UpstreamPool {
                 .collect::<Vec<_>>()
         };
         for upstream_name in reconnect_names {
+            self.rate_limit_holds.clear_upstream(upstream_name);
             if let Some(config) = configs.iter().find(|config| config.name == *upstream_name) {
                 self.configured_upstreams
                     .insert(upstream_name.clone(), config.clone());
@@ -289,6 +291,7 @@ impl UpstreamPool {
         self.configured_upstreams.clear();
         self.upstream_config_fingerprints.clear();
         self.upstream_bearer_authorities.clear();
+        self.rate_limit_holds.clear_all();
         self.cancel_all_upstream_subscriptions().await;
 
         // Cancel and await stale-while-revalidate work before dropping the cache.

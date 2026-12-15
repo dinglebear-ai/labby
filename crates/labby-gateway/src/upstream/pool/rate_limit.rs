@@ -115,6 +115,23 @@ impl RateLimitHolds {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .remove(&(upstream.to_owned(), subject.to_owned()));
     }
+
+    /// UPSTREAM's definition changed or went away: forget every hold on it,
+    /// for every subject. A new URL or transport starts with a clean slate.
+    pub(super) fn clear_upstream(&self, upstream: &str) {
+        self.holds
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .retain(|(held, _), _| held != upstream);
+    }
+
+    /// The pool is shutting down: forget every hold.
+    pub(super) fn clear_all(&self) {
+        self.holds
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clear();
+    }
 }
 
 impl super::UpstreamPool {
@@ -225,6 +242,25 @@ mod tests {
     }
 
     #[test]
+    fn a_changed_definition_drops_every_hold_on_that_upstream() {
+        let holds = RateLimitHolds::default();
+        holds.record("linear", "", "HTTP 429");
+        holds.record("linear", "sub", "HTTP 429");
+        holds.record("github", "sub", "HTTP 429");
+        holds.clear_upstream("linear");
+        assert_eq!(holds.remaining("linear", ""), None);
+        assert_eq!(holds.remaining("linear", "sub"), None);
+        assert!(holds.remaining("github", "sub").is_some());
+        // Strikes went too: the next 429 starts again at fifteen seconds.
+        assert_eq!(
+            holds.record("linear", "", "HTTP 429"),
+            Duration::from_secs(15)
+        );
+        holds.clear_all();
+        assert_eq!(holds.remaining("github", "sub"), None);
+    }
+
+    #[test]
     fn held_message_says_the_wait_in_the_form_it_reads() {
         let message = held_message("linear", Duration::from_millis(29_400));
         assert_eq!(
@@ -290,6 +326,68 @@ mod tests {
         assert_eq!(
             pool.rate_limit_holds.remaining("made-up-tracker", "other"),
             None
+        );
+    }
+
+    /// After a hold ends, a lazy connect that succeeds forgets the strikes, so
+    /// the next 429 starts again at fifteen seconds instead of doubling on.
+    #[tokio::test]
+    async fn a_successful_lazy_connect_forgets_the_strikes() {
+        use serde_json::json;
+        use wiremock::matchers::method;
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(|request: &wiremock::Request| {
+                let body: serde_json::Value =
+                    serde_json::from_slice(&request.body).expect("JSON-RPC body");
+                let result = match body["method"].as_str().unwrap_or_default() {
+                    "server/discover" => json!({
+                        "resultType": "complete", "supportedVersions": ["2026-07-28"],
+                        "capabilities": {"tools": {}},
+                        "serverInfo": {"name": "made-up-tracker", "version": "1"},
+                        "ttlMs": 0, "cacheScope": "private"
+                    }),
+                    "notifications/initialized" => return ResponseTemplate::new(202),
+                    "tools/list" => json!({"tools": [{
+                        "name": "made_up_read", "description": "made-up read",
+                        "inputSchema": {"type": "object"}
+                    }]}),
+                    _ => return ResponseTemplate::new(500),
+                };
+                ResponseTemplate::new(200)
+                    .set_body_json(json!({"jsonrpc": "2.0", "id": body["id"], "result": result}))
+            })
+            .mount(&server)
+            .await;
+        let config = labby_runtime::gateway_config::UpstreamConfig {
+            name: "made-up-tracker".into(),
+            url: Some(format!("{}/mcp", server.uri())),
+            command: None,
+            ..super::super::testsupport::test_upstream_config()
+        };
+        let pool = super::super::UpstreamPool::new();
+        pool.seed_lazy_upstreams(std::slice::from_ref(&config))
+            .await;
+        // Three 429s in a row, the last naming no wait left: not held, but
+        // the strikes would make the next unnamed hold 120 s.
+        for _ in 0..2 {
+            pool.rate_limit_holds
+                .record("made-up-tracker", "", "HTTP 429");
+        }
+        pool.rate_limit_holds
+            .record("made-up-tracker", "", "HTTP 429; retry after 0 s");
+        assert_eq!(pool.rate_limit_holds.remaining("made-up-tracker", ""), None);
+
+        pool.ensure_tools_for_upstream(&config, None, None)
+            .await
+            .expect("the fixture answers");
+
+        assert_eq!(
+            pool.rate_limit_holds
+                .record("made-up-tracker", "", "HTTP 429"),
+            Duration::from_secs(15)
         );
     }
 
