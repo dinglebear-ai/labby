@@ -1401,6 +1401,36 @@ fn auth_finding(check: &str, severity: Severity, message: impl Into<String>) -> 
     }
 }
 
+/// The `auth:provider` finding. The inbound provider is only used for OAuth sign-in, so a
+/// bearer-mode install with no provider (unset, or the empty value `labby setup` writes) is fine,
+/// and an unrecognised one is a warning there rather than a failure.
+fn provider_finding(is_oauth: bool, setting: Option<&str>) -> Finding {
+    const INVALID: &str = "LABBY_AUTH_PROVIDER is invalid; expected google, authelia, or linear";
+    match setting {
+        Some(provider @ ("google" | "authelia" | "linear")) => auth_finding(
+            "auth:provider",
+            Severity::Ok,
+            format!("selected inbound provider: {provider}"),
+        ),
+        None if is_oauth => auth_finding(
+            "auth:provider",
+            Severity::Ok,
+            "selected inbound provider: google",
+        ),
+        _ if is_oauth => auth_finding("auth:provider", Severity::Fail, INVALID),
+        None | Some("") => auth_finding(
+            "auth:provider",
+            Severity::Ok,
+            "no inbound provider: OAuth is not enabled (bearer mode)",
+        ),
+        Some(_) => auth_finding(
+            "auth:provider",
+            Severity::Warn,
+            format!("{INVALID}; unused while OAuth is not enabled, but OAuth would refuse it"),
+        ),
+    }
+}
+
 /// Severity + message for an env var that is required when OAuth is enabled.
 ///
 /// - set + valid → Ok
@@ -1459,20 +1489,20 @@ pub fn run_auth_checks_with_config(
         },
     );
     let is_oauth = mode == "oauth";
-    let provider = config
+    // The provider as configured: None when neither the resolved config nor the environment names one.
+    let provider_setting = config
         .and_then(|config| config.inbound_provider)
-        .map_or_else(
-            || {
-                std::env::var("LABBY_AUTH_PROVIDER")
-                    .unwrap_or_else(|_| "google".into())
-                    .to_lowercase()
-            },
-            |provider| match provider {
-                labby_auth::config::InboundProviderKind::Google => "google".into(),
-                labby_auth::config::InboundProviderKind::Authelia => "authelia".into(),
-                labby_auth::config::InboundProviderKind::Linear => "linear".into(),
-            },
-        );
+        .map(|provider| match provider {
+            labby_auth::config::InboundProviderKind::Google => "google".to_string(),
+            labby_auth::config::InboundProviderKind::Authelia => "authelia".to_string(),
+            labby_auth::config::InboundProviderKind::Linear => "linear".to_string(),
+        })
+        .or_else(|| {
+            std::env::var("LABBY_AUTH_PROVIDER")
+                .ok()
+                .map(|value| value.to_lowercase())
+        });
+    let provider = provider_setting.clone().unwrap_or_else(|| "google".into());
     let uses_google = provider == "google";
 
     let bearer_token = std::env::var("LABBY_MCP_HTTP_TOKEN").unwrap_or_default();
@@ -1504,20 +1534,7 @@ pub fn run_auth_checks_with_config(
             |config| config.client_secret.clone(),
         );
 
-    let provider_valid = matches!(provider.as_str(), "google" | "authelia" | "linear");
-    findings.push(auth_finding(
-        "auth:provider",
-        if provider_valid {
-            Severity::Ok
-        } else {
-            Severity::Fail
-        },
-        if provider_valid {
-            format!("selected inbound provider: {provider}")
-        } else {
-            "LABBY_AUTH_PROVIDER is invalid; expected google, authelia, or linear".to_string()
-        },
-    ));
+    findings.push(provider_finding(is_oauth, provider_setting.as_deref()));
     let access_ttl = config
         .map(|config| config.access_token_ttl.as_secs())
         .or_else(|| {
@@ -2199,6 +2216,48 @@ mod auth_tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn provider_is_only_required_when_oauth_is_enabled() {
+        let case = |is_oauth: bool, setting: Option<&str>| {
+            let finding = provider_finding(is_oauth, setting);
+            assert_eq!(finding.check, "auth:provider");
+            (finding.severity, finding.message)
+        };
+        // Bearer mode: no provider, or the empty value labby setup writes, is healthy.
+        for setting in [None, Some("")] {
+            let (severity, message) = case(false, setting);
+            assert!(matches!(severity, Severity::Ok), "{setting:?}: {message}");
+            assert_eq!(
+                message,
+                "no inbound provider: OAuth is not enabled (bearer mode)"
+            );
+        }
+        let (severity, message) = case(false, Some("okta"));
+        assert!(matches!(severity, Severity::Warn), "{message}");
+        assert_eq!(
+            message,
+            "LABBY_AUTH_PROVIDER is invalid; expected google, authelia, or linear; unused while OAuth is not enabled, but OAuth would refuse it"
+        );
+        let (severity, message) = case(false, Some("linear"));
+        assert!(matches!(severity, Severity::Ok));
+        assert_eq!(message, "selected inbound provider: linear");
+        // OAuth mode: an empty or unknown provider still fails; unset still means Google.
+        for setting in [Some(""), Some("okta")] {
+            let (severity, message) = case(true, setting);
+            assert!(matches!(severity, Severity::Fail), "{setting:?}: {message}");
+            assert_eq!(
+                message,
+                "LABBY_AUTH_PROVIDER is invalid; expected google, authelia, or linear"
+            );
+        }
+        let (severity, message) = case(true, None);
+        assert!(matches!(severity, Severity::Ok));
+        assert_eq!(message, "selected inbound provider: google");
+        let (severity, message) = case(true, Some("authelia"));
+        assert!(matches!(severity, Severity::Ok));
+        assert_eq!(message, "selected inbound provider: authelia");
     }
 
     #[test]
