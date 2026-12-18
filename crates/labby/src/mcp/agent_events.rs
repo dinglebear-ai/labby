@@ -13,14 +13,16 @@ use serde::de::DeserializeOwned;
 
 use crate::dispatch::{
     agent_events::{
-        DELIVERY_MODES, EventAuthority, EventError, EventSink, EventsListParams,
-        EventsPollParams, EventsStreamParams, EventsSubscribeParams, EventsUnsubscribeParams,
+        DELIVERY_MODES, EventAuthority, EventError, EventSink, EventsListParams, EventsPollParams,
+        EventsStreamParams, EventsSubscribeParams, EventsUnsubscribeParams,
     },
     agent_messages::MessageEnrollment,
     codemode_notices::{NoticeError, NoticeRecipient},
 };
 
 use super::{context, notice_identity::notice_recipient, server::LabMcpServer};
+
+mod proxy;
 
 /// The SEP-3415 extension identifier.
 pub(super) const EVENTS_EXTENSION: &str = "io.modelcontextprotocol/events";
@@ -81,10 +83,20 @@ impl LabMcpServer {
             return Err(event_error(NoticeError::Identity.into()));
         }
         if request.method == "events/list" {
-            let value = parse_params::<EventsListParams>(request.params)?
+            let mut value = parse_params::<EventsListParams>(request.params)?
                 .list(self.route_runtime.http_messages.is_some(), &DELIVERY_MODES)
                 .map_err(event_error)?;
+            let proxied = self.list_proxied_events(context).await;
+            if let Some(events) = value
+                .get_mut("events")
+                .and_then(serde_json::Value::as_array_mut)
+            {
+                events.extend(proxied);
+            }
             return Ok(CustomResult::new(value));
+        }
+        if let Some(name) = proxy::proxied_name(request.params.as_ref()) {
+            return self.proxied_event_request(request, &name, context).await;
         }
         let events = self
             .route_runtime
@@ -117,9 +129,7 @@ impl LabMcpServer {
                     .inbox_for(&recipient, enrollment.as_ref(), session_messages)
                     .await
                     .map_err(event_error)?;
-                let owner = recipient
-                    .key()
-                    .map_err(|error| event_error(error.into()))?;
+                let owner = recipient.key().map_err(|error| event_error(error.into()))?;
                 let sink = PeerSink {
                     peer: context.peer.clone(),
                     subscription: context.id.clone(),
@@ -260,10 +270,6 @@ fn parse_params<T: DeserializeOwned>(params: Option<serde_json::Value>) -> Resul
         .map_err(|_| event_error(EventError::Invalid))
 }
 
-/// SEP-3415: on HTTP, `Mcp-Name` must equal `params.name`. rmcp validates the
-/// standard headers only for the core methods, so the events adapter checks
-/// its own. Clients that send none of the 2026-07-28 standard headers (no
-/// `Mcp-Method`) are not held to it.
 /// SEP-3415 asks HTTP clients to mirror `params.name` in `Mcp-Name`. Current
 /// rmcp clients (including Labby's own bridge and gateway relay) send
 /// `Mcp-Method` without it for `events/*`, so an absent header is tolerated and

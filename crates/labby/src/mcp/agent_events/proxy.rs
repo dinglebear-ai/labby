@@ -1,0 +1,399 @@
+//! Upstream servers' MCP Events, proxied under `{upstream}/{name}`.
+//!
+//! Labby's own event name has no `/`, so a slash in `params.name` always means
+//! an upstream event. The adapter keeps naming, scope policy and wire mapping;
+//! the pool owns the upstream connections, permits and deadlines.
+//!
+//! Who may reach which upstream:
+//! - An OAuth upstream is called as the caller's own subject, so read scope is
+//!   enough to list, poll and stream, and `lab`/`lab:admin` to (un)subscribe.
+//! - A shared-credential upstream sees every Labby caller as one principal, so
+//!   reading needs `lab`/`lab:admin`, and webhook subscriptions, which outlive
+//!   the request and are not owned per caller upstream, need `lab:admin`.
+//!
+//! An upstream outside those rules reads as an unknown event, as on the
+//! resource path, so its existence does not leak.
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use labby_auth::auth_context::AuthContext;
+use rmcp::{
+    RoleServer,
+    model::{
+        CustomNotification, CustomRequest, CustomResult, ErrorCode, ErrorData, GetMeta as _,
+        RequestMetaObject, ServerNotification,
+    },
+    service::RequestContext,
+};
+use serde_json::{Value, json};
+
+use crate::config::UpstreamConfig;
+use crate::dispatch::agent_events::{EventError, check_proxied_callback};
+use crate::dispatch::oauth_subject::oauth_upstream_subject_for_request;
+use crate::dispatch::upstream::pool::{UpstreamEventError, UpstreamPool};
+
+use super::super::{context, server::LabMcpServer};
+use super::{check_name_header, event_error};
+
+const SUBSCRIPTION_ID_META: &str = "io.modelcontextprotocol/subscriptionId";
+
+/// `(upstream, upstream's own name)` for a proxied event name.
+pub(super) fn split_name(name: &str) -> Option<(&str, &str)> {
+    let (upstream, event) = name.split_once('/')?;
+    (!upstream.is_empty() && !event.is_empty()).then_some((upstream, event))
+}
+
+/// The proxied `params.name`, or `None` when the request is for Labby's own
+/// event (or has no usable name, which the local handler rejects).
+pub(super) fn proxied_name(params: Option<&Value>) -> Option<String> {
+    let name = params?.get("name")?.as_str()?;
+    split_name(name).map(|_| name.to_owned())
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Access {
+    /// `events/list`, `events/poll`, `events/stream`.
+    Read,
+    /// `events/subscribe`, `events/unsubscribe`.
+    Subscribe,
+}
+
+fn admin(auth: Option<&AuthContext>) -> bool {
+    auth.is_none_or(|auth| auth.scopes.iter().any(|scope| scope == "lab:admin"))
+}
+
+fn allowed(config: &UpstreamConfig, auth: Option<&AuthContext>, access: Access) -> bool {
+    match (config.oauth.is_some(), access) {
+        (true, Access::Read) => context::code_mode_read_scope_allowed(auth),
+        (true, Access::Subscribe) | (false, Access::Read) => {
+            context::tool_execute_scope_allowed(auth)
+        }
+        (false, Access::Subscribe) => admin(auth),
+    }
+}
+
+impl LabMcpServer {
+    async fn event_pool(&self) -> Result<Arc<UpstreamPool>, ErrorData> {
+        self.current_upstream_pool()
+            .await
+            .ok_or_else(|| event_error(EventError::UnknownEvent))
+    }
+
+    fn event_subject<'a>(
+        &self,
+        context: &'a RequestContext<RoleServer>,
+    ) -> Option<std::borrow::Cow<'a, str>> {
+        let auth = context::auth_context_from_extensions(&context.extensions);
+        self.route_oauth_subject(oauth_upstream_subject_for_request(
+            auth,
+            self.request_subject(context),
+        ))
+    }
+
+    /// Whether this route and caller may reach `config` for `access`.
+    async fn event_upstream_visible(
+        &self,
+        config: &UpstreamConfig,
+        auth: Option<&AuthContext>,
+        access: Access,
+    ) -> bool {
+        config.enabled
+            && self.route_scope.allows_upstream(&config.name)
+            && allowed(config, auth, access)
+            && self.route_team_credential_valid(&config.name).await
+    }
+
+    /// Every visible upstream's events, named `{upstream}/{name}`. Webhook
+    /// delivery is dropped from upstreams where this caller may not subscribe.
+    pub(super) async fn list_proxied_events(
+        &self,
+        context: &RequestContext<RoleServer>,
+    ) -> Vec<Value> {
+        let (Some(manager), Some(pool)) =
+            (&self.gateway_manager, self.current_upstream_pool().await)
+        else {
+            return Vec::new();
+        };
+        let auth = context::auth_context_from_extensions(&context.extensions);
+        let mut configs = Vec::new();
+        for config in manager.upstream_configs().await {
+            if self
+                .event_upstream_visible(&config, auth, Access::Read)
+                .await
+            {
+                configs.push(config);
+            }
+        }
+        let can_subscribe: std::collections::HashSet<String> = configs
+            .iter()
+            .filter(|config| allowed(config, auth, Access::Subscribe))
+            .map(|config| config.name.clone())
+            .collect();
+        let subject = self.event_subject(context);
+        pool.list_upstream_events(configs, subject.as_deref())
+            .await
+            .into_iter()
+            .flat_map(|listed| {
+                let webhook = can_subscribe.contains(&listed.upstream);
+                let upstream = listed.upstream;
+                listed.events.into_iter().map(move |mut event| {
+                    prefix_name(&mut event, &upstream);
+                    if !webhook
+                        && let Some(modes) = event.get_mut("delivery").and_then(Value::as_array_mut)
+                    {
+                        modes.retain(|mode| mode.as_str() != Some("webhook"));
+                    }
+                    event
+                })
+            })
+            .collect()
+    }
+
+    /// Forward `events/poll`, `events/stream`, `events/subscribe` or
+    /// `events/unsubscribe` for a `{upstream}/{name}` event.
+    pub(super) async fn proxied_event_request(
+        &self,
+        request: CustomRequest,
+        name: &str,
+        context: &RequestContext<RoleServer>,
+    ) -> Result<CustomResult, ErrorData> {
+        check_name_header(context, name)?;
+        let (upstream, event) = split_name(name).ok_or_else(|| event_error(EventError::Invalid))?;
+        let access = match request.method.as_str() {
+            "events/poll" | "events/stream" => Access::Read,
+            "events/subscribe" | "events/unsubscribe" => Access::Subscribe,
+            _ => return Err(event_error(EventError::Invalid)),
+        };
+        let auth = context::auth_context_from_extensions(&context.extensions);
+        let config = match &self.gateway_manager {
+            Some(manager) => manager.upstream_config(upstream).await,
+            None => None,
+        };
+        let Some(config) = config else {
+            return Err(event_error(EventError::UnknownEvent));
+        };
+        if !self.event_upstream_visible(&config, auth, access).await {
+            return Err(event_error(EventError::UnknownEvent));
+        }
+        let subject = self.event_subject(context);
+        if config.oauth.is_some() && subject.is_none() {
+            return Err(event_error(EventError::UnknownEvent));
+        }
+        let capabilities = context::forwardable_client_capabilities(Some(request.get_meta()));
+        let mut params = request.params.unwrap_or_else(|| json!({}));
+        params["name"] = Value::String(event.to_owned());
+        if request.method == "events/subscribe"
+            && let Some(url) = params.pointer("/delivery/url").and_then(Value::as_str)
+        {
+            check_proxied_callback(url).map_err(event_error)?;
+        }
+        let pool = self.event_pool().await?;
+        let method: &'static str = match request.method.as_str() {
+            "events/poll" => "events/poll",
+            "events/subscribe" => "events/subscribe",
+            "events/unsubscribe" => "events/unsubscribe",
+            _ => {
+                return self
+                    .proxied_event_stream(
+                        &pool,
+                        &config,
+                        subject.as_deref(),
+                        params,
+                        capabilities,
+                        context,
+                    )
+                    .await;
+            }
+        };
+        let mut value = pool
+            .upstream_event_call(&config, subject.as_deref(), method, params, None)
+            .await
+            .map_err(upstream_error)?;
+        prefix_name(&mut value, &config.name);
+        if let Some(events) = value.get_mut("events").and_then(Value::as_array_mut) {
+            for event in events {
+                prefix_name(event, &config.name);
+            }
+        }
+        Ok(CustomResult::new(value))
+    }
+
+    async fn proxied_event_stream(
+        &self,
+        pool: &UpstreamPool,
+        config: &UpstreamConfig,
+        subject: Option<&str>,
+        params: Value,
+        capabilities: rmcp::model::ClientCapabilities,
+        context: &RequestContext<RoleServer>,
+    ) -> Result<CustomResult, ErrorData> {
+        // A pooled connection's handler drops notifications, so only a
+        // dedicated relay connection can carry a stream.
+        if !context::upstream_uses_capability_relay(config) {
+            return Err(event_error(EventError::Unsupported("push")));
+        }
+        let opened = Arc::new(AtomicBool::new(false));
+        let forward = {
+            let peer = context.peer.clone();
+            let subscription = context.id.clone();
+            let upstream = config.name.clone();
+            let opened = Arc::clone(&opened);
+            move |mut notification: CustomNotification| {
+                let peer = peer.clone();
+                let opened = Arc::clone(&opened);
+                notification
+                    .get_meta_mut()
+                    .set_subscription_id(subscription.clone());
+                if let Some(params) = notification.params.as_mut() {
+                    prefix_name(params, &upstream);
+                }
+                if notification.method == "notifications/events/active" {
+                    opened.store(true, Ordering::Release);
+                }
+                async move {
+                    peer.send_notification(ServerNotification::CustomNotification(notification))
+                        .await
+                        .is_ok()
+                }
+            }
+        };
+        let outcome = pool
+            .stream_upstream_events(
+                config,
+                subject,
+                context.peer.clone(),
+                self.relay_session_id,
+                capabilities,
+                params,
+                RequestMetaObject::default(),
+                forward,
+                context.ct.clone(),
+            )
+            .await;
+        let complete = |mut value: Value| {
+            if !value.is_object() {
+                value = json!({});
+            }
+            value["resultType"] = json!("complete");
+            value["_meta"] = json!({ (SUBSCRIPTION_ID_META): context.id });
+            CustomResult::new(value)
+        };
+        match outcome {
+            Ok(result) => Ok(complete(result.unwrap_or(Value::Null))),
+            // Once the stream is open it must end with `terminated`, not a
+            // JSON-RPC error; before that the error is the answer.
+            Err(error @ (UpstreamEventError::Lagged | UpstreamEventError::Transport))
+                if opened.load(Ordering::Acquire) =>
+            {
+                let reason = match error {
+                    UpstreamEventError::Lagged => "upstream_relay_lagged",
+                    _ => "upstream_unavailable",
+                };
+                let mut notification = CustomNotification::new(
+                    "notifications/events/terminated",
+                    Some(json!({
+                        "error": {
+                            "code": ErrorCode::INTERNAL_ERROR.0,
+                            "message": "upstream event stream ended; resume from the last cursor",
+                            "data": {"kind": "unavailable", "reason": reason},
+                        }
+                    })),
+                );
+                notification
+                    .get_meta_mut()
+                    .set_subscription_id(context.id.clone());
+                drop(
+                    context
+                        .peer
+                        .send_notification(ServerNotification::CustomNotification(notification))
+                        .await,
+                );
+                Ok(complete(Value::Null))
+            }
+            Err(error) => Err(upstream_error(error)),
+        }
+    }
+}
+
+/// Rename an upstream event or event-bearing object to `{upstream}/{name}`.
+fn prefix_name(value: &mut Value, upstream: &str) {
+    if let Some(name) = value.get_mut("name")
+        && let Some(own) = name.as_str()
+    {
+        *name = Value::String(format!("{upstream}/{own}"));
+    }
+}
+
+fn upstream_error(error: UpstreamEventError) -> ErrorData {
+    let unavailable = |reason: &str| {
+        ErrorData::new(
+            ErrorCode::INTERNAL_ERROR,
+            "upstream events are unavailable; retry later",
+            Some(json!({"kind": "unavailable", "reason": reason})),
+        )
+    };
+    match error {
+        UpstreamEventError::Upstream(error) => error,
+        UpstreamEventError::Unavailable => event_error(EventError::UnknownEvent),
+        UpstreamEventError::Busy => unavailable("busy"),
+        UpstreamEventError::Timeout => unavailable("timeout"),
+        UpstreamEventError::Lagged => unavailable("upstream_relay_lagged"),
+        UpstreamEventError::ClientGone => unavailable("client_gone"),
+        UpstreamEventError::Transport => unavailable("upstream_unavailable"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn names_split_on_the_first_slash_only() {
+        assert_eq!(
+            split_name("ci/build.finished"),
+            Some(("ci", "build.finished"))
+        );
+        assert_eq!(split_name("ci/a/b"), Some(("ci", "a/b")));
+        assert_eq!(split_name("labby.notification.created"), None);
+        assert_eq!(split_name("/x"), None);
+        assert_eq!(split_name("ci/"), None);
+    }
+
+    #[test]
+    fn proxied_name_ignores_labbys_own_event() {
+        assert_eq!(
+            proxied_name(Some(&json!({"name": "ci/build.finished"}))).as_deref(),
+            Some("ci/build.finished")
+        );
+        assert_eq!(
+            proxied_name(Some(&json!({"name": "labby.notification.created"}))),
+            None
+        );
+        assert_eq!(proxied_name(Some(&json!({"name": 3}))), None);
+        assert_eq!(proxied_name(None), None);
+    }
+
+    #[test]
+    fn prefixing_touches_only_a_string_name() {
+        let mut event = json!({"name": "build.finished", "data": {"name": "inner"}});
+        prefix_name(&mut event, "ci");
+        assert_eq!(event["name"], "ci/build.finished");
+        assert_eq!(event["data"]["name"], "inner");
+        let mut nameless = json!({"cursor": "c"});
+        prefix_name(&mut nameless, "ci");
+        assert_eq!(nameless, json!({"cursor": "c"}));
+    }
+
+    #[test]
+    fn upstream_errors_pass_through_and_unavailable_reads_as_unknown() {
+        let passed = upstream_error(UpstreamEventError::Upstream(ErrorData::new(
+            ErrorCode(-32025),
+            "exhausted",
+            None,
+        )));
+        assert_eq!(passed.code, ErrorCode(-32025));
+        let hidden = upstream_error(UpstreamEventError::Unavailable);
+        assert_eq!(hidden.code, ErrorCode(-32023));
+        assert_eq!(hidden.data, Some(json!({"kind": "event"})));
+    }
+}

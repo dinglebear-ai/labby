@@ -47,6 +47,9 @@ pub fn relay_client_capabilities(mut capabilities: ClientCapabilities) -> Client
                         settings.insert("directoryRead".into(), true.into());
                     }
                 }
+                // Event streams need no client settings; the key alone tells
+                // the upstream the caller understands the extension.
+                "io.modelcontextprotocol/events" => settings.clear(),
                 _ => return false,
             }
             true

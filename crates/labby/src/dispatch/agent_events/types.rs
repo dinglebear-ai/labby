@@ -132,6 +132,13 @@ impl SubscriptionTarget {
     }
 }
 
+/// Apply the local webhook callback rules to a subscription that is being
+/// forwarded to an upstream server, so a proxied subscribe cannot point an
+/// upstream at a destination Labby itself would refuse.
+pub(crate) fn check_proxied_callback(raw: &str) -> Result<(), EventError> {
+    parse_callback(raw).map(|_| ())
+}
+
 pub(super) fn parse_callback(raw: &str) -> Result<Url, EventError> {
     if raw.len() > 2_048 || raw.trim() != raw || raw.chars().any(char::is_control) {
         return Err(EventError::Callback("invalid_url"));

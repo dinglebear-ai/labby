@@ -183,6 +183,8 @@ pub(super) struct RelayRouteState {
     cancellation_notification_notify: Notify,
     task_notification_sequence: AtomicU64,
     task_notification_notify: Notify,
+    /// `notifications/events/*` for proxied `events/stream` requests.
+    pub(super) events: super::events::EventBus,
     #[cfg(test)]
     relay_watcher_finish_sequence: AtomicU64,
     #[cfg(test)]
@@ -799,6 +801,12 @@ impl ClientHandler for RelayClientHandler {
         notification: CustomNotification,
         _context: NotificationContext<RoleClient>,
     ) {
+        // Event notifications carry the upstream request id as their
+        // subscription id; the proxied stream re-tags them for the caller.
+        if super::events::is_event_notification(&notification) {
+            self.routes.events.publish(notification);
+            return;
+        }
         let downstream = self.downstream().await;
         drop(
             downstream
@@ -2204,7 +2212,7 @@ impl UpstreamPool {
     /// cache a new relay connection. Mirrors `acquire_or_connect_subject`:
     /// write-locked fast path with inline TTL + dead-transport eviction, then a
     /// per-key single-flight slow path.
-    async fn acquire_or_connect_relay(
+    pub(super) async fn acquire_or_connect_relay(
         &self,
         config: &UpstreamConfig,
         subject: Option<&str>,
@@ -5341,5 +5349,146 @@ mod tests {
         );
 
         drop(gw_server);
+    }
+
+    /// Upstream that answers `events/stream` with a few tagged notifications,
+    /// one notification for some other subscription, then a final result.
+    struct StreamingEventsServer;
+
+    impl ServerHandler for StreamingEventsServer {
+        fn get_info(&self) -> ServerConfig {
+            let mut capabilities = ServerCapabilities::builder().enable_tools().build();
+            let mut extensions = rmcp::model::ExtensionCapabilities::new();
+            extensions.insert(
+                super::super::events::EVENTS_EXTENSION_KEY.to_string(),
+                serde_json::Map::new(),
+            );
+            capabilities.extensions = Some(extensions);
+            ServerConfig::new(capabilities)
+        }
+
+        async fn on_custom_request(
+            &self,
+            request: rmcp::model::CustomRequest,
+            context: RequestContext<RoleServer>,
+        ) -> Result<rmcp::model::CustomResult, ErrorData> {
+            use rmcp::model::GetMeta as _;
+            assert_eq!(request.method, "events/stream");
+            let tagged = |method: &str, params: serde_json::Value, id: RequestId| {
+                let mut notification = CustomNotification::new(method, Some(params));
+                notification.get_meta_mut().set_subscription_id(id);
+                ServerNotification::CustomNotification(notification)
+            };
+            let own = context.id.clone();
+            let peer = context.peer.clone();
+            peer.send_notification(tagged(
+                "notifications/events/active",
+                serde_json::json!({}),
+                own.clone(),
+            ))
+            .await
+            .unwrap();
+            peer.send_notification(tagged(
+                "notifications/events/event",
+                serde_json::json!({ "name": "other.subscription" }),
+                RequestId::Number(987_654),
+            ))
+            .await
+            .unwrap();
+            peer.send_notification(tagged(
+                "notifications/events/event",
+                serde_json::json!({ "name": "build.finished", "cursor": "c1" }),
+                own.clone(),
+            ))
+            .await
+            .unwrap();
+            let mut meta = serde_json::Map::new();
+            meta.insert(
+                "io.modelcontextprotocol/subscriptionId".to_string(),
+                own.into_json_value(),
+            );
+            Ok(rmcp::model::CustomResult(serde_json::json!({
+                "resultType": "complete",
+                "_meta": meta,
+            })))
+        }
+    }
+
+    #[tokio::test]
+    async fn proxied_event_stream_forwards_only_its_own_notifications() {
+        let capabilities = relay_test_capabilities();
+        let (pool, config, downstream) =
+            cached_relay_pool(StreamingEventsServer, (), capabilities.clone()).await;
+        let forwarded = Arc::new(Mutex::new(Vec::new()));
+        let sink = Arc::clone(&forwarded);
+
+        let result = tokio::time::timeout(
+            Duration::from_secs(5),
+            pool.stream_upstream_events(
+                &config,
+                None,
+                downstream.peer().clone(),
+                1,
+                capabilities,
+                serde_json::json!({ "name": "build.finished" }),
+                RequestMetaObject::default(),
+                move |notification: CustomNotification| {
+                    let sink = Arc::clone(&sink);
+                    async move {
+                        sink.lock().await.push((
+                            notification.method.clone(),
+                            notification.params.clone().unwrap_or_default(),
+                        ));
+                        true
+                    }
+                },
+                CancellationToken::new(),
+            ),
+        )
+        .await
+        .expect("stream finishes")
+        .expect("stream succeeds")
+        .expect("upstream returns a final result");
+
+        assert_eq!(result["resultType"], "complete");
+        let forwarded = forwarded.lock().await.clone();
+        let methods: Vec<_> = forwarded.iter().map(|(method, _)| method.as_str()).collect();
+        assert_eq!(
+            methods,
+            ["notifications/events/active", "notifications/events/event"],
+            "another subscription's notification must not leak into this stream"
+        );
+        assert_eq!(forwarded[1].1["name"], "build.finished");
+    }
+
+    #[tokio::test]
+    async fn proxied_event_stream_stops_when_the_client_goes_away() {
+        let capabilities = relay_test_capabilities();
+        let (pool, config, downstream) =
+            cached_relay_pool(StreamingEventsServer, (), capabilities.clone()).await;
+
+        let outcome = tokio::time::timeout(
+            Duration::from_secs(5),
+            pool.stream_upstream_events(
+                &config,
+                None,
+                downstream.peer().clone(),
+                1,
+                capabilities,
+                serde_json::json!({}),
+                RequestMetaObject::default(),
+                |_notification: CustomNotification| async { false },
+                CancellationToken::new(),
+            ),
+        )
+        .await
+        .expect("stream finishes");
+
+        // Either the client-gone stop or the final result can win the race
+        // with the first notification; neither may hang or leak a stream slot.
+        assert!(matches!(
+            outcome,
+            Err(super::super::events::UpstreamEventError::ClientGone) | Ok(Some(_))
+        ));
     }
 }

@@ -29,7 +29,7 @@ pub(crate) use authority::{
 };
 pub(crate) use stream::EventSink;
 pub(crate) use types::{
-    DELIVERY_MODES, EventError, EventsListParams, EventsPollParams, EventsStreamParams,
+    DELIVERY_MODES, EventError, EventsListParams, check_proxied_callback, EventsPollParams, EventsStreamParams,
     EventsSubscribeParams, EventsUnsubscribeParams,
 };
 pub(super) use worker::enqueue;
