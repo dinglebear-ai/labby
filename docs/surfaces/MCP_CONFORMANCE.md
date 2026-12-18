@@ -157,7 +157,8 @@ unroutable.
 | Resource subscriptions | Labby acknowledges only exact URIs an upstream accepted | subscription filter tests |
 | Progress and cancellation | Request IDs and progress tokens are translated per relay connection; cancellation targets the actual upstream request | relay connector/route tests plus the multi-hop driver |
 | Provenance | Ordinary results identify Labby and preserve distinct upstream server identity under `ai.dinglebear.labby/upstreamServerInfo` | provenance unit test and multi-hop driver |
-| Error fidelity | Tool error classification is observational; original content, structured content, and metadata pass through | upstream normalization tests |
+| Error fidelity | Tool error classification is observational; `isError` content, structured content, and metadata pass through unchanged (Labby adds only `_meta["ai.dinglebear.labby/error"]`); upstream JSON-RPC errors on tools, resources, prompts, completion and Tasks keep code, message and data; `-32022` and Labby's own routing/limit failures keep Labby envelopes | upstream normalization tests, `call_tool_upstream` proxy tests, `mcp/upstream_error_passthrough_tests.rs`, routed task tests |
+| Resource not-found | `-32602` on 2026-07-28 sessions, `-32002` on legacy sessions, for Labby's own and an upstream's not-found alike; the stdio bridge reshapes for its own client | `mcp/upstream_error_passthrough_tests.rs`, `resource_errors` and bridge tests |
 | Auth and scope step-up | Labby owns inbound OAuth 2.1 policy, CIMD, RFC 9207 issuer binding, revocation, client credentials, ID-JAG exchange, and RFC 9728 challenges | dated client suite plus Labby auth contract tests |
 
 ### Lifecycle compatibility

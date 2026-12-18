@@ -186,6 +186,21 @@ fn bridge_context(action: &str) -> AgentErrorContext {
     AgentErrorContext::for_service_action("labby", format!("bridge.{action}"))
 }
 
+/// Reshape a daemon `resources/read` error for this bridge's own client.
+///
+/// The daemon already answered with the not-found code for the bridge↔daemon
+/// session's protocol version. A recognised not-found goes back as `-32002`
+/// (message and data unchanged apart from Labby's marker) so rmcp gives the
+/// bridge's client the code for *its* version; every other error passes
+/// through untouched.
+fn bridged_resource_read_error(error: ErrorData) -> ErrorData {
+    if crate::mcp::resource_errors::is_resource_not_found(&error) {
+        crate::mcp::resource_errors::as_resource_not_found(error)
+    } else {
+        error
+    }
+}
+
 fn bridge_error(action: &str, error: ServiceError) -> ErrorData {
     if let ServiceError::McpError(error) = error {
         tracing::warn!(
@@ -797,7 +812,8 @@ impl ServerHandler for BridgeServerHandler {
                 &context,
                 "read_resource",
             )
-            .await?
+            .await
+            .map_err(bridged_resource_read_error)?
         {
             ServerResult::ReadResourceResult(result) => Ok(ReadResourceResponse::Complete(result)),
             ServerResult::InputRequiredResult(result) => {
@@ -1118,6 +1134,26 @@ mod tests {
         assert_eq!(bridged.code, daemon_error.code);
         assert_eq!(bridged.message, daemon_error.message);
         assert_eq!(bridged.data, daemon_error.data);
+    }
+
+    #[test]
+    fn bridged_resource_not_found_is_reshaped_for_the_bridge_client_version() {
+        // The daemon session is modern, so its not-found arrives as -32602.
+        let daemon = ErrorData::invalid_params(
+            "Resource not found",
+            Some(json!({"uri": "lab://upstream/alpha/missing"})),
+        );
+        let bridged = bridged_resource_read_error(daemon.clone());
+        assert_eq!(bridged.code, rmcp::model::ErrorCode::RESOURCE_NOT_FOUND);
+        assert_eq!(bridged.message, daemon.message);
+        assert_eq!(
+            bridged.data.as_ref().unwrap()["uri"],
+            "lab://upstream/alpha/missing"
+        );
+
+        // Any other daemon error passes through untouched.
+        let other = ErrorData::invalid_params("bad cursor", Some(json!({"cursor": "x"})));
+        assert_eq!(bridged_resource_read_error(other.clone()), other);
     }
 
     #[test]

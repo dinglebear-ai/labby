@@ -139,6 +139,8 @@ mod stdio_stderr;
 mod stdio_transport;
 mod subscription_schedule;
 mod task_route;
+mod task_route_error;
+pub use task_route_error::{TaskRouteError, task_route_protocol_error};
 mod task_route_record;
 mod task_route_schema;
 mod task_route_store;

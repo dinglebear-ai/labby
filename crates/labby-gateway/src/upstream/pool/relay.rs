@@ -1536,9 +1536,13 @@ impl UpstreamPool {
                     kind,
                     started.elapsed().as_millis(),
                 );
-                Some(Err(super::CapabilityCallError::from_service_error(
-                    error, message,
-                )))
+                Some(Err(
+                    super::capability_call::capability_error_with_passthrough(
+                        super::capability_call::upstream_error_passthrough(&error),
+                        error,
+                        message,
+                    ),
+                ))
             }
         }
     }
@@ -1834,10 +1838,13 @@ impl UpstreamPool {
                     None,
                     None,
                 );
-                Some(Err(super::CapabilityCallError::from_service_error(
-                    super::capability_call::bound_upstream_service_error(error),
-                    message,
-                )))
+                Some(Err(
+                    super::capability_call::capability_error_with_passthrough(
+                        super::capability_call::upstream_error_passthrough(&error),
+                        super::capability_call::bound_upstream_service_error(error),
+                        message,
+                    ),
+                ))
             }
         }
     }
@@ -2192,10 +2199,13 @@ impl UpstreamPool {
                     None,
                     None,
                 );
-                Some(Err(super::CapabilityCallError::from_service_error(
-                    super::capability_call::bound_upstream_service_error(error),
-                    message,
-                )))
+                Some(Err(
+                    super::capability_call::capability_error_with_passthrough(
+                        super::capability_call::upstream_error_passthrough(&error),
+                        super::capability_call::bound_upstream_service_error(error),
+                        message,
+                    ),
+                ))
             }
         }
     }

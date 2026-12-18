@@ -191,11 +191,55 @@ Two classifiers look at raw upstream transport failures, on purpose:
 Keep the two auth heuristics aligned when either changes; both sites carry
 cross-referencing comments.
 
+## Proxied Upstream Errors
+
+Labby is a faithful proxy for an upstream's own errors. Its envelopes are for
+its own failures only: routing, exposure and authorization, upstream
+unreachable or timed out, OAuth needs reauth, queue/size/cancellation limits.
+
+- **JSON-RPC errors pass through.** When an upstream answers `tools/call`,
+  `resources/read`, `prompts/get`, `completion/complete`, `tasks/get`,
+  `tasks/update` or `tasks/cancel` with a JSON-RPC error, the client gets that
+  error with the same `code`, `message` and `data` — on the relay, pooled and
+  subject-scoped OAuth paths, and through the stdio bridge. A client can act
+  on `-32602`, `-32021` (declare the capability), `-32042` (open the URL) and
+  the rest. The pool keeps the raw `ErrorData` up to 256 KiB serialized
+  (`UPSTREAM_ERROR_PASSTHROUGH_CAP_BYTES`); logs and health status still use
+  the bounded, redacted copy. A larger error falls back to that bounded copy.
+  The shared rule lives in `crates/labby/src/mcp/upstream.rs`
+  (`upstream_rpc_error`).
+- **`-32020` header mismatch** reaches the client only after the pool's single
+  header-refresh retry also failed; it then passes through.
+- **`-32022` unsupported protocol version stays Labby's own** (`kind:
+  upstream_error`). It concerns the version Labby negotiated with the
+  upstream, not the client's session with Labby; passing it on would ask the
+  client to renegotiate a session that works.
+- **Labby-originated pool errors** (the pool's own exposure denial, which is a
+  `-32601`) carry `data["ai.dinglebear.labby/origin"] = "gateway"` and keep
+  Labby's envelope.
+- **Resource not-found** is re-expressed as `-32002` with the upstream's
+  message and data, plus `data["ai.dinglebear.labby/resource_not_found"] =
+  true` when `data` is an object or absent. rmcp then answers each session
+  with its version's code: `-32602` on 2026-07-28 or later, `-32002` before.
+  An upstream's `-32002`, and a `-32602` in the spec's not-found shape
+  (`data.uri` plus a "not found" message), both count as not-found
+  (`resource_errors::is_resource_not_found`). The stdio bridge applies the
+  same reshaping to the daemon's answer for its own client.
+- **Labby adds context only under Labby-namespaced keys inside `data`**, and
+  never changes a passed-through code or message.
+- **Project-exact routes keep redacted envelopes.** Tool, resource, prompt and
+  completion calls routed through a tenant project (`tool_execution`,
+  `resource_execution`, `prompt_execution`) still report only a stable kind
+  and code, so one tenant's upstream text never reaches another caller.
+- **Code Mode keeps its own envelope** for upstream errors
+  (`mcp_error_data_kind`), with its own redaction.
+
 ## Circuit Breaker And Completed Tool Errors
 
 A completed MCP result with `isError: true` proves the upstream protocol
-connection worked. Such results are enriched for the model
-(`tool_execution` origin) but **never** count toward the upstream circuit
+connection worked. Such results come back with `content`, `structuredContent`
+and `_meta` unchanged; Labby only adds its contract under
+`_meta["ai.dinglebear.labby/error"]` (`tool_execution` origin). They **never** count toward the upstream circuit
 breaker or health state. The same holds for a valid JSON-RPC/MCP `ErrorData`
 rejection (`CapabilityCallError::Mcp`): a well-formed protocol error proves the
 peer is reachable, so the pool records a breaker **success** for it. Only a

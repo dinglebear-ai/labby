@@ -141,8 +141,11 @@ Scope and caveats:
   `{"kind": "mcp_app_control", …}`, not the envelope, and an inaccurate
   schema is a hard client-side error in strict SDKs.
 - Upstream tools relay their own `outputSchema` **shape** unchanged and preserve
-  successful result payloads. Completed error results gain diagnostic metadata
-  and retain original structured content under `upstream_structured_content`.
+  successful result payloads. Completed `isError: true` results keep
+  `content`, `structuredContent` and `_meta` unchanged and gain only Labby's
+  contract under `_meta["ai.dinglebear.labby/error"]`. An upstream JSON-RPC
+  error goes back as the same JSON-RPC error (see
+  [ERRORS.md](../dev/ERRORS.md#proxied-upstream-errors)).
   Documentation strings inside those
   schemas (`description`, `title`, `$comment`) are sanitized; schema-semantic
   keywords (`enum`, `const`, `default`, `examples`, `pattern`, `format`,

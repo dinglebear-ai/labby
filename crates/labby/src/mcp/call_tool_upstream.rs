@@ -56,7 +56,9 @@ use crate::mcp::result_format::{
 };
 use crate::mcp::server::{LabMcpServer, LabRequestCancellation};
 use crate::mcp::trace_context::{request_trace_context, resolve_inbound_trace};
-use crate::mcp::upstream::{normalize_upstream_result, qualified_upstream_tool};
+use crate::mcp::upstream::{
+    normalize_upstream_result, qualified_upstream_tool, upstream_rpc_error,
+};
 
 use crate::config::UpstreamConfig;
 use crate::dispatch::upstream::types::UpstreamTool;
@@ -260,6 +262,19 @@ impl UpstreamCallFailure {
     }
 }
 
+/// The upstream's own JSON-RPC error, to return to the client unchanged.
+///
+/// When the upstream answered `tools/call` with a JSON-RPC error, the proxy
+/// returns that error (same code, message and data) instead of wrapping it in
+/// an `isError` result, so a client can act on `-32602`, `-32021` (declare the
+/// capability), `-32042` (open the URL) and the rest. `-32020` reaches here
+/// only after the pool's single header-refresh retry also failed. See
+/// [`upstream_rpc_error`] for the failures that stay Labby's own.
+fn upstream_protocol_error_passthrough(failure: &UpstreamCallFailure) -> Option<ErrorData> {
+    let UpstreamCallFailure::Classified(error) = failure;
+    upstream_rpc_error(error)
+}
+
 fn upstream_call_failure_envelope(
     service: &str,
     action: &str,
@@ -290,6 +305,21 @@ fn upstream_classified_error_envelope(
 ) -> (serde_json::Value, &'static str) {
     let tool = qualified_upstream_tool(upstream_name, service);
     let (kind, message, cause) = match error {
+        CapabilityCallError::Mcp { data, .. }
+            if data.code == rmcp::model::ErrorCode::UNSUPPORTED_PROTOCOL_VERSION =>
+        {
+            (
+                "upstream_error",
+                format!(
+                    "Tool `{tool}` was not run because upstream `{upstream_name}` rejected the MCP protocol version the gateway negotiated with it. This is a gateway-to-upstream incompatibility that no change to this request can fix; ask the operator to check the upstream's supported protocol versions."
+                ),
+                format!(
+                    "{} (JSON-RPC code {})",
+                    sanitize_error_text(&data.message, 4096),
+                    data.code.0
+                ),
+            )
+        }
         CapabilityCallError::Mcp { data, .. } => {
             let kind = mcp_error_data_kind(data);
             let mut cause = sanitize_error_text(&data.message, 4096);
@@ -425,6 +455,45 @@ impl LabMcpServer {
             &serde_json::json!({ "required_scopes": ["lab", "lab:admin"] }),
         ))
         .into()
+    }
+
+    /// Log an upstream JSON-RPC error that the proxy returns unchanged. The
+    /// pool already recorded the call as healthy: a JSON-RPC error proves the
+    /// connection works.
+    fn passthrough_upstream_tool_error(
+        &self,
+        service: &str,
+        upstream_name: &str,
+        subject_scoped: bool,
+        start: Instant,
+        context: &RequestContext<RoleServer>,
+        error: ErrorData,
+    ) -> ErrorData {
+        let elapsed_ms = start.elapsed().as_millis();
+        let kind = mcp_error_data_kind(&error);
+        tracing::warn!(
+            surface = "mcp",
+            service,
+            action = "call_tool",
+            tool = %service,
+            upstream = %upstream_name,
+            subject_scoped,
+            elapsed_ms,
+            kind,
+            rpc_code = error.code.0,
+            "upstream JSON-RPC error passed through to the client"
+        );
+        self.trace_dispatch_outcome(
+            context,
+            service,
+            "call_tool",
+            elapsed_ms,
+            DispatchLogOutcome::Failure {
+                level: LoggingLevel::Warning,
+                kind: kind.into(),
+            },
+        );
+        error
     }
 
     /// Upstream-proxy tail. Reached by fall-through from `call_tool_impl`
@@ -757,6 +826,16 @@ impl LabMcpServer {
                     return Ok(result.into());
                 }
                 Some(Err(failure)) => {
+                    if let Some(error) = upstream_protocol_error_passthrough(&failure) {
+                        return Err(self.passthrough_upstream_tool_error(
+                            service,
+                            &upstream_name,
+                            false,
+                            start,
+                            context,
+                            error,
+                        ));
+                    }
                     // No proxy-level `record_failure` here: the pool owns
                     // health accounting for both call paths. For a
                     // `CapabilityCallError::Mcp` it recorded SUCCESS (a valid
@@ -1051,6 +1130,16 @@ impl LabMcpServer {
                         return Ok(result.into());
                     }
                     Err(failure) => {
+                        if let Some(error) = upstream_protocol_error_passthrough(&failure) {
+                            return Err(self.passthrough_upstream_tool_error(
+                                service,
+                                &upstream_name,
+                                true,
+                                start,
+                                context,
+                                error,
+                            ));
+                        }
                         let elapsed_ms = start.elapsed().as_millis();
                         let (envelope, kind) = upstream_call_failure_envelope(
                             service,
@@ -1379,6 +1468,55 @@ mod tests {
             }
         }
 
+        /// Upstream whose every tool call fails with one fixed JSON-RPC error.
+        struct FixedErrorServer {
+            error: ErrorData,
+            calls: Arc<std::sync::atomic::AtomicUsize>,
+        }
+        impl ServerHandler for FixedErrorServer {
+            fn get_info(&self) -> ServerConfig {
+                ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
+            }
+
+            async fn call_tool(
+                &self,
+                _: CallToolRequestParams,
+                _: rmcp::service::RequestContext<RoleServer>,
+            ) -> Result<CallToolResponse, ErrorData> {
+                self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                Err(self.error.clone())
+            }
+        }
+
+        fn fixed_error_server(
+            error: ErrorData,
+        ) -> (FixedErrorServer, Arc<std::sync::atomic::AtomicUsize>) {
+            let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            (
+                FixedErrorServer {
+                    error,
+                    calls: Arc::clone(&calls),
+                },
+                calls,
+            )
+        }
+
+        /// Upstream whose tool completes with a fixed `isError: true` result.
+        struct IsErrorServer(CallToolResult);
+        impl ServerHandler for IsErrorServer {
+            fn get_info(&self) -> ServerConfig {
+                ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
+            }
+
+            async fn call_tool(
+                &self,
+                _: CallToolRequestParams,
+                _: rmcp::service::RequestContext<RoleServer>,
+            ) -> Result<CallToolResponse, ErrorData> {
+                Ok(CallToolResponse::Complete(self.0.clone()))
+            }
+        }
+
         /// Upstream that records the actual request metadata received after the
         /// gateway has applied its child trace context.
         struct TraceRecordingServer {
@@ -1657,6 +1795,18 @@ mod tests {
             request: CallToolRequestParams,
             destructive: bool,
         ) -> CallToolResponse {
+            call_through_proxy_result(server, request, destructive)
+                .await
+                .expect("proxy tail returns a result envelope")
+        }
+
+        /// The proxy tail's raw outcome, including a passed-through
+        /// JSON-RPC error.
+        async fn call_through_proxy_result(
+            server: LabMcpServer,
+            request: CallToolRequestParams,
+            destructive: bool,
+        ) -> Result<CallToolResponse, ErrorData> {
             let resolved = PreResolvedUpstreamTool {
                 upstream_name: UPSTREAM_NAME.to_string(),
                 tool: UpstreamTool {
@@ -1689,7 +1839,6 @@ mod tests {
                     &context,
                 )
                 .await
-                .expect("proxy tail returns a result envelope")
         }
 
         /// Drive the real upstream-proxy tail and return the completed error
@@ -1758,26 +1907,27 @@ mod tests {
             );
         }
 
-        /// (a) A valid MCP application error through the proxy must leave the
-        /// upstream routable with no last-error — the pool recorded SUCCESS
-        /// and the proxy must not record a failure on top (no false
-        /// disconnect). The envelope carries the structured `invalid_param`
-        /// kind instead of a generic `upstream_error`.
+        /// (a) A valid MCP application error through the proxy is returned to
+        /// the client as the same JSON-RPC error, and leaves the upstream
+        /// routable with no last-error — the pool recorded SUCCESS and the
+        /// proxy must not record a failure on top (no false disconnect).
         #[tokio::test]
         async fn proxy_mcp_app_error_leaves_upstream_health_untouched() {
             let pool =
                 pool_with_upstream(in_process_connection(McpRejectingServer).await, None).await;
             let server = proxy_test_server(Arc::clone(&pool)).await;
 
-            let envelope = call_through_proxy(server).await;
+            let error =
+                call_through_proxy_result(server, CallToolRequestParams::new(TOOL_NAME), false)
+                    .await
+                    .expect_err("upstream JSON-RPC error passes through");
 
-            assert_eq!(envelope["error"]["kind"], "invalid_param");
-            assert!(
-                envelope["error"]["cause"]
-                    .as_str()
-                    .expect("cause preserved")
-                    .contains("unknown field `since`")
+            assert_eq!(error.code, rmcp::model::ErrorCode::INVALID_PARAMS);
+            assert_eq!(
+                error.message,
+                "unknown field `since`, expected project, tool, limit"
             );
+            assert_eq!(error.data, None);
             assert_eq!(
                 pool.upstream_tool_last_error(UPSTREAM_NAME).await,
                 None,
@@ -1790,6 +1940,143 @@ mod tests {
                 ),
                 "valid MCP error response must leave the upstream Healthy"
             );
+        }
+
+        /// (a) Codes a client acts on survive the proxy exactly: `-32042`
+        /// keeps its consent URL in `data` byte for byte (no redaction or
+        /// truncation), and `-32021` keeps its capability list.
+        #[tokio::test]
+        async fn proxy_passes_actionable_upstream_errors_through_unchanged() {
+            for upstream_error in [
+                ErrorData::new(
+                    rmcp::model::ErrorCode(-32_042),
+                    "This request requires more information.",
+                    Some(json!({
+                        "elicitations": [{
+                            "mode": "url",
+                            "elicitationId": "e-1",
+                            "url": "https://idp.example.com/consent?state=abc&token=sk-live-123",
+                            "message": "Authorize access"
+                        }]
+                    })),
+                ),
+                ErrorData::new(
+                    rmcp::model::ErrorCode(-32_021),
+                    "Missing required client capability",
+                    Some(json!({"requiredCapabilities": {"sampling": {}}})),
+                ),
+            ] {
+                let (upstream, _) = fixed_error_server(upstream_error.clone());
+                let pool = pool_with_upstream(in_process_connection(upstream).await, None).await;
+                let server = proxy_test_server(Arc::clone(&pool)).await;
+                let error =
+                    call_through_proxy_result(server, CallToolRequestParams::new(TOOL_NAME), false)
+                        .await
+                        .expect_err("upstream JSON-RPC error passes through");
+                assert_eq!(error, upstream_error);
+                assert!(matches!(
+                    pool.upstream_tool_health(UPSTREAM_NAME).await,
+                    Some(UpstreamHealth::Healthy)
+                ));
+            }
+        }
+
+        /// (a) `-32020` reaches the client only after the pool's single
+        /// header-refresh retry also failed; it then passes through unchanged.
+        #[tokio::test]
+        async fn proxy_passes_header_mismatch_through_after_the_single_retry() {
+            let upstream_error = ErrorData::header_mismatch(
+                "Mcp-Name header does not match params.name",
+                Some(json!({"header": "Mcp-Name"})),
+            );
+            let (upstream, calls) = fixed_error_server(upstream_error.clone());
+            let pool = pool_with_upstream(in_process_connection(upstream).await, None).await;
+            let server = proxy_test_server(pool).await;
+            let error =
+                call_through_proxy_result(server, CallToolRequestParams::new(TOOL_NAME), false)
+                    .await
+                    .expect_err("header mismatch passes through after the retry");
+            assert_eq!(error, upstream_error);
+            assert_eq!(
+                calls.load(std::sync::atomic::Ordering::SeqCst),
+                2,
+                "exactly one retry after the first mismatch"
+            );
+        }
+
+        /// (a) `-32022` concerns the version Labby negotiated with the
+        /// upstream, not the client's session, so it stays Labby's own error
+        /// envelope rather than asking the client to renegotiate.
+        #[tokio::test]
+        async fn proxy_keeps_upstream_unsupported_version_as_labby_error() {
+            let (upstream, _) = fixed_error_server(ErrorData::new(
+                rmcp::model::ErrorCode::UNSUPPORTED_PROTOCOL_VERSION,
+                "Unsupported protocol version",
+                Some(json!({"supported": ["2026-07-28"], "requested": "2025-11-25"})),
+            ));
+            let pool = pool_with_upstream(in_process_connection(upstream).await, None).await;
+            let server = proxy_test_server(pool).await;
+            let envelope = call_through_proxy(server).await;
+            assert_eq!(envelope["error"]["kind"], "upstream_error", "{envelope}");
+            assert!(
+                envelope["error"]["cause"]
+                    .as_str()
+                    .is_some_and(|cause| cause.contains("-32022")),
+                "{envelope}"
+            );
+        }
+
+        /// (b) An upstream `isError: true` result comes back with `content`,
+        /// `structuredContent` and `_meta` unchanged; Labby adds only its own
+        /// namespaced `_meta` key.
+        #[tokio::test]
+        async fn proxy_returns_upstream_is_error_result_byte_identical() {
+            let mut upstream_result = CallToolResult::error(vec![
+                ContentBlock::text("quota exceeded for project p-1"),
+                ContentBlock::text("{\"retry_after\": 30}"),
+            ]);
+            upstream_result.structured_content = Some(json!({
+                "error": {"code": "quota", "retry_after": 30},
+                "falsy": false
+            }));
+            let mut meta = rmcp::model::MetaObject::default();
+            meta.0.insert("vendor.trace".to_string(), json!("t-9"));
+            upstream_result.meta = Some(meta);
+
+            let pool = pool_with_upstream(
+                in_process_connection(IsErrorServer(upstream_result.clone())).await,
+                None,
+            )
+            .await;
+            let server = proxy_test_server(pool).await;
+            let response =
+                call_through_proxy_response(server, CallToolRequestParams::new(TOOL_NAME)).await;
+            let CallToolResponse::Complete(result) = response else {
+                panic!("expected a completed result from the proxy tail");
+            };
+
+            assert_eq!(result.is_error, Some(true));
+            assert_eq!(
+                serde_json::to_vec(&result.content).unwrap(),
+                serde_json::to_vec(&upstream_result.content).unwrap()
+            );
+            assert_eq!(
+                serde_json::to_vec(&result.structured_content).unwrap(),
+                serde_json::to_vec(&upstream_result.structured_content).unwrap()
+            );
+            let meta = result.meta.expect("meta kept");
+            assert_eq!(meta.0.get("vendor.trace"), Some(&json!("t-9")));
+            let added: Vec<&String> = meta
+                .0
+                .keys()
+                .filter(|key| key.as_str() != "vendor.trace")
+                .collect();
+            assert_eq!(
+                added,
+                vec![labby_gateway::upstream::tool_error::LABBY_ERROR_META_KEY],
+                "Labby adds only its namespaced key"
+            );
+            assert!(added[0].starts_with("ai.dinglebear.labby/"));
         }
 
         #[tokio::test]

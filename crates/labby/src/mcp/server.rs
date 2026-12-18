@@ -1440,7 +1440,7 @@ impl ServerHandler for LabMcpServer {
         #[cfg(feature = "gateway")]
         if let Some(pool) = self.current_upstream_pool().await {
             let result = pool
-                .get_task_routed_with_context(
+                .get_task_routed_typed(
                     request,
                     self.request_subject(&context),
                     &self.route_scope.task_authorization(),
@@ -1453,7 +1453,7 @@ impl ServerHandler for LabMcpServer {
                     },
                 )
                 .await
-                .map_err(labby_gateway::upstream::pool::task_protocol_error)?;
+                .map_err(labby_gateway::upstream::pool::task_route_protocol_error)?;
             return Ok(provenance::stamp_get_task_result(result));
         }
         Err(ErrorData::invalid_params("task not found", None))
@@ -1483,7 +1483,7 @@ impl ServerHandler for LabMcpServer {
         #[cfg(feature = "gateway")]
         if let Some(pool) = self.current_upstream_pool().await {
             return pool
-                .update_task_routed_with_context(
+                .update_task_routed_typed(
                     request,
                     self.request_subject(&context),
                     &self.route_scope.task_authorization(),
@@ -1497,7 +1497,7 @@ impl ServerHandler for LabMcpServer {
                     },
                 )
                 .await
-                .map_err(labby_gateway::upstream::pool::task_protocol_error);
+                .map_err(labby_gateway::upstream::pool::task_route_protocol_error);
         }
         Err(ErrorData::invalid_params("task not found", None))
     }
@@ -1520,7 +1520,7 @@ impl ServerHandler for LabMcpServer {
         #[cfg(feature = "gateway")]
         if let Some(pool) = self.current_upstream_pool().await {
             return pool
-                .cancel_task_routed_with_context(
+                .cancel_task_routed_typed(
                     request,
                     self.request_subject(&context),
                     &self.route_scope.task_authorization(),
@@ -1534,7 +1534,7 @@ impl ServerHandler for LabMcpServer {
                     },
                 )
                 .await
-                .map_err(labby_gateway::upstream::pool::task_protocol_error);
+                .map_err(labby_gateway::upstream::pool::task_route_protocol_error);
         }
         Err(ErrorData::invalid_params("task not found", None))
     }

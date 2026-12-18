@@ -78,6 +78,8 @@ pub(crate) mod tool_tasks;
 pub(crate) mod trace_context;
 #[cfg(feature = "gateway")]
 pub mod upstream;
+#[cfg(all(test, feature = "gateway"))]
+mod upstream_error_passthrough_tests;
 
 #[allow(unused_imports)]
 pub use envelope::{ToolEnvelope, ToolError};

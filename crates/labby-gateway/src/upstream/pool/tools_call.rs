@@ -73,10 +73,13 @@ pub(super) fn hidden_tool_call_error(
 ) -> CapabilityCallError {
     let message = hidden_tool_error(config, tool_name);
     CapabilityCallError::Mcp {
+        // Marked as Labby's own so the MCP proxy keeps Labby's envelope for
+        // this exposure denial instead of passing it through as an upstream
+        // JSON-RPC error.
         data: Box::new(rmcp::model::ErrorData::new(
             rmcp::model::ErrorCode::METHOD_NOT_FOUND,
             message.clone(),
-            None,
+            Some(crate::upstream::tool_error::labby_originated_error_data()),
         )),
         message: message.clone(),
     }

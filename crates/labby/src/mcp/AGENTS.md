@@ -90,6 +90,8 @@ Keep action routing, catalog metadata, parameter validation, and client resoluti
 
 `ToolError` is defined in `labby-runtime/src/error.rs` and re-exported through product dispatch and `envelope.rs`. Preserve its structured fields across MCP/API/CLI. The abbreviated core fields below are examples, not complete current wire payloads: real errors also carry the agent-error version, origin, recovery, and side-effect metadata, with the appropriate adapter envelope.
 
+These envelopes are for Labby's own failures. A proxied upstream's JSON-RPC error goes back with the same code, message and data, and its `isError` result keeps `content`, `structuredContent` and `_meta` unchanged (Labby adds only Labby-namespaced keys); see `docs/dev/ERRORS.md` ("Proxied Upstream Errors") and `upstream::upstream_rpc_error`.
+
 ```jsonc
 { "kind": "missing_param", "message": "missing required parameter `query`", "param": "query" }
 { "kind": "unknown_action", "message": "...", "valid": ["movie.list", ...], "hint": null }

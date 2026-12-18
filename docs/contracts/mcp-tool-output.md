@@ -128,10 +128,12 @@ The decision to exclude errors nonetheless stands, for two reasons:
 
 1. Widening a tool's schema to also cover errors was explicitly rejected upstream as violating
    settled semantics ([cyanheads/mcp-ts-core#241](https://github.com/cyanheads/mcp-ts-core/issues/241)).
-2. **Repo-local, decisive:** `enrich_completed_tool_error_result`
-   (`crates/labby-gateway/src/upstream/tool_error.rs`, from `3e5ab3df`) rewraps error
-   `structuredContent` into `{"error": <contract>, "upstream_structured_content": <original>}`
-   — a published, schema-locked contract. One schema cannot describe both.
+2. **Repo-local, decisive:** error results carry their own payloads — Labby's
+   `{ "ok": false, … }` envelope for its own failures, and an upstream's
+   `isError` `structuredContent` relayed unchanged by
+   `enrich_completed_tool_error_result`
+   (`crates/labby-gateway/src/upstream/tool_error.rs`). Neither is the success shape, and
+   one schema cannot describe both.
 
 ### C3.3 Conformance obligation
 

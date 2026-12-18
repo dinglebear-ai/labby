@@ -742,7 +742,10 @@ impl LabMcpServer {
                 Some(Err(message)) => {
                     let elapsed_ms = start.elapsed().as_millis();
                     let (kind, summary) = classify_prompt_fetch_failure(&message);
+                    // The upstream's own JSON-RPC error goes back unchanged.
+                    let passthrough = crate::mcp::upstream::upstream_rpc_error(&message);
                     let level = match kind {
+                        _ if passthrough.is_some() => LoggingLevel::Warning,
                         "cancelled" | "response_too_large" => LoggingLevel::Warning,
                         _ => LoggingLevel::Error,
                     };
@@ -767,16 +770,20 @@ impl LabMcpServer {
                             kind: kind.into(),
                         },
                     );
-                    let error_context =
-                        prompt_error_context(&prompt_name, Some(&upstream_name), Some(summary));
-                    Err(internal_agent_error(
-                        kind,
-                        format!(
-                            "Upstream `{upstream_name}` failed while fetching prompt `{prompt_name}`."
-                        ),
-                        None,
-                        &error_context,
-                    ))
+                    if let Some(upstream) = passthrough {
+                        Err(upstream)
+                    } else {
+                        let error_context =
+                            prompt_error_context(&prompt_name, Some(&upstream_name), Some(summary));
+                        Err(internal_agent_error(
+                            kind,
+                            format!(
+                                "Upstream `{upstream_name}` failed while fetching prompt `{prompt_name}`."
+                            ),
+                            None,
+                            &error_context,
+                        ))
+                    }
                 }
                 None => {
                     let elapsed_ms = start.elapsed().as_millis();
@@ -904,7 +911,10 @@ impl LabMcpServer {
                     Err(message) => {
                         let elapsed_ms = start.elapsed().as_millis();
                         let (kind, summary) = classify_prompt_fetch_failure(&message);
+                        // The upstream's own JSON-RPC error goes back unchanged.
+                        let passthrough = crate::mcp::upstream::upstream_rpc_error(&message);
                         let level = match kind {
+                            _ if passthrough.is_some() => LoggingLevel::Warning,
                             "cancelled" | "response_too_large" => LoggingLevel::Warning,
                             _ => LoggingLevel::Error,
                         };
@@ -929,6 +939,9 @@ impl LabMcpServer {
                                 kind: kind.into(),
                             },
                         );
+                        if let Some(upstream) = passthrough {
+                            return Err(upstream);
+                        }
                         let error_context =
                             prompt_error_context(&prompt_name, Some(&config.name), Some(summary));
                         Err(invalid_params_agent_error(
