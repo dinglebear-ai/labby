@@ -1,7 +1,7 @@
 ---
 title: "MCP Surface"
 created: "2026-07-30"
-updated: "2026-11-13"
+updated: "2026-12-18"
 ---
 
 # MCP Surface
@@ -378,34 +378,81 @@ They are rejected before string coercion or rendering, not substituted with
 
 ## Resource Subscriptions
 
-Labby serves resource subscriptions through `subscriptions/listen` only. The
-deprecated `resources/subscribe` / `resources/unsubscribe` RPC pair is **not
-offered**, and the capability is not advertised to sessions that would have to
-use it.
+Modern (2026-07-28) sessions subscribe through `subscriptions/listen`. A legacy
+(`initialize`) session can only hear about changes on the session itself, so
+what it is offered depends on whether its transport keeps the session open:
 
-MCP advertises one `resources.subscribe` flag for both mechanisms, so the
-boundary is drawn per session rather than by clearing the flag outright:
+| Session | Transport | `listChanged` (tools, prompts, resources) | `resources.subscribe` | Mechanism |
+|---|---|---|---|---|
+| Modern (2026-07-28) | any | yes | yes | `subscriptions/listen` |
+| Legacy | standalone stdio (`labby mcp` with no live daemon) | yes | yes | `notifications/*/list_changed` and `resources/subscribe` / `resources/unsubscribe` / `notifications/resources/updated` on the session |
+| Legacy | stdio bridge (`labby mcp` with a live `labby serve` daemon) | yes, where the daemon advertises it | **no** | list changes relayed from the daemon's `subscriptions/listen` |
+| Legacy | stateless HTTP, and Labby's internal in-process peers | **no** | **no** | none |
 
-| Session | Lifecycle | `resources.subscribe` advertised | Usable mechanism |
-|---|---|---|---|
-| Modern (2026-07-28) | `discover` | yes | `subscriptions/listen` |
-| Legacy (pre-2026-07-28) | `initialize` | **no** | none |
+A persistent legacy session is registered for change delivery at
+`notifications/initialized` and removed when its transport closes. It shares the
+modern subscribers' fan-out: the same coalescing, the same per-caller tool
+contract comparison (a `tools/list_changed` is sent only when the caller's
+visible tool contract moved), and the same route isolation (an upstream-scoped
+resource or prompt change reaches only sessions whose route exposes that
+upstream). `resources/subscribe` accepts only a URI an upstream subscription
+covers; `notifications/resources/updated` is sent only for URIs the session
+subscribed to and only while subscribed.
 
-Clearing the flag globally would break modern subscriptions — rmcp intersects a
-client's requested `SubscriptionFilter` against the advertised capability — and
-would also break the gateway's own upstream subscription negotiation. The
-capability is therefore withheld in the legacy `initialize` adapter only.
-
-A legacy session could not use either mechanism regardless: Labby implements no
-`resources/subscribe` handler, and rmcp gates `subscriptions/listen` to modern
-sessions. Advertising the flag to those sessions promised something that could
-not work.
-
-Delivering subscriptions to legacy clients over HTTP would additionally require
-serving the 2025-06-18 transport era — the standalone `GET`/SSE stream and its
-session management — which the 2026-07-28 transport replaced with
-request-scoped streams. That is a transport-layer decision, not a subscription
+Hosted HTTP MCP is stateless (`NeverSessionManager`): there is no
+`Mcp-Session-Id`, no standalone `GET`/SSE stream, and rmcp ignores client
+notifications, so nothing can be pushed to a legacy HTTP client. Every push
+capability is therefore withheld from that `initialize` response instead of
+being promised. Delivering it would require serving the 2025-06-18 transport
+era's session management, which is a transport decision, not a subscription
 one.
+
+The stdio bridge withholds `resources.subscribe` because it has no legacy
+subscribe relay. Its list-change relay stops if the daemon's listen stream
+ends; the session then hears nothing further until it reconnects.
+
+## Legacy Sessions And Client Input
+
+A legacy session does not understand an MRTR `input_required` result. When
+`tools/call`, `prompts/get` or `resources/read` produces one for such a session
+(from a proxied upstream, or from one of Labby's own destructive-action
+confirmations), Labby plays the MRTR client role for it. Standalone stdio and
+the stdio bridge both do this; the bridge does it against the daemon's
+`input_required`.
+
+1. Each `inputRequests` entry becomes the matching legacy request on the
+   session: `elicitation/create`, `sampling/createMessage` or `roots/list`.
+   The client's answers are collected under the keys the server issued.
+2. The original request is retried with `inputResponses` and the server's
+   `requestState`, unchanged, for at most 10 rounds
+   (`DEFAULT_MRTR_MAX_ROUNDS`). Past that the call fails with
+   `confirmation_required`.
+
+Labby never answers any of these requests itself. The capabilities the session
+declared at `initialize` (elicitation, sampling, roots) are advertised on each
+of its requests as `_meta` `clientCapabilities`, so a relayed upstream and
+Labby's own confirmation gate see what the client can answer.
+
+A legacy request is sent only when the client declared the matching capability
+(`elicitation.form`, `elicitation.url`, `sampling`, `sampling.tools`, `roots`).
+Every request in a round is checked before any is sent, so the user never sees
+a prompt for a call that cannot complete. A missing capability fails the call
+with JSON-RPC `-32021` (`MissingRequiredClientCapability`), `kind =
+"input_required_unsupported"` and `required_capability` naming what the client
+must declare. Stateless HTTP cannot carry a server-to-client request at all,
+and rmcp gives its requests no declared capabilities, so a legacy HTTP call
+that needs input always takes this error path.
+
+Each legacy request is bounded by the pool's `relay_timeout`
+(`upstream_relay_timeout_ms`, default 5 minutes; the same default without a
+gateway) and fails with `input_timeout` when it expires. A client cancellation
+of the original call cancels the outstanding legacy request and fails the call
+with `cancelled`; the original request is not retried. A client that answers
+with a JSON-RPC error has that error returned unchanged.
+
+Not covered: Code Mode's nested upstream input (`codemode` runs) still requires
+a 2026-07-28 caller, and fails with `input_required_unsupported` for legacy
+sessions.
 
 ## Supported Product Boundary
 

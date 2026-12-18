@@ -1,7 +1,7 @@
 ---
 title: "MCP 2026-07-28 Conformance"
 created: "2026-07-30"
-updated: "2026-10-24"
+updated: "2026-12-18"
 ---
 
 # MCP 2026-07-28 Conformance
@@ -151,9 +151,9 @@ unroutable.
 | SEP-2243 headers | rmcp validates method/name headers before dispatch; Labby's HTTP and Unix adapters defensively replace stale method/name mirrors at the wire boundary | HTTP method/name header tests plus Unix adapter/wire tests |
 | Request envelopes | Metadata, input responses, request state, cancellation, and progress association survive proxy routes | request-envelope tests and relay module |
 | Cache hints | Dynamic Labby lists/reads emit `ttlMs: 0` with private scope; immutable embedded contracts use 60 seconds, private scope | tool, prompt, resource, and server serialization tests |
-| MRTR | Tool, prompt, and resource intermediate results remain first-class | relay tests and multi-hop driver |
+| MRTR | Tool, prompt, and resource intermediate results remain first-class; legacy sessions get them as legacy server-to-client requests, gated on declared capabilities | relay tests, multi-hop driver, and `mcp/legacy_input_tests.rs` |
 | Tasks | Native Agent Tasks and upstream tasks use distinct durable handles; Code Mode tool tasks (`labby:tooltask:`) are a third, process-scoped, non-durable kind; current owner/route authorization on get/cancel; native result access remains creator-only; retained upstream relay still required | task routing, durable-store, registration-race, and relay task-status regressions |
-| Subscriptions | Labby consumes upstream listen streams and forwards subscribed list/resource notifications | upstream subscription and peer fanout tests |
+| Subscriptions | Labby consumes upstream listen streams and forwards subscribed list/resource notifications, to modern listeners and to persistent legacy sessions | upstream subscription, peer fanout, and legacy session tests |
 | Resource subscriptions | Labby acknowledges only exact URIs an upstream accepted | subscription filter tests |
 | Progress and cancellation | Request IDs and progress tokens are translated per relay connection; cancellation targets the actual upstream request | relay connector/route tests plus the multi-hop driver |
 | Provenance | Ordinary results identify Labby and preserve distinct upstream server identity under `ai.dinglebear.labby/upstreamServerInfo` | provenance unit test and multi-hop driver |
@@ -166,6 +166,17 @@ Labby's internal contract is stateless `2026-07-28` discovery. A legacy
 `initialize` request is accepted as an edge adapter for existing hosts: Labby
 records the peer information and returns the negotiated legacy version without
 changing internal request handling or creating a resumable session.
+
+A legacy session on a persistent transport (standalone stdio, the stdio bridge)
+receives `notifications/*/list_changed` through the same fan-out as modern
+subscribers, and standalone stdio also serves `resources/subscribe`. Stateless
+HTTP withholds every push capability from legacy sessions. A legacy session
+that hits MRTR `input_required` is answered through `elicitation/create`,
+`sampling/createMessage` or `roots/list` on the session and the request is
+retried with `inputResponses` and `requestState`; without the declared
+capability the call fails with `-32021`. See
+[Resource Subscriptions](./MCP.md#resource-subscriptions) and
+[Legacy Sessions And Client Input](./MCP.md#legacy-sessions-and-client-input).
 
 ### MRTR and tasks
 

@@ -1,7 +1,7 @@
 ---
 title: "Error Contract"
 created: "2026-07-30"
-updated: "2026-11-26"
+updated: "2026-12-18"
 ---
 
 # Error Contract
@@ -60,7 +60,9 @@ Consumers must treat unknown kinds as opaque and fall back on `recovery` and
 - `ambiguous_tool`: an upstream tool name requires qualification.
 - `confirmation_required`: one of Labby's own destructive actions lacks
   explicit confirmation (for example a client without form elicitation), or an
-  upstream kept returning `input_required` past Labby's input-round cap. Labby
+  upstream kept returning `input_required` past Labby's input-round cap
+  (including the 10-round cap when Labby answers `input_required` on a legacy
+  session's behalf). Labby
   never returns it for its own confirmation of a proxied upstream tool; it does
   not confirm those.
 - `conflict`: the requested identifier already exists.
@@ -102,6 +104,15 @@ Supported code may emit additional stable kinds, including:
 - MCP policy and dispatch: `route_scope_denied` when the loadout forbids the operation,
   `app_disabled` for reads of disabled owned apps, `feature_not_compiled` when the build
   lacks the requested feature, and `tool_error` for completed tool failures without a more specific kind;
+- MCP client input: `input_required_unsupported` when a call needs client
+  input the caller cannot give. For a legacy (`initialize`) session it is
+  JSON-RPC `-32021` (`MissingRequiredClientCapability`) with
+  `required_capability` (`elicitation.form`, `elicitation.url`, `sampling`,
+  `sampling.tools`, or `roots`); legacy stateless HTTP always gets it, since no
+  server-to-client request can reach that client. `input_timeout` when the
+  client did not answer a forwarded input request within the relay timeout.
+  Both recover with `confirm`; see
+  [Legacy Sessions And Client Input](../surfaces/MCP.md#legacy-sessions-and-client-input);
 - relay/bridge: `bridge_transport_error` (the stdio bridge could not reach the
   canonical daemon), `relay_invalid_target`, `relay_forwarder_init_failed`;
 - validation/security: `validation_failed`, `invalid_hint`, `ssrf_blocked`,

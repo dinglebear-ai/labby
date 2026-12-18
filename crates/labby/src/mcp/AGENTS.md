@@ -154,7 +154,8 @@ canonical action, normalized params, authenticated caller, transport/session,
 route, and action-catalog security metadata. Do not replace it with a custom
 parameter, header, or client-asserted confirmation token.
 
-A client without form elicitation receives `confirmation_required` before destructive dispatch. Declined or invalid retries also fail closed. An action-specific payload requirement such as `gateway.oauth.google_revoke`’s `confirm=true` still applies after MCP confirmation.
+A legacy (`initialize`) session is the one place Labby sends an in-flight
+`elicitation/create`: see "Legacy sessions" below. A client without form elicitation receives `confirmation_required` before destructive dispatch. Declined or invalid retries also fail closed. An action-specific payload requirement such as `gateway.oauth.google_revoke`’s `confirm=true` still applies after MCP confirmation.
 
 ## Upstream MRTR forwarding
 
@@ -174,6 +175,26 @@ progress, and cancellation; it never fulfills client input inside Labby.
 Relay connections are cached per `(upstream, session_id, subject, capability_fingerprint)`; capability generations may coexist while requests remain in flight. `session_id`
 is minted per `LabMcpServer`. A persistent stdio server can reuse a matching connection across calls. Stateless HTTP constructs a fresh server per request, giving each request a distinct relay session ID. The OAuth subject also participates in the cache key.
 Use the current request capability snapshot, including an honest empty snapshot when metadata is absent; never borrow capability history from an earlier request.
+
+**Legacy sessions.** rmcp refuses to send `input_required` to a pre-2026-07-28
+session. `mcp/legacy_input.rs` downgrades it instead, in
+`LabMcpServer::{call_tool,get_prompt,read_resource}` and the stdio bridge:
+each `inputRequests` entry is sent to the session as `elicitation/create`,
+`sampling/createMessage` or `roots/list`, and the request is retried with the
+answers (keyed as issued) and the server's `requestState`, up to
+`DEFAULT_MRTR_MAX_ROUNDS`. It sends a legacy request only when the session
+declared the capability at `initialize`; otherwise the call fails with
+`-32021` and `input_required_unsupported`. The declared capabilities are also
+written into each request's `_meta` `clientCapabilities` (only when absent), so
+the relay and Labby's own confirmation gate see them. Keep that driver the only
+place a legacy session is asked for input, and never answer a request inside
+Labby.
+
+Legacy change notices go through the same `PeerRegistry`: a persistent legacy
+session (`transport_label == "stdio"`) registers a `NotificationTarget::LegacyPeer`
+at `on_initialized`, removed when its transport closes. Stateless HTTP cannot
+push, so `withhold_legacy_unusable_capabilities` clears every push capability
+for it. Do not advertise a legacy push capability a transport cannot deliver.
 
 **Deadline and cancellation.** A relayed request can block on a *human*
 answering forwarded elicitation, so `call_tool`, `get_prompt`, and

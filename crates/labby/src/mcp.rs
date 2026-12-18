@@ -35,6 +35,9 @@ pub mod handlers_resources;
 pub mod handlers_tools;
 #[cfg(feature = "gateway")]
 pub mod in_process_peer;
+pub(crate) mod legacy_input;
+#[cfg(test)]
+mod legacy_input_tests;
 pub mod logging;
 pub mod meta;
 pub(crate) mod native_metadata;

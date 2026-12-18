@@ -267,6 +267,10 @@ impl BridgeServerHandler {
         if let Some(client_info) = context.client_info() {
             meta.set_client_info(client_info);
         }
+        // Likewise the input capabilities a legacy client declared once at
+        // initialize, so the daemon may ask for input the bridge can then
+        // downgrade into legacy requests on this session.
+        super::legacy_input::advertise_declared_capabilities(&mut meta, context);
         let options = PeerRequestOptions::no_options().with_meta(meta);
         let downstream_token = context.meta.get_progress_token();
         let mut updates = self.client.progress.subscribe();
@@ -309,6 +313,118 @@ impl BridgeServerHandler {
     }
 }
 
+impl BridgeServerHandler {
+    /// Forward an MRTR-capable request and, for a legacy downstream session,
+    /// answer any `input_required` on that session and retry (see
+    /// `legacy_input`). The daemon's `requestState` is echoed verbatim.
+    async fn forward_with_legacy_input<P: Clone>(
+        &self,
+        params: P,
+        build: fn(P) -> ClientRequest,
+        set_input: fn(&mut P, rmcp::model::InputResponses, Option<String>),
+        context: &RequestContext<RoleServer>,
+        action: &str,
+    ) -> Result<ServerResult, ErrorData> {
+        let first = self
+            .forward_request(build(params.clone()), context, action)
+            .await?;
+        super::legacy_input::drive_legacy_input_rounds(
+            context,
+            super::legacy_input::DEFAULT_LEGACY_INPUT_TIMEOUT,
+            action,
+            first,
+            |responses, state| {
+                let mut retry = params.clone();
+                set_input(&mut retry, responses, state);
+                self.forward_request(build(retry), context, action)
+            },
+        )
+        .await
+    }
+
+    /// Relay the daemon's catalog notifications to a legacy downstream
+    /// session, which cannot open `subscriptions/listen` itself.
+    ///
+    /// The bridge opens one modern subscription to the daemon on the
+    /// session's behalf. The daemon filters it against the bridge
+    /// connection's own caller, route and subject, exactly as it filters any
+    /// subscription, so the session hears only about changes it can see.
+    fn spawn_legacy_change_relay(&self, downstream: Peer<RoleServer>) {
+        let advertised = self.get_info().capabilities;
+        let tools = advertised.tools.as_ref().and_then(|c| c.list_changed) == Some(true);
+        let prompts = advertised.prompts.as_ref().and_then(|c| c.list_changed) == Some(true);
+        let resources = advertised.resources.as_ref().and_then(|c| c.list_changed) == Some(true);
+        if !(tools || prompts || resources) {
+            return;
+        }
+        let mut filter = SubscriptionFilter::builder();
+        if tools {
+            filter = filter.tools_list_changed();
+        }
+        if prompts {
+            filter = filter.prompts_list_changed();
+        }
+        if resources {
+            filter = filter.resources_list_changed();
+        }
+        let filter = filter.build();
+        let upstream = self.peer.clone();
+        tokio::spawn(async move {
+            let mut stream = match upstream.listen(filter).await {
+                Ok(stream) => stream,
+                Err(error) => {
+                    tracing::warn!(
+                        surface = "mcp",
+                        service = "labby",
+                        action = "bridge.subscriptions.legacy_relay",
+                        subsystem = "mcp_bridge",
+                        error = %error,
+                        "could not subscribe to daemon catalog changes for a legacy session"
+                    );
+                    return;
+                }
+            };
+            // rmcp has no session-end hook; stop once the downstream closes.
+            let mut closed_poll = tokio::time::interval(std::time::Duration::from_secs(2));
+            loop {
+                tokio::select! {
+                    _ = closed_poll.tick() => {
+                        if downstream.is_transport_closed() {
+                            drop(stream.cancel().await);
+                            return;
+                        }
+                    }
+                    notification = stream.next() => {
+                        let delivered = match notification {
+                            Ok(Some(ServerNotification::ToolListChangedNotification(_))) => {
+                                downstream.notify_tool_list_changed().await
+                            }
+                            Ok(Some(ServerNotification::PromptListChangedNotification(_))) => {
+                                downstream.notify_prompt_list_changed().await
+                            }
+                            Ok(Some(ServerNotification::ResourceListChangedNotification(_))) => {
+                                downstream.notify_resource_list_changed().await
+                            }
+                            Ok(Some(_)) => Ok(()),
+                            Ok(None) | Err(_) => return,
+                        };
+                        if delivered.is_err() {
+                            drop(stream.cancel().await);
+                            return;
+                        }
+                    }
+                }
+            }
+        });
+    }
+}
+
+/// A bridge serves stdio (persistent) or the stateless HTTP proxy; only the
+/// latter puts HTTP request parts in the extensions.
+fn bridge_session_is_persistent(extensions: &rmcp::model::Extensions) -> bool {
+    extensions.get::<axum::http::request::Parts>().is_none()
+}
+
 impl ServerHandler for BridgeServerHandler {
     fn supported_protocol_versions(&self) -> Cow<'static, [ProtocolVersion]> {
         if self.stdio_channel.is_some() {
@@ -335,6 +451,17 @@ impl ServerHandler for BridgeServerHandler {
         context.peer.set_peer_info(request.clone());
         let mut info = self.get_info();
         info.protocol_version = request.protocol_version;
+        // A legacy session hears about changes only on the session itself.
+        // `on_initialized` relays list changes on a persistent (stdio) session;
+        // the bridge has no `resources/subscribe` relay, so that flag is
+        // always withheld from legacy sessions.
+        super::server::withhold_legacy_unusable_capabilities(
+            &mut info,
+            bridge_session_is_persistent(&context.extensions),
+        );
+        if let Some(resources) = info.capabilities.resources.as_mut() {
+            resources.subscribe = None;
+        }
         Ok(info)
     }
 
@@ -445,6 +572,13 @@ impl ServerHandler for BridgeServerHandler {
         {
             channel.initialized();
         }
+        if bridge_session_is_persistent(&context.extensions)
+            && context.peer.peer_info().is_some_and(|info| {
+                info.protocol_version.as_str() < ProtocolVersion::V_2026_07_28.as_str()
+            })
+        {
+            self.spawn_legacy_change_relay(context.peer.clone());
+        }
     }
 
     async fn list_tools(
@@ -542,8 +676,13 @@ impl ServerHandler for BridgeServerHandler {
             None
         };
         match self
-            .forward_request(
-                ClientRequest::CallToolRequest(CallToolRequest::new(request)),
+            .forward_with_legacy_input(
+                request,
+                |request| ClientRequest::CallToolRequest(CallToolRequest::new(request)),
+                |request, responses, state| {
+                    request.input_responses = Some(responses);
+                    request.request_state = state;
+                },
                 &context,
                 "call_tool",
             )
@@ -648,8 +787,13 @@ impl ServerHandler for BridgeServerHandler {
         context: RequestContext<RoleServer>,
     ) -> Result<ReadResourceResponse, ErrorData> {
         match self
-            .forward_request(
-                ClientRequest::ReadResourceRequest(ReadResourceRequest::new(request)),
+            .forward_with_legacy_input(
+                request,
+                |request| ClientRequest::ReadResourceRequest(ReadResourceRequest::new(request)),
+                |request, responses, state| {
+                    request.input_responses = Some(responses);
+                    request.request_state = state;
+                },
                 &context,
                 "read_resource",
             )
@@ -690,8 +834,13 @@ impl ServerHandler for BridgeServerHandler {
         context: RequestContext<RoleServer>,
     ) -> Result<GetPromptResponse, ErrorData> {
         match self
-            .forward_request(
-                ClientRequest::GetPromptRequest(GetPromptRequest::new(request)),
+            .forward_with_legacy_input(
+                request,
+                |request| ClientRequest::GetPromptRequest(GetPromptRequest::new(request)),
+                |request, responses, state| {
+                    request.input_responses = Some(responses);
+                    request.request_state = state;
+                },
                 &context,
                 "get_prompt",
             )
