@@ -61,10 +61,10 @@ impl EventCursor {
 /// What to read and how much.
 #[derive(Clone, Debug)]
 pub(crate) struct ReplayRequest {
-    pub cursor: Option<String>,
-    pub max_age_ms: Option<u64>,
-    pub max_events: u32,
-    pub filter: EventFilter,
+    pub(super) cursor: Option<String>,
+    pub(super) max_age_ms: Option<u64>,
+    pub(super) max_events: u32,
+    pub(super) filter: EventFilter,
 }
 
 #[derive(Debug, PartialEq)]
