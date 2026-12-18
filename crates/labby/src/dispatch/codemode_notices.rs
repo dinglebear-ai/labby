@@ -1126,6 +1126,21 @@ fn deliver_at<T>(
     Ok(None)
 }
 
+/// A temporary installation root with no symlink anywhere in its path.
+///
+/// The store opens SQLite with `SQLITE_OPEN_NOFOLLOW`, which refuses a path
+/// that has a symlink in any component. Production roots are canonical, since
+/// the installation resolver canonicalizes them, but on macOS the system
+/// temporary directory sits behind the `/var -> private/var` symlink. A plain
+/// `tempfile::tempdir()` root there makes every open fail with `Unavailable`.
+#[cfg(test)]
+pub(crate) fn test_root() -> tempfile::TempDir {
+    let parent = std::env::temp_dir()
+        .canonicalize()
+        .expect("canonical system temporary directory");
+    tempfile::tempdir_in(parent).expect("temporary installation root")
+}
+
 /// Backoff between attempts of one contended store call: about 1.4 s in total.
 /// `tests/agent_session_messaging.rs` keeps a twin `RETRY_BACKOFF_MS`, because
 /// an integration test crate cannot see `cfg(test)` items.

@@ -27,7 +27,7 @@ fn message(inbox_id: String, source: &str, dedupe: &str) -> PublishNotice {
 
 #[tokio::test]
 async fn atomic_enqueue_and_retry_survive_independent_connections() {
-    let directory = tempfile::tempdir().unwrap();
+    let directory = crate::dispatch::codemode_notices::test_root();
     let publisher = NoticeStore::open_at(directory.path()).unwrap();
     let worker = NoticeStore::open_at(directory.path()).unwrap();
     let who = owner("worker-owner");
@@ -247,7 +247,7 @@ async fn retry_budget_pause_and_generation_fencing() {
 
 #[tokio::test]
 async fn eight_leases_globally_across_store_handles() {
-    let directory = tempfile::tempdir().unwrap();
+    let directory = crate::dispatch::codemode_notices::test_root();
     let first = NoticeStore::open_at(directory.path()).unwrap();
     let second = NoticeStore::open_at(directory.path()).unwrap();
     let now = now_ms();

@@ -309,7 +309,7 @@ async fn mcp_events_through_http_auth_and_signed_delivery() {
     use tokio_util::sync::CancellationToken;
     use tower::ServiceExt as _;
 
-    let directory = tempfile::tempdir().unwrap();
+    let directory = crate::dispatch::codemode_notices::test_root();
     // Production (`cli::serve`) gives the worker the same store handle the
     // HTTP publish path uses: each publish wakes the worker directly and both
     // write through one connection. A second handle misses that wake-up and
@@ -765,7 +765,7 @@ impl WebhookSender for HeldSender {
 
 #[tokio::test]
 async fn unsubscribe_cancels_in_flight_request_and_joins_worker() {
-    let directory = tempfile::tempdir().unwrap();
+    let directory = crate::dispatch::codemode_notices::test_root();
     let publisher = NoticeStore::open_at(directory.path()).unwrap();
     let working = NoticeStore::open_at(directory.path()).unwrap();
     let sender = Arc::new(HeldSender::default());
@@ -854,7 +854,7 @@ async fn unsubscribe_cancels_in_flight_request_and_joins_worker() {
 #[tokio::test]
 async fn receiver_can_ack_before_http_response() {
     use super::super::codemode_notices::{NoticeLevel, NoticeProducer, PublishNotice};
-    let directory = tempfile::tempdir().unwrap();
+    let directory = crate::dispatch::codemode_notices::test_root();
     let publisher = NoticeStore::open_at(directory.path()).unwrap();
     let worker = NoticeStore::open_at(directory.path()).unwrap();
     let recipient = owner("early-ack").recipient;

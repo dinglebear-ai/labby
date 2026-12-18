@@ -242,7 +242,7 @@ async fn message_subscription_filters_typed_references() {
 #[tokio::test]
 async fn late_subscription_commit_keeps_current_authority() {
     for rollback in [false, true] {
-        let root = tempfile::tempdir().unwrap();
+        let root = crate::dispatch::codemode_notices::test_root();
         let store = NoticeStore::open_at(root.path()).unwrap();
         store
             .run_event_settled(move |db| {
@@ -431,7 +431,7 @@ async fn message_session_over_real_http_and_https() {
     const FIRST: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
     const SECOND: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
 
-    let root = tempfile::tempdir().unwrap();
+    let root = crate::dispatch::codemode_notices::test_root();
     let store = NoticeStore::open_at(root.path()).unwrap();
     let (sender, callback, secret, mut received, https) = webhook::tests::receiver(2).await;
     // Production gives Events a clone of the request store (`serve`), so the
