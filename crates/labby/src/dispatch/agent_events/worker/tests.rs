@@ -55,7 +55,7 @@ async fn atomic_enqueue_and_retry_survive_independent_connections() {
     // may commit separately. The fixture trigger retries on contention like
     // the store calls; IF NOT EXISTS keeps a repeat safe.
     retry_contended(|| {
-        worker.run(|db| {
+        worker.run_event_settled(|db| {
             db.execute_batch(
                 "CREATE TRIGGER IF NOT EXISTS reject_enqueue BEFORE INSERT ON agent_event_deliveries
             BEGIN SELECT RAISE(ABORT,'fixture'); END;",
@@ -72,7 +72,7 @@ async fn atomic_enqueue_and_retry_survive_independent_connections() {
         NoticeError::Unavailable
     );
     retry_contended(|| {
-        worker.run(|db| {
+        worker.run_event_settled(|db| {
             db.execute_batch("DROP TRIGGER IF EXISTS reject_enqueue;")?;
             Ok(())
         })
@@ -103,7 +103,7 @@ async fn atomic_enqueue_and_retry_survive_independent_connections() {
 
     let now = now_ms();
     let first = worker
-        .run(move |db| {
+        .run_event_settled(move |db| {
             let claim =
                 claim_next(db, OWNER_KEYS, now)?.expect("independent worker observed publish");
             assert!(begin(db, &claim, now)?);
@@ -124,7 +124,7 @@ async fn atomic_enqueue_and_retry_survive_independent_connections() {
     drop(worker);
     let restarted = NoticeStore::open_at(directory.path()).unwrap();
     let retry = restarted
-        .run(move |db| {
+        .run_event_settled(move |db| {
             assert!(
                 claim_next(db, "[]", now + LEASE_MS)?.is_none(),
                 "restart has no live authority"
@@ -162,7 +162,7 @@ async fn atomic_enqueue_and_retry_survive_independent_connections() {
     let id_for_check = id.clone();
     assert_eq!(
         restarted
-            .run(move |db| Ok(db.query_row(
+            .run_event_settled(move |db| Ok(db.query_row(
                 "SELECT acknowledged,webhook_offered FROM agent_notices WHERE id=?",
                 [id_for_check],
                 |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?)),
@@ -201,7 +201,7 @@ async fn retry_budget_pause_and_generation_fencing() {
         .unwrap();
     let now = now_ms();
     store
-        .run(move |db| {
+        .run_event_settled(move |db| {
             let first = claim_next(db, OWNER_KEYS, now)?.unwrap();
             finish(db, &first, Finish::Pause, now)?;
             assert!(claim_next(db, OWNER_KEYS, now)?.is_none());
@@ -276,7 +276,7 @@ async fn eight_leases_globally_across_store_handles() {
         for store in [&first, &second] {
             assert!(
                 store
-                    .run(move |db| claim_next(db, OWNER_KEYS, now))
+                    .run_event_settled(move |db| claim_next(db, OWNER_KEYS, now))
                     .await
                     .unwrap()
                     .is_some()
@@ -285,7 +285,7 @@ async fn eight_leases_globally_across_store_handles() {
     }
     assert!(
         second
-            .run(move |db| claim_next(db, OWNER_KEYS, now))
+            .run_event_settled(move |db| claim_next(db, OWNER_KEYS, now))
             .await
             .unwrap()
             .is_none()

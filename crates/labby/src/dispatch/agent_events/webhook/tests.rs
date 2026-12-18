@@ -150,7 +150,12 @@ pub(in crate::dispatch::agent_events) async fn receiver_with_offer_check(
                     && let Some((store, who)) = &ack
                 {
                     let ids = vec![id.clone()];
-                    let (_, actual) = store.controls(who.clone(), false, Some(ids.clone())).await.unwrap();
+                    // ACK is repeat-safe, so it retries on contention per the store's contract.
+                    let (_, actual) = crate::dispatch::codemode_notices::retry_contended(|| {
+                        store.controls(who.clone(), false, Some(ids.clone()))
+                    })
+                    .await
+                    .unwrap();
                     assert_eq!(actual, Some(ids), "recipient must be able to ACK before responding");
                 }
                 tx.send((path.clone(), event.clone())).await.unwrap();

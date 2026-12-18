@@ -159,7 +159,7 @@ async fn message_subscription_filters_typed_references() {
             .is_err()
     );
     // Opposite-flag rows exercise the filter even with deliberately mixed SQL fixtures.
-    store.run_event(|db| {
+    store.run_event_settled(|db| {
         db.execute_batch(
             "INSERT INTO agent_event_subscriptions
              (id,recipient,inbox_id,authority_key,callback,source,secret,secret_fingerprint,expires,generation,session_messages)
@@ -186,7 +186,7 @@ async fn message_subscription_filters_typed_references() {
         }
     })).unwrap()).await.unwrap();
     let rows = store
-        .run_event(|db| {
+        .run_event_settled(|db| {
             let mut statement = db.prepare(
                 "SELECT d.subscription_id,n.event_body FROM agent_event_deliveries d
              JOIN agent_notices n ON n.id=d.notice_id",
@@ -227,7 +227,7 @@ async fn message_subscription_filters_typed_references() {
         .unwrap();
     assert_eq!(removed["acknowledged"], json!([sent["message_id"]]));
     let stopped = store
-        .run_event(move |db| {
+        .run_event_settled(move |db| {
             Ok(db.query_row(
                 "SELECT status FROM agent_event_deliveries WHERE subscription_id=?",
                 [subscribed["id"].as_str().unwrap()],
@@ -245,7 +245,7 @@ async fn late_subscription_commit_keeps_current_authority() {
         let root = tempfile::tempdir().unwrap();
         let store = NoticeStore::open_at(root.path()).unwrap();
         store
-            .run_event(move |db| {
+            .run_event_settled(move |db| {
                 // Outlasts the 250 ms work deadline plus the next request's
                 // 250 ms admission wait, so the blocked write is still waiting
                 // for this lock when the test commits it.
@@ -284,7 +284,7 @@ async fn late_subscription_commit_keeps_current_authority() {
         lock.execute_batch("COMMIT").unwrap();
         store.await_idle().await.unwrap();
         let active = store
-            .run_event(|db| {
+            .run_event_settled(|db| {
                 use rusqlite::OptionalExtension as _;
                 Ok(db
                     .query_row(
@@ -392,7 +392,7 @@ async fn message_subscription_rechecks_enrollment_and_grant_after_challenge() {
             NoticeError::Identity
         } else {
             store
-                .run_event(|db| {
+                .run_event_settled(|db| {
                     db.execute("UPDATE agent_message_sessions SET retained_until=0", [])?;
                     Ok(())
                 })
@@ -408,7 +408,7 @@ async fn message_subscription_rechecks_enrollment_and_grant_after_challenge() {
         assert_eq!(result, Err(EventError::Store(expected)));
         assert!(events.authority_keys().is_none());
         let persisted = store
-            .run_event(|db| {
+            .run_event_settled(|db| {
                 Ok(
                     db.query_row("SELECT count(*) FROM agent_event_subscriptions", [], |r| {
                         r.get::<_, i64>(0)
