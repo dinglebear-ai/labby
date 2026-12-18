@@ -264,14 +264,34 @@ fn parse_params<T: DeserializeOwned>(params: Option<serde_json::Value>) -> Resul
 /// standard headers only for the core methods, so the events adapter checks
 /// its own. Clients that send none of the 2026-07-28 standard headers (no
 /// `Mcp-Method`) are not held to it.
+/// SEP-3415 asks HTTP clients to mirror `params.name` in `Mcp-Name`. Current
+/// rmcp clients (including Labby's own bridge and gateway relay) send
+/// `Mcp-Method` without it for `events/*`, so an absent header is tolerated and
+/// only a present, mismatched one is rejected.
 fn check_name_header(context: &RequestContext<RoleServer>, name: &str) -> Result<(), ErrorData> {
     let Some(parts) = context.extensions.get::<axum::http::request::Parts>() else {
         return Ok(());
     };
-    match parts.headers.get("mcp-name") {
-        Some(value) if value.as_bytes() == name.as_bytes() => Ok(()),
-        None if !parts.headers.contains_key("mcp-method") => Ok(()),
+    let Some(value) = parts.headers.get("mcp-name") else {
+        return Ok(());
+    };
+    match value.to_str().ok().and_then(decode_header_value) {
+        Some(value) if value == name => Ok(()),
         _ => Err(event_error(EventError::HeaderMismatch)),
+    }
+}
+
+fn decode_header_value(value: &str) -> Option<String> {
+    use base64::Engine as _;
+    match value
+        .strip_prefix("=?base64?")
+        .and_then(|inner| inner.strip_suffix("?="))
+    {
+        Some(inner) => base64::engine::general_purpose::STANDARD
+            .decode(inner)
+            .ok()
+            .and_then(|bytes| String::from_utf8(bytes).ok()),
+        None => Some(value.to_owned()),
     }
 }
 

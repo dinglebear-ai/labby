@@ -38,6 +38,8 @@
 
 use std::{borrow::Cow, future::Future};
 
+mod events;
+
 use rmcp::model::{
     CallToolRequest, CallToolRequestParams, CallToolResponse, CancelTaskParams, CancelTaskRequest,
     ClientConfig, ClientNotification, ClientRequest, CompleteRequest, CompleteRequestParams,
@@ -71,12 +73,16 @@ use crate::mcp::agent_error::internal as internal_agent_error;
 #[derive(Clone)]
 pub struct BridgeClientHandler {
     progress: tokio::sync::broadcast::Sender<ProgressNotificationParam>,
+    /// `notifications/events/*` from the daemon, matched to the downstream
+    /// `events/stream` request by subscription id in `events.rs`.
+    events: tokio::sync::broadcast::Sender<CustomNotification>,
 }
 
 impl BridgeClientHandler {
     pub fn new() -> Self {
         Self {
             progress: tokio::sync::broadcast::Sender::new(64),
+            events: tokio::sync::broadcast::Sender::new(256),
         }
     }
 }
@@ -94,6 +100,16 @@ impl ClientHandler for BridgeClientHandler {
         _context: NotificationContext<RoleClient>,
     ) {
         drop(self.progress.send(notification));
+    }
+
+    async fn on_custom_notification(
+        &self,
+        notification: CustomNotification,
+        _context: NotificationContext<RoleClient>,
+    ) {
+        if events::is_event_notification(&notification) {
+            drop(self.events.send(notification));
+        }
     }
 
     /// The bridge itself claims no fixed client capabilities. Each forwarded
@@ -423,8 +439,9 @@ impl ServerHandler for BridgeServerHandler {
                 server_info
             })
             .unwrap_or_else(|| ServerConfig::new(Default::default()));
-        // Events webhook registration is a direct HTTP capability, not a
-        // delegated operation on a local or proxy bridge.
+        // The legacy `events` key promised webhook registration, which needs a
+        // direct HTTP caller. The SEP-3415 extension stays: the bridge relays
+        // list, poll and stream, and reports webhook delivery as unsupported.
         info.capabilities.extra.remove("events");
         if let Some(meta) = &mut info.meta {
             meta.remove(super::claude_channel::BRIDGE_BINDING_META);
@@ -858,11 +875,7 @@ impl ServerHandler for BridgeServerHandler {
         context: RequestContext<RoleServer>,
     ) -> Result<CustomResult, ErrorData> {
         if super::agent_events::is_method(&request.method) {
-            return Err(ErrorData::new(
-                rmcp::model::ErrorCode::METHOD_NOT_FOUND,
-                "MCP Events requires a direct HTTP connection",
-                None,
-            ));
+            return self.handle_event_request(request, context).await;
         }
         match self
             .forward_request(
