@@ -47,6 +47,32 @@ pub fn relay_client_capabilities(mut capabilities: ClientCapabilities) -> Client
                         settings.insert("directoryRead".into(), true.into());
                     }
                 }
+                // MCP files extension. Labby passes upload and download
+                // targets through (see the labby crate's files_extension
+                // module), so both directions are forwarded as bare markers.
+                // A declaration for a revision Labby does not know is
+                // dropped: the upstream must not see Labby claim it.
+                "io.modelcontextprotocol/files" => {
+                    if settings
+                        .get("revision")
+                        .is_some_and(|value| !value.is_null())
+                    {
+                        return false;
+                    }
+                    let upload = settings
+                        .get("upload")
+                        .is_some_and(serde_json::Value::is_object);
+                    let download = settings
+                        .get("download")
+                        .is_some_and(serde_json::Value::is_object);
+                    settings.clear();
+                    if upload {
+                        settings.insert("upload".into(), serde_json::json!({}));
+                    }
+                    if download {
+                        settings.insert("download".into(), serde_json::json!({}));
+                    }
+                }
                 _ => return false,
             }
             true

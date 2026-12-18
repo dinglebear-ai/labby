@@ -30,6 +30,8 @@ pub mod elicitation;
 pub mod envelope;
 pub mod error;
 pub(crate) mod file_stash;
+#[cfg(feature = "gateway")]
+pub(crate) mod files_extension;
 pub mod handlers_prompts;
 pub mod handlers_resources;
 pub mod handlers_tools;
