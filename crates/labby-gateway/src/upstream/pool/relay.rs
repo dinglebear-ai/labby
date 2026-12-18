@@ -798,12 +798,14 @@ impl ClientHandler for RelayClientHandler {
 
     async fn on_custom_notification(
         &self,
-        notification: CustomNotification,
-        _context: NotificationContext<RoleClient>,
+        mut notification: CustomNotification,
+        context: NotificationContext<RoleClient>,
     ) {
         // Event notifications carry the upstream request id as their
         // subscription id; the proxied stream re-tags them for the caller.
+        // rmcp moves `_meta` into the context, so put it back first.
         if super::events::is_event_notification(&notification) {
+            *rmcp::model::GetMeta::get_meta_mut(&mut notification) = context.meta;
             self.routes.events.publish(notification);
             return;
         }
