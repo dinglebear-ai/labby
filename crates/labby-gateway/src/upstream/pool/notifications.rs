@@ -64,10 +64,28 @@ pub(super) fn terminal_subscription_listen_error(error: &ServiceError, retry_att
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum UpstreamNotificationEvent {
-    ToolListChanged { upstream: String },
-    PromptListChanged { upstream: String },
-    ResourceListChanged { upstream: String },
-    ResourceUpdated { upstream: String, uri: String },
+    ToolListChanged {
+        upstream: String,
+    },
+    PromptListChanged {
+        upstream: String,
+    },
+    ResourceListChanged {
+        upstream: String,
+    },
+    ResourceUpdated {
+        upstream: String,
+        uri: String,
+    },
+    /// An extension (or `experimental`) notification an upstream pushed
+    /// outside any request, already tagged with
+    /// [`super::extensions::UPSTREAM_META_KEY`]. Consumers deliver it only to
+    /// sessions whose route exposes `upstream` and whose client declared the
+    /// extension.
+    Extension {
+        upstream: String,
+        notification: super::extensions::ExtensionNotification,
+    },
 }
 
 impl UpstreamPool {
@@ -576,6 +594,20 @@ impl UpstreamPool {
                                     uri,
                                 },
                             ));
+                        }
+                        Ok(Some(ServerNotification::CustomNotification(mut notification)))
+                            if !super::extensions::is_core_method(
+                                notification.method.trim_start_matches("notifications/"),
+                            ) =>
+                        {
+                            super::extensions::attribute_notification(&mut notification, &upstream);
+                            drop(
+                                pool.notification_tx
+                                    .send(UpstreamNotificationEvent::Extension {
+                                        upstream: upstream.clone(),
+                                        notification: notification.into(),
+                                    }),
+                            );
                         }
                         Ok(Some(other)) => {
                             tracing::debug!(

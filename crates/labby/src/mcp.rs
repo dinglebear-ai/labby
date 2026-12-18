@@ -29,6 +29,8 @@ pub mod context;
 pub mod elicitation;
 pub mod envelope;
 pub mod error;
+#[cfg(feature = "gateway")]
+pub(crate) mod extension_proxy;
 pub(crate) mod file_stash;
 pub mod handlers_prompts;
 pub mod handlers_resources;

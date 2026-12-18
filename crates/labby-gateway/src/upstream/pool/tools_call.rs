@@ -22,7 +22,7 @@ use super::helpers::{
     DISCOVERY_TIMEOUT, estimate_call_tool_response_size, estimate_response_size, upstream_transport,
 };
 use super::logging::{UpstreamRequestLog, log_upstream_request_error, log_upstream_request_start};
-use super::tool_call_cancel::{call_tool_cancel_aware, call_tool_once_cancel_aware};
+use super::tool_call_cancel::call_tool_cancel_aware;
 use super::tools::MAX_UPSTREAM_TOOLS;
 
 /// Fail-closed `expose_tools` check for the OAuth subject-scoped call paths.
@@ -297,16 +297,33 @@ fn call_tool_once_with_header_recovery_cancel_aware<'a>(
     peer: &'a Peer<RoleClient>,
     upstream_name: &'a str,
     params: CallToolRequestParams,
+    meta: Option<rmcp::model::RequestMetaObject>,
 ) -> impl Future<Output = Result<CallToolResponse, ServiceError>> + Send + 'a {
     // Keep RPC/recovery state off caller polling stacks while retaining lazy
     // dispatch and the existing cancellation guard and single retry contract.
     Box::pin(async move {
         let attempt = Instant::now();
-        match call_tool_once_cancel_aware(peer, upstream_name, params.clone()).await {
+        // rmcp overwrites `_meta` client capabilities from the shared
+        // connection's handshake unless the request options carry them.
+        let once = |params: CallToolRequestParams| {
+            let options = match &meta {
+                Some(meta) => {
+                    rmcp::service::PeerRequestOptions::no_options().with_meta(meta.clone())
+                }
+                None => rmcp::service::PeerRequestOptions::no_options(),
+            };
+            super::tool_call_cancel::call_tool_once_with_options_cancel_aware(
+                peer,
+                upstream_name,
+                params,
+                options,
+            )
+        };
+        match once(params.clone()).await {
             Err(error) if is_tool_header_mismatch(&error) => {
                 record_header_mismatch(pool, upstream_name);
                 refresh_tool_header_cache(pool, peer, upstream_name, attempt).await?;
-                let result = call_tool_once_cancel_aware(peer, upstream_name, params).await;
+                let result = once(params).await;
                 record_header_retry(pool, upstream_name, &result);
                 result
             }
@@ -385,7 +402,13 @@ impl UpstreamPool {
             UpstreamCapability::Tools,
             event,
             start,
-            call_tool_once_with_header_recovery_cancel_aware(self, &peer, &config.name, params),
+            call_tool_once_with_header_recovery_cancel_aware(
+                self,
+                &peer,
+                &config.name,
+                params,
+                None,
+            ),
             estimate_call_tool_response_size,
             Some(subject),
             |error| format!("upstream call failed: {error}"),
@@ -563,6 +586,34 @@ impl UpstreamPool {
         params: CallToolRequestParams,
         cancel: Option<&tokio_util::sync::CancellationToken>,
     ) -> Option<Result<CallToolResponse, CapabilityCallError>> {
+        self.call_tool_once_classified_with_capabilities(upstream_name, params, None, cancel)
+            .await
+    }
+
+    /// [`Self::call_tool_once_classified`] that tells the upstream what the
+    /// downstream client supports for this one request.
+    ///
+    /// The caller's extension and experimental keys go out in `_meta`
+    /// clientCapabilities (see [`super::pooled_client_capabilities`]). With
+    /// none to forward, or `None`, the shared connection's own handshake
+    /// capabilities are used as before.
+    pub async fn call_tool_once_classified_with_capabilities(
+        &self,
+        upstream_name: &str,
+        params: CallToolRequestParams,
+        capabilities: Option<rmcp::model::ClientCapabilities>,
+        cancel: Option<&tokio_util::sync::CancellationToken>,
+    ) -> Option<Result<CallToolResponse, CapabilityCallError>> {
+        let meta = capabilities
+            .map(super::pooled_client_capabilities)
+            .filter(|capabilities| {
+                capabilities.extensions.is_some() || capabilities.experimental.is_some()
+            })
+            .map(|capabilities| {
+                let mut meta = rmcp::model::RequestMetaObject::new();
+                meta.set_client_capabilities(capabilities);
+                meta
+            });
         let start = Instant::now();
         let tool_name = params.name.to_string();
         let event = UpstreamRequestLog::tool(upstream_name, &tool_name, false);
@@ -584,6 +635,7 @@ impl UpstreamPool {
                     &peer,
                     upstream_name,
                     params,
+                    meta,
                 ),
                 estimate_call_tool_response_size,
                 None,
@@ -643,6 +695,7 @@ mod tests {
             &peer,
             "bounded",
             CallToolRequestParams::new("slow.tool"),
+            None,
         );
         eprintln!(
             "pooled RPC future bytes: complete={}, once={}",

@@ -750,9 +750,10 @@ impl LabMcpServer {
                     // the upstream is never told to stop — so a client that
                     // retries can execute a side-effecting tool twice.
                     _ => pool
-                        .call_tool_once_classified(
+                        .call_tool_once_classified_with_capabilities(
                             &upstream_name,
                             upstream_params,
+                            Some(capabilities),
                             Some(&request_cancellation_token(context)),
                         )
                         .instrument(outbound_span.clone())

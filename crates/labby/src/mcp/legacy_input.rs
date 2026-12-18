@@ -58,9 +58,10 @@ pub(crate) fn is_legacy_request(context: &RequestContext<RoleServer>) -> bool {
         .is_some_and(|version| version.as_str() < ProtocolVersion::V_2026_07_28.as_str())
 }
 
-/// The input capabilities a legacy client declared at `initialize`, reduced to
-/// the three kinds MRTR can ask for. `None` for modern requests and for
-/// legacy clients that declared none of them.
+/// The capabilities a legacy client declared at `initialize` that Labby
+/// forwards per request: the three input kinds MRTR can ask for, plus the
+/// extension and `experimental` keys Labby does not own. `None` for modern
+/// requests and for legacy clients that declared none of them.
 pub(crate) fn declared_input_capabilities(
     context: &RequestContext<RoleServer>,
 ) -> Option<ClientCapabilities> {
@@ -79,9 +80,26 @@ pub(crate) fn declared_input_capabilities(
     });
     capabilities.sampling = declared.sampling;
     capabilities.roots = declared.roots;
+    // Extensions and `experimental` pass through to upstreams too, so an
+    // upstream sees what the real legacy client supports. Labby-owned
+    // extensions (Tasks, Apps, Skills, Events) are Labby's to answer.
+    #[cfg(feature = "gateway")]
+    {
+        use labby_gateway::upstream::pool::extensions::{
+            bounded_passthrough_map, is_labby_owned_extension,
+        };
+        capabilities.extensions =
+            bounded_passthrough_map(declared.extensions.map(|mut extensions| {
+                extensions.retain(|key, _| !is_labby_owned_extension(key));
+                extensions
+            }));
+        capabilities.experimental = bounded_passthrough_map(declared.experimental);
+    }
     (capabilities.elicitation.is_some()
         || capabilities.sampling.is_some()
-        || capabilities.roots.is_some())
+        || capabilities.roots.is_some()
+        || capabilities.extensions.is_some()
+        || capabilities.experimental.is_some())
     .then_some(capabilities)
 }
 

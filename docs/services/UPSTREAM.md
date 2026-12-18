@@ -738,6 +738,36 @@ The same graceful-degradation rule applies to prompt/resource discovery and
 reads: one upstream failure must not prevent healthy upstreams from serving
 partial results.
 
+## Extension Passthrough
+
+Every MCP extension (SEP-2133) and `experimental` key an upstream declares,
+other than the ones Labby implements (Tasks, MCP Apps, Skills, Events), is
+passed through generically; see
+[MCP.md](../surfaces/MCP.md#upstream-extensions) for the client-facing
+contract. Pool side (`upstream/pool/extensions.rs`):
+
+- `upstream_extension_declarations()` reads the recorded handshake of shared
+  connections. In-process services and OAuth subject-scoped upstreams are left
+  out, so one caller's identity never shapes another caller's advertisement or
+  routing. Lazy upstreams appear once connected.
+- The relay keeps the caller's extension and `experimental` keys in its
+  capability projection. Relay connections are keyed by a SHA-256 fingerprint
+  of the canonical (sorted) projection, so the key is bounded and independent
+  of key order.
+- `custom_request_relayed` and `custom_request_pooled` forward an extension
+  request with the same timeout, cancellation, response-size cap, breaker and
+  error passthrough as other proxied requests.
+- A relay connection forwards an upstream's extension notification only when
+  the request's client declared the extension, adds
+  `_meta["ai.dinglebear.labby/upstream"]` and keeps the upstream's own `_meta`.
+  An extension notification on a shared `subscriptions/listen` stream is
+  published on the notification bus as `UpstreamNotificationEvent::Extension`.
+
+Not covered: notifications a legacy upstream sends on its shared pooled
+connection outside a `subscriptions/listen` stream are dropped, and a legacy
+upstream on the pooled path sees only its connection's own `initialize`
+capabilities.
+
 ## Skills Aggregation
 
 Skills aggregation implements the accepted

@@ -206,6 +206,38 @@ impl NotificationTarget {
         }
     }
 
+    /// Capabilities the client declared at `initialize`, for legacy
+    /// persistent sessions only. Modern subscriptions cannot carry
+    /// extension notifications, so they have none here.
+    #[cfg(feature = "gateway")]
+    pub(crate) fn legacy_client_capabilities(&self) -> Option<rmcp::model::ClientCapabilities> {
+        match self {
+            Self::LegacyPeer(target) => target
+                .peer
+                .peer_info()
+                .map(|info| info.capabilities.clone()),
+            Self::Subscription(..) => None,
+        }
+    }
+
+    /// Deliver an upstream extension notification on a legacy session.
+    #[cfg(feature = "gateway")]
+    pub(crate) async fn notify_extension(
+        &self,
+        notification: rmcp::model::CustomNotification,
+    ) -> Result<(), ()> {
+        match self {
+            Self::LegacyPeer(target) => target
+                .peer
+                .send_notification(rmcp::model::ServerNotification::CustomNotification(
+                    notification,
+                ))
+                .await
+                .map_err(|_| ()),
+            Self::Subscription(..) => Err(()),
+        }
+    }
+
     pub(crate) async fn notify_resource_updated(&self, uri: &str) -> Result<(), ()> {
         match self {
             Self::LegacyPeer(target) => target
@@ -541,6 +573,17 @@ impl PeerNotifier {
                                 &self.peers,
                                 &upstream,
                                 &uri,
+                            )
+                            .await;
+                        }
+                        Ok(UpstreamNotificationEvent::Extension {
+                            upstream,
+                            notification,
+                        }) => {
+                            crate::mcp::extension_proxy::notify_extension_peers(
+                                &self.peers,
+                                &upstream,
+                                notification.into(),
                             )
                             .await;
                         }

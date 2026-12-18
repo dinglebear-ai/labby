@@ -110,9 +110,12 @@ fn relay_capabilities_preserve_standard_negotiation_fields() {
     );
     assert_eq!(
         serde_json::to_value(forwardable_client_capabilities(Some(&meta))).unwrap(),
+        // Vendor extensions and `experimental` pass through to the upstream
+        // (audit gap 5); Labby-owned ones are still normalized.
         serde_json::json!({
+            "experimental":{"example-client":{}},
             "sampling":{"tools":{}}, "elicitation":{"form":{"schemaValidation":true}},
-            "extensions":{"io.modelcontextprotocol/tasks":{}}
+            "extensions":{"io.modelcontextprotocol/tasks":{}, "example.com/theme":{"color":"blue"}}
         })
     );
 }

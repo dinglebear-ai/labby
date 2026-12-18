@@ -674,6 +674,8 @@ impl ServerHandler for LabMcpServer {
         let mut info = self.get_info();
         #[cfg(feature = "gateway")]
         self.add_inbox_binding(&context, &mut info);
+        #[cfg(feature = "gateway")]
+        self.merge_upstream_extensions(&mut info.capabilities).await;
         // RMCP adapts subsequent request validation and wire behavior from the
         // negotiated peer version. Echo the requested version because every
         // SDK-known historical version is explicitly declared above.
@@ -935,6 +937,16 @@ impl ServerHandler for LabMcpServer {
             }
 
             if request.method != MCP_RELAY_CANCELLATION_REQUEST_METHOD {
+                // Methods Labby does not own may belong to an extension an
+                // exposed upstream declared; Labby-owned methods above keep
+                // precedence.
+                #[cfg(feature = "gateway")]
+                if let Some(routed) = self
+                    .route_extension_request(request.clone(), &context)
+                    .await
+                {
+                    return routed;
+                }
                 return Err(ErrorData::new(
                     rmcp::model::ErrorCode::METHOD_NOT_FOUND,
                     request.method,
@@ -980,6 +992,16 @@ impl ServerHandler for LabMcpServer {
                 .extend(mcp_extensions(self.supports_skill_directories().await));
             // Route and configuration can change; do not share or retain the
             // optional namespace guarantee across authorization contexts.
+            result.ttl_ms = 0;
+            result.cache_scope = CacheScope::Private;
+        }
+        // Upstream extension keys depend on the caller's route and on which
+        // upstreams are connected now; never let a client reuse them.
+        #[cfg(feature = "gateway")]
+        if self
+            .merge_upstream_extensions(&mut result.capabilities)
+            .await
+        {
             result.ttl_ms = 0;
             result.cache_scope = CacheScope::Private;
         }

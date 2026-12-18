@@ -217,6 +217,26 @@ capability set and uses a relay connection so request-scoped progress and
 cancellation still work. It never reuses capability history from an earlier
 request or another downstream session.
 
+## Upstream extension passthrough
+
+`extension_proxy.rs` passes upstream MCP extensions and `experimental` keys
+through generically (contract: `docs/surfaces/MCP.md#upstream-extensions`).
+Keep these invariants:
+
+- Labby-owned methods (Skills, Events, relay cancellation, Tasks, Apps) are
+  matched in `on_custom_request` **before** `route_extension_request`; never move
+  generic routing ahead of them, and never add an owned key to the upstream
+  aggregation (`LABBY_OWNED_EXTENSIONS` in the gateway crate).
+- Aggregation and routing see only upstreams `route_scope.allows_upstream`
+  admits. Do not widen that to the pool's full declaration list.
+- An unknown method that no visible upstream declared stays `-32601`; core MCP
+  namespaces are never routed generically.
+- Legacy sessions forward their `initialize` extension and `experimental` keys
+  through `legacy_input::declared_input_capabilities`; the bridge forwards
+  extension requests to the daemon and relays extension notifications to its
+  persistent client only. rmcp moves a received notification's `_meta` into the
+  context's extensions; use `restore_notification_meta` before forwarding.
+
 ## Built-in actions
 
 Every tool automatically supports `help` and `schema` without the service declaring them. The dispatcher intercepts these before the action match.

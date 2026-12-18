@@ -457,6 +457,51 @@ Not covered: Code Mode's nested upstream input (`codemode` runs) still requires
 a 2026-07-28 caller, and fails with `input_required_unsupported` for legacy
 sessions.
 
+## Upstream Extensions
+
+Labby passes MCP extensions (SEP-2133 `capabilities.extensions`) and
+`experimental` keys through to and from upstreams without code for each
+extension. Labby's own extensions (Tasks, MCP Apps, Skills, Events) are not
+passed through: Labby answers them and its advertisement for them wins.
+
+- **Advertisement.** `server/discover` and legacy `initialize` add the union of
+  the extension and `experimental` keys declared by the connected upstreams the
+  caller's route may see. A Team route never sees another route's upstream
+  keys. When several upstreams declare one key, Labby keeps the settings
+  entries they all agree on and drops the rest (a single declarer's settings
+  pass unchanged), so the result does not depend on upstream order. An
+  upstream contributes once it has been connected; OAuth subject-scoped
+  upstreams do not contribute. A discover result that includes upstream keys
+  has `ttlMs: 0` and private cache scope.
+- **Client capabilities.** The client's own extension and `experimental` keys
+  (Labby-owned ones excepted) reach the upstream: per request in `_meta`
+  `clientCapabilities` on 2026-07-28 upstreams, and in the relay connection's
+  `initialize` for legacy upstreams. A legacy client's keys come from its
+  `initialize`. At most 32 keys per map, keys up to 256 bytes and settings up
+  to 4 KiB each are forwarded. The pooled path (`MCP_UPSTREAM_RELAY_MODE =
+  "pooled"`) forwards only extension and `experimental` keys, never Tasks.
+- **Methods.** A request whose method Labby does not own goes to the visible
+  upstream that declared the owning extension. A key `vendor/name` owns the
+  methods `name/...` and `vendor/name/...` (the convention Skills and Events
+  follow); core MCP namespaces are never claimed. With one declarer the request
+  goes there. With several, the client names one with
+  `_meta["ai.dinglebear.labby/upstream"]` or a `params.uri` of the form
+  `lab://upstream/{name}/{native}` (rewritten to the native URI); otherwise the
+  call fails with `-32602` and `data.candidates`. A hint naming an upstream that
+  does not serve the method fails the same way. A method no visible upstream
+  declared stays `-32601`. The upstream's own JSON-RPC errors come back
+  unchanged. The stdio bridge forwards these requests to the daemon, so it
+  routes the same way.
+- **Notifications.** An upstream notification in an extension namespace
+  (`notifications/name/...` or `notifications/vendor/name/...`) reaches a client
+  only if that client declared the extension, tagged with
+  `_meta["ai.dinglebear.labby/upstream"]` naming the upstream. Notifications
+  sent during a relayed request go to that request's client. Notifications on an
+  upstream's shared `subscriptions/listen` stream go to persistent legacy
+  sessions whose route exposes the upstream. `subscriptions/listen` streams
+  cannot carry extension notifications, so modern listeners do not receive
+  those. The stdio bridge relays them to its own client.
+
 ## Supported Product Boundary
 
 The MCP server does not expose ACP, Marketplace, Registry-browser, Fleet/node,

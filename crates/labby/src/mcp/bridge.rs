@@ -71,13 +71,40 @@ use crate::mcp::agent_error::internal as internal_agent_error;
 #[derive(Clone)]
 pub struct BridgeClientHandler {
     progress: tokio::sync::broadcast::Sender<ProgressNotificationParam>,
+    /// The persistent (stdio) downstream session and the client capabilities
+    /// it last presented, for upstream extension notifications the daemon
+    /// relays. Stateless HTTP proxy sessions are never recorded: their peers
+    /// are per request and may belong to different callers.
+    extension_downstream: std::sync::Arc<std::sync::RwLock<Option<ExtensionDownstream>>>,
+}
+
+#[derive(Clone)]
+struct ExtensionDownstream {
+    peer: Peer<RoleServer>,
+    capabilities: rmcp::model::ClientCapabilities,
 }
 
 impl BridgeClientHandler {
     pub fn new() -> Self {
         Self {
             progress: tokio::sync::broadcast::Sender::new(64),
+            extension_downstream: std::sync::Arc::default(),
         }
+    }
+
+    fn record_extension_downstream(
+        &self,
+        peer: &Peer<RoleServer>,
+        capabilities: Option<rmcp::model::ClientCapabilities>,
+    ) {
+        let mut slot = self
+            .extension_downstream
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        *slot = Some(ExtensionDownstream {
+            peer: peer.clone(),
+            capabilities: capabilities.unwrap_or_default(),
+        });
     }
 }
 
@@ -94,6 +121,51 @@ impl ClientHandler for BridgeClientHandler {
         _context: NotificationContext<RoleClient>,
     ) {
         drop(self.progress.send(notification));
+    }
+
+    /// Relay an upstream extension notification (already attributed by the
+    /// daemon) to the bridge's persistent downstream session when that client
+    /// declared the extension. Labby-owned extensions are not passed here.
+    async fn on_custom_notification(
+        &self,
+        mut notification: CustomNotification,
+        context: NotificationContext<RoleClient>,
+    ) {
+        let downstream = self
+            .extension_downstream
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        let Some(downstream) = downstream else {
+            return;
+        };
+        if !labby_gateway::upstream::pool::extensions::client_declares_notification(
+            &downstream.capabilities,
+            &notification.method,
+        ) || downstream.peer.is_transport_closed()
+        {
+            return;
+        }
+        // Keep the daemon's `_meta`, which names the upstream that sent it.
+        labby_gateway::upstream::pool::extensions::restore_notification_meta(
+            &mut notification,
+            context.meta,
+            &context.extensions,
+        );
+        if let Err(error) = downstream
+            .peer
+            .send_notification(ServerNotification::CustomNotification(notification))
+            .await
+        {
+            tracing::debug!(
+                surface = "mcp",
+                service = "labby",
+                action = "bridge.extension_notification",
+                subsystem = "mcp_bridge",
+                error = %error,
+                "failed to relay an upstream extension notification downstream"
+            );
+        }
     }
 
     /// The bridge itself claims no fixed client capabilities. Each forwarded
@@ -286,6 +358,10 @@ impl BridgeServerHandler {
         // initialize, so the daemon may ask for input the bridge can then
         // downgrade into legacy requests on this session.
         super::legacy_input::advertise_declared_capabilities(&mut meta, context);
+        if bridge_session_is_persistent(&context.extensions) {
+            self.client
+                .record_extension_downstream(&context.peer, meta.client_capabilities());
+        }
         let options = PeerRequestOptions::no_options().with_meta(meta);
         let downstream_token = context.meta.get_progress_token();
         let mut updates = self.client.progress.subscribe();

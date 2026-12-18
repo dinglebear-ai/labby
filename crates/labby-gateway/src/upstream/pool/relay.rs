@@ -794,11 +794,32 @@ impl ClientHandler for RelayClientHandler {
         self.handle_task_status(params).await;
     }
 
+    /// Forward an extension notification to the bound downstream agent,
+    /// tagged with this upstream's name. Only notifications that belong to an
+    /// extension or experimental key the agent declared for this request pass;
+    /// the rest (and anything in a Labby-owned namespace) are dropped.
     async fn on_custom_notification(
         &self,
-        notification: CustomNotification,
-        _context: NotificationContext<RoleClient>,
+        mut notification: CustomNotification,
+        context: NotificationContext<RoleClient>,
     ) {
+        if !super::extensions::client_declares_notification(
+            &self.capabilities,
+            &notification.method,
+        ) {
+            tracing::debug!(
+                upstream = %self.upstream_name,
+                method = %notification.method,
+                "dropped upstream notification the downstream client did not declare"
+            );
+            return;
+        }
+        super::extensions::restore_notification_meta(
+            &mut notification,
+            context.meta,
+            &context.extensions,
+        );
+        super::extensions::attribute_notification(&mut notification, &self.upstream_name);
         let downstream = self.downstream().await;
         drop(
             downstream
@@ -2606,6 +2627,10 @@ impl UpstreamPool {
         (connections_evicted, locks_pruned)
     }
 }
+
+#[path = "relay_custom_request.rs"]
+mod custom_request;
+pub use custom_request::pooled_client_capabilities;
 
 #[cfg(test)]
 #[path = "relay_task_pending_tests.rs"]

@@ -56,6 +56,7 @@ mod connection;
 mod discover;
 mod ensure;
 pub mod entries;
+pub mod extensions;
 mod health;
 mod helpers;
 mod http_cancellation;
@@ -98,6 +99,7 @@ pub use recovery::UpstreamRestart;
 mod registration;
 mod relay;
 mod relay_cache;
+pub use relay::pooled_client_capabilities;
 pub use relay_cache::relay_client_capabilities;
 mod relay_cancellation;
 #[cfg(test)]
