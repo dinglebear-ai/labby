@@ -498,7 +498,7 @@ async fn session_messages_live_http_and_stdio() {
             }),
         )
         .await;
-    assert_eq!(callback["error"]["code"], -32015, "{callback}");
+    assert_eq!(callback["error"]["code"], -32602, "{callback}");
     assert_eq!(callback["error"]["data"]["reason"], "destination_blocked");
 
     let inbox_path = daemon
