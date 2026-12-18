@@ -95,9 +95,9 @@ mod stdio_secret_env;
 #[cfg(all(test, unix))]
 mod stdio_secret_env_tests;
 pub use recovery::UpstreamRestart;
+mod events;
 mod registration;
 mod relay;
-mod events;
 pub use events::{EVENTS_EXTENSION_KEY, UpstreamEventError, UpstreamEvents};
 mod relay_cache;
 pub use relay_cache::relay_client_capabilities;

@@ -257,6 +257,9 @@ mod tests {
         let mut result = json!({"resultType":"complete","_meta":{SUBSCRIPTION_ID: 9}});
         retag_result(&mut result, &RequestId::Number(3));
         assert_eq!(result["_meta"][SUBSCRIPTION_ID], 3);
-        assert_eq!(complete(&RequestId::Number(4)).0["_meta"][SUBSCRIPTION_ID], 4);
+        assert_eq!(
+            complete(&RequestId::Number(4)).0["_meta"][SUBSCRIPTION_ID],
+            4
+        );
     }
 }

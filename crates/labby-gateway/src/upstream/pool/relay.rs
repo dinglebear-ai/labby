@@ -803,9 +803,10 @@ impl ClientHandler for RelayClientHandler {
     ) {
         // Event notifications carry the upstream request id as their
         // subscription id; the proxied stream re-tags them for the caller.
-        // rmcp moves `_meta` into the context, so put it back first.
+        // A custom notification keeps its `_meta` in its extensions, and rmcp
+        // moves those into the context before calling us, so put them back.
         if super::events::is_event_notification(&notification) {
-            *rmcp::model::GetMeta::get_meta_mut(&mut notification) = context.meta;
+            *rmcp::model::GetExtensions::extensions_mut(&mut notification) = context.extensions;
             self.routes.events.publish(notification);
             return;
         }
@@ -5454,7 +5455,10 @@ mod tests {
 
         assert_eq!(result["resultType"], "complete");
         let forwarded = forwarded.lock().await.clone();
-        let methods: Vec<_> = forwarded.iter().map(|(method, _)| method.as_str()).collect();
+        let methods: Vec<_> = forwarded
+            .iter()
+            .map(|(method, _)| method.as_str())
+            .collect();
         assert_eq!(
             methods,
             ["notifications/events/active", "notifications/events/event"],

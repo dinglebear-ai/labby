@@ -46,7 +46,10 @@ impl EventCursor {
         else {
             return Err(EventError::Invalid);
         };
-        if inbox_id.is_empty() || !inbox_id.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+        if inbox_id.is_empty()
+            || !inbox_id
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '_')
         {
             return Err(EventError::Invalid);
         }
@@ -324,7 +327,13 @@ mod tests {
             assert_eq!(ids(&batch), ["notice_1"], "{raw}");
             assert!(batch.truncated, "{raw}");
         }
-        for raw in ["", "lbe1.inbox_A", "lbe2.inbox_A.1", "lbe1.inbox_A.-1", "lbe1.a.b.1"] {
+        for raw in [
+            "",
+            "lbe1.inbox_A",
+            "lbe2.inbox_A.1",
+            "lbe1.inbox_A.-1",
+            "lbe1.a.b.1",
+        ] {
             assert_eq!(
                 read(&db, "inbox_A", &request(Some(raw.into())), 20),
                 Err(EventError::Invalid),

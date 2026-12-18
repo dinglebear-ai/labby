@@ -104,10 +104,14 @@ impl ClientHandler for BridgeClientHandler {
 
     async fn on_custom_notification(
         &self,
-        notification: CustomNotification,
-        _context: NotificationContext<RoleClient>,
+        mut notification: CustomNotification,
+        context: NotificationContext<RoleClient>,
     ) {
         if events::is_event_notification(&notification) {
+            // A custom notification keeps its `_meta`, and so the subscription
+            // id the stream relay matches on, in its extensions. rmcp moves
+            // those into the context before calling us, so put them back.
+            *rmcp::model::GetExtensions::extensions_mut(&mut notification) = context.extensions;
             drop(self.events.send(notification));
         }
     }
@@ -952,8 +956,8 @@ mod tests {
     //! second connection to exercise every forwarded request/response path.
     use rmcp::model::{
         CancelTaskParams, CancelTaskRequest, ClientCapabilities, CustomRequest, DetailedTask,
-        ErrorData as McpError, GetTaskParams, GetTaskRequest, ServerCapabilities, ServerConfig,
-        Task, TaskPayload, TaskStatus,
+        ErrorData as McpError, GetTaskParams, GetTaskRequest, RequestId, ServerCapabilities,
+        ServerConfig, Task, TaskPayload, TaskStatus,
     };
     use rmcp::service::{ClientLifecycleMode, ClientServiceExt, RequestContext, RunningService};
     use rmcp::{ClientHandler, RoleClient, RoleServer, ServerHandler, ServiceExt};
@@ -1109,12 +1113,42 @@ mod tests {
             request: CustomRequest,
             context: RequestContext<RoleServer>,
         ) -> Result<CustomResult, McpError> {
+            if request.method == "events/stream" {
+                return Ok(stream_tagged_events(&context).await);
+            }
             Ok(CustomResult::new(serde_json::json!({
                 "echoed_method": request.method,
                 "echoed_params": request.params,
                 "client_info": context.client_info(),
             })))
         }
+    }
+
+    /// Answer `events/stream` the way the daemon does: one notification for
+    /// this stream, one for another stream, then the stream's own event.
+    async fn stream_tagged_events(context: &RequestContext<RoleServer>) -> CustomResult {
+        use rmcp::model::GetMeta as _;
+        let tagged = |method: &str, name: &str, id: RequestId| {
+            let mut notification = CustomNotification::new(method, Some(json!({ "name": name })));
+            notification.get_meta_mut().set_subscription_id(id);
+            ServerNotification::CustomNotification(notification)
+        };
+        let own = context.id.clone();
+        for notification in [
+            tagged("notifications/events/active", "", own.clone()),
+            tagged(
+                "notifications/events/event",
+                "other.subscription",
+                RequestId::Number(987_654),
+            ),
+            tagged("notifications/events/event", "build.finished", own.clone()),
+        ] {
+            context.peer.send_notification(notification).await.unwrap();
+        }
+        CustomResult::new(json!({
+            "resultType": "complete",
+            "_meta": { "io.modelcontextprotocol/subscriptionId": own.into_json_value() },
+        }))
     }
 
     /// Bare test-only `ClientHandler` for the downstream (bridge-facing)
@@ -1124,7 +1158,10 @@ mod tests {
     /// unit-level behavior and by `labby-gateway`'s `RelayClientHandler`
     /// tests for the analogous relay path.
     #[derive(Clone)]
-    struct TestDownstreamClient(tokio::sync::broadcast::Sender<ProgressNotificationParam>);
+    struct TestDownstreamClient(
+        tokio::sync::broadcast::Sender<ProgressNotificationParam>,
+        tokio::sync::broadcast::Sender<CustomNotification>,
+    );
 
     impl ClientHandler for TestDownstreamClient {
         async fn on_progress(
@@ -1133,6 +1170,14 @@ mod tests {
             _context: NotificationContext<RoleClient>,
         ) {
             drop(self.0.send(update));
+        }
+        async fn on_custom_notification(
+            &self,
+            mut notification: CustomNotification,
+            context: NotificationContext<RoleClient>,
+        ) {
+            *rmcp::model::GetExtensions::extensions_mut(&mut notification) = context.extensions;
+            drop(self.1.send(notification));
         }
         fn get_info(&self) -> ClientConfig {
             let mut info = ClientConfig::default();
@@ -1202,8 +1247,11 @@ mod tests {
         let client_service: RunningService<RoleClient, TestDownstreamClient> =
             tokio::time::timeout(
                 std::time::Duration::from_secs(5),
-                TestDownstreamClient(tokio::sync::broadcast::Sender::new(8))
-                    .serve_with_lifecycle(client_transport, mode),
+                TestDownstreamClient(
+                    tokio::sync::broadcast::Sender::new(8),
+                    tokio::sync::broadcast::Sender::new(8),
+                )
+                .serve_with_lifecycle(client_transport, mode),
             )
             .await
             .expect("test client handshake finishes within its deadline")
@@ -1405,5 +1453,68 @@ mod tests {
 
         assert_eq!(value["echoed_method"], "x-lab/probe");
         assert_eq!(value["echoed_params"]["hello"], "world");
+    }
+
+    #[tokio::test]
+    async fn event_stream_reaches_the_client_with_only_its_own_notifications() {
+        use rmcp::model::GetMeta as _;
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            let harness = wire_bridge().await;
+            let mut received = harness._client_service.service().1.subscribe();
+            let handle = harness
+                .peer
+                .send_cancellable_request(
+                    ClientRequest::CustomRequest(CustomRequest::new(
+                        "events/stream",
+                        Some(json!({ "name": "build.finished" })),
+                    )),
+                    rmcp::service::PeerRequestOptions::no_options(),
+                )
+                .await
+                .unwrap();
+            let stream_id = handle.id.clone();
+            let ServerResult::CustomResult(CustomResult(result)) =
+                handle.await_response().await.unwrap()
+            else {
+                panic!("expected the stream's final result");
+            };
+            assert_eq!(result["resultType"], "complete");
+            assert_eq!(
+                result["_meta"]["io.modelcontextprotocol/subscriptionId"],
+                stream_id.clone().into_json_value()
+            );
+
+            let mut names = Vec::new();
+            while names.len() < 2 {
+                let notification = received.recv().await.unwrap();
+                assert_eq!(
+                    notification.get_meta().subscription_id(),
+                    Some(stream_id.clone())
+                );
+                names.push((
+                    notification.method.clone(),
+                    notification.params.unwrap()["name"].clone(),
+                ));
+            }
+            names.sort_by(|a, b| a.0.cmp(&b.0));
+            assert_eq!(
+                names,
+                [
+                    ("notifications/events/active".to_owned(), json!("")),
+                    (
+                        "notifications/events/event".to_owned(),
+                        json!("build.finished")
+                    ),
+                ]
+            );
+            assert!(
+                tokio::time::timeout(std::time::Duration::from_millis(100), received.recv())
+                    .await
+                    .is_err(),
+                "the other stream's notification must not reach this client"
+            );
+        })
+        .await
+        .expect("the event stream finishes across both hops");
     }
 }

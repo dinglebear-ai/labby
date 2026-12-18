@@ -505,9 +505,7 @@ async fn mcp_events_through_http_auth_and_signed_delivery() {
     assert_eq!(accepted["result"]["truncated"], false);
     assert_eq!(accepted["result"]["resultType"], "complete");
     assert!(accepted["result"]["cursor"].is_string(), "{accepted}");
-    let poll = |cursor: Value| {
-        json!({"name":EVENT_NAME,"arguments":{"source":"ci"},"cursor":cursor,"_meta":modern_meta("c1")})
-    };
+    let poll = |cursor: Value| json!({"name":EVENT_NAME,"arguments":{"source":"ci"},"cursor":cursor,"_meta":modern_meta("c1")});
     let (_, polled) = send(
         enabled.clone(),
         "/mcp",
@@ -522,15 +520,7 @@ async fn mcp_events_through_http_auth_and_signed_delivery() {
     let poll_cursor = polled["result"]["cursor"].clone();
     let mut unknown = poll(Value::Null);
     unknown["name"] = json!("labby.unknown");
-    let (_, missing) = send(
-        enabled.clone(),
-        "/mcp",
-        "events/poll",
-        unknown,
-        true,
-        true,
-    )
-    .await;
+    let (_, missing) = send(enabled.clone(), "/mcp", "events/poll", unknown, true, true).await;
     assert_eq!(missing["error"]["code"], -32023, "{missing}");
     assert_eq!(missing["error"]["data"]["kind"], "event");
     let mut push_mode = subscribe.clone();
@@ -681,12 +671,14 @@ async fn mcp_events_through_http_auth_and_signed_delivery() {
     )
     .await;
     assert_eq!(
-        replayed["result"]["events"][0]["eventId"],
-        published["id"],
+        replayed["result"]["events"][0]["eventId"], published["id"],
         "{replayed}"
     );
     assert_eq!(replayed["result"]["events"].as_array().unwrap().len(), 1);
-    assert_eq!(replayed["result"]["events"][0]["cursor"], delivered["cursor"]);
+    assert_eq!(
+        replayed["result"]["events"][0]["cursor"],
+        delivered["cursor"]
+    );
     assert_eq!(delivered["data"]["source"], "ci");
     assert_eq!(delivered["data"]["message"], "CI completed.");
     https.await.unwrap();
@@ -702,7 +694,11 @@ async fn mcp_events_through_http_auth_and_signed_delivery() {
         )
     })
     .await;
-    assert_eq!(removed["result"], json!({"resultType":"complete"}), "{removed}");
+    assert_eq!(
+        removed["result"],
+        json!({"resultType":"complete"}),
+        "{removed}"
+    );
     let (status, after) = retry_contended_store(|| {
         send(
             enabled.clone(),

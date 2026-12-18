@@ -550,8 +550,7 @@ impl EventError {
                     "busy" | "verification_unavailable" => {
                         return WireError {
                             code: INTERNAL_ERROR,
-                            message: "callback verification is unavailable; retry later"
-                                .to_owned(),
+                            message: "callback verification is unavailable; retry later".to_owned(),
                             data: Some(json!({"kind": "unavailable", "reason": detail})),
                         };
                     }
