@@ -402,7 +402,7 @@ impl AgentEvents {
         let copy = claim.clone();
         match self
             .store
-            .run_event(move |db| begin(db, &copy, now_ms()))
+            .run_event_settled(move |db| begin(db, &copy, now_ms()))
             .await
         {
             Ok(true) => {}
@@ -442,7 +442,7 @@ impl AgentEvents {
                             let claim = claim.clone();
                             let active = active.clone();
                             match events.store
-                                .run_event(move |db| mark_offered(db, &claim, now_ms(), &active))
+                                .run_event_settled(move |db| mark_offered(db, &claim, now_ms(), &active))
                                 .await
                             {
                                 Ok(true) => return Ok(()),
