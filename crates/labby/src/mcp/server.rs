@@ -2188,7 +2188,7 @@ mod tests {
         use crate::test_support::{SharedBuf, captured_logs};
         use tracing::instrument::WithSubscriber as _;
 
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::dispatch::codemode_notices::test_root();
         let store = NoticeStore::open_at(dir.path()).unwrap();
         // Registering an inbox still works; only the subsequent notice SELECT fails.
         rusqlite::Connection::open(dir.path().join("agent-notifications/inbox.sqlite3"))

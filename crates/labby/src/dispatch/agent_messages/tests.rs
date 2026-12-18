@@ -13,7 +13,7 @@ struct Fixture {
 
 impl Fixture {
     fn new() -> Self {
-        let root = tempfile::tempdir().unwrap();
+        let root = crate::dispatch::codemode_notices::test_root();
         drop(NoticeStore::open_at(root.path()).unwrap());
         let db = connect(root.path());
         Self { root, db }
