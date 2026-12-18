@@ -181,9 +181,10 @@ impl GatewayManager {
     ///
     /// Every proxied widget shares Labby's one server connection, so a host
     /// cannot tell which upstream's widget issued a `tools/call`. An app-only
-    /// tool can therefore skip destructive confirmation only when its own
-    /// upstream is the sole trusted UI source (besides Labby): with two or
-    /// more, one upstream's widget could drive the other's app-only tools.
+    /// destructive callback can therefore skip the execute-scope requirement
+    /// only when its own upstream is the sole trusted UI source (besides
+    /// Labby): with two or more, one upstream's widget could drive the
+    /// other's app-only tools.
     pub async fn sole_trusted_app_upstream(
         &self,
         allowed_upstreams: Option<&BTreeSet<String>>,

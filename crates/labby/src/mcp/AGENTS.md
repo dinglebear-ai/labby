@@ -135,6 +135,15 @@ Each service dispatcher must:
 
 ## Elicitation for destructive ops
 
+This gate is for Labby's **own** actions only. Labby never confirms a proxied
+upstream tool on any path (raw, relay, pooled, subject-scoped, widget callback,
+Code Mode): an upstream that wants confirmation returns its own MRTR
+`input_required`, and the proxy forwards the client's retry, with the upstream's
+`requestState` and `inputResponses`, verbatim. Do not reintroduce a Labby-side
+confirmation for upstream tools; the upstream tool's derived `destructive` flag
+is for authorization (read/execute ceiling, `destructive_permitted`, the MCP App
+destructive-callback scope check) only.
+
 When an action's `ActionSpec.destructive == true`, the 2026-07-28 protocol
 handler **must** return an MRTR `input_required` result containing form
 elicitation in `inputRequests`. The client retries the original request with
@@ -151,7 +160,7 @@ A client without form elicitation receives `confirmation_required` before destru
 
 The above is Labby's own destructive-action elicitation. For an upstream MCP
 server, the gateway preserves an `input_required` tool response for the
-downstream client.
+downstream client and adds no confirmation of its own.
 `mcp/call_tool_upstream.rs`, `mcp/handlers_prompts.rs`, and
 `mcp/resource_proxy.rs` route proxied `call_tool`, `get_prompt`, and
 `read_resource` requests through the corresponding `UpstreamPool::*_relayed`

@@ -229,9 +229,10 @@ upstreams claim the same widget URI, the upstream named by the URI authority
 keeps it; otherwise the read fails closed.
 
 A destructive upstream tool that only its app can call (`visibility: ["app"]`)
-skips destructive confirmation only when its upstream is the sole trusted
-MCP App upstream on the route. With more than one, any of their widgets could
-issue the call, so ordinary destructive handling applies.
+skips the destructive-callback execute-scope requirement only when its upstream
+is the sole trusted MCP App upstream on the route. With more than one, any of
+their widgets could issue the call, so it needs `lab` or `lab:admin` like any
+other destructive callback.
 
 Synthetic Code Mode keeps ordinary raw upstream tools hidden, but valid upstream
 MCP Apps from trusted upstreams pass through automatically. An app owner must
@@ -243,7 +244,7 @@ an exposed owner. Duplicate tool names across global or subject-scoped OAuth
 upstreams fail closed and are omitted rather than binding an arbitrary owner.
 
 `lab:read` catalogs omit destructive upstream app tools/callbacks; invoking a
-known destructive app tool requires `lab` or `lab:admin` before any elicitation.
+known destructive app tool requires `lab` or `lab:admin`.
 When raw upstream tools are visible (Code Mode disabled, or a route whose
 loadout hides Code Mode), a caller without `lab` or `lab:admin` is listed and
 may call only tools whose own annotations declare `readOnlyHint: true` and not
@@ -275,6 +276,14 @@ credential.
 
 ## Destructive Actions
 
+This section covers Labby's **own** service actions only. Labby never confirms
+a proxied upstream tool: once authorization passes, the call is forwarded
+immediately, and an upstream that wants confirmation asks through its own MRTR
+`input_required` result, which reaches the client untouched. The client's
+retry (the upstream's `requestState` plus `inputResponses`) is forwarded to the
+upstream unchanged. See
+[Confirmation is the upstream's job](../services/UPSTREAM.md#confirmation-is-the-upstreams-job).
+
 When the client supports elicitation, destructive service actions use the shared
 2026-07-28 MRTR confirmation flow: the dispatcher returns `input_required` and
 validates the answer from the retried request's `inputResponses` together with
@@ -303,9 +312,11 @@ spec, clients must not make tool-use decisions based on annotations from untrust
 servers. Labby relays them for presentation; it does not vouch for them.
 
 Independently of what an upstream claims, Labby derives its own fail-closed
-`destructive` judgement for gating a proxied tool (`cached_upstream_tool`): a tool
-is treated as destructive unless its annotations explicitly say otherwise. That
-value never reaches the wire.
+`destructive` judgement for authorizing a proxied tool (`cached_upstream_tool`): a
+tool is treated as destructive unless its annotations explicitly say otherwise.
+It decides which callers may run the tool (the read/execute ceiling, Code Mode's
+`destructive_permitted`, the MCP App callback scope check); it never triggers a
+Labby-side confirmation. That value never reaches the wire.
 
 Annotations on Labby's **own** tools are implemented by the shared
 `PermanentToolRegistry` descriptor builders. Two properties of that

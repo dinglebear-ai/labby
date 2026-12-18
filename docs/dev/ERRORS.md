@@ -58,7 +58,11 @@ Consumers must treat unknown kinds as opaque and fall back on `recovery` and
 - `invalid_param`: parameter type or value is invalid.
 - `unknown_instance`: named instance is not configured.
 - `ambiguous_tool`: an upstream tool name requires qualification.
-- `confirmation_required`: a destructive action lacks explicit confirmation.
+- `confirmation_required`: one of Labby's own destructive actions lacks
+  explicit confirmation (for example a client without form elicitation), or an
+  upstream kept returning `input_required` past Labby's input-round cap. Labby
+  never returns it for its own confirmation of a proxied upstream tool; it does
+  not confirm those.
 - `conflict`: the requested identifier already exists.
 - `forbidden`: caller lacks required scopes; includes `required_scopes`.
 

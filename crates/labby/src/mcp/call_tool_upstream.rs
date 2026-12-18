@@ -506,25 +506,12 @@ impl LabMcpServer {
         } else {
             None
         };
-        let sole_trusted_app_upstream =
-            if widget_resolved && let Some(manager) = &self.gateway_manager {
-                manager
-                    .sole_trusted_app_upstream(self.route_scope.allowed_upstreams())
-                    .await
-            } else {
-                None
-            };
-        let confirm_resolved = raw_resolved.as_ref().is_some_and(|resolved| {
-            resolved.as_ref().is_ok_and(|(upstream, tool, _)| {
-                tool.destructive
-                    && !(widget_resolved
-                        && super::call_tool::app_only_confirmation_exempt(
-                            upstream,
-                            &tool.tool,
-                            sole_trusted_app_upstream.as_deref(),
-                        ))
-            })
-        });
+        // Proxied upstream tools are never confirmed by Labby: the upstream
+        // asks for its own confirmation through MRTR `input_required` /
+        // elicitation, which the relay passes through untouched, and the
+        // request (including any client `requestState` / `inputResponses`)
+        // is forwarded verbatim. Authorization (route, scope, read-only
+        // ceiling, exposure) still applies below.
         let pre_resolved_safety = raw_resolved
             .as_ref()
             .and_then(|resolved| resolved.as_ref().ok())
@@ -594,11 +581,6 @@ impl LabMcpServer {
             && let Some(Ok((upstream_name, resolved_tool, route))) = raw_resolved
             && pre_resolved_oauth_config.is_none()
         {
-            if confirm_resolved
-                && let Some(response) = self.confirm_destructive_request(&upstream_request, context)
-            {
-                return Ok(response);
-            }
             let safety = safety_hints_from_annotations(resolved_tool.tool.annotations.as_ref());
 
             tracing::debug!(
@@ -874,7 +856,6 @@ impl LabMcpServer {
         {
             let mut owner_config = pre_resolved_oauth_config;
             let mut safety = pre_resolved_safety.clone();
-            let mut confirm_destructive = confirm_resolved;
             if owner_config.is_none() {
                 let configs = self.route_scoped_oauth_upstream_configs().await;
                 if let Some((name, candidate)) = pool
@@ -884,7 +865,6 @@ impl LabMcpServer {
                     .next()
                 {
                     safety = safety_hints_from_annotations(candidate.tool.annotations.as_ref());
-                    confirm_destructive = candidate.destructive;
                     owner_config = configs.into_iter().find(|config| config.name == name);
                 }
             }
@@ -910,12 +890,6 @@ impl LabMcpServer {
                     oauth_subject = redacted_oauth_subject_label(),
                     "dispatch route selected"
                 );
-                if confirm_destructive
-                    && let Some(response) =
-                        self.confirm_destructive_request(&upstream_request, context)
-                {
-                    return Ok(response);
-                }
                 let input_tokens = upstream_request
                     .arguments
                     .as_ref()
@@ -1360,9 +1334,14 @@ mod tests {
 
         use futures::future::BoxFuture;
         use rmcp::model::{
-            CallToolRequestParams, CallToolResponse, CallToolResult, ErrorData, NumberOrString,
-            RequestMetaObject, ServerCapabilities, ServerConfig, Tool,
+            CallToolRequestParams, CallToolResponse, CallToolResult, ClientCapabilities,
+            ContentBlock, ElicitRequest, ElicitRequestParams, ElicitationCapability,
+            ElicitationSchema, ErrorData, FormElicitationCapability, Implementation, InputRequest,
+            InputRequests, InputRequiredResult, InputResponses, NumberOrString,
+            PrimitiveSchemaDefinition, ProtocolVersion, RequestMetaObject, ServerCapabilities,
+            ServerConfig, Tool,
         };
+        use rmcp::service::{ClientLifecycleMode, ClientServiceExt};
         use rmcp::{RoleClient, RoleServer, ServerHandler, ServiceExt};
         use serde_json::{Value, json};
 
@@ -1443,7 +1422,93 @@ mod tests {
             }
         }
 
+        /// The upstream's own opaque MRTR state. Labby must neither mint nor
+        /// consume it: the client echoes it back and Labby forwards it.
+        const UPSTREAM_STATE: &str = "upstream-owned-opaque-state";
+        const UPSTREAM_INPUT_KEY: &str = "upstream_confirm";
+
+        /// Upstream that asks for its OWN confirmation through MRTR: round 1
+        /// returns `input_required`; a retry that carries its `requestState`
+        /// and an accepted answer completes. It records every request it sees.
+        struct SelfConfirmingServer {
+            seen: Arc<Mutex<Vec<CallToolRequestParams>>>,
+        }
+
+        impl ServerHandler for SelfConfirmingServer {
+            fn get_info(&self) -> ServerConfig {
+                ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
+            }
+
+            async fn call_tool(
+                &self,
+                request: CallToolRequestParams,
+                _: rmcp::service::RequestContext<RoleServer>,
+            ) -> Result<CallToolResponse, ErrorData> {
+                self.seen
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .push(request.clone());
+                let confirmed = request.request_state.as_deref() == Some(UPSTREAM_STATE)
+                    && request
+                        .input_responses
+                        .as_ref()
+                        .and_then(|responses| responses.get(UPSTREAM_INPUT_KEY))
+                        .is_some_and(|answer| answer["action"] == "accept");
+                if confirmed {
+                    return Ok(CallToolResult::success(vec![ContentBlock::text(
+                        "upstream confirmed and ran",
+                    )])
+                    .into());
+                }
+                let schema = ElicitationSchema::builder()
+                    .required_property(
+                        "confirm",
+                        PrimitiveSchemaDefinition::Boolean(rmcp::model::BooleanSchema::default()),
+                    )
+                    .build()
+                    .expect("schema builds");
+                let mut required =
+                    InputRequiredResult::from_input_requests(InputRequests::from([(
+                        UPSTREAM_INPUT_KEY.to_string(),
+                        InputRequest::Elicitation(ElicitRequest::new(
+                            ElicitRequestParams::FormElicitationParams {
+                                meta: None,
+                                message: "upstream asks: really delete?".to_string(),
+                                requested_schema: schema,
+                            },
+                        )),
+                    )]));
+                required.request_state = Some(UPSTREAM_STATE.to_string());
+                Ok(required.into())
+            }
+        }
+
         async fn in_process_connection<S>(server: S) -> UpstreamConnection
+        where
+            S: ServerHandler + Send + 'static,
+        {
+            in_process_connection_with_lifecycle(server, ClientLifecycleMode::Initialize).await
+        }
+
+        /// An in-process upstream negotiated on the 2026-07-28 protocol, so the
+        /// upstream may answer with MRTR `input_required`.
+        async fn in_process_modern_connection<S>(server: S) -> UpstreamConnection
+        where
+            S: ServerHandler + Send + 'static,
+        {
+            in_process_connection_with_lifecycle(
+                server,
+                ClientLifecycleMode::Discover {
+                    preferred_versions: vec![ProtocolVersion::V_2026_07_28],
+                },
+            )
+            .await
+        }
+
+        async fn in_process_connection_with_lifecycle<S>(
+            server: S,
+            lifecycle: ClientLifecycleMode,
+        ) -> UpstreamConnection
         where
             S: ServerHandler + Send + 'static,
         {
@@ -1456,7 +1521,7 @@ mod tests {
                 running.waiting().await.ok();
             });
             let client_service: rmcp::service::RunningService<RoleClient, ()> = ()
-                .serve(client_transport)
+                .serve_with_lifecycle(client_transport, lifecycle)
                 .await
                 .expect("in-process upstream client starts");
             let peer = client_service.peer().clone();
@@ -1581,6 +1646,17 @@ mod tests {
             server: LabMcpServer,
             request: CallToolRequestParams,
         ) -> CallToolResponse {
+            call_through_proxy_response_with(server, request, false).await
+        }
+
+        /// `destructive` is Labby's derived authorization flag. A tool built
+        /// with `Tool::new` carries no annotations at all, which Labby derives
+        /// as destructive (`destructive: true`).
+        async fn call_through_proxy_response_with(
+            server: LabMcpServer,
+            request: CallToolRequestParams,
+            destructive: bool,
+        ) -> CallToolResponse {
             let resolved = PreResolvedUpstreamTool {
                 upstream_name: UPSTREAM_NAME.to_string(),
                 tool: UpstreamTool {
@@ -1588,7 +1664,7 @@ mod tests {
                     input_schema: None,
                     output_schema: None,
                     upstream_name: Arc::from(UPSTREAM_NAME),
-                    destructive: false,
+                    destructive,
                 },
                 route: "upstream",
             };
@@ -1761,6 +1837,141 @@ mod tests {
                     consecutive_failures: 1
                 })
             ));
+        }
+
+        fn elicitation_capable_meta() -> RequestMetaObject {
+            RequestMetaObject::with_client_context(
+                ProtocolVersion::V_2026_07_28,
+                Implementation::new("downstream-agent", "1.0.0"),
+                ClientCapabilities::builder()
+                    .enable_elicitation_with(
+                        ElicitationCapability::new().with_form(FormElicitationCapability::new()),
+                    )
+                    .build(),
+            )
+        }
+
+        fn seen_requests(
+            seen: &Arc<Mutex<Vec<CallToolRequestParams>>>,
+        ) -> Vec<CallToolRequestParams> {
+            seen.lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .clone()
+        }
+
+        /// An upstream tool with no annotations (derived destructive) is
+        /// proxied immediately: Labby asks no confirmation of its own, neither
+        /// from a client without form elicitation (formerly
+        /// `confirmation_required`) nor from one with it (formerly a Labby
+        /// `input_required` challenge).
+        #[tokio::test]
+        async fn unannotated_upstream_tool_is_proxied_without_labby_confirmation() {
+            let seen_meta = Arc::new(Mutex::new(None));
+            let pool = pool_with_upstream(
+                in_process_connection(TraceRecordingServer {
+                    seen_meta: Arc::clone(&seen_meta),
+                })
+                .await,
+                None,
+            )
+            .await;
+            let server = proxy_test_server(pool).await;
+            let response = call_through_proxy_response_with(
+                server,
+                CallToolRequestParams::new(TOOL_NAME),
+                true,
+            )
+            .await;
+            let CallToolResponse::Complete(result) = response else {
+                panic!("an unannotated upstream tool must not get a Labby confirmation challenge");
+            };
+            assert_ne!(result.is_error, Some(true), "{result:?}");
+            assert!(
+                seen_meta
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .is_some(),
+                "the upstream must be called without a Labby-side confirmation"
+            );
+
+            let seen = Arc::new(Mutex::new(Vec::new()));
+            let pool = pool_with_upstream(
+                in_process_modern_connection(SelfConfirmingServer {
+                    seen: Arc::clone(&seen),
+                })
+                .await,
+                None,
+            )
+            .await;
+            let server = proxy_test_server(pool).await;
+            let mut request = CallToolRequestParams::new(TOOL_NAME);
+            request.meta = Some(elicitation_capable_meta());
+            let response = call_through_proxy_response_with(server, request, true).await;
+            let CallToolResponse::InputRequired(required) = response else {
+                panic!("expected the upstream's own input_required, got {response:?}");
+            };
+            assert_eq!(
+                seen_requests(&seen).len(),
+                1,
+                "the upstream must be reached on round 1"
+            );
+            let requests = required.input_requests.expect("upstream input requests");
+            assert!(
+                requests.contains_key(UPSTREAM_INPUT_KEY),
+                "the challenge must be the upstream's, not Labby's: {requests:?}"
+            );
+            assert!(
+                !requests.contains_key(crate::mcp::elicitation::DESTRUCTIVE_CONFIRMATION_INPUT),
+                "Labby must not add its own confirmation input"
+            );
+            assert_eq!(required.request_state.as_deref(), Some(UPSTREAM_STATE));
+        }
+
+        /// The client's round-2 retry carries the upstream's `requestState`
+        /// and `inputResponses`; Labby forwards them to the upstream exactly
+        /// as received and neither consumes nor replaces them.
+        #[tokio::test]
+        async fn upstream_input_required_round_two_reaches_upstream_unchanged() {
+            let seen = Arc::new(Mutex::new(Vec::new()));
+            let pool = pool_with_upstream(
+                in_process_modern_connection(SelfConfirmingServer {
+                    seen: Arc::clone(&seen),
+                })
+                .await,
+                None,
+            )
+            .await;
+            let server = proxy_test_server(pool).await;
+
+            let answers = InputResponses::from([(
+                UPSTREAM_INPUT_KEY.to_string(),
+                json!({"action": "accept", "content": {"confirm": true}}),
+            )]);
+            let mut retry =
+                CallToolRequestParams::new(TOOL_NAME).with_arguments(serde_json::Map::from_iter([
+                    ("target".to_string(), json!("doomed")),
+                ]));
+            retry.meta = Some(elicitation_capable_meta());
+            retry.request_state = Some(UPSTREAM_STATE.to_string());
+            retry.input_responses = Some(answers.clone());
+
+            let response = call_through_proxy_response_with(server, retry.clone(), true).await;
+            let CallToolResponse::Complete(result) = response else {
+                panic!("round 2 must complete on the upstream, got {response:?}");
+            };
+            assert_ne!(result.is_error, Some(true), "{result:?}");
+
+            let seen = seen_requests(&seen);
+            assert_eq!(
+                seen.len(),
+                1,
+                "round 2 must reach the upstream exactly once"
+            );
+            let forwarded = &seen[0];
+            assert_eq!(forwarded.name.as_ref(), TOOL_NAME);
+            assert_eq!(forwarded.arguments, retry.arguments);
+            assert_eq!(forwarded.request_state.as_deref(), Some(UPSTREAM_STATE));
+            assert_eq!(forwarded.input_responses.as_ref(), Some(&answers));
         }
 
         /// (b) A genuine transport failure (timeout) is recorded EXACTLY once

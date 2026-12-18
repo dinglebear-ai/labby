@@ -542,6 +542,24 @@ For each incoming MCP tool call:
 
 This internal precedence rule does not make upstream tools second-class. It is just how collisions are resolved.
 
+### Confirmation is the upstream's job
+
+Labby does not add its own confirmation step to proxied upstream tools, on any
+path (raw proxy, relay, pooled, OAuth subject-scoped, MCP App widget callbacks,
+or Code Mode). An upstream tool with `destructiveHint: true`, or with no
+annotations at all, is dispatched as soon as authorization passes. An upstream
+that wants a human to confirm asks for it itself through MRTR `input_required`
+(form elicitation): the relay passes the `input_required` result to the client
+unchanged, and the client's retry, carrying the upstream's own `requestState`
+and `inputResponses`, is forwarded to the upstream verbatim. Labby neither
+injects nor consumes those fields.
+
+Authorization is unchanged: route scopes, `expose_tools`, the read/execute
+ceiling (a caller without `lab` or `lab:admin` may only call tools whose own
+annotations declare `readOnlyHint: true` without `destructiveHint: true`), and
+Code Mode's `destructive_permitted` check still treat a tool without
+annotations as destructive.
+
 ## Tool Collision Handling
 
 When upstream tools are merged into the lab tool catalog:
