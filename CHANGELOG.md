@@ -143,6 +143,18 @@ identifiers were removed. Commit links remain the authoritative historical recor
 
 - Relicense Dinglebear-owned original work under AGPL-3.0-only and document separate commercial licensing; third-party material retains its original terms.
 
+## [2.11.0](https://github.com/dinglebear-ai/labby/compare/v2.10.0...v2.11.0) (2026-12-18)
+
+
+### Added
+
+* **gateway:** allow a port in protected MCP route public_host ([#1082](https://github.com/dinglebear-ai/labby/issues/1082)) ([cbc908e](https://github.com/dinglebear-ai/labby/commit/cbc908e601a0588ca0f11ce8fbd3e1c001bb64db))
+
+
+### Fixed
+
+* **doctor:** only require a valid LABBY_AUTH_PROVIDER when OAuth is enabled ([#1086](https://github.com/dinglebear-ai/labby/issues/1086)) ([8a82223](https://github.com/dinglebear-ai/labby/commit/8a822232a0679ea755ca85abda56998147b856de))
+
 ## [2.10.0](https://github.com/dinglebear-ai/labby/compare/v2.9.1...v2.10.0) (2026-12-12)
 
 
