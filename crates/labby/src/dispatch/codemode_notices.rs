@@ -55,7 +55,7 @@ pub(crate) enum NoticeConsumer {
 }
 
 impl NoticeRecipient {
-    pub(super) fn key(&self) -> Result<String, NoticeError> {
+    pub(crate) fn key(&self) -> Result<String, NoticeError> {
         let valid = bounded(&self.route, 512)
             && self.actor.as_ref().is_none_or(|v| bounded(v, 512))
             && match &self.consumer {

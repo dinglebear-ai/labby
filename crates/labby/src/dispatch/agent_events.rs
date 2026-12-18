@@ -27,8 +27,7 @@ use webhook::{HttpsWebhookSender, WebhookSender};
 pub(crate) use authority::{
     EventAuthority, EventAuthorityDecision, EventAuthorizer, require_current,
 };
-pub(crate) use replay::{ReplayBatch, ReplayRequest};
-pub(crate) use stream::{EventSink, StreamEnd};
+pub(crate) use stream::EventSink;
 pub(crate) use types::{
     DELIVERY_MODES, EventError, EventsListParams, EventsPollParams, EventsStreamParams,
     EventsSubscribeParams, EventsUnsubscribeParams,
