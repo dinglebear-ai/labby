@@ -2,28 +2,54 @@
 use std::sync::Arc;
 
 use rmcp::{
-    RoleServer,
-    model::{CustomRequest, CustomResult, ErrorCode, ErrorData},
+    Peer, RoleServer,
+    model::{
+        CustomNotification, CustomRequest, CustomResult, ErrorCode, ErrorData, GetMeta as _,
+        RequestId, ServerNotification,
+    },
     service::RequestContext,
 };
 use serde::de::DeserializeOwned;
 
 use crate::dispatch::{
     agent_events::{
-        EventAuthority, EventError, EventsListParams, EventsSubscribeParams,
-        EventsUnsubscribeParams,
+        DELIVERY_MODES, EventAuthority, EventError, EventSink, EventsListParams,
+        EventsPollParams, EventsStreamParams, EventsSubscribeParams, EventsUnsubscribeParams,
     },
     agent_messages::MessageEnrollment,
-    codemode_notices::NoticeError,
+    codemode_notices::{NoticeError, NoticeRecipient},
 };
 
 use super::{context, notice_identity::notice_recipient, server::LabMcpServer};
 
+/// The SEP-3415 extension identifier.
+pub(super) const EVENTS_EXTENSION: &str = "io.modelcontextprotocol/events";
+
 pub(super) fn is_method(method: &str) -> bool {
     matches!(
         method,
-        "events/list" | "events/subscribe" | "events/unsubscribe"
+        "events/list" | "events/poll" | "events/stream" | "events/subscribe" | "events/unsubscribe"
     )
+}
+
+/// Pushes `notifications/events/*` on the `events/stream` request's own
+/// response, tagged with the request id as the subscription id.
+struct PeerSink {
+    peer: Peer<RoleServer>,
+    subscription: RequestId,
+}
+
+impl EventSink for PeerSink {
+    async fn send(&self, method: &'static str, params: serde_json::Value) -> bool {
+        let mut notification = CustomNotification::new(method, Some(params));
+        notification
+            .get_meta_mut()
+            .set_subscription_id(self.subscription.clone());
+        self.peer
+            .send_notification(ServerNotification::CustomNotification(notification))
+            .await
+            .is_ok()
+    }
 }
 
 impl LabMcpServer {
@@ -56,42 +82,86 @@ impl LabMcpServer {
         }
         if request.method == "events/list" {
             let value = parse_params::<EventsListParams>(request.params)?
-                .list(self.route_runtime.http_messages.is_some())
+                .list(self.route_runtime.http_messages.is_some(), &DELIVERY_MODES)
                 .map_err(event_error)?;
             return Ok(CustomResult::new(value));
-        }
-        if !context::tool_execute_scope_allowed(auth) {
-            return Err(event_error(NoticeError::Identity.into()));
         }
         let events = self
             .route_runtime
             .agent_events
             .as_ref()
             .ok_or_else(|| event_error(NoticeError::Unavailable.into()))?;
+        match request.method.as_str() {
+            "events/poll" => {
+                let params = parse_params::<EventsPollParams>(request.params)?;
+                check_name_header(context, &params.name)?;
+                let session_messages = params.session_messages();
+                let replay = params.validate().map_err(event_error)?;
+                let (recipient, _, enrollment) =
+                    self.event_recipient(context, session_messages).await?;
+                let inbox = events
+                    .inbox_for(&recipient, enrollment.as_ref(), session_messages)
+                    .await
+                    .map_err(event_error)?;
+                let value = events.poll(inbox, replay).await.map_err(event_error)?;
+                return Ok(CustomResult::new(value));
+            }
+            "events/stream" => {
+                let params = parse_params::<EventsStreamParams>(request.params)?;
+                check_name_header(context, &params.name)?;
+                let session_messages = params.session_messages();
+                let (replay, heartbeat) = params.validate().map_err(event_error)?;
+                let (recipient, authority, enrollment) =
+                    self.event_recipient(context, session_messages).await?;
+                let inbox = events
+                    .inbox_for(&recipient, enrollment.as_ref(), session_messages)
+                    .await
+                    .map_err(event_error)?;
+                let owner = recipient
+                    .key()
+                    .map_err(|error| event_error(error.into()))?;
+                let sink = PeerSink {
+                    peer: context.peer.clone(),
+                    subscription: context.id.clone(),
+                };
+                // Errors before `active` are JSON-RPC errors; once the stream
+                // is open it ends with `terminated` or by cancellation.
+                events
+                    .stream(
+                        &owner,
+                        inbox,
+                        Arc::new(authority),
+                        replay,
+                        heartbeat,
+                        &sink,
+                        context.ct.clone(),
+                    )
+                    .await
+                    .map_err(event_error)?;
+                return Ok(CustomResult::new(serde_json::json!({
+                    "resultType": "complete",
+                    "_meta": {"io.modelcontextprotocol/subscriptionId": context.id},
+                })));
+            }
+            _ => {}
+        }
+        if !context::tool_execute_scope_allowed(auth) {
+            return Err(event_error(NoticeError::Identity.into()));
+        }
         let value = match request.method.as_str() {
             "events/subscribe" => {
                 let params = parse_params::<EventsSubscribeParams>(request.params)?;
-                let (recipient, authority, enrollment) = if params.session_messages() {
-                    let (enrollment, authority) = self.event_message_enrollment(context).await?;
-                    (
-                        enrollment.binding.recipient.clone(),
-                        authority,
-                        Some(enrollment),
-                    )
-                } else {
-                    let recipient = notice_recipient(self, context)
-                        .ok_or_else(|| event_error(NoticeError::Identity.into()))?;
-                    let authority = self
-                        .event_authority(identity.expect("checked before event scope"), context)
-                        .ok_or_else(|| event_error(NoticeError::Identity.into()))?;
-                    (recipient, authority, None)
-                };
+                check_name_header(context, params.name())?;
+                let (recipient, authority, enrollment) = self
+                    .event_recipient(context, params.session_messages())
+                    .await?;
                 events
                     .subscribe(recipient, Arc::new(authority), params, enrollment)
                     .await
             }
             "events/unsubscribe" => {
                 let params = parse_params::<EventsUnsubscribeParams>(request.params)?;
+                check_name_header(context, params.name())?;
                 let recipient = if params.session_messages() {
                     let (enrollment, _) = self.event_message_enrollment(context).await?;
                     enrollment.binding.recipient
@@ -111,6 +181,31 @@ impl LabMcpServer {
         }
         .map_err(event_error)?;
         Ok(CustomResult::new(value))
+    }
+
+    /// The inbox owner, the authority that keeps a delivery alive, and the
+    /// message-session enrollment when the caller asked for session messages.
+    async fn event_recipient(
+        &self,
+        context: &RequestContext<RoleServer>,
+        session_messages: bool,
+    ) -> Result<(NoticeRecipient, EventAuthority, Option<MessageEnrollment>), ErrorData> {
+        if session_messages {
+            let (enrollment, authority) = self.event_message_enrollment(context).await?;
+            return Ok((
+                enrollment.binding.recipient.clone(),
+                authority,
+                Some(enrollment),
+            ));
+        }
+        let identity = context::verified_identity_from_extensions(&context.extensions)
+            .ok_or_else(|| event_error(NoticeError::Identity.into()))?;
+        let recipient = notice_recipient(self, context)
+            .ok_or_else(|| event_error(NoticeError::Identity.into()))?;
+        let authority = self
+            .event_authority(identity, context)
+            .ok_or_else(|| event_error(NoticeError::Identity.into()))?;
+        Ok((recipient, authority, None))
     }
 
     async fn event_message_enrollment(
@@ -165,20 +260,22 @@ fn parse_params<T: DeserializeOwned>(params: Option<serde_json::Value>) -> Resul
         .map_err(|_| event_error(EventError::Invalid))
 }
 
-fn event_error(error: EventError) -> ErrorData {
-    match error {
-        EventError::Callback(reason) => ErrorData::new(
-            ErrorCode(-32015),
-            "CallbackEndpointError",
-            Some(serde_json::json!({"reason": reason})),
-        ),
-        EventError::Invalid | EventError::UnsupportedDelivery => {
-            ErrorData::invalid_params(error.to_string(), None)
-        }
-        EventError::Store(error) => ErrorData::new(
-            ErrorCode(-32000),
-            error.to_string(),
-            Some(serde_json::json!({"kind":error.kind()})),
-        ),
+/// SEP-3415: on HTTP, `Mcp-Name` must equal `params.name`. rmcp validates the
+/// standard headers only for the core methods, so the events adapter checks
+/// its own. Clients that send none of the 2026-07-28 standard headers (no
+/// `Mcp-Method`) are not held to it.
+fn check_name_header(context: &RequestContext<RoleServer>, name: &str) -> Result<(), ErrorData> {
+    let Some(parts) = context.extensions.get::<axum::http::request::Parts>() else {
+        return Ok(());
+    };
+    match parts.headers.get("mcp-name") {
+        Some(value) if value.as_bytes() == name.as_bytes() => Ok(()),
+        None if !parts.headers.contains_key("mcp-method") => Ok(()),
+        _ => Err(event_error(EventError::HeaderMismatch)),
     }
+}
+
+fn event_error(error: EventError) -> ErrorData {
+    let wire = error.wire();
+    ErrorData::new(ErrorCode(wire.code), wire.message, wire.data)
 }

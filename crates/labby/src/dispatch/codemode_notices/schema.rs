@@ -96,6 +96,23 @@ const ADD_MESSAGES: &str = "
 const ADD_CONVERSATION_OWNER: &str =
     "ALTER TABLE agent_inboxes ADD COLUMN conversation_owner TEXT;";
 
+// MCP Events replay: every notice gets a per-inbox sequence number. Sequences
+// are allocated in the publishing transaction, so they are gap-free; a gap
+// below `last_seq` means a notice expired or was pruned before it was read.
+const ADD_EVENT_LOG: &str = "
+    ALTER TABLE agent_inboxes ADD COLUMN last_seq INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE agent_notices ADD COLUMN seq INTEGER NOT NULL DEFAULT 0;
+    CREATE INDEX agent_notices_seq ON agent_notices(inbox_id,seq);
+";
+
+// Number notices that predate the event log in publication order.
+const BACKFILL_EVENT_LOG: &str = "
+    UPDATE agent_notices SET seq=(SELECT count(*) FROM agent_notices n
+        WHERE n.inbox_id=agent_notices.inbox_id
+          AND (n.created<agent_notices.created OR (n.created=agent_notices.created AND n.id<=agent_notices.id)));
+    UPDATE agent_inboxes SET last_seq=(SELECT coalesce(max(seq),0) FROM agent_notices WHERE inbox_id=agent_inboxes.id);
+";
+
 pub(super) fn migrate(db: &mut Connection) -> Result<(), NoticeError> {
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let version: i64 = tx.pragma_query_value(None, "user_version", |r| r.get(0))?;
@@ -122,6 +139,9 @@ pub(super) fn migrate(db: &mut Connection) -> Result<(), NoticeError> {
         if version >= 4 {
             expected.execute_batch(ADD_CONVERSATION_OWNER)?;
         }
+        if version >= 5 {
+            expected.execute_batch(ADD_EVENT_LOG)?;
+        }
         if actual != schema_snapshot(&expected)? {
             return Err(validation_failure("schema_mismatch", None));
         }
@@ -135,6 +155,10 @@ pub(super) fn migrate(db: &mut Connection) -> Result<(), NoticeError> {
     }
     if version < 4 {
         tx.execute_batch(ADD_CONVERSATION_OWNER)?;
+    }
+    if version < 5 {
+        tx.execute_batch(ADD_EVENT_LOG)?;
+        tx.execute_batch(BACKFILL_EVENT_LOG)?;
         tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
         check_integrity(&tx)?;
     }

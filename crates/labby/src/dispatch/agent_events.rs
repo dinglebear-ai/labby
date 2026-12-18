@@ -1,5 +1,7 @@
 //! Durable MCP webhook subscriptions for the Code Mode inbox.
 mod authority;
+mod replay;
+mod stream;
 mod subscriptions;
 mod types;
 mod webhook;
@@ -25,8 +27,11 @@ use webhook::{HttpsWebhookSender, WebhookSender};
 pub(crate) use authority::{
     EventAuthority, EventAuthorityDecision, EventAuthorizer, require_current,
 };
+pub(crate) use replay::{ReplayBatch, ReplayRequest};
+pub(crate) use stream::{EventSink, StreamEnd};
 pub(crate) use types::{
-    EventError, EventsListParams, EventsSubscribeParams, EventsUnsubscribeParams,
+    DELIVERY_MODES, EventError, EventsListParams, EventsPollParams, EventsStreamParams,
+    EventsSubscribeParams, EventsUnsubscribeParams,
 };
 pub(super) use worker::enqueue;
 
@@ -48,6 +53,7 @@ pub(crate) struct AgentEvents {
     verification_slots: Semaphore,
     edits: Mutex<HashMap<String, Weak<AsyncMutex<()>>>>,
     verifications: Mutex<HashMap<[u8; 32], VerificationFlight>>,
+    streams: stream::StreamSlots,
 }
 
 impl AgentEvents {
@@ -60,6 +66,7 @@ impl AgentEvents {
             verification_slots: Semaphore::new(MAX_VERIFICATIONS),
             edits: Mutex::new(HashMap::new()),
             verifications: Mutex::new(HashMap::new()),
+            streams: stream::StreamSlots::default(),
         }
     }
 
@@ -84,7 +91,7 @@ impl AgentEvents {
         params: EventsSubscribeParams,
         enrollment: Option<MessageEnrollment>,
     ) -> Result<serde_json::Value, EventError> {
-        let (target, key, ttl) = params.validate()?;
+        let (target, key, ttl, replay) = params.validate()?;
         let ordinary_notice = !target.filter.session_messages;
         if target.filter.session_messages != enrollment.is_some()
             || target.filter.session_messages
@@ -136,6 +143,7 @@ impl AgentEvents {
                     &owner,
                     &ValidatedSubscription {
                         target,
+                        replay,
                         enrollment,
                         sealed_key,
                         key_fingerprint,
@@ -155,10 +163,11 @@ impl AgentEvents {
             })
             .await?;
         let mut result = serde_json::json!({
+            "resultType": "complete",
             "id": saved.id,
             "refreshBefore": timestamp(saved.expires)?,
-            "cursor": null,
-            "truncated": false
+            "cursor": saved.cursor,
+            "truncated": saved.truncated
         });
         if ordinary_notice {
             result["_meta"] = serde_json::json!({"ai.dinglebear.labby/inboxId": saved.inbox_id});
@@ -194,7 +203,7 @@ impl AgentEvents {
                 }
             })
             .await?;
-        Ok(serde_json::json!({}))
+        Ok(serde_json::json!({"resultType": "complete"}))
     }
 
     async fn edit(&self, id: &str) -> Result<tokio::sync::OwnedMutexGuard<()>, EventError> {

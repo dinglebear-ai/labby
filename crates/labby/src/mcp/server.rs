@@ -714,7 +714,15 @@ impl ServerHandler for LabMcpServer {
         let mut capabilities = builder.build();
         #[cfg(feature = "gateway")]
         if self.events_visible() {
-            // rmcp keeps unmodelled capabilities such as `events` in `extra`.
+            // SEP-3415 advertises Events as an extension. The bare `events`
+            // key predates the extension and stays for existing clients.
+            capabilities
+                .extensions
+                .get_or_insert_with(Default::default)
+                .insert(
+                    super::agent_events::EVENTS_EXTENSION.to_owned(),
+                    serde_json::Map::new(),
+                );
             capabilities.extra.insert(
                 "events".to_owned(),
                 serde_json::Value::Object(Default::default()),
