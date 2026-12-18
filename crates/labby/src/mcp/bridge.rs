@@ -1473,11 +1473,9 @@ mod tests {
                 .await
                 .unwrap();
             let stream_id = handle.id.clone();
-            let ServerResult::CustomResult(CustomResult(result)) =
-                handle.await_response().await.unwrap()
-            else {
-                panic!("expected the stream's final result");
-            };
+            // rmcp decodes the bare final result as a task acknowledgement,
+            // so compare it as JSON.
+            let result = serde_json::to_value(handle.await_response().await.unwrap()).unwrap();
             assert_eq!(result["resultType"], "complete");
             assert_eq!(
                 result["_meta"]["io.modelcontextprotocol/subscriptionId"],
