@@ -708,6 +708,7 @@ impl LabMcpServer {
                         context.ct.clone(),
                         self.relay_session_id,
                         capabilities,
+                        self.request_subject(&context),
                     )
                     .await
                 }
@@ -865,6 +866,7 @@ impl LabMcpServer {
                                 context.ct.clone(),
                                 self.relay_session_id,
                                 capabilities,
+                                self.request_subject(&context),
                             )
                             .await
                         {

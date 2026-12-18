@@ -457,6 +457,36 @@ Not covered: Code Mode's nested upstream input (`codemode` runs) still requires
 a 2026-07-28 caller, and fails with `input_required_unsupported` for legacy
 sessions.
 
+### Legacy upstreams that ask the client
+
+The other direction is a legacy (`initialize`) upstream, which asks with a
+server-to-client `elicitation/create`, `sampling/createMessage` or
+`roots/list` while its relayed `tools/call`, `prompts/get` or `resources/read`
+is still running.
+
+- A 2026-07-28 client gets `input_required` for its request. `inputRequests`
+  hold the upstream's requests; `requestState` starts with
+  `labby.relay-input.v1.` and names the upstream call Labby is holding open.
+  The retry with that `requestState` and `inputResponses` answers the
+  upstream; the result is the upstream's final answer or the next round's
+  `input_required` (at most 10 rounds). Each `requestState` is single use and
+  only valid for the same caller, upstream and target. An unknown, used or
+  expired one (pending entries last `upstream_relay_timeout_ms`, default 5
+  minutes) fails with `-32602` and `data.reason =
+  "relay_input_state_unknown"`; `inputResponses` that do not answer every
+  pending key fail with `data.reason = "relay_input_responses_invalid"` and
+  leave the entry pending. Cancelling the retry cancels the upstream call.
+  The retry must reach the same Labby process.
+- A legacy client on a live session (standalone stdio, or the stdio bridge's
+  client through the daemon) receives the same legacy request and answers it
+  directly.
+- The relay connection's `initialize` advertises only the input capabilities
+  the session can serve: what a legacy session declared at its own
+  `initialize`, or what a 2026-07-28 request declared. Anything else is
+  refused with `method_not_found`; Labby never answers `roots/list` with an
+  empty list on the client's behalf. A legacy stateless HTTP session can
+  serve none of them.
+
 ## Upstream Extensions
 
 Labby passes MCP extensions (SEP-2133 `capabilities.extensions`) and
@@ -497,8 +527,9 @@ passed through: Labby answers them and its advertisement for them wins.
   only if that client declared the extension, tagged with
   `_meta["ai.dinglebear.labby/upstream"]` naming the upstream. Notifications
   sent during a relayed request go to that request's client. Notifications on an
-  upstream's shared `subscriptions/listen` stream go to persistent legacy
-  sessions whose route exposes the upstream. `subscriptions/listen` streams
+  upstream's shared `subscriptions/listen` stream, or on a legacy upstream's
+  shared pooled connection, go to persistent legacy sessions whose route
+  exposes the upstream. `subscriptions/listen` streams
   cannot carry extension notifications, so modern listeners do not receive
   those. The stdio bridge relays them to its own client.
 

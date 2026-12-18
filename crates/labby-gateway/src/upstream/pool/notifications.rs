@@ -332,11 +332,17 @@ impl UpstreamPool {
             return;
         };
         if !subscription_listen_supported_protocol(&server_info.protocol_version) {
+            // A legacy upstream sends list_changed on the pooled connection
+            // itself (see `legacy_client::PooledLegacyEvents`); resource
+            // updates need a `resources/subscribe` per URI first.
             tracing::debug!(
                 upstream,
                 protocol_version = %server_info.protocol_version,
-                "skipping subscriptions/listen for legacy upstream protocol"
+                "using legacy resources/subscribe instead of subscriptions/listen"
             );
+            let capabilities = server_info.capabilities.clone();
+            self.refresh_legacy_resource_subscriptions(upstream, generation, peer, &capabilities)
+                .await;
             return;
         }
 

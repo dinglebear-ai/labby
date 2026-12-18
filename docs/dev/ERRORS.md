@@ -112,7 +112,14 @@ Supported code may emit additional stable kinds, including:
   server-to-client request can reach that client. `input_timeout` when the
   client did not answer a forwarded input request within the relay timeout.
   Both recover with `confirm`; see
-  [Legacy Sessions And Client Input](../surfaces/MCP.md#legacy-sessions-and-client-input);
+  [Legacy Sessions And Client Input](../surfaces/MCP.md#legacy-sessions-and-client-input).
+  A retry of a legacy upstream's parked question (a `requestState` starting
+  `labby.relay-input.v1.`) fails with JSON-RPC `-32602` and `data.reason`
+  `relay_input_state_unknown` (expired, used, or another caller's or
+  target's: send the original request again without `requestState`) or
+  `relay_input_responses_invalid` (answer every pending key; the question
+  stays pending); see
+  [Legacy upstreams that ask the client](../surfaces/MCP.md#legacy-upstreams-that-ask-the-client);
 - relay/bridge: `bridge_transport_error` (the stdio bridge could not reach the
   canonical daemon), `relay_invalid_target`, `relay_forwarder_init_failed`;
 - validation/security: `validation_failed`, `invalid_hint`, `ssrf_blocked`,
