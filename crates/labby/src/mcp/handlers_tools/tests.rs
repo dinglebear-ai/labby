@@ -807,13 +807,20 @@ async fn native_service_catalog_and_wire_listing_agree_on_mcp_surface() {
             catalog.services.iter().any(|s| s.name == "gateway"),
             gateway_visible
         );
-        assert!(catalog.services.iter().any(|s| s.name == "stash"));
-        assert!(
+        // The file stash is registered on Linux only (see the registry's
+        // `stash_registration_matches_descriptor_relative_platform_support`).
+        let stash_registered = cfg!(target_os = "linux");
+        assert_eq!(
+            catalog.services.iter().any(|s| s.name == "stash"),
+            stash_registered
+        );
+        assert_eq!(
             running
                 .service()
                 .service_actions_json("stash")
                 .await
-                .is_ok()
+                .is_ok(),
+            stash_registered
         );
     }
 }
