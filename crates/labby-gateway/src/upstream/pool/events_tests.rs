@@ -230,11 +230,14 @@ async fn an_upstream_error_passes_through_unchanged() {
         .await
         .expect_err("upstream rejects the name");
 
-    let UpstreamEventError::Upstream(error) = error else {
-        panic!("expected the upstream's own error, got {error:?}");
-    };
-    assert_eq!(error.code, ErrorCode(-32023));
-    assert_eq!(error.data, Some(json!({ "kind": "event" })));
+    assert!(
+        matches!(
+            &error,
+            UpstreamEventError::Upstream(error)
+                if error.code == ErrorCode(-32023) && error.data == Some(json!({ "kind": "event" }))
+        ),
+        "expected the upstream's own error, got {error:?}"
+    );
 }
 
 #[tokio::test]

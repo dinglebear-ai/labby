@@ -1468,7 +1468,7 @@ mod tests {
                         "events/stream",
                         Some(json!({ "name": "build.finished" })),
                     )),
-                    rmcp::service::PeerRequestOptions::no_options(),
+                    PeerRequestOptions::no_options(),
                 )
                 .await
                 .unwrap();

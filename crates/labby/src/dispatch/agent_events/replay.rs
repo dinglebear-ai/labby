@@ -296,7 +296,7 @@ mod tests {
         let db = store();
         publish(&db, "a", 1, 5000);
         let start = read(&db, "inbox_A", &request(None), 10).unwrap();
-        assert!(start.events.is_empty());
+        assert_eq!(start.events.len(), 0);
         assert!(!start.truncated);
         assert_eq!(start.cursor, "lbe1.inbox_A.1");
         publish(&db, "a", 20, 5000);
