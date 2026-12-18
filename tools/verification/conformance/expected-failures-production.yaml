@@ -2,11 +2,13 @@
 # optional extension suite. Strict baseline: an unlisted failure fails the
 # build, and a listed scenario that starts passing fails as a stale entry.
 #
-# The fork was rebased onto rmcp 3.12.1 without its DPoP patch: Labby never
-# enables `auth-dpop`, so carrying it only served this fixture. Every other
-# extension scenario, including workload JWT bearer grants, must pass.
+# The fork is stock rmcp 3.16.0 plus two transport patches, so its client
+# fails the same scenarios stock does. DPoP is unused by Labby. Workload JWT
+# bearer grants moved into labby-auth (machine_jwt_bearer.rs), which its own
+# unit tests cover, so the fork's conformance client no longer implements them.
 server: []
 
 client:
   - auth/dpop
   - auth/dpop-nonce
+  - auth/wif-jwt-bearer

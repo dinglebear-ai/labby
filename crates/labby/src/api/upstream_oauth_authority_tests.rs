@@ -368,12 +368,10 @@ async fn effectful_operation_authority_loss(action: &'static str, initially_deni
         token.set_refresh_token(Some(RefreshToken::new("expired-fixture-refresh".into())));
         token.set_expires_in(Some(&std::time::Duration::from_secs(1)));
         credential_store
-            .save(StoredCredentials::new(
-                "fixture-client".into(),
-                Some(token),
-                Vec::new(),
-                Some(1),
-            ))
+            .save(
+                StoredCredentials::new("fixture-client".into(), Some(token), Vec::new(), Some(1))
+                    .with_issuer(Some(format!("{}/mcp", provider.uri()))),
+            )
             .await
             .unwrap();
     }
