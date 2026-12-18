@@ -66,13 +66,10 @@ impl BridgeServerHandler {
         context: &RequestContext<RoleServer>,
     ) -> Result<CustomResult, ErrorData> {
         let action = request.method.clone();
-        match self
+        let result = self
             .forward_request(ClientRequest::CustomRequest(request), context, &action)
-            .await?
-        {
-            ServerResult::CustomResult(result) => Ok(result),
-            _ => Err(unexpected_response(&action)),
-        }
+            .await?;
+        as_custom(result).ok_or_else(|| unexpected_response(&action))
     }
 
     async fn relay_stream(
@@ -147,13 +144,9 @@ impl BridgeServerHandler {
                             break;
                         }
                     }
-                    return match response? {
-                        ServerResult::CustomResult(mut result) => {
-                            retag_result(&mut result.0, &downstream);
-                            Ok(result)
-                        }
-                        _ => Err(unexpected_response(ACTION)),
-                    };
+                    let mut result = as_custom(response?).ok_or_else(|| unexpected_response(ACTION))?;
+                    retag_result(&mut result.0, &downstream);
+                    return Ok(result);
                 }
             }
         }
@@ -201,6 +194,16 @@ impl Relay<'_> {
                 .send_notification(ServerNotification::CustomNotification(notification))
                 .await,
         );
+    }
+}
+
+/// rmcp decodes results into an untagged union, so an events result can come
+/// back as another variant: the stream's final `{"resultType":"complete"}`
+/// decodes as a task acknowledgement. Read any of them back as JSON.
+fn as_custom(result: ServerResult) -> Option<CustomResult> {
+    match result {
+        ServerResult::CustomResult(result) => Some(result),
+        other => serde_json::to_value(other).ok().map(CustomResult),
     }
 }
 
