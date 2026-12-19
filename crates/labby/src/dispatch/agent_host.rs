@@ -7,6 +7,9 @@
 //! (`labby_auth::upstream::encryption`, the same AEAD and key handling as
 //! `dispatch/agent_events.rs`).
 //!
+//! [`installation_host`] starts the installation's one agent host the first
+//! time a client connects, with the adapters `[agent_host]` configures.
+//!
 //! Every action is caller-bound: the surface that mounts the agent host binds
 //! the verified owner into [`AgentHostDispatchContext`]. Without one,
 //! [`dispatch_unbound`] serves only `help` and `schema`.
@@ -15,12 +18,17 @@ use std::path::Path;
 use std::sync::Arc;
 
 use labby_agent_host::accounts::{Accounts, SecretSealer};
+use labby_agent_host::host::{Connector, Host, Limits};
+use labby_agent_host::map::AcpMapper;
+use labby_agent_host::provider::{AcpProviderRuntime, ProviderConfig};
+use labby_agent_host::store::SqliteSessionStore;
 use labby_agent_host::{AccountId, AgentHostError, OwnerId, ProviderKind, SecretValue};
 use labby_auth::upstream::encryption::{EncryptionKey, open_with_aad, seal_with_aad};
 use labby_primitives::action::{ActionSpec, ParamSpec};
 use serde_json::{Value, json};
 use tokio::sync::OnceCell;
 
+use crate::config::AgentHostPreferences;
 use crate::dispatch::error::ToolError;
 use crate::dispatch::helpers::{action_schema, help_payload, optional_str, require_str, to_json};
 
@@ -250,6 +258,54 @@ pub async fn installation_accounts() -> Result<Arc<Accounts>, ToolError> {
         })
         .await
         .cloned()
+}
+
+/// Provider events the host has not read yet; adapters wait when it is full.
+const PROVIDER_EVENT_BUFFER: usize = 256;
+
+/// The installation's agent host, started on first use under
+/// `<root>/agent-host/` with the adapters `preferences` names. Later calls
+/// return the same host, so a configuration change needs a restart.
+pub async fn installation_host(preferences: &AgentHostPreferences) -> Result<Connector, ToolError> {
+    static HOST: OnceCell<Connector> = OnceCell::const_new();
+    HOST.get_or_try_init(|| async {
+        let accounts = installation_accounts().await?;
+        let store = tokio::task::spawn_blocking(|| {
+            let paths =
+                crate::installation::InstallationPaths::resolve().map_err(|_| host_unavailable())?;
+            let database = paths.root().join("agent-host").join("sessions.sqlite3");
+            #[cfg(unix)]
+            crate::dispatch::helpers::create_db_file_0600(&database);
+            SqliteSessionStore::open_at(&database).map_err(|error| {
+                tracing::warn!(service = SERVICE, kind = error.kind(), error = %error, "agent host session store failed");
+                host_unavailable()
+            })
+        })
+        .await
+        .map_err(|_| host_unavailable())??;
+        let defaults = ProviderConfig::default();
+        let config = ProviderConfig {
+            claude: preferences.claude.clone().unwrap_or(defaults.claude.clone()),
+            codex: preferences.codex.clone().unwrap_or(defaults.codex.clone()),
+            ..defaults
+        };
+        let (events, received) = tokio::sync::mpsc::channel(PROVIDER_EVENT_BUFFER);
+        let runtime = Arc::new(AcpProviderRuntime::new(config, events.clone()));
+        let host = Host::new(Limits::default(), store, runtime, accounts, AcpMapper::new(events));
+        // Both tasks end when the host is dropped, which is never while Labby runs.
+        drop(host.run_provider_events(received));
+        drop(host.run_reaper());
+        Ok(host.connector())
+    })
+    .await
+    .cloned()
+}
+
+fn host_unavailable() -> ToolError {
+    ToolError::Sdk {
+        sdk_kind: "service_unavailable".into(),
+        message: "the agent host could not start".into(),
+    }
 }
 
 fn open_accounts(directory: &Path) -> Result<Arc<Accounts>, ToolError> {

@@ -47,13 +47,16 @@ pub const HISTORY_STARTED_METHOD: &str = "_labby/history_started";
 pub const HISTORY_LOADED_METHOD: &str = "_labby/history_loaded";
 
 /// How to start an adapter.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct LaunchSpec {
     /// Program name or path.
     pub command: String,
     /// Arguments, passed as given.
+    #[serde(default)]
     pub args: Vec<String>,
     /// Extra environment for the adapter, on top of the allowlist.
+    #[serde(default)]
     pub env: BTreeMap<String, String>,
 }
 

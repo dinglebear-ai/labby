@@ -334,6 +334,17 @@ pub trait AccountResolver: Send + Sync {
     ) -> impl Future<Output = Result<AccountLaunch>> + Send;
 }
 
+impl<T: AccountResolver + ?Sized> AccountResolver for std::sync::Arc<T> {
+    fn resolve(
+        &self,
+        owner: &OwnerId,
+        provider: ProviderKind,
+        requested: Option<&AccountId>,
+    ) -> impl Future<Output = Result<AccountLaunch>> + Send {
+        (**self).resolve(owner, provider, requested)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
