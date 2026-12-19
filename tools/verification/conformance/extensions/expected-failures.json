@@ -1,0 +1,349 @@
+{
+  "_comment": "Strict check-level baseline for scripts/ci/mcp_extension_conformance.py. An unlisted FAILURE fails CI, and a listed check that stops failing fails CI as a stale entry. Every entry says why it fails and who owns the fix.",
+  "scenarios": {
+    "events-poll": [
+      {
+        "check": "sep-3415-mcp-name-missing-rejected",
+        "reason": "Labby deliberately accepts a missing Mcp-Name on its own events/* requests because current rmcp clients do not send it; a present, mismatched header is still rejected with -32020 (see the events defaults change in PR 1109)."
+      },
+      {
+        "check": "sep-3415-occurrence-cursor-optional",
+        "reason": "The scenario grades the first event type that offers this mode, which is Labby's own labby.notification.created. The fixture's control tools cannot make that type emit, error or end, so the check has nothing to observe. Labby's delivery for that type is covered by mcp_events_through_http_auth_and_signed_delivery."
+      },
+      {
+        "check": "sep-3415-occurrence-data",
+        "reason": "The scenario grades the first event type that offers this mode, which is Labby's own labby.notification.created. The fixture's control tools cannot make that type emit, error or end, so the check has nothing to observe. Labby's delivery for that type is covered by mcp_events_through_http_auth_and_signed_delivery."
+      },
+      {
+        "check": "sep-3415-occurrence-event-id",
+        "reason": "The scenario grades the first event type that offers this mode, which is Labby's own labby.notification.created. The fixture's control tools cannot make that type emit, error or end, so the check has nothing to observe. Labby's delivery for that type is covered by mcp_events_through_http_auth_and_signed_delivery."
+      },
+      {
+        "check": "sep-3415-occurrence-event-id-from-upstream",
+        "reason": "The scenario grades the first event type that offers this mode, which is Labby's own labby.notification.created. The fixture's control tools cannot make that type emit, error or end, so the check has nothing to observe. Labby's delivery for that type is covered by mcp_events_through_http_auth_and_signed_delivery."
+      },
+      {
+        "check": "sep-3415-occurrence-meta-ungoverned",
+        "reason": "The scenario grades the first event type that offers this mode, which is Labby's own labby.notification.created. The fixture's control tools cannot make that type emit, error or end, so the check has nothing to observe. Labby's delivery for that type is covered by mcp_events_through_http_auth_and_signed_delivery."
+      },
+      {
+        "check": "sep-3415-occurrence-name",
+        "reason": "The scenario grades the first event type that offers this mode, which is Labby's own labby.notification.created. The fixture's control tools cannot make that type emit, error or end, so the check has nothing to observe. Labby's delivery for that type is covered by mcp_events_through_http_auth_and_signed_delivery."
+      },
+      {
+        "check": "sep-3415-occurrence-timestamp",
+        "reason": "The scenario grades the first event type that offers this mode, which is Labby's own labby.notification.created. The fixture's control tools cannot make that type emit, error or end, so the check has nothing to observe. Labby's delivery for that type is covered by mcp_events_through_http_auth_and_signed_delivery."
+      }
+    ],
+    "events-push": [
+      {
+        "check": "sep-3415-error-resource-exhausted",
+        "reason": "Labby names an upstream's event types {upstream}/{name}. The fixture's control tools speak the upstream's own names, so a control result or a type minted through a control does not match the name Labby lists. Streaming and terminating a proxied type work when the control gets the upstream's name."
+      },
+      {
+        "check": "sep-3415-mcp-name-missing-rejected",
+        "reason": "Labby deliberately accepts a missing Mcp-Name on its own events/* requests because current rmcp clients do not send it; a present, mismatched header is still rejected with -32020 (see the events defaults change in PR 1109)."
+      },
+      {
+        "check": "sep-3415-removal-additive-no-terminate",
+        "reason": "Labby names an upstream's event types {upstream}/{name}. The fixture's control tools speak the upstream's own names, so a control result or a type minted through a control does not match the name Labby lists. Streaming and terminating a proxied type work when the control gets the upstream's name."
+      },
+      {
+        "check": "sep-3415-removal-error-not-found",
+        "reason": "Labby names an upstream's event types {upstream}/{name}. The fixture's control tools speak the upstream's own names, so a control result or a type minted through a control does not match the name Labby lists. Streaming and terminating a proxied type work when the control gets the upstream's name."
+      },
+      {
+        "check": "sep-3415-removal-error-schema-changed",
+        "reason": "Labby names an upstream's event types {upstream}/{name}. The fixture's control tools speak the upstream's own names, so a control result or a type minted through a control does not match the name Labby lists. Streaming and terminating a proxied type work when the control gets the upstream's name."
+      },
+      {
+        "check": "sep-3415-stream-error-is-recoverable",
+        "reason": "The scenario grades the first event type that offers this mode, which is Labby's own labby.notification.created. The fixture's control tools cannot make that type emit, error or end, so the check has nothing to observe. Labby's delivery for that type is covered by mcp_events_through_http_auth_and_signed_delivery."
+      },
+      {
+        "check": "sep-3415-stream-event-notification",
+        "reason": "The scenario grades the first event type that offers this mode, which is Labby's own labby.notification.created. The fixture's control tools cannot make that type emit, error or end, so the check has nothing to observe. Labby's delivery for that type is covered by mcp_events_through_http_auth_and_signed_delivery."
+      },
+      {
+        "check": "sep-3415-stream-terminated-ends-subscription",
+        "reason": "Labby names an upstream's event types {upstream}/{name}. The fixture's control tools speak the upstream's own names, so a control result or a type minted through a control does not match the name Labby lists. Streaming and terminating a proxied type work when the control gets the upstream's name."
+      }
+    ],
+    "events-webhook": [
+      {
+        "check": "sep-3415-error-unsupported",
+        "reason": "Labby only delivers webhooks to https endpoints on public addresses, and the scenario's receiver is plain http on loopback, so no subscription can be created or verified here. The fixture's events_conformance_allow_callback_origin control widens only the fixture's own allowlist, not Labby's. Labby's signed delivery is covered by mcp_events_through_http_auth_and_signed_delivery."
+      },
+      {
+        "check": "sep-3415-mcp-method-mismatch-rejected",
+        "reason": "Labby only delivers webhooks to https endpoints on public addresses, and the scenario's receiver is plain http on loopback, so no subscription can be created or verified here. The fixture's events_conformance_allow_callback_origin control widens only the fixture's own allowlist, not Labby's. Labby's signed delivery is covered by mcp_events_through_http_auth_and_signed_delivery."
+      },
+      {
+        "check": "sep-3415-mcp-name-mismatch-rejected",
+        "reason": "Labby only delivers webhooks to https endpoints on public addresses, and the scenario's receiver is plain http on loopback, so no subscription can be created or verified here. The fixture's events_conformance_allow_callback_origin control widens only the fixture's own allowlist, not Labby's. Labby's signed delivery is covered by mcp_events_through_http_auth_and_signed_delivery."
+      },
+      {
+        "check": "sep-3415-mcp-name-missing-rejected",
+        "reason": "Labby only delivers webhooks to https endpoints on public addresses, and the scenario's receiver is plain http on loopback, so no subscription can be created or verified here. The fixture's events_conformance_allow_callback_origin control widens only the fixture's own allowlist, not Labby's. Labby's signed delivery is covered by mcp_events_through_http_auth_and_signed_delivery."
+      },
+      {
+        "check": "sep-3415-mcp-name-missing-rejected",
+        "reason": "Labby only delivers webhooks to https endpoints on public addresses, and the scenario's receiver is plain http on loopback, so no subscription can be created or verified here. The fixture's events_conformance_allow_callback_origin control widens only the fixture's own allowlist, not Labby's. Labby's signed delivery is covered by mcp_events_through_http_auth_and_signed_delivery."
+      },
+      {
+        "check": "sep-3415-mcp-param-mismatch-rejected",
+        "reason": "Labby only delivers webhooks to https endpoints on public addresses, and the scenario's receiver is plain http on loopback, so no subscription can be created or verified here. The fixture's events_conformance_allow_callback_origin control widens only the fixture's own allowlist, not Labby's. Labby's signed delivery is covered by mcp_events_through_http_auth_and_signed_delivery."
+      },
+      {
+        "check": "sep-3415-mcp-param-missing-rejected",
+        "reason": "Labby only delivers webhooks to https endpoints on public addresses, and the scenario's receiver is plain http on loopback, so no subscription can be created or verified here. The fixture's events_conformance_allow_callback_origin control widens only the fixture's own allowlist, not Labby's. Labby's signed delivery is covered by mcp_events_through_http_auth_and_signed_delivery."
+      },
+      {
+        "check": "sep-3415-result-type-complete",
+        "reason": "Labby only delivers webhooks to https endpoints on public addresses, and the scenario's receiver is plain http on loopback, so no subscription can be created or verified here. The fixture's events_conformance_allow_callback_origin control widens only the fixture's own allowlist, not Labby's. Labby's signed delivery is covered by mcp_events_through_http_auth_and_signed_delivery."
+      },
+      {
+        "check": "sep-3415-subscribe-cross-tenant-isolation",
+        "reason": "Labby only delivers webhooks to https endpoints on public addresses, and the scenario's receiver is plain http on loopback, so no subscription can be created or verified here. The fixture's events_conformance_allow_callback_origin control widens only the fixture's own allowlist, not Labby's. Labby's signed delivery is covered by mcp_events_through_http_auth_and_signed_delivery."
+      },
+      {
+        "check": "sep-3415-subscribe-id-derived",
+        "reason": "Labby only delivers webhooks to https endpoints on public addresses, and the scenario's receiver is plain http on loopback, so no subscription can be created or verified here. The fixture's events_conformance_allow_callback_origin control widens only the fixture's own allowlist, not Labby's. Labby's signed delivery is covered by mcp_events_through_http_auth_and_signed_delivery."
+      },
+      {
+        "check": "sep-3415-subscribe-id-not-an-input",
+        "reason": "Labby only delivers webhooks to https endpoints on public addresses, and the scenario's receiver is plain http on loopback, so no subscription can be created or verified here. The fixture's events_conformance_allow_callback_origin control widens only the fixture's own allowlist, not Labby's. Labby's signed delivery is covered by mcp_events_through_http_auth_and_signed_delivery."
+      },
+      {
+        "check": "sep-3415-subscribe-idempotent-upsert",
+        "reason": "Labby only delivers webhooks to https endpoints on public addresses, and the scenario's receiver is plain http on loopback, so no subscription can be created or verified here. The fixture's events_conformance_allow_callback_origin control widens only the fixture's own allowlist, not Labby's. Labby's signed delivery is covered by mcp_events_through_http_auth_and_signed_delivery."
+      },
+      {
+        "check": "sep-3415-subscribe-key-composition",
+        "reason": "Labby only delivers webhooks to https endpoints on public addresses, and the scenario's receiver is plain http on loopback, so no subscription can be created or verified here. The fixture's events_conformance_allow_callback_origin control widens only the fixture's own allowlist, not Labby's. Labby's signed delivery is covered by mcp_events_through_http_auth_and_signed_delivery."
+      },
+      {
+        "check": "sep-3415-subscribe-key-immutable",
+        "reason": "Labby only delivers webhooks to https endpoints on public addresses, and the scenario's receiver is plain http on loopback, so no subscription can be created or verified here. The fixture's events_conformance_allow_callback_origin control widens only the fixture's own allowlist, not Labby's. Labby's signed delivery is covered by mcp_events_through_http_auth_and_signed_delivery."
+      },
+      {
+        "check": "sep-3415-subscribe-refresh-before-present",
+        "reason": "Labby only delivers webhooks to https endpoints on public addresses, and the scenario's receiver is plain http on loopback, so no subscription can be created or verified here. The fixture's events_conformance_allow_callback_origin control widens only the fixture's own allowlist, not Labby's. Labby's signed delivery is covered by mcp_events_through_http_auth_and_signed_delivery."
+      },
+      {
+        "check": "sep-3415-subscribe-refresh-reactivates",
+        "reason": "Labby only delivers webhooks to https endpoints on public addresses, and the scenario's receiver is plain http on loopback, so no subscription can be created or verified here. The fixture's events_conformance_allow_callback_origin control widens only the fixture's own allowlist, not Labby's. Labby's signed delivery is covered by mcp_events_through_http_auth_and_signed_delivery."
+      },
+      {
+        "check": "sep-3415-subscribe-response-cursor",
+        "reason": "Labby only delivers webhooks to https endpoints on public addresses, and the scenario's receiver is plain http on loopback, so no subscription can be created or verified here. The fixture's events_conformance_allow_callback_origin control widens only the fixture's own allowlist, not Labby's. Labby's signed delivery is covered by mcp_events_through_http_auth_and_signed_delivery."
+      },
+      {
+        "check": "sep-3415-subscribe-response-truncated",
+        "reason": "Labby only delivers webhooks to https endpoints on public addresses, and the scenario's receiver is plain http on loopback, so no subscription can be created or verified here. The fixture's events_conformance_allow_callback_origin control widens only the fixture's own allowlist, not Labby's. Labby's signed delivery is covered by mcp_events_through_http_auth_and_signed_delivery."
+      },
+      {
+        "check": "sep-3415-subscribe-secret-format",
+        "reason": "Labby only delivers webhooks to https endpoints on public addresses, and the scenario's receiver is plain http on loopback, so no subscription can be created or verified here. The fixture's events_conformance_allow_callback_origin control widens only the fixture's own allowlist, not Labby's. Labby's signed delivery is covered by mcp_events_through_http_auth_and_signed_delivery."
+      },
+      {
+        "check": "sep-3415-subscribe-secret-rejected",
+        "reason": "Labby only delivers webhooks to https endpoints on public addresses, and the scenario's receiver is plain http on loopback, so no subscription can be created or verified here. The fixture's events_conformance_allow_callback_origin control widens only the fixture's own allowlist, not Labby's. Labby's signed delivery is covered by mcp_events_through_http_auth_and_signed_delivery."
+      },
+      {
+        "check": "sep-3415-subscribe-secret-required",
+        "reason": "Labby only delivers webhooks to https endpoints on public addresses, and the scenario's receiver is plain http on loopback, so no subscription can be created or verified here. The fixture's events_conformance_allow_callback_origin control widens only the fixture's own allowlist, not Labby's. Labby's signed delivery is covered by mcp_events_through_http_auth_and_signed_delivery."
+      },
+      {
+        "check": "sep-3415-subscribe-url-https-required",
+        "reason": "Labby only delivers webhooks to https endpoints on public addresses, and the scenario's receiver is plain http on loopback, so no subscription can be created or verified here. The fixture's events_conformance_allow_callback_origin control widens only the fixture's own allowlist, not Labby's. Labby's signed delivery is covered by mcp_events_through_http_auth_and_signed_delivery."
+      },
+      {
+        "check": "sep-3415-subscribe-url-non-https-rejected",
+        "reason": "Labby only delivers webhooks to https endpoints on public addresses, and the scenario's receiver is plain http on loopback, so no subscription can be created or verified here. The fixture's events_conformance_allow_callback_origin control widens only the fixture's own allowlist, not Labby's. Labby's signed delivery is covered by mcp_events_through_http_auth_and_signed_delivery."
+      },
+      {
+        "check": "sep-3415-ttl-long-grant-retained",
+        "reason": "Labby only delivers webhooks to https endpoints on public addresses, and the scenario's receiver is plain http on loopback, so no subscription can be created or verified here. The fixture's events_conformance_allow_callback_origin control widens only the fixture's own allowlist, not Labby's. Labby's signed delivery is covered by mcp_events_through_http_auth_and_signed_delivery."
+      },
+      {
+        "check": "sep-3415-ttl-no-rejection-path",
+        "reason": "Labby only delivers webhooks to https endpoints on public addresses, and the scenario's receiver is plain http on loopback, so no subscription can be created or verified here. The fixture's events_conformance_allow_callback_origin control widens only the fixture's own allowlist, not Labby's. Labby's signed delivery is covered by mcp_events_through_http_auth_and_signed_delivery."
+      },
+      {
+        "check": "sep-3415-ttl-null-only-when-requested",
+        "reason": "Labby only delivers webhooks to https endpoints on public addresses, and the scenario's receiver is plain http on loopback, so no subscription can be created or verified here. The fixture's events_conformance_allow_callback_origin control widens only the fixture's own allowlist, not Labby's. Labby's signed delivery is covered by mcp_events_through_http_auth_and_signed_delivery."
+      },
+      {
+        "check": "sep-3415-ttl-omitted-means-default",
+        "reason": "Labby only delivers webhooks to https endpoints on public addresses, and the scenario's receiver is plain http on loopback, so no subscription can be created or verified here. The fixture's events_conformance_allow_callback_origin control widens only the fixture's own allowlist, not Labby's. Labby's signed delivery is covered by mcp_events_through_http_auth_and_signed_delivery."
+      },
+      {
+        "check": "sep-3415-ttl-refresh-before-lte-suggestion",
+        "reason": "Labby only delivers webhooks to https endpoints on public addresses, and the scenario's receiver is plain http on loopback, so no subscription can be created or verified here. The fixture's events_conformance_allow_callback_origin control widens only the fixture's own allowlist, not Labby's. Labby's signed delivery is covered by mcp_events_through_http_auth_and_signed_delivery."
+      },
+      {
+        "check": "sep-3415-unsubscribe-by-key",
+        "reason": "Labby only delivers webhooks to https endpoints on public addresses, and the scenario's receiver is plain http on loopback, so no subscription can be created or verified here. The fixture's events_conformance_allow_callback_origin control widens only the fixture's own allowlist, not Labby's. Labby's signed delivery is covered by mcp_events_through_http_auth_and_signed_delivery."
+      },
+      {
+        "check": "sep-3415-unsubscribe-empty-result",
+        "reason": "Labby only delivers webhooks to https endpoints on public addresses, and the scenario's receiver is plain http on loopback, so no subscription can be created or verified here. The fixture's events_conformance_allow_callback_origin control widens only the fixture's own allowlist, not Labby's. Labby's signed delivery is covered by mcp_events_through_http_auth_and_signed_delivery."
+      },
+      {
+        "check": "sep-3415-unsubscribe-unknown-not-found",
+        "reason": "Labby only delivers webhooks to https endpoints on public addresses, and the scenario's receiver is plain http on loopback, so no subscription can be created or verified here. The fixture's events_conformance_allow_callback_origin control widens only the fixture's own allowlist, not Labby's. Labby's signed delivery is covered by mcp_events_through_http_auth_and_signed_delivery."
+      }
+    ],
+    "events-webhook-delivery": [
+      {
+        "check": "sep-3415-delivery-410-non-retryable",
+        "reason": "Labby only delivers webhooks to https endpoints on public addresses, and the scenario's receiver is plain http on loopback, so no subscription can be created or verified here. The fixture's events_conformance_allow_callback_origin control widens only the fixture's own allowlist, not Labby's. Labby's signed delivery is covered by mcp_events_through_http_auth_and_signed_delivery."
+      },
+      {
+        "check": "sep-3415-delivery-413-non-retryable",
+        "reason": "Labby only delivers webhooks to https endpoints on public addresses, and the scenario's receiver is plain http on loopback, so no subscription can be created or verified here. The fixture's events_conformance_allow_callback_origin control widens only the fixture's own allowlist, not Labby's. Labby's signed delivery is covered by mcp_events_through_http_auth_and_signed_delivery."
+      },
+      {
+        "check": "sep-3415-delivery-body-size",
+        "reason": "Labby only delivers webhooks to https endpoints on public addresses, and the scenario's receiver is plain http on loopback, so no subscription can be created or verified here. The fixture's events_conformance_allow_callback_origin control widens only the fixture's own allowlist, not Labby's. Labby's signed delivery is covered by mcp_events_through_http_auth_and_signed_delivery."
+      },
+      {
+        "check": "sep-3415-delivery-dual-sign-on-rotation",
+        "reason": "Labby only delivers webhooks to https endpoints on public addresses, and the scenario's receiver is plain http on loopback, so no subscription can be created or verified here. The fixture's events_conformance_allow_callback_origin control widens only the fixture's own allowlist, not Labby's. Labby's signed delivery is covered by mcp_events_through_http_auth_and_signed_delivery."
+      },
+      {
+        "check": "sep-3415-delivery-post-json",
+        "reason": "Labby only delivers webhooks to https endpoints on public addresses, and the scenario's receiver is plain http on loopback, so no subscription can be created or verified here. The fixture's events_conformance_allow_callback_origin control widens only the fixture's own allowlist, not Labby's. Labby's signed delivery is covered by mcp_events_through_http_auth_and_signed_delivery."
+      },
+      {
+        "check": "sep-3415-delivery-retries-bounded",
+        "reason": "Labby only delivers webhooks to https endpoints on public addresses, and the scenario's receiver is plain http on loopback, so no subscription can be created or verified here. The fixture's events_conformance_allow_callback_origin control widens only the fixture's own allowlist, not Labby's. Labby's signed delivery is covered by mcp_events_through_http_auth_and_signed_delivery."
+      },
+      {
+        "check": "sep-3415-delivery-retry-observed",
+        "reason": "Labby only delivers webhooks to https endpoints on public addresses, and the scenario's receiver is plain http on loopback, so no subscription can be created or verified here. The fixture's events_conformance_allow_callback_origin control widens only the fixture's own allowlist, not Labby's. Labby's signed delivery is covered by mcp_events_through_http_auth_and_signed_delivery."
+      },
+      {
+        "check": "sep-3415-delivery-retry-regenerates-signature",
+        "reason": "Labby only delivers webhooks to https endpoints on public addresses, and the scenario's receiver is plain http on loopback, so no subscription can be created or verified here. The fixture's events_conformance_allow_callback_origin control widens only the fixture's own allowlist, not Labby's. Labby's signed delivery is covered by mcp_events_through_http_auth_and_signed_delivery."
+      },
+      {
+        "check": "sep-3415-delivery-signature-formula",
+        "reason": "Labby only delivers webhooks to https endpoints on public addresses, and the scenario's receiver is plain http on loopback, so no subscription can be created or verified here. The fixture's events_conformance_allow_callback_origin control widens only the fixture's own allowlist, not Labby's. Labby's signed delivery is covered by mcp_events_through_http_auth_and_signed_delivery."
+      },
+      {
+        "check": "sep-3415-delivery-standard-webhooks-headers",
+        "reason": "Labby only delivers webhooks to https endpoints on public addresses, and the scenario's receiver is plain http on loopback, so no subscription can be created or verified here. The fixture's events_conformance_allow_callback_origin control widens only the fixture's own allowlist, not Labby's. Labby's signed delivery is covered by mcp_events_through_http_auth_and_signed_delivery."
+      },
+      {
+        "check": "sep-3415-delivery-status-last-error-category",
+        "reason": "Labby only delivers webhooks to https endpoints on public addresses, and the scenario's receiver is plain http on loopback, so no subscription can be created or verified here. The fixture's events_conformance_allow_callback_origin control widens only the fixture's own allowlist, not Labby's. Labby's signed delivery is covered by mcp_events_through_http_auth_and_signed_delivery."
+      },
+      {
+        "check": "sep-3415-delivery-subscription-id-header",
+        "reason": "Labby only delivers webhooks to https endpoints on public addresses, and the scenario's receiver is plain http on loopback, so no subscription can be created or verified here. The fixture's events_conformance_allow_callback_origin control widens only the fixture's own allowlist, not Labby's. Labby's signed delivery is covered by mcp_events_through_http_auth_and_signed_delivery."
+      },
+      {
+        "check": "sep-3415-delivery-webhook-id-per-message",
+        "reason": "Labby only delivers webhooks to https endpoints on public addresses, and the scenario's receiver is plain http on loopback, so no subscription can be created or verified here. The fixture's events_conformance_allow_callback_origin control widens only the fixture's own allowlist, not Labby's. Labby's signed delivery is covered by mcp_events_through_http_auth_and_signed_delivery."
+      },
+      {
+        "check": "sep-3415-envelope-gap",
+        "reason": "Labby only delivers webhooks to https endpoints on public addresses, and the scenario's receiver is plain http on loopback, so no subscription can be created or verified here. The fixture's events_conformance_allow_callback_origin control widens only the fixture's own allowlist, not Labby's. Labby's signed delivery is covered by mcp_events_through_http_auth_and_signed_delivery."
+      },
+      {
+        "check": "sep-3415-envelope-signed-like-deliveries",
+        "reason": "Labby only delivers webhooks to https endpoints on public addresses, and the scenario's receiver is plain http on loopback, so no subscription can be created or verified here. The fixture's events_conformance_allow_callback_origin control widens only the fixture's own allowlist, not Labby's. Labby's signed delivery is covered by mcp_events_through_http_auth_and_signed_delivery."
+      },
+      {
+        "check": "sep-3415-envelope-terminated",
+        "reason": "Labby only delivers webhooks to https endpoints on public addresses, and the scenario's receiver is plain http on loopback, so no subscription can be created or verified here. The fixture's events_conformance_allow_callback_origin control widens only the fixture's own allowlist, not Labby's. Labby's signed delivery is covered by mcp_events_through_http_auth_and_signed_delivery."
+      },
+      {
+        "check": "sep-3415-envelope-type-discriminator",
+        "reason": "Labby only delivers webhooks to https endpoints on public addresses, and the scenario's receiver is plain http on loopback, so no subscription can be created or verified here. The fixture's events_conformance_allow_callback_origin control widens only the fixture's own allowlist, not Labby's. Labby's signed delivery is covered by mcp_events_through_http_auth_and_signed_delivery."
+      },
+      {
+        "check": "sep-3415-envelope-webhook-id-format",
+        "reason": "Labby only delivers webhooks to https endpoints on public addresses, and the scenario's receiver is plain http on loopback, so no subscription can be created or verified here. The fixture's events_conformance_allow_callback_origin control widens only the fixture's own allowlist, not Labby's. Labby's signed delivery is covered by mcp_events_through_http_auth_and_signed_delivery."
+      },
+      {
+        "check": "sep-3415-error-callback-endpoint-error",
+        "reason": "Labby only delivers webhooks to https endpoints on public addresses, and the scenario's receiver is plain http on loopback, so no subscription can be created or verified here. The fixture's events_conformance_allow_callback_origin control widens only the fixture's own allowlist, not Labby's. Labby's signed delivery is covered by mcp_events_through_http_auth_and_signed_delivery."
+      },
+      {
+        "check": "sep-3415-server-identity-key-discovery",
+        "reason": "Labby only delivers webhooks to https endpoints on public addresses, and the scenario's receiver is plain http on loopback, so no subscription can be created or verified here. The fixture's events_conformance_allow_callback_origin control widens only the fixture's own allowlist, not Labby's. Labby's signed delivery is covered by mcp_events_through_http_auth_and_signed_delivery."
+      },
+      {
+        "check": "sep-3415-ssrf-no-redirects",
+        "reason": "Labby only delivers webhooks to https endpoints on public addresses, and the scenario's receiver is plain http on loopback, so no subscription can be created or verified here. The fixture's events_conformance_allow_callback_origin control widens only the fixture's own allowlist, not Labby's. Labby's signed delivery is covered by mcp_events_through_http_auth_and_signed_delivery."
+      },
+      {
+        "check": "sep-3415-ssrf-validate-at-delivery-time",
+        "reason": "Labby only delivers webhooks to https endpoints on public addresses, and the scenario's receiver is plain http on loopback, so no subscription can be created or verified here. The fixture's events_conformance_allow_callback_origin control widens only the fixture's own allowlist, not Labby's. Labby's signed delivery is covered by mcp_events_through_http_auth_and_signed_delivery."
+      },
+      {
+        "check": "sep-3415-verification-cached-per-principal-url",
+        "reason": "Labby only delivers webhooks to https endpoints on public addresses, and the scenario's receiver is plain http on loopback, so no subscription can be created or verified here. The fixture's events_conformance_allow_callback_origin control widens only the fixture's own allowlist, not Labby's. Labby's signed delivery is covered by mcp_events_through_http_auth_and_signed_delivery."
+      },
+      {
+        "check": "sep-3415-verification-challenge-echo",
+        "reason": "Labby only delivers webhooks to https endpoints on public addresses, and the scenario's receiver is plain http on loopback, so no subscription can be created or verified here. The fixture's events_conformance_allow_callback_origin control widens only the fixture's own allowlist, not Labby's. Labby's signed delivery is covered by mcp_events_through_http_auth_and_signed_delivery."
+      },
+      {
+        "check": "sep-3415-verification-failure-error",
+        "reason": "Labby only delivers webhooks to https endpoints on public addresses, and the scenario's receiver is plain http on loopback, so no subscription can be created or verified here. The fixture's events_conformance_allow_callback_origin control widens only the fixture's own allowlist, not Labby's. Labby's signed delivery is covered by mcp_events_through_http_auth_and_signed_delivery."
+      },
+      {
+        "check": "sep-3415-verification-no-raw-endpoint-responses",
+        "reason": "Labby only delivers webhooks to https endpoints on public addresses, and the scenario's receiver is plain http on loopback, so no subscription can be created or verified here. The fixture's events_conformance_allow_callback_origin control widens only the fixture's own allowlist, not Labby's. Labby's signed delivery is covered by mcp_events_through_http_auth_and_signed_delivery."
+      },
+      {
+        "check": "sep-3415-verification-persisted-for-no-expiry",
+        "reason": "Labby only delivers webhooks to https endpoints on public addresses, and the scenario's receiver is plain http on loopback, so no subscription can be created or verified here. The fixture's events_conformance_allow_callback_origin control widens only the fixture's own allowlist, not Labby's. Labby's signed delivery is covered by mcp_events_through_http_auth_and_signed_delivery."
+      },
+      {
+        "check": "sep-3415-verification-required-before-delivery",
+        "reason": "Labby only delivers webhooks to https endpoints on public addresses, and the scenario's receiver is plain http on loopback, so no subscription can be created or verified here. The fixture's events_conformance_allow_callback_origin control widens only the fixture's own allowlist, not Labby's. Labby's signed delivery is covered by mcp_events_through_http_auth_and_signed_delivery."
+      },
+      {
+        "check": "sep-3415-verification-uses-ssrf-hardened-path",
+        "reason": "Labby only delivers webhooks to https endpoints on public addresses, and the scenario's receiver is plain http on loopback, so no subscription can be created or verified here. The fixture's events_conformance_allow_callback_origin control widens only the fixture's own allowlist, not Labby's. Labby's signed delivery is covered by mcp_events_through_http_auth_and_signed_delivery."
+      }
+    ],
+    "file-uploads-server-upload": [
+      {
+        "check": "files-s06-upload-retry",
+        "reason": "Labby caches each upstream's tool catalog from its own connection, which declares no files capability, and the fixture lists its file-taking tools only to clients that declare upload. Owned by the full MCP files support work, which adds the relay modes Labby needs before it can declare upload to upstreams."
+      },
+      {
+        "check": "files-s06-upload-targets",
+        "reason": "Labby caches each upstream's tool catalog from its own connection, which declares no files capability, and the fixture lists its file-taking tools only to clients that declare upload. Owned by the full MCP files support work, which adds the relay modes Labby needs before it can declare upload to upstreams."
+      },
+      {
+        "check": "files-s12-short-write-no-tool-run",
+        "reason": "Labby caches each upstream's tool catalog from its own connection, which declares no files capability, and the fixture lists its file-taking tools only to clients that declare upload. Owned by the full MCP files support work, which adds the relay modes Labby needs before it can declare upload to upstreams."
+      },
+      {
+        "check": "files-s12-short-write-rejected",
+        "reason": "Labby caches each upstream's tool catalog from its own connection, which declares no files capability, and the fixture lists its file-taking tools only to clients that declare upload. Owned by the full MCP files support work, which adds the relay modes Labby needs before it can declare upload to upstreams."
+      },
+      {
+        "check": "files-s15-consumed-state-rejected",
+        "reason": "Labby caches each upstream's tool catalog from its own connection, which declares no files capability, and the fixture lists its file-taking tools only to clients that declare upload. Owned by the full MCP files support work, which adds the relay modes Labby needs before it can declare upload to upstreams."
+      },
+      {
+        "check": "files-s15-tool-runs-once",
+        "reason": "Labby caches each upstream's tool catalog from its own connection, which declares no files capability, and the fixture lists its file-taking tools only to clients that declare upload. Owned by the full MCP files support work, which adds the relay modes Labby needs before it can declare upload to upstreams."
+      }
+    ],
+    "file-uploads-server-download": [
+      {
+        "check": "files-s20-fetchable-download",
+        "reason": "The fixture offers its download as a path target. Labby is not yet a files relay, so it withholds path targets and says why in the result. Owned by the full MCP files support work (relay modes)."
+      }
+    ]
+  }
+}

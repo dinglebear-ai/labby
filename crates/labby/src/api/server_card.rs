@@ -23,6 +23,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use crate::api::state::AppState;
+use crate::mcp::native_metadata::{LABBY_DESCRIPTION, LABBY_REPOSITORY_URL, LABBY_TITLE};
 
 pub(crate) const SERVER_CARD_SCHEMA_URL: &str =
     "https://static.modelcontextprotocol.io/schemas/v1/server-card.schema.json";
@@ -39,9 +40,6 @@ pub(crate) const LABBY_META_KEY: &str = "ai.dinglebear/labby";
 /// Cards Labby generates itself change only on restart or config change.
 pub(crate) const OWN_DOCUMENT_MAX_AGE_SECS: u32 = 3600;
 
-const LABBY_TITLE: &str = "Labby";
-const LABBY_DESCRIPTION: &str = "Rust MCP gateway with Code Mode, authentication, setup, logs, CLI, HTTP API, and operator web UI.";
-const LABBY_REPOSITORY_URL: &str = "https://github.com/dinglebear-ai/labby";
 const LABBY_REPOSITORY_ID: &str = "1204404948";
 const CARD_TEXT_MAX_CHARS: usize = 100;
 
