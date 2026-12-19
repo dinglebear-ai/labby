@@ -180,8 +180,14 @@ impl Lease {
 }
 
 impl Drop for Lease {
+    /// The last lease on a process with no sessions stops it, also when the
+    /// operation that held it was cancelled; the exit watcher cleans up and
+    /// the pool replaces the dead process on next use.
     fn drop(&mut self) {
-        self.0.leases.fetch_sub(1, Ordering::AcqRel);
+        let last = self.0.leases.fetch_sub(1, Ordering::AcqRel) == 1;
+        if last && self.0.session_count() == 0 {
+            self.0.kill.notify_one();
+        }
     }
 }
 
@@ -227,7 +233,7 @@ impl AdapterProcess {
         let process = Arc::new(Self {
             provider,
             pid: child.id(),
-            stdin: Mutex::new(stdin.map(spawn_writer)),
+            stdin: Mutex::new(stdin.map(|stdin| spawn_writer(stdin, Arc::clone(&kill)))),
             exit,
             kill: Arc::clone(&kill),
             next_id: AtomicU64::new(1),
@@ -573,7 +579,9 @@ async fn watch_exit(
 }
 
 /// Own stdin and write whole frames in order until the queue closes.
-fn spawn_writer(mut stdin: ChildStdin) -> mpsc::Sender<String> {
+/// A write failure stops the adapter, so requests already queued fail through
+/// the exit watcher instead of waiting forever.
+fn spawn_writer(mut stdin: ChildStdin, kill: Arc<Notify>) -> mpsc::Sender<String> {
     let (frames, mut queue) = mpsc::channel::<String>(OUTBOUND_FRAMES);
     tokio::spawn(async move {
         while let Some(frame) = queue.recv().await {
@@ -583,6 +591,7 @@ fn spawn_writer(mut stdin: ChildStdin) -> mpsc::Sender<String> {
             };
             if let Err(error) = written.await {
                 tracing::debug!(%error, "adapter stdin closed");
+                kill.notify_one();
                 break;
             }
         }

@@ -183,7 +183,9 @@ while IFS= read -r line; do
       done ;;
     session/close|session/set_mode) ok "$id" '{}' ;;
     session/cancel) ;;
-    session/list) ok "$id" '{"sessions":[]}' ;;
+    session/list)
+      case "$line" in *'"slow"'*) sleep 5 ;; esac
+      ok "$id" '{"sessions":[]}' ;;
     test/noise)
       echo 'plain text with password=hunter22'
       printf '{"jsonrpc":"2.0","method":"_vendor/thing","params":{"x":1}}\n'
@@ -803,4 +805,51 @@ async fn an_answer_written_just_before_exit_is_delivered() {
         .await;
     assert_eq!(answer.unwrap(), json!({ "last": true }));
     h.runtime.shutdown().await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_cancelled_listing_still_stops_its_adapter() {
+    let dir = tempfile::tempdir().unwrap();
+    let pid_file = dir.path().join("tool.pid");
+    let env = BTreeMap::from([(
+        "LABBY_FAKE_PIDFILE".to_owned(),
+        pid_file.to_string_lossy().into_owned(),
+    )]);
+    let h = harness_with_env(env);
+    let listing = {
+        let runtime = Arc::clone(&h.runtime);
+        tokio::spawn(async move {
+            let account = launch("x", &[]);
+            runtime
+                .list_sessions(
+                    ProviderKind::Codex,
+                    &account,
+                    json!({ "cwd": "/tmp", "slow": true }),
+                )
+                .await
+        })
+    };
+    let pid = loop {
+        if let Ok(text) = std::fs::read_to_string(&pid_file)
+            && let Ok(pid) = text.trim().parse::<u32>()
+        {
+            break pid;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    };
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    listing.abort();
+    let mut alive = true;
+    for _ in 0..100 {
+        alive = pid_alive(pid).await;
+        if !alive {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(
+        !alive,
+        "the listing's adapter group ({pid}) is still running"
+    );
 }
