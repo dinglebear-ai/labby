@@ -143,7 +143,7 @@ class WorkspaceContract(unittest.TestCase):
         model = next(p for p in self.product["packages"] if p["name"] == "labby-model")
         self.assertTrue({d["name"] for d in model["dependencies"]} <=
                         {"verify-core", "verify-scenario", "serde", "serde_json", "labby-primitives"})
-        self.assertEqual(len(self.product["workspace_members"]), 14)
+        self.assertEqual(len(self.product["workspace_members"]), 15)
         tailcat = next(p for p in self.product["packages"] if p["name"] == "labby-tailcat")
         self.assertTrue(tailcat["id"] in self.product["workspace_members"])
 

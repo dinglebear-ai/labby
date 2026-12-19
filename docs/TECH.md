@@ -71,6 +71,7 @@ references are retired rather than treated as a supported surface.
 The current Rust workspace is composed of:
 
 - `labby` — product binary and surface composition
+- `labby-agent-host` — AHP host driving ACP coding agents under the owner's accounts
 - `labby-apis` — small shared API/core contracts for doctor and setup
 - `labby-auth` — inbound and upstream OAuth/authentication primitives
 - `labby-browser` — surface-neutral browser bridge runtime and persistence
@@ -80,11 +81,12 @@ The current Rust workspace is composed of:
 - `labby-openapi` — OpenAPI parsing/projection and hardened outbound execution
 - `labby-primitives` — leaf metadata and security primitives
 - `labby-runtime` — reusable runtime/config/skills contracts
+- `labby-tailcat` — experimental native supervisor for the Tailcat helper
 - `labby-web` — embedded static web assets and resolution helpers
 - `labby-winjob` — Windows process containment and verified filesystem primitives
 - `xtask` — repository automation
 
-The root workspace has 13 members. The binary should compose these crates; leaf/shared crates should not reach back into product surface code. `tools/verification` is explicitly excluded and has its own workspace and lockfile. See [Development Workflow](./dev/DEVELOPMENT.md) for package-specific gates.
+The root workspace has 15 members. The binary should compose these crates; leaf/shared crates should not reach back into product surface code. `tools/verification` is explicitly excluded and has its own workspace and lockfile. See [Development Workflow](./dev/DEVELOPMENT.md) for package-specific gates.
 
 ## Feature Gating
 
@@ -101,7 +103,9 @@ Current `labby` rules:
 - retired ACP, Registry-browser, Marketplace, Fleet, Deploy-product, and Agent
   Artifact Manager feature names are not compatibility aliases; the approved
   principal-scoped File Stash is current default `gateway-host` functionality
-  on Linux, not a revival of the retired `stash` Cargo feature
+  on Linux, not a revival of the retired `stash` Cargo feature, and the
+  `labby-agent-host` crate is the generic AHP host, not a revival of the
+  retired ACP service
 
 The generated [feature matrix](./generated/feature-matrix.md) is authoritative
 for the exact current Cargo feature projection.
