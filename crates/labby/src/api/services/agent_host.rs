@@ -6,19 +6,34 @@
 //! sits under `/v1`, so the auth layer has already run; an agent session is
 //! a shell on this machine, so it also needs `lab:admin`, and a browser may
 //! only open it from Labby's own origin.
+//!
+//! `POST /v1/agent-host` takes the account actions of
+//! [`crate::dispatch::agent_host`] (add, list, remove and check Claude and
+//! Codex accounts, and pick defaults), bound to the caller as owner.
 
 use std::sync::OnceLock;
 
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
-use axum::{Extension, http::HeaderMap, response::Response, routing::get};
+use std::net::SocketAddr;
+
+use axum::extract::ConnectInfo;
+use axum::{
+    Extension, Json,
+    http::HeaderMap,
+    response::Response,
+    routing::{get, post},
+};
 use futures::{SinkExt as _, StreamExt as _};
 use labby_agent_host::OwnerId;
 use labby_agent_host::host::{Connection, Connector};
 
+use crate::api::ActionRequest;
 use crate::api::error::ApiError;
 use crate::api::oauth::AuthContext;
 use crate::api::route_registry::{RouteAuth, RouteDescriptor, RouteGroup};
+use crate::api::services::helpers::{dispatch_meta_from_headers, handle_action_with_meta};
 use crate::api::state::AppState;
+use crate::dispatch::agent_host::{self as accounts, AgentHostDispatchContext};
 use crate::dispatch::error::ToolError;
 
 const MAX_MESSAGE_BYTES: usize = 4 << 20;
@@ -32,13 +47,16 @@ pub fn install(connector: Connector) -> bool {
 }
 
 pub fn routes(_state: AppState) -> RouteGroup {
-    RouteGroup::empty().route(
-        descriptors()
-            .into_iter()
-            .next()
-            .expect("agent host descriptor"),
-        get(upgrade),
-    )
+    let mut descriptors = descriptors().into_iter();
+    RouteGroup::empty()
+        .route(
+            descriptors.next().expect("agent host socket descriptor"),
+            get(upgrade),
+        )
+        .route(
+            descriptors.next().expect("agent host call descriptor"),
+            post(handle_action),
+        )
 }
 
 pub(crate) fn descriptors() -> Vec<RouteDescriptor> {
@@ -47,7 +65,52 @@ pub(crate) fn descriptors() -> Vec<RouteDescriptor> {
             .private_no_store()
             .when("mounted only when API authentication is configured on a standalone host")
             .side_effects("AHP WebSocket upgrade; starts and steers coding agents"),
+        RouteDescriptor::new("POST", "/", "agent_host_call", "agent_host", RouteAuth::V1)
+            .private_no_store()
+            .when("mounted only when API authentication is configured on a standalone host")
+            .side_effects("adds, removes or checks the caller's Claude and Codex accounts"),
     ]
+}
+
+fn require_admin(auth: Option<Extension<AuthContext>>) -> Result<AuthContext, ApiError> {
+    auth.map(|Extension(auth)| auth)
+        .filter(|auth| auth.scopes.iter().any(|scope| scope == "lab:admin"))
+        .ok_or_else(|| {
+            ApiError::new(ToolError::Forbidden {
+                message: "the agent host requires `lab:admin` scope".to_string(),
+                required_scopes: vec!["lab:admin".to_string()],
+            })
+        })
+}
+
+async fn handle_action(
+    peer: Option<Extension<ConnectInfo<SocketAddr>>>,
+    headers: HeaderMap,
+    auth: Option<Extension<AuthContext>>,
+    Json(request): Json<ActionRequest>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let auth = require_admin(auth)?;
+    let meta = dispatch_meta_from_headers(
+        &headers,
+        Some(&auth),
+        peer.map(|Extension(ConnectInfo(address))| address),
+    );
+    let owner = OwnerId::new(auth.sub.clone());
+    handle_action_with_meta(
+        accounts::SERVICE,
+        "api",
+        meta,
+        request,
+        accounts::ACTIONS,
+        |action, params| async move {
+            let context = AgentHostDispatchContext {
+                owner,
+                accounts: accounts::installation_accounts().await?,
+            };
+            accounts::dispatch(&context, &action, params).await
+        },
+    )
+    .await
 }
 
 /// Whether a browser `Origin`, when sent, names the host the request came to.
@@ -70,14 +133,7 @@ async fn upgrade(
     auth: Option<Extension<AuthContext>>,
     upgrade: WebSocketUpgrade,
 ) -> Result<Response, ApiError> {
-    let Some(Extension(auth)) =
-        auth.filter(|Extension(auth)| auth.scopes.iter().any(|s| s == "lab:admin"))
-    else {
-        return Err(ApiError::new(ToolError::Forbidden {
-            message: "the agent host requires `lab:admin` scope".to_string(),
-            required_scopes: vec!["lab:admin".to_string()],
-        }));
-    };
+    let auth = require_admin(auth)?;
     if !same_origin(&headers) {
         return Err(ApiError::new(ToolError::Forbidden {
             message: "the agent host accepts browser connections only from this host's origin"
