@@ -139,11 +139,15 @@ pub(crate) async fn build_tools_render(
     surface: CodeModeSurface,
 ) -> Result<ToolsRender, ToolError> {
     let enumerate_started = std::time::Instant::now();
-    let (raw_tools, catalog_generation) = if use_cache {
-        let tools = manager
+    // Labby's own services join under the native namespace with this request's
+    // own authority; the synthetic in-process peers stay discovery-only. They
+    // do not depend on any upstream, so they are listed first.
+    let native_tools = manager.code_mode_native_tools(scope, surface).await;
+    let enumerated = if use_cache {
+        manager
             .code_mode_catalog_tools_cached_allowed(Some(owner), oauth_subject, allowed_upstreams)
-            .await?;
-        (tools, None)
+            .await
+            .map(|tools| (tools, None))
     } else {
         manager
             .code_mode_catalog_tools_allowed_with_generation(
@@ -152,7 +156,26 @@ pub(crate) async fn build_tools_render(
                 oauth_subject,
                 allowed_upstreams,
             )
-            .await?
+            .await
+    };
+    let (raw_tools, catalog_generation) = match enumerated {
+        Ok(enumerated) => enumerated,
+        // An upstream outage must not hide the management path that can
+        // diagnose and repair it: keep the native services usable and report
+        // the upstream failure in the logs and through `labby::gateway`.
+        Err(error) if !native_tools.is_empty() => {
+            tracing::warn!(
+                surface = "dispatch",
+                service = labby_codemode::SERVICE,
+                action = "catalog.enumerate",
+                kind = error.kind(),
+                error = %error,
+                native_tool_count = native_tools.len(),
+                "upstream catalog unavailable; serving Labby's own services only"
+            );
+            (Vec::new(), None)
+        }
+        Err(error) => return Err(error),
     };
     tracing::debug!(
         surface = "dispatch",
@@ -167,10 +190,8 @@ pub(crate) async fn build_tools_render(
     let metadata_entries = manager
         .code_mode_metadata_entries(caller, surface, scope)
         .await;
-    // Labby's own services join under the native namespace with this request's
-    // own authority; the synthetic in-process peers stay discovery-only.
     let mut raw_tools = raw_tools;
-    raw_tools.extend(manager.code_mode_native_tools(scope, surface).await);
+    raw_tools.extend(native_tools);
     let accessible = filter_in_process_for_access(manager, raw_tools, caller);
     let (tools, withheld) = partition_tools_for_access(accessible, scope);
     let mut render = catalog_from_tools_with_generation(
