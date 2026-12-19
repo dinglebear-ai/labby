@@ -89,6 +89,8 @@ struct Call {
     started_at: Option<i64>,
     ended_at: Option<i64>,
     content: Vec<Value>,
+    /// The latest `rawOutput`, for a completion that omits it.
+    raw_output: Option<Value>,
     terminal_output: Option<String>,
     terminal_id: Option<String>,
 }
@@ -620,6 +622,9 @@ impl ChatMapper {
             let room = (MAX_OUTPUT_CHARS + 1).saturating_sub(previous.chars().count());
             call.terminal_output = Some(previous + &chunk.chars().take(room).collect::<String>());
         }
+        if let Some(raw) = update.get("rawOutput").filter(|raw| !raw.is_null()) {
+            call.raw_output = Some(raw.clone());
+        }
         let terminal = matches!(call.status.as_deref(), Some("completed" | "failed"));
         let readied = may_ready(call) && (!call.readied || arrived.is_some());
         if readied {
@@ -627,7 +632,8 @@ impl ChatMapper {
         }
         if terminal {
             call.ended_at = Some(at);
-            actions.push(tool_complete(&turn_id, call, update.get("rawOutput")));
+            let raw = call.raw_output.clone();
+            actions.push(tool_complete(&turn_id, call, raw.as_ref()));
         } else if call.readied
             && !call_content(call).is_empty()
             && (!blocks.is_empty() || chunk.is_some() || readied)
