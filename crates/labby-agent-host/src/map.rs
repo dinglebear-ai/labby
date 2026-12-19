@@ -29,7 +29,7 @@ mod elicitation;
 mod prompt;
 mod turns;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use ahp::reducers::apply_action_to_chat;
@@ -100,9 +100,9 @@ struct Live {
     /// By elicitation id.
     forms: HashMap<String, Form>,
     history: Option<History>,
-    /// Steering messages sent to the agent and not yet answered, so one is
-    /// never sent twice.
-    steering: HashSet<String>,
+    /// Steering messages sent to the agent and not yet answered, by pending
+    /// id with the text sent, so one is never sent twice and an edit still is.
+    steering: HashMap<String, Value>,
 }
 
 impl Live {
@@ -439,7 +439,13 @@ impl AcpMapper {
             self.start_turn(context, chat, &turn_id, message, 0).await;
             return;
         }
-        if !self.with(context.session, |live| live.steering.insert(id.to_owned())) {
+        let sent = self.with(context.session, |live| {
+            live.steering
+                .insert(id.to_owned(), message.clone())
+                .as_ref()
+                == Some(message)
+        });
+        if sent {
             return;
         }
         match prompt::to_acp_prompt(message) {
@@ -466,9 +472,18 @@ impl AcpMapper {
     }
 
     fn steer_result(&self, dispatcher: &Dispatcher, session: &SessionId, params: &Value) {
-        if let Some(pending) = text(params, "pendingId") {
-            self.with(session, |live| live.steering.remove(pending));
-        }
+        // An answer for text a client has since edited leaves the edit
+        // pending, for its own answer to consume.
+        let current = text(params, "pendingId").is_some_and(|pending| {
+            self.with(session, |live| {
+                if live.steering.get(pending) == params.get("message") {
+                    live.steering.remove(pending);
+                    true
+                } else {
+                    false
+                }
+            })
+        });
         let outcome = text(field(params, "result"), "outcome");
         if params.get("error").is_some() || !matches!(outcome, Some("injected" | "startedNewTurn"))
         {
@@ -480,7 +495,7 @@ impl AcpMapper {
             );
             return;
         }
-        let pending = text(params, "pendingId");
+        let pending = text(params, "pendingId").filter(|_| current);
         let message = field(params, "message");
         let origin = text(params, "origin");
         let turn_id = uuid::Uuid::new_v4().to_string();

@@ -1487,3 +1487,24 @@ async fn a_tool_keeps_output_sent_before_it_finished() {
     let done = serde_json::to_value(done).unwrap();
     assert_eq!(done["content"][0]["text"], "build ok");
 }
+
+#[tokio::test]
+async fn an_edited_steering_message_still_reaches_the_agent() {
+    let mut f = Fixture::new().await;
+    f.adapter
+        .answer("_session/steering", json!({"outcome": "injected"}));
+    f.adapter.hold_prompts();
+    f.start_turn("t1").await;
+    f.dispatch(pending("steering", "p1", "stop at 3")).await;
+    f.dispatch(pending("steering", "p1", "stop at 4")).await;
+    f.eventually(|f| f.adapter.calls("_session/steering").len() == 2)
+        .await;
+    f.feed_answer(STEER_RESULT_METHOD).await;
+    let chat = f.chat_state();
+    assert_eq!(chat.active_turn.unwrap().message.text, "stop at 3");
+    assert!(chat.steering_message.is_some(), "the edit stays pending");
+    f.feed_answer(STEER_RESULT_METHOD).await;
+    let chat = f.chat_state();
+    assert_eq!(chat.active_turn.unwrap().message.text, "stop at 4");
+    assert!(chat.steering_message.is_none());
+}
