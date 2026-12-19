@@ -1282,7 +1282,10 @@ async fn a_steer_while_a_turn_waits_on_a_cancel_follows_its_prompt() {
     .await;
     f.dispatch(pending("steering", "p1", "and this")).await;
     tokio::time::sleep(Duration::from_millis(50)).await;
-    assert!(f.adapter.calls("_session/steering").is_empty());
+    assert!(
+        f.adapter.calls("_session/steering").is_empty(),
+        "the steer waits"
+    );
     f.adapter.release_prompt();
     f.feed_answer(PROMPT_RESULT_METHOD).await;
     f.eventually(|f| !f.adapter.calls("_session/steering").is_empty())
