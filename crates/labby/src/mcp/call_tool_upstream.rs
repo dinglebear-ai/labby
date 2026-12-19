@@ -2320,7 +2320,7 @@ mod tests {
         // ---- MCP files extension through the gateway wrapper ----
 
         const FILES: &str = "io.modelcontextprotocol/files";
-        const UPSTREAM_STATE: &str = "upstream-state-1";
+        const FILES_UPSTREAM_STATE: &str = "upstream-state-1";
 
         #[derive(Clone, Copy)]
         enum FilesMode {
@@ -2384,7 +2384,7 @@ mod tests {
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
                     .push(request.request_state.clone());
                 let upload = || {
-                    rmcp::model::InputRequiredResult::from_request_state(UPSTREAM_STATE)
+                    rmcp::model::InputRequiredResult::from_request_state(FILES_UPSTREAM_STATE)
                         .with_meta(files_meta("uploads", json!([self.upload_target.clone()])))
                         .into()
                 };
@@ -2396,7 +2396,8 @@ mod tests {
                 Ok(match (self.mode, request.request_state.as_deref()) {
                     (FilesMode::DownloadOnly, _) => download(),
                     (FilesMode::PlainState, None) => {
-                        rmcp::model::InputRequiredResult::from_request_state(UPSTREAM_STATE).into()
+                        rmcp::model::InputRequiredResult::from_request_state(FILES_UPSTREAM_STATE)
+                            .into()
                     }
                     (FilesMode::PlainState, Some(_)) => CallToolResult::success(vec![]).into(),
                     (_, None) => upload(),
@@ -2532,7 +2533,7 @@ mod tests {
             let state = input.request_state.expect("Labby returns a request state");
             assert!(state.starts_with("lbfiles1."));
             assert!(
-                !state.contains(UPSTREAM_STATE),
+                !state.contains(FILES_UPSTREAM_STATE),
                 "the upstream's own state is sealed, not exposed"
             );
 
@@ -2554,7 +2555,7 @@ mod tests {
             );
             assert_eq!(
                 harness.seen_states(),
-                vec![None, Some(UPSTREAM_STATE.to_owned())],
+                vec![None, Some(FILES_UPSTREAM_STATE.to_owned())],
                 "the upstream gets its own state back on the retry"
             );
         }
@@ -2715,14 +2716,14 @@ mod tests {
             else {
                 panic!("expected input_required");
             };
-            assert_eq!(input.request_state.as_deref(), Some(UPSTREAM_STATE));
+            assert_eq!(input.request_state.as_deref(), Some(FILES_UPSTREAM_STATE));
 
             let mut retry = files_request(both_directions(), json!({}));
             retry.request_state = input.request_state;
             harness.call(retry, "alice").await.expect("retry completes");
             assert_eq!(
                 harness.seen_states(),
-                vec![None, Some(UPSTREAM_STATE.to_owned())]
+                vec![None, Some(FILES_UPSTREAM_STATE.to_owned())]
             );
         }
     }
