@@ -460,7 +460,23 @@ impl BridgeServerHandler {
         let tools = advertised.tools.as_ref().and_then(|c| c.list_changed) == Some(true);
         let prompts = advertised.prompts.as_ref().and_then(|c| c.list_changed) == Some(true);
         let resources = advertised.resources.as_ref().and_then(|c| c.list_changed) == Some(true);
-        if !(tools || prompts || resources) {
+        // A legacy session that declared Events hears event-type changes as a
+        // plain `notifications/events/list_changed` on the session.
+        let events = advertised
+            .extensions
+            .as_ref()
+            .and_then(|extensions| extensions.get(super::agent_events::EVENTS_EXTENSION))
+            .and_then(|settings| settings.get("listChanged"))
+            == Some(&serde_json::Value::Bool(true))
+            && downstream.peer_info().is_some_and(|info| {
+                info.capabilities
+                    .extensions
+                    .as_ref()
+                    .is_some_and(|extensions| {
+                        extensions.contains_key(super::agent_events::EVENTS_EXTENSION)
+                    })
+            });
+        if !(tools || prompts || resources || events) {
             return;
         }
         let mut filter = SubscriptionFilter::builder();
@@ -472,6 +488,9 @@ impl BridgeServerHandler {
         }
         if resources {
             filter = filter.resources_list_changed();
+        }
+        if events {
+            filter = filter.extension(super::agent_events::EVENTS_LIST_CHANGED_FILTER);
         }
         let filter = filter.build();
         let upstream = self.peer.clone();
@@ -510,6 +529,18 @@ impl BridgeServerHandler {
                             }
                             Ok(Some(ServerNotification::ResourceListChangedNotification(_))) => {
                                 downstream.notify_resource_list_changed().await
+                            }
+                            Ok(Some(ServerNotification::CustomNotification(notification)))
+                                if notification.method == super::agent_events::EVENTS_LIST_CHANGED =>
+                            {
+                                downstream
+                                    .send_notification(ServerNotification::CustomNotification(
+                                        CustomNotification::new(
+                                            notification.method,
+                                            notification.params,
+                                        ),
+                                    ))
+                                    .await
                             }
                             Ok(Some(_)) => Ok(()),
                             Ok(None) | Err(_) => return,
@@ -624,6 +655,30 @@ impl ServerHandler for BridgeServerHandler {
                                 &error_context,
                             )
                         })?,
+                        Some(ServerNotification::CustomNotification(notification))
+                            if notification.method == super::agent_events::EVENTS_LIST_CHANGED =>
+                        {
+                            // The daemon's `_meta` names its own subscription;
+                            // the sink tags it with this stream's id instead.
+                            let relayed = CustomNotification::new(
+                                notification.method,
+                                notification.params,
+                            );
+                            sink.send_extension(super::agent_events::EVENTS_LIST_CHANGED_FILTER, relayed)
+                                .await
+                                .map_err(|error| {
+                                    let mut error_context = bridge_context("subscriptions.relay");
+                                    error_context.cause = Some(
+                                        labby_runtime::agent_error::sanitize_error_text(&error.to_string(), 4096),
+                                    );
+                                    internal_agent_error(
+                                        "bridge_transport_error",
+                                        "The Labby MCP bridge failed to relay a subscription notification.",
+                                        None,
+                                        &error_context,
+                                    )
+                                })?;
+                        }
                         Some(_) => {}
                         None => return Ok(()),
                     }
@@ -1132,9 +1187,16 @@ impl ServerHandler for BridgeServerHandler {
 
     async fn on_custom_notification(
         &self,
-        notification: CustomNotification,
-        _context: NotificationContext<RoleServer>,
+        mut notification: CustomNotification,
+        context: NotificationContext<RoleServer>,
     ) {
+        // rmcp moved the client's `_meta` into the context on receipt; put it
+        // back so the daemon sees the notification the client sent.
+        labby_gateway::upstream::pool::extensions::restore_notification_meta(
+            &mut notification,
+            context.meta,
+            &context.extensions,
+        );
         if let Err(error) = self
             .peer
             .send_notification(ClientNotification::CustomNotification(notification))
@@ -1190,6 +1252,7 @@ mod tests {
     //! is the bridge's own inbound transport, served with
     //! `BridgeServerHandler`. A bare test-only `ClientHandler` drives that
     //! second connection to exercise every forwarded request/response path.
+    use rmcp::model::GetMeta as _;
     use rmcp::model::{
         CancelTaskParams, CancelTaskRequest, ClientCapabilities, CustomRequest, DetailedTask,
         ErrorData as McpError, GetTaskParams, GetTaskRequest, RequestId, ServerCapabilities,
@@ -1309,9 +1372,46 @@ mod tests {
         }
 
         async fn listen(&self, context: SubscriptionContext) -> Result<(), McpError> {
-            context.sink().notify_tool_list_changed().await.unwrap();
+            if context.accepted().tools_list_changed == Some(true) {
+                context.sink().notify_tool_list_changed().await.unwrap();
+            }
+            if context
+                .accepted()
+                .extension_enabled(super::super::agent_events::EVENTS_LIST_CHANGED_FILTER)
+            {
+                context
+                    .sink()
+                    .send_extension(
+                        super::super::agent_events::EVENTS_LIST_CHANGED_FILTER,
+                        CustomNotification::new(
+                            super::super::agent_events::EVENTS_LIST_CHANGED,
+                            None,
+                        ),
+                    )
+                    .await
+                    .unwrap();
+            }
             context.cancelled().await;
             Ok(())
+        }
+
+        async fn on_custom_notification(
+            &self,
+            notification: CustomNotification,
+            context: NotificationContext<RoleServer>,
+        ) {
+            let mut received = notification;
+            labby_gateway::upstream::pool::extensions::restore_notification_meta(
+                &mut received,
+                context.meta,
+                &context.extensions,
+            );
+            let meta = serde_json::to_string(&received.get_meta().0.0).unwrap();
+            drop(
+                self.0
+                    .send(format!("notification {} {meta}", received.method))
+                    .await,
+            );
         }
 
         async fn call_tool(
@@ -1546,6 +1646,68 @@ mod tests {
         })
         .await
         .expect("subscription and list complete across both hops");
+    }
+
+    #[tokio::test]
+    async fn bridge_relays_events_list_changed_to_modern_listeners() {
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            let bridge = wire_bridge().await;
+            let mut subscription = bridge
+                .peer
+                .listen(
+                    SubscriptionFilter::builder()
+                        .extension(super::super::agent_events::EVENTS_LIST_CHANGED_FILTER)
+                        .build(),
+                )
+                .await
+                .unwrap();
+            assert!(
+                subscription
+                    .acknowledged()
+                    .extension_enabled(super::super::agent_events::EVENTS_LIST_CHANGED_FILTER)
+            );
+            let Some(ServerNotification::CustomNotification(notification)) =
+                subscription.next().await.unwrap()
+            else {
+                panic!("expected notifications/events/list_changed");
+            };
+            assert_eq!(
+                notification.method,
+                super::super::agent_events::EVENTS_LIST_CHANGED
+            );
+            subscription.cancel().await.unwrap();
+        })
+        .await
+        .expect("the change crosses both hops");
+    }
+
+    #[tokio::test]
+    async fn bridge_keeps_the_meta_of_a_client_custom_notification() {
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            let mut bridge = wire_bridge().await;
+            // Discovery finishes server startup on the first request.
+            bridge.peer.list_tools(None).await.unwrap();
+            let mut notification =
+                CustomNotification::new("notifications/acme/ping", Some(json!({"n": 1})));
+            notification
+                .get_meta_mut()
+                .0
+                .0
+                .insert("acme/trace".to_owned(), json!("t-1"));
+            bridge
+                .peer
+                .send_notification(ClientNotification::CustomNotification(notification))
+                .await
+                .unwrap();
+            let received = bridge.cancelled.recv().await.expect("daemon notified");
+            assert!(
+                received.starts_with("notification notifications/acme/ping ")
+                    && received.contains("\"acme/trace\":\"t-1\""),
+                "the daemon sees the client's _meta: {received}"
+            );
+        })
+        .await
+        .expect("the notification reaches the daemon");
     }
 
     #[tokio::test]

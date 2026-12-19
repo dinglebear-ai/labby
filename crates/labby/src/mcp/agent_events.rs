@@ -27,11 +27,76 @@ mod proxy;
 /// The SEP-3415 extension identifier.
 pub(super) const EVENTS_EXTENSION: &str = "io.modelcontextprotocol/events";
 
+/// The `subscriptions/listen` filter field SEP-3415 adds for
+/// `notifications/events/list_changed`.
+pub(crate) const EVENTS_LIST_CHANGED_FILTER: &str = "eventsListChanged";
+
+/// The notification announcing that `events/list` changed.
+pub(crate) const EVENTS_LIST_CHANGED: &str = "notifications/events/list_changed";
+
 pub(super) fn is_method(method: &str) -> bool {
     matches!(
         method,
         "events/list" | "events/poll" | "events/stream" | "events/subscribe" | "events/unsubscribe"
     )
+}
+
+/// Tell every `subscriptions/listen` stream that opted in to
+/// `eventsListChanged`, and whose route exposes `upstream`, that `events/list`
+/// changed: the upstream connected, went away, or announced a change itself.
+///
+/// The notice carries no list, so a stream that cannot see the upstream (its
+/// OAuth subject or scope hides it) learns only that it may re-list. A stream
+/// that fails or times out is unregistered, as list-change delivery does.
+pub(crate) async fn notify_events_list_changed_peers(
+    peers: &super::peers::PeerRegistry,
+    upstream: &str,
+) {
+    let deliveries = peers
+        .read()
+        .await
+        .iter()
+        .filter(|registered| {
+            registered.contract.route_scope.allows_upstream(upstream)
+                && registered.target.wants_events_list_changed()
+        })
+        .map(|registered| (registered.registration_id, registered.target.clone()))
+        .collect::<Vec<_>>();
+    if deliveries.is_empty() {
+        return;
+    }
+    let timeout = crate::config::resolved_catalog_notification_timeout();
+    let outcomes = futures::future::join_all(deliveries.into_iter().map(
+        |(registration_id, target)| async move {
+            let delivered = tokio::time::timeout(timeout, target.notify_events_list_changed())
+                .await
+                .is_ok_and(|result| result.is_ok());
+            if !delivered {
+                target.cancel_subscription();
+            }
+            (registration_id, delivered)
+        },
+    ))
+    .await;
+    let failed = outcomes
+        .into_iter()
+        .filter_map(|(registration_id, delivered)| (!delivered).then_some(registration_id))
+        .collect::<std::collections::HashSet<_>>();
+    if failed.is_empty() {
+        return;
+    }
+    tracing::debug!(
+        surface = "mcp",
+        service = "upstream",
+        action = "events.list_changed",
+        upstream,
+        failed = failed.len(),
+        "events list change was not delivered to some subscriptions; dropping them"
+    );
+    peers
+        .write()
+        .await
+        .retain(|registered| !failed.contains(&registered.registration_id));
 }
 
 /// Pushes `notifications/events/*` on the `events/stream` request's own
@@ -62,6 +127,14 @@ impl LabMcpServer {
             && self.route_runtime.agent_events.is_some()
     }
 
+    /// Whether this daemon enrolls webhooks (`labby serve --mcp-events`).
+    pub(super) fn event_webhooks_enabled(&self) -> bool {
+        self.route_runtime
+            .agent_events
+            .as_ref()
+            .is_some_and(|events| events.webhooks_enabled())
+    }
+
     pub(super) async fn handle_event_request(
         &self,
         request: CustomRequest,
@@ -84,7 +157,13 @@ impl LabMcpServer {
         }
         if request.method == "events/list" {
             let mut value = parse_params::<EventsListParams>(request.params)?
-                .list(self.route_runtime.http_messages.is_some(), &DELIVERY_MODES)
+                .list(
+                    self.route_runtime.http_messages.is_some(),
+                    self.route_runtime
+                        .agent_events
+                        .as_ref()
+                        .map_or(&DELIVERY_MODES[..2], |events| events.delivery_modes()),
+                )
                 .map_err(event_error)?;
             let proxied = self.list_proxied_events(context).await;
             if let Some(events) = value
@@ -157,6 +236,9 @@ impl LabMcpServer {
         }
         if !context::tool_execute_scope_allowed(auth) {
             return Err(event_error(NoticeError::Identity.into()));
+        }
+        if !events.webhooks_enabled() && is_method(&request.method) {
+            return Err(event_error(EventError::Unsupported("webhook")));
         }
         let value = match request.method.as_str() {
             "events/subscribe" => {

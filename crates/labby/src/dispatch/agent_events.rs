@@ -53,6 +53,9 @@ pub(crate) struct AgentEvents {
     edits: Mutex<HashMap<String, Weak<AsyncMutex<()>>>>,
     verifications: Mutex<HashMap<[u8; 32], VerificationFlight>>,
     streams: stream::StreamSlots,
+    /// Whether `events/subscribe` may enroll webhooks (`labby serve
+    /// --mcp-events`). Poll and push streams do not depend on it.
+    webhooks: bool,
 }
 
 impl AgentEvents {
@@ -66,21 +69,41 @@ impl AgentEvents {
             edits: Mutex::new(HashMap::new()),
             verifications: Mutex::new(HashMap::new()),
             streams: stream::StreamSlots::default(),
+            webhooks: true,
         }
     }
 
-    pub(crate) async fn open(store: NoticeStore) -> Result<Self, EventError> {
+    /// The same runtime as a daemon started without `--mcp-events`.
+    #[cfg(test)]
+    pub(crate) fn without_webhooks(mut self) -> Self {
+        self.webhooks = false;
+        self
+    }
+
+    /// Whether webhook subscriptions are enabled on this daemon.
+    pub(crate) fn webhooks_enabled(&self) -> bool {
+        self.webhooks
+    }
+
+    /// The delivery modes this daemon offers on HTTP.
+    pub(crate) fn delivery_modes(&self) -> &'static [&'static str] {
+        if self.webhooks {
+            &DELIVERY_MODES
+        } else {
+            &DELIVERY_MODES[..2]
+        }
+    }
+
+    pub(crate) async fn open(store: NoticeStore, webhooks: bool) -> Result<Self, EventError> {
         if !store.is_enabled() {
             return Err(NoticeError::Unavailable.into());
         }
         let encryption = tokio::task::spawn_blocking(load_installation_key)
             .await
             .map_err(|_| NoticeError::Unavailable)??;
-        Ok(Self::new(
-            store,
-            encryption,
-            Arc::new(HttpsWebhookSender::default()),
-        ))
+        let mut events = Self::new(store, encryption, Arc::new(HttpsWebhookSender::default()));
+        events.webhooks = webhooks;
+        Ok(events)
     }
 
     pub(crate) async fn subscribe(

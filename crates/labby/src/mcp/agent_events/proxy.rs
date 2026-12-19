@@ -7,9 +7,12 @@
 //! Who may reach which upstream:
 //! - An OAuth upstream is called as the caller's own subject, so read scope is
 //!   enough to list, poll and stream, and `lab`/`lab:admin` to (un)subscribe.
-//! - A shared-credential upstream sees every Labby caller as one principal, so
-//!   reading needs `lab`/`lab:admin`, and webhook subscriptions, which outlive
-//!   the request and are not owned per caller upstream, need `lab:admin`.
+//! - A shared-credential upstream sees every Labby caller as one principal.
+//!   Read scope can list, poll and stream its events, as for an OAuth
+//!   upstream. Webhook subscriptions, which outlive the request and are not
+//!   owned per caller upstream, need `lab:admin`.
+//! - Webhook subscribe and unsubscribe answer `-32026` while the daemon runs
+//!   without `--mcp-events`, for upstream events as for Labby's own.
 //!
 //! An upstream outside those rules reads as an unknown event, as on the
 //! resource path, so its existence does not leak.
@@ -73,10 +76,8 @@ fn admin(auth: Option<&AuthContext>) -> bool {
 
 fn allowed(config: &UpstreamConfig, auth: Option<&AuthContext>, access: Access) -> bool {
     match (config.oauth.is_some(), access) {
-        (true, Access::Read) => context::code_mode_read_scope_allowed(auth),
-        (true, Access::Subscribe) | (false, Access::Read) => {
-            context::tool_execute_scope_allowed(auth)
-        }
+        (_, Access::Read) => context::code_mode_read_scope_allowed(auth),
+        (true, Access::Subscribe) => context::tool_execute_scope_allowed(auth),
         (false, Access::Subscribe) => admin(auth),
     }
 }
@@ -113,7 +114,8 @@ impl LabMcpServer {
     }
 
     /// Every visible upstream's events, named `{upstream}/{name}`. Webhook
-    /// delivery is dropped from upstreams where this caller may not subscribe.
+    /// delivery is dropped from upstreams where this caller may not subscribe,
+    /// and from every upstream when this daemon has webhooks turned off.
     pub(super) async fn list_proxied_events(
         &self,
         context: &RequestContext<RoleServer>,
@@ -133,9 +135,10 @@ impl LabMcpServer {
                 configs.push(config);
             }
         }
+        let webhooks = self.event_webhooks_enabled();
         let can_subscribe: std::collections::HashSet<String> = configs
             .iter()
-            .filter(|config| allowed(config, auth, Access::Subscribe))
+            .filter(|config| webhooks && allowed(config, auth, Access::Subscribe))
             .map(|config| config.name.clone())
             .collect();
         let subject = self.event_subject(context);
@@ -173,6 +176,9 @@ impl LabMcpServer {
             "events/subscribe" | "events/unsubscribe" => Access::Subscribe,
             _ => return Err(event_error(EventError::Invalid)),
         };
+        if access == Access::Subscribe && !self.event_webhooks_enabled() {
+            return Err(event_error(EventError::Unsupported("webhook")));
+        }
         let auth = context::auth_context_from_extensions(&context.extensions);
         let config = match &self.gateway_manager {
             Some(manager) => manager.upstream_config(upstream).await,
@@ -470,6 +476,32 @@ mod tests {
         let mut nameless = json!({"cursor": "c"});
         prefix_name(&mut nameless, "ci");
         assert_eq!(nameless, json!({"cursor": "c"}));
+    }
+
+    #[test]
+    fn shared_credential_events_are_readable_with_read_scope_and_admin_for_webhooks() {
+        let shared: UpstreamConfig =
+            serde_json::from_value(json!({"name": "ci", "url": "https://ci.example/mcp"}))
+                .expect("shared-credential upstream config");
+        assert!(shared.oauth.is_none());
+        let caller = |scope: &str| AuthContext {
+            sub: "caller".to_owned(),
+            actor_key: None,
+            scopes: vec![scope.to_owned()],
+            issuer: "local".to_owned(),
+            via_session: false,
+            csrf_token: None,
+            email: None,
+        };
+        let reader = caller("lab:read");
+        let operator = caller("lab");
+        let admin_caller = caller("lab:admin");
+        assert!(allowed(&shared, Some(&reader), Access::Read));
+        assert!(allowed(&shared, Some(&operator), Access::Read));
+        assert!(!allowed(&shared, Some(&reader), Access::Subscribe));
+        assert!(!allowed(&shared, Some(&operator), Access::Subscribe));
+        assert!(allowed(&shared, Some(&admin_caller), Access::Subscribe));
+        assert!(!allowed(&shared, Some(&caller("other")), Access::Read));
     }
 
     #[test]

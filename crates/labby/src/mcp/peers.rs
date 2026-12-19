@@ -206,6 +206,37 @@ impl NotificationTarget {
         }
     }
 
+    /// Whether this registration opted in to SEP-3415's
+    /// `notifications/events/list_changed`. Only a `subscriptions/listen`
+    /// stream can: Labby advertises Events on the stateless root HTTP route,
+    /// which keeps no legacy session to push on.
+    #[cfg(feature = "gateway")]
+    pub(crate) fn wants_events_list_changed(&self) -> bool {
+        match self {
+            Self::LegacyPeer(_) => false,
+            Self::Subscription(sink, _) => sink
+                .accepted()
+                .extension_enabled(crate::mcp::agent_events::EVENTS_LIST_CHANGED_FILTER),
+        }
+    }
+
+    #[cfg(feature = "gateway")]
+    pub(crate) async fn notify_events_list_changed(&self) -> Result<(), ()> {
+        match self {
+            Self::LegacyPeer(_) => Err(()),
+            Self::Subscription(sink, _) => sink
+                .send_extension(
+                    crate::mcp::agent_events::EVENTS_LIST_CHANGED_FILTER,
+                    rmcp::model::CustomNotification::new(
+                        crate::mcp::agent_events::EVENTS_LIST_CHANGED,
+                        None,
+                    ),
+                )
+                .await
+                .map_err(|_| ()),
+        }
+    }
+
     /// Capabilities the client declared at `initialize`, for legacy
     /// persistent sessions only. Modern subscriptions cannot carry
     /// extension notifications, so they have none here.
@@ -580,6 +611,14 @@ impl PeerNotifier {
                             upstream,
                             notification,
                         }) => {
+                            if notification.method == crate::mcp::agent_events::EVENTS_LIST_CHANGED
+                            {
+                                crate::mcp::agent_events::notify_events_list_changed_peers(
+                                    &self.peers,
+                                    &upstream,
+                                )
+                                .await;
+                            }
                             crate::mcp::extension_proxy::notify_extension_peers(
                                 &self.peers,
                                 &upstream,

@@ -1,7 +1,7 @@
 ---
 title: "Agent Notifications"
 created: "2026-10-02"
-updated: "2026-12-18"
+updated: "2026-12-19"
 ---
 
 # Agent Notifications
@@ -45,11 +45,17 @@ or authorization. Foreign/unknown/expired/never-offered IDs cannot be acknowledg
 
 ### MCP Events
 
-Start the gateway with `labby serve --mcp-events`. The authenticated root HTTP
-MCP route advertises the SEP-3415 extension under
-`capabilities.extensions["io.modelcontextprotocol/events"]`, on legacy
-initialization and `server/discover`. The bare `capabilities.events` key stays
-for older clients. Default, Unix and protected subset routes offer no Events.
+Any `labby serve` daemon with authenticated HTTP MCP (bearer or OAuth) and
+the durable inbox offers Events. Its root HTTP MCP route advertises the
+SEP-3415 extension under
+`capabilities.extensions["io.modelcontextprotocol/events"]` as
+`{"listChanged": true}`, on legacy initialization and `server/discover`. The
+bare `capabilities.events` key stays for older clients. Poll and push work on
+every such daemon. Webhooks, the only mode that makes Labby call out to a
+caller-chosen URL, need `labby serve --mcp-events`; without it `events/list`
+offers only `push` and `poll`, and `events/subscribe` and `events/unsubscribe`
+return `-32026` (`deliveryMode: webhook`), for upstream events too. Default,
+Unix and protected subset routes offer no Events.
 The `labby mcp` stdio bridge relays `events/list`, `events/poll` and
 `events/stream` to the live daemon; it has no public callback, so webhook
 subscribe and unsubscribe there return `-32026` (`deliveryMode: webhook`).
@@ -62,6 +68,22 @@ address. Listing, polling and streaming need authenticated read authority.
 Subscribe and unsubscribe require `lab` or `lab:admin`. A request that sends an
 `Mcp-Name` header must send the event's name; a different value returns
 `-32020`.
+
+#### List changes
+
+Upstream event types come and go with their upstreams, so Labby declares
+`listChanged: true`. A 2026-07-28 client opts in on `subscriptions/listen`
+with the SEP-3415 filter field `eventsListChanged: true`; the acknowledgement
+echoes it on the root route. The stream then carries
+`notifications/events/list_changed`, tagged with its subscription ID, when a
+shared-connection upstream that declares Events connects or goes away, or
+sends its own `notifications/events/list_changed`. Labby asks such an upstream
+for `eventsListChanged` on its own listen stream when it declares
+`listChanged: true`. Call `events/list` again on the notice; it carries no
+list and may arrive for an upstream this caller cannot see. OAuth
+subject-scoped upstreams are not announced. The stdio bridge relays the
+notice to modern listeners, and to a legacy session whose client declared the
+Events extension.
 
 #### Replay cursors
 
@@ -156,9 +178,11 @@ as they do for tools. An upstream outside them reads as an unknown event
   poll and stream; `lab` or `lab:admin` can subscribe. Without a subject the
   upstream's events are not listed.
 - A shared-credential upstream sees every Labby caller as one principal.
-  Listing, polling and streaming need `lab` or `lab:admin`, and webhook
-  subscriptions need `lab:admin`, because they outlive the request and are not
-  owned per caller upstream. The upstream receives the webhook secret.
+  Read scope can list, poll and stream its events, as for an OAuth upstream.
+  Webhook subscriptions need `lab:admin`, because they outlive the request and
+  are not owned per caller upstream. The upstream receives the webhook secret.
+- Webhook subscribe and unsubscribe for an upstream event also need
+  `labby serve --mcp-events`; without it they return `-32026`.
 - A callback URL for an upstream subscription passes the same public-address
   check as Labby's own before it is forwarded.
 - Streams need an upstream connected in relay mode; others return `-32026`

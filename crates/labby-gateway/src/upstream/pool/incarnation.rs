@@ -229,12 +229,30 @@ impl UpstreamPool {
         let mut removed_entries = 0usize;
         for upstream in upstreams {
             if let Some(connection) = connections.remove(upstream) {
+                self.announce_connection_events(upstream, Some(&connection), None);
                 drained.push((upstream.clone(), connection));
             }
             removed_entries += usize::from(catalog.remove(upstream).is_some());
             catalog.remove_incarnation(upstream);
         }
         (drained, removed_entries)
+    }
+
+    /// Announce an Events list change when the connection replaced or
+    /// removed, or the one installed, declares the Events extension.
+    fn announce_connection_events(
+        &self,
+        upstream: &str,
+        previous: Option<&UpstreamConnection>,
+        installed: Option<&UpstreamConnection>,
+    ) {
+        let changed = previous
+            .into_iter()
+            .chain(installed)
+            .find(|connection| super::events::peer_declares_events(&connection.peer));
+        if let Some(connection) = changed {
+            self.announce_events_list_changed(upstream, &connection.peer);
+        }
     }
 
     pub(super) async fn drain_connection_catalog_bindings(
@@ -244,6 +262,9 @@ impl UpstreamPool {
         let mut connections = self.connections.write().await;
         let mut catalog = self.catalog_write().await;
         let drained = connections.drain().collect::<Vec<_>>();
+        for (upstream, connection) in &drained {
+            self.announce_connection_events(upstream, Some(connection), None);
+        }
         let catalog_count = catalog.len();
         catalog.clear();
         catalog.clear_incarnations();
@@ -270,6 +291,7 @@ impl UpstreamPool {
         apply(entry);
         connection.attach_pooled_events(&upstream, self.notification_tx.clone());
         let previous = connections.insert(upstream.clone(), connection);
+        self.announce_connection_events(&upstream, previous.as_ref(), connections.get(&upstream));
         catalog.bind_incarnation(&upstream, incarnation);
         Ok(previous)
     }
@@ -283,6 +305,7 @@ impl UpstreamPool {
         let mut catalog = self.catalog_write().await;
         let connection = connections.remove(upstream);
         catalog.remove_incarnation(upstream);
+        self.announce_connection_events(&upstream, connection.as_ref(), None);
         connection
     }
 
@@ -297,6 +320,7 @@ impl UpstreamPool {
         let connection = connections.remove(&upstream);
         catalog.insert(upstream.clone(), entry);
         catalog.remove_incarnation(&upstream);
+        self.announce_connection_events(&upstream, connection.as_ref(), None);
         connection
     }
 
@@ -312,6 +336,7 @@ impl UpstreamPool {
         let entry = replace(catalog.remove(&upstream));
         catalog.insert(upstream.clone(), entry);
         catalog.remove_incarnation(&upstream);
+        self.announce_connection_events(&upstream, connection.as_ref(), None);
         connection
     }
 
@@ -328,6 +353,7 @@ impl UpstreamPool {
         let mut catalog = self.catalog_write().await;
         connection.attach_pooled_events(&upstream, self.notification_tx.clone());
         let previous = connections.insert(upstream.clone(), connection);
+        self.announce_connection_events(&upstream, previous.as_ref(), connections.get(&upstream));
         catalog.insert(upstream.clone(), entry);
         catalog.bind_incarnation(&upstream, incarnation);
         Ok(previous)
@@ -343,6 +369,7 @@ impl UpstreamPool {
         let connection = connections.remove(upstream);
         let entry = catalog.remove(upstream);
         catalog.remove_incarnation(upstream);
+        self.announce_connection_events(upstream, connection.as_ref(), None);
         (connection, entry)
     }
 

@@ -5513,7 +5513,7 @@ dependencies = [
 [[package]]
 name = "rmcp"
 version = "3.16.0"
-source = "git+https://github.com/dinglebear-ai/rust-sdk.git?rev=a1fa34301665c7886c695d5dbdd275a669a72bc3#a1fa34301665c7886c695d5dbdd275a669a72bc3"
+source = "git+https://github.com/dinglebear-ai/rust-sdk.git?rev=46cf2df8302864d42edede56a37cdd76779bc53a#46cf2df8302864d42edede56a37cdd76779bc53a"
 dependencies = [
  "async-trait",
  "base64 0.23.0",
@@ -5560,7 +5560,7 @@ dependencies = [
 [[package]]
 name = "rmcp-macros"
 version = "3.16.0"
-source = "git+https://github.com/dinglebear-ai/rust-sdk.git?rev=a1fa34301665c7886c695d5dbdd275a669a72bc3#a1fa34301665c7886c695d5dbdd275a669a72bc3"
+source = "git+https://github.com/dinglebear-ai/rust-sdk.git?rev=46cf2df8302864d42edede56a37cdd76779bc53a#46cf2df8302864d42edede56a37cdd76779bc53a"
 dependencies = [
  "darling 0.24.1",
  "proc-macro2",

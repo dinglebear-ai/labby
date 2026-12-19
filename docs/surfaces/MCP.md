@@ -1,7 +1,7 @@
 ---
 title: "MCP Surface"
 created: "2026-07-30"
-updated: "2026-12-18"
+updated: "2026-12-19"
 ---
 
 # MCP Surface
@@ -53,9 +53,10 @@ uses the authenticated HTTP API rather than a sandbox helper. See
 limits, and recovery, and the [canonical Code Mode reference](../../plugins/labby/.apm/skills/using-codemode/references/code-mode.md#response-notification-contract)
 for request and response examples.
 
-Opt-in push delivery reuses these inboxes. `labby serve --mcp-events` exposes
-webhook subscriptions on authenticated root HTTP MCP. `labby mcp --claude-channel`
-sends notices to its own Claude Code stdio connection after initialization.
+Push delivery reuses these inboxes. Authenticated root HTTP MCP offers MCP
+Events poll and push streams; `labby serve --mcp-events` adds webhook
+subscriptions. `labby mcp --claude-channel` sends notices to its own Claude
+Code stdio connection after initialization.
 
 `--agent-messages` enables the direct `messages` tool on an authenticated
 TCP MCP listener or local stdio connection. The tool assigns session IDs,
@@ -529,9 +530,14 @@ passed through: Labby answers them and its advertisement for them wins.
   sent during a relayed request go to that request's client. Notifications on an
   upstream's shared `subscriptions/listen` stream, or on a legacy upstream's
   shared pooled connection, go to persistent legacy sessions whose route
-  exposes the upstream. `subscriptions/listen` streams
-  cannot carry extension notifications, so modern listeners do not receive
-  those. The stdio bridge relays them to its own client.
+  exposes the upstream. A `subscriptions/listen` stream carries only
+  notifications its filter names, so other extensions' notifications do not
+  reach modern listeners. Events is the exception: a listener that sets
+  SEP-3415's `eventsListChanged` hears `notifications/events/list_changed`
+  when an upstream's event types change (see
+  [Agent Notifications](../dev/AGENT_NOTIFICATIONS.md#list-changes)); event
+  occurrences travel on `events/stream`. The stdio bridge relays these to its
+  own client.
 
 ## Supported Product Boundary
 

@@ -753,7 +753,12 @@ impl ServerHandler for LabMcpServer {
                 .get_or_insert_with(Default::default)
                 .insert(
                     super::agent_events::EVENTS_EXTENSION.to_owned(),
-                    serde_json::Map::new(),
+                    // Upstream event types come and go with their upstreams,
+                    // so Labby announces `notifications/events/list_changed`.
+                    serde_json::Map::from_iter([(
+                        "listChanged".to_owned(),
+                        serde_json::Value::Bool(true),
+                    )]),
                 );
             capabilities.extra.insert(
                 "events".to_owned(),
@@ -1031,6 +1036,17 @@ impl ServerHandler for LabMcpServer {
         requested: &SubscriptionFilter,
     ) -> Option<SubscriptionFilter> {
         let mut accepted = requested.clone();
+        // The only extension field Labby honors is SEP-3415's
+        // `eventsListChanged`, and only where it advertises Events.
+        #[cfg(feature = "gateway")]
+        {
+            let events = self.events_visible();
+            accepted
+                .extensions
+                .retain(|key, _| events && key == super::agent_events::EVENTS_LIST_CHANGED_FILTER);
+        }
+        #[cfg(not(feature = "gateway"))]
+        accepted.extensions.clear();
         #[cfg(feature = "gateway")]
         {
             let deliverable = self

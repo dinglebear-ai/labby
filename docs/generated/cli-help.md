@@ -8800,7 +8800,7 @@ Options:
           [possible values: auto, plain, color]
 
       --mcp-events
-          Enable authenticated MCP Events webhook subscriptions on the HTTP MCP route
+          Enable MCP Events webhook subscriptions on the HTTP MCP route. Poll and push streams are on for any authenticated HTTP daemon without it
 
       --auto-update
           Check daily for verified updates and exit after installation so a supervisor can restart Labby (macOS Apple Silicon)
