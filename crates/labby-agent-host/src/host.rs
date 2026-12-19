@@ -4,7 +4,7 @@
 //! The host serves AHP 1.1's root, session and chat channels to any number
 //! of connections and keeps their state with the `ahp` crate's reducers. It
 //! is generic over the crate's seams: it starts, resumes and stops adapters
-//! through a [`ProviderRuntime`](crate::ProviderRuntime), picks their account
+//! through a [`ProviderRuntime`], picks their account
 //! through an [`AccountResolver`](crate::AccountResolver), keeps the session
 //! index in a [`SessionStore`](crate::SessionStore), and leaves translating
 //! between AHP actions and ACP messages to a [`Mapper`].
