@@ -639,6 +639,7 @@ async fn run_session<S, P, A, M>(
                 inner.dispatcher.lock().finish_create(&uri, outcome);
             }
             Job::Dispose { attached } => {
+                inner.mapper.session_disposed(&session);
                 if let Err(error) = inner.provider.close(&session).await {
                     tracing::debug!(
                         surface = "agent_host",
@@ -732,10 +733,15 @@ where
             Some(entry) if entry.attached => return true,
             // Only a turn needs an agent; local state changes such as a draft
             // or a read mark must not start one.
+            // A steering message with no turn running starts one.
             Some(_)
                 if !matches!(
                     action,
                     StateAction::ChatTurnStarted(_) | StateAction::ChatTurnResume(_)
+                ) && !matches!(
+                    action,
+                    StateAction::ChatPendingMessageSet(pending)
+                        if pending.kind == ahp_types::state::PendingMessageKind::Steering
                 ) =>
             {
                 return true;

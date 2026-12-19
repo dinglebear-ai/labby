@@ -34,8 +34,9 @@
 //! [`REQUEST_SETTLED_METHOD`] notification.
 //!
 //! A session started with `resume` is reopened with `session/load` when the
-//! adapter advertises it, so its history replays as ordinary notifications,
-//! and with `session/resume` otherwise.
+//! adapter advertises it, so its history replays as ordinary notifications
+//! between a [`HISTORY_STARTED_METHOD`] and a [`HISTORY_LOADED_METHOD`]
+//! notification, and with `session/resume` otherwise.
 //!
 //! Adapter stderr, non-JSON output and stray answers arrive as notifications
 //! named by the constants below, redacted, so no provider notice is lost.
@@ -60,7 +61,8 @@ use serde_json::{Map, Value, json};
 use tokio::sync::OnceCell;
 
 pub use process::{
-    LaunchSpec, OUTPUT_METHOD, REQUEST_SETTLED_METHOD, STDERR_METHOD, STRAY_RESPONSE_METHOD,
+    HISTORY_LOADED_METHOD, HISTORY_STARTED_METHOD, LaunchSpec, OUTPUT_METHOD,
+    REQUEST_SETTLED_METHOD, STDERR_METHOD, STRAY_RESPONSE_METHOD,
 };
 
 use process::{AdapterProcess, Lease};
@@ -556,9 +558,38 @@ impl AcpProviderRuntime {
             session_id: &request.session_id,
             armed: true,
         };
-        let result = process.request(method, Value::Object(params), None).await?;
+        let replays = method == "session/load";
+        if replays {
+            self.history_marker(&request.session_id, HISTORY_STARTED_METHOD, json!({}))
+                .await;
+        }
+        let result = process.request(method, Value::Object(params), None).await;
+        // Sent after the answer, so it follows every replayed update; also
+        // on failure, so the replay is never left open.
+        if replays {
+            // A failed load marks the replay so its partial turns are dropped.
+            let params = if result.is_ok() {
+                json!({})
+            } else {
+                json!({"failed": true})
+            };
+            self.history_marker(&request.session_id, HISTORY_LOADED_METHOD, params)
+                .await;
+        }
+        let result = result?;
         route.keep();
         Ok((provider_session_id.clone(), result))
+    }
+
+    async fn history_marker(&self, session_id: &SessionId, method: &str, params: Value) {
+        let marker = ProviderEvent::Notification {
+            session_id: session_id.clone(),
+            method: method.to_owned(),
+            params,
+        };
+        if self.events.send(marker).await.is_err() {
+            tracing::debug!("provider event sink closed");
+        }
     }
 }
 

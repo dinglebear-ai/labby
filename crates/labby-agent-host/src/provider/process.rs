@@ -40,6 +40,11 @@ pub const STRAY_RESPONSE_METHOD: &str = "_labby/stray_response";
 /// Notification method telling clients the host answered an agent request
 /// itself, as ACP requires on cancel and close.
 pub const REQUEST_SETTLED_METHOD: &str = "_labby/request_settled";
+/// Notification method sent before `session/load` starts replaying history.
+pub const HISTORY_STARTED_METHOD: &str = "_labby/history_started";
+/// Notification method sent once `session/load` has answered, after every
+/// update it replayed.
+pub const HISTORY_LOADED_METHOD: &str = "_labby/history_loaded";
 
 /// How to start an adapter.
 #[derive(Debug, Clone, PartialEq, Eq)]
