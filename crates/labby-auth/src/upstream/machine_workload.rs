@@ -1,8 +1,8 @@
-//! Workload JWT bearer grants through the approved SDK OAuth client.
+//! Workload JWT bearer grants over Labby's pinned OAuth egress client.
 
+use super::jwt_bearer::{JwtBearerError, JwtBearerGrant};
 use super::*;
 use oauth2::{AccessToken, Scope, basic::BasicTokenType};
-use rmcp::transport::auth::enterprise::{EmaAuthorizationServer, EmaError, JwtBearerGrantRequest};
 
 impl UpstreamOauthManager {
     pub(super) async fn exchange_workload_grant(
@@ -45,9 +45,10 @@ impl UpstreamOauthManager {
         let issuer = metadata.issuer.as_deref().ok_or_else(|| {
             OauthError::IssuerMismatch("workload authorization metadata has no issuer".into())
         })?;
-        let server = EmaAuthorizationServer::new(issuer, &metadata.token_endpoint, client_id);
-        let result = JwtBearerGrantRequest::new(
-            server,
+        let result = JwtBearerGrant::new(
+            issuer,
+            &metadata.token_endpoint,
+            client_id,
             self.upstream_url()?.as_str(),
             secret(assertion_env)?,
         )
@@ -56,16 +57,25 @@ impl UpstreamOauthManager {
         .await;
         let result = match result {
             Ok(result) => result,
-            Err(EmaError::InvalidGrant(_)) => {
+            Err(JwtBearerError::InvalidGrant) => {
                 http.rejected.store(true, Ordering::Release);
-                return Err(OauthError::NeedsReauth("workload provider rejected the configured assertion".into()));
+                return Err(OauthError::NeedsReauth(
+                    "workload provider rejected the configured assertion".into(),
+                ));
             }
-            Err(_) => return Err(OauthError::NeedsReauth("workload assertion exchange failed; check approved provider metadata and configured assertion".into())),
+            Err(error) => {
+                let (reason, status) = error.reason();
+                tracing::debug!(reason, status, "workload assertion exchange failed");
+                return Err(OauthError::NeedsReauth(
+                    "workload assertion exchange failed; check approved provider metadata and configured assertion"
+                        .into(),
+                ));
+            }
         };
         let mut granted = result.scopes.into_iter().collect::<Vec<_>>();
         granted.sort();
         let mut token = OAuthTokenResponse::new(
-            AccessToken::new(result.access_token.secret().to_owned()),
+            AccessToken::new(result.access_token),
             BasicTokenType::Bearer,
             VendorExtraTokenFields::default(),
         );

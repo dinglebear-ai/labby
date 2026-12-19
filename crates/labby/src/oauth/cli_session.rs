@@ -765,7 +765,7 @@ mod tests {
             .await
             .unwrap();
             let credentials = labby_auth::upstream::store::SqliteCredentialStore::new(
-                store,
+                store.clone(),
                 labby_auth::upstream::encryption::load_key(&key).unwrap(),
                 "operator-server-selected",
                 SUBJECT,
@@ -778,12 +778,10 @@ mod tests {
             token.set_expires_in(Some(&Duration::from_secs(1)));
             token.set_refresh_token(Some(RefreshToken::new("selected-refresh".into())));
             credentials
-                .save(StoredCredentials::new(
-                    "selected-client".into(),
-                    Some(token),
-                    vec![],
-                    Some(1),
-                ))
+                .save(
+                    StoredCredentials::new("selected-client".into(), Some(token), vec![], Some(1))
+                        .with_issuer(Some(server.uri())),
+                )
                 .await
                 .unwrap();
             // HTTP is confined to the local fixture; the public selected-root API requires HTTPS.
@@ -807,7 +805,17 @@ mod tests {
                     client.get_access_token().await.unwrap(),
                     "bridge-refreshed-token"
                 );
-                credentials.clear().await.unwrap();
+                // Another process logs out. A fresh store instance holds no loaded
+                // row, so its clear removes whatever is current.
+                labby_auth::upstream::store::SqliteCredentialStore::new(
+                    store,
+                    labby_auth::upstream::encryption::load_key(&key).unwrap(),
+                    "operator-server-selected",
+                    SUBJECT,
+                )
+                .clear()
+                .await
+                .unwrap();
                 assert!(matches!(
                     client.get_access_token().await,
                     Err(rmcp::transport::auth::AuthError::AuthorizationRequired)

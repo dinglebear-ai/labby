@@ -2549,6 +2549,9 @@ pub(crate) fn build_http_router(
         Some(
             axum::Router::new()
                 .nest_service("/mcp", mcp_service)
+                .layer(axum::middleware::from_fn(
+                    crate::mcp::origin_guard::reject_ambiguous_origin,
+                ))
                 .layer(axum::middleware::from_fn(log_mcp_request)),
         )
     } else {
@@ -3535,7 +3538,11 @@ fn build_protected_mcp_routers(
             scope,
             std::slice::from_ref(&route.public_host),
         )?;
-        let router = axum::Router::new().nest_service(&route.public_path, service);
+        let router = axum::Router::new()
+            .nest_service(&route.public_path, service)
+            .layer(axum::middleware::from_fn(
+                crate::mcp::origin_guard::reject_ambiguous_origin,
+            ));
         routers.insert(route.name, router);
     }
     Ok(Some(routers))
@@ -3620,13 +3627,12 @@ fn allowed_origins(
             format!("http://{authority}")
         })
         .collect();
-    if let Some(resource_url) = resource_url
-        && let Ok(mut parsed) = url::Url::parse(resource_url)
+    // rmcp lets an allowlist entry without a port match any port, so the
+    // public resource origin is always written with its port.
+    if let Some(origin) = resource_url
+        .and_then(|value| url::Url::parse(value).ok())
+        .and_then(|parsed| crate::mcp::origin_guard::explicit_port_origin(&parsed))
     {
-        parsed.set_path("");
-        parsed.set_query(None);
-        parsed.set_fragment(None);
-        let origin = parsed.as_str().trim_end_matches('/').to_string();
         if !origins.contains(&origin) {
             origins.push(origin);
         }
@@ -4199,16 +4205,17 @@ mod tests {
         assert!(origins.contains(&"http://127.0.0.1:8765".to_string()));
         assert!(origins.contains(&"http://[::1]:8765".to_string()));
         assert!(origins.contains(&"http://lab.internal:9443".to_string()));
-        assert!(origins.contains(&"https://public.example".to_string()));
+        assert!(origins.contains(&"https://public.example:443".to_string()));
+        assert!(!origins.contains(&"https://public.example".to_string()));
         assert!(!origins.contains(&"http://public.example".to_string()));
         assert!(!origins.contains(&"http://public.example:8765".to_string()));
     }
 
-    /// Labby's public URL becomes a portless Origin entry. The rmcp fork must
-    /// match it only on the scheme default port; stock rmcp 3.12 still lets a
-    /// portless entry match any port, so this guards the fork patch.
+    /// Labby's public URL becomes an Origin entry with an explicit default
+    /// port, and the Origin guard rejects repeated or malformed Origin values
+    /// before rmcp. Together they must admit only the scheme default port.
     #[tokio::test]
-    async fn portless_public_origin_matches_only_the_default_port() {
+    async fn public_origin_matches_only_the_default_port() {
         use rmcp::transport::streamable_http_server::{
             StreamableHttpServerConfig, StreamableHttpService, session::never::NeverSessionManager,
         };
@@ -4218,7 +4225,7 @@ mod tests {
         impl rmcp::ServerHandler for Probe {}
 
         let origins = allowed_origins(&[], 8765, Some("https://lab.example.com/mcp"));
-        assert!(origins.contains(&"https://lab.example.com".to_string()));
+        assert!(origins.contains(&"https://lab.example.com:443".to_string()));
         let config = StreamableHttpServerConfig::default()
             .with_allowed_hosts(vec!["lab.example.com".to_string()])
             .with_allowed_origins(origins)
@@ -4229,16 +4236,29 @@ mod tests {
             std::sync::Arc::new(NeverSessionManager::default()),
             config,
         );
+        let service =
+            axum::Router::new()
+                .nest_service("/mcp", service)
+                .layer(axum::middleware::from_fn(
+                    crate::mcp::origin_guard::reject_ambiguous_origin,
+                ));
         for (origins, forbidden) in [
             (&["https://lab.example.com"][..], false),
+            (&["https://lab.example.com:"][..], false),
             (&["https://lab.example.com:443"][..], false),
             (&["https://lab.example.com:8443"][..], true),
             // An unparseable port must not collapse to the default port.
             (&["https://lab.example.com:65536"][..], true),
             (&["https://lab.example.com:65979"][..], true),
             (&["http://lab.example.com"][..], true),
+            (&["https://lab.example.com/mcp"][..], true),
+            (&["https://attacker@lab.example.com"][..], true),
             (
                 &["https://lab.example.com", "https://lab.example.com"][..],
+                true,
+            ),
+            (
+                &["https://lab.example.com", "https://evil.example"][..],
                 true,
             ),
         ] {

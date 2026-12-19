@@ -296,11 +296,39 @@ impl CredentialStore for SqliteCredentialStore {
         'life0: 'async_trait,
         Self: 'async_trait,
     {
+        // rmcp clears the store only when it discards loaded credentials,
+        // for example because they record no issuer or another authorization
+        // server (rmcp #1677). That revokes the cached runtime authority just
+        // as a rejected refresh does, so fence it the same way. Delete only
+        // the row that was loaded, so a newer authorization survives.
         Box::pin(async move {
-            self.store
-                .delete_upstream_oauth_credentials(&self.upstream_name, &self.subject)
+            let loaded = self
+                .loaded_blob
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .clone();
+            let Some(loaded) = loaded else {
+                return self
+                    .store
+                    .delete_upstream_oauth_credentials(&self.upstream_name, &self.subject)
+                    .await
+                    .map_err(|e| AuthError::InternalError(e.to_string()));
+            };
+            let invalidated = self
+                .store
+                .delete_upstream_oauth_credentials_if_current(
+                    &self.upstream_name,
+                    &self.subject,
+                    loaded,
+                )
                 .await
-                .map_err(|e| AuthError::InternalError(e.to_string()))
+                .map_err(|_| {
+                    AuthError::CredentialStoreError("remove discarded upstream credential".into())
+                })?;
+            if invalidated && let Some(handler) = &self.refresh_rejection_handler {
+                handler(None);
+            }
+            Ok(())
         })
     }
 
