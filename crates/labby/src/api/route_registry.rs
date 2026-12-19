@@ -481,6 +481,7 @@ pub fn build_route_descriptors() -> Vec<RouteDescriptor> {
         "/v1/browser",
         crate::api::services::browser::descriptors(),
     ));
+    #[cfg(feature = "gateway")]
     routes.extend(prefixed(
         "/v1/agent-host",
         crate::api::services::agent_host::descriptors(),
