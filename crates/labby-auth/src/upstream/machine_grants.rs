@@ -8,6 +8,8 @@ use super::*;
 mod enterprise_grant;
 #[path = "machine_grant_store.rs"]
 mod grant_store;
+#[path = "machine_jwt_bearer.rs"]
+mod jwt_bearer;
 #[path = "machine_workload.rs"]
 mod workload_grant;
 use grant_store::{GrantStore, RenewingGrantStore};
@@ -17,8 +19,8 @@ use labby_runtime::gateway_config::{
 use oauth2::TokenResponse as _;
 use rmcp::transport::auth::{
     AuthError, ClientCredentialsConfig, CredentialStore, JwtSigningAlgorithm, OAuthHttpClient,
-    OAuthHttpClientFuture, OAuthHttpRequest, OAuthTokenResponse, StoredCredentials,
-    VendorExtraTokenFields,
+    OAuthHttpClientError, OAuthHttpClientFuture, OAuthHttpRequest, OAuthTokenResponse,
+    StoredCredentials, VendorExtraTokenFields,
 };
 
 fn secret(name: &str) -> Result<String, OauthError> {
@@ -49,54 +51,76 @@ struct GrantHttpClient {
     failure: std::sync::Mutex<Option<OAuthEgressKind>>,
     invalid_expiry: AtomicBool,
 }
-impl OAuthHttpClient for GrantHttpClient {
-    fn execute(&self, request: OAuthHttpRequest) -> OAuthHttpClientFuture<'_> {
-        Box::pin(async move {
-            let post = request.request.method() == oauth2::http::Method::POST;
-            let response = match self.inner.execute(request).await {
-                Ok(response) => response,
-                Err(error) => {
-                    *self
-                        .failure
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner) =
-                        Some(crate::upstream::http_client::oauth_http_error_class(&error));
-                    return Err(error);
-                }
-            };
-            if post && response.status().is_success() {
-                if let Ok(body) = serde_json::from_slice::<serde_json::Value>(response.body()) {
-                    if body.get("access_token").is_some()
-                        && body
-                            .get("expires_in")
-                            .and_then(serde_json::Value::as_u64)
-                            .is_none_or(|expiry| expiry == 0)
-                    {
-                        self.invalid_expiry.store(true, Ordering::Release);
-                    }
-                }
-            }
-            if !response.status().is_success() {
+impl GrantHttpClient {
+    /// Send a token request that Labby built itself, with the same bookkeeping
+    /// as requests that rmcp sends through [`OAuthHttpClient`].
+    async fn execute_native(
+        &self,
+        request: oauth2::HttpRequest,
+    ) -> Result<oauth2::HttpResponse, OAuthHttpClientError> {
+        let post = request.method() == oauth2::http::Method::POST;
+        let result = self.inner.execute_native(request).await;
+        self.observe(post, result)
+    }
+
+    fn observe(
+        &self,
+        post: bool,
+        result: Result<oauth2::HttpResponse, OAuthHttpClientError>,
+    ) -> Result<oauth2::HttpResponse, OAuthHttpClientError> {
+        let response = match result {
+            Ok(response) => response,
+            Err(error) => {
                 *self
                     .failure
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner) =
-                    Some(OAuthEgressKind::UpstreamError);
+                    Some(crate::upstream::http_client::oauth_http_error_class(&error));
+                return Err(error);
             }
-            if post
-                && !response.status().is_success()
-                && serde_json::from_slice::<serde_json::Value>(response.body())
-                    .ok()
-                    .and_then(|body| {
-                        body.get("error")
-                            .and_then(|error| error.as_str())
-                            .map(str::to_owned)
-                    })
-                    .is_some_and(|error| error == "invalid_grant")
-            {
-                self.rejected.store(true, Ordering::Release);
+        };
+        if post && response.status().is_success() {
+            if let Ok(body) = serde_json::from_slice::<serde_json::Value>(response.body()) {
+                if body.get("access_token").is_some()
+                    && body
+                        .get("expires_in")
+                        .and_then(serde_json::Value::as_u64)
+                        .is_none_or(|expiry| expiry == 0)
+                {
+                    self.invalid_expiry.store(true, Ordering::Release);
+                }
             }
-            Ok(response)
+        }
+        if !response.status().is_success() {
+            *self
+                .failure
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) =
+                Some(OAuthEgressKind::UpstreamError);
+        }
+        if post
+            && !response.status().is_success()
+            && serde_json::from_slice::<serde_json::Value>(response.body())
+                .ok()
+                .and_then(|body| {
+                    body.get("error")
+                        .and_then(|error| error.as_str())
+                        .map(str::to_owned)
+                })
+                .is_some_and(|error| error == "invalid_grant")
+        {
+            self.rejected.store(true, Ordering::Release);
+        }
+        Ok(response)
+    }
+}
+
+impl OAuthHttpClient for GrantHttpClient {
+    fn execute(&self, request: OAuthHttpRequest) -> OAuthHttpClientFuture<'_> {
+        Box::pin(async move {
+            let post = request.request.method() == oauth2::http::Method::POST;
+            let result = self.inner.execute(request).await;
+            self.observe(post, result)
         })
     }
 }
@@ -433,7 +457,16 @@ impl UpstreamOauthManager {
                     OauthError::Internal("configure unattended client credentials".into())
                 })?;
                 manager.set_credential_store(GrantStore(store));
-                manager.exchange_client_credentials(&config).await.map_err(|_| OauthError::NeedsReauth("client-credentials exchange failed; check the configured registration and secret".into()))?;
+                {
+                    // rmcp 3.16's private_key_jwt exchange future is not Send; drive it on a
+                    // blocking-pool thread so this caller stays Send.
+                    let handle = tokio::runtime::Handle::current();
+                    tokio::task::spawn_blocking(move || {
+                        handle.block_on(async move { manager.exchange_client_credentials(&config).await })
+                    })
+                    .await
+                    .map_err(|_| OauthError::Internal("client-credentials exchange task failed".into()))?
+                }.map_err(|_| OauthError::NeedsReauth("client-credentials exchange failed; check the configured registration and secret".into()))?;
             }
             UpstreamOauthMode::EnterpriseManaged { .. } => {
                 self.exchange_enterprise_grant(&metadata, store.as_ref(), http.as_ref())

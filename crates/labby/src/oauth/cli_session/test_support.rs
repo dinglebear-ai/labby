@@ -50,12 +50,16 @@ pub(crate) async fn seed_bridge_test_profile(
         .duration_since(std::time::UNIX_EPOCH)?
         .as_secs();
     credentials
-        .save(StoredCredentials::new(
-            "bridge-client".into(),
-            Some(token),
-            vec![],
-            Some(received_at),
-        ))
+        .save(
+            StoredCredentials::new(
+                "bridge-client".into(),
+                Some(token),
+                vec![],
+                Some(received_at),
+            )
+            // The fixture's metadata issuer is its origin without the trailing slash.
+            .with_issuer(Some(server.as_str().trim_end_matches('/').to_owned())),
+        )
         .await?;
     Ok(credentials)
 }

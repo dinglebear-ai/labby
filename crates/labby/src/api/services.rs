@@ -67,6 +67,7 @@ pub mod access_bootstrap;
 pub mod access_bootstrap_proof;
 pub mod access_credentials;
 /// Agent Host Protocol WebSocket (`/v1/agent-host`).
+#[cfg(feature = "gateway")]
 pub mod agent_host;
 pub mod agents;
 pub(crate) mod owner_link;

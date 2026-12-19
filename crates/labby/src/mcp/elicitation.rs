@@ -61,8 +61,7 @@ pub(crate) fn destructive_confirmation(
         .as_ref()
         .and_then(|meta| meta.client_capabilities())
         .and_then(|capabilities| capabilities.elicitation)
-        .and_then(|elicitation| elicitation.form)
-        .is_some();
+        .is_some_and(|elicitation| elicitation.supports_form());
     if !supports_form_elicitation {
         return DestructiveConfirmation::Refused;
     }

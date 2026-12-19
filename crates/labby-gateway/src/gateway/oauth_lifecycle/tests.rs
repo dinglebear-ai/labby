@@ -270,7 +270,8 @@ async fn status_refresh_rejection_invalidates_cached_runtime_authority() {
     let credentials: StoredCredentials = serde_json::from_value(serde_json::json!({
         "client_id":client_id,"token_response":{"access_token":"expired-access",
         "refresh_token":"rejected-refresh","token_type":"Bearer","expires_in":1},
-        "granted_scopes":[],"token_received_at":1
+        "granted_scopes":[],"token_received_at":1,
+        "issuer": format!("{}/mcp", server.uri())
     }))
     .unwrap();
     let store = SqliteCredentialStore::new(sqlite.clone(), key.clone(), &config.name, "alice");

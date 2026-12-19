@@ -16,6 +16,11 @@ use super::google_store::GoogleProviderCredentialStore;
 use super::store::SqliteCredentialStore;
 use crate::sqlite::SqliteStore;
 
+/// rmcp 3.16 keeps stored tokens only when they record the current issuer
+/// (#1677). The Google-provider fixtures already record Google's issuer, so
+/// every fixture uses it.
+const TEST_ISSUER: &str = "https://accounts.google.com";
+
 fn credentials(access: &str) -> StoredCredentials {
     let mut token = OAuthTokenResponse::new(
         AccessToken::new(access.into()),
@@ -25,6 +30,7 @@ fn credentials(access: &str) -> StoredCredentials {
     token.set_refresh_token(Some(RefreshToken::new("old-refresh".into())));
     token.set_expires_in(Some(&Duration::from_secs(1)));
     StoredCredentials::new("client".into(), Some(token), vec!["openid".into()], Some(1))
+        .with_issuer(Some(TEST_ISSUER.into()))
 }
 
 async fn database() -> (tempfile::TempDir, SqliteStore) {
@@ -96,6 +102,7 @@ async fn manager(uri: &str, store: impl CredentialStore + 'static) -> Authorizat
     let mut metadata = AuthorizationMetadata::default();
     metadata.authorization_endpoint = format!("{uri}/authorize");
     metadata.token_endpoint = format!("{uri}/token");
+    metadata.issuer = Some(TEST_ISSUER.into());
     manager.set_metadata(metadata);
     manager.set_credential_store(store);
     manager
@@ -556,4 +563,35 @@ async fn initial_scopes_select_defaults_for_an_empty_configuration() {
         "read offline_access",
     )
     .await;
+}
+
+/// rmcp 3.16 discards stored tokens that record no issuer (#1677) and clears
+/// the store. Labby must fence the cached runtime authority as it does for a
+/// rejected refresh, and must not remove a newer authorization.
+#[tokio::test]
+async fn issuerless_credential_discarded_on_load_fences_runtime_authority() {
+    let (_directory, db) = database().await;
+    ordinary(&db)
+        .save(credentials("initial-access").with_issuer(None))
+        .await
+        .unwrap();
+    let notifications = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let recorded = Arc::clone(&notifications);
+    let store = ordinary(&db).with_refresh_rejection_handler(Arc::new(move |provider_subject| {
+        assert!(provider_subject.is_none());
+        recorded.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    }));
+    drop(rustls::crypto::ring::default_provider().install_default());
+    let uri = "http://127.0.0.1:9";
+    let mut manager = AuthorizationManager::new(uri).await.unwrap();
+    let mut metadata = AuthorizationMetadata::default();
+    metadata.authorization_endpoint = format!("{uri}/authorize");
+    metadata.token_endpoint = format!("{uri}/token");
+    metadata.issuer = Some(TEST_ISSUER.into());
+    manager.set_metadata(metadata);
+    manager.set_credential_store(store);
+
+    assert!(!manager.initialize_from_store().await.unwrap());
+    assert_eq!(notifications.load(std::sync::atomic::Ordering::SeqCst), 1);
+    assert!(ordinary(&db).load().await.unwrap().is_none());
 }
