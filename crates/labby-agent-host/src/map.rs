@@ -225,12 +225,18 @@ impl AcpMapper {
         });
         self.publish(context.dispatcher, context.session, actions);
         if let Some(blocks) = send {
-            self.send_prompt(context.provider, context.session, turn_id, blocks);
+            self.send_prompt(context.provider, context.session, turn_id, blocks)
+                .await;
         }
     }
 
-    fn send_prompt<P>(&self, provider: &P, session: &SessionId, turn_id: &str, blocks: Vec<Value>)
-    where
+    async fn send_prompt<P>(
+        &self,
+        provider: &P,
+        session: &SessionId,
+        turn_id: &str,
+        blocks: Vec<Value>,
+    ) where
         P: ProviderRuntime + Clone + 'static,
     {
         self.spawn_request(
@@ -240,12 +246,15 @@ impl AcpMapper {
             json!({"prompt": blocks}),
             PROMPT_RESULT_METHOD,
             json!({"turnId": turn_id}),
-        );
+        )
+        .await;
     }
 
     /// Send a request off the session's queue and deliver its answer to the
     /// mapper as `answer_method`, with `tag`'s fields and `result` or `error`.
-    fn spawn_request<P>(
+    /// Returns once the request is queued to the adapter (or waiting in line
+    /// for room), so a later cancel cannot overtake it.
+    async fn spawn_request<P>(
         &self,
         provider: &P,
         session: &SessionId,
@@ -259,8 +268,21 @@ impl AcpMapper {
         let provider = provider.clone();
         let session = session.clone();
         let events = self.events.clone();
+        let (queued, on_queue) = tokio::sync::oneshot::channel();
         tokio::spawn(async move {
-            match provider.request(&session, method, params).await {
+            let request = provider.request(&session, method, params);
+            tokio::pin!(request);
+            let mut queued = Some(queued);
+            // The first poll writes the frame; the rest only waits for the answer.
+            let outcome = std::future::poll_fn(|cx| {
+                let poll = request.as_mut().poll(cx);
+                if let Some(queued) = queued.take() {
+                    queued.send(()).ok();
+                }
+                poll
+            })
+            .await;
+            match outcome {
                 Ok(result) => tag["result"] = result,
                 Err(error) => {
                     // An exit is the host's to report, as a resumable error.
@@ -271,7 +293,7 @@ impl AcpMapper {
                 }
             }
             let answer = ProviderEvent::Notification {
-                session_id: session,
+                session_id: session.clone(),
                 method: answer_method.to_owned(),
                 params: tag,
             };
@@ -279,9 +301,10 @@ impl AcpMapper {
                 tracing::debug!(surface = "agent_host", "provider event sink closed");
             }
         });
+        drop(on_queue.await);
     }
 
-    fn prompt_result<P>(
+    async fn prompt_result<P>(
         &self,
         provider: &P,
         dispatcher: &Dispatcher,
@@ -341,7 +364,8 @@ impl AcpMapper {
         };
         self.publish(dispatcher, session, actions);
         if let Some(deferred) = deferred {
-            self.send_prompt(provider, session, &deferred.turn_id, deferred.blocks);
+            self.send_prompt(provider, session, &deferred.turn_id, deferred.blocks)
+                .await;
             return;
         }
         // The rest of the answer, such as its `_meta`, still reaches clients.
@@ -380,14 +404,17 @@ impl AcpMapper {
             return;
         }
         match prompt::to_acp_prompt(message) {
-            Ok(blocks) => self.spawn_request(
-                context.provider,
-                context.session,
-                "_session/steering",
-                json!({"prompt": blocks}),
-                STEER_RESULT_METHOD,
-                json!({"pendingId": id, "message": message}),
-            ),
+            Ok(blocks) => {
+                self.spawn_request(
+                    context.provider,
+                    context.session,
+                    "_session/steering",
+                    json!({"prompt": blocks}),
+                    STEER_RESULT_METHOD,
+                    json!({"pendingId": id, "message": message}),
+                )
+                .await
+            }
             Err(reason) => pass_through(
                 context.dispatcher,
                 context.session,
@@ -869,7 +896,8 @@ where
                 }),
                 HISTORY_LOADED_METHOD => self.finish_history(dispatcher, session),
                 PROMPT_RESULT_METHOD => {
-                    self.prompt_result(context.provider, dispatcher, session, &params);
+                    self.prompt_result(context.provider, dispatcher, session, &params)
+                        .await;
                 }
                 STEER_RESULT_METHOD => self.steer_result(dispatcher, session, &params),
                 "session/update" => self.session_update(dispatcher, session, &params),

@@ -33,6 +33,8 @@ pub(super) struct Field {
     /// The sibling text field that carries free-form input for a select.
     custom_key: Option<String>,
     required: bool,
+    /// Whether the schema requires the sibling text field itself.
+    custom_required: bool,
     limits: Map<String, Value>,
 }
 
@@ -167,10 +169,11 @@ pub(super) fn plan_form(params: &Value, request_id: &str) -> Option<FormPlan> {
         let prop = &props[*key];
         let custom = format!("{key}{CUSTOM_SUFFIX}");
         let custom_key = folded.contains(&custom).then_some(custom);
-        let is_required = required.contains(key.as_str())
-            || custom_key
-                .as_deref()
-                .is_some_and(|custom| required.contains(custom));
+        let key_required = required.contains(key.as_str());
+        let custom_required = custom_key
+            .as_deref()
+            .is_some_and(|custom| required.contains(custom));
+        let is_required = key_required || custom_required;
         let title = non_empty(prop, "title");
         let prompt = non_empty(prop, "description")
             .or(if standalone.len() == 1 { message } else { None })
@@ -201,7 +204,8 @@ pub(super) fn plan_form(params: &Value, request_id: &str) -> Option<FormPlan> {
             kind,
             option_ids,
             custom_key: custom_key.clone(),
-            required: is_required,
+            required: key_required,
+            custom_required,
             limits: limits.clone(),
         };
         let mut question = base;
@@ -354,12 +358,15 @@ pub(super) fn content_from(fields: &[Field], answers: &Map<String, Value>) -> Fo
         {
             content.insert(custom.clone(), json!(freeform.join(", ")));
         }
-        let custom_given = field_spec
-            .custom_key
-            .as_ref()
-            .is_some_and(|custom| content.contains_key(custom));
-        if field_spec.required && !content.contains_key(&field_spec.key) && !custom_given {
+        // Each property keeps the requiredness its schema gave it.
+        if field_spec.required && !content.contains_key(&field_spec.key) {
             return Folded::Missing(field_spec.key.clone());
+        }
+        if let Some(custom) = &field_spec.custom_key
+            && field_spec.custom_required
+            && !content.contains_key(custom)
+        {
+            return Folded::Missing(custom.clone());
         }
     }
     for field_spec in fields {

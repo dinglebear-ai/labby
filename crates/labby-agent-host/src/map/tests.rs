@@ -55,6 +55,15 @@ struct Adapter {
 }
 
 impl Adapter {
+    fn order(&self) -> Vec<String> {
+        self.calls
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(m, _)| m.clone())
+            .collect()
+    }
+
     fn calls(&self, method: &str) -> Vec<Value> {
         let calls = self.calls.lock().unwrap();
         calls
@@ -817,6 +826,80 @@ async fn a_resumed_turn_prompts_again_and_keeps_its_parts() {
         .collect();
     assert_eq!(ids.len(), 2);
     assert_ne!(ids[0], ids[1]);
+}
+
+#[tokio::test]
+async fn a_cancel_sent_right_after_a_turn_reaches_the_agent_after_its_prompt() {
+    let mut f = Fixture::new().await;
+    f.adapter.hold_prompts();
+    f.dispatch(json!({
+        "type": "chat/turnStarted", "turnId": "t1", "startedAt": "2026-12-19T00:00:00Z",
+        "message": {"text": "hi", "origin": {"kind": "user"}},
+    }))
+    .await;
+    f.dispatch(json!({"type": "chat/turnCancelled", "turnId": "t1", "duration": 1}))
+        .await;
+    f.eventually(|f| !f.adapter.calls("session/cancel").is_empty())
+        .await;
+    let order = f.adapter.order();
+    let at = |m: &str| order.iter().position(|x| x == m).unwrap();
+    assert!(at("session/prompt") < at("session/cancel"), "{order:?}");
+}
+
+#[tokio::test]
+async fn cancelling_drops_a_steer_held_for_an_answer() {
+    let mut f = Fixture::new().await;
+    f.adapter
+        .answer("_session/steering", json!({"outcome": "injected"}));
+    f.adapter
+        .answer("session/prompt", json!({"stopReason": "cancelled"}));
+    f.adapter.hold_prompts();
+    f.start_turn("t1").await;
+    f.ask(
+        4,
+        "elicitation/create",
+        json!({
+            "mode": "form", "message": "Name?",
+            "requestedSchema": {"type": "object", "properties": {"name": {"type": "string"}}},
+        }),
+    )
+    .await;
+    f.dispatch(pending("steering", "p1", "hurry")).await;
+    f.feed_answer(STEER_RESULT_METHOD).await;
+    f.dispatch(json!({"type": "chat/turnCancelled", "turnId": "t1", "duration": 1}))
+        .await;
+    f.eventually(|f| !f.adapter.calls("session/cancel").is_empty())
+        .await;
+    f.adapter.release_prompt();
+    f.feed_answer(PROMPT_RESULT_METHOD).await;
+    f.start_turn("t2").await;
+    f.update(text_chunk("agent_message_chunk", "fresh")).await;
+    let chat = f.chat_state();
+    assert_eq!(chat.active_turn.unwrap().id, "t2");
+    assert_eq!(chat.turns.len(), 1);
+}
+
+#[test]
+fn a_required_custom_answer_is_asked_for_on_its_own() {
+    let params = json!({
+        "mode": "form",
+        "requestedSchema": {
+            "type": "object",
+            "properties": {
+                "color": {"type": "string", "enum": ["red", "blue"]},
+                "color_custom": {"type": "string"},
+            },
+            "required": ["color_custom"],
+        },
+    });
+    let plan = super::elicitation::plan_form(&params, "f1").unwrap();
+    let answers =
+        json!({"color": {"state": "submitted", "value": {"kind": "selected", "value": "red"}}});
+    let folded = super::elicitation::content_from(&plan.fields, answers.as_object().unwrap());
+    assert_eq!(
+        folded,
+        super::elicitation::Folded::Missing("color_custom".to_owned())
+    );
 }
 
 #[test]

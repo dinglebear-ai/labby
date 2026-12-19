@@ -286,6 +286,8 @@ impl ChatMapper {
         if self.active_turn_id() != Some(turn_id) {
             return Vec::new();
         }
+        // A split held for an answer belonged to the cancelled prompt.
+        self.deferred_steer = None;
         let actions = self
             .end("cancelled", at, None)
             .into_iter()
