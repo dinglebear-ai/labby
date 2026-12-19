@@ -66,6 +66,7 @@ fn claude_login_goes_per_session_and_codex_env_per_process() {
     let params = session_params(
         &start_request("h", ProviderKind::Claude, claude),
         &session_env,
+        true,
     )
     .unwrap();
     assert_eq!(
@@ -86,6 +87,7 @@ fn claude_login_goes_per_session_and_codex_env_per_process() {
     let params = session_params(
         &start_request("h", ProviderKind::Codex, codex),
         &session_env,
+        true,
     )
     .unwrap();
     assert!(params.get("_meta").is_none());
@@ -160,7 +162,7 @@ while IFS= read -r line; do
   id=$(id_of "$line"); method=$(method_of "$line")
   case "$method" in
     initialize)
-      ok "$id" "{\"protocolVersion\":1,\"agentCapabilities\":{\"loadSession\":true,\"sessionCapabilities\":{\"close\":{}}},\"_meta\":{\"pid\":$$,\"codexHome\":\"${CODEX_HOME:-}\"}}" ;;
+      ok "$id" "{\"protocolVersion\":1,\"agentCapabilities\":{\"loadSession\":true,\"mcpCapabilities\":{\"http\":true},\"sessionCapabilities\":{\"close\":{},\"list\":{}}},\"_meta\":{\"pid\":$$,\"codexHome\":\"${CODEX_HOME:-}\"}}" ;;
     session/new)
       n=$((n+1))
       ok "$id" "{\"sessionId\":\"s-$n\"}"
@@ -171,7 +173,7 @@ while IFS= read -r line; do
       ok "$id" '{}' ;;
     session/prompt)
       sid=$(sid_of "$line"); turn=$id
-      printf '{"jsonrpc":"2.0","id":901,"method":"elicitation/create","params":{"sessionId":"%s","message":"Which branch?"}}\n' "$sid"
+      printf '{"jsonrpc":"2.0","id":901,"method":"elicitation/create","params":{"sessionId":"%s","mode":"form","message":"Which branch?","requestedSchema":{"type":"object","properties":{}}}}\n' "$sid"
       while IFS= read -r inner; do
         iid=$(id_of "$inner"); im=$(method_of "$inner")
         if [ "$im" = "_session/steering" ]; then ok "$iid" '{"outcome":"injected"}'; continue; fi
