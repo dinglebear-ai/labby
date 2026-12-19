@@ -508,6 +508,7 @@ fn build_v1_router(
     }
     if api_auth_configured && !integrated_trusted_host {
         v1 = v1.nest("/browser", services::browser::routes(state.clone()));
+        v1 = v1.nest("/agent-host", services::agent_host::routes(state.clone()));
         v1 = v1.nest(
             "/oauth/relay",
             services::oauth_relay::admin_routes(state.clone()),

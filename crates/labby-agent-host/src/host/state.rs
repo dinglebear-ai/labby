@@ -1,0 +1,1858 @@
+//! Authoritative root, session and chat state, one serverSeq, subscriptions,
+//! snapshots and the session and root projections.
+//!
+//! State changes go through the `ahp` crate's reducers, so the host holds
+//! exactly the state every conforming client computes from the same action
+//! stream. The structure is ported from go-ahp (MIT,
+//! github.com/gosuda/go-ahp) `host/{host,commands,dispatch,effects,summary}.go`;
+//! ownership is Labby's own: every session belongs to one owner and is
+//! invisible to connections of any other owner.
+
+use std::collections::{HashMap, HashSet};
+use std::time::Instant;
+
+use ahp::reducers::{
+    ReduceOutcome, apply_action_to_chat, apply_action_to_root, apply_action_to_session,
+};
+use ahp_types::actions::StateAction;
+use ahp_types::errors::{ahp_error_codes as ahp_codes, json_rpc_error_codes as rpc_codes};
+use ahp_types::state::{
+    AgentInfo, ChatState, ResponsePart, RootState, SessionLifecycle, SessionState, SessionSummary,
+    ToolCallState,
+};
+use serde_json::{Map, Value, json};
+use tokio::sync::mpsc;
+
+use super::dispatchable::{
+    self, Env, Kind, client_owner, effective_kind, kind_of, session_id_of, tool_call_id_of, type_of,
+};
+use super::replay::{DedupeWindow, ReplayRing};
+use super::{Job, Limits};
+use crate::{OwnerId, ProviderKind, SessionId, SessionRecord};
+
+/// Bits of `status` that carry activity rather than flags.
+const ACTIVITY_MASK: u32 = (1 << 5) - 1;
+const STATUS_ERROR: u32 = 2;
+const STATUS_INPUT_NEEDED: u32 = 24;
+const STATUS_IDLE: u32 = 1;
+
+pub(super) type ConnId = u64;
+
+/// A JSON-RPC error for a command.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct RpcError {
+    pub(super) code: i32,
+    pub(super) message: String,
+}
+
+pub(super) fn rpc_error(code: i32, message: impl Into<String>) -> RpcError {
+    RpcError {
+        code,
+        message: message.into(),
+    }
+}
+
+/// Who produced an action.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Source {
+    Client,
+    Host,
+    Mapper,
+}
+
+struct ConnEntry {
+    owner: OwnerId,
+    client_id: Option<String>,
+    subs: HashSet<String>,
+    /// `None` once the host stopped sending to it; the connection's task
+    /// then ends it with the usual cleanup.
+    tx: Option<mpsc::Sender<String>>,
+}
+
+pub(super) struct SessionEntry {
+    pub(super) id: SessionId,
+    pub(super) owner: OwnerId,
+    pub(super) provider: ProviderKind,
+    inc: u64,
+    pub(super) state: SessionState,
+    created_at: String,
+    subs: HashSet<ConnId>,
+    published: Value,
+    /// Whether an adapter currently runs this session.
+    pub(super) attached: bool,
+    /// How many times this session's adapter has exited, so a start that
+    /// raced an exit can tell.
+    pub(super) exits: u64,
+    /// The reaper queued a detach that has not run yet.
+    detaching: bool,
+    pub(super) last_activity: Instant,
+    /// The session's index row, once stored.
+    pub(super) record: Option<SessionRecord>,
+    jobs: mpsc::UnboundedSender<Job>,
+}
+
+struct ChatEntry {
+    inc: u64,
+    session: String,
+    state: ChatState,
+    subs: HashSet<ConnId>,
+}
+
+#[derive(Clone, Copy)]
+struct SubInfo {
+    inc: u64,
+    floor: u64,
+}
+
+struct ClientRecord {
+    conn: Option<ConnId>,
+    subs: HashMap<String, SubInfo>,
+    dedupe: DedupeWindow,
+    /// Bumped on every connect, so a pending grace timer can tell it is stale.
+    generation: u64,
+    /// A grace timer is pending; the record is kept until it runs.
+    grace_pending: bool,
+    last_use: u64,
+}
+
+type ClientKey = (OwnerId, String);
+
+/// The host's state. Guarded by one mutex in the server; nothing here waits.
+pub(super) struct Core {
+    pub(super) limits: Limits,
+    seq: u64,
+    inc: u64,
+    touch: u64,
+    root: RootState,
+    root_subs: HashSet<ConnId>,
+    pub(super) sessions: HashMap<String, SessionEntry>,
+    chats: HashMap<String, ChatEntry>,
+    ring: ReplayRing,
+    clients: HashMap<ClientKey, ClientRecord>,
+    conns: HashMap<ConnId, ConnEntry>,
+    next_conn: ConnId,
+    /// Sessions disposed whose index row is not deleted yet; restore skips them.
+    disposing: HashSet<String>,
+    /// Adapters being stopped; they keep their running slot until stopped.
+    stopping: usize,
+    /// Bumped on every disposal, so a restore can tell its listing is stale.
+    pub(super) disposals: u64,
+}
+
+pub(super) fn now() -> String {
+    jiff::Timestamp::now().to_string()
+}
+
+fn to_value<T: serde::Serialize>(value: &T) -> Value {
+    serde_json::to_value(value).unwrap_or(Value::Null)
+}
+
+/// Build an action from its JSON form. Only used with literals this file
+/// writes, so a failure is a programming error that the reducer then rejects.
+fn action(value: Value) -> StateAction {
+    serde_json::from_value(value.clone()).unwrap_or(StateAction::Unknown(value))
+}
+
+impl Core {
+    pub(super) fn new(limits: Limits, agents: Vec<AgentInfo>) -> Self {
+        let ring = ReplayRing::new(limits.replay_actions, limits.replay_bytes);
+        Self {
+            limits,
+            seq: 0,
+            inc: 1,
+            touch: 0,
+            root: RootState {
+                agents,
+                // Not published: a count over every owner's sessions would
+                // tell each owner about sessions it cannot see.
+                active_sessions: None,
+                terminals: None,
+                config: None,
+                meta: None,
+            },
+            root_subs: HashSet::new(),
+            sessions: HashMap::new(),
+            chats: HashMap::new(),
+            ring,
+            clients: HashMap::new(),
+            conns: HashMap::new(),
+            next_conn: 1,
+            disposing: HashSet::new(),
+            stopping: 0,
+            disposals: 0,
+        }
+    }
+
+    // ── Connections ────────────────────────────────────────────────────
+
+    pub(super) fn add_conn(&mut self, owner: OwnerId, tx: mpsc::Sender<String>) -> ConnId {
+        let id = self.next_conn;
+        self.next_conn += 1;
+        self.conns.insert(
+            id,
+            ConnEntry {
+                owner,
+                client_id: None,
+                subs: HashSet::new(),
+                tx: Some(tx),
+            },
+        );
+        id
+    }
+
+    pub(super) fn is_open(&self, conn: ConnId) -> bool {
+        self.conns.get(&conn).is_some_and(|c| c.tx.is_some())
+    }
+
+    /// Stop sending to a connection and drop its subscriptions. Its task
+    /// removes it, so the active-client grace timer still runs.
+    pub(super) fn close(&mut self, conn: ConnId) {
+        let Some(entry) = self.conns.get_mut(&conn) else {
+            return;
+        };
+        entry.tx = None;
+        let subs = std::mem::take(&mut entry.subs);
+        self.drop_subscriptions(conn, &subs);
+    }
+
+    pub(super) fn is_ready(&self, conn: ConnId) -> bool {
+        self.conns.get(&conn).is_some_and(|c| c.client_id.is_some())
+    }
+
+    pub(super) fn client_id(&self, conn: ConnId) -> Option<String> {
+        self.conns.get(&conn).and_then(|c| c.client_id.clone())
+    }
+
+    pub(super) fn agents(&self) -> Vec<AgentInfo> {
+        self.root.agents.clone()
+    }
+
+    pub(super) fn owner_of(&self, conn: ConnId) -> Option<OwnerId> {
+        self.conns.get(&conn).map(|c| c.owner.clone())
+    }
+
+    /// Send a message to a connection. A connection whose queue is full has
+    /// fallen too far behind and is dropped, as go-ahp's outbound byte bound
+    /// does.
+    pub(super) fn send(&mut self, conn: ConnId, message: String) {
+        let Some(entry) = self.conns.get(&conn) else {
+            return;
+        };
+        let Some(tx) = &entry.tx else {
+            return;
+        };
+        if tx.try_send(message).is_err() {
+            tracing::warn!(
+                surface = "agent_host",
+                action = "connection.overflow",
+                "dropping an AHP client that fell too far behind"
+            );
+            self.close(conn);
+        }
+    }
+
+    /// Forget a connection. Returns the client record key and generation for
+    /// the active-client grace timer.
+    pub(super) fn remove_conn(&mut self, conn: ConnId) -> Option<(ClientKeyRef, u64)> {
+        let entry = self.conns.remove(&conn)?;
+        self.drop_subscriptions(conn, &entry.subs);
+        let client_id = entry.client_id?;
+        let key = (entry.owner, client_id);
+        let record = self.clients.get_mut(&key)?;
+        if record.conn != Some(conn) {
+            return None;
+        }
+        record.conn = None;
+        record.grace_pending = true;
+        Some((ClientKeyRef(key), record.generation))
+    }
+
+    fn drop_subscriptions(&mut self, conn: ConnId, subs: &HashSet<String>) {
+        for uri in subs {
+            if let Some(set) = self.subscribers_mut(uri) {
+                set.remove(&conn);
+            }
+        }
+    }
+
+    fn subscribers_mut(&mut self, uri: &str) -> Option<&mut HashSet<ConnId>> {
+        match kind_of(uri)? {
+            Kind::Root => Some(&mut self.root_subs),
+            Kind::Session => self.sessions.get_mut(uri).map(|s| &mut s.subs),
+            Kind::Chat => self.chats.get_mut(uri).map(|c| &mut c.subs),
+        }
+    }
+
+    fn subscribers(&self, uri: &str) -> Vec<ConnId> {
+        match kind_of(uri) {
+            Some(Kind::Root) => self.root_subs.iter().copied().collect(),
+            Some(Kind::Session) => self
+                .sessions
+                .get(uri)
+                .map(|s| s.subs.iter().copied().collect())
+                .unwrap_or_default(),
+            Some(Kind::Chat) => self
+                .chats
+                .get(uri)
+                .map(|c| c.subs.iter().copied().collect())
+                .unwrap_or_default(),
+            None => Vec::new(),
+        }
+    }
+
+    /// The owner of the session a channel belongs to; `None` for root.
+    fn channel_owner(&self, uri: &str) -> Option<&OwnerId> {
+        match kind_of(uri)? {
+            Kind::Root => None,
+            Kind::Session => self.sessions.get(uri).map(|s| &s.owner),
+            Kind::Chat => {
+                let chat = self.chats.get(uri)?;
+                self.sessions.get(&chat.session).map(|s| &s.owner)
+            }
+        }
+    }
+
+    /// The channel's incarnation, when it exists and `conn` may see it.
+    /// Another owner's sessions do not exist for `conn`.
+    fn visible_inc(&self, conn: ConnId, uri: &str) -> Option<u64> {
+        let owner = &self.conns.get(&conn)?.owner;
+        match kind_of(uri)? {
+            Kind::Root => Some(1),
+            Kind::Session => self
+                .sessions
+                .get(uri)
+                .filter(|s| &s.owner == owner)
+                .map(|s| s.inc),
+            Kind::Chat => {
+                let chat = self.chats.get(uri)?;
+                (self.channel_owner(uri) == Some(owner)).then_some(chat.inc)
+            }
+        }
+    }
+
+    fn next_inc(&mut self) -> u64 {
+        self.inc += 1;
+        self.inc
+    }
+
+    // ── Lifecycle commands ─────────────────────────────────────────────
+
+    fn bind_client(&mut self, conn: ConnId, client_id: &str) -> Option<ClientKey> {
+        let owner = self.conns.get(&conn)?.owner.clone();
+        let key = (owner, client_id.to_owned());
+        self.touch += 1;
+        let touch = self.touch;
+        if !self.clients.contains_key(&key) && self.clients.len() >= self.limits.client_records {
+            let victim = self
+                .clients
+                .iter()
+                .filter(|(_, r)| r.conn.is_none() && !r.grace_pending)
+                .min_by_key(|(_, r)| r.last_use)
+                .map(|(k, _)| k.clone());
+            if let Some(victim) = victim {
+                self.clients.remove(&victim);
+            }
+        }
+        let dedupe = self.limits.dedupe_window;
+        let record = self
+            .clients
+            .entry(key.clone())
+            .or_insert_with(|| ClientRecord {
+                conn: None,
+                subs: HashMap::new(),
+                dedupe: DedupeWindow::new(dedupe),
+                generation: 0,
+                grace_pending: false,
+                last_use: touch,
+            });
+        record.last_use = touch;
+        record.generation += 1;
+        let old = record.conn.replace(conn);
+        if let Some(old) = old.filter(|old| *old != conn) {
+            // The same client connected again; the older socket is superseded.
+            if let Some(entry) = self.conns.remove(&old) {
+                self.drop_subscriptions(old, &entry.subs);
+            }
+        }
+        if let Some(entry) = self.conns.get_mut(&conn) {
+            entry.client_id = Some(client_id.to_owned());
+        }
+        Some(key)
+    }
+
+    pub(super) fn initialize(
+        &mut self,
+        conn: ConnId,
+        client_id: &str,
+        version: &str,
+        initial: &[String],
+    ) -> Result<Value, RpcError> {
+        if self.is_ready(conn) {
+            return Err(rpc_error(
+                rpc_codes::INVALID_REQUEST,
+                "connection is already initialized",
+            ));
+        }
+        if client_id.is_empty() {
+            return Err(rpc_error(rpc_codes::INVALID_PARAMS, "clientId is required"));
+        }
+        let key = self
+            .bind_client(conn, client_id)
+            .ok_or_else(|| rpc_error(rpc_codes::INTERNAL_ERROR, "connection closed"))?;
+        // A client that initializes holds nothing from earlier connections.
+        if let Some(record) = self.clients.get_mut(&key) {
+            record.subs.clear();
+            record.dedupe = DedupeWindow::new(self.limits.dedupe_window);
+        }
+        let initial = unique(initial);
+        // Starting over also ends the client's presence where it no longer
+        // subscribes, as a reconnect that omits a session does.
+        self.end_presence_except(&key.0, client_id, &initial);
+        let snapshots: Vec<Value> = initial
+            .into_iter()
+            .filter_map(|uri| self.subscribe(conn, &uri))
+            .collect();
+        Ok(json!({
+            "protocolVersion": version,
+            "serverSeq": self.seq,
+            "serverInfo": {"name": "labby-agent-host", "version": env!("CARGO_PKG_VERSION")},
+            "snapshots": snapshots,
+        }))
+    }
+
+    pub(super) fn reconnect(
+        &mut self,
+        conn: ConnId,
+        client_id: &str,
+        last_seen: i64,
+        subscriptions: &[String],
+    ) -> Result<Value, RpcError> {
+        if self.is_ready(conn) {
+            return Err(rpc_error(
+                rpc_codes::INVALID_REQUEST,
+                "connection is already initialized",
+            ));
+        }
+        if client_id.is_empty() {
+            return Err(rpc_error(rpc_codes::INVALID_PARAMS, "clientId is required"));
+        }
+        let owner = self.owner_of(conn).unwrap_or_else(|| OwnerId::new(""));
+        let key = (owner, client_id.to_owned());
+        let known = self.clients.contains_key(&key);
+        self.bind_client(conn, client_id)
+            .ok_or_else(|| rpc_error(rpc_codes::INTERNAL_ERROR, "connection closed"))?;
+        let subs = unique(subscriptions);
+        let last = u64::try_from(last_seen).unwrap_or(0);
+        // Replay is only safe when this process knows the client and its
+        // subscriptions, issued the position, and still holds every action
+        // after each channel's floor.
+        let mut replay = known && last <= self.seq;
+        let mut floors = HashMap::new();
+        let mut missing = Vec::new();
+        let old = self
+            .clients
+            .get(&key)
+            .map(|r| r.subs.clone())
+            .unwrap_or_default();
+        for uri in &subs {
+            let Some(inc) = self.visible_inc(conn, uri) else {
+                missing.push(uri.clone());
+                continue;
+            };
+            match old.get(uri) {
+                Some(info) if info.inc == inc => {
+                    let floor = last.max(info.floor);
+                    replay &= self.ring.covers(floor);
+                    floors.insert(uri.clone(), floor);
+                }
+                _ => replay = false,
+            }
+        }
+        if let Some(record) = self.clients.get_mut(&key) {
+            record.subs.clear();
+        }
+        let result = if replay {
+            for uri in floors.keys() {
+                self.add_subscriber(conn, uri);
+                if let (Some(record), Some(info)) = (self.clients.get_mut(&key), old.get(uri)) {
+                    record.subs.insert(uri.clone(), *info);
+                }
+            }
+            let actions: Vec<Value> = self
+                .ring
+                .since(&floors)
+                .iter()
+                .filter_map(|text| serde_json::from_str(text).ok())
+                .collect();
+            json!({"type": "replay", "actions": actions, "missing": missing})
+        } else {
+            let snapshots: Vec<Value> = subs
+                .iter()
+                .filter_map(|uri| self.subscribe(conn, uri))
+                .collect();
+            json!({"type": "snapshot", "snapshots": snapshots})
+        };
+        // A reconnect that omits a session ends the client's presence there.
+        self.end_presence_except(&key.0, client_id, &subs);
+        Ok(result)
+    }
+
+    /// End a client's active-client presence in every session of `owner`
+    /// that `listed` does not name.
+    fn end_presence_except(&mut self, owner: &OwnerId, client_id: &str, listed: &[String]) {
+        let stale: Vec<String> = self
+            .sessions
+            .iter()
+            .filter(|(uri, s)| {
+                &s.owner == owner && !listed.contains(uri) && is_active_client(&s.state, client_id)
+            })
+            .map(|(uri, _)| uri.clone())
+            .collect();
+        for uri in stale {
+            self.remove_active_client(&uri, client_id);
+        }
+    }
+
+    fn add_subscriber(&mut self, conn: ConnId, uri: &str) {
+        if let Some(set) = self.subscribers_mut(uri) {
+            set.insert(conn);
+            if let Some(entry) = self.conns.get_mut(&conn) {
+                entry.subs.insert(uri.to_owned());
+            }
+        }
+    }
+
+    /// Subscribe `conn` to `uri` and return the snapshot, or `None` when the
+    /// channel does not exist for this connection.
+    pub(super) fn subscribe(&mut self, conn: ConnId, uri: &str) -> Option<Value> {
+        let inc = self.visible_inc(conn, uri)?;
+        self.add_subscriber(conn, uri);
+        let state = match kind_of(uri)? {
+            Kind::Root => to_value(&self.root),
+            Kind::Session => to_value(&self.sessions.get(uri)?.state),
+            Kind::Chat => to_value(&self.chats.get(uri)?.state),
+        };
+        let floor = self.seq;
+        if let Some(key) = self.client_key(conn)
+            && let Some(record) = self.clients.get_mut(&key)
+        {
+            record.subs.insert(uri.to_owned(), SubInfo { inc, floor });
+        }
+        Some(json!({"resource": uri, "state": state, "fromSeq": floor}))
+    }
+
+    fn client_key(&self, conn: ConnId) -> Option<ClientKey> {
+        let entry = self.conns.get(&conn)?;
+        Some((entry.owner.clone(), entry.client_id.clone()?))
+    }
+
+    pub(super) fn unsubscribe(&mut self, conn: ConnId, uri: &str) {
+        let Some(entry) = self.conns.get_mut(&conn) else {
+            return;
+        };
+        if !entry.subs.remove(uri) {
+            return;
+        }
+        let client_id = entry.client_id.clone();
+        if let Some(set) = self.subscribers_mut(uri) {
+            set.remove(&conn);
+        }
+        if let Some(key) = self.client_key(conn)
+            && let Some(record) = self.clients.get_mut(&key)
+        {
+            record.subs.remove(uri);
+        }
+        if let Some(client_id) = client_id
+            && self.sessions.contains_key(uri)
+        {
+            self.remove_active_client(uri, &client_id);
+        }
+    }
+
+    /// The grace period after a disconnect ended without a reconnect.
+    pub(super) fn grace_expired(&mut self, key: &ClientKeyRef, generation: u64) {
+        let ClientKeyRef((owner, client_id)) = key;
+        let Some(record) = self.clients.get_mut(&(owner.clone(), client_id.clone())) else {
+            return;
+        };
+        let current = record.conn.is_none() && record.generation == generation;
+        if record.generation == generation {
+            record.grace_pending = false;
+        }
+        if !current {
+            return;
+        }
+        let uris: Vec<String> = self
+            .sessions
+            .iter()
+            .filter(|(_, s)| &s.owner == owner && is_active_client(&s.state, client_id))
+            .map(|(uri, _)| uri.clone())
+            .collect();
+        for uri in uris {
+            self.remove_active_client(&uri, client_id);
+        }
+    }
+
+    // ── Sessions and chats ─────────────────────────────────────────────
+
+    /// Add a session entry with one default chat. The caller runs the
+    /// returned job queue.
+    fn insert_session(
+        &mut self,
+        uri: &str,
+        owner: OwnerId,
+        provider: ProviderKind,
+        state: SessionState,
+        created_at: String,
+        record: Option<SessionRecord>,
+    ) -> mpsc::UnboundedReceiver<Job> {
+        let (jobs, receiver) = mpsc::unbounded_channel();
+        let id = SessionId::new(session_id_of(uri).unwrap_or(uri));
+        let chat_uri = state.default_chat.clone().unwrap_or_default();
+        let chat = ChatState {
+            resource: chat_uri.clone(),
+            title: String::new(),
+            status: STATUS_IDLE,
+            activity: None,
+            modified_at: created_at.clone(),
+            changes: None,
+            origin: None,
+            movable: None,
+            interactivity: None,
+            provider: None,
+            working_directories: None,
+            changesets: None,
+            background_work: None,
+            canvases: None,
+            config: None,
+            turns: Vec::new(),
+            turns_next_cursor: None,
+            active_turn: None,
+            steering_message: None,
+            queued_messages: None,
+            draft: None,
+            meta: None,
+        };
+        let inc = self.next_inc();
+        let chat_inc = self.next_inc();
+        self.chats.insert(
+            chat_uri,
+            ChatEntry {
+                inc: chat_inc,
+                session: uri.to_owned(),
+                state: chat,
+                subs: HashSet::new(),
+            },
+        );
+        self.sessions.insert(
+            uri.to_owned(),
+            SessionEntry {
+                id,
+                owner,
+                provider,
+                inc,
+                state,
+                created_at,
+                subs: HashSet::new(),
+                published: Value::Null,
+                attached: false,
+                exits: 0,
+                detaching: false,
+                last_activity: Instant::now(),
+                record,
+                jobs,
+            },
+        );
+        let summary = self.session_summary(uri);
+        if let Some(entry) = self.sessions.get_mut(uri) {
+            entry.published = summary.clone();
+        }
+        self.notify_root_owner(
+            uri,
+            "root/sessionAdded",
+            json!({"channel": ahp_types::common::ROOT_RESOURCE_URI, "summary": summary}),
+        );
+        receiver
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn create_session(
+        &mut self,
+        conn: ConnId,
+        uri: &str,
+        provider: ProviderKind,
+        working_directories: Vec<String>,
+        active_client: Option<Value>,
+        job: Job,
+    ) -> Result<mpsc::UnboundedReceiver<Job>, RpcError> {
+        if kind_of(uri) != Some(Kind::Session) {
+            return Err(rpc_error(
+                rpc_codes::INVALID_PARAMS,
+                "channel must be an ahp-session URI",
+            ));
+        }
+        if self.sessions.contains_key(uri) || self.disposing.contains(uri) {
+            return Err(rpc_error(
+                ahp_codes::SESSION_ALREADY_EXISTS,
+                format!("session already exists: {uri}"),
+            ));
+        }
+        let owner = self
+            .owner_of(conn)
+            .ok_or_else(|| rpc_error(rpc_codes::INTERNAL_ERROR, "connection closed"))?;
+        let created_at = now();
+        let chat_uri = dispatchable::new_chat_uri();
+        let state = session_state(
+            provider,
+            SessionLifecycle::Creating,
+            working_directories,
+            active_client.into_iter().collect(),
+            chat_uri,
+            &created_at,
+        );
+        let receiver = self.insert_session(uri, owner, provider, state, created_at, None);
+        self.enqueue(uri, job);
+        Ok(receiver)
+    }
+
+    /// Add sessions from the index that this process does not hold yet, ready
+    /// and without an adapter; the first turn resumes them.
+    pub(super) fn hydrate(
+        &mut self,
+        records: Vec<SessionRecord>,
+    ) -> Vec<(String, mpsc::UnboundedReceiver<Job>)> {
+        let mut queues = Vec::new();
+        for record in records {
+            let uri = dispatchable::session_uri(record.id.as_str());
+            if self.sessions.contains_key(&uri)
+                || self.disposing.contains(&uri)
+                || kind_of(&uri) != Some(Kind::Session)
+            {
+                continue;
+            }
+            let dirs = record
+                .working_directories
+                .iter()
+                .map(|path| dispatchable::file_uri(path))
+                .collect();
+            let created_at = record.created_at.to_string();
+            let mut state = session_state(
+                record.provider,
+                SessionLifecycle::Ready,
+                dirs,
+                Vec::new(),
+                dispatchable::new_chat_uri(),
+                &created_at,
+            );
+            state.title = record.title.clone().unwrap_or_default();
+            let owner = record.owner.clone();
+            let provider = record.provider;
+            let jobs = self.insert_session(&uri, owner, provider, state, created_at, Some(record));
+            queues.push((uri, jobs));
+        }
+        queues
+    }
+
+    pub(super) fn finish_create(&mut self, uri: &str, outcome: Result<SessionRecord, String>) {
+        if !self.sessions.contains_key(uri) {
+            return;
+        }
+        match outcome {
+            Ok(record) => {
+                if let Some(entry) = self.sessions.get_mut(uri) {
+                    entry.record = Some(record);
+                    entry.attached = true;
+                    entry.last_activity = Instant::now();
+                }
+                self.commit_internal(uri, action(json!({"type": "session/ready"})));
+            }
+            Err(message) => self.commit_internal(
+                uri,
+                action(json!({
+                    "type": "session/creationFailed",
+                    "error": {"errorType": "creationFailed", "message": message},
+                })),
+            ),
+        }
+    }
+
+    pub(super) fn dispose_session(&mut self, conn: ConnId, uri: &str) -> Result<(), RpcError> {
+        if kind_of(uri) != Some(Kind::Session) || self.visible_inc(conn, uri).is_none() {
+            return Err(not_found(uri));
+        }
+        let attached = self.sessions.get(uri).is_some_and(|s| s.attached);
+        if attached {
+            self.stopping += 1;
+        }
+        self.disposals += 1;
+        self.enqueue(uri, Job::Dispose { attached });
+        self.disposing.insert(uri.to_owned());
+        self.remove_session(uri);
+        Ok(())
+    }
+
+    fn remove_session(&mut self, uri: &str) {
+        let Some(entry) = self.sessions.get(uri) else {
+            return;
+        };
+        let chats: Vec<String> = entry
+            .state
+            .chats
+            .iter()
+            .map(|c| c.resource.clone())
+            .collect();
+        for chat in chats {
+            self.drop_chat(&chat);
+        }
+        self.notify_root_owner(
+            uri,
+            "root/sessionRemoved",
+            json!({"channel": ahp_types::common::ROOT_RESOURCE_URI, "session": uri}),
+        );
+        if let Some(entry) = self.sessions.remove(uri) {
+            for conn in entry.subs {
+                if let Some(c) = self.conns.get_mut(&conn) {
+                    c.subs.remove(uri);
+                }
+            }
+        }
+    }
+
+    fn drop_chat(&mut self, uri: &str) {
+        if let Some(chat) = self.chats.remove(uri) {
+            for conn in chat.subs {
+                if let Some(c) = self.conns.get_mut(&conn) {
+                    c.subs.remove(uri);
+                }
+            }
+        }
+    }
+
+    pub(super) fn create_chat(
+        &mut self,
+        conn: ConnId,
+        session_uri: &str,
+        chat_uri: &str,
+        title: Option<String>,
+        initial_message: Option<Value>,
+        has_source: bool,
+    ) -> Result<(), RpcError> {
+        if kind_of(session_uri) != Some(Kind::Session)
+            || self.visible_inc(conn, session_uri).is_none()
+        {
+            return Err(not_found(session_uri));
+        }
+        let session = &self.sessions[session_uri];
+        if session.state.lifecycle != SessionLifecycle::Ready {
+            return Err(rpc_error(
+                rpc_codes::INVALID_REQUEST,
+                "session is not ready",
+            ));
+        }
+        let multiple = self
+            .root
+            .agents
+            .iter()
+            .find(|agent| agent.provider == session.state.provider)
+            .and_then(|agent| agent.capabilities.as_ref())
+            .is_some_and(|caps| caps.multiple_chats.is_some());
+        if !multiple {
+            return Err(rpc_error(
+                rpc_codes::INVALID_REQUEST,
+                "this provider does not support multiple chats",
+            ));
+        }
+        if kind_of(chat_uri) != Some(Kind::Chat) {
+            return Err(rpc_error(
+                rpc_codes::INVALID_PARAMS,
+                "chat must be an ahp-chat URI",
+            ));
+        }
+        if self.chats.contains_key(chat_uri) {
+            return Err(rpc_error(
+                ahp_codes::ALREADY_EXISTS,
+                format!("chat already exists: {chat_uri}"),
+            ));
+        }
+        if has_source {
+            return Err(rpc_error(
+                rpc_codes::INVALID_PARAMS,
+                "this host does not support forks or side chats",
+            ));
+        }
+        let at = now();
+        let mut chat = empty_chat(chat_uri, &at);
+        chat.title = title.unwrap_or_default();
+        let summary = chat_summary(&chat);
+        let inc = self.next_inc();
+        self.chats.insert(
+            chat_uri.to_owned(),
+            ChatEntry {
+                inc,
+                session: session_uri.to_owned(),
+                state: chat,
+                subs: HashSet::new(),
+            },
+        );
+        self.commit_internal(
+            session_uri,
+            action(json!({"type": "session/chatAdded", "summary": summary})),
+        );
+        if let Some(message) = initial_message {
+            self.commit_internal(
+                chat_uri,
+                action(json!({
+                    "type": "chat/turnStarted",
+                    "turnId": uuid::Uuid::new_v4().to_string(),
+                    "startedAt": at,
+                    "message": message,
+                })),
+            );
+        }
+        Ok(())
+    }
+
+    pub(super) fn dispose_chat(&mut self, conn: ConnId, uri: &str) -> Result<(), RpcError> {
+        if kind_of(uri) != Some(Kind::Chat) || self.visible_inc(conn, uri).is_none() {
+            return Err(not_found(uri));
+        }
+        let session = self.chats[uri].session.clone();
+        if let Some(turn) = self.chats[uri].state.active_turn.as_ref() {
+            let cancel =
+                action(json!({"type": "chat/turnCancelled", "turnId": turn.id, "duration": 0}));
+            self.commit_internal(uri, cancel);
+        }
+        self.drop_chat(uri);
+        self.sync_input_needed(&session, uri, Vec::new());
+        self.commit_internal(
+            &session,
+            action(json!({"type": "session/chatRemoved", "chat": uri})),
+        );
+        Ok(())
+    }
+
+    pub(super) fn list_sessions(
+        &self,
+        conn: ConnId,
+        limit: Option<i64>,
+        cursor: Option<&str>,
+    ) -> Result<Value, RpcError> {
+        let owner = self
+            .owner_of(conn)
+            .ok_or_else(|| rpc_error(rpc_codes::INTERNAL_ERROR, "connection closed"))?;
+        let max = self.limits.list_sessions;
+        let limit = match limit {
+            Some(limit) if limit < 1 => {
+                return Err(rpc_error(
+                    rpc_codes::INVALID_PARAMS,
+                    "limit must be at least 1",
+                ));
+            }
+            Some(limit) => usize::try_from(limit).unwrap_or(max).min(max),
+            None => max,
+        };
+        let mut items: Vec<(String, String, Value)> = self
+            .sessions
+            .iter()
+            .filter(|(_, s)| s.owner == owner)
+            .map(|(uri, _)| {
+                let summary = self.session_summary(uri);
+                let modified = summary["modifiedAt"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_owned();
+                (modified, uri.clone(), summary)
+            })
+            .collect();
+        // Newest first, then by URI.
+        items.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+        let start = match cursor {
+            None => 0,
+            Some(cursor) => {
+                let (modified, uri) = cursor
+                    .split_once('|')
+                    .ok_or_else(|| rpc_error(rpc_codes::INVALID_PARAMS, "invalid cursor"))?;
+                items
+                    .iter()
+                    .position(|(m, u, _)| {
+                        m.as_str() < modified || (m.as_str() == modified && u.as_str() > uri)
+                    })
+                    .unwrap_or(items.len())
+            }
+        };
+        let end = (start + limit).min(items.len());
+        let page: Vec<Value> = items[start..end]
+            .iter()
+            .map(|(_, _, s)| s.clone())
+            .collect();
+        let mut result = json!({"items": page});
+        if end < items.len() {
+            let (modified, uri, _) = &items[end - 1];
+            result["nextCursor"] = json!(format!("{modified}|{uri}"));
+        }
+        Ok(result)
+    }
+
+    // ── Actions ────────────────────────────────────────────────────────
+
+    /// A client's `dispatchAction`. Rejections go to the dispatching client
+    /// only; actions for unknown channels are ignored, as the channel
+    /// specifications require.
+    pub(super) fn dispatch_client(
+        &mut self,
+        conn: ConnId,
+        channel: &str,
+        client_seq: i64,
+        raw: &Value,
+    ) {
+        let Some(client_id) = self.conns.get(&conn).and_then(|c| c.client_id.clone()) else {
+            return;
+        };
+        let Some(kind) = kind_of(channel) else {
+            return;
+        };
+        if self.visible_inc(conn, channel).is_none() {
+            return;
+        }
+        let origin = json!({"clientId": client_id, "clientSeq": client_seq});
+        let Ok(parsed) = serde_json::from_value::<StateAction>(raw.clone()) else {
+            self.reject(conn, channel, raw.clone(), &origin, "malformed action");
+            return;
+        };
+        let canon = to_value(&parsed);
+        let dedupe_key = format!("{channel}\u{0}{canon}");
+        if let Some(key) = self.client_key(conn)
+            && let Some(seq) = self
+                .clients
+                .get(&key)
+                .and_then(|r| r.dedupe.lookup(client_seq, &dedupe_key))
+        {
+            let reason = format!("duplicate of the action accepted at serverSeq {seq}");
+            self.reject(conn, channel, canon, &origin, &reason);
+            return;
+        }
+        let reason = {
+            let (session, chat) = match kind {
+                Kind::Root => (None, None),
+                Kind::Session => (self.sessions.get(channel).map(|s| &s.state), None),
+                Kind::Chat => {
+                    let chat = self.chats.get(channel);
+                    let session = chat
+                        .and_then(|c| self.sessions.get(&c.session))
+                        .map(|s| &s.state);
+                    (session, chat.map(|c| &c.state))
+                }
+            };
+            let env = Env {
+                client_id: &client_id,
+                root: &self.root,
+                session,
+                chat,
+            };
+            dispatchable::validate(kind, &env, &parsed)
+        };
+        if let Some(reason) = reason {
+            self.reject(conn, channel, canon, &origin, &reason);
+            return;
+        }
+        match self.commit(
+            channel,
+            parsed,
+            Source::Client,
+            Some(origin.clone()),
+            Some(conn),
+        ) {
+            Ok(seq) => {
+                if let Some(key) = self.client_key(conn)
+                    && let Some(record) = self.clients.get_mut(&key)
+                {
+                    record.dedupe.add(client_seq, dedupe_key, seq);
+                }
+            }
+            Err(reason) => self.reject(conn, channel, canon, &origin, &reason),
+        }
+    }
+
+    fn reject(&mut self, conn: ConnId, channel: &str, action: Value, origin: &Value, reason: &str) {
+        self.seq += 1;
+        let envelope = json!({
+            "channel": channel,
+            "action": action,
+            "serverSeq": self.seq,
+            "origin": origin,
+            "rejectionReason": reason,
+        });
+        self.send(conn, notification("action", envelope));
+    }
+
+    /// Apply a server action from the mapper and broadcast it.
+    pub(super) fn dispatch_server(
+        &mut self,
+        channel: &str,
+        action: StateAction,
+    ) -> Result<u64, String> {
+        if let Some(uri) = self.session_of(channel)
+            && let Some(entry) = self.sessions.get_mut(&uri)
+        {
+            entry.last_activity = Instant::now();
+        }
+        self.commit(channel, action, Source::Mapper, None, None)
+    }
+
+    fn commit_internal(&mut self, channel: &str, action: StateAction) {
+        if let Err(error) = self.commit(channel, action, Source::Host, None, None)
+            && error != NO_EFFECT
+        {
+            tracing::error!(
+                surface = "agent_host",
+                channel,
+                error,
+                "internal action failed"
+            );
+        }
+    }
+
+    /// Apply an action, assign it a serverSeq, keep it for replay and send it
+    /// to subscribers, then run the host's reactions to it.
+    fn commit(
+        &mut self,
+        channel: &str,
+        action: StateAction,
+        source: Source,
+        origin: Option<Value>,
+        from: Option<ConnId>,
+    ) -> Result<u64, String> {
+        let action_type = type_of(&action);
+        let kind = kind_of(channel).ok_or_else(|| "unknown channel".to_owned())?;
+        if dispatchable::scope_of(&action_type) != Some(kind) {
+            return Err(format!("{action_type} does not apply to this channel"));
+        }
+        let outcome = match kind {
+            Kind::Root => apply_action_to_root(&mut self.root, &action),
+            Kind::Session => apply_action_to_session(
+                &mut self
+                    .sessions
+                    .get_mut(channel)
+                    .ok_or("unknown channel")?
+                    .state,
+                &action,
+            ),
+            Kind::Chat => apply_action_to_chat(
+                &mut self.chats.get_mut(channel).ok_or("unknown channel")?.state,
+                &action,
+            ),
+        };
+        match outcome {
+            ReduceOutcome::Applied => {}
+            ReduceOutcome::NoOp if source == Source::Client => {}
+            ReduceOutcome::NoOp => return Err(NO_EFFECT.to_owned()),
+            ReduceOutcome::OutOfScope => return Err(format!("{action_type} is out of scope")),
+            ReduceOutcome::Invalid(error) => return Err(error.to_string()),
+        }
+        self.seq += 1;
+        let seq = self.seq;
+        let mut envelope =
+            json!({"channel": channel, "action": to_value(&action), "serverSeq": seq});
+        if let Some(origin) = origin {
+            envelope["origin"] = origin;
+        }
+        let message = notification("action", envelope.clone());
+        self.ring.push(seq, channel, envelope.to_string());
+        let subscribers = self.subscribers(channel);
+        for conn in &subscribers {
+            self.send(*conn, message.clone());
+        }
+        if let Some(from) = from.filter(|from| !subscribers.contains(from)) {
+            self.send(from, message);
+        }
+        self.after_commit(channel, kind, &action, source);
+        Ok(seq)
+    }
+
+    fn after_commit(&mut self, channel: &str, kind: Kind, action: &StateAction, source: Source) {
+        let notify_mapper = source == Source::Client
+            || (source == Source::Host
+                && matches!(
+                    action,
+                    StateAction::ChatTurnStarted(_)
+                        | StateAction::ChatTurnCancelled(_)
+                        | StateAction::ChatToolCallComplete(_)
+                ));
+        if notify_mapper && let Some(session) = self.session_of(channel) {
+            self.enqueue(
+                &session,
+                Job::Action {
+                    channel: channel.to_owned(),
+                    action: Box::new(action.clone()),
+                },
+            );
+        }
+        match kind {
+            Kind::Root => {}
+            Kind::Session => {
+                if matches!(action, StateAction::SessionReady(_)) {
+                    let chats: Vec<String> = self.sessions[channel]
+                        .state
+                        .chats
+                        .iter()
+                        .map(|c| c.resource.clone())
+                        .collect();
+                    for chat in chats {
+                        self.consume_queued(&chat);
+                    }
+                }
+                let indexed = matches!(
+                    action,
+                    StateAction::SessionTitleChanged(_)
+                        | StateAction::SessionWorkingDirectorySet(_)
+                        | StateAction::SessionWorkingDirectoryRemoved(_)
+                        | StateAction::SessionWorkingDirectoryReplaced(_)
+                );
+                if indexed && self.sessions[channel].record.is_some() {
+                    self.enqueue(channel, Job::Persist);
+                }
+                self.publish_summary(channel);
+            }
+            Kind::Chat => {
+                let consume = matches!(action, StateAction::ChatTurnComplete(_))
+                    || (source == Source::Client
+                        && matches!(action, StateAction::ChatPendingMessageSet(_)));
+                if consume {
+                    self.consume_queued(channel);
+                }
+                self.sync_chat(channel);
+            }
+        }
+    }
+
+    pub(super) fn session_of(&self, channel: &str) -> Option<String> {
+        match kind_of(channel)? {
+            Kind::Root => None,
+            Kind::Session => self
+                .sessions
+                .contains_key(channel)
+                .then(|| channel.to_owned()),
+            Kind::Chat => self.chats.get(channel).map(|c| c.session.clone()),
+        }
+    }
+
+    pub(super) fn enqueue(&self, session: &str, job: Job) {
+        if let Some(entry) = self.sessions.get(session) {
+            drop(entry.jobs.send(job));
+        }
+    }
+
+    /// Start a turn for the first queued message when the chat is idle.
+    fn consume_queued(&mut self, chat_uri: &str) {
+        let Some(chat) = self.chats.get(chat_uri) else {
+            return;
+        };
+        let ready = self
+            .sessions
+            .get(&chat.session)
+            .is_some_and(|s| s.state.lifecycle == SessionLifecycle::Ready);
+        if chat.state.active_turn.is_some() || !ready {
+            return;
+        }
+        let Some(message) = chat
+            .state
+            .queued_messages
+            .iter()
+            .flatten()
+            .find(|m| effective_kind(m) == ahp_types::state::PendingMessageKind::Queued)
+            .cloned()
+        else {
+            return;
+        };
+        self.commit_internal(
+            chat_uri,
+            action(json!({
+                "type": "chat/turnStarted",
+                "turnId": uuid::Uuid::new_v4().to_string(),
+                "startedAt": now(),
+                "message": to_value(&message.message),
+                "queuedMessageId": message.id,
+            })),
+        );
+    }
+
+    // ── Projections ────────────────────────────────────────────────────
+
+    /// Publish chat changes to the owning session: its catalog entry and its
+    /// outstanding input requests.
+    fn sync_chat(&mut self, chat_uri: &str) {
+        let Some(chat) = self.chats.get(chat_uri) else {
+            return;
+        };
+        let session = chat.session.clone();
+        let want = chat_summary(&chat.state);
+        let requests = input_requests(chat_uri, &chat.state);
+        let have = self
+            .sessions
+            .get(&session)
+            .and_then(|s| s.state.chats.iter().find(|c| c.resource == chat_uri))
+            .map(to_value);
+        if let Some(have) = have
+            && have != want
+        {
+            let (changes, cleared) = diff(&have, &want);
+            let next = if cleared {
+                json!({"type": "session/chatAdded", "summary": want})
+            } else {
+                json!({"type": "session/chatUpdated", "chat": chat_uri, "changes": changes})
+            };
+            self.commit_internal(&session, action(next));
+        }
+        self.sync_input_needed(&session, chat_uri, requests);
+    }
+
+    fn sync_input_needed(&mut self, session: &str, chat_uri: &str, want: Vec<Value>) {
+        let Some(entry) = self.sessions.get(session) else {
+            return;
+        };
+        let have: Vec<Value> = entry
+            .state
+            .input_needed
+            .iter()
+            .flatten()
+            .map(to_value)
+            .filter(|r| r["chat"] == chat_uri)
+            .collect();
+        let wanted: HashSet<&str> = want.iter().filter_map(|r| r["id"].as_str()).collect();
+        let removed: Vec<String> = have
+            .iter()
+            .filter_map(|r| r["id"].as_str())
+            .filter(|id| !wanted.contains(id))
+            .map(str::to_owned)
+            .collect();
+        for request in &want {
+            if !have.contains(request) {
+                self.commit_internal(
+                    session,
+                    action(json!({"type": "session/inputNeededSet", "request": request})),
+                );
+            }
+        }
+        for id in removed {
+            self.commit_internal(
+                session,
+                action(json!({"type": "session/inputNeededRemoved", "id": id})),
+            );
+        }
+    }
+
+    /// The root catalog entry of a session, aggregated over its chats as the
+    /// session channel specification describes.
+    fn session_summary(&self, uri: &str) -> Value {
+        let Some(entry) = self.sessions.get(uri) else {
+            return Value::Null;
+        };
+        let state = &entry.state;
+        let mut modified = entry.created_at.clone();
+        let mut chats = Vec::new();
+        let mut contributor: Option<(bool, &str, u32, Option<&String>)> = None;
+        for chat in &state.chats {
+            chats.push(json!({
+                "resource": chat.resource,
+                "title": chat.title,
+                "status": chat.status,
+            }));
+            if chat.modified_at > modified {
+                modified.clone_from(&chat.modified_at);
+            }
+            let is_default = state.default_chat.as_deref() == Some(chat.resource.as_str());
+            let newer = contributor.is_none_or(|(default, at, _, _)| {
+                !default && (is_default || chat.modified_at.as_str() > at)
+            });
+            if newer {
+                contributor = Some((
+                    is_default,
+                    &chat.modified_at,
+                    chat.status,
+                    chat.activity.as_ref(),
+                ));
+            }
+        }
+        let (mut activity, mut activity_text) = contributor.map_or(
+            (state.status & ACTIVITY_MASK, state.activity.as_ref()),
+            |(_, _, status, text)| (status & ACTIVITY_MASK, text),
+        );
+        for wanted in [STATUS_ERROR, STATUS_INPUT_NEEDED] {
+            if let Some(chat) = state
+                .chats
+                .iter()
+                .find(|c| c.status & ACTIVITY_MASK == wanted)
+            {
+                activity = wanted;
+                activity_text = chat.activity.as_ref();
+                break;
+            }
+        }
+        if state.lifecycle == SessionLifecycle::Failed {
+            activity = STATUS_ERROR;
+        }
+        let mut summary = json!({
+            "provider": state.provider,
+            "title": state.title,
+            "status": (state.status & !ACTIVITY_MASK) | activity,
+            "resource": uri,
+            "createdAt": entry.created_at,
+            "modifiedAt": modified,
+            "chats": chats,
+        });
+        if let Some(text) = activity_text {
+            summary["activity"] = json!(text);
+        }
+        if let Some(dirs) = &state.working_directories {
+            summary["workingDirectories"] = json!(dirs);
+        }
+        if let Some(chat) = &state.default_chat {
+            summary["defaultChat"] = json!(chat);
+        }
+        // Validate the shape against the protocol type.
+        serde_json::from_value::<SessionSummary>(summary.clone()).map_or(summary, |s| to_value(&s))
+    }
+
+    fn publish_summary(&mut self, uri: &str) {
+        let now = self.session_summary(uri);
+        let Some(entry) = self.sessions.get_mut(uri) else {
+            return;
+        };
+        if entry.published == now {
+            return;
+        }
+        let (mut changes, _) = diff(&entry.published, &now);
+        if entry.published.get("activity").is_some() && now.get("activity").is_none() {
+            changes.insert("activity".to_owned(), json!(""));
+        }
+        entry.published = now;
+        if changes.is_empty() {
+            return;
+        }
+        self.notify_root_owner(
+            uri,
+            "root/sessionSummaryChanged",
+            json!({"channel": ahp_types::common::ROOT_RESOURCE_URI, "session": uri, "changes": changes}),
+        );
+    }
+
+    /// Send a root notification about a session to the root subscribers that
+    /// may see it.
+    fn notify_root_owner(&mut self, session: &str, method: &str, params: Value) {
+        let Some(owner) = self.sessions.get(session).map(|s| s.owner.clone()) else {
+            return;
+        };
+        let message = notification(method, params);
+        let targets: Vec<ConnId> = self
+            .root_subs
+            .iter()
+            .copied()
+            .filter(|conn| self.conns.get(conn).is_some_and(|c| c.owner == owner))
+            .collect();
+        for conn in targets {
+            self.send(conn, message.clone());
+        }
+    }
+
+    /// Remove a client from a session's active clients, failing the tool
+    /// calls it was running first, since nobody is left to finish them.
+    fn remove_active_client(&mut self, session: &str, client_id: &str) {
+        let Some(entry) = self.sessions.get(session) else {
+            return;
+        };
+        if !is_active_client(&entry.state, client_id) {
+            return;
+        }
+        let chats: Vec<String> = entry
+            .state
+            .chats
+            .iter()
+            .map(|c| c.resource.clone())
+            .collect();
+        for chat_uri in chats {
+            let Some(turn) = self
+                .chats
+                .get(&chat_uri)
+                .and_then(|c| c.state.active_turn.clone())
+            else {
+                continue;
+            };
+            for part in &turn.response_parts {
+                let ResponsePart::ToolCall(part) = part else {
+                    continue;
+                };
+                let ToolCallState::Running(running) = &part.tool_call else {
+                    continue;
+                };
+                if client_owner(running.contributor.as_ref()) != Some(client_id) {
+                    continue;
+                }
+                self.commit_internal(
+                    &chat_uri,
+                    action(json!({
+                        "type": "chat/toolCallComplete",
+                        "turnId": turn.id,
+                        "toolCallId": running.tool_call_id,
+                        "result": {
+                            "success": false,
+                            "pastTenseMessage": "The client that provided this tool disconnected.",
+                        },
+                    })),
+                );
+            }
+        }
+        self.commit_internal(
+            session,
+            action(json!({"type": "session/activeClientRemoved", "clientId": client_id})),
+        );
+    }
+
+    // ── Adapter lifecycle ──────────────────────────────────────────────
+
+    pub(super) fn attached_count(&self) -> usize {
+        self.sessions.values().filter(|s| s.attached).count() + self.stopping
+    }
+
+    /// Start a queued detach: the session stops counting as attached and its
+    /// slot is held until the adapter has stopped. Runs on the session queue,
+    /// so the jobs before it still saw the adapter running. Returns whether
+    /// there was an adapter to stop.
+    pub(super) fn begin_detach(&mut self, uri: &str) -> bool {
+        // The decision was made earlier; abandon it if the session is in use now.
+        let idle = self.is_idle(uri, self.limits.idle_timeout);
+        let Some(entry) = self.sessions.get_mut(uri) else {
+            return false;
+        };
+        entry.detaching = false;
+        if !idle {
+            return false;
+        }
+        entry.attached = false;
+        self.stopping += 1;
+        true
+    }
+
+    /// An adapter that was being stopped has stopped.
+    pub(super) fn stopped(&mut self) {
+        self.stopping = self.stopping.saturating_sub(1);
+    }
+
+    /// The disposed session's index row is gone; restore may see the id again.
+    pub(super) fn finish_dispose(&mut self, uri: &str) {
+        self.disposing.remove(uri);
+    }
+
+    /// The session's index row with its title and working directories as the
+    /// session state has them now, or `None` when it has no row yet.
+    pub(super) fn refreshed_record(&mut self, uri: &str) -> Option<SessionRecord> {
+        let entry = self.sessions.get_mut(uri)?;
+        let record = entry.record.as_mut()?;
+        record.title = (!entry.state.title.is_empty()).then(|| entry.state.title.clone());
+        record.working_directories = entry
+            .state
+            .working_directories
+            .iter()
+            .flatten()
+            .filter_map(|dir| dispatchable::uri_path(dir))
+            .collect();
+        record.updated_at = jiff::Timestamp::now();
+        Some(record.clone())
+    }
+
+    pub(super) fn set_attached(&mut self, uri: &str, record: Option<SessionRecord>) {
+        if let Some(entry) = self.sessions.get_mut(uri) {
+            entry.attached = true;
+            entry.last_activity = Instant::now();
+            if record.is_some() {
+                entry.record = record;
+            }
+        }
+    }
+
+    /// The session's adapter ended: end its active turns with an error, since
+    /// no agent is left to finish them.
+    pub(super) fn exited(&mut self, uri: &str, reason: &str) {
+        let Some(entry) = self.sessions.get_mut(uri) else {
+            return;
+        };
+        entry.attached = false;
+        entry.exits += 1;
+        let chats: Vec<String> = entry
+            .state
+            .chats
+            .iter()
+            .map(|c| c.resource.clone())
+            .collect();
+        for chat_uri in chats {
+            let Some(turn) = self
+                .chats
+                .get(&chat_uri)
+                .and_then(|c| c.state.active_turn.as_ref())
+            else {
+                continue;
+            };
+            let next = action(json!({
+                "type": "chat/error",
+                "turnId": turn.id,
+                "duration": elapsed_ms(&turn.started_at),
+                "part": {
+                    "kind": "error",
+                    "error": {"errorType": "providerExited", "message": reason},
+                    "resumable": true,
+                },
+            }));
+            self.commit_internal(&chat_uri, next);
+        }
+    }
+
+    /// Sessions whose adapter has been idle longer than the limit: attached,
+    /// with no active turn and no subscribers. Marks them detached; the
+    /// caller closes their adapters.
+    /// Attached, unwatched, with no active turn, and quiet past `timeout`.
+    fn is_idle(&self, uri: &str, timeout: std::time::Duration) -> bool {
+        let Some(s) = self.sessions.get(uri) else {
+            return false;
+        };
+        s.attached
+            && s.subs.is_empty()
+            && s.last_activity.elapsed() >= timeout
+            && s.state.chats.iter().all(|c| {
+                self.chats
+                    .get(&c.resource)
+                    .is_none_or(|chat| chat.state.active_turn.is_none() && chat.subs.is_empty())
+            })
+    }
+
+    pub(super) fn take_idle(&mut self) -> Vec<String> {
+        let timeout = self.limits.idle_timeout;
+        let idle: Vec<String> = self
+            .sessions
+            .iter()
+            .filter(|(uri, s)| !s.detaching && self.is_idle(uri, timeout))
+            .map(|(uri, _)| uri.clone())
+            .collect();
+        for uri in &idle {
+            if let Some(entry) = self.sessions.get_mut(uri) {
+                entry.detaching = true;
+            }
+            self.enqueue(uri, Job::Detach);
+        }
+        idle
+    }
+
+    /// Copies of state, for the mapper.
+    pub(super) fn session_state(&self, uri: &str) -> Option<SessionState> {
+        self.sessions.get(uri).map(|s| s.state.clone())
+    }
+
+    pub(super) fn chat_state(&self, uri: &str) -> Option<ChatState> {
+        self.chats.get(uri).map(|c| c.state.clone())
+    }
+}
+
+/// The record key of a client, opaque outside this module.
+#[derive(Debug, Clone)]
+pub(super) struct ClientKeyRef(ClientKey);
+
+pub(super) const NO_EFFECT: &str = "action has no effect on the current state";
+
+fn not_found(uri: &str) -> RpcError {
+    match kind_of(uri) {
+        Some(Kind::Session) => rpc_error(
+            ahp_codes::SESSION_NOT_FOUND,
+            format!("session not found: {uri}"),
+        ),
+        Some(Kind::Chat) => rpc_error(ahp_codes::NOT_FOUND, format!("chat not found: {uri}")),
+        _ => rpc_error(ahp_codes::NOT_FOUND, format!("channel not found: {uri}")),
+    }
+}
+
+pub(super) fn notification(method: &str, params: Value) -> String {
+    json!({"jsonrpc": "2.0", "method": method, "params": params}).to_string()
+}
+
+fn unique(items: &[String]) -> Vec<String> {
+    let mut seen = HashSet::new();
+    items
+        .iter()
+        .filter(|item| seen.insert(item.as_str()))
+        .cloned()
+        .collect()
+}
+
+fn is_active_client(state: &SessionState, client_id: &str) -> bool {
+    state
+        .active_clients
+        .iter()
+        .any(|c| c.client_id == client_id)
+}
+
+fn elapsed_ms(started_at: &str) -> i64 {
+    started_at
+        .parse::<jiff::Timestamp>()
+        .ok()
+        .and_then(|start| {
+            jiff::Timestamp::now()
+                .duration_since(start)
+                .as_millis()
+                .try_into()
+                .ok()
+        })
+        .unwrap_or(0)
+        .max(0)
+}
+
+fn session_state(
+    provider: ProviderKind,
+    lifecycle: SessionLifecycle,
+    working_directories: Vec<String>,
+    active_clients: Vec<Value>,
+    default_chat: String,
+    created_at: &str,
+) -> SessionState {
+    let chat = empty_chat(&default_chat, created_at);
+    let summary: Value = chat_summary(&chat);
+    serde_json::from_value(json!({
+        "provider": provider.as_str(),
+        "title": "",
+        "status": STATUS_IDLE,
+        "lifecycle": lifecycle,
+        "workingDirectories": working_directories,
+        "activeClients": active_clients,
+        "chats": [summary],
+        "defaultChat": default_chat,
+    }))
+    .expect("session state literal")
+}
+
+fn empty_chat(uri: &str, at: &str) -> ChatState {
+    serde_json::from_value(json!({
+        "resource": uri,
+        "title": "",
+        "status": STATUS_IDLE,
+        "modifiedAt": at,
+        "turns": [],
+    }))
+    .expect("chat state literal")
+}
+
+/// A chat's catalog entry in its session.
+fn chat_summary(chat: &ChatState) -> Value {
+    let mut summary = json!({
+        "resource": chat.resource,
+        "title": chat.title,
+        "status": chat.status,
+        "modifiedAt": chat.modified_at,
+    });
+    let full = to_value(chat);
+    for key in [
+        "activity",
+        "changes",
+        "origin",
+        "movable",
+        "interactivity",
+        "provider",
+        "workingDirectories",
+    ] {
+        if let Some(value) = full.get(key) {
+            summary[key] = value.clone();
+        }
+    }
+    summary
+}
+
+/// What the chat's active turn waits on, as session `inputNeeded` entries.
+fn input_requests(chat_uri: &str, chat: &ChatState) -> Vec<Value> {
+    let Some(turn) = &chat.active_turn else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for part in &turn.response_parts {
+        match part {
+            ResponsePart::InputRequest(input) if input.response.is_none() => out.push(json!({
+                "kind": "chatInput",
+                "id": format!("{chat_uri}#input:{}", input.request.id),
+                "chat": chat_uri,
+                "request": to_value(&input.request),
+            })),
+            ResponsePart::ToolCall(call) => {
+                let Some(id) = tool_call_id_of(&call.tool_call) else {
+                    continue;
+                };
+                let id = format!("{chat_uri}#tool:{id}");
+                let tool_call = to_value(&call.tool_call);
+                let request = match &call.tool_call {
+                    ToolCallState::PendingConfirmation(_)
+                    | ToolCallState::PendingResultConfirmation(_) => json!({
+                        "kind": "toolConfirmation", "id": id, "chat": chat_uri,
+                        "turnId": turn.id, "toolCall": tool_call,
+                    }),
+                    ToolCallState::Running(running) => {
+                        let Some(client) = client_owner(running.contributor.as_ref()) else {
+                            continue;
+                        };
+                        json!({
+                            "kind": "toolClientExecution", "id": id, "chat": chat_uri,
+                            "turnId": turn.id, "clientId": client, "toolCall": tool_call,
+                        })
+                    }
+                    ToolCallState::AuthRequired(_) => json!({
+                        "kind": "toolAuthentication", "id": id, "chat": chat_uri,
+                        "turnId": turn.id, "toolCall": tool_call,
+                    }),
+                    _ => continue,
+                };
+                out.push(request);
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+/// The fields of `want` that differ from `have`, and whether `want` drops a
+/// field `have` had (which a partial update cannot express).
+fn diff(have: &Value, want: &Value) -> (Map<String, Value>, bool) {
+    let empty = Map::new();
+    let have = have.as_object().unwrap_or(&empty);
+    let want = want.as_object().unwrap_or(&empty);
+    let changes = want
+        .iter()
+        .filter(|(key, value)| have.get(*key) != Some(value))
+        .map(|(key, value)| (key.clone(), value.clone()))
+        .collect();
+    let cleared = have.keys().any(|key| !want.contains_key(key));
+    (changes, cleared)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn diff_reports_changes_and_clears() {
+        let (changes, cleared) = diff(&json!({"a": 1, "b": 2}), &json!({"a": 1, "b": 3}));
+        assert_eq!(Value::Object(changes), json!({"b": 3}));
+        assert!(!cleared);
+        let (_, cleared) = diff(&json!({"a": 1, "b": 2}), &json!({"a": 1}));
+        assert!(cleared);
+    }
+
+    #[test]
+    fn literals_build_protocol_types() {
+        let state = session_state(
+            ProviderKind::Claude,
+            SessionLifecycle::Creating,
+            vec!["file:///tmp".into()],
+            Vec::new(),
+            "ahp-chat:/c".into(),
+            "2026-12-19T00:00:00Z",
+        );
+        assert_eq!(state.provider, "claude");
+        assert_eq!(state.chats.len(), 1);
+        assert!(matches!(
+            action(json!({"type": "session/ready"})),
+            StateAction::SessionReady(_)
+        ));
+    }
+}
