@@ -618,6 +618,9 @@ where
     Fut: Future<Output = Result<R, rmcp::ServiceError>>,
     SizeFn: Fn(&R) -> usize,
 {
+    // Read before RPC_FUTURE is first polled, so before its request is sent:
+    // a 429 is recorded only if the upstream was not replaced since.
+    let hold_epoch = pool.rate_limit_holds.epoch(upstream_name);
     // Enforce one wall-clock budget across peer acquisition, bulkhead wait, and
     // the RPC itself. Waiting for a permit must not extend the configured
     // upstream timeout, and queue pressure must not poison connection health.
@@ -797,7 +800,12 @@ where
             if service_error_is_rate_limit(&error) {
                 // The connection is kept (see the health check below); new
                 // connects wait until the upstream's limit has had time to end.
-                pool.hold_after_rate_limit(upstream_name, subject.unwrap_or(""), &message);
+                pool.hold_after_call_rate_limit(
+                    upstream_name,
+                    subject.unwrap_or(""),
+                    &message,
+                    hold_epoch,
+                );
             }
             if service_error_affects_connection_health(&error) {
                 if subject.is_none() {

@@ -54,6 +54,11 @@ struct Hold {
 #[derive(Default)]
 pub(super) struct RateLimitHolds {
     holds: Mutex<HashMap<(String, String), Hold>>,
+    /// Bumped each time an upstream's holds are cleared for a changed or
+    /// removed definition. A call reads it before it sends its request and
+    /// records its 429 only if it is unchanged, so a late 429 from a replaced
+    /// connection can't hold the replacement. Locked before `holds`.
+    epochs: Mutex<HashMap<String, u64>>,
 }
 
 impl RateLimitHolds {
@@ -108,6 +113,37 @@ impl RateLimitHolds {
         wait
     }
 
+    /// UPSTREAM's current clear epoch; see `record_if_current`.
+    pub(super) fn epoch(&self, upstream: &str) -> u64 {
+        self.epochs
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .get(upstream)
+            .copied()
+            .unwrap_or(0)
+    }
+
+    /// `record`, unless UPSTREAM's holds were cleared since EPOCH was read:
+    /// the 429 then came from a connection that has been replaced.
+    pub(super) fn record_if_current(
+        &self,
+        upstream: &str,
+        subject: &str,
+        error: &str,
+        epoch: u64,
+    ) -> Option<Duration> {
+        let epochs = self
+            .epochs
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if epochs.get(upstream).copied().unwrap_or(0) != epoch {
+            return None;
+        }
+        let wait = self.record(upstream, subject, error);
+        drop(epochs);
+        Some(wait)
+    }
+
     /// A connect for KEY succeeded: forget its hold and its strikes.
     pub(super) fn clear(&self, upstream: &str, subject: &str) {
         self.holds
@@ -119,6 +155,12 @@ impl RateLimitHolds {
     /// UPSTREAM's definition changed or went away: forget every hold on it,
     /// for every subject. A new URL or transport starts with a clean slate.
     pub(super) fn clear_upstream(&self, upstream: &str) {
+        let mut epochs = self
+            .epochs
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let epoch = epochs.entry(upstream.to_owned()).or_insert(0);
+        *epoch = epoch.wrapping_add(1);
         self.holds
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -195,6 +237,31 @@ impl super::UpstreamPool {
             return None;
         }
         let wait = self.rate_limit_holds.record(upstream, subject, error);
+        Self::log_rate_limit_hold(upstream, subject, wait);
+        Some(wait)
+    }
+
+    /// `hold_after_rate_limit` for a call whose request was sent after
+    /// `rate_limit_holds.epoch(UPSTREAM)` returned EPOCH. A 429 from a
+    /// connection replaced since then holds nothing.
+    pub(super) fn hold_after_call_rate_limit(
+        &self,
+        upstream: &str,
+        subject: &str,
+        error: &str,
+        epoch: u64,
+    ) -> Option<Duration> {
+        if !is_rate_limited(error) {
+            return None;
+        }
+        let wait = self
+            .rate_limit_holds
+            .record_if_current(upstream, subject, error, epoch)?;
+        Self::log_rate_limit_hold(upstream, subject, wait);
+        Some(wait)
+    }
+
+    fn log_rate_limit_hold(upstream: &str, subject: &str, wait: Duration) {
         tracing::warn!(
             surface = "dispatch",
             service = "upstream.pool",
@@ -206,7 +273,6 @@ impl super::UpstreamPool {
             hold_ms = wait.as_millis(),
             "upstream answered HTTP 429; new connects held"
         );
-        Some(wait)
     }
 }
 
@@ -506,6 +572,27 @@ mod tests {
                 "unexpected server response: HTTP 429 Too Many Requests"
             )
             .await,
+            Some(Duration::from_secs(15))
+        );
+    }
+
+    /// A call that read the epoch before its upstream was replaced holds
+    /// nothing; one that read it after does.
+    #[test]
+    fn a_call_429_from_before_a_replacement_holds_nothing() {
+        let pool = super::super::UpstreamPool::new();
+        let said = "unexpected server response: HTTP 429 Too Many Requests";
+        let before = pool.rate_limit_holds.epoch("made-up-tracker");
+        pool.rate_limit_holds.clear_upstream("made-up-tracker");
+        assert_eq!(
+            pool.hold_after_call_rate_limit("made-up-tracker", "", said, before),
+            None
+        );
+        assert_eq!(pool.rate_limit_holds.remaining("made-up-tracker", ""), None);
+
+        let after = pool.rate_limit_holds.epoch("made-up-tracker");
+        assert_eq!(
+            pool.hold_after_call_rate_limit("made-up-tracker", "", said, after),
             Some(Duration::from_secs(15))
         );
     }

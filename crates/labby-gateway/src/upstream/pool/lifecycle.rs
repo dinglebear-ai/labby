@@ -232,6 +232,13 @@ impl UpstreamPool {
         drop(guards);
         let (drained_connection_count, removed_catalog_count, cancelled_probe_count) =
             cleanup.finish(reason).await;
+        // Once the old transports are shut down they send no more requests.
+        // Clearing again moves the epoch past every call that may still have
+        // been talking to them, so none of their 429s can hold the
+        // replacement.
+        for upstream_name in reconnect_names {
+            self.rate_limit_holds.clear_upstream(upstream_name);
+        }
 
         tracing::info!(
             surface = "dispatch",
