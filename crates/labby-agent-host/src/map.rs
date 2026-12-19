@@ -498,20 +498,26 @@ impl AcpMapper {
             return;
         }
         let now = now_ms();
-        let mapped = self.with(session, |live| match &mut live.history {
-            Some(history) => history.mapper.map(update, now).map(|actions| {
-                for raw in actions {
-                    if let Ok(action) = serde_json::from_value::<StateAction>(raw) {
-                        drop(apply_action_to_chat(&mut history.chat, &action));
+        let (mapped, unmapped) = self.with(session, |live| match &mut live.history {
+            Some(history) => {
+                let mapped = history.mapper.map(update, now).map(|actions| {
+                    for raw in actions {
+                        if let Ok(action) = serde_json::from_value::<StateAction>(raw) {
+                            drop(apply_action_to_chat(&mut history.chat, &action));
+                        }
                     }
-                }
-                Vec::new()
-            }),
-            None => live.mapper().map(update, now),
+                    Vec::new()
+                });
+                (mapped, history.mapper.take_unmapped())
+            }
+            None => {
+                let mapped = live.mapper().map(update, now);
+                (mapped, live.mapper().take_unmapped())
+            }
         });
-        // Extension metadata has no typed home, so the whole update still
-        // reaches clients beside what it mapped to.
-        let extended = update.get("_meta").is_some() || params.get("_meta").is_some();
+        // Extension metadata, or content with no typed home, still reaches
+        // clients beside what the update mapped to.
+        let extended = unmapped || update.get("_meta").is_some() || params.get("_meta").is_some();
         match mapped {
             Some(actions) => {
                 self.publish(dispatcher, session, actions);

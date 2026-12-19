@@ -138,7 +138,9 @@ pub(super) struct ChatMapper {
     /// Set once a turn was ended here ahead of the agent, so its trailing
     /// updates do not open an orphan turn.
     silenced: bool,
-    deferred_steer: Option<DeferredSteer>,
+    deferred_steer: Vec<DeferredSteer>,
+    /// The last mapped update also carried content with no mapping.
+    unmapped: bool,
     /// Replayed history: user message chunks open turns. Live, they only
     /// echo the prompt a client already sent.
     replay: bool,
@@ -169,7 +171,8 @@ impl ChatMapper {
         Self {
             turn: None,
             silenced: false,
-            deferred_steer: None,
+            deferred_steer: Vec::new(),
+            unmapped: false,
             replay,
             pending_user: None,
             orphans: 0,
@@ -189,19 +192,18 @@ impl ChatMapper {
             .map(|turn| turn.origin.as_deref().unwrap_or(&turn.id))
     }
 
+    /// Whether the last update mapped to actions also needs passing through,
+    /// as when it opened a turn but its own content has no mapping.
+    pub(super) fn take_unmapped(&mut self) -> bool {
+        std::mem::take(&mut self.unmapped)
+    }
+
     /// The actions for one update, or `None` when it has no AHP mapping and
     /// should be passed through.
     pub(super) fn map(&mut self, update: &Value, at: i64) -> Option<Vec<Value>> {
         let mut actions = self.map_update(update, at)?;
-        if self.deferred_steer.is_some() && !(self.turn.is_some() && self.awaiting_answer()) {
-            if let Some(deferred) = self.deferred_steer.take() {
-                actions.extend(self.steer(
-                    &deferred.turn_id,
-                    at,
-                    &deferred.message,
-                    deferred.pending_id.as_deref(),
-                ));
-            }
+        if !self.deferred_steer.is_empty() && !(self.turn.is_some() && self.awaiting_answer()) {
+            actions.extend(self.split_held(at));
         }
         Some(actions)
     }
@@ -230,8 +232,12 @@ impl ChatMapper {
                 Some(actions)
             }
             None if actions.is_empty() => None,
-            // A user turn opened just now still has to reach the client.
-            None => Some(actions),
+            // A user turn opened just now still has to reach the client, and
+            // the update's own content still passes through.
+            None => {
+                self.unmapped = true;
+                Some(actions)
+            }
         }
     }
 
@@ -274,10 +280,16 @@ impl ChatMapper {
         if self.awaiting_answer() {
             return Vec::new();
         }
-        match self.deferred_steer.take() {
-            Some(deferred) => self.split(deferred, at),
-            None => Vec::new(),
+        self.split_held(at)
+    }
+
+    /// Run every held steer split, in the order the agent took them.
+    fn split_held(&mut self, at: i64) -> Vec<Value> {
+        let mut actions = Vec::new();
+        for deferred in std::mem::take(&mut self.deferred_steer) {
+            actions.extend(self.split(deferred, at));
         }
+        actions
     }
 
     /// A client's `chat/turnCancelled` ended the turn; closes its plan and
@@ -287,7 +299,7 @@ impl ChatMapper {
             return Vec::new();
         }
         // A split held for an answer belonged to the cancelled prompt.
-        self.deferred_steer = None;
+        self.deferred_steer.clear();
         let actions = self
             .end("cancelled", at, None)
             .into_iter()
@@ -314,10 +326,8 @@ impl ChatMapper {
         let mut actions = self.open_pending_user();
         // A steer the agent took while an answer was open still splits the
         // turn, so its message shows before the turn ends.
-        if let Some(deferred) = self.deferred_steer.take()
-            && self.turn.is_some()
-        {
-            actions.extend(self.split(deferred, at));
+        if self.turn.is_some() {
+            actions.extend(self.split_held(at));
         }
         if self.turn.is_some() {
             actions.extend(self.end(stop, at, error));
@@ -361,9 +371,8 @@ impl ChatMapper {
             call.started_at = Some(now_ms());
             actions.push(tool_start(&turn_id, call));
         }
-        if call.input.is_none()
-            && let Some(raw) = tool_call.get("rawInput")
-        {
+        // The request's arguments are the ones the client approves.
+        if let Some(raw) = tool_call.get("rawInput") {
             call.input = Some(raw.to_string());
         }
         call.asked = true;
@@ -408,7 +417,7 @@ impl ChatMapper {
         // Ending the turn now would strand a confirmation in it, so the split
         // waits for the answer.
         if self.awaiting_answer() {
-            self.deferred_steer = Some(deferred);
+            self.deferred_steer.push(deferred);
             return Vec::new();
         }
         self.split(deferred, at)
@@ -472,9 +481,7 @@ impl ChatMapper {
         } else {
             Vec::new()
         };
-        if let Some(deferred) = self.deferred_steer.take() {
-            actions.extend(self.split(deferred, started_ms));
-        }
+        actions.extend(self.split_held(started_ms));
         self.turn = Some(TurnContext::open(id.to_owned(), started_ms));
         actions.push(turn_started(id, started_ms, message, queued));
         actions

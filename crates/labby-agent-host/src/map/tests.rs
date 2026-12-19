@@ -1302,3 +1302,87 @@ async fn a_steer_while_a_turn_waits_on_a_cancel_follows_its_prompt() {
         Some("_session/steering")
     );
 }
+
+#[tokio::test]
+async fn every_steer_held_by_an_open_form_splits_once_it_is_answered() {
+    let mut f = Fixture::new().await;
+    f.adapter
+        .answer("_session/steering", json!({"outcome": "injected"}));
+    f.adapter.hold_prompts();
+    f.start_turn("t1").await;
+    f.ask(
+        4,
+        "elicitation/create",
+        json!({
+            "mode": "form", "message": "Name?",
+            "requestedSchema": {"type": "object", "properties": {"name": {"type": "string"}}},
+        }),
+    )
+    .await;
+    f.dispatch(pending("steering", "p1", "hurry")).await;
+    f.feed_answer(STEER_RESULT_METHOD).await;
+    f.dispatch(pending("steering", "p2", "faster")).await;
+    f.feed_answer(STEER_RESULT_METHOD).await;
+    let id = f
+        .chat_state()
+        .active_turn
+        .unwrap()
+        .response_parts
+        .iter()
+        .find_map(|part| match part {
+            ResponsePart::InputRequest(input) => Some(input.request.id.clone()),
+            _ => None,
+        });
+    let name = json!({"state": "submitted", "value": {"kind": "text", "value": "Ada"}});
+    f.dispatch(json!({
+        "type": "chat/inputCompleted", "requestId": id, "response": "accept", "answers": {"name": name},
+    }))
+    .await;
+    f.eventually(|f| f.chat_state().turns.len() == 2).await;
+    let chat = f.chat_state();
+    assert_eq!(chat.turns[0].id, "t1");
+    assert_eq!(chat.turns[1].message.text, "hurry");
+    assert_eq!(chat.active_turn.unwrap().message.text, "faster");
+}
+
+#[tokio::test]
+async fn a_permission_shows_the_arguments_it_asks_about() {
+    let mut f = Fixture::new().await;
+    f.start_turn("t1").await;
+    f.update(json!({
+        "sessionUpdate": "tool_call", "toolCallId": "call-1", "title": "Write file",
+        "kind": "edit", "status": "pending", "rawInput": {},
+    }))
+    .await;
+    f.ask(
+        7,
+        "session/request_permission",
+        json!({
+            "sessionId": "acp-s1",
+            "toolCall": {"toolCallId": "call-1", "rawInput": {"path": "a.txt"}},
+            "options": [{"optionId": "yes", "name": "Allow", "kind": "allow_once"}],
+        }),
+    )
+    .await;
+    let active = f.chat_state().active_turn.unwrap();
+    let ToolCallState::PendingConfirmation(pending) = tool_states(&active.response_parts)[0] else {
+        unreachable!("not waiting on the client")
+    };
+    let input = serde_json::to_value(pending).unwrap()["toolInput"].clone();
+    assert_eq!(input, json!("{\"path\":\"a.txt\"}"));
+}
+
+#[tokio::test]
+async fn a_replayed_answer_with_no_text_still_reaches_clients() {
+    let f = Fixture::new().await;
+    f.notify(HISTORY_STARTED_METHOD, json!({})).await;
+    f.update(text_chunk("user_message_chunk", "draw it")).await;
+    f.update(json!({
+        "sessionUpdate": "agent_message_chunk",
+        "content": {"type": "image", "mimeType": "image/png", "data": "AAAA"},
+    }))
+    .await;
+    assert_eq!(f.acp_meta()["params"]["update"]["content"]["data"], "AAAA");
+    f.notify(HISTORY_LOADED_METHOD, json!({})).await;
+    assert_eq!(f.chat_state().turns[0].message.text, "draw it");
+}
