@@ -1129,6 +1129,12 @@ async fn a_tool_asked_again_holds_a_steer_until_its_second_answer() {
     f.eventually(|f| f.adapter.calls("respond").len() == 2)
         .await;
     assert_eq!(f.adapter.calls("respond")[1]["id"], 8);
+    // The approved call still runs, so the split waits for it to finish.
+    assert!(f.chat_state().turns.is_empty(), "the tool is still running");
+    f.update(
+        json!({"sessionUpdate": "tool_call_update", "toolCallId": "call-1", "status": "completed"}),
+    )
+    .await;
     f.eventually(|f| f.chat_state().turns.len() == 1).await;
 }
 
@@ -1385,4 +1391,35 @@ async fn a_replayed_answer_with_no_text_still_reaches_clients() {
     assert_eq!(f.acp_meta()["params"]["update"]["content"]["data"], "AAAA");
     f.notify(HISTORY_LOADED_METHOD, json!({})).await;
     assert_eq!(f.chat_state().turns[0].message.text, "draw it");
+}
+
+#[tokio::test]
+async fn a_steer_waits_for_a_running_tool_to_finish() {
+    let mut f = Fixture::new().await;
+    f.adapter
+        .answer("_session/steering", json!({"outcome": "injected"}));
+    f.adapter.hold_prompts();
+    f.start_turn("t1").await;
+    f.update(json!({
+        "sessionUpdate": "tool_call", "toolCallId": "call-1", "title": "Run tests",
+        "kind": "execute", "status": "in_progress", "rawInput": {"command": "make test"},
+    }))
+    .await;
+    f.dispatch(pending("steering", "p1", "then stop")).await;
+    f.feed_answer(STEER_RESULT_METHOD).await;
+    assert_eq!(f.chat_state().active_turn.unwrap().id, "t1");
+    f.update(
+        json!({"sessionUpdate": "tool_call_update", "toolCallId": "call-1", "status": "completed"}),
+    )
+    .await;
+    let chat = f.chat_state();
+    assert_eq!(chat.turns[0].id, "t1");
+    let tools = tool_states(&chat.turns[0].response_parts);
+    assert_eq!(tools.len(), 1);
+    assert!(
+        matches!(tools[0], ToolCallState::Completed(_)),
+        "{:?}",
+        tools[0]
+    );
+    assert_eq!(chat.active_turn.unwrap().message.text, "then stop");
 }

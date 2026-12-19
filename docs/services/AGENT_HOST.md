@@ -63,7 +63,7 @@ bridge (MIT). Every state change goes through the `ahp` crate's reducers.
 | `chat/turnStarted` | `session/prompt`; its answer ends the turn (`chat/turnComplete`, `chat/turnCancelled` or `chat/error`) and its token counts become `chat/usage` |
 | `chat/turnCancelled` | `session/cancel`; what the agent still sends for that turn is dropped, and a turn started meanwhile sends its prompt once the cancelled one settles |
 | `chat/turnResume` | `session/prompt` again with the turn's message, after the host reattached the agent |
-| `chat/pendingMessageSet`, kind `steering` | `_session/steering`; once injected, the running turn completes and a new one carries the message, after any open approval or question is answered; queued messages wait for the prompt to end. With no turn running, the message starts one |
+| `chat/pendingMessageSet`, kind `steering` | `_session/steering`; once injected, the running turn completes and a new one carries the message, after any open approval or question is answered and any running tool call finishes; queued messages wait for the prompt to end. With no turn running, the message starts one |
 | `chat/toolCallReady` with options, answered by `chat/toolCallConfirmed` | `session/request_permission`, answered with the option the client picked |
 | `chat/inputRequested`, answered by `chat/inputCompleted` | `elicitation/create` forms; an answer that misses a required field or a limit is asked again with the drafts kept |
 | `chat/responsePart`, `chat/delta`, `chat/reasoning` | `agent_message_chunk`, `agent_thought_chunk` |

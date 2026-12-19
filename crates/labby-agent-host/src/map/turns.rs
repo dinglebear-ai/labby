@@ -202,7 +202,7 @@ impl ChatMapper {
     /// should be passed through.
     pub(super) fn map(&mut self, update: &Value, at: i64) -> Option<Vec<Value>> {
         let mut actions = self.map_update(update, at)?;
-        if !self.deferred_steer.is_empty() && !(self.turn.is_some() && self.awaiting_answer()) {
+        if !self.deferred_steer.is_empty() && !(self.turn.is_some() && self.split_waits()) {
             actions.extend(self.split_held(at));
         }
         Some(actions)
@@ -277,7 +277,7 @@ impl ChatMapper {
 
     /// Run a held steer split once nothing it would strand is open.
     fn flush_steer(&mut self, at: i64) -> Vec<Value> {
-        if self.awaiting_answer() {
+        if self.split_waits() {
             return Vec::new();
         }
         self.split_held(at)
@@ -414,9 +414,9 @@ impl ChatMapper {
             message: message.clone(),
             pending_id: pending_id.map(str::to_owned),
         };
-        // Ending the turn now would strand a confirmation in it, so the split
-        // waits for the answer.
-        if self.awaiting_answer() {
+        // The split waits for whatever it would strand, and for any split
+        // already held, so they run in order.
+        if self.split_waits() || !self.deferred_steer.is_empty() {
             self.deferred_steer.push(deferred);
             return Vec::new();
         }
@@ -455,13 +455,17 @@ impl ChatMapper {
         actions
     }
 
-    fn awaiting_answer(&self) -> bool {
+    /// Whether ending the turn now would strand something in it: an open
+    /// question, or a tool call still running, whose later updates must
+    /// land on the call they belong to.
+    fn split_waits(&self) -> bool {
         self.turn.as_ref().is_some_and(|turn| {
+            let plan = plan_id(&turn.id);
             self.open_forms > 0
                 || turn
                     .calls
-                    .values()
-                    .any(|call| call.asked && !call.readied && !call.finished)
+                    .iter()
+                    .any(|(id, call)| *id != plan && !call.finished)
         })
     }
 
