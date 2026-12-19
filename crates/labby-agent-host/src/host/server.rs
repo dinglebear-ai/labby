@@ -684,6 +684,9 @@ async fn run_session<S, P, A, M>(
                 }
             }
             Job::Detach => {
+                if !inner.dispatcher.lock().begin_detach(&uri) {
+                    continue;
+                }
                 if let Err(error) = inner.provider.close(&session).await {
                     tracing::debug!(
                         surface = "agent_host",
@@ -727,6 +730,16 @@ where
         match core.sessions.get(uri) {
             None => return false,
             Some(entry) if entry.attached => return true,
+            // Only a turn needs an agent; local state changes such as a draft
+            // or a read mark must not start one.
+            Some(_)
+                if !matches!(
+                    action,
+                    StateAction::ChatTurnStarted(_) | StateAction::ChatTurnResume(_)
+                ) =>
+            {
+                return true;
+            }
             Some(entry) => entry.record.clone(),
         }
     };
@@ -805,7 +818,7 @@ where
         )
     };
     let outcome = launch(inner, &id, &owner, provider, &directories, account, resume).await;
-    let (account_id, provider_session_id) = match outcome {
+    let (account_id, started) = match outcome {
         Ok(started) => started,
         Err(message) => {
             inner.starting.fetch_sub(1, Ordering::SeqCst);
@@ -818,7 +831,7 @@ where
         owner,
         provider,
         account: Some(account_id),
-        provider_session_id: Some(provider_session_id),
+        provider_session_id: Some(started.provider_session_id),
         working_directories: directories,
         title,
         created_at: created_at.unwrap_or(now),
@@ -850,6 +863,20 @@ where
     }
     core.set_attached(uri, Some(record.clone()));
     inner.starting.fetch_sub(1, Ordering::SeqCst);
+    // Nothing the adapter sends is dropped: its session/new or resume result
+    // (modes, models, config options) reaches clients under `_meta`.
+    if !started.result.is_null() {
+        let mut meta = core
+            .session_state(uri)
+            .and_then(|state| state.meta)
+            .unwrap_or_default();
+        meta.insert("acpSession".to_owned(), started.result);
+        let changed =
+            StateAction::SessionMetaChanged(ahp_types::actions::SessionMetaChangedAction {
+                meta: Some(meta),
+            });
+        drop(core.dispatch_server(uri, changed));
+    }
     drop(core);
     Ok(record)
 }
@@ -862,7 +889,7 @@ async fn launch<S, P, A, M>(
     directories: &[PathBuf],
     account: Option<AccountId>,
     resume: Option<String>,
-) -> Result<(AccountId, String), String>
+) -> Result<(AccountId, crate::StartedSession), String>
 where
     S: SessionStore + 'static,
     P: ProviderRuntime + 'static,
@@ -892,5 +919,5 @@ where
         })
         .await
         .map_err(|error| error.to_string())?;
-    Ok((account_id, started.provider_session_id))
+    Ok((account_id, started))
 }

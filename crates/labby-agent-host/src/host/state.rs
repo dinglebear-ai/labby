@@ -83,6 +83,8 @@ pub(super) struct SessionEntry {
     /// How many times this session's adapter has exited, so a start that
     /// raced an exit can tell.
     pub(super) exits: u64,
+    /// The reaper queued a detach that has not run yet.
+    detaching: bool,
     pub(super) last_activity: Instant,
     /// The session's index row, once stored.
     pub(super) record: Option<SessionRecord>,
@@ -653,6 +655,7 @@ impl Core {
                 published: Value::Null,
                 attached: false,
                 exits: 0,
+                detaching: false,
                 last_activity: Instant::now(),
                 record,
                 jobs,
@@ -1518,6 +1521,23 @@ impl Core {
         self.sessions.values().filter(|s| s.attached).count() + self.stopping
     }
 
+    /// Start a queued detach: the session stops counting as attached and its
+    /// slot is held until the adapter has stopped. Runs on the session queue,
+    /// so the jobs before it still saw the adapter running. Returns whether
+    /// there was an adapter to stop.
+    pub(super) fn begin_detach(&mut self, uri: &str) -> bool {
+        let Some(entry) = self.sessions.get_mut(uri) else {
+            return false;
+        };
+        entry.detaching = false;
+        if !entry.attached {
+            return false;
+        }
+        entry.attached = false;
+        self.stopping += 1;
+        true
+    }
+
     /// An adapter that was being stopped has stopped.
     pub(super) fn stopped(&mut self) {
         self.stopping = self.stopping.saturating_sub(1);
@@ -1600,7 +1620,10 @@ impl Core {
             .sessions
             .iter()
             .filter(|(_, s)| {
-                s.attached && s.subs.is_empty() && s.last_activity.elapsed() >= timeout
+                !s.detaching
+                    && s.attached
+                    && s.subs.is_empty()
+                    && s.last_activity.elapsed() >= timeout
             })
             .filter(|(_, s)| {
                 s.state.chats.iter().all(|c| {
@@ -1613,9 +1636,8 @@ impl Core {
             .collect();
         for uri in &idle {
             if let Some(entry) = self.sessions.get_mut(uri) {
-                entry.attached = false;
+                entry.detaching = true;
             }
-            self.stopping += 1;
             self.enqueue(uri, Job::Detach);
         }
         idle
