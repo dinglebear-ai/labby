@@ -185,9 +185,10 @@ impl UpstreamPool {
             .remove_connection_catalog_entries(reconnect_names.iter())
             .await;
         regular.extend(generic);
-        // After the old entries are gone: a late 429 recorded against them
-        // (heartbeat or call) checks their incarnation under the same lock,
-        // so nothing can hold the replacement once this runs.
+        // At the detach boundary, after the old entries are gone: this bumps
+        // the clear epoch, so a connect or call that read it earlier records
+        // no hold, and a heartbeat's 429 fails its incarnation check. Holds
+        // the replacement earns after this point stay.
         for upstream_name in reconnect_names {
             self.rate_limit_holds.clear_upstream(upstream_name);
         }
@@ -232,13 +233,6 @@ impl UpstreamPool {
         drop(guards);
         let (drained_connection_count, removed_catalog_count, cancelled_probe_count) =
             cleanup.finish(reason).await;
-        // Once the old transports are shut down they send no more requests.
-        // Clearing again moves the epoch past every call that may still have
-        // been talking to them, so none of their 429s can hold the
-        // replacement.
-        for upstream_name in reconnect_names {
-            self.rate_limit_holds.clear_upstream(upstream_name);
-        }
 
         tracing::info!(
             surface = "dispatch",
