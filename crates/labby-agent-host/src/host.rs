@@ -84,6 +84,9 @@ pub trait Mapper<P>: Send + Sync + 'static {
         context: MapContext<'_, P>,
         event: ProviderEvent,
     ) -> impl Future<Output = ()> + Send;
+
+    /// The session was disposed; forget anything kept for it.
+    fn session_disposed(&self, _session: &SessionId) {}
 }
 
 /// A mapper that sends client actions nowhere and every adapter message to

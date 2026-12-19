@@ -902,6 +902,52 @@ fn a_required_custom_answer_is_asked_for_on_its_own() {
     );
 }
 
+#[tokio::test]
+async fn a_late_steering_answer_does_not_split_the_next_turn() {
+    let mut f = Fixture::new().await;
+    f.start_turn("t1").await;
+    f.notify(
+        STEER_RESULT_METHOD,
+        json!({"pendingId": "p1", "message": {"text": "old", "origin": {"kind": "user"}},
+               "origin": "t0", "result": {"outcome": "injected"}}),
+    )
+    .await;
+    let chat = f.chat_state();
+    assert_eq!(chat.active_turn.unwrap().id, "t1");
+    assert_eq!(chat.turns.len(), 0);
+}
+
+#[tokio::test]
+async fn disposing_a_session_forgets_its_mapper_state() {
+    let mut f = Fixture::new().await;
+    f.start_turn("t1").await;
+    assert!(f.mapper.lock().contains_key(&f.session));
+    f.call("disposeSession", json!({"channel": "ahp-session:/s1"}))
+        .await;
+    f.eventually(|f| !f.mapper.lock().contains_key(&f.session))
+        .await;
+}
+
+#[test]
+fn a_folded_free_text_answer_keeps_its_length_limits() {
+    let params = json!({
+        "mode": "form",
+        "requestedSchema": {
+            "type": "object",
+            "properties": {
+                "color": {"type": "string", "enum": ["red", "blue"]},
+                "color_custom": {"type": "string", "minLength": 3},
+            },
+        },
+    });
+    let plan = super::elicitation::plan_form(&params, "f1").unwrap();
+    let answers = json!({"color": {"state": "submitted", "value": {"kind": "selected", "value": "red", "freeformValues": ["x"]}}});
+    let folded = super::elicitation::content_from(&plan.fields, answers.as_object().unwrap());
+    assert!(
+        matches!(folded, super::elicitation::Folded::Invalid(problem) if problem.starts_with("color_custom"))
+    );
+}
+
 #[test]
 fn a_submitted_empty_selection_is_an_answer() {
     let params = json!({

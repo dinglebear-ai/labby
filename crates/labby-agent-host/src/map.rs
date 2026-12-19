@@ -385,10 +385,10 @@ impl AcpMapper {
     where
         P: ProviderRuntime + Clone + 'static,
     {
-        let running = self.with(context.session, |live| {
-            live.mapper().active_turn_id().is_some()
+        let origin = self.with(context.session, |live| {
+            live.mapper().active_origin_id().map(str::to_owned)
         });
-        if !running {
+        if origin.is_none() {
             // Nothing to steer: the message starts a turn of its own.
             let turn_id = uuid::Uuid::new_v4().to_string();
             let started = json!({
@@ -411,7 +411,7 @@ impl AcpMapper {
                     "_session/steering",
                     json!({"prompt": blocks}),
                     STEER_RESULT_METHOD,
-                    json!({"pendingId": id, "message": message}),
+                    json!({"pendingId": id, "message": message, "origin": origin}),
                 )
                 .await
             }
@@ -437,10 +437,24 @@ impl AcpMapper {
         }
         let pending = text(params, "pendingId");
         let message = field(params, "message");
+        let origin = text(params, "origin");
         let turn_id = uuid::Uuid::new_v4().to_string();
         let actions = self.with(session, |live| {
-            live.mapper().steer(&turn_id, now_ms(), message, pending)
+            // The agent took the steer into the prompt it was sent beside;
+            // once that prompt is over, it must not split a later turn.
+            if live.mapper().active_origin_id() != origin {
+                return None;
+            }
+            Some(live.mapper().steer(&turn_id, now_ms(), message, pending))
         });
+        let Some(actions) = actions else {
+            pass_through(
+                dispatcher,
+                session,
+                json!({"method": "_session/steering", "answer": params}),
+            );
+            return;
+        };
         self.publish(dispatcher, session, actions);
     }
 
@@ -882,6 +896,10 @@ where
             }
             _ => {}
         }
+    }
+
+    fn session_disposed(&self, session: &SessionId) {
+        self.lock().remove(session);
     }
 
     async fn provider_event(&self, context: MapContext<'_, P>, event: ProviderEvent) {

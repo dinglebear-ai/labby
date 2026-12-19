@@ -36,6 +36,8 @@ pub(super) struct Field {
     /// Whether the schema requires the sibling text field itself.
     custom_required: bool,
     limits: Map<String, Value>,
+    /// The sibling text field's own length limits.
+    custom_limits: Map<String, Value>,
 }
 
 /// An input request and the fields its answers fill.
@@ -186,6 +188,16 @@ pub(super) fn plan_form(params: &Value, request_id: &str) -> Option<FormPlan> {
         if is_required {
             base["required"] = json!(true);
         }
+        let custom_limits: Map<String, Value> = custom_key
+            .as_ref()
+            .and_then(|custom| props.get(custom))
+            .map(|prop| {
+                ["minLength", "maxLength"]
+                    .into_iter()
+                    .filter_map(|name| number(prop, name).map(|value| (name.to_owned(), value)))
+                    .collect()
+            })
+            .unwrap_or_default();
         let mut limits = Map::new();
         for name in [
             "minLength",
@@ -207,6 +219,7 @@ pub(super) fn plan_form(params: &Value, request_id: &str) -> Option<FormPlan> {
             required: key_required,
             custom_required,
             limits: limits.clone(),
+            custom_limits: custom_limits.clone(),
         };
         let mut question = base;
         match text(prop, "type") {
@@ -376,6 +389,14 @@ pub(super) fn content_from(fields: &[Field], answers: &Map<String, Value>) -> Fo
         {
             return Folded::Invalid(format!("{} {problem}", field_spec.key));
         }
+        if let Some(custom) = &field_spec.custom_key
+            && let Some(problem) = content
+                .get(custom)
+                .and_then(Value::as_str)
+                .and_then(|value| length_violation(&field_spec.custom_limits, value))
+        {
+            return Folded::Invalid(format!("{custom} {problem}"));
+        }
     }
     Folded::Content(content)
 }
@@ -385,15 +406,22 @@ fn limit(field_spec: &Field, name: &str) -> Option<f64> {
 }
 
 #[allow(clippy::cast_precision_loss)]
+fn length_violation(limits: &Map<String, Value>, value: &str) -> Option<String> {
+    let length = value.chars().count() as f64;
+    let bound = |name: &str| limits.get(name).and_then(Value::as_f64);
+    if let Some(min) = bound("minLength").filter(|min| length < *min) {
+        return Some(format!("needs at least {min} characters"));
+    }
+    if let Some(max) = bound("maxLength").filter(|max| length > *max) {
+        return Some(format!("allows at most {max} characters"));
+    }
+    None
+}
+
+#[allow(clippy::cast_precision_loss)]
 fn violation(field_spec: &Field, value: &Value) -> Option<String> {
     if let (Kind::Text, Some(value)) = (field_spec.kind, value.as_str()) {
-        let length = value.chars().count() as f64;
-        if let Some(min) = limit(field_spec, "minLength").filter(|min| length < *min) {
-            return Some(format!("needs at least {min} characters"));
-        }
-        if let Some(max) = limit(field_spec, "maxLength").filter(|max| length > *max) {
-            return Some(format!("allows at most {max} characters"));
-        }
+        return length_violation(&field_spec.limits, value);
     }
     if let Some(number) = value.as_f64() {
         if field_spec.kind == Kind::Integer && number.fract() != 0.0 {
