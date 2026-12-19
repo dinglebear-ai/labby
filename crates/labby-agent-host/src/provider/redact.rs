@@ -1,0 +1,177 @@
+//! Redaction for adapter stderr and error text before it reaches clients.
+//!
+//! Ported in spirit from the retired runtime's `redact_provider_stderr_line`
+//! and `sanitize_provider_error`, without their regex dependency: secrets in
+//! `key=value` form, bearer tokens, JWT- and API-key-shaped words, IPv4
+//! endpoints and home-directory paths are masked word by word. Chat content
+//! is never redacted; only process diagnostics are.
+
+use serde_json::Value;
+
+/// Longest stderr line passed on, in characters.
+pub(super) const MAX_LINE_CHARS: usize = 2_048;
+
+const SECRET_KEY_PARTS: &[&str] = &[
+    "token",
+    "secret",
+    "password",
+    "passwd",
+    "apikey",
+    "api_key",
+    "auth",
+    "cookie",
+    "credential",
+    "key",
+];
+const SECRET_PREFIXES: &[&str] = &["sk-", "sk_", "ghp_", "gho_", "github_pat_", "xox", "eyJ"];
+
+/// Redact one stderr line and cap its length. The flag says whether it was cut.
+pub(super) fn redact_line(line: &str) -> (String, bool) {
+    let redacted = redact_text(line);
+    if redacted.chars().count() <= MAX_LINE_CHARS {
+        return (redacted, false);
+    }
+    (redacted.chars().take(MAX_LINE_CHARS).collect(), true)
+}
+
+/// Redact free text, keeping its whitespace layout.
+pub(super) fn redact_text(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut after_bearer = false;
+    let mut word = String::new();
+    for ch in text.chars() {
+        if ch.is_whitespace() {
+            flush_word(&mut out, &mut word, &mut after_bearer);
+            out.push(ch);
+        } else {
+            word.push(ch);
+        }
+    }
+    flush_word(&mut out, &mut word, &mut after_bearer);
+    out
+}
+
+/// Redact every string inside a JSON value, such as an adapter error object.
+pub(super) fn redact_value(value: &mut Value) {
+    match value {
+        Value::String(text) => *text = redact_text(text),
+        Value::Array(items) => items.iter_mut().for_each(redact_value),
+        Value::Object(object) => object.values_mut().for_each(redact_value),
+        _ => {}
+    }
+}
+
+fn flush_word(out: &mut String, word: &mut String, after_bearer: &mut bool) {
+    if word.is_empty() {
+        return;
+    }
+    if std::mem::take(after_bearer) {
+        out.push_str("[redacted]");
+    } else {
+        out.push_str(&redact_word(word));
+        *after_bearer = word.eq_ignore_ascii_case("bearer") || word.eq_ignore_ascii_case("bearer:");
+    }
+    word.clear();
+}
+
+fn redact_word(word: &str) -> String {
+    let trimmed =
+        word.trim_matches(|c: char| matches!(c, '"' | '\'' | ',' | ';' | '(' | ')' | '[' | ']'));
+    if let Some((key, value)) = trimmed.split_once(['=', ':'])
+        && !value.is_empty()
+        && !value.starts_with('/')
+        && is_secret_key(key)
+    {
+        return word.replacen(value, "[redacted]", 1);
+    }
+    let bare = trimmed.split_once('=').map_or(trimmed, |(_, value)| value);
+    if SECRET_PREFIXES
+        .iter()
+        .any(|prefix| bare.starts_with(prefix))
+        && bare.len() > 8
+    {
+        return word.replacen(bare, "[redacted]", 1);
+    }
+    if is_ipv4_endpoint(bare) {
+        return word.replacen(bare, "[redacted-ip]", 1);
+    }
+    for root in ["/home/", "/Users/", "/root/", "/root"] {
+        if let Some(start) = word.find(root) {
+            let mut masked = word[..start].to_owned();
+            masked.push_str("[path]");
+            let tail = &word[start..];
+            if let Some(end) = tail.find(['"', '\'']) {
+                masked.push_str(&tail[end..]);
+            }
+            return masked;
+        }
+    }
+    word.to_owned()
+}
+
+fn is_secret_key(key: &str) -> bool {
+    let key = key.trim_start_matches('-').to_ascii_lowercase();
+    !key.is_empty() && key.len() <= 48 && SECRET_KEY_PARTS.iter().any(|part| key.contains(part))
+}
+
+fn is_ipv4_endpoint(word: &str) -> bool {
+    let host = word.rsplit_once(':').map_or(word, |(host, port)| {
+        if !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit()) {
+            host
+        } else {
+            word
+        }
+    });
+    let host = host.rsplit_once("//").map_or(host, |(_, rest)| rest);
+    let parts: Vec<&str> = host.split('.').collect();
+    parts.len() == 4
+        && parts.iter().all(|part| {
+            !part.is_empty() && part.len() <= 3 && part.bytes().all(|b| b.is_ascii_digit())
+        })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn masks_secrets_endpoints_and_home_paths() {
+        let (line, cut) = redact_line(
+            "auth failed token=abc123 Authorization: Bearer xyz at 10.0.0.5:8080 in /home/alice/project/x.rs",
+        );
+        assert!(!cut);
+        assert!(!line.contains("abc123"), "{line}");
+        assert!(!line.contains("xyz"), "{line}");
+        assert!(!line.contains("10.0.0.5"), "{line}");
+        assert!(!line.contains("alice"), "{line}");
+        assert!(line.starts_with("auth failed token=[redacted]"), "{line}");
+    }
+
+    #[test]
+    fn masks_key_shaped_words() {
+        let line = redact_text("using sk-ant-oat01-notreal and eyJhbGciOiJIUzI1NiJ9.e30.x");
+        assert_eq!(line, "using [redacted] and [redacted]");
+    }
+
+    #[test]
+    fn leaves_plain_diagnostics_alone() {
+        let text = "Warning: model fallback to sonnet (rate limited), retry 2/3";
+        assert_eq!(redact_text(text), text);
+        assert_eq!(redact_text("version 1.2.3.4"), "version [redacted-ip]");
+    }
+
+    #[test]
+    fn long_lines_are_cut() {
+        let (line, cut) = redact_line(&"a".repeat(MAX_LINE_CHARS + 10));
+        assert!(cut);
+        assert_eq!(line.chars().count(), MAX_LINE_CHARS);
+    }
+
+    #[test]
+    fn redacts_strings_inside_json() {
+        let mut error = serde_json::json!({ "code": -1, "message": "bad key=abcdef", "data": ["/Users/bob/x"] });
+        redact_value(&mut error);
+        assert_eq!(error["message"], "bad key=[redacted]");
+        assert_eq!(error["data"][0], "[path]");
+    }
+}

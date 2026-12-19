@@ -3,3 +3,570 @@
 //!
 //! Ported from the runtime retired in July 2026. Named `provider`, not the
 //! retired service's name, so the retired-feature guard keeps that name free.
+//!
+//! # Processes and accounts
+//!
+//! - **Codex** runs one `codex-acp` per account, because codex-acp reads
+//!   `CODEX_HOME` once per process. The account's whole environment goes to
+//!   the process.
+//! - **Claude** shares one `claude-agent-acp` across accounts that use the same
+//!   config folder. The login (`CLAUDE_CODE_OAUTH_TOKEN` or
+//!   `ANTHROPIC_API_KEY`) goes per session in
+//!   `_meta.claudeCode.options.env`, which the adapter applies to the Claude
+//!   Code process it starts for that session. Any other account variable,
+//!   such as `CLAUDE_CONFIG_DIR`, selects the process.
+//!
+//! A process stops when its last session closes.
+//!
+//! # Messages
+//!
+//! The runtime is a transparent ACP client. [`ProviderRuntime::request`] and
+//! [`ProviderRuntime::notify`] send any method with `sessionId` set to the
+//! adapter's own id, so the mapper sends prompts, `session/set_mode` and
+//! mid-turn steering (`_session/steering`) the same way, and a steering
+//! request can run while a prompt is still waiting. Every agent request
+//! (permissions, `elicitation/create` questions, anything else) reaches the
+//! host as a [`ProviderEvent::Request`] and waits for
+//! [`ProviderRuntime::respond`]: the runtime never approves anything. The one
+//! exception is ACP's cancel rule: after `session/cancel`, and when a session
+//! closes, the runtime answers that session's open permission requests as
+//! `cancelled` and its questions as `cancel`, and tells clients with a
+//! [`REQUEST_SETTLED_METHOD`] notification.
+//!
+//! A session started with `resume` is reopened with `session/load` when the
+//! adapter advertises it, so its history replays as ordinary notifications,
+//! and with `session/resume` otherwise.
+//!
+//! Adapter stderr, non-JSON output and stray answers arrive as notifications
+//! named by the constants below, redacted, so no provider notice is lost.
+
+mod process;
+mod redact;
+mod rpc;
+
+use std::collections::{BTreeMap, HashMap};
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
+
+use agent_client_protocol::schema::ProtocolVersion;
+use agent_client_protocol::v1::schema::{
+    ClientCapabilities, ElicitationCapabilities, ElicitationFormCapabilities,
+    ElicitationUrlCapabilities, HttpHeader, Implementation, InitializeRequest, McpServer,
+    McpServerHttp,
+};
+use serde_json::{Map, Value, json};
+use tokio::sync::OnceCell;
+
+pub use process::{
+    LaunchSpec, OUTPUT_METHOD, REQUEST_SETTLED_METHOD, STDERR_METHOD, STRAY_RESPONSE_METHOD,
+};
+
+use process::AdapterProcess;
+
+use crate::{
+    AccountId, AccountLaunch, AgentHostError, McpEndpoint, ProviderEvent, ProviderEventSink,
+    ProviderKind, ProviderRuntime, Result, SessionId, StartSession, StartedSession,
+};
+
+/// Claude account variables that select a login per session, not a process.
+const CLAUDE_SESSION_ENV: &[&str] = &["CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY"];
+
+/// How the runtime starts adapters.
+#[derive(Debug, Clone)]
+pub struct ProviderConfig {
+    /// `claude-agent-acp` launch.
+    pub claude: LaunchSpec,
+    /// `codex-acp` launch.
+    pub codex: LaunchSpec,
+    /// How long an adapter may take to answer `initialize`.
+    pub initialize_timeout: Duration,
+    /// How long a stopping adapter gets before its process group is killed.
+    pub shutdown_grace: Duration,
+}
+
+impl Default for ProviderConfig {
+    fn default() -> Self {
+        Self {
+            claude: LaunchSpec::new("claude-agent-acp"),
+            codex: LaunchSpec::new("codex-acp"),
+            initialize_timeout: Duration::from_secs(60),
+            shutdown_grace: Duration::from_secs(3),
+        }
+    }
+}
+
+impl ProviderConfig {
+    /// The launch for one provider.
+    #[must_use]
+    pub const fn launch(&self, provider: ProviderKind) -> &LaunchSpec {
+        match provider {
+            ProviderKind::Claude => &self.claude,
+            ProviderKind::Codex => &self.codex,
+        }
+    }
+}
+
+/// Whether a provider's adapter can be started.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProviderHealth {
+    /// The provider.
+    pub provider: ProviderKind,
+    /// The configured command.
+    pub command: String,
+    /// Where it was found, if anywhere.
+    pub resolved: Option<PathBuf>,
+}
+
+impl ProviderHealth {
+    /// Whether the command was found.
+    #[must_use]
+    pub const fn available(&self) -> bool {
+        self.resolved.is_some()
+    }
+}
+
+/// Which adapter process a session runs in.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct ProcessKey {
+    provider: ProviderKind,
+    /// Set for Codex: one process per account.
+    account: Option<AccountId>,
+    /// Environment the process starts with, sorted.
+    env: Vec<(String, String)>,
+}
+
+struct SessionEntry {
+    process: Arc<AdapterProcess>,
+    provider_session_id: String,
+}
+
+type ProcessSlot = Arc<OnceCell<Arc<AdapterProcess>>>;
+
+/// The ACP provider runtime. Cheap to share behind an `Arc`.
+pub struct AcpProviderRuntime {
+    config: ProviderConfig,
+    events: ProviderEventSink,
+    processes: Mutex<HashMap<ProcessKey, ProcessSlot>>,
+    sessions: Mutex<HashMap<SessionId, SessionEntry>>,
+}
+
+impl std::fmt::Debug for AcpProviderRuntime {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AcpProviderRuntime")
+            .field("processes", &lock(&self.processes).len())
+            .field("sessions", &lock(&self.sessions).len())
+            .finish_non_exhaustive()
+    }
+}
+
+impl AcpProviderRuntime {
+    /// A runtime that sends every adapter message to `events`.
+    #[must_use]
+    pub fn new(config: ProviderConfig, events: ProviderEventSink) -> Self {
+        Self {
+            config,
+            events,
+            processes: Mutex::default(),
+            sessions: Mutex::default(),
+        }
+    }
+
+    /// Whether each provider's adapter command can be found.
+    #[must_use]
+    pub fn health(&self) -> Vec<ProviderHealth> {
+        [ProviderKind::Claude, ProviderKind::Codex]
+            .into_iter()
+            .map(|provider| {
+                let command = self.config.launch(provider).command.clone();
+                let resolved = process::find_command(&command);
+                ProviderHealth {
+                    provider,
+                    command,
+                    resolved,
+                }
+            })
+            .collect()
+    }
+
+    /// The adapter's `initialize` result for a session (capabilities, auth
+    /// methods, agent info), verbatim.
+    #[must_use]
+    pub fn agent_info(&self, session_id: &SessionId) -> Option<Value> {
+        lock(&self.sessions)
+            .get(session_id)
+            .and_then(|entry| entry.process.initialize_result())
+    }
+
+    /// List the adapter's stored sessions for an account (ACP `session/list`),
+    /// for attaching to sessions the host did not start. `params` is sent as
+    /// given (`cwd`, `cursor`).
+    pub async fn list_sessions(
+        &self,
+        provider: ProviderKind,
+        account: &AccountLaunch,
+        params: Value,
+    ) -> Result<Value> {
+        let (key, _) = split_account(provider, account);
+        let process = self.process(key).await?;
+        let result = process.request("session/list", params, None).await;
+        self.stop_if_idle(&process).await;
+        result
+    }
+
+    /// Stop every adapter process.
+    pub async fn shutdown(&self) {
+        lock(&self.sessions).clear();
+        let slots: Vec<ProcessSlot> = lock(&self.processes)
+            .drain()
+            .map(|(_, slot)| slot)
+            .collect();
+        for slot in slots {
+            if let Some(process) = slot.get() {
+                process.shutdown(self.config.shutdown_grace).await;
+            }
+        }
+    }
+
+    /// The running process for `key`, started and initialised on first use.
+    async fn process(&self, key: ProcessKey) -> Result<Arc<AdapterProcess>> {
+        let slot = {
+            let mut processes = lock(&self.processes);
+            let dead = processes
+                .get(&key)
+                .and_then(|slot| slot.get())
+                .is_some_and(|process| !process.is_alive());
+            if dead {
+                processes.remove(&key);
+            }
+            Arc::clone(processes.entry(key.clone()).or_default())
+        };
+        let started = slot.get_or_try_init(|| self.spawn(&key)).await.cloned();
+        if started.is_err() {
+            let mut processes = lock(&self.processes);
+            if processes
+                .get(&key)
+                .is_some_and(|current| Arc::ptr_eq(current, &slot))
+            {
+                processes.remove(&key);
+            }
+        }
+        started
+    }
+
+    async fn spawn(&self, key: &ProcessKey) -> Result<Arc<AdapterProcess>> {
+        let spec = self.config.launch(key.provider);
+        let process = AdapterProcess::spawn(key.provider, spec, &key.env, self.events.clone())?;
+        let initialize = serde_json::to_value(initialize_request())?;
+        let timeout = self.config.initialize_timeout;
+        let answer =
+            tokio::time::timeout(timeout, process.request("initialize", initialize, None)).await;
+        let failure = match answer {
+            Ok(Ok(result)) => {
+                process.set_initialize_result(result);
+                return Ok(process);
+            }
+            Ok(Err(error)) => error,
+            Err(_) => AgentHostError::Provider(format!(
+                "{} adapter did not answer initialize in time",
+                key.provider.as_str()
+            )),
+        };
+        process.shutdown(self.config.shutdown_grace).await;
+        Err(failure)
+    }
+
+    fn entry(&self, session_id: &SessionId) -> Result<(Arc<AdapterProcess>, String)> {
+        let sessions = lock(&self.sessions);
+        let entry = sessions
+            .get(session_id)
+            .ok_or_else(|| AgentHostError::NotFound(format!("agent session {session_id}")))?;
+        if !entry.process.is_alive() {
+            return Err(AgentHostError::ProviderExited(format!(
+                "{} adapter for session {session_id} has exited",
+                entry.process.provider().as_str()
+            )));
+        }
+        Ok((
+            Arc::clone(&entry.process),
+            entry.provider_session_id.clone(),
+        ))
+    }
+
+    /// Answer a session's open agent requests as cancelled, per ACP, and tell
+    /// clients that the host answered them.
+    async fn settle_open_requests(&self, process: &AdapterProcess, session_id: &SessionId) {
+        for open in process.take_inbound(session_id) {
+            let answer = cancelled_answer(&open.method);
+            if let Err(error) = process.answer(&open.id, &answer).await {
+                tracing::debug!(%error, "could not settle agent request");
+            }
+            let notice = ProviderEvent::Notification {
+                session_id: session_id.clone(),
+                method: REQUEST_SETTLED_METHOD.to_owned(),
+                params: json!({
+                    "requestId": open.id,
+                    "method": open.method,
+                    "answer": outcome_json(&answer),
+                }),
+            };
+            if self.events.send(notice).await.is_err() {
+                tracing::debug!("provider event sink closed");
+            }
+        }
+    }
+
+    /// Stop a process that no longer has sessions.
+    async fn stop_if_idle(&self, process: &Arc<AdapterProcess>) {
+        if process.session_count() > 0 {
+            return;
+        }
+        let in_use = lock(&self.sessions)
+            .values()
+            .any(|entry| Arc::ptr_eq(&entry.process, process));
+        if in_use {
+            return;
+        }
+        lock(&self.processes).retain(|_, slot| {
+            !slot
+                .get()
+                .is_some_and(|running| Arc::ptr_eq(running, process))
+        });
+        process.shutdown(self.config.shutdown_grace).await;
+    }
+
+    async fn open(
+        &self,
+        process: &AdapterProcess,
+        request: &StartSession,
+        params: Map<String, Value>,
+    ) -> Result<(String, Value)> {
+        let Some(provider_session_id) = &request.resume else {
+            let register = Some((request.session_id.clone(), request.owner.clone()));
+            let result = process
+                .request("session/new", Value::Object(params), register)
+                .await?;
+            let id = result
+                .get("sessionId")
+                .and_then(Value::as_str)
+                .map(str::to_owned);
+            let id = id.ok_or_else(|| {
+                AgentHostError::Provider("session/new answer has no sessionId".into())
+            })?;
+            return Ok((id, result));
+        };
+        let method = if process.advertises("/loadSession") {
+            "session/load"
+        } else {
+            "session/resume"
+        };
+        let mut params = params;
+        params.insert(
+            "sessionId".to_owned(),
+            Value::String(provider_session_id.clone()),
+        );
+        // Routed before sending: session/load replays history before it answers.
+        process.register(
+            provider_session_id,
+            request.session_id.clone(),
+            request.owner.clone(),
+        );
+        match process.request(method, Value::Object(params), None).await {
+            Ok(result) => Ok((provider_session_id.clone(), result)),
+            Err(error) => {
+                process.unregister(provider_session_id);
+                Err(error)
+            }
+        }
+    }
+}
+
+impl ProviderRuntime for AcpProviderRuntime {
+    async fn start(&self, request: StartSession) -> Result<StartedSession> {
+        let conflict = || {
+            AgentHostError::Conflict(format!(
+                "agent session {} is already running",
+                request.session_id
+            ))
+        };
+        if lock(&self.sessions).contains_key(&request.session_id) {
+            return Err(conflict());
+        }
+        let (key, session_env) = split_account(request.provider, &request.account);
+        let process = self.process(key).await?;
+        let opened = match session_params(&request, &session_env) {
+            Ok(params) => self.open(&process, &request, params).await,
+            Err(error) => Err(error),
+        };
+        let (provider_session_id, result) = match opened {
+            Ok(opened) => opened,
+            Err(error) => {
+                self.stop_if_idle(&process).await;
+                return Err(error);
+            }
+        };
+        {
+            let mut sessions = lock(&self.sessions);
+            if !sessions.contains_key(&request.session_id) {
+                let entry = SessionEntry {
+                    process: Arc::clone(&process),
+                    provider_session_id: provider_session_id.clone(),
+                };
+                sessions.insert(request.session_id.clone(), entry);
+                return Ok(StartedSession {
+                    provider_session_id,
+                    result,
+                });
+            }
+        }
+        process.unregister(&provider_session_id);
+        Err(conflict())
+    }
+
+    async fn request(&self, session_id: &SessionId, method: &str, params: Value) -> Result<Value> {
+        let (process, provider_session_id) = self.entry(session_id)?;
+        process
+            .request(
+                method,
+                rpc::with_session_id(params, &provider_session_id),
+                None,
+            )
+            .await
+    }
+
+    async fn notify(&self, session_id: &SessionId, method: &str, params: Value) -> Result<()> {
+        let (process, provider_session_id) = self.entry(session_id)?;
+        process
+            .notify(method, &rpc::with_session_id(params, &provider_session_id))
+            .await?;
+        if method == "session/cancel" {
+            self.settle_open_requests(&process, session_id).await;
+        }
+        Ok(())
+    }
+
+    async fn respond(
+        &self,
+        session_id: &SessionId,
+        request_id: Value,
+        outcome: std::result::Result<Value, Value>,
+    ) -> Result<()> {
+        let (process, _) = self.entry(session_id)?;
+        process.respond(session_id, &request_id, &outcome).await
+    }
+
+    async fn close(&self, session_id: &SessionId) -> Result<()> {
+        let entry = lock(&self.sessions)
+            .remove(session_id)
+            .ok_or_else(|| AgentHostError::NotFound(format!("agent session {session_id}")))?;
+        let process = entry.process;
+        if process.is_alive() {
+            self.settle_open_requests(&process, session_id).await;
+            if process.advertises("/sessionCapabilities/close") {
+                let params = json!({ "sessionId": entry.provider_session_id });
+                let closing = process.request("session/close", params, None);
+                match tokio::time::timeout(self.config.shutdown_grace, closing).await {
+                    Ok(Ok(_)) => {}
+                    Ok(Err(error)) => tracing::debug!(%error, "adapter session/close failed"),
+                    Err(_) => tracing::debug!("adapter session/close timed out"),
+                }
+            }
+        }
+        process.unregister(&entry.provider_session_id);
+        self.stop_if_idle(&process).await;
+        Ok(())
+    }
+}
+
+/// The host's `initialize`: ACP v1, questions by form and URL, no file system
+/// or terminal (the agents use their own).
+fn initialize_request() -> InitializeRequest {
+    let elicitation = ElicitationCapabilities::new()
+        .form(ElicitationFormCapabilities::new())
+        .url(ElicitationUrlCapabilities::new());
+    InitializeRequest::new(ProtocolVersion::V1)
+        .client_capabilities(ClientCapabilities::new().elicitation(elicitation))
+        .client_info(Implementation::new(
+            "labby-agent-host",
+            env!("CARGO_PKG_VERSION"),
+        ))
+}
+
+/// Split an account's launch into the process key and the per-session env.
+fn split_account(
+    provider: ProviderKind,
+    account: &AccountLaunch,
+) -> (ProcessKey, BTreeMap<String, String>) {
+    let mut env = Vec::new();
+    let mut session_env = BTreeMap::new();
+    for (name, value) in &account.env {
+        let per_session =
+            provider == ProviderKind::Claude && CLAUDE_SESSION_ENV.contains(&name.as_str());
+        if per_session {
+            session_env.insert(name.clone(), value.expose().to_owned());
+        } else {
+            env.push((name.clone(), value.expose().to_owned()));
+        }
+    }
+    let account = (provider == ProviderKind::Codex).then(|| account.account_id.clone());
+    (
+        ProcessKey {
+            provider,
+            account,
+            env,
+        },
+        session_env,
+    )
+}
+
+/// `session/new`, `session/load` and `session/resume` params without the id.
+fn session_params(
+    request: &StartSession,
+    session_env: &BTreeMap<String, String>,
+) -> Result<Map<String, Value>> {
+    let mut params = Map::new();
+    params.insert(
+        "cwd".to_owned(),
+        Value::String(request.cwd.to_string_lossy().into_owned()),
+    );
+    let servers: Vec<McpServer> = request.mcp_servers.iter().map(mcp_server).collect();
+    params.insert("mcpServers".to_owned(), serde_json::to_value(servers)?);
+    if !session_env.is_empty() {
+        let meta = json!({ "claudeCode": { "options": { "env": session_env } } });
+        params.insert("_meta".to_owned(), meta);
+    }
+    Ok(params)
+}
+
+fn mcp_server(endpoint: &McpEndpoint) -> McpServer {
+    let auth = HttpHeader::new(
+        "Authorization",
+        format!("Bearer {}", endpoint.bearer.expose()),
+    );
+    McpServer::Http(
+        McpServerHttp::new(endpoint.name.clone(), endpoint.url.clone()).headers(vec![auth]),
+    )
+}
+
+/// ACP's answer for an agent request the host settles on cancel or close.
+fn cancelled_answer(method: &str) -> std::result::Result<Value, Value> {
+    match method {
+        "session/request_permission" => Ok(json!({ "outcome": { "outcome": "cancelled" } })),
+        "elicitation/create" => Ok(json!({ "action": "cancel" })),
+        _ => Err(rpc::error_object(-32800, "request cancelled")),
+    }
+}
+
+fn outcome_json(outcome: &std::result::Result<Value, Value>) -> Value {
+    match outcome {
+        Ok(result) => json!({ "result": result }),
+        Err(error) => json!({ "error": error }),
+    }
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+#[cfg(test)]
+mod tests;

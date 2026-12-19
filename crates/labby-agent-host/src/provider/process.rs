@@ -1,0 +1,724 @@
+//! One adapter process and its JSON-RPC connection.
+//!
+//! A process reads its stdout line by line and forwards every message: answers
+//! go to the host request that waits for them, and agent requests and
+//! notifications go to the [`ProviderEventSink`] as [`ProviderEvent`]s, routed
+//! by the adapter `sessionId` they carry. Nothing is dropped: messages without
+//! a known session, non-JSON lines and stderr are still forwarded where that
+//! cannot leak across owners, and logged otherwise.
+
+use std::collections::{BTreeMap, HashMap};
+use std::path::PathBuf;
+use std::process::Stdio;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
+
+use serde_json::{Value, json};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::process::{Child, ChildStdin, Command};
+use tokio::sync::oneshot;
+
+use super::redact::{redact_line, redact_value};
+use super::rpc::{self, Incoming};
+use crate::{
+    AgentHostError, OwnerId, ProviderEvent, ProviderEventSink, ProviderKind, Result, SessionId,
+};
+
+/// Notification method for a redacted adapter stderr line.
+pub const STDERR_METHOD: &str = "_labby/provider_stderr";
+/// Notification method for a stdout line that is not JSON-RPC.
+pub const OUTPUT_METHOD: &str = "_labby/provider_output";
+/// Notification method for an answer to a request the host never sent.
+pub const STRAY_RESPONSE_METHOD: &str = "_labby/stray_response";
+/// Notification method telling clients the host answered an agent request
+/// itself, as ACP requires on cancel and close.
+pub const REQUEST_SETTLED_METHOD: &str = "_labby/request_settled";
+
+/// How to start an adapter.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LaunchSpec {
+    /// Program name or path.
+    pub command: String,
+    /// Arguments, passed as given.
+    pub args: Vec<String>,
+    /// Extra environment for the adapter, on top of the allowlist.
+    pub env: BTreeMap<String, String>,
+}
+
+impl LaunchSpec {
+    /// A spec with no arguments or extra environment.
+    #[must_use]
+    pub fn new(command: impl Into<String>) -> Self {
+        Self {
+            command: command.into(),
+            args: Vec::new(),
+            env: BTreeMap::new(),
+        }
+    }
+}
+
+/// Environment variables inherited from Labby's own process. Everything
+/// else reaches an adapter only through its [`LaunchSpec`] or account.
+const INHERITED_ENV: &[&str] = &[
+    "PATH",
+    "HOME",
+    "TMPDIR",
+    "TEMP",
+    "TMP",
+    "LANG",
+    "LC_ALL",
+    "TERM",
+    "USER",
+    "USERNAME",
+    "SHELL",
+    "SystemRoot",
+    "SYSTEMROOT",
+    "ComSpec",
+    "COMSPEC",
+    "PATHEXT",
+];
+
+/// The allowlisted part of an environment, sorted and deduplicated.
+pub(super) fn inherited_env<I>(vars: I) -> Vec<(String, String)>
+where
+    I: IntoIterator<Item = (String, String)>,
+{
+    let mut env: Vec<(String, String)> = vars
+        .into_iter()
+        .filter(|(key, _)| INHERITED_ENV.contains(&key.as_str()))
+        .collect();
+    env.sort();
+    env.dedup_by(|left, right| left.0 == right.0);
+    env
+}
+
+type Pending = HashMap<u64, PendingRequest>;
+
+struct PendingRequest {
+    reply: oneshot::Sender<std::result::Result<Value, Value>>,
+    /// For `session/new`: the host session to route the answer's `sessionId` to,
+    /// registered before the next line is read so no update can miss it.
+    register: Option<(SessionId, OwnerId)>,
+}
+
+/// Where an adapter session's messages go.
+#[derive(Debug, Clone)]
+struct Route {
+    session_id: SessionId,
+    owner: OwnerId,
+}
+
+/// An agent-to-client request still waiting for the host's answer.
+#[derive(Debug, Clone)]
+pub(super) struct InboundRequest {
+    pub(super) session_id: SessionId,
+    pub(super) id: Value,
+    pub(super) method: String,
+}
+
+#[derive(Default)]
+struct Routing {
+    /// Adapter session id to host session.
+    routes: HashMap<String, Route>,
+    /// Open agent requests, keyed by [`rpc::request_key`].
+    inbound: HashMap<String, InboundRequest>,
+}
+
+/// A running adapter.
+pub(super) struct AdapterProcess {
+    provider: ProviderKind,
+    pid: Option<u32>,
+    stdin: tokio::sync::Mutex<Option<ChildStdin>>,
+    child: tokio::sync::Mutex<Option<Child>>,
+    next_id: AtomicU64,
+    pending: Arc<Mutex<Pending>>,
+    routing: Arc<Mutex<Routing>>,
+    alive: Arc<AtomicBool>,
+    initialize: Mutex<Option<Value>>,
+}
+
+impl AdapterProcess {
+    /// Spawn an adapter with `env` on top of the allowlist and the spec's own.
+    pub(super) fn spawn(
+        provider: ProviderKind,
+        spec: &LaunchSpec,
+        env: &[(String, String)],
+        events: ProviderEventSink,
+    ) -> Result<Arc<Self>> {
+        let mut command = Command::new(&spec.command);
+        command
+            .args(&spec.args)
+            .env_clear()
+            .envs(inherited_env(std::env::vars()))
+            .envs(&spec.env)
+            .envs(env.iter().map(|(key, value)| (key, value)))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true);
+        #[cfg(unix)]
+        command.process_group(0);
+        let mut child = command.spawn().map_err(|error| {
+            AgentHostError::Provider(format!(
+                "could not start {} adapter `{}`: {error}",
+                provider.as_str(),
+                spec.command
+            ))
+        })?;
+        let stdout = child
+            .stdout
+            .take()
+            .ok_or_else(|| AgentHostError::Provider("adapter stdout missing".into()))?;
+        let stderr = child
+            .stderr
+            .take()
+            .ok_or_else(|| AgentHostError::Provider("adapter stderr missing".into()))?;
+        let process = Arc::new(Self {
+            provider,
+            pid: child.id(),
+            stdin: tokio::sync::Mutex::new(child.stdin.take()),
+            child: tokio::sync::Mutex::new(Some(child)),
+            next_id: AtomicU64::new(1),
+            pending: Arc::default(),
+            routing: Arc::default(),
+            alive: Arc::new(AtomicBool::new(true)),
+            initialize: Mutex::new(None),
+        });
+        tokio::spawn(read_stderr(
+            stderr,
+            Arc::clone(&process.routing),
+            events.clone(),
+        ));
+        tokio::spawn(read_stdout(stdout, Arc::clone(&process), events));
+        Ok(process)
+    }
+
+    pub(super) fn provider(&self) -> ProviderKind {
+        self.provider
+    }
+
+    pub(super) fn is_alive(&self) -> bool {
+        self.alive.load(Ordering::Acquire)
+    }
+
+    /// The adapter's `initialize` result, once it has answered.
+    pub(super) fn initialize_result(&self) -> Option<Value> {
+        lock(&self.initialize).clone()
+    }
+
+    pub(super) fn set_initialize_result(&self, result: Value) {
+        *lock(&self.initialize) = Some(result);
+    }
+
+    /// Whether `initialize` advertised a capability, by JSON pointer under
+    /// `agentCapabilities` (for example `/loadSession`).
+    pub(super) fn advertises(&self, pointer: &str) -> bool {
+        lock(&self.initialize)
+            .as_ref()
+            .and_then(|init| init.pointer(&format!("/agentCapabilities{pointer}")))
+            .is_some_and(|value| !matches!(value, Value::Null | Value::Bool(false)))
+    }
+
+    /// Send a request and wait for its answer. `register` routes the answer's
+    /// `sessionId` to a host session (for `session/new`).
+    pub(super) async fn request(
+        &self,
+        method: &str,
+        params: Value,
+        register: Option<(SessionId, OwnerId)>,
+    ) -> Result<Value> {
+        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        let (reply, answer) = oneshot::channel();
+        lock(&self.pending).insert(id, PendingRequest { reply, register });
+        if !self.is_alive() {
+            lock(&self.pending).remove(&id);
+            return Err(AgentHostError::ProviderExited(format!(
+                "{} adapter has exited",
+                self.provider.as_str()
+            )));
+        }
+        if let Err(error) = self.write(rpc::request_line(id, method, &params)).await {
+            lock(&self.pending).remove(&id);
+            return Err(error);
+        }
+        match answer.await {
+            Ok(Ok(result)) => Ok(result),
+            Ok(Err(mut error)) => {
+                redact_value(&mut error);
+                Err(AgentHostError::Provider(error.to_string()))
+            }
+            Err(_) => Err(AgentHostError::ProviderExited(format!(
+                "{} adapter exited before answering {method}",
+                self.provider.as_str()
+            ))),
+        }
+    }
+
+    pub(super) async fn notify(&self, method: &str, params: &Value) -> Result<()> {
+        self.write(rpc::notification_line(method, params)).await
+    }
+
+    /// Answer an agent request. Fails with `NotFound` unless it is open and
+    /// belongs to `session_id`.
+    pub(super) async fn respond(
+        &self,
+        session_id: &SessionId,
+        id: &Value,
+        outcome: &std::result::Result<Value, Value>,
+    ) -> Result<()> {
+        let key = rpc::request_key(id);
+        {
+            let mut routing = lock(&self.routing);
+            match routing.inbound.get(&key) {
+                Some(open) if &open.session_id == session_id => {
+                    routing.inbound.remove(&key);
+                }
+                _ => {
+                    return Err(AgentHostError::NotFound(format!(
+                        "open agent request {key}"
+                    )));
+                }
+            }
+        }
+        self.answer(id, outcome).await
+    }
+
+    /// Write an answer to an agent request already taken from the open set.
+    pub(super) async fn answer(
+        &self,
+        id: &Value,
+        outcome: &std::result::Result<Value, Value>,
+    ) -> Result<()> {
+        self.write(rpc::response_line(id, outcome)).await
+    }
+
+    /// Take the open agent requests of one session, for the host to settle.
+    pub(super) fn take_inbound(&self, session_id: &SessionId) -> Vec<InboundRequest> {
+        let mut routing = lock(&self.routing);
+        let keys: Vec<String> = routing
+            .inbound
+            .iter()
+            .filter(|(_, open)| &open.session_id == session_id)
+            .map(|(key, _)| key.clone())
+            .collect();
+        keys.into_iter()
+            .filter_map(|key| routing.inbound.remove(&key))
+            .collect()
+    }
+
+    /// Route an adapter session id to a host session.
+    pub(super) fn register(
+        &self,
+        provider_session_id: &str,
+        session_id: SessionId,
+        owner: OwnerId,
+    ) {
+        lock(&self.routing)
+            .routes
+            .insert(provider_session_id.to_owned(), Route { session_id, owner });
+    }
+
+    pub(super) fn unregister(&self, provider_session_id: &str) {
+        lock(&self.routing).routes.remove(provider_session_id);
+    }
+
+    pub(super) fn session_count(&self) -> usize {
+        lock(&self.routing).routes.len()
+    }
+
+    async fn write(&self, mut line: String) -> Result<()> {
+        line.push('\n');
+        let mut stdin = self.stdin.lock().await;
+        let Some(pipe) = stdin.as_mut() else {
+            return Err(AgentHostError::ProviderExited(format!(
+                "{} adapter is stopped",
+                self.provider.as_str()
+            )));
+        };
+        let written = async {
+            pipe.write_all(line.as_bytes()).await?;
+            pipe.flush().await
+        }
+        .await;
+        written.map_err(|error| {
+            AgentHostError::ProviderExited(format!(
+                "{} adapter stdin closed: {error}",
+                self.provider.as_str()
+            ))
+        })
+    }
+
+    /// Close stdin, give the adapter `grace` to exit, then kill its process
+    /// group (Unix) or the process itself.
+    pub(super) async fn shutdown(&self, grace: Duration) {
+        drop(self.stdin.lock().await.take());
+        let mut guard = self.child.lock().await;
+        let Some(child) = guard.as_mut() else {
+            return;
+        };
+        if tokio::time::timeout(grace, child.wait()).await.is_err() {
+            self.signal_group("-TERM").await;
+            if tokio::time::timeout(grace, child.wait()).await.is_err() {
+                self.signal_group("-KILL").await;
+                if let Err(error) = child.start_kill() {
+                    tracing::debug!(%error, "adapter kill failed");
+                }
+                let _status = child.wait().await;
+            }
+        }
+        guard.take();
+    }
+
+    /// Signal the whole process group, so tools the agent started go too.
+    /// Uses the system `kill` because this crate keeps no libc binding.
+    #[cfg(unix)]
+    async fn signal_group(&self, signal: &str) {
+        let Some(pid) = self.pid else { return };
+        let result = Command::new("kill")
+            .args([signal, "--", &format!("-{pid}")])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .await;
+        if let Err(error) = result {
+            tracing::debug!(%error, signal, "adapter process group signal failed");
+        }
+    }
+
+    #[cfg(not(unix))]
+    async fn signal_group(&self, _signal: &str) {
+        if let Some(child) = self.child.lock().await.as_mut() {
+            let _ignored = child.start_kill();
+        }
+    }
+}
+
+/// The host sessions a message without a known `sessionId` may go to: every
+/// session on the process when they all share one owner, else none.
+fn single_owner_targets(routing: &Routing) -> Vec<SessionId> {
+    let mut owners = routing.routes.values().map(|route| &route.owner);
+    let Some(first) = owners.next() else {
+        return Vec::new();
+    };
+    if owners.all(|owner| owner == first) {
+        let mut targets: Vec<SessionId> = routing
+            .routes
+            .values()
+            .map(|route| route.session_id.clone())
+            .collect();
+        targets.sort();
+        targets
+    } else {
+        Vec::new()
+    }
+}
+
+fn targets_for(routing: &Routing, params: &Value) -> Vec<SessionId> {
+    match rpc::session_id_of(params).and_then(|id| routing.routes.get(id)) {
+        Some(route) => vec![route.session_id.clone()],
+        None => single_owner_targets(routing),
+    }
+}
+
+async fn read_stdout(
+    stdout: tokio::process::ChildStdout,
+    process: Arc<AdapterProcess>,
+    events: ProviderEventSink,
+) {
+    let provider = process.provider.as_str();
+    let mut lines = BufReader::new(stdout).lines();
+    loop {
+        let line = match lines.next_line().await {
+            Ok(Some(line)) => line,
+            Ok(None) => break,
+            Err(error) => {
+                tracing::warn!(provider, %error, "adapter stdout read failed");
+                break;
+            }
+        };
+        if line.trim().is_empty() {
+            continue;
+        }
+        match rpc::classify(&line) {
+            Incoming::Response { id, outcome } => {
+                let Some(pending) = lock(&process.pending).remove(&id) else {
+                    let notice = json!({ "id": id, "outcome": match &outcome { Ok(result) => json!({ "result": result }), Err(error) => json!({ "error": error }) } });
+                    broadcast(&process.routing, &events, STRAY_RESPONSE_METHOD, notice).await;
+                    continue;
+                };
+                if let (Some((session_id, owner)), Ok(result)) = (&pending.register, &outcome)
+                    && let Some(provider_session_id) =
+                        result.get("sessionId").and_then(Value::as_str)
+                {
+                    process.register(provider_session_id, session_id.clone(), owner.clone());
+                }
+                let _receiver_gone = pending.reply.send(outcome);
+            }
+            Incoming::StrayResponse(notice) => {
+                broadcast(&process.routing, &events, STRAY_RESPONSE_METHOD, notice).await
+            }
+            Incoming::Request { id, method, params } => {
+                let target = {
+                    let mut routing = lock(&process.routing);
+                    let target = targets_for(&routing, &params).into_iter().next();
+                    if let Some(session_id) = &target {
+                        routing.inbound.insert(
+                            rpc::request_key(&id),
+                            InboundRequest {
+                                session_id: session_id.clone(),
+                                id: id.clone(),
+                                method: method.clone(),
+                            },
+                        );
+                    }
+                    target
+                };
+                match target {
+                    Some(session_id) => {
+                        send(
+                            &events,
+                            ProviderEvent::Request {
+                                session_id,
+                                request_id: id,
+                                method,
+                                params,
+                            },
+                        )
+                        .await
+                    }
+                    None => {
+                        tracing::warn!(
+                            provider,
+                            method,
+                            "agent request for an unknown session refused"
+                        );
+                        let answer = rpc::response_line(
+                            &id,
+                            &Err(rpc::error_object(-32602, "unknown session")),
+                        );
+                        if let Err(error) = process.write(answer).await {
+                            tracing::debug!(%error, "could not refuse agent request");
+                        }
+                    }
+                }
+            }
+            Incoming::Notification { method, params } => {
+                let targets = targets_for(&lock(&process.routing), &params);
+                if targets.is_empty() {
+                    tracing::warn!(
+                        provider,
+                        method,
+                        "adapter notification for an unknown session"
+                    );
+                }
+                for session_id in targets {
+                    send(
+                        &events,
+                        ProviderEvent::Notification {
+                            session_id,
+                            method: method.clone(),
+                            params: params.clone(),
+                        },
+                    )
+                    .await;
+                }
+            }
+            Incoming::Invalid(text) => {
+                let (line, truncated) = redact_line(&text);
+                broadcast(
+                    &process.routing,
+                    &events,
+                    OUTPUT_METHOD,
+                    json!({ "line": line, "truncated": truncated }),
+                )
+                .await;
+            }
+        }
+    }
+    process.alive.store(false, Ordering::Release);
+    // Fail every waiting host request; dropping the senders does that.
+    lock(&process.pending).clear();
+    let reason = exit_reason(&process).await;
+    let sessions: Vec<SessionId> = {
+        let mut routing = lock(&process.routing);
+        routing.inbound.clear();
+        routing
+            .routes
+            .drain()
+            .map(|(_, route)| route.session_id)
+            .collect()
+    };
+    for session_id in sessions {
+        send(
+            &events,
+            ProviderEvent::Exited {
+                session_id,
+                reason: reason.clone(),
+            },
+        )
+        .await;
+    }
+}
+
+async fn exit_reason(process: &AdapterProcess) -> String {
+    let mut guard = process.child.lock().await;
+    let Some(child) = guard.as_mut() else {
+        return format!("{} adapter stopped", process.provider.as_str());
+    };
+    match tokio::time::timeout(Duration::from_secs(2), child.wait()).await {
+        Ok(Ok(status)) => format!("{} adapter exited: {status}", process.provider.as_str()),
+        Ok(Err(error)) => format!(
+            "{} adapter exit unknown: {error}",
+            process.provider.as_str()
+        ),
+        Err(_) => format!("{} adapter closed its output", process.provider.as_str()),
+    }
+}
+
+async fn read_stderr(
+    stderr: tokio::process::ChildStderr,
+    routing: Arc<Mutex<Routing>>,
+    events: ProviderEventSink,
+) {
+    let mut lines = BufReader::new(stderr).lines();
+    while let Ok(Some(text)) = lines.next_line().await {
+        if text.trim().is_empty() {
+            continue;
+        }
+        let (line, truncated) = redact_line(&text);
+        broadcast(
+            &routing,
+            &events,
+            STDERR_METHOD,
+            json!({ "line": line, "truncated": truncated }),
+        )
+        .await;
+    }
+}
+
+/// Send a process-level notice to the sessions that may see it, or log it.
+async fn broadcast(
+    routing: &Mutex<Routing>,
+    events: &ProviderEventSink,
+    method: &str,
+    params: Value,
+) {
+    let targets = single_owner_targets(&lock(routing));
+    if targets.is_empty() {
+        tracing::info!(method, %params, "adapter notice with no session to receive it");
+    }
+    for session_id in targets {
+        send(
+            events,
+            ProviderEvent::Notification {
+                session_id,
+                method: method.to_owned(),
+                params: params.clone(),
+            },
+        )
+        .await;
+    }
+}
+
+async fn send(events: &ProviderEventSink, event: ProviderEvent) {
+    if events.send(event).await.is_err() {
+        tracing::debug!("provider event sink closed");
+    }
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Where a provider's command was found, for health checks.
+pub(super) fn find_command(command: &str) -> Option<PathBuf> {
+    let path = std::path::Path::new(command);
+    if path.components().count() > 1 {
+        return path.is_file().then(|| path.to_path_buf());
+    }
+    let extensions: Vec<String> = if cfg!(windows) {
+        std::env::var("PATHEXT")
+            .unwrap_or_else(|_| ".EXE;.CMD;.BAT".into())
+            .split(';')
+            .map(str::to_owned)
+            .collect()
+    } else {
+        vec![String::new()]
+    };
+    std::env::split_paths(&std::env::var_os("PATH")?).find_map(|dir| {
+        extensions
+            .iter()
+            .map(|ext| dir.join(format!("{command}{ext}")))
+            .find(|candidate| candidate.is_file())
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_allowlisted_env_is_inherited() {
+        let env = inherited_env([
+            ("PATH".to_owned(), "/bin".to_owned()),
+            ("ANTHROPIC_API_KEY".to_owned(), "not-real".to_owned()),
+            ("HOME".to_owned(), "/h".to_owned()),
+            ("PATH".to_owned(), "/other".to_owned()),
+        ]);
+        assert_eq!(
+            env,
+            vec![
+                ("HOME".to_owned(), "/h".to_owned()),
+                ("PATH".to_owned(), "/bin".to_owned())
+            ]
+        );
+    }
+
+    #[test]
+    fn unknown_session_messages_go_only_to_a_single_owner() {
+        let mut routing = Routing::default();
+        assert_eq!(single_owner_targets(&routing), Vec::<SessionId>::new());
+        routing.routes.insert(
+            "a".into(),
+            Route {
+                session_id: SessionId::new("h1"),
+                owner: OwnerId::new("jake"),
+            },
+        );
+        routing.routes.insert(
+            "b".into(),
+            Route {
+                session_id: SessionId::new("h2"),
+                owner: OwnerId::new("jake"),
+            },
+        );
+        assert_eq!(
+            targets_for(&routing, &json!({ "sessionId": "a" })),
+            vec![SessionId::new("h1")]
+        );
+        assert_eq!(targets_for(&routing, &json!({})).len(), 2);
+        routing.routes.insert(
+            "c".into(),
+            Route {
+                session_id: SessionId::new("h3"),
+                owner: OwnerId::new("eli"),
+            },
+        );
+        assert_eq!(
+            targets_for(&routing, &json!({ "sessionId": "zzz" })),
+            Vec::<SessionId>::new()
+        );
+        assert_eq!(
+            targets_for(&routing, &json!({ "sessionId": "c" })),
+            vec![SessionId::new("h3")]
+        );
+    }
+
+    #[test]
+    fn finds_commands_on_path() {
+        #[cfg(unix)]
+        assert!(find_command("sh").is_some());
+        assert!(find_command("labby-no-such-adapter-binary").is_none());
+    }
+}
