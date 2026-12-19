@@ -54,6 +54,9 @@ pub(crate) async fn notify_events_list_changed_peers(
     peers: &super::peers::PeerRegistry,
     upstream: Option<&str>,
 ) {
+    // Journal first, so a listener acknowledged but not yet registered
+    // catches up when it registers.
+    peers.record_events_list_change(upstream);
     let deliveries = peers
         .read()
         .await
@@ -100,6 +103,30 @@ pub(crate) async fn notify_events_list_changed_peers(
         .write()
         .await
         .retain(|registered| !failed.contains(&registered.registration_id));
+}
+
+/// Send a newly registered listener the Events list change it may have missed
+/// between rmcp's acknowledgement and its registration.
+pub(crate) async fn catch_up_events_list_change(
+    peers: &super::peers::PeerRegistry,
+    registered: &super::peers::RegisteredPeer,
+) {
+    if !registered.target.wants_events_list_changed()
+        || !peers.recent_events_list_change_for(registered)
+    {
+        return;
+    }
+    let timeout = crate::config::resolved_catalog_notification_timeout();
+    let delivered = tokio::time::timeout(timeout, registered.target.notify_events_list_changed())
+        .await
+        .is_ok_and(|result| result.is_ok());
+    if !delivered {
+        registered.target.cancel_subscription();
+        peers
+            .write()
+            .await
+            .retain(|peer| peer.registration_id != registered.registration_id);
+    }
 }
 
 /// Pushes `notifications/events/*` on the `events/stream` request's own
@@ -505,7 +532,7 @@ mod tests {
             "a route without Events must not accept eventsListChanged: {acknowledged}"
         );
 
-        let mut stream = listen(with_events).await;
+        let mut stream = listen(with_events.clone()).await;
         let acknowledged =
             read_until(&mut stream, "notifications/subscriptions/acknowledged").await;
         assert!(
@@ -541,6 +568,16 @@ mod tests {
         assert!(
             reloaded.contains("notifications/events/list_changed"),
             "a pool swap reaches the opted-in stream: {reloaded}"
+        );
+
+        // A listener that registers just after a change, in the gap between
+        // its acknowledgement and its registration, still hears about it.
+        let mut late = listen(with_events).await;
+        let caught_up = read_until(&mut late, "notifications/events/list_changed").await;
+        assert!(
+            caught_up.contains("notifications/subscriptions/acknowledged")
+                && caught_up.contains("notifications/events/list_changed"),
+            "a just-registered listener catches up on a recent change: {caught_up}"
         );
     }
 }

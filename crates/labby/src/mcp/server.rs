@@ -1147,6 +1147,8 @@ impl ServerHandler for LabMcpServer {
             .await;
         crate::mcp::catalog_notifications::catch_up_tool_contract(&self.peers, registration_id)
             .await;
+        #[cfg(feature = "gateway")]
+        super::agent_events::catch_up_events_list_change(&self.peers, &registered).await;
 
         context.cancelled().await;
 

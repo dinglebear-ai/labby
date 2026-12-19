@@ -341,6 +341,9 @@ struct RecentResourceUpdate {
 pub struct PeerRegistryState {
     peers: RwLock<Vec<RegisteredPeer>>,
     recent_resource_updates: Mutex<VecDeque<RecentResourceUpdate>>,
+    /// The last Events list change and the upstream it named (`None` for a
+    /// whole-pool swap), for the same ack-to-registration gap.
+    recent_events_list_change: std::sync::Mutex<Option<(Instant, Option<String>)>>,
 }
 
 impl Deref for PeerRegistryState {
@@ -352,6 +355,31 @@ impl Deref for PeerRegistryState {
 }
 
 impl PeerRegistryState {
+    /// Journal an Events list change before it is fanned out.
+    pub(crate) fn record_events_list_change(&self, upstream: Option<&str>) {
+        *self
+            .recent_events_list_change
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) =
+            Some((Instant::now(), upstream.map(str::to_owned)));
+    }
+
+    /// Whether `registered` may have missed an Events list change in the
+    /// replay window, because it registered after the change was fanned out.
+    pub(crate) fn recent_events_list_change_for(&self, registered: &RegisteredPeer) -> bool {
+        let recent = self
+            .recent_events_list_change
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        recent.is_some_and(|(observed_at, upstream)| {
+            Instant::now().saturating_duration_since(observed_at) <= RESOURCE_UPDATE_REPLAY_WINDOW
+                && upstream.as_deref().is_none_or(|upstream| {
+                    registered.contract.route_scope.allows_upstream(upstream)
+                })
+        })
+    }
+
     pub(crate) async fn record_resource_update(&self, upstream: &str, uri: &str) {
         let now = Instant::now();
         let mut updates = self.recent_resource_updates.lock().await;
