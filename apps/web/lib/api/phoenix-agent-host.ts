@@ -1,0 +1,346 @@
+// Phoenix as an Agent Host Protocol client of Labby's agent host
+// (`/v1/agent-host`). Microsoft's client does the protocol: the handshake,
+// subscriptions, the reducers that apply each action and dispatch. This file
+// only keeps one connection, mirrors the root, session and chat channels, and
+// answers the same calls `phoenixApi` does so Phoenix's screens stay as they are.
+import { SUPPORTED_PROTOCOL_VERSIONS, chatReducer, type ActionEnvelope, type ChatAction, type ChatState, type Snapshot, type StateAction } from '@microsoft/agent-host-protocol'
+import { AhpClient, AhpStateMirror, type SubscriptionEvent } from '@microsoft/agent-host-protocol/client'
+import { WebSocketTransport } from '@microsoft/agent-host-protocol/ws'
+import { phoenixApi, type PhoenixAttachment, type PhoenixDiagnostics, type PhoenixModel, type PhoenixReview, type PhoenixSession, type PhoenixSessionList, type PhoenixSessionSummary, type PhoenixStatus, type PhoenixTurnControl } from './phoenix-client.ts'
+import { projectAgentHostChat, type AgentHostChat, type PhoenixPendingApproval } from './phoenix-agent-host-projection.ts'
+
+const ROOT = 'ahp-root://'
+// SessionStatus is a bit set; this is its in-progress bit.
+const IN_PROGRESS = 8
+
+/** What the agent host connection needs from Microsoft's client; tests pass a stand-in. */
+export type AgentHostClient = Pick<AhpClient, 'initialize' | 'subscribe' | 'dispatch' | 'request' | 'shutdown' | 'connectionState'>
+export type AgentHostOpener = () => Promise<AgentHostClient>
+
+function socketUrl(): string {
+  const url = new URL('/v1/agent-host', window.location.href)
+  url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:'
+  return url.toString()
+}
+
+async function openBrowserClient(): Promise<AgentHostClient> {
+  const transport = await WebSocketTransport.connect(socketUrl())
+  const client = new AhpClient(transport)
+  client.connect()
+  return client
+}
+
+function uuid(): string {
+  return globalThis.crypto.randomUUID()
+}
+
+function decodeBase64Text(dataUrl: string): string {
+  const encoded = dataUrl.split(',', 2)[1] ?? ''
+  const bytes = Uint8Array.from(atob(encoded), (char) => char.charCodeAt(0))
+  return new TextDecoder().decode(bytes)
+}
+
+/** Phoenix attachments as AHP message attachments the host turns into ACP prompt blocks. */
+export function agentHostAttachments(attachments: PhoenixAttachment[]) {
+  return attachments.map((attachment) => {
+    if (attachment.type === 'text') {
+      return { type: 'simple', label: attachment.name, modelRepresentation: `File ${attachment.name}:\n${decodeBase64Text(attachment.url)}` }
+    }
+    const [header = '', data = ''] = attachment.url.split(',', 2)
+    const contentType = header.slice('data:'.length).split(';', 1)[0] || 'application/octet-stream'
+    return { type: 'embeddedResource', label: attachment.name, data, contentType }
+  })
+}
+
+function userMessage(text: string, attachments: PhoenixAttachment[]) {
+  const items = agentHostAttachments(attachments)
+  return { text, origin: { kind: 'user' }, ...(items.length ? { attachments: items } : {}) }
+}
+
+export class PhoenixAgentHost {
+  private client?: AgentHostClient
+  private opening?: Promise<AgentHostClient>
+  private mirror = new AhpStateMirror()
+  private readonly chats = new Map<string, ChatState>()
+  private readonly subscribed = new Set<string>()
+  private readonly listeners = new Set<() => void>()
+  private readonly rejected = new Map<string, string>()
+  private failure?: Error
+
+  constructor(private readonly open: AgentHostOpener = openBrowserClient) {}
+
+  /** Notified after every applied snapshot or action. */
+  onChange(listener: () => void): () => void {
+    this.listeners.add(listener)
+    return () => { this.listeners.delete(listener) }
+  }
+
+  private changed() {
+    for (const listener of this.listeners) listener()
+  }
+
+  private async connection(): Promise<AgentHostClient> {
+    if (this.client?.connectionState.status === 'connected') return this.client
+    this.opening ??= this.connect().finally(() => { this.opening = undefined })
+    return this.opening
+  }
+
+  // A dropped socket is replaced on the next call, and every channel Phoenix
+  // had open is subscribed again; the fresh snapshots replace the old state.
+  private async connect(): Promise<AgentHostClient> {
+    const client = await this.open()
+    this.mirror = new AhpStateMirror()
+    this.chats.clear()
+    const channels = [ROOT, ...[...this.subscribed].filter((uri) => uri !== ROOT)]
+    this.subscribed.clear()
+    this.failure = undefined
+    const result = await client.initialize({ clientId: uuid(), protocolVersions: SUPPORTED_PROTOCOL_VERSIONS, initialSubscriptions: [ROOT] })
+    for (const snapshot of result.snapshots ?? []) this.applySnapshot(snapshot)
+    this.subscribed.add(ROOT)
+    this.client = client
+    for (const uri of channels.slice(1)) await this.subscribe(uri).catch(() => undefined)
+    return client
+  }
+
+  private applySnapshot(snapshot: Snapshot) {
+    if (snapshot.resource.startsWith('ahp-chat:')) this.chats.set(snapshot.resource, snapshot.state as ChatState)
+    else this.mirror.applySnapshot(snapshot)
+    this.changed()
+  }
+
+  private applyAction(envelope: ActionEnvelope) {
+    const action = envelope.action as StateAction & { turnId?: string }
+    if (envelope.rejectionReason) {
+      if (action.turnId) this.rejected.set(action.turnId, envelope.rejectionReason)
+      this.changed()
+      return
+    }
+    if (envelope.channel.startsWith('ahp-chat:')) {
+      const current = this.chats.get(envelope.channel)
+      if (current) this.chats.set(envelope.channel, chatReducer(current, action as ChatAction))
+    } else {
+      this.mirror.apply(envelope)
+    }
+    this.changed()
+  }
+
+  private async pump(events: AsyncIterable<SubscriptionEvent>) {
+    try {
+      for await (const event of events) if (event.type === 'action') this.applyAction(event.params)
+    } catch (error) {
+      this.failure = error instanceof Error ? error : new Error('The agent host connection closed')
+      this.changed()
+    }
+  }
+
+  private async subscribe(uri: string) {
+    if (this.subscribed.has(uri)) return
+    const client = await this.connection()
+    const { result, subscription } = await client.subscribe(uri)
+    this.subscribed.add(uri)
+    if (result.snapshot) this.applySnapshot(result.snapshot)
+    void this.pump(subscription)
+  }
+
+  /** Resolves once `ready` holds, or rejects when the connection drops. */
+  private waitFor<T>(ready: () => T | undefined): Promise<T> {
+    return new Promise((resolve, reject) => {
+      const check = () => {
+        try {
+          if (this.failure) throw this.failure
+          const value = ready()
+          if (value !== undefined) { stop(); resolve(value) }
+        } catch (error) {
+          stop()
+          reject(error)
+        }
+      }
+      const stop = this.onChange(check)
+      check()
+    })
+  }
+
+  private async chatOf(sessionId: string): Promise<string> {
+    await this.subscribe(sessionId)
+    const chat = await this.waitFor(() => this.mirror.getSession(sessionId)?.defaultChat)
+    await this.subscribe(chat)
+    return chat
+  }
+
+  private view(chatUri: string) {
+    return projectAgentHostChat(this.chats.get(chatUri) as AgentHostChat | undefined)
+  }
+
+  private session(sessionId: string, chatUri: string): PhoenixSession {
+    const view = this.view(chatUri)
+    return { session_id: sessionId, status: 'ready', messages: view.messages, events: view.events, approvals: view.approvals, inputs: view.inputs }
+  }
+
+  async status(): Promise<PhoenixStatus> {
+    await this.connection()
+    return {
+      enabled: true,
+      available: this.mirror.root.agents.length > 0,
+      runtime: 'container_local',
+      service: 'agent-host',
+      sandbox: 'host',
+      capabilities: {
+        session_lifecycle: ['start', 'read', 'list', 'rename', 'close'],
+        turn_lifecycle: ['send', 'interrupt', 'steer'],
+        preserved_events: [],
+        inputs: ['text', 'image', 'audio'],
+        unsupported: ['review', 'diagnostics'],
+      },
+    }
+  }
+
+  /** The host's agents (Claude, Codex) in the model picker's shape. */
+  async models(): Promise<{ models: PhoenixModel[] }> {
+    await this.connection()
+    return {
+      models: this.mirror.root.agents.map((agent, index) => ({
+        id: agent.provider,
+        model: agent.provider,
+        displayName: agent.displayName,
+        description: agent.description ?? '',
+        isDefault: index === 0,
+        inputModalities: ['text', 'image', 'audio'],
+        defaultReasoningEffort: '',
+        supportedReasoningEfforts: [],
+      })),
+    }
+  }
+
+  async list(): Promise<PhoenixSessionList> {
+    const client = await this.connection()
+    const sessions: PhoenixSessionSummary[] = []
+    let cursor: string | undefined
+    do {
+      const page = await client.request('listSessions', { channel: ROOT, limit: 100, cursor })
+      for (const item of page.items) {
+        sessions.push({ session_id: item.resource, title: item.title || 'Phoenix', preview: '', model: item.provider, effort: null, message_count: 0, turn_status: (Number(item.status) & IN_PROGRESS) ? 'in_progress' : 'ready' })
+      }
+      cursor = page.nextCursor
+    } while (cursor)
+    return { sessions }
+  }
+
+  async start(model?: string): Promise<PhoenixSession> {
+    const client = await this.connection()
+    const sessionId = `ahp-session:/${uuid()}`
+    await client.request('createSession', { channel: sessionId, ...(model ? { provider: model } : {}) })
+    const chat = await this.chatOf(sessionId)
+    return this.session(sessionId, chat)
+  }
+
+  async read(sessionId: string): Promise<PhoenixSession> {
+    return this.session(sessionId, await this.chatOf(sessionId))
+  }
+
+  /** Starts a turn and resolves when it ends, like `phoenix.turn.send`. */
+  async send(sessionId: string, input: string, attachments: PhoenixAttachment[] = []): Promise<PhoenixSession> {
+    const chat = await this.chatOf(sessionId)
+    const client = await this.connection()
+    const turnId = uuid()
+    client.dispatch(chat, { type: 'chat/turnStarted', turnId, startedAt: new Date().toISOString(), message: userMessage(input, attachments) } as unknown as StateAction)
+    await this.waitFor(() => {
+      const reason = this.rejected.get(turnId)
+      if (reason) { this.rejected.delete(turnId); throw new Error(`The agent host refused the turn: ${reason}`) }
+      return this.chats.get(chat)?.turns.some((turn) => turn.id === turnId) ? true : undefined
+    })
+    const view = this.view(chat)
+    if (view.error) throw new Error(view.error)
+    return this.session(sessionId, chat)
+  }
+
+  async steer(sessionId: string, input: string, attachments: PhoenixAttachment[] = []): Promise<PhoenixTurnControl> {
+    const chat = await this.chatOf(sessionId)
+    const client = await this.connection()
+    client.dispatch(chat, { type: 'chat/pendingMessageSet', kind: 'steering', id: uuid(), message: userMessage(input, attachments) } as unknown as StateAction)
+    return { session_id: sessionId, status: 'steered' }
+  }
+
+  async interrupt(sessionId: string): Promise<PhoenixTurnControl> {
+    const chat = await this.chatOf(sessionId)
+    const active = this.chats.get(chat)?.activeTurn
+    if (active) {
+      const client = await this.connection()
+      const duration = Math.max(0, Date.now() - Date.parse(active.startedAt))
+      client.dispatch(chat, { type: 'chat/turnCancelled', turnId: active.id, duration } as unknown as StateAction)
+    }
+    return { session_id: sessionId, status: 'interrupting', turn_id: active?.id }
+  }
+
+  async rename(sessionId: string, title: string): Promise<PhoenixSessionSummary> {
+    await this.subscribe(sessionId)
+    const client = await this.connection()
+    client.dispatch(sessionId, { type: 'session/titleChanged', title } as unknown as StateAction)
+    return { session_id: sessionId, title, preview: '', message_count: 0, turn_status: 'ready' }
+  }
+
+  async close(sessionId: string): Promise<{ session_id: string; status: 'closed' }> {
+    const client = await this.connection()
+    await client.request('disposeSession', { channel: sessionId })
+    this.subscribed.delete(sessionId)
+    return { session_id: sessionId, status: 'closed' }
+  }
+
+  /** Answers a tool call's approval with the option the operator picked. */
+  async confirm(sessionId: string, approval: PhoenixPendingApproval, optionId: string): Promise<void> {
+    const chat = await this.chatOf(sessionId)
+    const option = approval.options.find((entry) => entry.id === optionId)
+    if (!option) return
+    const client = await this.connection()
+    const base = { type: 'chat/toolCallConfirmed', turnId: approval.turnId, toolCallId: approval.toolCallId, selectedOptionId: option.id }
+    const action = option.kind === 'deny'
+      ? { ...base, approved: false, reason: 'denied' }
+      : { ...base, approved: true, confirmed: 'user-action' }
+    client.dispatch(chat, action as unknown as StateAction)
+  }
+
+  /** Declines a question the agent asked; Phoenix has no form for answers yet. */
+  async declineInput(sessionId: string, requestId: string): Promise<void> {
+    const chat = await this.chatOf(sessionId)
+    const client = await this.connection()
+    client.dispatch(chat, { type: 'chat/inputCompleted', requestId, response: 'decline' } as unknown as StateAction)
+  }
+
+  async review(): Promise<PhoenixReview> {
+    throw new Error('Reviews run on the Codex App Server only')
+  }
+
+  async diagnostics(): Promise<PhoenixDiagnostics> {
+    throw new Error('Diagnostics run on the Codex App Server only')
+  }
+
+  async shutdown(): Promise<void> {
+    const client = this.client
+    this.client = undefined
+    this.subscribed.clear()
+    await client?.shutdown().catch(() => undefined)
+  }
+}
+
+/** What Phoenix's panel calls; both the agent host and the Codex App Server answer it. */
+export type PhoenixBackend = typeof phoenixApi
+
+let shared: PhoenixAgentHost | undefined
+
+/** The page's one agent host connection. */
+export function phoenixAgentHost(): PhoenixAgentHost {
+  shared ??= new PhoenixAgentHost()
+  return shared
+}
+
+const AGENT_HOST_WAIT_MS = 4_000
+
+/**
+ * The agent host when this caller can reach it and it offers an agent,
+ * otherwise the Codex App Server Phoenix used before.
+ */
+export async function resolvePhoenixBackend(signal?: AbortSignal, host: PhoenixAgentHost = phoenixAgentHost()): Promise<{ api: PhoenixBackend; host?: PhoenixAgentHost; status: PhoenixStatus }> {
+  const timeout = new Promise<undefined>((resolve) => setTimeout(() => resolve(undefined), AGENT_HOST_WAIT_MS))
+  const status = await Promise.race([host.status().catch(() => undefined), timeout])
+  if (status?.available) return { api: host, host, status }
+  return { api: phoenixApi, status: await phoenixApi.status(signal) }
+}

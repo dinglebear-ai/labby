@@ -1,13 +1,23 @@
 ---
 title: Phoenix Assistant UI and App Server Event Contract
 created: "2026-09-16"
-updated: 2026-09-30
+updated: 2026-12-19
 ---
 
 # Phoenix Assistant UI and App Server Event Contract
 
-Phoenix is the conversational surface inside Labby's web UI. This document
-describes its Codex App Server provider, where App Server is the event authority.
+Phoenix is the conversational surface inside Labby's web UI. When the caller
+can open Labby's agent host (`/v1/agent-host`, see [Agent host](AGENT_HOST.md)),
+Phoenix is an AHP client of it: it starts Claude or Codex sessions there,
+mirrors their state with the protocol's own reducers, and shows each tool
+approval and agent question for the operator to answer, since the host never
+approves by itself. The model picker then lists the host's agents; reviews,
+diagnostics and MCP App display stay with the Codex App Server provider, and a
+session's model is set when it starts. When the agent host is unreachable,
+Phoenix falls back to that provider.
+
+The rest of this document describes the Codex App Server provider, where App
+Server is the event authority.
 The alternative OpenAI-compatible provider currently accepts text-only messages
 and does not support active-turn steering, Codex reviews, or Codex diagnostics;
 the status response reports provider-specific capabilities. The UI must preserve
