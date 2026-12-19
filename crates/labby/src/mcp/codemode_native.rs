@@ -47,6 +47,23 @@ pub(crate) fn is_native_code_mode_dispatch(context: &RequestContext<RoleServer>)
 }
 
 /// Keeps one request registered for the length of a Code Mode run.
+/// The inner call's `_meta`: the outer caller's protocol version, client
+/// identity and capabilities, and nothing else from either request.
+fn caller_meta(context: &RequestContext<RoleServer>) -> Option<rmcp::model::RequestMetaObject> {
+    let mut meta = rmcp::model::RequestMetaObject::new();
+    if let Some(version) = context.meta.protocol_version() {
+        meta.set_protocol_version(version);
+    }
+    if let Some(info) = context.meta.client_info() {
+        meta.set_client_info(info);
+    }
+    if let Some(capabilities) = context.meta.client_capabilities() {
+        meta.set_client_capabilities(capabilities);
+    }
+    crate::mcp::legacy_input::advertise_declared_capabilities(&mut meta, context);
+    (!meta.0.0.is_empty()).then_some(meta)
+}
+
 pub(crate) struct NativeRequestGuard(String);
 
 impl NativeRequestGuard {
@@ -189,9 +206,11 @@ impl CodeModeNativeProvider for CanonicalNativeProvider {
                     message: format!("Labby service `{}` is not available here", call.name),
                 });
             }
-            // The inner call carries no request metadata of its own; the
-            // outer request's identity lives in the cloned context.
-            call.meta = None;
+            // The script's own `_meta` is dropped: per-call fields such as a
+            // progress token belong to the outer request. The caller's
+            // protocol and capabilities are carried over so request-scoped
+            // checks, like destructive confirmation, see the real client.
+            call.meta = caller_meta(&native.context);
             let mut context = native.context.clone();
             context.extensions.insert(NativeCodeModeDispatch);
             native

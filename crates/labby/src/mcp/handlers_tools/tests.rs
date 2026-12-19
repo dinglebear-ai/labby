@@ -2802,6 +2802,42 @@ async fn code_mode_labby_namespace_replaces_native_routers_only_where_it_is_reac
     assert_eq!(error.kind(), "forbidden");
     drop(guard);
 
+    // A destructive native action reaches confirmation when the caller can
+    // answer form elicitation: the caller's capabilities reach the inner call.
+    let mut eliciting = admin.clone();
+    eliciting.meta = RequestMetaObject::with_client_context(
+        ProtocolVersion::V_2026_07_28,
+        Implementation::new("eliciting-client", "1"),
+        ClientCapabilities::builder()
+            .enable_elicitation_with(
+                ElicitationCapability::new().with_form(FormElicitationCapability::new()),
+            )
+            .build(),
+    );
+    let guard = crate::mcp::codemode_native::register_native_request(running.service(), &eliciting);
+    let mut remove = CallToolRequestParams::new("snippets");
+    remove.arguments = Some(
+        serde_json::json!({"action": "snippets.remove", "params": {"name": "anything"}})
+            .as_object()
+            .unwrap()
+            .clone(),
+    );
+    let response = Box::pin(
+        labby_gateway::gateway::code_mode::native::CodeModeNativeProvider::call(
+            &crate::mcp::codemode_native::CanonicalNativeProvider,
+            guard.token(),
+            remove,
+            false,
+        ),
+    )
+    .await
+    .unwrap();
+    assert!(
+        matches!(response, CallToolResponse::InputRequired(_)),
+        "expected a confirmation request, got {response:?}"
+    );
+    drop(guard);
+
     // A token outlives nothing: once the run's guard drops, the request is gone.
     let guard = crate::mcp::codemode_native::register_native_request(running.service(), &admin);
     let token = guard.token().to_owned();
