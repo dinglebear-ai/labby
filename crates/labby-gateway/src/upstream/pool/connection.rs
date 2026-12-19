@@ -502,7 +502,8 @@ impl UpstreamPool {
                     return Err(error);
                 }
             };
-            self.rate_limit_holds.clear(&config.name, subject);
+            self.rate_limit_holds
+                .clear_if_current(&config.name, subject, hold_epoch);
 
             let peer = conn.peer.clone();
             let tools: Arc<[rmcp::model::Tool]> = tools.into();

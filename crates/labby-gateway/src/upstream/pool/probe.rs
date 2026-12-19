@@ -439,7 +439,8 @@ impl UpstreamPool {
         .inspect_err(|error| {
             self.hold_after_connect_rate_limit(config, "", &error.to_string(), hold_epoch);
         })?;
-        self.rate_limit_holds.clear(&config.name, "");
+        self.rate_limit_holds
+            .clear_if_current(&config.name, "", hold_epoch);
         anyhow::ensure!(
             self.upstream_config_matches(config),
             "upstream configuration changed while reconnect was being built"

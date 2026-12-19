@@ -348,3 +348,31 @@ fn a_connect_429_from_before_a_replacement_holds_nothing() {
         None
     );
 }
+
+/// A connect that started before its upstream was replaced does not clear a
+/// hold the replacement's own attempt recorded.
+#[test]
+fn a_superseded_connect_does_not_clear_the_replacements_hold() {
+    let pool = super::super::UpstreamPool::new();
+    let before = pool.rate_limit_holds.epoch("made-up-tracker");
+    pool.rate_limit_holds.clear_upstream("made-up-tracker");
+    pool.rate_limit_holds
+        .record("made-up-tracker", "subject-a", "HTTP 429 Too Many Requests");
+
+    pool.rate_limit_holds
+        .clear_if_current("made-up-tracker", "subject-a", before);
+    assert!(
+        pool.rate_limit_holds
+            .remaining("made-up-tracker", "subject-a")
+            .is_some()
+    );
+
+    let now = pool.rate_limit_holds.epoch("made-up-tracker");
+    pool.rate_limit_holds
+        .clear_if_current("made-up-tracker", "subject-a", now);
+    assert_eq!(
+        pool.rate_limit_holds
+            .remaining("made-up-tracker", "subject-a"),
+        None
+    );
+}

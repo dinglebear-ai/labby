@@ -144,6 +144,20 @@ impl RateLimitHolds {
         Some(wait)
     }
 
+    /// `clear`, for a connect that read EPOCH before it started, unless
+    /// UPSTREAM was replaced meanwhile: the hold then belongs to the
+    /// replacement's own attempts and stays.
+    pub(super) fn clear_if_current(&self, upstream: &str, subject: &str, epoch: u64) {
+        let epochs = self
+            .epochs
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if epochs.get(upstream).copied().unwrap_or(0) == epoch {
+            self.clear(upstream, subject);
+        }
+        drop(epochs);
+    }
+
     /// A connect for KEY succeeded: forget its hold and its strikes.
     pub(super) fn clear(&self, upstream: &str, subject: &str) {
         self.holds

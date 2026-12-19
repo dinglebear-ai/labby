@@ -342,7 +342,8 @@ impl UpstreamPool {
             .await;
             let (conn, tools) = match connect_result {
                 Ok(Ok(connected)) => {
-                    self.rate_limit_holds.clear(&config.name, "");
+                    self.rate_limit_holds
+                        .clear_if_current(&config.name, "", hold_epoch);
                     connected
                 }
                 Ok(Err(error)) => {
