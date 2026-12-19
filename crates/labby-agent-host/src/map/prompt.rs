@@ -2,8 +2,9 @@
 //! confirmation options.
 //!
 //! Ported from hydra-ahp's `src/bridge/prompt.ts` (MIT, Copyright (c) 2026
-//! Sam Magnuson, <https://github.com/smagnuso/hydra-ahp>). Capability checks
-//! are left to the adapter, which refuses content it cannot take.
+//! Sam Magnuson, <https://github.com/smagnuso/hydra-ahp>). The provider
+//! runtime checks the blocks against the agent's `promptCapabilities` before
+//! it sends the prompt.
 
 use serde_json::{Value, json};
 

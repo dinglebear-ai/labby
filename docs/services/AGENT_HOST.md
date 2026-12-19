@@ -100,7 +100,33 @@ yet, so `session/configChanged` is refused until the host offers one.
   credential store, reach the adapter only as process environment, and never
   appear in configuration, logs, the action log or errors.
 - **Protocol pins.** AHP is pinned to 1.1.0 and uses only its stable root,
-  session, chat and terminal channels. ACP stays on protocol v1.
+  session, chat and terminal channels. ACP stays on protocol v1, and the host
+  stops an adapter that picks any other version.
+- **Capabilities first.** The host calls `session/load`, `session/resume`,
+  `session/close` and `session/list` only when the adapter advertised them,
+  gives Labby's HTTP MCP endpoint only to an adapter that accepts HTTP MCP
+  servers, and sends images, audio or embedded files in a prompt only when
+  `promptCapabilities` allow them. It answers `fs/*` and `terminal/*` requests
+  (which it never offers) with Method not found, and an elicitation in a mode
+  it did not advertise with Invalid params.
+
+## ACP client conformance
+
+The official ACP Test Compatibility Kit (`agentclientprotocol/acp-tck`) tests
+agents, and the host is an ACP client, so the host is checked instead against
+the client requirements in the ACP Java SDK's protocol-conformance roster.
+`crates/labby-agent-host/src/provider/conformance_tests.rs` drives the real
+provider runtime against a scripted agent (`mock_acp_agent.py`) that records
+every line the host writes, and each test names the roster IDs it checks.
+
+`tools/verification/conformance/acp/client-requirements.json` gives every
+client and both-role requirement in that roster, pinned by commit and digest,
+one status: `tested`, `not_applicable` (a feature the host never uses, such as
+`authenticate` or `$/cancel_request`), `client_application` (display and
+consent that belong to the AHP client), `permission` (a MAY with nothing to
+verify) or `untested`. `scripts/ci/test_acp_client_conformance.py` fails when a
+test cites a requirement that is not marked `tested`, or a `tested` entry names
+a test that does not cite it.
 
 Pools of lent logins, sharing with linked Labbys, and agents in Dev Containers
 are later phases and are not part of this contract yet.
