@@ -368,7 +368,11 @@ impl AcpProviderRuntime {
                 .get(&key)
                 .is_some_and(|entry| Arc::ptr_eq(entry, &slot));
             match started {
-                Ok(process) if current => return Ok(process.lease()),
+                Ok(process) if current => match process.lease() {
+                    Some(lease) => return Ok(lease),
+                    // Retired just now: the next turn evicts it.
+                    None => continue,
+                },
                 // Retired while we waited for it to start: stop the detached
                 // one and take a fresh one.
                 Ok(detached) => {

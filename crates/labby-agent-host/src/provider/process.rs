@@ -10,7 +10,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 use std::process::Stdio;
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -146,7 +146,9 @@ pub(super) struct AdapterProcess {
     routing: Arc<Mutex<Routing>>,
     alive: Arc<AtomicBool>,
     initialize: Mutex<Option<Value>>,
-    leases: AtomicUsize,
+    /// Operations in flight. Taking a lease and retiring an idle process both
+    /// hold this lock, so a process is never retired under a new lease.
+    leases: Mutex<usize>,
 }
 
 /// Removes a host request's pending entry unless its frame was queued.
@@ -184,8 +186,11 @@ impl Drop for Lease {
     /// operation that held it was cancelled; the exit watcher cleans up and
     /// the pool replaces the dead process on next use.
     fn drop(&mut self) {
-        let last = self.0.leases.fetch_sub(1, Ordering::AcqRel) == 1;
-        if last && self.0.session_count() == 0 {
+        let mut leases = lock(&self.0.leases);
+        *leases = leases.saturating_sub(1);
+        if *leases == 0 && self.0.session_count() == 0 {
+            // Dead from here on, so no later lease can be handed out on it.
+            self.0.alive.store(false, Ordering::Release);
             self.0.kill.notify_one();
         }
     }
@@ -241,7 +246,7 @@ impl AdapterProcess {
             routing: Arc::default(),
             alive: Arc::new(AtomicBool::new(true)),
             initialize: Mutex::new(None),
-            leases: AtomicUsize::new(0),
+            leases: Mutex::new(0),
         });
         tokio::spawn(read_stderr(
             stderr,
@@ -413,14 +418,19 @@ impl AdapterProcess {
 
     /// Hold the process open while an operation is in flight; see
     /// [`AdapterProcess::is_idle`].
-    pub(super) fn lease(self: &Arc<Self>) -> Lease {
-        self.leases.fetch_add(1, Ordering::AcqRel);
-        Lease(Arc::clone(self))
+    /// `None` when the process is dead or already retiring.
+    pub(super) fn lease(self: &Arc<Self>) -> Option<Lease> {
+        let mut leases = lock(&self.leases);
+        if !self.is_alive() {
+            return None;
+        }
+        *leases += 1;
+        Some(Lease(Arc::clone(self)))
     }
 
     /// No sessions routed and no operation in flight.
     pub(super) fn is_idle(&self) -> bool {
-        self.leases.load(Ordering::Acquire) == 0 && self.session_count() == 0
+        *lock(&self.leases) == 0 && self.session_count() == 0
     }
 
     /// Send a request whose answer nobody waits for (cleanup), so the answer
