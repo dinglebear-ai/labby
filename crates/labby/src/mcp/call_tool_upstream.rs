@@ -2384,7 +2384,7 @@ mod tests {
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
                     .push(request.request_state.clone());
                 let upload = || {
-                    rmcp::model::InputRequiredResult::from_request_state(FILES_UPSTREAM_STATE)
+                    InputRequiredResult::from_request_state(FILES_UPSTREAM_STATE)
                         .with_meta(files_meta("uploads", json!([self.upload_target.clone()])))
                         .into()
                 };
@@ -2396,8 +2396,7 @@ mod tests {
                 Ok(match (self.mode, request.request_state.as_deref()) {
                     (FilesMode::DownloadOnly, _) => download(),
                     (FilesMode::PlainState, None) => {
-                        rmcp::model::InputRequiredResult::from_request_state(FILES_UPSTREAM_STATE)
-                            .into()
+                        InputRequiredResult::from_request_state(FILES_UPSTREAM_STATE).into()
                     }
                     (FilesMode::PlainState, Some(_)) => CallToolResult::success(vec![]).into(),
                     (_, None) => upload(),
@@ -2481,8 +2480,8 @@ mod tests {
             };
             let mut request = CallToolRequestParams::new(TOOL_NAME);
             request.meta = Some(RequestMetaObject::with_client_context(
-                rmcp::model::ProtocolVersion::V_2026_07_28,
-                rmcp::model::Implementation::new("files-client", "1"),
+                ProtocolVersion::V_2026_07_28,
+                Implementation::new("files-client", "1"),
                 serde_json::from_value(capabilities).expect("client capabilities"),
             ));
             request.arguments = arguments.as_object().cloned();

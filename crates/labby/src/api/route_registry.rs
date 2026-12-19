@@ -319,15 +319,13 @@ fn join(prefix: &str, path: &str) -> String {
     }
 }
 
-/// Assemble the complete static route-pattern inventory from the same local
-/// descriptor functions used by runtime route groups.
 /// Labby's own SEP-2127 MCP Server Card, beside the `/mcp` transport.
 pub(crate) fn labby_server_card_descriptor() -> RouteDescriptor {
     RouteDescriptor::new(
         "GET",
         "/mcp/server-card",
         "labby_server_card",
-        "mcp",
+        "discovery",
         RouteAuth::Public,
     )
     .cache_posture("public, max-age=3600")
@@ -341,7 +339,7 @@ pub(crate) fn ai_catalog_descriptor() -> RouteDescriptor {
         "GET",
         "/.well-known/ai-catalog.json",
         "ai_catalog",
-        "mcp",
+        "discovery",
         RouteAuth::Public,
     )
     .cache_posture("public, max-age=3600")
@@ -371,6 +369,8 @@ pub(crate) fn setup_handoff_descriptor(redeem: bool) -> RouteDescriptor {
         .side_effects(effect)
 }
 
+/// Assemble the complete static route-pattern inventory from the same local
+/// descriptor functions used by runtime route groups.
 pub fn build_route_descriptors() -> Vec<RouteDescriptor> {
     use crate::app_manifest::{
         APPS_LAUNCHER_ROUTE, APPS_MANIFEST_API_ROUTE, LABBY_APP_HOST_JS_ROUTE,

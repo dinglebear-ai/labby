@@ -113,7 +113,7 @@ pub(super) fn is_relay_input_state(request_state: Option<&str>) -> bool {
 
 /// The deadline a bridged request itself runs under. Each phase (waiting for
 /// the upstream, waiting for the client's retry) has its own `timeout`, which
-/// [`UpstreamPool::run_bridged_relay_call`] and the parked entry's expiry
+/// [`super::UpstreamPool::run_bridged_relay_call`] and the parked entry's expiry
 /// enforce; the request's own deadline only bounds the whole exchange.
 pub(super) fn bridged_request_deadline(timeout: Duration) -> tokio::time::Instant {
     let phases = u32::try_from(2 * rmcp::model::DEFAULT_MRTR_MAX_ROUNDS + 1).unwrap_or(u32::MAX);

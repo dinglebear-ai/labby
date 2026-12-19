@@ -211,3 +211,25 @@ spans; baggage is never an authorization or routing input. See
   the exit is not observable at all when the handshake fails at the send step.
   Full diagnostics remain correct for operator-facing errors, the fallback log
   line, and `cache_repair`, which is legitimately stderr-driven.
+
+## Legacy sessions
+
+rmcp refuses to send `input_required` to a pre-2026-07-28
+session. `mcp/legacy_input.rs` downgrades it instead, in
+`LabMcpServer::{call_tool,get_prompt,read_resource}` and the stdio bridge:
+each `inputRequests` entry is sent to the session as `elicitation/create`,
+`sampling/createMessage` or `roots/list`, and the request is retried with the
+answers (keyed as issued) and the server's `requestState`, up to
+`DEFAULT_MRTR_MAX_ROUNDS`. It sends a legacy request only when the session
+declared the capability at `initialize`; otherwise the call fails with
+`-32021` and `input_required_unsupported`. The declared capabilities are also
+written into each request's `_meta` `clientCapabilities` (only when absent), so
+the relay and Labby's own confirmation gate see them. Keep that driver the only
+place a legacy session is asked for input, and never answer a request inside
+Labby.
+
+Legacy change notices go through the same `PeerRegistry`: a persistent legacy
+session (`transport_label == "stdio"`) registers a `NotificationTarget::LegacyPeer`
+at `on_initialized`, removed when its transport closes. Stateless HTTP cannot
+push, so `withhold_legacy_unusable_capabilities` clears every push capability
+for it. Do not advertise a legacy push capability a transport cannot deliver.

@@ -609,7 +609,7 @@ impl UpstreamClientService<()> {
 /// uses the unit handler `()` — which advertises no client input capability
 /// and, on a legacy connection, refuses server→client requests with
 /// `method_not_found` and publishes its notifications once installed (see
-/// [`legacy_client::PooledLegacyEvents`]) — and is stored in the pool maps as
+/// `legacy_client::PooledLegacyEvents`) — and is stored in the pool maps as
 /// `UpstreamConnection<()>`. The relay path (`pool/relay.rs`) constructs an
 /// `UpstreamConnection<RelayClientHandler>` for a dedicated connection that
 /// answers elicitation/sampling/roots for the downstream agent. Only the
