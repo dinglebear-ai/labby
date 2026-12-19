@@ -559,19 +559,28 @@ where
     let Some(owner) = inner.dispatcher.lock().owner_of(conn) else {
         return;
     };
-    let records = match inner.store.list_sessions(&owner).await {
-        Ok(records) => records,
-        Err(error) => {
-            tracing::warn!(
-                surface = "agent_host",
-                action = "restore",
-                kind = error.kind(),
-                "could not read the session index"
-            );
-            return;
+    // A disposal during the read makes the listing stale: read it again.
+    let mut queues = Vec::new();
+    for _ in 0..3 {
+        let before = inner.dispatcher.lock().disposals;
+        let records = match inner.store.list_sessions(&owner).await {
+            Ok(records) => records,
+            Err(error) => {
+                tracing::warn!(
+                    surface = "agent_host",
+                    action = "restore",
+                    kind = error.kind(),
+                    "could not read the session index"
+                );
+                return;
+            }
+        };
+        let mut core = inner.dispatcher.lock();
+        if core.disposals == before {
+            queues = core.hydrate(records);
+            break;
         }
-    };
-    let queues = inner.dispatcher.lock().hydrate(records);
+    }
     for (uri, jobs) in queues {
         tokio::spawn(run_session(Arc::downgrade(inner), uri, jobs));
     }
@@ -732,9 +741,10 @@ where
     A: AccountResolver + 'static,
     M: Mapper<P>,
 {
-    let (id, owner, provider, directories, title, created_at) = {
+    let (id, owner, provider, directories, title, created_at, exits) = {
         let core = inner.dispatcher.lock();
         let entry = core.sessions.get(uri).ok_or("the session was removed")?;
+        let exits = entry.exits;
         // Reserve the slot before launching, so two starts cannot both pass.
         let running = core.attached_count() + inner.starting.fetch_add(1, Ordering::SeqCst);
         if running >= inner.limits.max_running_sessions {
@@ -762,6 +772,7 @@ where
             directories,
             (!entry.state.title.is_empty()).then(|| entry.state.title.clone()),
             created_at,
+            exits,
         )
     };
     let outcome = launch(inner, &id, &owner, provider, &directories, account, resume).await;
@@ -799,6 +810,15 @@ where
     // Hand the reserved slot over to the attached count under the same lock
     // the cap check takes, so no other start sees it free in between.
     let mut core = inner.dispatcher.lock();
+    if core
+        .sessions
+        .get(uri)
+        .is_some_and(|entry| entry.exits != exits)
+    {
+        // The adapter exited before the handoff; it holds no slot now.
+        inner.starting.fetch_sub(1, Ordering::SeqCst);
+        return Err("the agent exited while starting".to_owned());
+    }
     core.set_attached(uri, Some(record.clone()));
     inner.starting.fetch_sub(1, Ordering::SeqCst);
     drop(core);

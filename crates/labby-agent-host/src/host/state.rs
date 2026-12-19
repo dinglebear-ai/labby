@@ -80,6 +80,9 @@ pub(super) struct SessionEntry {
     published: Value,
     /// Whether an adapter currently runs this session.
     pub(super) attached: bool,
+    /// How many times this session's adapter has exited, so a start that
+    /// raced an exit can tell.
+    pub(super) exits: u64,
     pub(super) last_activity: Instant,
     /// The session's index row, once stored.
     pub(super) record: Option<SessionRecord>,
@@ -130,6 +133,8 @@ pub(super) struct Core {
     disposing: HashSet<String>,
     /// Adapters being stopped; they keep their running slot until stopped.
     stopping: usize,
+    /// Bumped on every disposal, so a restore can tell its listing is stale.
+    pub(super) disposals: u64,
 }
 
 pub(super) fn now() -> String {
@@ -170,6 +175,7 @@ impl Core {
             next_conn: 1,
             disposing: HashSet::new(),
             stopping: 0,
+            disposals: 0,
         }
     }
 
@@ -646,6 +652,7 @@ impl Core {
                 subs: HashSet::new(),
                 published: Value::Null,
                 attached: false,
+                exits: 0,
                 last_activity: Instant::now(),
                 record,
                 jobs,
@@ -781,6 +788,7 @@ impl Core {
         if attached {
             self.stopping += 1;
         }
+        self.disposals += 1;
         self.enqueue(uri, Job::Dispose { attached });
         self.disposing.insert(uri.to_owned());
         self.remove_session(uri);
@@ -1552,6 +1560,7 @@ impl Core {
             return;
         };
         entry.attached = false;
+        entry.exits += 1;
         let chats: Vec<String> = entry
             .state
             .chats
