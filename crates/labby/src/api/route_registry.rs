@@ -116,6 +116,12 @@ impl RouteDescriptor {
     }
 
     #[must_use]
+    pub fn cache_posture(mut self, cache_posture: &'static str) -> Self {
+        self.cache_posture = cache_posture;
+        self
+    }
+
+    #[must_use]
     pub fn non_enumerating(mut self) -> Self {
         self.failure_disclosure = "uniform non-enumerating denial";
         self
@@ -315,6 +321,32 @@ fn join(prefix: &str, path: &str) -> String {
 
 /// Assemble the complete static route-pattern inventory from the same local
 /// descriptor functions used by runtime route groups.
+/// Labby's own SEP-2127 MCP Server Card, beside the `/mcp` transport.
+pub(crate) fn labby_server_card_descriptor() -> RouteDescriptor {
+    RouteDescriptor::new(
+        "GET",
+        "/mcp/server-card",
+        "labby_server_card",
+        "mcp",
+        RouteAuth::Public,
+    )
+    .cache_posture("public, max-age=3600")
+    .when("mounted only when an MCP HTTP router is configured")
+}
+
+/// Domain-level AI Catalog listing the Server Cards published on the
+/// requesting host.
+pub(crate) fn ai_catalog_descriptor() -> RouteDescriptor {
+    RouteDescriptor::new(
+        "GET",
+        "/.well-known/ai-catalog.json",
+        "ai_catalog",
+        "mcp",
+        RouteAuth::Public,
+    )
+    .cache_posture("public, max-age=3600")
+}
+
 /// Local capability minting and redemption share one declared/router contract.
 pub(crate) fn setup_handoff_descriptor(redeem: bool) -> RouteDescriptor {
     let (path, handler, auth, effect) = if redeem {
@@ -472,6 +504,8 @@ pub fn build_route_descriptors() -> Vec<RouteDescriptor> {
     routes.extend([
         setup_handoff_descriptor(false),
         setup_handoff_descriptor(true),
+        labby_server_card_descriptor(),
+        ai_catalog_descriptor(),
     ]);
     #[cfg(feature = "gateway")]
     routes.push(super::session_messages::descriptor());

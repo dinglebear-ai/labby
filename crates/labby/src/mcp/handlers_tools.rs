@@ -985,7 +985,7 @@ pub(crate) fn mcp_app_tool_meta(tool_name: &str) -> MetaObject {
 pub(crate) fn code_mode_tool_meta(tool_name: &str) -> MetaObject {
     let resource_uri = code_mode_app_resource_uri_for_tool(tool_name)
         .expect("Code Mode tools must have an associated UI resource");
-    // Anthropic / MCP Apps (SEP-1724) binding: hosts read `_meta.ui.resourceUri`.
+    // Anthropic / MCP Apps (SEP-1865) binding: hosts read `_meta.ui.resourceUri`.
     // OpenAI Apps SDK binding: ChatGPT / Codex hosts bind the widget via
     // `openai/outputTemplate` rather than `_meta.ui`. It points at the skybridge
     // variant of the same widget — identical HTML, served under the

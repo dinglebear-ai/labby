@@ -464,7 +464,7 @@ pub fn verify_upstream_subject_resolution_support() -> anyhow::Result<()> {
     );
 }
 
-/// Advertise the MCP Apps UI extension (`io.modelcontextprotocol/ui`, SEP-1724)
+/// Advertise the MCP Apps UI extension (`io.modelcontextprotocol/ui`, SEP-1865)
 /// so hosts like Claude.ai know to render the Code Mode inspector widgets served
 /// at `ui://lab/code-mode/{search,execute,history}`. The `mimeTypes` value mirrors
 /// the MIME the widget resources are published with (`text/html;profile=mcp-app`).
@@ -2573,7 +2573,7 @@ mod tests {
 
         #[cfg(feature = "gateway")]
         {
-            // MCP Apps UI extension (SEP-1724) must be advertised so hosts render
+            // MCP Apps UI extension (SEP-1865) must be advertised so hosts render
             // the Code Mode inspector widgets.
             let extensions = info
                 .capabilities

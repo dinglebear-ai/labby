@@ -618,6 +618,45 @@ Current limits:
   example managed MCP servers in Claude Desktop with uploads and downloads
   enabled), so a Labby URL added as a custom connector may see no transfers.
 
+## Server Cards (SEP-2127)
+
+Labby publishes [MCP Server Cards](https://modelcontextprotocol.io/seps/2127-mcp-server-cards)
+so clients can discover a server's identity and connection details before
+connecting. Every card endpoint is public, read-only, and served with
+`Content-Type: application/mcp-server-card+json`, `Access-Control-Allow-Origin: *`,
+an `ETag` that honours `If-None-Match`, and `Cache-Control: public`.
+
+| Endpoint | What it serves |
+| --- | --- |
+| `GET /mcp/server-card` | Labby's own card. Mounted only when the HTTP MCP transport is. |
+| `GET /.well-known/ai-catalog.json` | AI Catalog for the requesting host: Labby's card on its public host, plus the card of each enabled protected route on that host. |
+| `GET {public_path}/server-card` on a protected route's host | The route's card, served before route authentication. |
+
+Labby's card lists a `streamable-http` remote only when a public URL is
+configured, and that URL is the canonical MCP resource (`public_url` plus
+`resource_path`), never a value taken from `Host` or `X-Forwarded-Host`.
+Without a public URL the card has no remote and the catalog inlines it. With
+static bearer auth and no OAuth, the remote declares a secret `Authorization`
+header input; the token itself never appears.
+
+Protected routes follow their target:
+
+- `gateway_subset` routes serve Labby's identity with the route's public
+  resource as the remote.
+- `upstream` and `backend_url` routes proxy the backend's own card from
+  `<backend MCP URL>/server-card`. Labby keeps the validated identity fields
+  (`name`, `version`, `description`, `title`, HTTPS `websiteUrl` and
+  `repository`, HTTPS or `data:image/` icons) and the backend's protocol
+  versions, and replaces `remotes` with the route's public resource. Backend
+  URLs, headers, variables, `extensionsInfo`, and `_meta` are dropped, and the
+  upstream credential is not sent. Fetches time out after 5 seconds, are
+  capped at 64 KiB, and are cached for 5 minutes, including misses. A backend
+  without a valid card gives the route a 404 and keeps it out of the catalog.
+
+Behind a reverse proxy, forward `/.well-known/ai-catalog.json`,
+`/mcp/server-card`, and each route's `{public_path}/server-card` to Labby
+without authentication.
+
 ## Agent Skills (SEP-2640)
 
 Labby implements the accepted MCP Skills extension behind the `skills` cargo
