@@ -1545,3 +1545,22 @@ async fn an_empty_content_list_clears_a_tools_output() {
     let done = serde_json::to_value(done).unwrap();
     assert_eq!(done["content"][0]["text"], "final");
 }
+
+#[tokio::test]
+async fn an_idle_steer_then_a_queued_message_send_one_prompt() {
+    let mut f = Fixture::new().await;
+    f.adapter.hold_prompts();
+    f.dispatch(pending("steering", "p1", "now")).await;
+    f.dispatch(pending("queued", "q1", "later")).await;
+    f.eventually(|f| !f.adapter.calls("session/prompt").is_empty())
+        .await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let prompts = f.adapter.calls("session/prompt");
+    assert_eq!(prompts.len(), 1, "{prompts:?}");
+    assert_eq!(prompts[0]["prompt"][0]["text"], "later");
+    // The steer goes to the turn that started, behind its prompt.
+    assert_eq!(
+        f.adapter.calls("_session/steering")[0]["prompt"][0]["text"],
+        "now"
+    );
+}

@@ -381,18 +381,13 @@ impl AcpMapper {
             self.send_prompt(provider, session, &deferred.turn_id, deferred.blocks)
                 .await;
             // A steer sent while the turn waited goes out behind its prompt.
-            let steering = chat
-                .as_deref()
-                .and_then(|chat| dispatcher.chat_state(chat))
-                .and_then(|state| state.steering_message);
-            if let (Some(chat), Some(steering)) = (chat.as_deref(), steering) {
+            if let Some(chat) = chat.as_deref() {
                 let context = MapContext {
                     provider,
                     dispatcher,
                     session,
                 };
-                let message = serde_json::to_value(&steering.message).unwrap_or_default();
-                self.steer(&context, chat, &steering.id, &message).await;
+                self.send_waiting_steer(&context, chat).await;
             }
             return;
         }
@@ -422,6 +417,15 @@ impl AcpMapper {
         if deferred {
             // A turn waits for a cancel to settle; the steer stays pending and
             // is sent once that turn's prompt goes out.
+            return;
+        }
+        let starting = context
+            .dispatcher
+            .chat_state(chat)
+            .is_some_and(|state| state.active_turn.is_some());
+        if origin.is_none() && starting {
+            // The host just started a turn the mapper has yet to send; the
+            // steer stays pending and follows that turn's prompt.
             return;
         }
         if origin.is_none() {
@@ -468,6 +472,24 @@ impl AcpMapper {
                     json!({"method": "_session/steering", "error": reason, "pendingId": id}),
                 );
             }
+        }
+    }
+
+    /// Send a steering message left pending while a turn was starting.
+    async fn send_waiting_steer<P>(&self, context: &MapContext<'_, P>, chat: &str)
+    where
+        P: ProviderRuntime + Clone + 'static,
+    {
+        let running = self.with(context.session, |live| {
+            live.mapper().active_origin_id().is_some()
+        });
+        let steering = context
+            .dispatcher
+            .chat_state(chat)
+            .and_then(|state| state.steering_message);
+        if let (true, Some(steering)) = (running, steering) {
+            let message = serde_json::to_value(&steering.message).unwrap_or_default();
+            self.steer(context, chat, &steering.id, &message).await;
         }
     }
 
@@ -903,6 +925,7 @@ where
                 let message = serde_json::to_value(&start.message).unwrap_or_default();
                 self.start_turn(&context, channel, &start.turn_id, &message, 0)
                     .await;
+                self.send_waiting_steer(&context, channel).await;
             }
             StateAction::ChatTurnResume(resume) => {
                 // The turn failed when its agent stopped; send its message again
