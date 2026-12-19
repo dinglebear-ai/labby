@@ -492,13 +492,9 @@ fn mcp_extensions(directory_read: bool) -> ExtensionCapabilities {
     let mut extensions = ExtensionCapabilities::new();
     #[cfg(feature = "gateway")]
     extensions.extend(mcp_apps_ui_extension());
-    // MCP files extension: Labby passes upstream upload and download targets
-    // through to the caller (see `files_extension`).
-    #[cfg(feature = "gateway")]
-    extensions.insert(
-        crate::mcp::files_extension::FILES_EXTENSION_ID.to_string(),
-        crate::mcp::files_extension::advertised_settings(),
-    );
+    // The MCP files extension is not listed here: Labby only passes targets
+    // through, so it advertises it per route from the upstreams that do (see
+    // `merge_upstream_extensions` and `files_extension::advertised_settings`).
     #[cfg(feature = "skills")]
     extensions.insert(
         labby_runtime::skills::wire::SKILLS_EXTENSION_KEY.to_string(),
@@ -2590,13 +2586,9 @@ mod tests {
                 Some(&serde_json::json!(["text/html;profile=mcp-app"])),
                 "UI extension must advertise the mcp-app widget MIME type"
             );
-            assert_eq!(
-                extensions.get("io.modelcontextprotocol/files"),
-                Some(&serde_json::Map::from_iter([(
-                    "upload".to_owned(),
-                    serde_json::json!({})
-                )])),
-                "files extension must advertise upload pass-through and no inline limit"
+            assert!(
+                !extensions.contains_key("io.modelcontextprotocol/files"),
+                "files is advertised per route from upstreams, never unconditionally"
             );
         }
         #[cfg(not(feature = "gateway"))]

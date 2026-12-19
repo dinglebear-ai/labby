@@ -43,7 +43,7 @@ use sha2::{Digest, Sha256};
 
 /// Extension identifier, as advertised in `server/discover` and declared by
 /// clients in per-request `clientCapabilities`.
-pub(crate) const FILES_EXTENSION_ID: &str = "io.modelcontextprotocol/files";
+pub(crate) use labby_gateway::upstream::pool::extensions::FILES_EXTENSION_ID;
 
 /// Prefix of a `requestState` that Labby sealed for a files call. Any other
 /// state is an upstream's own and passes through as before.
@@ -87,11 +87,35 @@ impl DeclaredFiles {
     }
 }
 
-/// What Labby advertises to its own callers. Labby passes uploads through,
-/// so it advertises `upload`; it accepts no inline data of its own, so it
-/// leaves `maxInlineBytes` out. `download` is a client-only setting.
-pub(crate) fn advertised_settings() -> Map<String, Value> {
-    Map::from_iter([("upload".to_owned(), Value::Object(Map::new()))])
+/// What Labby advertises to one caller, from the files settings of the
+/// upstreams the caller's route may see. `None` when none of them advertises
+/// the extension, so Labby advertises nothing.
+///
+/// Labby passes targets through and carries no bytes itself, so it can offer
+/// `upload` only where an upstream does (the draft lets a gateway advertise
+/// `upload` only if it implements it and the server advertised it). An
+/// upstream declaring an unknown `revision` counts as not advertising, and
+/// settings Labby does not know are ignored. `maxInlineBytes` stays out: the
+/// upstreams' limits differ and Labby cannot tell a client which upstream a
+/// tool belongs to before it calls, so clients send files out of band only.
+/// `download` is a client-only setting.
+pub(crate) fn advertised_settings<'a>(
+    upstreams: impl IntoIterator<Item = &'a Map<String, Value>>,
+) -> Option<Map<String, Value>> {
+    let mut advertised = None;
+    for settings in upstreams {
+        if settings
+            .get("revision")
+            .is_some_and(|value| !value.is_null())
+        {
+            continue;
+        }
+        let entry = advertised.get_or_insert_with(Map::new);
+        if settings.get("upload").is_some_and(Value::is_object) {
+            entry.insert("upload".to_owned(), Value::Object(Map::new()));
+        }
+    }
+    advertised
 }
 
 /// The caller, tool and arguments one logical call is bound to.
@@ -207,6 +231,29 @@ fn seal_state(
             .ttl(STATE_TTL),
     );
     Some(format!("{STATE_PREFIX}{sealed}"))
+}
+
+/// What Labby knows about whether an upstream call reached the tool.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum UpstreamOutcome {
+    /// The upstream answered, or Labby never sent the call.
+    #[default]
+    Known,
+    /// The call was sent and no usable answer came back, or the upstream
+    /// answered `-32602`: the tool may have run.
+    Unknown,
+}
+
+/// The result for a files retry whose outcome is unknown. The draft requires
+/// `isError: true` saying so; Labby does not resend the retry, and the text
+/// claims nothing about whether the tool ran or the bytes were kept.
+pub(crate) fn unknown_outcome() -> CallToolResponse {
+    CallToolResult::error(vec![ContentBlock::text(
+        "The outcome is unknown: the upstream server gave no usable answer to this retry, so the \
+         tool may have run, in whole or in part. Labby did not resend it. Check whether it took \
+         effect before calling the tool again.",
+    )])
+    .into()
 }
 
 fn tool_did_not_run(reason: &str) -> CallToolResponse {

@@ -263,6 +263,24 @@ impl UpstreamCallFailure {
     }
 }
 
+/// Whether a failed upstream call leaves open whether the tool ran: no usable
+/// answer came back (timeout, lost transport, cancellation, oversized
+/// response), or the upstream answered `-32602`, which the files extension
+/// also counts as an unknown outcome on a retry. A call Labby never sent
+/// (queue full, tool not exposed) and any other JSON-RPC answer are known.
+fn failure_leaves_outcome_unknown(failure: &UpstreamCallFailure) -> bool {
+    let UpstreamCallFailure::Classified(error) = failure;
+    match error.as_ref() {
+        CapabilityCallError::QueueSaturated { .. } | CapabilityCallError::NotExposed { .. } => {
+            false
+        }
+        CapabilityCallError::Mcp { data, .. } => {
+            data.code == rmcp::model::ErrorCode::INVALID_PARAMS
+        }
+        _ => true,
+    }
+}
+
 /// The upstream's own JSON-RPC error, to return to the client unchanged.
 ///
 /// When the upstream answered `tools/call` with a JSON-RPC error, the proxy
@@ -421,6 +439,7 @@ impl LabMcpServer {
             let declared =
                 files_extension::DeclaredFiles::from_meta(upstream_request.meta.as_ref());
             let retry = files_extension::open_request_state(&mut upstream_request, &binding)?;
+            let mut outcome = files_extension::UpstreamOutcome::default();
             let response = self
                 .call_tool_upstream_impl(
                     service,
@@ -431,10 +450,23 @@ impl LabMcpServer {
                     subject,
                     actor_key,
                     context,
+                    &mut outcome,
                 )
-                .await?;
+                .await;
+            // A retry that answered an upload request, or came later in the
+            // logical call, may have run the tool even when no usable answer
+            // came back. Report that instead of an error a client could take
+            // as "nothing happened" and resend.
+            if outcome == files_extension::UpstreamOutcome::Unknown
+                && retry
+                    == (files_extension::FilesRetry::Retry {
+                        upload_issued: true,
+                    })
+            {
+                return Ok(files_extension::unknown_outcome());
+            }
             Ok(files_extension::finish_response(
-                response, &binding, declared, retry,
+                response?, &binding, declared, retry,
             ))
         })
     }
@@ -531,6 +563,7 @@ impl LabMcpServer {
         subject: &str,
         actor_key: Option<&str>,
         context: &RequestContext<RoleServer>,
+        outcome: &mut files_extension::UpstreamOutcome,
     ) -> Result<CallToolResponse, ErrorData> {
         if !self.route_scope.exposes_tools() {
             tracing::warn!(
@@ -848,6 +881,9 @@ impl LabMcpServer {
                     return Ok(result.into());
                 }
                 Some(Err(failure)) => {
+                    if failure_leaves_outcome_unknown(&failure) {
+                        *outcome = files_extension::UpstreamOutcome::Unknown;
+                    }
                     if let Some(error) = upstream_protocol_error_passthrough(&failure) {
                         return Err(self.passthrough_upstream_tool_error(
                             service,
@@ -1152,6 +1188,9 @@ impl LabMcpServer {
                         return Ok(result.into());
                     }
                     Err(failure) => {
+                        if failure_leaves_outcome_unknown(&failure) {
+                            *outcome = files_extension::UpstreamOutcome::Unknown;
+                        }
                         if let Some(error) = upstream_protocol_error_passthrough(&failure) {
                             return Err(self.passthrough_upstream_tool_error(
                                 service,
@@ -1859,6 +1898,7 @@ mod tests {
                     "test-subject",
                     None,
                     &context,
+                    &mut crate::mcp::files_extension::UpstreamOutcome::default(),
                 )
                 .await
         }
@@ -2332,6 +2372,10 @@ mod tests {
             DownloadOnly,
             /// First call is an ordinary MRTR state-only round.
             PlainState,
+            /// First call asks for an upload; every retry fails with `-32602`.
+            UploadThenRejectRetry,
+            /// Every call fails with `-32602`, the first included.
+            RejectAll,
         }
 
         struct FilesUpstream {
@@ -2393,8 +2437,20 @@ mod tests {
                     result.meta = Some(files_meta("downloads", json!([download_target()])));
                     result.into()
                 };
+                if matches!(
+                    (self.mode, request.request_state.as_deref()),
+                    (FilesMode::UploadThenRejectRetry, Some(_)) | (FilesMode::RejectAll, _)
+                ) {
+                    return Err(ErrorData::invalid_params(
+                        "requestState was already used",
+                        None,
+                    ));
+                }
                 Ok(match (self.mode, request.request_state.as_deref()) {
                     (FilesMode::DownloadOnly, _) => download(),
+                    (FilesMode::RejectAll, _) | (FilesMode::UploadThenRejectRetry, Some(_)) => {
+                        unreachable!("rejected above")
+                    }
                     (FilesMode::PlainState, None) => {
                         InputRequiredResult::from_request_state(FILES_UPSTREAM_STATE).into()
                     }
@@ -2557,6 +2613,78 @@ mod tests {
                 vec![None, Some(FILES_UPSTREAM_STATE.to_owned())],
                 "the upstream gets its own state back on the retry"
             );
+        }
+
+        #[tokio::test]
+        async fn files_retry_rejected_upstream_reports_an_unknown_outcome() {
+            let harness =
+                FilesHarness::new(FilesMode::UploadThenRejectRetry, presigned_upload_target())
+                    .await;
+            let args = json!({"report": {"id": "file-1"}});
+            let first = harness
+                .call(files_request(both_directions(), args.clone()), "alice")
+                .await
+                .expect("upload request passes through");
+            let CallToolResponse::InputRequired(input) = first else {
+                panic!("expected an upload input_required");
+            };
+            let mut retry = files_request(both_directions(), args);
+            retry.request_state = input.request_state;
+            let response = harness
+                .call(retry, "alice")
+                .await
+                .expect("an unknown outcome is a tool result, not a JSON-RPC error");
+            let CallToolResponse::Complete(result) = response else {
+                panic!("expected a completed isError result");
+            };
+            assert_eq!(result.is_error, Some(true));
+            let text = serde_json::to_string(&result.content).expect("content serializes");
+            assert!(text.contains("outcome is unknown"), "{text}");
+            assert!(text.contains("may have run"), "{text}");
+            assert!(
+                !text.contains("did not run"),
+                "the message must not claim the tool did not run: {text}"
+            );
+            assert_eq!(
+                harness.seen_states().len(),
+                2,
+                "Labby must not resend the retry on its own"
+            );
+        }
+
+        #[tokio::test]
+        async fn a_first_call_rejected_upstream_keeps_its_json_rpc_error() {
+            let harness = FilesHarness::new(FilesMode::RejectAll, presigned_upload_target()).await;
+            let error = harness
+                .call(files_request(both_directions(), json!({})), "alice")
+                .await
+                .expect_err("outside a files retry the upstream's -32602 passes through");
+            assert_eq!(error.code, rmcp::model::ErrorCode::INVALID_PARAMS);
+        }
+
+        #[test]
+        fn only_unanswered_or_rejected_calls_leave_the_outcome_unknown() {
+            use crate::mcp::call_tool_upstream::{
+                UpstreamCallFailure, failure_leaves_outcome_unknown,
+            };
+            use labby_gateway::upstream::pool::CapabilityCallError;
+            let unknown = |error: CapabilityCallError| {
+                failure_leaves_outcome_unknown(&UpstreamCallFailure::classified(error))
+            };
+            let message = || "x".to_owned();
+            assert!(unknown(CapabilityCallError::Timeout { message: message() }));
+            assert!(unknown(CapabilityCallError::Transport {
+                message: message()
+            }));
+            assert!(unknown(CapabilityCallError::Cancelled {
+                message: message()
+            }));
+            assert!(!unknown(CapabilityCallError::QueueSaturated {
+                message: message()
+            }));
+            assert!(!unknown(CapabilityCallError::NotExposed {
+                message: message()
+            }));
         }
 
         #[tokio::test]
