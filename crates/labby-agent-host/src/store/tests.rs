@@ -1,0 +1,149 @@
+use super::*;
+
+fn record(id: &str, owner: &str, updated_s: i64) -> SessionRecord {
+    SessionRecord {
+        id: SessionId::new(id),
+        owner: OwnerId::new(owner),
+        provider: ProviderKind::Codex,
+        account: Some(AccountId::new("acct-test")),
+        provider_session_id: Some("adapter-1".into()),
+        working_directories: vec![PathBuf::from("/tmp/example"), PathBuf::from("/tmp/other")],
+        title: Some("Example session".into()),
+        created_at: jiff::Timestamp::from_second(1_700_000_000).unwrap(),
+        updated_at: jiff::Timestamp::from_second(1_700_000_000 + updated_s).unwrap(),
+    }
+}
+
+#[tokio::test]
+async fn put_get_round_trips_every_field() {
+    let store = SqliteSessionStore::memory().unwrap();
+    let mut session = record("s1", "owner-a", 0);
+    session.updated_at = jiff::Timestamp::now();
+    store.put_session(&session).await.unwrap();
+    assert_eq!(store.get_session(&session.id).await.unwrap(), Some(session));
+    assert_eq!(
+        store.get_session(&SessionId::new("missing")).await.unwrap(),
+        None
+    );
+}
+
+#[tokio::test]
+async fn put_replaces_and_optional_fields_clear() {
+    let store = SqliteSessionStore::memory().unwrap();
+    let mut session = record("s1", "owner-a", 0);
+    store.put_session(&session).await.unwrap();
+    session.provider = ProviderKind::Claude;
+    session.account = None;
+    session.provider_session_id = None;
+    session.title = None;
+    session.working_directories.clear();
+    store.put_session(&session).await.unwrap();
+    assert_eq!(store.get_session(&session.id).await.unwrap(), Some(session));
+}
+
+#[tokio::test]
+async fn list_is_per_owner_newest_first() {
+    let store = SqliteSessionStore::memory().unwrap();
+    for (id, owner, updated) in [
+        ("old", "a", 1),
+        ("new", "a", 9),
+        ("tie-b", "a", 5),
+        ("tie-a", "a", 5),
+        ("other", "b", 20),
+    ] {
+        store
+            .put_session(&record(id, owner, updated))
+            .await
+            .unwrap();
+    }
+    let ids: Vec<_> = store
+        .list_sessions(&OwnerId::new("a"))
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|record| record.id.to_string())
+        .collect();
+    assert_eq!(ids, ["new", "tie-a", "tie-b", "old"]);
+    assert_eq!(
+        store.list_sessions(&OwnerId::new("nobody")).await.unwrap(),
+        Vec::new()
+    );
+}
+
+#[tokio::test]
+async fn delete_removes_and_is_idempotent() {
+    let store = SqliteSessionStore::memory().unwrap();
+    let session = record("s1", "a", 0);
+    store.put_session(&session).await.unwrap();
+    store.delete_session(&session.id).await.unwrap();
+    store.delete_session(&session.id).await.unwrap();
+    assert_eq!(store.get_session(&session.id).await.unwrap(), None);
+}
+
+#[tokio::test]
+async fn file_survives_reopen_and_is_private() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("sessions.sqlite3");
+    let session = record("s1", "a", 0);
+    SqliteSessionStore::open_at(&path)
+        .unwrap()
+        .put_session(&session)
+        .await
+        .unwrap();
+    let reopened = SqliteSessionStore::open_at(&path).unwrap();
+    assert_eq!(
+        reopened.get_session(&session.id).await.unwrap(),
+        Some(session)
+    );
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+        assert_eq!(mode & 0o077, 0);
+    }
+}
+
+#[test]
+fn foreign_database_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("other.sqlite3");
+    Connection::open(&path)
+        .unwrap()
+        .execute_batch("CREATE TABLE unrelated (x INTEGER);")
+        .unwrap();
+    let error = SqliteSessionStore::open_at(&path).err().unwrap();
+    assert_eq!(error.kind(), "conflict");
+}
+
+#[cfg(unix)]
+#[test]
+fn symlinked_file_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let target = dir.path().join("target.sqlite3");
+    SqliteSessionStore::open_at(&target).unwrap();
+    let link = dir.path().join("link.sqlite3");
+    std::os::unix::fs::symlink(&target, &link).unwrap();
+    assert!(SqliteSessionStore::open_at(&link).is_err());
+}
+
+#[test]
+fn unreadable_rows_surface_as_errors() {
+    let store = SqliteSessionStore::memory().unwrap();
+    store
+        .db
+        .lock()
+        .unwrap()
+        .execute(
+            "INSERT INTO agent_sessions VALUES ('bad','a','codex',NULL,NULL,'not json',NULL,0,0)",
+            [],
+        )
+        .unwrap();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let error = runtime
+        .block_on(store.get_session(&SessionId::new("bad")))
+        .unwrap_err();
+    assert_eq!(error.kind(), "invalid_param");
+}
