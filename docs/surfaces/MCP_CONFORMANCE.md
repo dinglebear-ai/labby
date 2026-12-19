@@ -35,7 +35,7 @@ An assertion about one role is not accepted as evidence for another role.
 | Labby rmcp dependency | fork `3.16.0`, Git revision [`a1fa34301665c7886c695d5dbdd275a669a72bc3`](https://github.com/dinglebear-ai/rust-sdk/commit/a1fa34301665c7886c695d5dbdd275a669a72bc3) |
 | rmcp conformance fixture | stock upstream `3.7.0` |
 | rmcp fixture tag commit | `5d6a11f2ae022f513aec0f6e0f10f89a57891a7f` |
-| MCP conformance package | `0.2.0-alpha.12` |
+| MCP conformance package | `0.2.0` |
 
 The stock upstream fixture and Labby's fork are intentionally distinct pins.
 The 3.7.0 fixture does not read `STATELESS`; its default legacy-session support
