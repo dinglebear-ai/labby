@@ -29,6 +29,15 @@ pub(super) fn input(source: &str, endpoint: usize) -> ValidatedSubscription {
             &format!("https://example.com/callback/{endpoint}"),
         )
         .unwrap(),
+        replay: replay::ReplayRequest {
+            cursor: None,
+            max_age_ms: None,
+            max_events: replay::MAX_EVENTS,
+            filter: EventFilter {
+                source: Some(source.into()),
+                session_messages: false,
+            },
+        },
         enrollment: None,
         sealed_key: vec![1],
         key_fingerprint: "test".into(),
@@ -236,7 +245,7 @@ async fn contended_store_replies_are_recognized_on_both_surfaces() {
         let (status, body) = publish_error_body(error).await;
         assert!(is_contended_store_reply(&body), "{error:?} {status} {body}");
         let mcp = serde_json::json!({"jsonrpc":"2.0","id":1,"error":{
-            "code":-32000,"message":error.to_string(),"data":{"kind":error.kind()}
+            "code":-32603,"message":error.to_string(),"data":{"kind":error.kind()}
         }});
         assert!(is_contended_store_reply(&mcp), "{mcp}");
     }
@@ -300,7 +309,7 @@ async fn mcp_events_through_http_auth_and_signed_delivery() {
     use tokio_util::sync::CancellationToken;
     use tower::ServiceExt as _;
 
-    let directory = tempfile::tempdir().unwrap();
+    let directory = crate::dispatch::codemode_notices::test_root();
     // Production (`cli::serve`) gives the worker the same store handle the
     // HTTP publish path uses: each publish wakes the worker directly and both
     // write through one connection. A second handle misses that wake-up and
@@ -360,6 +369,11 @@ async fn mcp_events_through_http_auth_and_signed_delivery() {
                 request = request
                     .header("mcp-protocol-version", "2026-07-28")
                     .header("mcp-method", method);
+                if method != "events/list"
+                    && let Some(name) = params["name"].as_str()
+                {
+                    request = request.header("mcp-name", name);
+                }
             }
             let body = if path == "/mcp" {
                 json!({"jsonrpc":"2.0","id":1,"method":method,"params":params})
@@ -428,7 +442,16 @@ async fn mcp_events_through_http_auth_and_signed_delivery() {
     )
     .await;
     assert_eq!(list["result"]["events"][0]["name"], EVENT_NAME, "{list}");
-    assert_eq!(list["result"]["events"][0]["delivery"], json!(["webhook"]));
+    assert_eq!(
+        list["result"]["events"][0]["delivery"],
+        json!(["push", "poll", "webhook"])
+    );
+    assert_eq!(list["result"]["resultType"], "complete");
+    assert_eq!(
+        discover["result"]["capabilities"]["extensions"]["io.modelcontextprotocol/events"],
+        json!({}),
+        "{discover}"
+    );
     let mut subscribe = subscribe_request_with_secret(&callback, &secret);
     subscribe["_meta"] = modern_meta("c1");
     let (status, _) = send(
@@ -464,7 +487,8 @@ async fn mcp_events_through_http_auth_and_signed_delivery() {
         true,
     )
     .await;
-    assert_eq!(denied["error"]["code"], -32015, "{denied}");
+    assert_eq!(denied["error"]["code"], -32602, "{denied}");
+    assert_eq!(denied["error"]["data"]["reason"], "destination_blocked");
     assert!(received.try_recv().is_err());
     let (_, accepted) = send(
         enabled.clone(),
@@ -479,6 +503,42 @@ async fn mcp_events_through_http_auth_and_signed_delivery() {
         .as_str()
         .unwrap_or_else(|| panic!("subscribe failed: {accepted}"));
     assert_eq!(accepted["result"]["truncated"], false);
+    assert_eq!(accepted["result"]["resultType"], "complete");
+    assert!(accepted["result"]["cursor"].is_string(), "{accepted}");
+    let poll = |cursor: Value| json!({"name":EVENT_NAME,"arguments":{"source":"ci"},"cursor":cursor,"_meta":modern_meta("c1")});
+    let (_, polled) = send(
+        enabled.clone(),
+        "/mcp",
+        "events/poll",
+        poll(Value::Null),
+        true,
+        true,
+    )
+    .await;
+    assert_eq!(polled["result"]["events"], json!([]), "{polled}");
+    assert_eq!(polled["result"]["hasMore"], false);
+    let poll_cursor = polled["result"]["cursor"].clone();
+    let mut unknown = poll(Value::Null);
+    unknown["name"] = json!("labby.unknown");
+    let (_, missing) = send(enabled.clone(), "/mcp", "events/poll", unknown, true, true).await;
+    assert_eq!(missing["error"]["code"], -32023, "{missing}");
+    assert_eq!(missing["error"]["data"]["kind"], "event");
+    let mut push_mode = subscribe.clone();
+    push_mode["delivery"]["mode"] = json!("push");
+    let (_, unsupported) = send(
+        enabled.clone(),
+        "/mcp",
+        "events/subscribe",
+        push_mode,
+        true,
+        true,
+    )
+    .await;
+    assert_eq!(unsupported["error"]["code"], -32026, "{unsupported}");
+    assert_eq!(
+        unsupported["error"]["data"],
+        json!({"feature":"deliveryMode","value":"push"})
+    );
     assert!(
         accepted["result"]["refreshBefore"]
             .as_str()
@@ -534,7 +594,7 @@ async fn mcp_events_through_http_auth_and_signed_delivery() {
         true,
     )
     .await;
-    assert_eq!(closed_filter["result"], json!({}));
+    assert_eq!(closed_filter["result"], json!({"resultType":"complete"}));
     let mut unsubscribe = json!({
         "name":EVENT_NAME, "arguments":{"source":"ci"}, "delivery":{"mode":"webhook","url":callback},
         "_meta":modern_meta("other-conversation"),
@@ -548,7 +608,7 @@ async fn mcp_events_through_http_auth_and_signed_delivery() {
         true,
     )
     .await;
-    assert_eq!(foreign["result"], json!({}));
+    assert_eq!(foreign["result"], json!({"resultType":"complete"}));
     let inbox = publishing
         .run_event_settled(|db| {
             Ok(db.query_row(
@@ -600,6 +660,25 @@ async fn mcp_events_through_http_auth_and_signed_delivery() {
         .unwrap()
         .unwrap();
     assert_eq!(delivered["eventId"], published["id"]);
+    assert!(delivered["cursor"].is_string(), "{delivered}");
+    let (_, replayed) = send(
+        enabled.clone(),
+        "/mcp",
+        "events/poll",
+        poll(poll_cursor),
+        true,
+        true,
+    )
+    .await;
+    assert_eq!(
+        replayed["result"]["events"][0]["eventId"], published["id"],
+        "{replayed}"
+    );
+    assert_eq!(replayed["result"]["events"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        replayed["result"]["events"][0]["cursor"],
+        delivered["cursor"]
+    );
     assert_eq!(delivered["data"]["source"], "ci");
     assert_eq!(delivered["data"]["message"], "CI completed.");
     https.await.unwrap();
@@ -615,7 +694,11 @@ async fn mcp_events_through_http_auth_and_signed_delivery() {
         )
     })
     .await;
-    assert_eq!(removed["result"], json!({}), "{removed}");
+    assert_eq!(
+        removed["result"],
+        json!({"resultType":"complete"}),
+        "{removed}"
+    );
     let (status, after) = retry_contended_store(|| {
         send(
             enabled.clone(),
@@ -682,7 +765,7 @@ impl WebhookSender for HeldSender {
 
 #[tokio::test]
 async fn unsubscribe_cancels_in_flight_request_and_joins_worker() {
-    let directory = tempfile::tempdir().unwrap();
+    let directory = crate::dispatch::codemode_notices::test_root();
     let publisher = NoticeStore::open_at(directory.path()).unwrap();
     let working = NoticeStore::open_at(directory.path()).unwrap();
     let sender = Arc::new(HeldSender::default());
@@ -771,7 +854,7 @@ async fn unsubscribe_cancels_in_flight_request_and_joins_worker() {
 #[tokio::test]
 async fn receiver_can_ack_before_http_response() {
     use super::super::codemode_notices::{NoticeLevel, NoticeProducer, PublishNotice};
-    let directory = tempfile::tempdir().unwrap();
+    let directory = crate::dispatch::codemode_notices::test_root();
     let publisher = NoticeStore::open_at(directory.path()).unwrap();
     let worker = NoticeStore::open_at(directory.path()).unwrap();
     let recipient = owner("early-ack").recipient;
@@ -1021,7 +1104,7 @@ async fn slow_offer_commit_still_releases_the_body() {
         }
     }
 
-    let directory = tempfile::tempdir().unwrap();
+    let directory = crate::dispatch::codemode_notices::test_root();
     let store = NoticeStore::open_at(directory.path()).unwrap();
     // The store's 25 ms lock wait would turn the held writer into `Busy`;
     // 2 s lets the offer wait it out, so only the request deadline can fail it.

@@ -189,14 +189,29 @@ async fn q1_resources_prompts_templates_completions_and_collisions_round_trip() 
         .get_prompt(GetPromptRequestParams::new("alpha/shared"))
         .await
         .expect_err("missing prompt args must fail");
-    assert_mcp_kind(invalid_prompt, "upstream_error");
+    // The upstream's own JSON-RPC error passes through unchanged.
+    assert!(
+        matches!(&invalid_prompt, ServiceError::McpError(error)
+            if error.code == ErrorCode::INVALID_PARAMS
+                && error.message == "fixture prompt requires exact arguments"
+                && error.data.is_none()),
+        "unexpected MCP error: {invalid_prompt:?}"
+    );
     let invalid_resource = peer
         .read_resource(ReadResourceRequestParams::new(
             "lab://upstream/alpha/fixture://missing",
         ))
         .await
         .expect_err("unknown URI must fail");
-    assert_mcp_kind(invalid_resource, "upstream_error");
+    // The upstream's not-found passes through with its message, as `-32602`
+    // for this 2026-07-28 session.
+    assert!(
+        matches!(&invalid_resource, ServiceError::McpError(error)
+            if error.code == ErrorCode::INVALID_PARAMS
+                && error.message == "fixture resource not found"
+                && error.data.as_ref().and_then(|data| data.get("ai.dinglebear.labby/resource_not_found")) == Some(&json!(true))),
+        "unexpected MCP error: {invalid_resource:?}"
+    );
 
     for request in [
         peer.list_resources(Some(

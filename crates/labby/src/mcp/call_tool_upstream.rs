@@ -48,6 +48,7 @@ use crate::mcp::context::{
 };
 use crate::mcp::envelope::{build_error, build_error_extra};
 use crate::mcp::error::canonical_kind;
+use crate::mcp::files_extension;
 use crate::mcp::handlers_tools::strip_resource_backed_ui_meta;
 use crate::mcp::logging::{DispatchLogOutcome, LoggingLevel};
 use crate::mcp::result_format::{
@@ -56,7 +57,9 @@ use crate::mcp::result_format::{
 };
 use crate::mcp::server::{LabMcpServer, LabRequestCancellation};
 use crate::mcp::trace_context::{request_trace_context, resolve_inbound_trace};
-use crate::mcp::upstream::{normalize_upstream_result, qualified_upstream_tool};
+use crate::mcp::upstream::{
+    normalize_upstream_result, qualified_upstream_tool, upstream_rpc_error,
+};
 
 use crate::config::UpstreamConfig;
 use crate::dispatch::upstream::types::UpstreamTool;
@@ -260,6 +263,19 @@ impl UpstreamCallFailure {
     }
 }
 
+/// The upstream's own JSON-RPC error, to return to the client unchanged.
+///
+/// When the upstream answered `tools/call` with a JSON-RPC error, the proxy
+/// returns that error (same code, message and data) instead of wrapping it in
+/// an `isError` result, so a client can act on `-32602`, `-32021` (declare the
+/// capability), `-32042` (open the URL) and the rest. `-32020` reaches here
+/// only after the pool's single header-refresh retry also failed. See
+/// [`upstream_rpc_error`] for the failures that stay Labby's own.
+fn upstream_protocol_error_passthrough(failure: &UpstreamCallFailure) -> Option<ErrorData> {
+    let UpstreamCallFailure::Classified(error) = failure;
+    upstream_rpc_error(error)
+}
+
 fn upstream_call_failure_envelope(
     service: &str,
     action: &str,
@@ -290,6 +306,21 @@ fn upstream_classified_error_envelope(
 ) -> (serde_json::Value, &'static str) {
     let tool = qualified_upstream_tool(upstream_name, service);
     let (kind, message, cause) = match error {
+        CapabilityCallError::Mcp { data, .. }
+            if data.code == rmcp::model::ErrorCode::UNSUPPORTED_PROTOCOL_VERSION =>
+        {
+            (
+                "upstream_error",
+                format!(
+                    "Tool `{tool}` was not run because upstream `{upstream_name}` rejected the MCP protocol version the gateway negotiated with it. This is a gateway-to-upstream incompatibility that no change to this request can fix; ask the operator to check the upstream's supported protocol versions."
+                ),
+                format!(
+                    "{} (JSON-RPC code {})",
+                    sanitize_error_text(&data.message, 4096),
+                    data.code.0
+                ),
+            )
+        }
         CapabilityCallError::Mcp { data, .. } => {
             let kind = mcp_error_data_kind(data);
             let mut cause = sanitize_error_text(&data.message, 4096);
@@ -376,16 +407,36 @@ impl LabMcpServer {
         actor_key: Option<&'a str>,
         context: &'a RequestContext<RoleServer>,
     ) -> Pin<Box<dyn Future<Output = Result<CallToolResponse, ErrorData>> + Send + 'a>> {
-        Box::pin(self.call_tool_upstream_impl(
-            service,
-            action,
-            upstream_request,
-            resolved_upstream_tool,
-            start,
-            subject,
-            actor_key,
-            context,
-        ))
+        Box::pin(async move {
+            // MCP files extension: open Labby's own sealed requestState on a
+            // retry, then check upload and download targets on the way back.
+            // Calls that never touch the extension pass through unchanged.
+            let mut upstream_request = upstream_request;
+            let binding = files_extension::FilesCallBinding::new(
+                subject,
+                actor_key,
+                service,
+                upstream_request.arguments.as_ref(),
+            );
+            let declared =
+                files_extension::DeclaredFiles::from_meta(upstream_request.meta.as_ref());
+            let retry = files_extension::open_request_state(&mut upstream_request, &binding)?;
+            let response = self
+                .call_tool_upstream_impl(
+                    service,
+                    action,
+                    upstream_request,
+                    resolved_upstream_tool,
+                    start,
+                    subject,
+                    actor_key,
+                    context,
+                )
+                .await?;
+            Ok(files_extension::finish_response(
+                response, &binding, declared, retry,
+            ))
+        })
     }
 
     /// Deny a direct upstream tool call that exceeds a read-only caller's
@@ -425,6 +476,45 @@ impl LabMcpServer {
             &serde_json::json!({ "required_scopes": ["lab", "lab:admin"] }),
         ))
         .into()
+    }
+
+    /// Log an upstream JSON-RPC error that the proxy returns unchanged. The
+    /// pool already recorded the call as healthy: a JSON-RPC error proves the
+    /// connection works.
+    fn passthrough_upstream_tool_error(
+        &self,
+        service: &str,
+        upstream_name: &str,
+        subject_scoped: bool,
+        start: Instant,
+        context: &RequestContext<RoleServer>,
+        error: ErrorData,
+    ) -> ErrorData {
+        let elapsed_ms = start.elapsed().as_millis();
+        let kind = mcp_error_data_kind(&error);
+        tracing::warn!(
+            surface = "mcp",
+            service,
+            action = "call_tool",
+            tool = %service,
+            upstream = %upstream_name,
+            subject_scoped,
+            elapsed_ms,
+            kind,
+            rpc_code = error.code.0,
+            "upstream JSON-RPC error passed through to the client"
+        );
+        self.trace_dispatch_outcome(
+            context,
+            service,
+            "call_tool",
+            elapsed_ms,
+            DispatchLogOutcome::Failure {
+                level: LoggingLevel::Warning,
+                kind: kind.into(),
+            },
+        );
+        error
     }
 
     /// Upstream-proxy tail. Reached by fall-through from `call_tool_impl`
@@ -506,25 +596,12 @@ impl LabMcpServer {
         } else {
             None
         };
-        let sole_trusted_app_upstream =
-            if widget_resolved && let Some(manager) = &self.gateway_manager {
-                manager
-                    .sole_trusted_app_upstream(self.route_scope.allowed_upstreams())
-                    .await
-            } else {
-                None
-            };
-        let confirm_resolved = raw_resolved.as_ref().is_some_and(|resolved| {
-            resolved.as_ref().is_ok_and(|(upstream, tool, _)| {
-                tool.destructive
-                    && !(widget_resolved
-                        && super::call_tool::app_only_confirmation_exempt(
-                            upstream,
-                            &tool.tool,
-                            sole_trusted_app_upstream.as_deref(),
-                        ))
-            })
-        });
+        // Proxied upstream tools are never confirmed by Labby: the upstream
+        // asks for its own confirmation through MRTR `input_required` /
+        // elicitation, which the relay passes through untouched, and the
+        // request (including any client `requestState` / `inputResponses`)
+        // is forwarded verbatim. Authorization (route, scope, read-only
+        // ceiling, exposure) still applies below.
         let pre_resolved_safety = raw_resolved
             .as_ref()
             .and_then(|resolved| resolved.as_ref().ok())
@@ -594,11 +671,6 @@ impl LabMcpServer {
             && let Some(Ok((upstream_name, resolved_tool, route))) = raw_resolved
             && pre_resolved_oauth_config.is_none()
         {
-            if confirm_resolved
-                && let Some(response) = self.confirm_destructive_request(&upstream_request, context)
-            {
-                return Ok(response);
-            }
             let safety = safety_hints_from_annotations(resolved_tool.tool.annotations.as_ref());
 
             tracing::debug!(
@@ -699,9 +771,10 @@ impl LabMcpServer {
                     // the upstream is never told to stop — so a client that
                     // retries can execute a side-effecting tool twice.
                     _ => pool
-                        .call_tool_once_classified(
+                        .call_tool_once_classified_with_capabilities(
                             &upstream_name,
                             upstream_params,
+                            Some(capabilities),
                             Some(&request_cancellation_token(context)),
                         )
                         .instrument(outbound_span.clone())
@@ -775,6 +848,16 @@ impl LabMcpServer {
                     return Ok(result.into());
                 }
                 Some(Err(failure)) => {
+                    if let Some(error) = upstream_protocol_error_passthrough(&failure) {
+                        return Err(self.passthrough_upstream_tool_error(
+                            service,
+                            &upstream_name,
+                            false,
+                            start,
+                            context,
+                            error,
+                        ));
+                    }
                     // No proxy-level `record_failure` here: the pool owns
                     // health accounting for both call paths. For a
                     // `CapabilityCallError::Mcp` it recorded SUCCESS (a valid
@@ -874,7 +957,6 @@ impl LabMcpServer {
         {
             let mut owner_config = pre_resolved_oauth_config;
             let mut safety = pre_resolved_safety.clone();
-            let mut confirm_destructive = confirm_resolved;
             if owner_config.is_none() {
                 let configs = self.route_scoped_oauth_upstream_configs().await;
                 if let Some((name, candidate)) = pool
@@ -884,7 +966,6 @@ impl LabMcpServer {
                     .next()
                 {
                     safety = safety_hints_from_annotations(candidate.tool.annotations.as_ref());
-                    confirm_destructive = candidate.destructive;
                     owner_config = configs.into_iter().find(|config| config.name == name);
                 }
             }
@@ -910,12 +991,6 @@ impl LabMcpServer {
                     oauth_subject = redacted_oauth_subject_label(),
                     "dispatch route selected"
                 );
-                if confirm_destructive
-                    && let Some(response) =
-                        self.confirm_destructive_request(&upstream_request, context)
-                {
-                    return Ok(response);
-                }
                 let input_tokens = upstream_request
                     .arguments
                     .as_ref()
@@ -1077,6 +1152,16 @@ impl LabMcpServer {
                         return Ok(result.into());
                     }
                     Err(failure) => {
+                        if let Some(error) = upstream_protocol_error_passthrough(&failure) {
+                            return Err(self.passthrough_upstream_tool_error(
+                                service,
+                                &upstream_name,
+                                true,
+                                start,
+                                context,
+                                error,
+                            ));
+                        }
                         let elapsed_ms = start.elapsed().as_millis();
                         let (envelope, kind) = upstream_call_failure_envelope(
                             service,
@@ -1360,9 +1445,14 @@ mod tests {
 
         use futures::future::BoxFuture;
         use rmcp::model::{
-            CallToolRequestParams, CallToolResponse, CallToolResult, ErrorData, NumberOrString,
-            RequestMetaObject, ServerCapabilities, ServerConfig, Tool,
+            CallToolRequestParams, CallToolResponse, CallToolResult, ClientCapabilities,
+            ContentBlock, ElicitRequest, ElicitRequestParams, ElicitationCapability,
+            ElicitationSchema, ErrorData, FormElicitationCapability, Implementation, InputRequest,
+            InputRequests, InputRequiredResult, InputResponses, NumberOrString,
+            PrimitiveSchemaDefinition, ProtocolVersion, RequestMetaObject, ServerCapabilities,
+            ServerConfig, Tool,
         };
+        use rmcp::service::{ClientLifecycleMode, ClientServiceExt};
         use rmcp::{RoleClient, RoleServer, ServerHandler, ServiceExt};
         use serde_json::{Value, json};
 
@@ -1397,6 +1487,55 @@ mod tests {
                     "unknown field `since`, expected project, tool, limit",
                     None,
                 ))
+            }
+        }
+
+        /// Upstream whose every tool call fails with one fixed JSON-RPC error.
+        struct FixedErrorServer {
+            error: ErrorData,
+            calls: Arc<std::sync::atomic::AtomicUsize>,
+        }
+        impl ServerHandler for FixedErrorServer {
+            fn get_info(&self) -> ServerConfig {
+                ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
+            }
+
+            async fn call_tool(
+                &self,
+                _: CallToolRequestParams,
+                _: rmcp::service::RequestContext<RoleServer>,
+            ) -> Result<CallToolResponse, ErrorData> {
+                self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                Err(self.error.clone())
+            }
+        }
+
+        fn fixed_error_server(
+            error: ErrorData,
+        ) -> (FixedErrorServer, Arc<std::sync::atomic::AtomicUsize>) {
+            let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            (
+                FixedErrorServer {
+                    error,
+                    calls: Arc::clone(&calls),
+                },
+                calls,
+            )
+        }
+
+        /// Upstream whose tool completes with a fixed `isError: true` result.
+        struct IsErrorServer(CallToolResult);
+        impl ServerHandler for IsErrorServer {
+            fn get_info(&self) -> ServerConfig {
+                ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
+            }
+
+            async fn call_tool(
+                &self,
+                _: CallToolRequestParams,
+                _: rmcp::service::RequestContext<RoleServer>,
+            ) -> Result<CallToolResponse, ErrorData> {
+                Ok(CallToolResponse::Complete(self.0.clone()))
             }
         }
 
@@ -1443,7 +1582,93 @@ mod tests {
             }
         }
 
+        /// The upstream's own opaque MRTR state. Labby must neither mint nor
+        /// consume it: the client echoes it back and Labby forwards it.
+        const UPSTREAM_STATE: &str = "upstream-owned-opaque-state";
+        const UPSTREAM_INPUT_KEY: &str = "upstream_confirm";
+
+        /// Upstream that asks for its OWN confirmation through MRTR: round 1
+        /// returns `input_required`; a retry that carries its `requestState`
+        /// and an accepted answer completes. It records every request it sees.
+        struct SelfConfirmingServer {
+            seen: Arc<Mutex<Vec<CallToolRequestParams>>>,
+        }
+
+        impl ServerHandler for SelfConfirmingServer {
+            fn get_info(&self) -> ServerConfig {
+                ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
+            }
+
+            async fn call_tool(
+                &self,
+                request: CallToolRequestParams,
+                _: rmcp::service::RequestContext<RoleServer>,
+            ) -> Result<CallToolResponse, ErrorData> {
+                self.seen
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .push(request.clone());
+                let confirmed = request.request_state.as_deref() == Some(UPSTREAM_STATE)
+                    && request
+                        .input_responses
+                        .as_ref()
+                        .and_then(|responses| responses.get(UPSTREAM_INPUT_KEY))
+                        .is_some_and(|answer| answer["action"] == "accept");
+                if confirmed {
+                    return Ok(CallToolResult::success(vec![ContentBlock::text(
+                        "upstream confirmed and ran",
+                    )])
+                    .into());
+                }
+                let schema = ElicitationSchema::builder()
+                    .required_property(
+                        "confirm",
+                        PrimitiveSchemaDefinition::Boolean(rmcp::model::BooleanSchema::default()),
+                    )
+                    .build()
+                    .expect("schema builds");
+                let mut required =
+                    InputRequiredResult::from_input_requests(InputRequests::from([(
+                        UPSTREAM_INPUT_KEY.to_string(),
+                        InputRequest::Elicitation(ElicitRequest::new(
+                            ElicitRequestParams::FormElicitationParams {
+                                meta: None,
+                                message: "upstream asks: really delete?".to_string(),
+                                requested_schema: schema,
+                            },
+                        )),
+                    )]));
+                required.request_state = Some(UPSTREAM_STATE.to_string());
+                Ok(required.into())
+            }
+        }
+
         async fn in_process_connection<S>(server: S) -> UpstreamConnection
+        where
+            S: ServerHandler + Send + 'static,
+        {
+            in_process_connection_with_lifecycle(server, ClientLifecycleMode::Initialize).await
+        }
+
+        /// An in-process upstream negotiated on the 2026-07-28 protocol, so the
+        /// upstream may answer with MRTR `input_required`.
+        async fn in_process_modern_connection<S>(server: S) -> UpstreamConnection
+        where
+            S: ServerHandler + Send + 'static,
+        {
+            in_process_connection_with_lifecycle(
+                server,
+                ClientLifecycleMode::Discover {
+                    preferred_versions: vec![ProtocolVersion::V_2026_07_28],
+                },
+            )
+            .await
+        }
+
+        async fn in_process_connection_with_lifecycle<S>(
+            server: S,
+            lifecycle: ClientLifecycleMode,
+        ) -> UpstreamConnection
         where
             S: ServerHandler + Send + 'static,
         {
@@ -1456,7 +1681,7 @@ mod tests {
                 running.waiting().await.ok();
             });
             let client_service: rmcp::service::RunningService<RoleClient, ()> = ()
-                .serve(client_transport)
+                .serve_with_lifecycle(client_transport, lifecycle)
                 .await
                 .expect("in-process upstream client starts");
             let peer = client_service.peer().clone();
@@ -1581,6 +1806,29 @@ mod tests {
             server: LabMcpServer,
             request: CallToolRequestParams,
         ) -> CallToolResponse {
+            call_through_proxy_response_with(server, request, false).await
+        }
+
+        /// `destructive` is Labby's derived authorization flag. A tool built
+        /// with `Tool::new` carries no annotations at all, which Labby derives
+        /// as destructive (`destructive: true`).
+        async fn call_through_proxy_response_with(
+            server: LabMcpServer,
+            request: CallToolRequestParams,
+            destructive: bool,
+        ) -> CallToolResponse {
+            call_through_proxy_result(server, request, destructive)
+                .await
+                .expect("proxy tail returns a result envelope")
+        }
+
+        /// The proxy tail's raw outcome, including a passed-through
+        /// JSON-RPC error.
+        async fn call_through_proxy_result(
+            server: LabMcpServer,
+            request: CallToolRequestParams,
+            destructive: bool,
+        ) -> Result<CallToolResponse, ErrorData> {
             let resolved = PreResolvedUpstreamTool {
                 upstream_name: UPSTREAM_NAME.to_string(),
                 tool: UpstreamTool {
@@ -1588,7 +1836,7 @@ mod tests {
                     input_schema: None,
                     output_schema: None,
                     upstream_name: Arc::from(UPSTREAM_NAME),
-                    destructive: false,
+                    destructive,
                 },
                 route: "upstream",
             };
@@ -1613,7 +1861,6 @@ mod tests {
                     &context,
                 )
                 .await
-                .expect("proxy tail returns a result envelope")
         }
 
         /// Drive the real upstream-proxy tail and return the completed error
@@ -1682,26 +1929,27 @@ mod tests {
             );
         }
 
-        /// (a) A valid MCP application error through the proxy must leave the
-        /// upstream routable with no last-error — the pool recorded SUCCESS
-        /// and the proxy must not record a failure on top (no false
-        /// disconnect). The envelope carries the structured `invalid_param`
-        /// kind instead of a generic `upstream_error`.
+        /// (a) A valid MCP application error through the proxy is returned to
+        /// the client as the same JSON-RPC error, and leaves the upstream
+        /// routable with no last-error — the pool recorded SUCCESS and the
+        /// proxy must not record a failure on top (no false disconnect).
         #[tokio::test]
         async fn proxy_mcp_app_error_leaves_upstream_health_untouched() {
             let pool =
                 pool_with_upstream(in_process_connection(McpRejectingServer).await, None).await;
             let server = proxy_test_server(Arc::clone(&pool)).await;
 
-            let envelope = call_through_proxy(server).await;
+            let error =
+                call_through_proxy_result(server, CallToolRequestParams::new(TOOL_NAME), false)
+                    .await
+                    .expect_err("upstream JSON-RPC error passes through");
 
-            assert_eq!(envelope["error"]["kind"], "invalid_param");
-            assert!(
-                envelope["error"]["cause"]
-                    .as_str()
-                    .expect("cause preserved")
-                    .contains("unknown field `since`")
+            assert_eq!(error.code, rmcp::model::ErrorCode::INVALID_PARAMS);
+            assert_eq!(
+                error.message,
+                "unknown field `since`, expected project, tool, limit"
             );
+            assert_eq!(error.data, None);
             assert_eq!(
                 pool.upstream_tool_last_error(UPSTREAM_NAME).await,
                 None,
@@ -1714,6 +1962,143 @@ mod tests {
                 ),
                 "valid MCP error response must leave the upstream Healthy"
             );
+        }
+
+        /// (a) Codes a client acts on survive the proxy exactly: `-32042`
+        /// keeps its consent URL in `data` byte for byte (no redaction or
+        /// truncation), and `-32021` keeps its capability list.
+        #[tokio::test]
+        async fn proxy_passes_actionable_upstream_errors_through_unchanged() {
+            for upstream_error in [
+                ErrorData::new(
+                    rmcp::model::ErrorCode(-32_042),
+                    "This request requires more information.",
+                    Some(json!({
+                        "elicitations": [{
+                            "mode": "url",
+                            "elicitationId": "e-1",
+                            "url": "https://idp.example.com/consent?state=abc&token=sk-live-123",
+                            "message": "Authorize access"
+                        }]
+                    })),
+                ),
+                ErrorData::new(
+                    rmcp::model::ErrorCode(-32_021),
+                    "Missing required client capability",
+                    Some(json!({"requiredCapabilities": {"sampling": {}}})),
+                ),
+            ] {
+                let (upstream, _) = fixed_error_server(upstream_error.clone());
+                let pool = pool_with_upstream(in_process_connection(upstream).await, None).await;
+                let server = proxy_test_server(Arc::clone(&pool)).await;
+                let error =
+                    call_through_proxy_result(server, CallToolRequestParams::new(TOOL_NAME), false)
+                        .await
+                        .expect_err("upstream JSON-RPC error passes through");
+                assert_eq!(error, upstream_error);
+                assert!(matches!(
+                    pool.upstream_tool_health(UPSTREAM_NAME).await,
+                    Some(UpstreamHealth::Healthy)
+                ));
+            }
+        }
+
+        /// (a) `-32020` reaches the client only after the pool's single
+        /// header-refresh retry also failed; it then passes through unchanged.
+        #[tokio::test]
+        async fn proxy_passes_header_mismatch_through_after_the_single_retry() {
+            let upstream_error = ErrorData::header_mismatch(
+                "Mcp-Name header does not match params.name",
+                Some(json!({"header": "Mcp-Name"})),
+            );
+            let (upstream, calls) = fixed_error_server(upstream_error.clone());
+            let pool = pool_with_upstream(in_process_connection(upstream).await, None).await;
+            let server = proxy_test_server(pool).await;
+            let error =
+                call_through_proxy_result(server, CallToolRequestParams::new(TOOL_NAME), false)
+                    .await
+                    .expect_err("header mismatch passes through after the retry");
+            assert_eq!(error, upstream_error);
+            assert_eq!(
+                calls.load(std::sync::atomic::Ordering::SeqCst),
+                2,
+                "exactly one retry after the first mismatch"
+            );
+        }
+
+        /// (a) `-32022` concerns the version Labby negotiated with the
+        /// upstream, not the client's session, so it stays Labby's own error
+        /// envelope rather than asking the client to renegotiate.
+        #[tokio::test]
+        async fn proxy_keeps_upstream_unsupported_version_as_labby_error() {
+            let (upstream, _) = fixed_error_server(ErrorData::new(
+                rmcp::model::ErrorCode::UNSUPPORTED_PROTOCOL_VERSION,
+                "Unsupported protocol version",
+                Some(json!({"supported": ["2026-07-28"], "requested": "2025-11-25"})),
+            ));
+            let pool = pool_with_upstream(in_process_connection(upstream).await, None).await;
+            let server = proxy_test_server(pool).await;
+            let envelope = call_through_proxy(server).await;
+            assert_eq!(envelope["error"]["kind"], "upstream_error", "{envelope}");
+            assert!(
+                envelope["error"]["cause"]
+                    .as_str()
+                    .is_some_and(|cause| cause.contains("-32022")),
+                "{envelope}"
+            );
+        }
+
+        /// (b) An upstream `isError: true` result comes back with `content`,
+        /// `structuredContent` and `_meta` unchanged; Labby adds only its own
+        /// namespaced `_meta` key.
+        #[tokio::test]
+        async fn proxy_returns_upstream_is_error_result_byte_identical() {
+            let mut upstream_result = CallToolResult::error(vec![
+                ContentBlock::text("quota exceeded for project p-1"),
+                ContentBlock::text("{\"retry_after\": 30}"),
+            ]);
+            upstream_result.structured_content = Some(json!({
+                "error": {"code": "quota", "retry_after": 30},
+                "falsy": false
+            }));
+            let mut meta = rmcp::model::MetaObject::default();
+            meta.0.insert("vendor.trace".to_string(), json!("t-9"));
+            upstream_result.meta = Some(meta);
+
+            let pool = pool_with_upstream(
+                in_process_connection(IsErrorServer(upstream_result.clone())).await,
+                None,
+            )
+            .await;
+            let server = proxy_test_server(pool).await;
+            let response =
+                call_through_proxy_response(server, CallToolRequestParams::new(TOOL_NAME)).await;
+            let CallToolResponse::Complete(result) = response else {
+                panic!("expected a completed result from the proxy tail");
+            };
+
+            assert_eq!(result.is_error, Some(true));
+            assert_eq!(
+                serde_json::to_vec(&result.content).unwrap(),
+                serde_json::to_vec(&upstream_result.content).unwrap()
+            );
+            assert_eq!(
+                serde_json::to_vec(&result.structured_content).unwrap(),
+                serde_json::to_vec(&upstream_result.structured_content).unwrap()
+            );
+            let meta = result.meta.expect("meta kept");
+            assert_eq!(meta.0.get("vendor.trace"), Some(&json!("t-9")));
+            let added: Vec<&String> = meta
+                .0
+                .keys()
+                .filter(|key| key.as_str() != "vendor.trace")
+                .collect();
+            assert_eq!(
+                added,
+                vec![labby_gateway::upstream::tool_error::LABBY_ERROR_META_KEY],
+                "Labby adds only its namespaced key"
+            );
+            assert!(added[0].starts_with("ai.dinglebear.labby/"));
         }
 
         #[tokio::test]
@@ -1763,6 +2148,141 @@ mod tests {
             ));
         }
 
+        fn elicitation_capable_meta() -> RequestMetaObject {
+            RequestMetaObject::with_client_context(
+                ProtocolVersion::V_2026_07_28,
+                Implementation::new("downstream-agent", "1.0.0"),
+                ClientCapabilities::builder()
+                    .enable_elicitation_with(
+                        ElicitationCapability::new().with_form(FormElicitationCapability::new()),
+                    )
+                    .build(),
+            )
+        }
+
+        fn seen_requests(
+            seen: &Arc<Mutex<Vec<CallToolRequestParams>>>,
+        ) -> Vec<CallToolRequestParams> {
+            seen.lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .clone()
+        }
+
+        /// An upstream tool with no annotations (derived destructive) is
+        /// proxied immediately: Labby asks no confirmation of its own, neither
+        /// from a client without form elicitation (formerly
+        /// `confirmation_required`) nor from one with it (formerly a Labby
+        /// `input_required` challenge).
+        #[tokio::test]
+        async fn unannotated_upstream_tool_is_proxied_without_labby_confirmation() {
+            let seen_meta = Arc::new(Mutex::new(None));
+            let pool = pool_with_upstream(
+                in_process_connection(TraceRecordingServer {
+                    seen_meta: Arc::clone(&seen_meta),
+                })
+                .await,
+                None,
+            )
+            .await;
+            let server = proxy_test_server(pool).await;
+            let response = call_through_proxy_response_with(
+                server,
+                CallToolRequestParams::new(TOOL_NAME),
+                true,
+            )
+            .await;
+            let CallToolResponse::Complete(result) = response else {
+                panic!("an unannotated upstream tool must not get a Labby confirmation challenge");
+            };
+            assert_ne!(result.is_error, Some(true), "{result:?}");
+            assert!(
+                seen_meta
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .is_some(),
+                "the upstream must be called without a Labby-side confirmation"
+            );
+
+            let seen = Arc::new(Mutex::new(Vec::new()));
+            let pool = pool_with_upstream(
+                in_process_modern_connection(SelfConfirmingServer {
+                    seen: Arc::clone(&seen),
+                })
+                .await,
+                None,
+            )
+            .await;
+            let server = proxy_test_server(pool).await;
+            let mut request = CallToolRequestParams::new(TOOL_NAME);
+            request.meta = Some(elicitation_capable_meta());
+            let response = call_through_proxy_response_with(server, request, true).await;
+            let CallToolResponse::InputRequired(required) = response else {
+                panic!("expected the upstream's own input_required, got {response:?}");
+            };
+            assert_eq!(
+                seen_requests(&seen).len(),
+                1,
+                "the upstream must be reached on round 1"
+            );
+            let requests = required.input_requests.expect("upstream input requests");
+            assert!(
+                requests.contains_key(UPSTREAM_INPUT_KEY),
+                "the challenge must be the upstream's, not Labby's: {requests:?}"
+            );
+            assert!(
+                !requests.contains_key(crate::mcp::elicitation::DESTRUCTIVE_CONFIRMATION_INPUT),
+                "Labby must not add its own confirmation input"
+            );
+            assert_eq!(required.request_state.as_deref(), Some(UPSTREAM_STATE));
+        }
+
+        /// The client's round-2 retry carries the upstream's `requestState`
+        /// and `inputResponses`; Labby forwards them to the upstream exactly
+        /// as received and neither consumes nor replaces them.
+        #[tokio::test]
+        async fn upstream_input_required_round_two_reaches_upstream_unchanged() {
+            let seen = Arc::new(Mutex::new(Vec::new()));
+            let pool = pool_with_upstream(
+                in_process_modern_connection(SelfConfirmingServer {
+                    seen: Arc::clone(&seen),
+                })
+                .await,
+                None,
+            )
+            .await;
+            let server = proxy_test_server(pool).await;
+
+            let answers = InputResponses::from([(
+                UPSTREAM_INPUT_KEY.to_string(),
+                json!({"action": "accept", "content": {"confirm": true}}),
+            )]);
+            let mut retry =
+                CallToolRequestParams::new(TOOL_NAME).with_arguments(serde_json::Map::from_iter([
+                    ("target".to_string(), json!("doomed")),
+                ]));
+            retry.meta = Some(elicitation_capable_meta());
+            retry.request_state = Some(UPSTREAM_STATE.to_string());
+            retry.input_responses = Some(answers.clone());
+
+            let response = call_through_proxy_response_with(server, retry.clone(), true).await;
+            let CallToolResponse::Complete(result) = response else {
+                panic!("round 2 must complete on the upstream, got {response:?}");
+            };
+            assert_ne!(result.is_error, Some(true), "{result:?}");
+
+            let seen = seen_requests(&seen);
+            assert_eq!(
+                seen.len(),
+                1,
+                "round 2 must reach the upstream exactly once"
+            );
+            let forwarded = &seen[0];
+            assert_eq!(forwarded.name.as_ref(), TOOL_NAME);
+            assert_eq!(forwarded.arguments, retry.arguments);
+            assert_eq!(forwarded.request_state.as_deref(), Some(UPSTREAM_STATE));
+            assert_eq!(forwarded.input_responses.as_ref(), Some(&answers));
+        }
+
         /// (b) A genuine transport failure (timeout) is recorded EXACTLY once
         /// — by the pool. Before the fix the proxy recorded a second failure
         /// on top (`consecutive_failures: 2`), halving the effective
@@ -1794,6 +2314,415 @@ mod tests {
                     .await
                     .expect("pool records the timeout as last error")
                     .contains("timed out")
+            );
+        }
+
+        // ---- MCP files extension through the gateway wrapper ----
+
+        const FILES: &str = "io.modelcontextprotocol/files";
+        const FILES_UPSTREAM_STATE: &str = "upstream-state-1";
+
+        #[derive(Clone, Copy)]
+        enum FilesMode {
+            /// First call asks for an upload; the retry completes with a download.
+            UploadThenDownload,
+            /// First call asks for an upload; the retry asks again.
+            UploadTwice,
+            /// First call completes with a download.
+            DownloadOnly,
+            /// First call is an ordinary MRTR state-only round.
+            PlainState,
+        }
+
+        struct FilesUpstream {
+            mode: FilesMode,
+            upload_target: Value,
+            seen_states: Arc<Mutex<Vec<Option<String>>>>,
+        }
+
+        fn files_meta(member: &str, targets: Value) -> rmcp::model::MetaObject {
+            rmcp::model::MetaObject(serde_json::Map::from_iter([(
+                FILES.to_owned(),
+                json!({ member: targets }),
+            )]))
+        }
+
+        fn download_target() -> Value {
+            json!({
+                "name": "report.pdf",
+                "mimeType": "application/pdf",
+                "size": 1024,
+                "url": "https://storage.example/report?sig=abc",
+                "credentials": "omit",
+                "expiresAt": "2027-01-01T00:00:00Z"
+            })
+        }
+
+        fn presigned_upload_target() -> Value {
+            json!({
+                "fileId": "file-1",
+                "url": "https://storage.example/upload?sig=abc",
+                "method": "PUT",
+                "headers": {"Content-Type": "application/pdf"},
+                "credentials": "omit",
+                "expiresAt": "2027-01-01T00:00:00Z"
+            })
+        }
+
+        impl ServerHandler for FilesUpstream {
+            fn get_info(&self) -> ServerConfig {
+                ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
+            }
+
+            async fn call_tool(
+                &self,
+                request: CallToolRequestParams,
+                _: rmcp::service::RequestContext<RoleServer>,
+            ) -> Result<CallToolResponse, ErrorData> {
+                self.seen_states
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .push(request.request_state.clone());
+                let upload = || {
+                    InputRequiredResult::from_request_state(FILES_UPSTREAM_STATE)
+                        .with_meta(files_meta("uploads", json!([self.upload_target.clone()])))
+                        .into()
+                };
+                let download = || {
+                    let mut result = CallToolResult::success(vec![]);
+                    result.meta = Some(files_meta("downloads", json!([download_target()])));
+                    result.into()
+                };
+                Ok(match (self.mode, request.request_state.as_deref()) {
+                    (FilesMode::DownloadOnly, _) => download(),
+                    (FilesMode::PlainState, None) => {
+                        InputRequiredResult::from_request_state(FILES_UPSTREAM_STATE).into()
+                    }
+                    (FilesMode::PlainState, Some(_)) => CallToolResult::success(vec![]).into(),
+                    (_, None) => upload(),
+                    (FilesMode::UploadTwice, Some(_)) => upload(),
+                    (FilesMode::UploadThenDownload, Some(_)) => download(),
+                })
+            }
+        }
+
+        struct FilesHarness {
+            pool: Arc<UpstreamPool>,
+            seen_states: Arc<Mutex<Vec<Option<String>>>>,
+        }
+
+        impl FilesHarness {
+            async fn new(mode: FilesMode, upload_target: Value) -> Self {
+                let seen_states = Arc::new(Mutex::new(Vec::new()));
+                let upstream = FilesUpstream {
+                    mode,
+                    upload_target,
+                    seen_states: Arc::clone(&seen_states),
+                };
+                let pool = pool_with_upstream(in_process_connection(upstream).await, None).await;
+                Self { pool, seen_states }
+            }
+
+            fn seen_states(&self) -> Vec<Option<String>> {
+                self.seen_states
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .clone()
+            }
+
+            /// Call through the same entry point `call_tool` uses, so the
+            /// files-extension wrapper runs around the proxy tail.
+            async fn call(
+                &self,
+                request: CallToolRequestParams,
+                subject: &str,
+            ) -> Result<CallToolResponse, ErrorData> {
+                let server = proxy_test_server(Arc::clone(&self.pool)).await;
+                let resolved = PreResolvedUpstreamTool {
+                    upstream_name: UPSTREAM_NAME.to_string(),
+                    tool: UpstreamTool {
+                        tool: Tool::new(TOOL_NAME, "Probe tool", Arc::new(serde_json::Map::new())),
+                        input_schema: None,
+                        output_schema: None,
+                        upstream_name: Arc::from(UPSTREAM_NAME),
+                        destructive: false,
+                    },
+                    route: "upstream",
+                };
+                let (transport, _client_half) = tokio::io::duplex(4 * 1024 * 1024);
+                let running = rmcp::service::serve_directly::<RoleServer, _, _, std::io::Error, _>(
+                    server, transport, None,
+                );
+                let context = rmcp::service::RequestContext::new(
+                    NumberOrString::String(Arc::from("files-extension-test")),
+                    running.peer().clone(),
+                );
+                running
+                    .service()
+                    .boxed_call_tool_upstream_impl(
+                        TOOL_NAME,
+                        "call_tool",
+                        request,
+                        Some(resolved),
+                        Instant::now(),
+                        subject,
+                        None,
+                        &context,
+                    )
+                    .await
+            }
+        }
+
+        fn files_request(files: Option<Value>, arguments: Value) -> CallToolRequestParams {
+            let capabilities = match files {
+                Some(files) => json!({ "extensions": { FILES: files } }),
+                None => json!({}),
+            };
+            let mut request = CallToolRequestParams::new(TOOL_NAME);
+            request.meta = Some(RequestMetaObject::with_client_context(
+                ProtocolVersion::V_2026_07_28,
+                Implementation::new("files-client", "1"),
+                serde_json::from_value(capabilities).expect("client capabilities"),
+            ));
+            request.arguments = arguments.as_object().cloned();
+            request
+        }
+
+        fn both_directions() -> Option<Value> {
+            Some(json!({"upload": {}, "download": {}}))
+        }
+
+        fn expect_tool_error(response: CallToolResponse, needle: &str) {
+            let CallToolResponse::Complete(result) = response else {
+                panic!("expected a completed isError result");
+            };
+            assert_eq!(result.is_error, Some(true));
+            let text = serde_json::to_string(&result.content).expect("content serializes");
+            assert!(text.contains(needle), "{needle:?} not in {text}");
+            assert!(
+                !text.contains("sig=abc"),
+                "a refused target's URL must not leak into the error"
+            );
+        }
+
+        fn files_member(meta: Option<&rmcp::model::MetaObject>, member: &str) -> Option<Value> {
+            meta.and_then(|meta| meta.0.get(FILES))
+                .and_then(|files| files.get(member))
+                .cloned()
+        }
+
+        #[tokio::test]
+        async fn files_upload_round_trip_binds_state_and_passes_targets() {
+            let harness =
+                FilesHarness::new(FilesMode::UploadThenDownload, presigned_upload_target()).await;
+            let args = json!({"report": {"id": "file-1"}, "note": "hi"});
+
+            let first = harness
+                .call(files_request(both_directions(), args.clone()), "alice")
+                .await
+                .expect("upload request passes through");
+            let CallToolResponse::InputRequired(input) = first else {
+                panic!("expected an upload input_required");
+            };
+            assert_eq!(
+                files_member(input.meta.as_ref(), "uploads"),
+                Some(json!([presigned_upload_target()])),
+                "a presigned omit target passes through unchanged"
+            );
+            let state = input.request_state.expect("Labby returns a request state");
+            assert!(state.starts_with("lbfiles1."));
+            assert!(
+                !state.contains(FILES_UPSTREAM_STATE),
+                "the upstream's own state is sealed, not exposed"
+            );
+
+            // Member order differs on the retry: the binding is over the JSON
+            // instance, not its spelling.
+            let mut retry = files_request(
+                both_directions(),
+                json!({"note": "hi", "report": {"id": "file-1"}}),
+            );
+            retry.request_state = Some(state);
+            let second = harness.call(retry, "alice").await.expect("retry completes");
+            let CallToolResponse::Complete(result) = second else {
+                panic!("expected the retry to complete");
+            };
+            assert_ne!(result.is_error, Some(true));
+            assert_eq!(
+                files_member(result.meta.as_ref(), "downloads"),
+                Some(json!([download_target()]))
+            );
+            assert_eq!(
+                harness.seen_states(),
+                vec![None, Some(FILES_UPSTREAM_STATE.to_owned())],
+                "the upstream gets its own state back on the retry"
+            );
+        }
+
+        #[tokio::test]
+        async fn files_retry_with_wrong_binding_is_invalid_params() {
+            let harness =
+                FilesHarness::new(FilesMode::UploadThenDownload, presigned_upload_target()).await;
+            let args = json!({"report": {"id": "file-1"}});
+            let CallToolResponse::InputRequired(input) = harness
+                .call(files_request(both_directions(), args.clone()), "alice")
+                .await
+                .expect("upload request passes through")
+            else {
+                panic!("expected an upload input_required");
+            };
+            let state = input.request_state.expect("state");
+
+            let mut tampered = state.clone();
+            tampered.push('x');
+            let cases = [
+                ("another caller", "mallory", args.clone(), state.clone()),
+                (
+                    "other arguments",
+                    "alice",
+                    json!({"report": {"id": "file-2"}}),
+                    state.clone(),
+                ),
+                ("tampered state", "alice", args.clone(), tampered),
+            ];
+            for (label, subject, arguments, request_state) in cases {
+                let mut retry = files_request(both_directions(), arguments);
+                retry.request_state = Some(request_state);
+                let error = harness.call(retry, subject).await.expect_err(label);
+                assert_eq!(
+                    error.code,
+                    rmcp::model::ErrorCode::INVALID_PARAMS,
+                    "{label}"
+                );
+            }
+            assert_eq!(
+                harness.seen_states(),
+                vec![None],
+                "a refused retry never reaches the upstream"
+            );
+        }
+
+        #[tokio::test]
+        async fn files_second_upload_request_ends_the_call() {
+            let harness =
+                FilesHarness::new(FilesMode::UploadTwice, presigned_upload_target()).await;
+            let args = json!({"report": {"id": "file-1"}});
+            let CallToolResponse::InputRequired(input) = harness
+                .call(files_request(both_directions(), args.clone()), "alice")
+                .await
+                .expect("first upload request passes through")
+            else {
+                panic!("expected an upload input_required");
+            };
+            let mut retry = files_request(both_directions(), args);
+            retry.request_state = input.request_state;
+            let response = harness
+                .call(retry, "alice")
+                .await
+                .expect("tool error, not RPC error");
+            expect_tool_error(response, "second time");
+        }
+
+        #[tokio::test]
+        async fn files_refuses_targets_a_pass_through_gateway_cannot_hand_out() {
+            let cases = [
+                (
+                    "path target",
+                    json!({"fileId": "f", "path": "/files/f", "credentials": "omit"}),
+                    "path target",
+                ),
+                (
+                    "credentialed target",
+                    json!({"fileId": "f", "url": "https://storage.example/u", "credentials": "include"}),
+                    "credential",
+                ),
+                (
+                    "authorization header",
+                    json!({
+                        "fileId": "f", "url": "https://storage.example/u?sig=abc",
+                        "credentials": "omit", "headers": {"Authorization": "Bearer x"}
+                    }),
+                    "header",
+                ),
+            ];
+            for (label, target, needle) in cases {
+                let harness = FilesHarness::new(FilesMode::UploadThenDownload, target).await;
+                let response = harness
+                    .call(files_request(both_directions(), json!({})), "alice")
+                    .await
+                    .expect(label);
+                expect_tool_error(response, needle);
+            }
+        }
+
+        #[tokio::test]
+        async fn files_upload_request_needs_the_callers_upload_declaration() {
+            let harness =
+                FilesHarness::new(FilesMode::UploadThenDownload, presigned_upload_target()).await;
+            for files in [None, Some(json!({"download": {}}))] {
+                let response = harness
+                    .call(files_request(files, json!({})), "alice")
+                    .await
+                    .expect("tool error, not RPC error");
+                expect_tool_error(response, "did not offer");
+            }
+        }
+
+        #[tokio::test]
+        async fn files_downloads_reach_only_callers_that_declared_download() {
+            let harness =
+                FilesHarness::new(FilesMode::DownloadOnly, presigned_upload_target()).await;
+
+            let CallToolResponse::Complete(kept) = harness
+                .call(
+                    files_request(Some(json!({"download": {}})), json!({})),
+                    "alice",
+                )
+                .await
+                .expect("download completes")
+            else {
+                panic!("expected a completed result");
+            };
+            assert_eq!(
+                files_member(kept.meta.as_ref(), "downloads"),
+                Some(json!([download_target()]))
+            );
+
+            let CallToolResponse::Complete(stripped) = harness
+                .call(
+                    files_request(Some(json!({"upload": {}})), json!({})),
+                    "alice",
+                )
+                .await
+                .expect("download completes")
+            else {
+                panic!("expected a completed result");
+            };
+            assert_ne!(stripped.is_error, Some(true));
+            assert_eq!(files_member(stripped.meta.as_ref(), "downloads"), None);
+            let text = serde_json::to_string(&stripped.content).expect("content serializes");
+            assert!(text.contains("can't download files"));
+            assert!(!text.contains("sig=abc"));
+        }
+
+        #[tokio::test]
+        async fn files_ordinary_mrtr_state_passes_through_verbatim() {
+            let harness = FilesHarness::new(FilesMode::PlainState, presigned_upload_target()).await;
+            let CallToolResponse::InputRequired(input) = harness
+                .call(files_request(both_directions(), json!({})), "alice")
+                .await
+                .expect("state-only round passes through")
+            else {
+                panic!("expected input_required");
+            };
+            assert_eq!(input.request_state.as_deref(), Some(FILES_UPSTREAM_STATE));
+
+            let mut retry = files_request(both_directions(), json!({}));
+            retry.request_state = input.request_state;
+            harness.call(retry, "alice").await.expect("retry completes");
+            assert_eq!(
+                harness.seen_states(),
+                vec![None, Some(FILES_UPSTREAM_STATE.to_owned())]
             );
         }
     }

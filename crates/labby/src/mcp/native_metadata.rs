@@ -5,7 +5,7 @@ use std::sync::LazyLock;
 use base64::Engine as _;
 use rmcp::model::{Icon, Prompt, Resource, ResourceTemplate, Tool};
 
-pub(super) fn server_icon() -> Icon {
+pub(crate) fn server_icon() -> Icon {
     static ICON: LazyLock<Icon> = LazyLock::new(|| {
         let bytes = include_bytes!("../../../../apps/web/public/icon-dark-32x32.png");
         Icon::new(format!(

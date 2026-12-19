@@ -90,6 +90,8 @@ Keep action routing, catalog metadata, parameter validation, and client resoluti
 
 `ToolError` is defined in `labby-runtime/src/error.rs` and re-exported through product dispatch and `envelope.rs`. Preserve its structured fields across MCP/API/CLI. The abbreviated core fields below are examples, not complete current wire payloads: real errors also carry the agent-error version, origin, recovery, and side-effect metadata, with the appropriate adapter envelope.
 
+These envelopes are for Labby's own failures. A proxied upstream's JSON-RPC error goes back with the same code, message and data, and its `isError` result keeps `content`, `structuredContent` and `_meta` unchanged (Labby adds only Labby-namespaced keys); see `docs/dev/ERRORS.md` ("Proxied Upstream Errors") and `upstream::upstream_rpc_error`.
+
 ```jsonc
 { "kind": "missing_param", "message": "missing required parameter `query`", "param": "query" }
 { "kind": "unknown_action", "message": "...", "valid": ["movie.list", ...], "hint": null }
@@ -135,6 +137,15 @@ Each service dispatcher must:
 
 ## Elicitation for destructive ops
 
+This gate is for Labby's **own** actions only. Labby never confirms a proxied
+upstream tool on any path (raw, relay, pooled, subject-scoped, widget callback,
+Code Mode): an upstream that wants confirmation returns its own MRTR
+`input_required`, and the proxy forwards the client's retry, with the upstream's
+`requestState` and `inputResponses`, verbatim. Do not reintroduce a Labby-side
+confirmation for upstream tools; the upstream tool's derived `destructive` flag
+is for authorization (read/execute ceiling, `destructive_permitted`, the MCP App
+destructive-callback scope check) only.
+
 When an action's `ActionSpec.destructive == true`, the 2026-07-28 protocol
 handler **must** return an MRTR `input_required` result containing form
 elicitation in `inputRequests`. The client retries the original request with
@@ -145,13 +156,14 @@ canonical action, normalized params, authenticated caller, transport/session,
 route, and action-catalog security metadata. Do not replace it with a custom
 parameter, header, or client-asserted confirmation token.
 
-A client without form elicitation receives `confirmation_required` before destructive dispatch. Declined or invalid retries also fail closed. An action-specific payload requirement such as `gateway.oauth.google_revoke`’s `confirm=true` still applies after MCP confirmation.
+A legacy (`initialize`) session is the one place Labby sends an in-flight
+`elicitation/create`: see "Legacy sessions" below. A client without form elicitation receives `confirmation_required` before destructive dispatch. Declined or invalid retries also fail closed. An action-specific payload requirement such as `gateway.oauth.google_revoke`’s `confirm=true` still applies after MCP confirmation.
 
 ## Upstream MRTR forwarding
 
 The above is Labby's own destructive-action elicitation. For an upstream MCP
 server, the gateway preserves an `input_required` tool response for the
-downstream client.
+downstream client and adds no confirmation of its own.
 `mcp/call_tool_upstream.rs`, `mcp/handlers_prompts.rs`, and
 `mcp/resource_proxy.rs` route proxied `call_tool`, `get_prompt`, and
 `read_resource` requests through the corresponding `UpstreamPool::*_relayed`
@@ -165,6 +177,8 @@ progress, and cancellation; it never fulfills client input inside Labby.
 Relay connections are cached per `(upstream, session_id, subject, capability_fingerprint)`; capability generations may coexist while requests remain in flight. `session_id`
 is minted per `LabMcpServer`. A persistent stdio server can reuse a matching connection across calls. Stateless HTTP constructs a fresh server per request, giving each request a distinct relay session ID. The OAuth subject also participates in the cache key.
 Use the current request capability snapshot, including an honest empty snapshot when metadata is absent; never borrow capability history from an earlier request.
+
+**Legacy sessions.** `mcp/legacy_input.rs` is the only place a pre-2026-07-28 session is asked for input (downgrading `input_required` to `elicitation/create`, `sampling/createMessage` or `roots/list`), and Labby never answers a request itself. Details, including legacy change notices: `docs/dev/UPSTREAM_INTERNALS.md#legacy-sessions`.
 
 **Deadline and cancellation.** A relayed request can block on a *human*
 answering forwarded elicitation, so `call_tool`, `get_prompt`, and
@@ -184,6 +198,26 @@ metadata is absent, `forwardable_client_capabilities` supplies an honest empty
 capability set and uses a relay connection so request-scoped progress and
 cancellation still work. It never reuses capability history from an earlier
 request or another downstream session.
+
+## Upstream extension passthrough
+
+`extension_proxy.rs` passes upstream MCP extensions and `experimental` keys
+through generically (contract: `docs/surfaces/MCP.md#upstream-extensions`).
+Keep these invariants:
+
+- Labby-owned methods (Skills, Events, relay cancellation, Tasks, Apps) are
+  matched in `on_custom_request` **before** `route_extension_request`; never move
+  generic routing ahead of them, and never add an owned key to the upstream
+  aggregation (`LABBY_OWNED_EXTENSIONS` in the gateway crate).
+- Aggregation and routing see only upstreams `route_scope.allows_upstream`
+  admits. Do not widen that to the pool's full declaration list.
+- An unknown method that no visible upstream declared stays `-32601`; core MCP
+  namespaces are never routed generically.
+- Legacy sessions forward their `initialize` extension and `experimental` keys
+  through `legacy_input::declared_input_capabilities`; the bridge forwards
+  extension requests to the daemon and relays extension notifications to its
+  persistent client only. rmcp moves a received notification's `_meta` into the
+  context's extensions; use `restore_notification_meta` before forwarding.
 
 ## Built-in actions
 

@@ -31,7 +31,7 @@ const CANCEL_REASON: &str = "downstream caller cancelled the request";
 ///
 /// Armed for exactly the window between the request reaching the wire and its
 /// response arriving, so a completed call never emits a spurious cancellation.
-pub(super) struct CancelUpstreamOnDrop {
+pub struct CancelUpstreamOnDrop {
     /// `None` once disarmed — the response arrived and nothing needs cancelling.
     peer: Option<Peer<RoleClient>>,
     upstream: String,
@@ -39,7 +39,8 @@ pub(super) struct CancelUpstreamOnDrop {
 }
 
 impl CancelUpstreamOnDrop {
-    pub(super) fn armed(peer: Peer<RoleClient>, upstream: &str, id: RequestId) -> Self {
+    #[must_use]
+    pub fn armed(peer: Peer<RoleClient>, upstream: &str, id: RequestId) -> Self {
         Self {
             peer: Some(peer),
             upstream: upstream.to_string(),
@@ -47,7 +48,7 @@ impl CancelUpstreamOnDrop {
         }
     }
 
-    pub(super) fn disarm(&mut self) {
+    pub fn disarm(&mut self) {
         self.peer = None;
     }
 }

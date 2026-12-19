@@ -1,7 +1,11 @@
 # Agent Event Delivery Design
 
-Status: proposed implementation scope, awaiting plan review. This document does
-not describe shipped behavior.
+Status: historical design for the first, webhook-only release. Labby now
+follows SEP-3415 for all three delivery modes (poll, push stream and webhook),
+uses `-32027` for `CallbackEndpointError` and `-32602` for a refused callback
+URL, and proxies upstream servers' events. See
+[Agent Notifications](../../dev/AGENT_NOTIFICATIONS.md#mcp-events) for current
+behavior. This document does not describe shipped behavior.
 
 ## Outcome and scope
 

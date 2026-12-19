@@ -1,0 +1,273 @@
+//! Regressions for proxied upstream MCP Events (SEP-3415).
+//!
+//! What these pin down: only upstreams that declare the extension are asked;
+//! `events/list` pages are followed and bounded; malformed entries are dropped
+//! rather than sinking the upstream; and request/response calls pass the
+//! upstream's JSON-RPC error through unchanged so the daemon can relay it.
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use rmcp::model::{
+    CustomRequest, CustomResult, ErrorCode, ErrorData, ServerCapabilities, ServerConfig,
+};
+use rmcp::service::RequestContext;
+use rmcp::{RoleServer, ServerHandler};
+use serde_json::{Value, json};
+
+use super::super::testsupport::{catalog_pool_with_server, named_test_upstream_config};
+use super::{EVENTS_EXTENSION_KEY, UpstreamEventError};
+
+#[derive(Clone)]
+struct EventsServer {
+    declares_extension: bool,
+    pages: Arc<Vec<Value>>,
+    list_calls: Arc<AtomicUsize>,
+    polls: Arc<std::sync::Mutex<Vec<Value>>>,
+}
+
+impl EventsServer {
+    fn new(pages: Vec<Value>) -> Self {
+        Self {
+            declares_extension: true,
+            pages: Arc::new(pages),
+            list_calls: Arc::new(AtomicUsize::new(0)),
+            polls: Arc::default(),
+        }
+    }
+
+    fn without_extension(mut self) -> Self {
+        self.declares_extension = false;
+        self
+    }
+}
+
+impl ServerHandler for EventsServer {
+    fn get_info(&self) -> ServerConfig {
+        let mut capabilities = ServerCapabilities::builder().enable_tools().build();
+        if self.declares_extension {
+            let mut extensions = rmcp::model::ExtensionCapabilities::new();
+            extensions.insert(EVENTS_EXTENSION_KEY.to_string(), serde_json::Map::new());
+            capabilities.extensions = Some(extensions);
+        }
+        ServerConfig::new(capabilities)
+    }
+
+    async fn on_custom_request(
+        &self,
+        request: CustomRequest,
+        _context: RequestContext<RoleServer>,
+    ) -> Result<CustomResult, ErrorData> {
+        match request.method.as_str() {
+            "events/list" => {
+                let index = self.list_calls.fetch_add(1, Ordering::SeqCst);
+                let page = self
+                    .pages
+                    .get(index)
+                    .or_else(|| self.pages.last())
+                    .cloned()
+                    .unwrap_or_else(|| json!({ "events": [] }));
+                Ok(CustomResult(page))
+            }
+            "events/poll" => {
+                let params = request.params.unwrap_or(Value::Null);
+                if params.get("name").and_then(Value::as_str) == Some("missing") {
+                    return Err(ErrorData::new(
+                        ErrorCode(-32023),
+                        "event not found",
+                        Some(json!({ "kind": "event" })),
+                    ));
+                }
+                self.polls.lock().unwrap().push(params);
+                Ok(CustomResult(json!({
+                    "resultType": "complete",
+                    "events": [{ "name": "build.finished", "data": { "ok": true } }],
+                    "cursor": "up-cursor-2",
+                })))
+            }
+            other => Err(ErrorData::new(
+                ErrorCode::METHOD_NOT_FOUND,
+                other.to_string(),
+                None,
+            )),
+        }
+    }
+}
+
+fn event(name: &str) -> Value {
+    json!({ "name": name, "delivery": ["poll", "push"] })
+}
+
+#[tokio::test]
+async fn list_follows_pages_and_drops_unnamed_entries() {
+    let server = EventsServer::new(vec![
+        json!({ "events": [event("build.started"), { "delivery": ["poll"] }], "nextCursor": "p2" }),
+        json!({ "events": [event("build.finished")] }),
+    ]);
+    let calls = Arc::clone(&server.list_calls);
+    let pool = catalog_pool_with_server("ci", server).await;
+
+    let listed = pool
+        .list_upstream_events(vec![named_test_upstream_config("ci")], None)
+        .await;
+
+    assert_eq!(calls.load(Ordering::SeqCst), 2, "second page is fetched");
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].upstream, "ci");
+    let names: Vec<_> = listed[0]
+        .events
+        .iter()
+        .filter_map(|event| event.get("name").and_then(Value::as_str))
+        .collect();
+    assert_eq!(names, ["build.started", "build.finished"]);
+}
+
+#[tokio::test]
+async fn list_refuses_a_repeated_cursor() {
+    // Every page points at the same next page: a loop, not a catalog.
+    let server = EventsServer::new(vec![
+        json!({ "events": [event("tick")], "nextCursor": "again" }),
+    ]);
+    let calls = Arc::clone(&server.list_calls);
+    let pool = catalog_pool_with_server("ci", server).await;
+
+    let listed = pool
+        .list_upstream_events(vec![named_test_upstream_config("ci")], None)
+        .await;
+
+    assert_eq!(calls.load(Ordering::SeqCst), 2, "stops at the repeat");
+    assert!(listed.is_empty(), "a looping list publishes no prefix");
+}
+
+#[tokio::test]
+async fn list_past_the_page_budget_publishes_no_prefix() {
+    let pages = (0..=super::MAX_LIST_PAGES)
+        .map(|page| json!({ "events": [event("tick")], "nextCursor": format!("c{page}") }))
+        .collect();
+    let server = EventsServer::new(pages);
+    let calls = Arc::clone(&server.list_calls);
+    let pool = catalog_pool_with_server("ci", server).await;
+
+    let listed = pool
+        .list_upstream_events(vec![named_test_upstream_config("ci")], None)
+        .await;
+
+    assert_eq!(calls.load(Ordering::SeqCst), super::MAX_LIST_PAGES);
+    assert!(listed.is_empty(), "a truncated list publishes no prefix");
+}
+
+#[tokio::test]
+async fn an_upstream_without_the_extension_is_never_asked() {
+    let server = EventsServer::new(vec![json!({ "events": [event("tick")] })]).without_extension();
+    let calls = Arc::clone(&server.list_calls);
+    let pool = catalog_pool_with_server("ci", server).await;
+
+    let listed = pool
+        .list_upstream_events(vec![named_test_upstream_config("ci")], None)
+        .await;
+    assert!(listed.is_empty());
+    assert_eq!(calls.load(Ordering::SeqCst), 0, "must not touch the wire");
+
+    let poll = pool
+        .upstream_event_call(
+            &named_test_upstream_config("ci"),
+            None,
+            "events/poll",
+            json!({ "name": "tick" }),
+            None,
+            None,
+        )
+        .await;
+    assert!(matches!(poll, Err(UpstreamEventError::Unavailable)));
+}
+
+#[tokio::test]
+async fn an_oauth_upstream_is_skipped_without_a_subject() {
+    let server = EventsServer::new(vec![json!({ "events": [event("tick")] })]);
+    let calls = Arc::clone(&server.list_calls);
+    let pool = catalog_pool_with_server("ci", server).await;
+    let mut config = named_test_upstream_config("ci");
+    config.oauth = Some(labby_runtime::gateway_config::UpstreamOauthConfig {
+        mode: labby_runtime::gateway_config::UpstreamOauthMode::AuthorizationCodePkce,
+        registration: labby_runtime::gateway_config::UpstreamOauthRegistration::Dynamic,
+        scopes: None,
+        credential: Default::default(),
+        additional_endpoint_origins: vec![],
+        prefer_client_metadata_document: None,
+    });
+
+    assert!(
+        pool.list_upstream_events(vec![config], None)
+            .await
+            .is_empty()
+    );
+    assert_eq!(
+        calls.load(Ordering::SeqCst),
+        0,
+        "a shared connection must never answer for a per-user upstream"
+    );
+}
+
+#[tokio::test]
+async fn poll_forwards_params_and_returns_the_upstream_result() {
+    let server = EventsServer::new(Vec::new());
+    let polls = Arc::clone(&server.polls);
+    let pool = catalog_pool_with_server("ci", server).await;
+
+    let result = pool
+        .upstream_event_call(
+            &named_test_upstream_config("ci"),
+            None,
+            "events/poll",
+            json!({ "name": "build.finished", "cursor": "up-cursor-1" }),
+            None,
+            None,
+        )
+        .await
+        .expect("poll succeeds");
+
+    assert_eq!(result["cursor"], "up-cursor-2");
+    assert_eq!(result["events"][0]["name"], "build.finished");
+    assert_eq!(
+        polls.lock().unwrap().as_slice(),
+        [json!({ "name": "build.finished", "cursor": "up-cursor-1" })]
+    );
+}
+
+#[tokio::test]
+async fn an_upstream_error_passes_through_unchanged() {
+    let pool = catalog_pool_with_server("ci", EventsServer::new(Vec::new())).await;
+
+    let error = pool
+        .upstream_event_call(
+            &named_test_upstream_config("ci"),
+            None,
+            "events/poll",
+            json!({ "name": "missing" }),
+            None,
+            None,
+        )
+        .await
+        .expect_err("upstream rejects the name");
+
+    assert!(
+        matches!(
+            &error,
+            UpstreamEventError::Upstream(error)
+                if error.code == ErrorCode(-32023) && error.data == Some(json!({ "kind": "event" }))
+        ),
+        "expected the upstream's own error, got {error:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_disabled_upstream_is_unavailable() {
+    let pool = catalog_pool_with_server("ci", EventsServer::new(Vec::new())).await;
+    let mut config = named_test_upstream_config("ci");
+    config.enabled = false;
+
+    let poll = pool
+        .upstream_event_call(&config, None, "events/poll", json!({}), None, None)
+        .await;
+    assert!(matches!(poll, Err(UpstreamEventError::Unavailable)));
+}

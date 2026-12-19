@@ -275,7 +275,7 @@ pub(crate) const SKILLS_EXTENSION_CONTRACT_URI: &str = "lab://contracts/skills-e
 const SKILLS_EXTENSION_CONTRACT: &str =
     include_str!("../../../../docs/contracts/skills-extension.md");
 
-/// MCP Apps (Claude / SEP-1724) MIME — bound via the tool's `_meta.ui.resourceUri`.
+/// MCP Apps (Claude / SEP-1865) MIME — bound via the tool's `_meta.ui.resourceUri`.
 pub(crate) const CODE_MODE_APP_MIME: &str = "text/html;profile=mcp-app";
 /// OpenAI Apps (ChatGPT / Codex) MIME — bound via the tool's `openai/outputTemplate`.
 /// Same HTML body; a distinct URI + MIME so the Claude resource stays untouched.

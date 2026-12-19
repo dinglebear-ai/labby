@@ -2609,9 +2609,11 @@ mod tests {
         );
         assert_eq!(handler_calls.load(Ordering::SeqCst), 2);
 
+        // A destructive upstream tool is not confirmed by Labby: even a
+        // client without form elicitation reaches the upstream directly.
         pool.insert_tool_routes_for_tests("alpha", vec![upstream_tool("nested/tool", true)])
             .await;
-        let refused = running
+        let destructive = running
             .service()
             .call_tool_response_impl(
                 CallToolRequestParams::new("nested/tool"),
@@ -2619,18 +2621,18 @@ mod tests {
             )
             .await
             .unwrap();
-        let CallToolResponse::Complete(refused) = refused else {
-            panic!("unsupported elicitation must return a terminal refusal")
+        let CallToolResponse::Complete(destructive) = destructive else {
+            panic!("a destructive upstream tool must complete without a Labby challenge")
         };
         assert!(
-            serde_json::to_string(&refused)
+            !serde_json::to_string(&destructive)
                 .unwrap()
                 .contains("confirmation_required")
         );
         assert_eq!(
             handler_calls.load(Ordering::SeqCst),
-            2,
-            "destructive dispatch must not run when form elicitation is unsupported"
+            3,
+            "destructive upstream dispatch must run without a Labby-side confirmation"
         );
         pool.insert_tool_routes_for_tests("alpha", vec![upstream_tool("nested/tool", false)])
             .await;
@@ -2648,7 +2650,7 @@ mod tests {
             .await
             .unwrap();
         assert!(matches!(owned_response, CallToolResponse::Complete(_)));
-        assert_eq!(handler_calls.load(Ordering::SeqCst), 2);
+        assert_eq!(handler_calls.load(Ordering::SeqCst), 3);
 
         let (owned_guard_transport, _owned_guard_client) = tokio::io::duplex(64 * 1024);
         let mut owned_guard_server = handler_server(Arc::clone(&runtime), Arc::clone(&manager));
@@ -2681,7 +2683,7 @@ mod tests {
                 .unwrap()
                 .contains("not_found")
         );
-        assert_eq!(handler_calls.load(Ordering::SeqCst), 2);
+        assert_eq!(handler_calls.load(Ordering::SeqCst), 3);
 
         let unknown =
             transport_binding(&runtime, &manager, identity.clone(), usize::MAX, before).await;
@@ -2701,7 +2703,7 @@ mod tests {
                 .unwrap()
                 .contains("not_found")
         );
-        assert_eq!(handler_calls.load(Ordering::SeqCst), 2);
+        assert_eq!(handler_calls.load(Ordering::SeqCst), 3);
 
         let unavailable_response = running
             .service()
@@ -2723,7 +2725,7 @@ mod tests {
                 .unwrap()
                 .contains("not_found")
         );
-        assert_eq!(handler_calls.load(Ordering::SeqCst), 2);
+        assert_eq!(handler_calls.load(Ordering::SeqCst), 3);
 
         let missing_identity =
             transport_binding(&runtime, &manager, identity.clone(), usize::MAX, before).await;
@@ -2736,7 +2738,7 @@ mod tests {
             .await
             .unwrap();
         assert_complete_not_found(missing_identity_response);
-        assert_eq!(handler_calls.load(Ordering::SeqCst), 2);
+        assert_eq!(handler_calls.load(Ordering::SeqCst), 3);
 
         let mismatched =
             transport_binding(&runtime, &manager, identity.clone(), usize::MAX, before).await;
@@ -2759,7 +2761,7 @@ mod tests {
             .await
             .unwrap();
         assert_complete_not_found(mismatched_response);
-        assert_eq!(handler_calls.load(Ordering::SeqCst), 2);
+        assert_eq!(handler_calls.load(Ordering::SeqCst), 3);
 
         let expired = transport_binding(&runtime, &manager, identity.clone(), 101, before).await;
         let expired_response = running
@@ -2771,7 +2773,7 @@ mod tests {
             .await
             .unwrap();
         assert_complete_not_found(expired_response);
-        assert_eq!(handler_calls.load(Ordering::SeqCst), 2);
+        assert_eq!(handler_calls.load(Ordering::SeqCst), 3);
 
         let mut oauth_config = config(true);
         oauth_config
@@ -2850,7 +2852,7 @@ mod tests {
             .unwrap();
         assert_complete_not_found(oauth_response);
         assert_eq!(oauth_calls.load(Ordering::SeqCst), 0);
-        assert_eq!(handler_calls.load(Ordering::SeqCst), 2);
+        assert_eq!(handler_calls.load(Ordering::SeqCst), 3);
 
         let legacy_oauth_response = tokio::time::timeout(
             Duration::from_secs(5),
@@ -2909,7 +2911,7 @@ mod tests {
                 .unwrap()
                 .contains("not_found")
         );
-        assert_eq!(handler_calls.load(Ordering::SeqCst), 2);
+        assert_eq!(handler_calls.load(Ordering::SeqCst), 3);
 
         pool.insert_tool_routes_for_tests("alpha", vec![upstream_tool("nested/tool", false)])
             .await;
@@ -2932,6 +2934,6 @@ mod tests {
             .await
             .unwrap();
         assert_complete_not_found(viewer_response);
-        assert_eq!(handler_calls.load(Ordering::SeqCst), 2);
+        assert_eq!(handler_calls.load(Ordering::SeqCst), 3);
     }
 }
