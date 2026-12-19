@@ -510,7 +510,10 @@ impl ProviderRuntime for AcpProviderRuntime {
         };
         {
             let mut sessions = lock(&self.sessions);
-            if !sessions.contains_key(&request.session_id) {
+            // Checked under the sessions lock that shutdown clears, so a
+            // start that loses to shutdown never publishes its session.
+            let stopped = self.stopped.load(Ordering::Acquire);
+            if !stopped && !sessions.contains_key(&request.session_id) {
                 let entry = SessionEntry {
                     process: Arc::clone(&process),
                     provider_session_id: provider_session_id.clone(),
@@ -525,6 +528,9 @@ impl ProviderRuntime for AcpProviderRuntime {
         process.unregister(&provider_session_id);
         drop(lease);
         self.stop_if_idle(&process).await;
+        if self.stopped.load(Ordering::Acquire) {
+            return Err(stopped_error());
+        }
         Err(conflict())
     }
 
@@ -565,6 +571,9 @@ impl ProviderRuntime for AcpProviderRuntime {
             .remove(session_id)
             .ok_or_else(|| AgentHostError::NotFound(format!("agent session {session_id}")))?;
         let process = entry.process;
+        // Unrouted before any await, so a close whose future is dropped still
+        // leaves the process idle for the next idle check or shutdown.
+        process.unregister(&entry.provider_session_id);
         if process.is_alive() {
             // Stop any running turn even when the adapter can't close sessions.
             let cancel = json!({ "sessionId": entry.provider_session_id });
@@ -582,7 +591,6 @@ impl ProviderRuntime for AcpProviderRuntime {
                 }
             }
         }
-        process.unregister(&entry.provider_session_id);
         self.stop_if_idle(&process).await;
         Ok(())
     }
