@@ -671,6 +671,12 @@ impl ProviderRuntime for AcpProviderRuntime {
                 }
             }
         }
+        // Requests that arrived after the first settlement: unroute first so
+        // no more can, then settle what is left.
+        process.unregister(&provider_session_id);
+        if process.is_alive() {
+            self.settle_open_requests(&process, session_id).await;
+        }
         drop(reservation);
         self.stop_if_idle(&process).await;
         Ok(())
