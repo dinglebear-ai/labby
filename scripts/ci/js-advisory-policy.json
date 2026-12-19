@@ -41,6 +41,11 @@
       "manifest": "tools/verification/conformance/package.json",
       "lockfile": "tools/verification/conformance/package-lock.json",
       "manager": "npm"
+    },
+    {
+      "manifest": "tools/verification/conformance/extensions/events-fixture/package.json",
+      "lockfile": "tools/verification/conformance/extensions/events-fixture/package-lock.json",
+      "manager": "npm"
     }
   ],
   "ignored_advisories": []
