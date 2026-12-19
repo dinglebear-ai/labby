@@ -85,6 +85,7 @@ impl UpstreamPool {
         }
         let held = self.legacy_subscriptions.upstream(upstream);
         let mut counts = held.lock().await;
+        let upstream_name = upstream.to_owned();
         let subscribe_all = stream::iter(resource_uris)
             .map(|uri| {
                 let peer = peer.clone();
@@ -108,21 +109,26 @@ impl UpstreamPool {
                 }
             })
             .buffer_unordered(LEGACY_SUBSCRIBE_CONCURRENCY)
-            .filter_map(std::future::ready)
-            .collect::<Vec<_>>();
-        let accepted = tokio::select! {
-            biased;
-            () = generation.cancelled() => return,
-            accepted = tokio::time::timeout(DISCOVERY_TIMEOUT, subscribe_all) => accepted,
+            .filter_map(std::future::ready);
+        // Keep every acknowledgement that arrives before the deadline or the
+        // generation's end: those URIs are subscribed upstream either way, so
+        // they are counted, and published or torn down below.
+        let stop = {
+            let generation = Arc::clone(&generation);
+            async move {
+                tokio::select! {
+                    () = generation.cancelled() => {}
+                    () = tokio::time::sleep(DISCOVERY_TIMEOUT) => {
+                        tracing::warn!(
+                            upstream = %upstream_name,
+                            timeout_secs = DISCOVERY_TIMEOUT.as_secs(),
+                            "timed out subscribing to some of a legacy upstream's resources"
+                        );
+                    }
+                }
+            }
         };
-        let Ok(accepted) = accepted else {
-            tracing::warn!(
-                upstream,
-                timeout_secs = DISCOVERY_TIMEOUT.as_secs(),
-                "timed out subscribing to a legacy upstream's resources"
-            );
-            return;
-        };
+        let accepted = subscribe_all.take_until(stop).collect::<Vec<_>>().await;
         if accepted.is_empty() {
             return;
         }
@@ -149,24 +155,34 @@ impl UpstreamPool {
                 generation.cancelled().await;
             }
             let mut counts = held.lock().await;
-            for uri in accepted {
-                let Some(count) = counts.get_mut(&uri) else {
-                    continue;
-                };
-                *count = count.saturating_sub(1);
-                if *count > 0 {
-                    // A newer generation still holds this URI.
-                    continue;
-                }
-                counts.remove(&uri);
-                drop(
-                    tokio::time::timeout(
-                        LEGACY_UNSUBSCRIBE_TIMEOUT,
-                        peer.unsubscribe(UnsubscribeRequestParams::new(uri)),
-                    )
-                    .await,
-                );
-            }
+            let released = accepted
+                .into_iter()
+                .filter(|uri| {
+                    let Some(count) = counts.get_mut(uri) else {
+                        return false;
+                    };
+                    *count = count.saturating_sub(1);
+                    // A newer generation may still hold this URI.
+                    let released = *count == 0;
+                    if released {
+                        counts.remove(uri);
+                    }
+                    released
+                })
+                .collect::<Vec<_>>();
+            // One bound for the whole teardown, held under the lock so a
+            // replacement's subscribes stay ordered after these unsubscribes.
+            let unsubscribe_all = stream::iter(released)
+                .map(|uri| {
+                    let peer = peer.clone();
+                    async move {
+                        drop(peer.unsubscribe(UnsubscribeRequestParams::new(uri)).await);
+                    }
+                })
+                .buffer_unordered(LEGACY_SUBSCRIBE_CONCURRENCY)
+                .collect::<()>();
+            drop(tokio::time::timeout(LEGACY_UNSUBSCRIBE_TIMEOUT, unsubscribe_all).await);
+            drop(counts);
         });
     }
 }

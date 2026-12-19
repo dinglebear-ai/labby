@@ -127,15 +127,19 @@ enum CallState {
     Spawned(tokio::task::JoinHandle<Result<ServerResult, ServiceError>>),
     /// Transient while the local future moves into its own task.
     Moving,
+    /// The request has produced its result.
+    Done,
 }
 
 impl CallState {
     async fn result(&mut self) -> Result<ServerResult, ServiceError> {
-        match self {
+        let result = match self {
             Self::Local(future) => future.await,
             Self::Spawned(handle) => handle.await.unwrap_or(Err(ServiceError::TransportClosed)),
-            Self::Moving => Err(ServiceError::TransportClosed),
-        }
+            Self::Moving | Self::Done => return Err(ServiceError::TransportClosed),
+        };
+        *self = Self::Done;
+        result
     }
 
     /// Keep the request running after the downstream request that started
@@ -197,7 +201,9 @@ impl BridgedCall {
 /// parked store is not a drop.
 impl Drop for BridgedCall {
     fn drop(&mut self) {
-        self.cancel.cancel();
+        if matches!(self.state, CallState::Local(_) | CallState::Spawned(_)) {
+            self.cancel.cancel();
+        }
     }
 }
 

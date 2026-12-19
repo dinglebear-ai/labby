@@ -262,7 +262,7 @@ impl UpstreamPool {
         let active_calls = park.active_calls.take();
         drop(park);
         match call.state {
-            CallState::Local(_) | CallState::Moving => {
+            CallState::Local(_) | CallState::Moving | CallState::Done => {
                 drop(tokio::time::timeout(ABANDON_GRACE, call.state.result()).await);
                 drop(call);
                 drop(active_calls);
