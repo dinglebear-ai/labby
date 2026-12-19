@@ -472,6 +472,9 @@ impl UpstreamPool {
             if let Some(wait) = self.rate_limit_holds.remaining(&config.name, subject) {
                 anyhow::bail!(super::rate_limit::held_message(&config.name, wait));
             }
+            // Read before connecting: a 429 from an endpoint that a reconcile
+            // replaced meanwhile must not hold the replacement.
+            let hold_epoch = self.rate_limit_holds.epoch(&config.name);
 
             // Open a new connection, reusing the pool-level shared HTTP client.
             let connected = connect_upstream_with_client(
@@ -490,7 +493,12 @@ impl UpstreamPool {
             let (conn, tools) = match connected {
                 Ok(connected) => connected,
                 Err(error) => {
-                    self.hold_after_connect_rate_limit(config, subject, &error.to_string());
+                    self.hold_after_connect_rate_limit(
+                        config,
+                        subject,
+                        &error.to_string(),
+                        hold_epoch,
+                    );
                     return Err(error);
                 }
             };

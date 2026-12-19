@@ -422,6 +422,7 @@ impl UpstreamPool {
 
         let subject = config.oauth.as_ref().and(oauth_subject);
         let runtime_owner = runtime_owner.or(self.runtime_owner.as_ref());
+        let hold_epoch = self.rate_limit_holds.epoch(&config.name);
         let (conn, tools) = connect_upstream_with_client(
             config,
             subject,
@@ -436,7 +437,7 @@ impl UpstreamPool {
         )
         .await
         .inspect_err(|error| {
-            self.hold_after_connect_rate_limit(config, "", &error.to_string());
+            self.hold_after_connect_rate_limit(config, "", &error.to_string(), hold_epoch);
         })?;
         self.rate_limit_holds.clear(&config.name, "");
         anyhow::ensure!(

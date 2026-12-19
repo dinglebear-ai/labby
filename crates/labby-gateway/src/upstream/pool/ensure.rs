@@ -323,6 +323,7 @@ impl UpstreamPool {
             let subject = config.oauth.as_ref().and(oauth_subject);
             let runtime_owner = runtime_owner.or(self.runtime_owner.as_ref());
             let discovery_timeout = upstream_discovery_timeout(config, self.request_timeout);
+            let hold_epoch = self.rate_limit_holds.epoch(&config.name);
             let connect_result = tokio::time::timeout(
                 discovery_timeout,
                 connect_upstream_with_client(
@@ -345,7 +346,7 @@ impl UpstreamPool {
                     connected
                 }
                 Ok(Err(error)) => {
-                    self.hold_after_connect_rate_limit(config, "", &error.to_string());
+                    self.hold_after_connect_rate_limit(config, "", &error.to_string(), hold_epoch);
                     self.record_failure_for(
                         &config.name,
                         UpstreamCapability::Tools,
