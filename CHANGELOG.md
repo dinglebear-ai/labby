@@ -143,6 +143,23 @@ identifiers were removed. Commit links remain the authoritative historical recor
 
 - Relicense Dinglebear-owned original work under AGPL-3.0-only and document separate commercial licensing; third-party material retains its original terms.
 
+## [2.12.0](https://github.com/dinglebear-ai/labby/compare/v2.11.0...v2.12.0) (2026-12-19)
+
+
+### Added
+
+* **agent-host:** add Claude and Codex accounts and the session account picker ([#1103](https://github.com/dinglebear-ai/labby/issues/1103)) ([3e451e8](https://github.com/dinglebear-ai/labby/commit/3e451e851e091a9218dff5e98bd5cc687a57f44d))
+* **agent-host:** add the labby-agent-host crate and its contract ([#1092](https://github.com/dinglebear-ai/labby/issues/1092)) ([94d87c1](https://github.com/dinglebear-ai/labby/commit/94d87c1ea7ca5b860b5b82bd16d67aa7782e9fc8))
+* **agent-host:** add the SQLite session index store ([#1100](https://github.com/dinglebear-ai/labby/issues/1100)) ([4d698ab](https://github.com/dinglebear-ai/labby/commit/4d698ab8479c8d850a234b34c99b7ac0a081b565))
+* **agent-host:** drive Claude and Codex through their ACP adapters ([#1101](https://github.com/dinglebear-ai/labby/issues/1101)) ([1a039a2](https://github.com/dinglebear-ai/labby/commit/1a039a229fb873422a6a09bf0f64604957e380d9))
+* **agent-host:** serve AHP root, session and chat channels over /v1/agent-host ([#1102](https://github.com/dinglebear-ai/labby/issues/1102)) ([6af1643](https://github.com/dinglebear-ai/labby/commit/6af16436337b549f9b7adf7d77c9b9a5ce3448f9))
+
+
+### Fixed
+
+* **agent-events:** a slow store commit no longer aborts a webhook delivery ([#1087](https://github.com/dinglebear-ai/labby/issues/1087)) ([90621cd](https://github.com/dinglebear-ai/labby/commit/90621cde0c790291a70a1af4068868c34c08d852))
+* **deps:** bump vite to 8.4.4 in the desktop shell (GHSA-p4f5-76q4-ffq7) ([#1089](https://github.com/dinglebear-ai/labby/issues/1089)) ([d2f37f8](https://github.com/dinglebear-ai/labby/commit/d2f37f85610927d216a3ebeca21996e5d605a825))
+
 ## [2.11.0](https://github.com/dinglebear-ai/labby/compare/v2.10.0...v2.11.0) (2026-12-18)
 
 
