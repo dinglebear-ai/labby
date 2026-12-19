@@ -158,6 +158,7 @@ async fn an_upstream_without_the_extension_is_never_asked() {
             "events/poll",
             json!({ "name": "tick" }),
             None,
+            None,
         )
         .await;
     assert!(matches!(poll, Err(UpstreamEventError::Unavailable)));
@@ -203,6 +204,7 @@ async fn poll_forwards_params_and_returns_the_upstream_result() {
             "events/poll",
             json!({ "name": "build.finished", "cursor": "up-cursor-1" }),
             None,
+            None,
         )
         .await
         .expect("poll succeeds");
@@ -226,6 +228,7 @@ async fn an_upstream_error_passes_through_unchanged() {
             "events/poll",
             json!({ "name": "missing" }),
             None,
+            None,
         )
         .await
         .expect_err("upstream rejects the name");
@@ -247,7 +250,7 @@ async fn a_disabled_upstream_is_unavailable() {
     config.enabled = false;
 
     let poll = pool
-        .upstream_event_call(&config, None, "events/poll", json!({}), None)
+        .upstream_event_call(&config, None, "events/poll", json!({}), None, None)
         .await;
     assert!(matches!(poll, Err(UpstreamEventError::Unavailable)));
 }

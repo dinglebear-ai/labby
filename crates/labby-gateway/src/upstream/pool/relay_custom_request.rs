@@ -182,8 +182,8 @@ impl UpstreamPool {
         )
         .await;
         let elapsed = || started.elapsed().as_millis();
-        match response {
-            Ok(ServerResult::CustomResult(result)) => {
+        match response.map(as_custom_result) {
+            Ok(Some(result)) => {
                 let size = custom_result_size(&result);
                 if let Some(error) = too_large(size) {
                     log_upstream_request_error(
@@ -199,7 +199,7 @@ impl UpstreamPool {
                 log_upstream_request_finish(event, elapsed(), Some(size));
                 Some(Ok(result))
             }
-            Ok(_) => {
+            Ok(None) => {
                 self.evict_relay_connection(&relay_key).await;
                 log_upstream_request_error(event, elapsed(), "protocol_error", None, None, None);
                 Some(Err(CapabilityCallError::Protocol {
@@ -257,6 +257,36 @@ impl UpstreamPool {
             )
             .await?;
         log_upstream_request_start(event);
+        // Extension calls share the upstream's bulkhead with tool calls, and
+        // hold the permit until the response (or cancellation) completes.
+        let permit_wait = tokio::time::timeout(
+            self.request_timeout,
+            self.acquire_upstream_call_permit(upstream_name),
+        );
+        let _permit = tokio::select! {
+            biased;
+            () = cancel.cancelled() => {
+                log_upstream_request_cancelled(event, started.elapsed().as_millis(), "cancelled");
+                return Some(Err(CapabilityCallError::Cancelled {
+                    message: downstream_cancelled("downstream request cancelled while queued"),
+                }));
+            }
+            outcome = permit_wait => match outcome {
+                Ok(Ok(permit)) => permit,
+                Ok(Err(message)) => {
+                    log_upstream_request_error(event, started.elapsed().as_millis(), "queue_saturated", None, None, None);
+                    return Some(Err(CapabilityCallError::QueueSaturated { message }));
+                }
+                Err(_) => {
+                    log_upstream_request_error(event, started.elapsed().as_millis(), "queue_saturated", None, None, None);
+                    return Some(Err(CapabilityCallError::QueueSaturated {
+                        message: format!(
+                            "upstream `{upstream_name}` concurrency queue timed out"
+                        ),
+                    }));
+                }
+            },
+        };
         let mut meta: RequestMetaObject = std::mem::take(request.get_meta_mut());
         // The shared connection mints its own progress token; a downstream one
         // cannot be routed back from here.
@@ -301,7 +331,7 @@ impl UpstreamPool {
             guard.disarm();
         }
         let elapsed = started.elapsed().as_millis();
-        match response {
+        match response.map(|result| result.map(as_custom_result)) {
             Err(_) => {
                 log_upstream_request_error(event, elapsed, "timeout", None, None, None);
                 Some(Err(CapabilityCallError::Timeout {
@@ -311,7 +341,7 @@ impl UpstreamPool {
                     ),
                 }))
             }
-            Ok(Ok(ServerResult::CustomResult(result))) => {
+            Ok(Ok(Some(result))) => {
                 let size = custom_result_size(&result);
                 if let Some(error) = too_large(size) {
                     log_upstream_request_error(
@@ -327,7 +357,7 @@ impl UpstreamPool {
                 log_upstream_request_finish(event, elapsed, Some(size));
                 Some(Ok(result))
             }
-            Ok(Ok(_)) => Some(Err(CapabilityCallError::Protocol {
+            Ok(Ok(None)) => Some(Err(CapabilityCallError::Protocol {
                 message: format!(
                     "upstream `{upstream_name}` answered `{method}` with an unexpected result"
                 ),
@@ -348,5 +378,15 @@ impl UpstreamPool {
                 Some(Err(failure(error, message)))
             }
         }
+    }
+}
+
+/// rmcp decodes results into an untagged union, so a valid extension result
+/// can come back as a built-in variant (`{"resultType":"complete"}` decodes as
+/// a task acknowledgement). Read any variant back as the extension's JSON.
+fn as_custom_result(result: ServerResult) -> Option<CustomResult> {
+    match result {
+        ServerResult::CustomResult(result) => Some(result),
+        other => serde_json::to_value(other).ok().map(CustomResult),
     }
 }

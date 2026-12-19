@@ -12,6 +12,7 @@
 // `resources/subscribe` is legacy-only by design; this module exists for it.
 #![allow(deprecated)]
 
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -28,6 +29,26 @@ use super::UpstreamPool;
 use super::helpers::DISCOVERY_TIMEOUT;
 
 const LEGACY_SUBSCRIBE_CONCURRENCY: usize = 8;
+
+/// A legacy subscription belongs to the connection and URI, not to a catalog
+/// generation: a replacement generation re-subscribes the URIs it keeps, and
+/// the old generation's teardown must not unsubscribe them. Each upstream's
+/// lock is held across the wire calls, so a URI is unsubscribed only when no
+/// live generation holds it.
+#[derive(Clone, Default)]
+pub(super) struct LegacySubscriptions(
+    Arc<std::sync::Mutex<HashMap<String, Arc<tokio::sync::Mutex<HashMap<String, usize>>>>>>,
+);
+
+impl LegacySubscriptions {
+    fn upstream(&self, upstream: &str) -> Arc<tokio::sync::Mutex<HashMap<String, usize>>> {
+        let mut upstreams = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        Arc::clone(upstreams.entry(upstream.to_owned()).or_default())
+    }
+}
 const LEGACY_UNSUBSCRIBE_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// Whether a legacy upstream accepts `resources/subscribe`.
@@ -62,6 +83,8 @@ impl UpstreamPool {
         if resource_uris.is_empty() {
             return;
         }
+        let held = self.legacy_subscriptions.upstream(upstream);
+        let mut counts = held.lock().await;
         let subscribe_all = stream::iter(resource_uris)
             .map(|uri| {
                 let peer = peer.clone();
@@ -103,6 +126,10 @@ impl UpstreamPool {
         if accepted.is_empty() {
             return;
         }
+        for uri in &accepted {
+            *counts.entry(uri.clone()).or_default() += 1;
+        }
+        drop(counts);
         let acknowledged = SubscriptionFilter::builder()
             .resource_subscriptions(accepted.clone())
             .build();
@@ -121,7 +148,17 @@ impl UpstreamPool {
             if current {
                 generation.cancelled().await;
             }
+            let mut counts = held.lock().await;
             for uri in accepted {
+                let Some(count) = counts.get_mut(&uri) else {
+                    continue;
+                };
+                *count = count.saturating_sub(1);
+                if *count > 0 {
+                    // A newer generation still holds this URI.
+                    continue;
+                }
+                counts.remove(&uri);
                 drop(
                     tokio::time::timeout(
                         LEGACY_UNSUBSCRIBE_TIMEOUT,

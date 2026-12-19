@@ -32,6 +32,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::super::types::UpstreamCapability;
 use super::UpstreamPool;
+use super::tool_call_cancel::CancelUpstreamOnDrop;
 
 /// The SEP-3415 extension key an upstream declares in `capabilities.extensions`.
 pub const EVENTS_EXTENSION_KEY: &str = "io.modelcontextprotocol/events";
@@ -69,6 +70,9 @@ pub enum UpstreamEventError {
     ClientGone,
     #[error("upstream transport failed")]
     Transport,
+    /// The downstream caller cancelled; the upstream was told to stop.
+    #[error("downstream request cancelled")]
+    Cancelled,
 }
 
 /// One upstream's advertised events, still under the upstream's own names.
@@ -168,7 +172,7 @@ impl UpstreamPool {
                 |c| serde_json::json!({"cursor": c}),
             );
             let page = self
-                .permitted_call(&config.name, &peer, "events/list", params, None)
+                .permitted_call(&config.name, &peer, "events/list", params, None, None)
                 .await?;
             if let Some(items) = page.get("events").and_then(Value::as_array) {
                 events.extend(
@@ -191,7 +195,8 @@ impl UpstreamPool {
     }
 
     /// Forward one request/response event method (`events/poll`,
-    /// `events/subscribe`, `events/unsubscribe`) to an upstream.
+    /// `events/subscribe`, `events/unsubscribe`) to an upstream. Cancelling
+    /// `cancel` (or dropping the future) tells the upstream to stop.
     pub async fn upstream_event_call(
         &self,
         config: &UpstreamConfig,
@@ -199,9 +204,10 @@ impl UpstreamPool {
         method: &'static str,
         params: Value,
         meta: Option<RequestMetaObject>,
+        cancel: Option<&CancellationToken>,
     ) -> Result<Value, UpstreamEventError> {
         let peer = self.event_peer(config, subject).await?;
-        self.permitted_call(&config.name, &peer, method, params, meta)
+        self.permitted_call(&config.name, &peer, method, params, meta, cancel)
             .await
     }
 
@@ -285,9 +291,18 @@ impl UpstreamPool {
                     }
                 },
                 response = &mut handle.rx => {
-                    while let Ok(Ok(notification)) =
-                        tokio::time::timeout(DRAIN_WINDOW, events.recv()).await
-                    {
+                    // One absolute window: notifications for other streams on
+                    // this connection must not keep a finished one open.
+                    let drain_until = tokio::time::Instant::now() + DRAIN_WINDOW;
+                    loop {
+                        let notification = tokio::select! {
+                            biased;
+                            () = cancel.cancelled() => break,
+                            next = tokio::time::timeout_at(drain_until, events.recv()) => match next {
+                                Ok(Ok(notification)) => notification,
+                                _ => break,
+                            },
+                        };
                         if ours(&notification) && !forward(notification).await {
                             break;
                         }
@@ -342,13 +357,22 @@ impl UpstreamPool {
         method: &'static str,
         params: Value,
         meta: Option<RequestMetaObject>,
+        cancel: Option<&CancellationToken>,
     ) -> Result<Value, UpstreamEventError> {
+        let never = CancellationToken::new();
+        let cancel = cancel.unwrap_or(&never);
         let deadline = tokio::time::Instant::now() + self.request_timeout;
-        let _permit =
-            tokio::time::timeout_at(deadline, self.acquire_upstream_call_permit(upstream))
-                .await
+        // A queued call is dropped, never dispatched, once its caller cancels.
+        let _permit = tokio::select! {
+            biased;
+            () = cancel.cancelled() => return Err(UpstreamEventError::Cancelled),
+            permit = tokio::time::timeout_at(deadline, self.acquire_upstream_call_permit(upstream)) => permit
                 .map_err(|_| UpstreamEventError::Busy)?
-                .map_err(|_| UpstreamEventError::Busy)?;
+                .map_err(|_| UpstreamEventError::Busy)?,
+        };
+        if cancel.is_cancelled() {
+            return Err(UpstreamEventError::Cancelled);
+        }
         let request = ClientRequest::CustomRequest(CustomRequest::new(method, Some(params)));
         let options = match meta {
             Some(meta) => PeerRequestOptions::no_options().with_meta(meta),
@@ -358,11 +382,29 @@ impl UpstreamPool {
             .send_cancellable_request(request, options)
             .await
             .map_err(service_error)?;
-        match tokio::time::timeout_at(deadline, &mut handle.rx).await {
-            Ok(Ok(Ok(result))) => decode(result),
-            Ok(Ok(Err(error))) => Err(service_error(error)),
-            Ok(Err(_)) => Err(UpstreamEventError::Transport),
-            Err(_) => {
+        // Dropping this future tells the upstream to stop, with the same
+        // bounded delivery as pooled tool calls.
+        let mut guard =
+            CancelUpstreamOnDrop::armed(handle.peer.clone(), upstream, handle.id.clone());
+        let response = tokio::select! {
+            biased;
+            () = cancel.cancelled() => None,
+            response = tokio::time::timeout_at(deadline, &mut handle.rx) => Some(response),
+        };
+        guard.disarm();
+        match response {
+            None => {
+                drop(
+                    handle
+                        .cancel(Some("downstream request cancelled".to_owned()))
+                        .await,
+                );
+                Err(UpstreamEventError::Cancelled)
+            }
+            Some(Ok(Ok(Ok(result)))) => decode(result),
+            Some(Ok(Ok(Err(error)))) => Err(service_error(error)),
+            Some(Ok(Err(_))) => Err(UpstreamEventError::Transport),
+            Some(Err(_)) => {
                 drop(handle.cancel(Some("request timed out".to_owned())).await);
                 Err(UpstreamEventError::Timeout)
             }

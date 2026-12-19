@@ -417,6 +417,9 @@ pub struct UpstreamPool {
     /// semaphore so one slow or reconnecting peer cannot absorb unbounded
     /// concurrent retries.
     call_semaphores: Arc<RwLock<HashMap<String, Arc<tokio::sync::Semaphore>>>>,
+    /// Per-upstream count of live generations holding each legacy
+    /// `resources/subscribe` URI (see `legacy_subscriptions.rs`).
+    legacy_subscriptions: legacy_subscriptions::LegacySubscriptions,
     /// Permit count used when lazily creating a per-upstream bulkhead.
     call_concurrency: usize,
     /// Per-upstream lazy connection gates to prevent duplicate cold starts.
@@ -785,6 +788,7 @@ impl UpstreamPool {
                 upstream_discovery_concurrency(None),
             )),
             call_semaphores: Arc::new(RwLock::new(HashMap::new())),
+            legacy_subscriptions: legacy_subscriptions::LegacySubscriptions::default(),
             call_concurrency: helpers::upstream_call_concurrency(),
             lazy_connect_locks: Arc::new(RwLock::new(HashMap::new())),
             skills_cache: Arc::new(RwLock::new(HashMap::new())),

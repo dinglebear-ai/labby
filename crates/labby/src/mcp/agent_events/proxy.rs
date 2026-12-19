@@ -206,7 +206,14 @@ impl LabMcpServer {
             }
         };
         let mut value = pool
-            .upstream_event_call(&config, subject.as_deref(), method, params, None)
+            .upstream_event_call(
+                &config,
+                subject.as_deref(),
+                method,
+                params,
+                None,
+                Some(&context.ct),
+            )
             .await
             .map_err(upstream_error)?;
         prefix_name(&mut value, &config.name);
@@ -340,6 +347,7 @@ fn upstream_error(error: UpstreamEventError) -> ErrorData {
         UpstreamEventError::Lagged => unavailable("upstream_relay_lagged"),
         UpstreamEventError::ClientGone => unavailable("client_gone"),
         UpstreamEventError::Transport => unavailable("upstream_unavailable"),
+        UpstreamEventError::Cancelled => unavailable("cancelled"),
     }
 }
 

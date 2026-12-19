@@ -11,7 +11,7 @@
 //!   declared the owning extension ([`LabMcpServer::route_extension_request`]);
 //! - delivers an upstream's extension notification to legacy persistent
 //!   sessions that may see that upstream and declared the extension
-//!   ([`LabMcpServer::deliver_extension_notification`] in `peers.rs`).
+//!   ([`notify_extension_peers`], through `NotificationTarget::notify_extension` in `peers.rs`).
 //!
 //! The naming convention, the disagreement rule and the bounds live in
 //! `labby_gateway::upstream::pool::extensions`.

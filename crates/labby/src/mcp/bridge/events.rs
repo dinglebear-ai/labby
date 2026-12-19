@@ -137,9 +137,18 @@ impl BridgeServerHandler {
                     let response = response
                         .map_err(|_| bridge_error(ACTION, rmcp::service::ServiceError::TransportClosed))?
                         .map_err(|error| bridge_error(ACTION, error));
-                    while let Ok(Ok(notification)) =
-                        tokio::time::timeout(DRAIN_WINDOW, events.recv()).await
-                    {
+                    // One absolute window, so a busy bus cannot keep a
+                    // finished stream open; cancellation still ends it.
+                    let drain_until = tokio::time::Instant::now() + DRAIN_WINDOW;
+                    loop {
+                        let notification = tokio::select! {
+                            biased;
+                            () = context.ct.cancelled() => break,
+                            next = tokio::time::timeout_at(drain_until, events.recv()) => match next {
+                                Ok(Ok(notification)) => notification,
+                                _ => break,
+                            },
+                        };
                         if !relay.forward(notification).await {
                             break;
                         }
