@@ -1,0 +1,400 @@
+use std::path::Path;
+use std::sync::Arc;
+
+use super::*;
+
+/// A stand-in sealer: reversible, and refuses a value sealed under another
+/// account's `aad`.
+struct TestSealer;
+
+impl SecretSealer for TestSealer {
+    fn seal(&self, aad: &[u8], secret: &[u8]) -> Result<Vec<u8>> {
+        let mut out = aad.to_vec();
+        out.push(0);
+        out.extend(secret.iter().rev().map(|byte| byte ^ 0x5a));
+        Ok(out)
+    }
+
+    fn open(&self, aad: &[u8], sealed: &[u8]) -> Result<SecretValue> {
+        let body = sealed
+            .strip_prefix(aad)
+            .and_then(|rest| rest.strip_prefix(&[0]))
+            .ok_or(AgentHostError::Forbidden)?;
+        let plain: Vec<u8> = body.iter().rev().map(|byte| byte ^ 0x5a).collect();
+        Ok(SecretValue::new(String::from_utf8(plain).unwrap()))
+    }
+}
+
+fn fixture() -> (tempfile::TempDir, Accounts) {
+    let dir = tempfile::tempdir().unwrap();
+    let accounts = Accounts::memory(dir.path().join("codex"), Arc::new(TestSealer)).unwrap();
+    (dir, accounts)
+}
+
+fn owner(name: &str) -> OwnerId {
+    OwnerId::new(name)
+}
+
+fn token(value: &str) -> SecretValue {
+    SecretValue::new(value)
+}
+
+#[tokio::test]
+async fn first_claude_account_is_the_default_and_resolves_to_its_token() {
+    let (_dir, accounts) = fixture();
+    let jake = owner("user-jake");
+    let added = accounts
+        .add_claude(&jake, "personal", token("sk-ant-oat-not-real"))
+        .await
+        .unwrap();
+    assert!(added.is_default);
+
+    let launch = accounts
+        .resolve(&jake, ProviderKind::Claude, None)
+        .await
+        .unwrap();
+    assert_eq!(launch.account_id, added.id);
+    assert_eq!(launch.env[CLAUDE_TOKEN_ENV].expose(), "sk-ant-oat-not-real");
+    assert!(!format!("{launch:?}").contains("not-real"));
+
+    let stored = accounts
+        .blocking({
+            let id = added.id.clone();
+            move |connection| store::get(connection, &id)
+        })
+        .await
+        .unwrap()
+        .unwrap();
+    let sealed = stored.sealed.unwrap();
+    assert!(!sealed.windows(8).any(|window| window == b"not-real"));
+}
+
+#[tokio::test]
+async fn set_default_moves_the_default_and_a_pick_overrides_it() {
+    let (_dir, accounts) = fixture();
+    let jake = owner("user-jake");
+    let first = accounts
+        .add_claude(&jake, "personal", token("tok-one"))
+        .await
+        .unwrap();
+    let second = accounts
+        .add_claude(&jake, "work", token("tok-two"))
+        .await
+        .unwrap();
+    assert!(!second.is_default);
+
+    let picked = accounts
+        .resolve(&jake, ProviderKind::Claude, Some(&second.id))
+        .await
+        .unwrap();
+    assert_eq!(picked.env[CLAUDE_TOKEN_ENV].expose(), "tok-two");
+
+    accounts.set_default(&jake, &second.id).await.unwrap();
+    let listed = accounts.list(&jake, None).await.unwrap();
+    assert_eq!(listed[0].id, second.id);
+    assert!(listed[0].is_default);
+    assert!(!listed.iter().find(|a| a.id == first.id).unwrap().is_default);
+    let launch = accounts
+        .resolve(&jake, ProviderKind::Claude, None)
+        .await
+        .unwrap();
+    assert_eq!(launch.account_id, second.id);
+}
+
+#[tokio::test]
+async fn another_owner_cannot_use_check_or_remove_an_account() {
+    let (_dir, accounts) = fixture();
+    let jake = owner("user-jake");
+    let eli = owner("user-eli");
+    let added = accounts
+        .add_claude(&jake, "personal", token("tok"))
+        .await
+        .unwrap();
+
+    for result in [
+        accounts
+            .resolve(&eli, ProviderKind::Claude, Some(&added.id))
+            .await
+            .map(|_| ()),
+        accounts.check(&eli, &added.id).await.map(|_| ()),
+        accounts.set_default(&eli, &added.id).await.map(|_| ()),
+        accounts.remove(&eli, &added.id).await.map(|_| ()),
+    ] {
+        assert!(matches!(result, Err(AgentHostError::Forbidden)));
+    }
+    assert_eq!(accounts.list(&eli, None).await.unwrap(), Vec::new());
+    assert!(matches!(
+        accounts.resolve(&eli, ProviderKind::Claude, None).await,
+        Err(AgentHostError::NotFound(_))
+    ));
+}
+
+#[tokio::test]
+async fn a_pick_for_the_wrong_provider_is_refused() {
+    let (_dir, accounts) = fixture();
+    let jake = owner("user-jake");
+    let claude = accounts
+        .add_claude(&jake, "personal", token("tok"))
+        .await
+        .unwrap();
+    assert!(matches!(
+        accounts
+            .resolve(&jake, ProviderKind::Codex, Some(&claude.id))
+            .await,
+        Err(AgentHostError::InvalidRequest(_))
+    ));
+}
+
+#[tokio::test]
+async fn bad_input_and_duplicate_labels_are_refused() {
+    let (_dir, accounts) = fixture();
+    let jake = owner("user-jake");
+    for bad in ["", "two words", &"x".repeat(MAX_TOKEN_BYTES + 1)] {
+        assert!(matches!(
+            accounts.add_claude(&jake, "personal", token(bad)).await,
+            Err(AgentHostError::InvalidRequest(_))
+        ));
+    }
+    assert!(matches!(
+        accounts.add_claude(&jake, "  ", token("tok")).await,
+        Err(AgentHostError::InvalidRequest(_))
+    ));
+    accounts
+        .add_claude(&jake, "personal", token("tok"))
+        .await
+        .unwrap();
+    assert!(matches!(
+        accounts.add_claude(&jake, "personal", token("tok")).await,
+        Err(AgentHostError::Conflict(_))
+    ));
+    // The same label is fine for the other provider.
+    accounts.add_codex(&jake, "personal").await.unwrap();
+}
+
+#[tokio::test]
+async fn codex_account_gets_its_own_home_and_signs_in_there() {
+    let (dir, accounts) = fixture();
+    let jake = owner("user-jake");
+    let (account, login) = accounts.add_codex(&jake, "work").await.unwrap();
+    let home = dir.path().join("codex").join(account.id.as_str());
+    assert_eq!(login.codex_home, home);
+    assert_eq!(login.args, ["login", "--device-auth"]);
+    assert!(login.command.contains("codex login --device-auth"));
+    let config = std::fs::read_to_string(home.join("config.toml")).unwrap();
+    assert!(config.contains("cli_auth_credentials_store = \"file\""));
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let mode = std::fs::metadata(&home).unwrap().permissions().mode();
+        assert_eq!(mode & 0o077, 0);
+    }
+
+    let launch = accounts
+        .resolve(&jake, ProviderKind::Codex, None)
+        .await
+        .unwrap();
+    assert_eq!(launch.env[CODEX_HOME_ENV].expose(), home.to_string_lossy());
+    assert!(!launch.env.contains_key(CLAUDE_TOKEN_ENV));
+
+    let health = accounts.check(&jake, &account.id).await.unwrap();
+    assert!(!health.ready);
+    assert!(health.message.contains("--device-auth"));
+
+    accounts.remove(&jake, &account.id).await.unwrap();
+    assert!(!home.exists());
+    assert!(matches!(
+        accounts.check(&jake, &account.id).await,
+        Err(AgentHostError::NotFound(_))
+    ));
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn codex_check_asks_codex_login_status() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let (dir, accounts) = fixture();
+    let fake = dir.path().join("fake-codex");
+    std::fs::write(
+        &fake,
+        "#!/bin/sh\n[ \"$1 $2\" = \"login status\" ] && [ -f \"$CODEX_HOME/ok\" ]\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let accounts = accounts.with_codex_program(&fake);
+    let jake = owner("user-jake");
+    let (account, login) = accounts.add_codex(&jake, "work").await.unwrap();
+    std::fs::write(login.codex_home.join("auth.json"), "{}").unwrap();
+
+    let health = accounts.check(&jake, &account.id).await.unwrap();
+    assert!(!health.ready, "{}", health.message);
+
+    std::fs::write(login.codex_home.join("ok"), "").unwrap();
+    let health = accounts.check(&jake, &account.id).await.unwrap();
+    assert!(health.ready, "{}", health.message);
+}
+
+#[tokio::test]
+async fn missing_codex_program_is_reported_not_raised() {
+    let (dir, accounts) = fixture();
+    let accounts = accounts.with_codex_program(dir.path().join("no-such-codex"));
+    let jake = owner("user-jake");
+    let (account, login) = accounts.add_codex(&jake, "work").await.unwrap();
+    std::fs::write(login.codex_home.join("auth.json"), "{}").unwrap();
+    let health = accounts.check(&jake, &account.id).await.unwrap();
+    assert!(!health.ready);
+    assert!(health.message.contains("not installed"));
+}
+
+#[tokio::test]
+async fn claude_check_opens_the_sealed_token_only() {
+    let (_dir, accounts) = fixture();
+    let jake = owner("user-jake");
+    let added = accounts
+        .add_claude(&jake, "personal", token("tok"))
+        .await
+        .unwrap();
+    let health = accounts.check(&jake, &added.id).await.unwrap();
+    assert!(health.ready);
+    assert!(!health.message.contains("tok "));
+    assert!(matches!(
+        accounts.codex_login(&jake, &added.id).await,
+        Err(AgentHostError::InvalidRequest(_))
+    ));
+}
+
+#[tokio::test]
+async fn removing_the_default_falls_back_only_when_one_account_is_left() {
+    let (_dir, accounts) = fixture();
+    let jake = owner("user-jake");
+    let a = accounts.add_claude(&jake, "a", token("ta")).await.unwrap();
+    let b = accounts.add_claude(&jake, "b", token("tb")).await.unwrap();
+    let c = accounts.add_claude(&jake, "c", token("tc")).await.unwrap();
+
+    accounts.remove(&jake, &a.id).await.unwrap();
+    assert!(matches!(
+        accounts.resolve(&jake, ProviderKind::Claude, None).await,
+        Err(AgentHostError::NotFound(_))
+    ));
+
+    accounts.remove(&jake, &b.id).await.unwrap();
+    let launch = accounts
+        .resolve(&jake, ProviderKind::Claude, None)
+        .await
+        .unwrap();
+    assert_eq!(launch.account_id, c.id);
+}
+
+#[tokio::test]
+async fn session_config_property_lists_the_owners_accounts() {
+    let (_dir, accounts) = fixture();
+    let jake = owner("user-jake");
+    assert!(
+        accounts
+            .session_config_property(&jake, ProviderKind::Claude)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    let first = accounts
+        .add_claude(&jake, "personal", token("t1"))
+        .await
+        .unwrap();
+    let second = accounts
+        .add_claude(&jake, "work", token("t2"))
+        .await
+        .unwrap();
+    accounts.add_codex(&jake, "codex-only").await.unwrap();
+
+    let property = accounts
+        .session_config_property(&jake, ProviderKind::Claude)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(property.r#type, "string");
+    assert_eq!(property.default, Some(first.id.as_str().into()));
+    assert_eq!(
+        property.r#enum,
+        Some(vec![first.id.as_str().into(), second.id.as_str().into()])
+    );
+    assert_eq!(
+        property.enum_labels,
+        Some(vec!["personal".to_owned(), "work".to_owned()])
+    );
+    assert_eq!(property.session_mutable, Some(false));
+    let wire = serde_json::to_string(&property).unwrap();
+    assert!(!wire.contains("t1") && !wire.contains("t2"));
+}
+
+#[tokio::test]
+async fn accounts_survive_reopening_the_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let database = dir.path().join("accounts.sqlite3");
+    let jake = owner("user-jake");
+    let added = {
+        let accounts =
+            Accounts::open(&database, dir.path().join("codex"), Arc::new(TestSealer)).unwrap();
+        accounts
+            .add_claude(&jake, "personal", token("tok"))
+            .await
+            .unwrap()
+    };
+    let accounts =
+        Accounts::open(&database, dir.path().join("codex"), Arc::new(TestSealer)).unwrap();
+    let launch = accounts
+        .resolve(&jake, ProviderKind::Claude, None)
+        .await
+        .unwrap();
+    assert_eq!(launch.account_id, added.id);
+    assert_eq!(launch.env[CLAUDE_TOKEN_ENV].expose(), "tok");
+}
+
+#[test]
+fn a_newer_schema_is_refused() {
+    let mut connection = rusqlite::Connection::open_in_memory().unwrap();
+    connection.pragma_update(None, "user_version", 99).unwrap();
+    assert!(matches!(
+        store::migrate(&mut connection),
+        Err(AgentHostError::Conflict(_))
+    ));
+}
+
+#[test]
+fn malformed_account_ids_never_become_paths() {
+    let root = Path::new("/tmp/codex");
+    assert!(codex::home(root, &AccountId::new("../escape")).is_err());
+    assert!(codex::home(root, &AccountId::new(uuid::Uuid::new_v4().to_string())).is_ok());
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_failed_codex_cleanup_keeps_the_account_for_a_retry() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let (_dir, accounts) = fixture();
+    let jake = owner("user-jake");
+    let (account, login) = accounts.add_codex(&jake, "work").await.unwrap();
+    let locked = login.codex_home.join("locked");
+    std::fs::create_dir(&locked).unwrap();
+    std::fs::write(locked.join("auth.json"), "{}").unwrap();
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o500)).unwrap();
+
+    if accounts.remove(&jake, &account.id).await.is_ok() {
+        // Running as root: permissions do not stop the delete.
+        return;
+    }
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o700)).unwrap();
+    assert_eq!(accounts.list(&jake, None).await.unwrap().len(), 1);
+    accounts.remove(&jake, &account.id).await.unwrap();
+    assert!(!login.codex_home.exists());
+}
+
+#[test]
+fn opening_an_initialized_file_twice_keeps_one_schema() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("accounts.sqlite3");
+    let mut first = rusqlite::Connection::open(&path).unwrap();
+    let mut second = rusqlite::Connection::open(&path).unwrap();
+    store::migrate(&mut first).unwrap();
+    store::migrate(&mut second).unwrap();
+}
