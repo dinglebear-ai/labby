@@ -27,11 +27,106 @@ mod proxy;
 /// The SEP-3415 extension identifier.
 pub(super) const EVENTS_EXTENSION: &str = "io.modelcontextprotocol/events";
 
+/// The `subscriptions/listen` filter field SEP-3415 adds for
+/// `notifications/events/list_changed`.
+pub(crate) const EVENTS_LIST_CHANGED_FILTER: &str = "eventsListChanged";
+
+/// The notification announcing that `events/list` changed.
+pub(crate) const EVENTS_LIST_CHANGED: &str = "notifications/events/list_changed";
+
 pub(super) fn is_method(method: &str) -> bool {
     matches!(
         method,
         "events/list" | "events/poll" | "events/stream" | "events/subscribe" | "events/unsubscribe"
     )
+}
+
+/// Tell every `subscriptions/listen` stream that opted in to
+/// `eventsListChanged`, and whose route exposes `upstream`, that `events/list`
+/// changed: the upstream connected, went away, or announced a change itself.
+/// `None` reaches every opted-in stream, for a gateway reload that replaced
+/// the whole upstream pool.
+///
+/// The notice carries no list, so a stream that cannot see the upstream (its
+/// OAuth subject or scope hides it) learns only that it may re-list. A stream
+/// that fails or times out is unregistered, as list-change delivery does.
+pub(crate) async fn notify_events_list_changed_peers(
+    peers: &super::peers::PeerRegistry,
+    upstream: Option<&str>,
+) {
+    // Journal first, so a listener acknowledged but not yet registered
+    // catches up when it registers.
+    peers.record_events_list_change(upstream);
+    let deliveries = peers
+        .read()
+        .await
+        .iter()
+        .filter(|registered| {
+            upstream
+                .is_none_or(|upstream| registered.contract.route_scope.allows_upstream(upstream))
+                && registered.target.wants_events_list_changed()
+        })
+        .map(|registered| (registered.registration_id, registered.target.clone()))
+        .collect::<Vec<_>>();
+    if deliveries.is_empty() {
+        return;
+    }
+    let timeout = crate::config::resolved_catalog_notification_timeout();
+    let outcomes = futures::future::join_all(deliveries.into_iter().map(
+        |(registration_id, target)| async move {
+            let delivered = tokio::time::timeout(timeout, target.notify_events_list_changed())
+                .await
+                .is_ok_and(|result| result.is_ok());
+            if !delivered {
+                target.cancel_subscription();
+            }
+            (registration_id, delivered)
+        },
+    ))
+    .await;
+    let failed = outcomes
+        .into_iter()
+        .filter_map(|(registration_id, delivered)| (!delivered).then_some(registration_id))
+        .collect::<std::collections::HashSet<_>>();
+    if failed.is_empty() {
+        return;
+    }
+    tracing::debug!(
+        surface = "mcp",
+        service = "upstream",
+        action = "events.list_changed",
+        upstream = upstream.unwrap_or("*"),
+        failed = failed.len(),
+        "events list change was not delivered to some subscriptions; dropping them"
+    );
+    peers
+        .write()
+        .await
+        .retain(|registered| !failed.contains(&registered.registration_id));
+}
+
+/// Send a newly registered listener the Events list change it may have missed
+/// between rmcp's acknowledgement and its registration.
+pub(crate) async fn catch_up_events_list_change(
+    peers: &super::peers::PeerRegistry,
+    registered: &super::peers::RegisteredPeer,
+) {
+    if !registered.target.wants_events_list_changed()
+        || !peers.recent_events_list_change_for(registered)
+    {
+        return;
+    }
+    let timeout = crate::config::resolved_catalog_notification_timeout();
+    let delivered = tokio::time::timeout(timeout, registered.target.notify_events_list_changed())
+        .await
+        .is_ok_and(|result| result.is_ok());
+    if !delivered {
+        registered.target.cancel_subscription();
+        peers
+            .write()
+            .await
+            .retain(|peer| peer.registration_id != registered.registration_id);
+    }
 }
 
 /// Pushes `notifications/events/*` on the `events/stream` request's own
@@ -62,6 +157,14 @@ impl LabMcpServer {
             && self.route_runtime.agent_events.is_some()
     }
 
+    /// Whether this daemon enrolls webhooks (`labby serve --mcp-events`).
+    pub(super) fn event_webhooks_enabled(&self) -> bool {
+        self.route_runtime
+            .agent_events
+            .as_ref()
+            .is_some_and(|events| events.webhooks_enabled())
+    }
+
     pub(super) async fn handle_event_request(
         &self,
         request: CustomRequest,
@@ -84,7 +187,13 @@ impl LabMcpServer {
         }
         if request.method == "events/list" {
             let mut value = parse_params::<EventsListParams>(request.params)?
-                .list(self.route_runtime.http_messages.is_some(), &DELIVERY_MODES)
+                .list(
+                    self.route_runtime.http_messages.is_some(),
+                    self.route_runtime
+                        .agent_events
+                        .as_ref()
+                        .map_or(&DELIVERY_MODES[..2], |events| events.delivery_modes()),
+                )
                 .map_err(event_error)?;
             let proxied = self.list_proxied_events(context).await;
             if let Some(events) = value
@@ -157,6 +266,9 @@ impl LabMcpServer {
         }
         if !context::tool_execute_scope_allowed(auth) {
             return Err(event_error(NoticeError::Identity.into()));
+        }
+        if !events.webhooks_enabled() && is_method(&request.method) {
+            return Err(event_error(EventError::Unsupported("webhook")));
         }
         let value = match request.method.as_str() {
             "events/subscribe" => {
@@ -307,4 +419,165 @@ fn decode_header_value(value: &str) -> Option<String> {
 fn event_error(error: EventError) -> ErrorData {
     let wire = error.wire();
     ErrorData::new(ErrorCode(wire.code), wire.message, wire.data)
+}
+
+#[cfg(test)]
+mod tests {
+    /// SEP-3415's `eventsListChanged` listen filter: a modern listener on the
+    /// root route that opts in is acknowledged for it and hears
+    /// `notifications/events/list_changed` on its stream when an upstream's event
+    /// types change; a route without Events acknowledges nothing for it.
+    #[tokio::test]
+    async fn events_list_changed_reaches_modern_listeners_that_opt_in() {
+        use axum::{
+            body::Body,
+            http::{Request, StatusCode},
+        };
+        use futures::StreamExt as _;
+        use serde_json::json;
+        use tower::ServiceExt as _;
+
+        let directory = crate::dispatch::codemode_notices::test_root();
+        let store =
+            crate::dispatch::codemode_notices::NoticeStore::open_at(directory.path()).unwrap();
+        let manager = std::sync::Arc::new(
+            crate::dispatch::gateway::config_store::test_gateway_manager(
+                directory.path().join("gateway.toml"),
+                Default::default(),
+            ),
+        );
+        let mut state = crate::api::AppState::new().with_gateway_manager(manager);
+        state.agent_notifications = store.clone();
+        let token = ulid::Ulid::new().to_string();
+        let make_app = |state, notifier| {
+            crate::cli::serve::build_http_router(
+                state,
+                Some(token.clone()),
+                None,
+                &crate::config::McpPreferences::default(),
+                &[],
+                notifier,
+                true,
+                false,
+            )
+            .unwrap()
+        };
+        let without_events = make_app(state.clone(), crate::mcp::peers::PeerNotifier::default());
+        state.agent_events = Some(std::sync::Arc::new(
+            crate::dispatch::agent_events::AgentEvents::without_webhooks_for_tests(store),
+        ));
+        let notifier = crate::mcp::peers::PeerNotifier::default();
+        let peers = std::sync::Arc::clone(&notifier.peers);
+        let with_events = make_app(state, notifier);
+
+        let listen = |app: axum::Router| {
+            let token = token.clone();
+            async move {
+                let response = app
+                    .oneshot(
+                        Request::builder()
+                            .method("POST")
+                            .uri("/mcp")
+                            .header("host", "localhost")
+                            .header("authorization", format!("Bearer {token}"))
+                            .header("content-type", "application/json")
+                            .header("accept", "application/json, text/event-stream")
+                            .header("mcp-protocol-version", "2026-07-28")
+                            .header("mcp-method", "subscriptions/listen")
+                            .body(Body::from(
+                                json!({
+                                    "jsonrpc": "2.0",
+                                    "id": 7,
+                                    "method": "subscriptions/listen",
+                                    "params": {
+                                        "_meta": {
+                                            "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+                                            "io.modelcontextprotocol/clientInfo": {"name": "fixture", "version": "1"},
+                                            "io.modelcontextprotocol/clientCapabilities": {},
+                                        },
+                                        "notifications": {"toolsListChanged": true, "eventsListChanged": true}
+                                    }
+                                })
+                                .to_string(),
+                            ))
+                            .unwrap(),
+                    )
+                    .await
+                    .unwrap();
+                assert_eq!(response.status(), StatusCode::OK);
+                response.into_body().into_data_stream()
+            }
+        };
+        async fn read_until<S>(stream: &mut S, needle: &str) -> String
+        where
+            S: futures::Stream<Item = Result<axum::body::Bytes, axum::Error>> + Unpin,
+        {
+            let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+            let mut observed = Vec::new();
+            while !String::from_utf8_lossy(&observed).contains(needle) {
+                let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+                match tokio::time::timeout(remaining, stream.next()).await {
+                    Ok(Some(chunk)) => observed.extend_from_slice(&chunk.expect("SSE chunk")),
+                    Ok(None) | Err(_) => break,
+                }
+            }
+            String::from_utf8_lossy(&observed).into_owned()
+        }
+
+        let mut plain = listen(without_events).await;
+        let acknowledged = read_until(&mut plain, "notifications/subscriptions/acknowledged").await;
+        assert!(
+            acknowledged.contains("notifications/subscriptions/acknowledged")
+                && !acknowledged.contains("eventsListChanged"),
+            "a route without Events must not accept eventsListChanged: {acknowledged}"
+        );
+
+        let mut stream = listen(with_events.clone()).await;
+        let acknowledged =
+            read_until(&mut stream, "notifications/subscriptions/acknowledged").await;
+        assert!(
+            acknowledged.contains("\"eventsListChanged\":true"),
+            "the root route with Events accepts eventsListChanged: {acknowledged}"
+        );
+        // The subscription registers just after its acknowledgement.
+        let registered = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while peers.read().await.is_empty() {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        })
+        .await;
+        assert!(registered.is_ok(), "the listener registers");
+
+        super::notify_events_list_changed_peers(&peers, Some("ci")).await;
+        let delivered = read_until(&mut stream, "notifications/events/list_changed").await;
+        assert!(
+            delivered.contains("notifications/events/list_changed")
+                && delivered.contains("io.modelcontextprotocol/subscriptionId"),
+            "the change reaches the opted-in stream, tagged with its subscription: {delivered}"
+        );
+        assert_eq!(
+            peers.read().await.len(),
+            1,
+            "a delivered stream stays registered"
+        );
+
+        // A gateway reload that swapped the whole pool reaches every
+        // opted-in stream, whatever upstreams its route exposes.
+        super::notify_events_list_changed_peers(&peers, None).await;
+        let reloaded = read_until(&mut stream, "notifications/events/list_changed").await;
+        assert!(
+            reloaded.contains("notifications/events/list_changed"),
+            "a pool swap reaches the opted-in stream: {reloaded}"
+        );
+
+        // A listener that registers just after a change, in the gap between
+        // its acknowledgement and its registration, still hears about it.
+        let mut late = listen(with_events).await;
+        let caught_up = read_until(&mut late, "notifications/events/list_changed").await;
+        assert!(
+            caught_up.contains("notifications/subscriptions/acknowledged")
+                && caught_up.contains("notifications/events/list_changed"),
+            "a just-registered listener catches up on a recent change: {caught_up}"
+        );
+    }
 }

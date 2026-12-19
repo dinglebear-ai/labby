@@ -346,6 +346,16 @@ async fn mcp_events_through_http_auth_and_signed_delivery() {
         .unwrap()
     };
     let disabled = make_app(state.clone());
+    let mut without_webhooks = state.clone();
+    without_webhooks.agent_events = Some(Arc::new(
+        AgentEvents::new(
+            publishing.clone(),
+            load_key(&STANDARD.encode([b't'; 32])).unwrap(),
+            Arc::new(webhook::tests::receiver(1).await.0),
+        )
+        .without_webhooks(),
+    ));
+    let poll_only = make_app(without_webhooks);
     state.agent_events = Some(events.clone());
     let enabled = make_app(state);
     let send = |app: axum::Router,
@@ -449,11 +459,44 @@ async fn mcp_events_through_http_auth_and_signed_delivery() {
     assert_eq!(list["result"]["resultType"], "complete");
     assert_eq!(
         discover["result"]["capabilities"]["extensions"]["io.modelcontextprotocol/events"],
-        json!({}),
+        json!({"listChanged": true}),
         "{discover}"
     );
     let mut subscribe = subscribe_request_with_secret(&callback, &secret);
     subscribe["_meta"] = modern_meta("c1");
+    // Without `--mcp-events`, poll and push still work and webhooks do not.
+    let (_, poll_only_list) = send(
+        poll_only.clone(),
+        "/mcp",
+        "events/list",
+        json!({"_meta":modern_meta("c1")}),
+        true,
+        true,
+    )
+    .await;
+    assert_eq!(
+        poll_only_list["result"]["events"][0]["delivery"],
+        json!(["push", "poll"]),
+        "{poll_only_list}"
+    );
+    let (_, poll_only_subscribe) = send(
+        poll_only,
+        "/mcp",
+        "events/subscribe",
+        subscribe.clone(),
+        true,
+        true,
+    )
+    .await;
+    assert_eq!(
+        poll_only_subscribe["error"]["code"], -32026,
+        "{poll_only_subscribe}"
+    );
+    assert_eq!(
+        poll_only_subscribe["error"]["data"],
+        json!({"feature": "deliveryMode", "value": "webhook"}),
+        "{poll_only_subscribe}"
+    );
     let (status, _) = send(
         enabled.clone(),
         "/mcp",

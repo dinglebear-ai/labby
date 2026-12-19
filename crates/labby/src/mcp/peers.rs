@@ -206,6 +206,37 @@ impl NotificationTarget {
         }
     }
 
+    /// Whether this registration opted in to SEP-3415's
+    /// `notifications/events/list_changed`. Only a `subscriptions/listen`
+    /// stream can: Labby advertises Events on the stateless root HTTP route,
+    /// which keeps no legacy session to push on.
+    #[cfg(feature = "gateway")]
+    pub(crate) fn wants_events_list_changed(&self) -> bool {
+        match self {
+            Self::LegacyPeer(_) => false,
+            Self::Subscription(sink, _) => sink
+                .accepted()
+                .extension_enabled(crate::mcp::agent_events::EVENTS_LIST_CHANGED_FILTER),
+        }
+    }
+
+    #[cfg(feature = "gateway")]
+    pub(crate) async fn notify_events_list_changed(&self) -> Result<(), ()> {
+        match self {
+            Self::LegacyPeer(_) => Err(()),
+            Self::Subscription(sink, _) => sink
+                .send_extension(
+                    crate::mcp::agent_events::EVENTS_LIST_CHANGED_FILTER,
+                    rmcp::model::CustomNotification::new(
+                        crate::mcp::agent_events::EVENTS_LIST_CHANGED,
+                        None,
+                    ),
+                )
+                .await
+                .map_err(|_| ()),
+        }
+    }
+
     /// Capabilities the client declared at `initialize`, for legacy
     /// persistent sessions only. Modern subscriptions cannot carry
     /// extension notifications, so they have none here.
@@ -310,6 +341,9 @@ struct RecentResourceUpdate {
 pub struct PeerRegistryState {
     peers: RwLock<Vec<RegisteredPeer>>,
     recent_resource_updates: Mutex<VecDeque<RecentResourceUpdate>>,
+    /// The last Events list change and the upstream it named (`None` for a
+    /// whole-pool swap), for the same ack-to-registration gap.
+    recent_events_list_change: std::sync::Mutex<Option<(Instant, Option<String>)>>,
 }
 
 impl Deref for PeerRegistryState {
@@ -321,6 +355,31 @@ impl Deref for PeerRegistryState {
 }
 
 impl PeerRegistryState {
+    /// Journal an Events list change before it is fanned out.
+    pub(crate) fn record_events_list_change(&self, upstream: Option<&str>) {
+        *self
+            .recent_events_list_change
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) =
+            Some((Instant::now(), upstream.map(str::to_owned)));
+    }
+
+    /// Whether `registered` may have missed an Events list change in the
+    /// replay window, because it registered after the change was fanned out.
+    pub(crate) fn recent_events_list_change_for(&self, registered: &RegisteredPeer) -> bool {
+        let recent = self
+            .recent_events_list_change
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        recent.is_some_and(|(observed_at, upstream)| {
+            Instant::now().saturating_duration_since(observed_at) <= RESOURCE_UPDATE_REPLAY_WINDOW
+                && upstream.as_deref().is_none_or(|upstream| {
+                    registered.contract.route_scope.allows_upstream(upstream)
+                })
+        })
+    }
+
     pub(crate) async fn record_resource_update(&self, upstream: &str, uri: &str) {
         let now = Instant::now();
         let mut updates = self.recent_resource_updates.lock().await;
@@ -540,6 +599,7 @@ impl PeerNotifier {
         };
 
         let mut pool_changes = runtime.subscribe_pool_changes();
+        let mut previous_pool: Option<Arc<crate::dispatch::upstream::pool::UpstreamPool>> = None;
         loop {
             let Some(pool) = runtime.current_pool().await else {
                 if pool_changes.changed().await.is_err() {
@@ -548,6 +608,15 @@ impl PeerNotifier {
                 continue;
             };
             let mut notifications = pool.subscribe_notifications();
+            // A replacement pool connects its upstreams before it is
+            // published, so their Events announcements went out before this
+            // receiver existed. Tell opted-in listeners to re-list instead.
+            if previous_pool
+                .replace(Arc::clone(&pool))
+                .is_some_and(|previous| !Arc::ptr_eq(&previous, &pool))
+            {
+                crate::mcp::agent_events::notify_events_list_changed_peers(&self.peers, None).await;
+            }
             // Per-upstream refresh workers scoped to this pool. The consumer
             // never awaits an upstream RPC itself, so one slow or chatty
             // upstream cannot delay another upstream's events or lag the bus.
@@ -580,6 +649,14 @@ impl PeerNotifier {
                             upstream,
                             notification,
                         }) => {
+                            if notification.method == crate::mcp::agent_events::EVENTS_LIST_CHANGED
+                            {
+                                crate::mcp::agent_events::notify_events_list_changed_peers(
+                                    &self.peers,
+                                    Some(&upstream),
+                                )
+                                .await;
+                            }
                             crate::mcp::extension_proxy::notify_extension_peers(
                                 &self.peers,
                                 &upstream,
