@@ -324,7 +324,7 @@ Retired ACP, Registry-browser, Marketplace, Fleet/device runtime, Deploy-product
 and Agent Artifact Manager implementations are deleted rather than retained as
 sleeping aliases. The [agent host](./services/AGENT_HOST.md) is not a revival of
 the retired ACP service: it serves AHP clients, owns no Labby-specific chat
-events, and reuses only the ported ACP client runtime and store. File Stash must not restore their component, revision,
+events, and reuses only the ported ACP client runtime. File Stash must not restore their component, revision,
 workspace, provider, deploy-target, Marketplace-fork, or drift semantics.
 
 For a first-class service or capability, add only the surfaces it actually

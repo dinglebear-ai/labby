@@ -1,3 +1,2 @@
-//! SQLite persistence for sessions and their action log, and repair of
-//! sessions that were live when the host stopped. Implements
-//! [`crate::SessionStore`].
+//! SQLite session index: which sessions exist, under which provider, account
+//! and working directory. Implements [`crate::SessionStore`].

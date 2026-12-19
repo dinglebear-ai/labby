@@ -88,39 +88,8 @@ impl ProviderKind {
     }
 }
 
-/// Position of an action in one session's log. Starts at 1; 0 means "before
-/// the first action", so replay from `Seq(0)` returns everything.
-#[derive(
-    Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
-)]
-#[serde(transparent)]
-pub struct Seq(pub u64);
-
-impl Seq {
-    /// The sequence number after this one.
-    #[must_use]
-    pub const fn next(self) -> Self {
-        Self(self.0 + 1)
-    }
-}
-
-/// Lifecycle of a host session.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum SessionStatus {
-    /// The adapter is starting or resuming.
-    Starting,
-    /// Ready for a prompt.
-    Idle,
-    /// A turn is running.
-    Running,
-    /// Closed by a client or the owner.
-    Closed,
-    /// The adapter failed or the host stopped mid-turn; resumable.
-    Failed,
-}
-
-/// Durable description of one session.
+/// One entry in the session index. Chat history stays with the agent and is
+/// read back through ACP when a client opens the session.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SessionRecord {
     /// Host session id.
@@ -137,27 +106,10 @@ pub struct SessionRecord {
     pub working_directories: Vec<PathBuf>,
     /// Title, from the agent or a client.
     pub title: Option<String>,
-    /// Current lifecycle state.
-    pub status: SessionStatus,
-    /// Last sequence number written for this session.
-    pub last_seq: Seq,
     /// Creation time.
     pub created_at: jiff::Timestamp,
     /// Last change.
     pub updated_at: jiff::Timestamp,
-}
-
-/// One AHP action in a session's log, stored and replayed verbatim.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct ActionRecord {
-    /// Session the action belongs to.
-    pub session_id: SessionId,
-    /// Position in that session's log.
-    pub seq: Seq,
-    /// When the host accepted or produced it.
-    pub recorded_at: jiff::Timestamp,
-    /// The AHP action as JSON.
-    pub action: Value,
 }
 
 /// A secret string whose `Debug` output is redacted. Never log or persist
@@ -311,8 +263,7 @@ pub trait ProviderRuntime: Send + Sync {
     fn close(&self, session_id: &SessionId) -> impl Future<Output = Result<()>> + Send;
 }
 
-/// Persists sessions and their action logs. Implemented by the store; the
-/// host calls it.
+/// Persists the session index. Implemented by the store; the host calls it.
 pub trait SessionStore: Send + Sync {
     /// Insert or replace a session record.
     fn put_session(&self, record: &SessionRecord) -> impl Future<Output = Result<()>> + Send;
@@ -329,17 +280,8 @@ pub trait SessionStore: Send + Sync {
         owner: &OwnerId,
     ) -> impl Future<Output = Result<Vec<SessionRecord>>> + Send;
 
-    /// Append actions in one transaction and advance the session's
-    /// `last_seq`. Fails with `Conflict` if a sequence number is not the next.
-    fn append_actions(&self, actions: &[ActionRecord]) -> impl Future<Output = Result<()>> + Send;
-
-    /// Actions with `seq` greater than `after`, oldest first, at most `limit`.
-    fn actions_after(
-        &self,
-        session_id: &SessionId,
-        after: Seq,
-        limit: usize,
-    ) -> impl Future<Output = Result<Vec<ActionRecord>>> + Send;
+    /// Remove a session from the index.
+    fn delete_session(&self, session_id: &SessionId) -> impl Future<Output = Result<()>> + Send;
 }
 
 /// Chooses the account a session runs under. Implemented by accounts; the
@@ -379,10 +321,5 @@ mod tests {
         let secret = SecretValue::new("sk-test-not-real");
         assert!(!format!("{secret:?}").contains("sk-test"));
         assert_eq!(secret.expose(), "sk-test-not-real");
-    }
-
-    #[test]
-    fn seq_starts_before_first_action() {
-        assert_eq!(Seq::default().next(), Seq(1));
     }
 }

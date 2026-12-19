@@ -1,3 +1,9 @@
+---
+title: "Agent Host"
+created: "2026-12-19"
+updated: "2026-12-19"
+---
+
 # Agent host
 
 The agent host lets AHP clients start, watch and steer coding agents through
@@ -23,7 +29,7 @@ things are different now:
 - **The host is generic.** It knows AHP, ACP and Labby's own accounts and
   access model, nothing product-specific. Products sit on top as AHP clients.
 
-The ported pieces are the ACP client runtime and its SQLite persistence. The
+The ported piece is the ACP client runtime. The
 retired service names, routes and feature flags stay retired and stay in
 [`scripts/check-retired-features.sh`](../../scripts/check-retired-features.sh).
 
@@ -35,9 +41,9 @@ access-store bindings for accounts.
 
 | Module | Owns | Implements |
 | --- | --- | --- |
-| `host` | connections, channels, per-session sequence numbers, subscriptions, replay | uses `SessionStore`, `ProviderRuntime`, `AccountResolver` |
+| `host` | connections, channels, sequence numbers, subscriptions, replay after reconnect | uses `SessionStore`, `ProviderRuntime`, `AccountResolver` |
 | `provider` | adapter processes per account, ACP connections, agent-to-client requests | `ProviderRuntime` |
-| `store` | sessions and action log in SQLite, repair after restart | `SessionStore` |
+| `store` | the session index in SQLite | `SessionStore` |
 | `accounts` | Claude and Codex logins, health, the per-adapter and per-session picker | `AccountResolver` |
 | `map` | AHP to ACP and back, steering, elicitation, verbatim passthrough | |
 | `mcp_token` | the session-scoped MCP endpoint and its token | |
