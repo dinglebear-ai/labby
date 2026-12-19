@@ -451,8 +451,18 @@ impl AdapterProcess {
         }
     }
 
-    pub(super) fn unregister(&self, provider_session_id: &str) {
-        lock(&self.routing).routes.remove(provider_session_id);
+    /// Drop the route of `provider_session_id`, only while it still belongs
+    /// to `session_id`: a later session that resumed the same adapter session
+    /// keeps its own route.
+    pub(super) fn unregister(&self, provider_session_id: &str, session_id: &SessionId) {
+        let mut routing = lock(&self.routing);
+        if routing
+            .routes
+            .get(provider_session_id)
+            .is_some_and(|route| &route.session_id == session_id)
+        {
+            routing.routes.remove(provider_session_id);
+        }
     }
 
     pub(super) fn session_count(&self) -> usize {

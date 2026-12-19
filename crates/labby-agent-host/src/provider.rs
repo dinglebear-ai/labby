@@ -100,6 +100,7 @@ impl Drop for SpawnGuard {
 struct RouteGuard<'a> {
     process: &'a AdapterProcess,
     provider_session_id: &'a str,
+    session_id: &'a SessionId,
     armed: bool,
 }
 
@@ -112,7 +113,8 @@ impl RouteGuard<'_> {
 impl Drop for RouteGuard<'_> {
     fn drop(&mut self) {
         if self.armed {
-            self.process.unregister(self.provider_session_id);
+            self.process
+                .unregister(self.provider_session_id, self.session_id);
         }
     }
 }
@@ -221,7 +223,8 @@ struct CloseReservation<'a> {
 impl Drop for CloseReservation<'_> {
     fn drop(&mut self) {
         lock(self.sessions).remove(self.session_id);
-        self.process.unregister(self.provider_session_id);
+        self.process
+            .unregister(self.provider_session_id, self.session_id);
     }
 }
 
@@ -528,6 +531,7 @@ impl AcpProviderRuntime {
         let route = RouteGuard {
             process,
             provider_session_id,
+            session_id: &request.session_id,
             armed: true,
         };
         let result = process.request(method, Value::Object(params), None).await?;
@@ -598,7 +602,7 @@ impl ProviderRuntime for AcpProviderRuntime {
                 });
             }
         }
-        process.unregister(&provider_session_id);
+        process.unregister(&provider_session_id, &request.session_id);
         drop(lease);
         self.stop_if_idle(&process).await;
         if self.stopped.load(Ordering::Acquire) {
@@ -677,7 +681,7 @@ impl ProviderRuntime for AcpProviderRuntime {
         }
         // Requests that arrived after the first settlement: unroute first so
         // no more can, then settle what is left.
-        process.unregister(&provider_session_id);
+        process.unregister(&provider_session_id, session_id);
         if process.is_alive() {
             self.settle_open_requests(&process, session_id).await;
         }
