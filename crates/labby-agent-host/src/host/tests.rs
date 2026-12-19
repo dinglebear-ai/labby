@@ -1,0 +1,685 @@
+//! Protocol tests against stand-in store, provider and accounts.
+
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use ahp_types::actions::StateAction;
+use serde_json::{Value, json};
+use tokio::sync::mpsc;
+
+use super::{Connection, Host, Limits, MapContext, Mapper};
+use crate::{
+    AccountId, AccountLaunch, AccountResolver, OwnerId, ProviderEvent, ProviderKind,
+    ProviderRuntime, Result, SessionId, SessionRecord, SessionStore, StartSession, StartedSession,
+};
+
+#[derive(Default, Clone)]
+struct Store(Arc<Mutex<HashMap<SessionId, SessionRecord>>>);
+
+impl SessionStore for Store {
+    async fn put_session(&self, record: &SessionRecord) -> Result<()> {
+        self.0
+            .lock()
+            .unwrap()
+            .insert(record.id.clone(), record.clone());
+        Ok(())
+    }
+    async fn get_session(&self, id: &SessionId) -> Result<Option<SessionRecord>> {
+        Ok(self.0.lock().unwrap().get(id).cloned())
+    }
+    async fn list_sessions(&self, owner: &OwnerId) -> Result<Vec<SessionRecord>> {
+        Ok(self
+            .0
+            .lock()
+            .unwrap()
+            .values()
+            .filter(|r| &r.owner == owner)
+            .cloned()
+            .collect())
+    }
+    async fn delete_session(&self, id: &SessionId) -> Result<()> {
+        self.0.lock().unwrap().remove(id);
+        Ok(())
+    }
+}
+
+#[derive(Default, Clone)]
+struct Provider(Arc<Mutex<Vec<String>>>);
+
+impl Provider {
+    fn calls(&self) -> Vec<String> {
+        self.0.lock().unwrap().clone()
+    }
+}
+
+impl ProviderRuntime for Provider {
+    async fn start(&self, request: StartSession) -> Result<StartedSession> {
+        self.0.lock().unwrap().push(format!(
+            "start {} {} {:?} {}",
+            request.session_id,
+            request.cwd.display(),
+            request.resume,
+            request.account.account_id
+        ));
+        Ok(StartedSession {
+            provider_session_id: format!("acp-{}", request.session_id),
+            result: Value::Null,
+        })
+    }
+    async fn request(&self, _: &SessionId, _: &str, _: Value) -> Result<Value> {
+        Ok(Value::Null)
+    }
+    async fn notify(&self, _: &SessionId, _: &str, _: Value) -> Result<()> {
+        Ok(())
+    }
+    async fn respond(
+        &self,
+        _: &SessionId,
+        _: Value,
+        _: std::result::Result<Value, Value>,
+    ) -> Result<()> {
+        Ok(())
+    }
+    async fn close(&self, session_id: &SessionId) -> Result<()> {
+        self.0.lock().unwrap().push(format!("close {session_id}"));
+        Ok(())
+    }
+}
+
+struct Accounts;
+
+impl AccountResolver for Accounts {
+    async fn resolve(
+        &self,
+        _: &OwnerId,
+        _: ProviderKind,
+        requested: Option<&AccountId>,
+    ) -> Result<AccountLaunch> {
+        Ok(AccountLaunch {
+            account_id: requested
+                .cloned()
+                .unwrap_or_else(|| AccountId::new("default")),
+            env: Default::default(),
+        })
+    }
+}
+
+/// Records the actions it sees and completes every turn at once.
+#[derive(Clone, Default)]
+struct Recorder(Arc<Mutex<Vec<String>>>);
+
+impl<P: ProviderRuntime> Mapper<P> for Recorder {
+    async fn client_action(&self, context: MapContext<'_, P>, channel: &str, action: &StateAction) {
+        let kind = super::dispatchable::type_of(action);
+        self.0.lock().unwrap().push(kind);
+        if let StateAction::ChatTurnStarted(start) = action {
+            let done = serde_json::from_value(json!({
+                "type": "chat/turnComplete", "turnId": start.turn_id, "duration": 1,
+            }))
+            .unwrap();
+            context.dispatcher.dispatch(channel, done).unwrap();
+        }
+    }
+    async fn provider_event(&self, _: MapContext<'_, P>, event: ProviderEvent) {
+        self.0.lock().unwrap().push(format!("event {event:?}"));
+    }
+}
+
+type TestHost = Host<Store, Provider, Accounts, Recorder>;
+
+fn host(limits: Limits) -> (TestHost, Store, Provider, Recorder) {
+    let (store, provider, recorder) = (Store::default(), Provider::default(), Recorder::default());
+    let host = Host::new(
+        limits,
+        store.clone(),
+        provider.clone(),
+        Accounts,
+        recorder.clone(),
+    );
+    (host, store, provider, recorder)
+}
+
+struct Client {
+    conn: Connection,
+    next_id: i64,
+    seen: Vec<Value>,
+}
+
+impl Client {
+    fn new(host: &TestHost, owner: &str) -> Self {
+        Self {
+            conn: host.connect(OwnerId::new(owner)),
+            next_id: 0,
+            seen: Vec::new(),
+        }
+    }
+
+    async fn send(&self, message: Value) {
+        self.conn.inbound.send(message.to_string()).await.unwrap();
+    }
+
+    async fn next(&mut self) -> Value {
+        let text = tokio::time::timeout(Duration::from_secs(5), self.conn.outbound.recv())
+            .await
+            .expect("message in time")
+            .expect("connection open");
+        let value: Value = serde_json::from_str(&text).unwrap();
+        self.seen.push(value.clone());
+        value
+    }
+
+    /// Send a request and return its response, keeping notifications seen
+    /// on the way.
+    async fn call(&mut self, method: &str, params: Value) -> Value {
+        self.next_id += 1;
+        let id = self.next_id;
+        self.send(json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}))
+            .await;
+        loop {
+            let message = self.next().await;
+            if message["id"] == id {
+                return message;
+            }
+        }
+    }
+
+    /// Wait for a notification matching `pred`.
+    async fn wait(&mut self, pred: impl Fn(&Value) -> bool) -> Value {
+        if let Some(found) = self.seen.iter().find(|m| pred(m)).cloned() {
+            return found;
+        }
+        loop {
+            let message = self.next().await;
+            if pred(&message) {
+                return message;
+            }
+        }
+    }
+
+    async fn initialize(&mut self, client_id: &str) -> Value {
+        self.call(
+            "initialize",
+            json!({
+                "channel": "ahp-root://",
+                "protocolVersions": ["1.1.0"],
+                "clientId": client_id,
+                "initialSubscriptions": ["ahp-root://"],
+            }),
+        )
+        .await
+    }
+
+    async fn dispatch(&self, channel: &str, seq: i64, action: Value) {
+        self.send(json!({
+            "jsonrpc": "2.0",
+            "method": "dispatchAction",
+            "params": {"channel": channel, "clientSeq": seq, "action": action},
+        }))
+        .await;
+    }
+}
+
+fn action_of(message: &Value, kind: &str) -> bool {
+    message["method"] == "action" && message["params"]["action"]["type"] == kind
+}
+
+fn turn(id: &str) -> Value {
+    json!({
+        "type": "chat/turnStarted",
+        "turnId": id,
+        "startedAt": "2026-12-19T00:00:00Z",
+        "message": {"text": "hi", "origin": {"kind": "user"}},
+    })
+}
+
+async fn ready_session(client: &mut Client, uri: &str) -> String {
+    let created = client
+        .call(
+            "createSession",
+            json!({"channel": uri, "provider": "claude", "workingDirectories": ["file:///tmp/work"]}),
+        )
+        .await;
+    assert!(created.get("error").is_none(), "{created}");
+    client.wait(|m| m["method"] == "root/sessionAdded").await;
+    let snapshot = client.call("subscribe", json!({"channel": uri})).await;
+    let state = &snapshot["result"]["snapshot"]["state"];
+    if state["lifecycle"] != "ready" {
+        client.wait(|m| action_of(m, "session/ready")).await;
+    }
+    state["defaultChat"].as_str().unwrap().to_owned()
+}
+
+#[tokio::test]
+async fn session_lifecycle_reaches_the_mapper() {
+    let (host, store, provider, recorder) = host(Limits::default());
+    let mut alice = Client::new(&host, "alice");
+    let init = alice.initialize("c1").await;
+    assert_eq!(init["result"]["protocolVersion"], "1.1.0");
+    assert_eq!(init["result"]["snapshots"][0]["resource"], "ahp-root://");
+
+    let chat = ready_session(&mut alice, "ahp-session:/s1").await;
+    assert_eq!(provider.calls(), vec!["start s1 /tmp/work None default"]);
+    let stored = store
+        .0
+        .lock()
+        .unwrap()
+        .get(&SessionId::new("s1"))
+        .cloned()
+        .unwrap();
+    assert_eq!(stored.provider_session_id.as_deref(), Some("acp-s1"));
+
+    alice.call("subscribe", json!({"channel": chat})).await;
+    alice.dispatch(&chat, 1, turn("t1")).await;
+    let echoed = alice.wait(|m| action_of(m, "chat/turnStarted")).await;
+    assert_eq!(echoed["params"]["origin"]["clientSeq"], 1);
+    alice.wait(|m| action_of(m, "chat/turnComplete")).await;
+    assert!(
+        recorder
+            .0
+            .lock()
+            .unwrap()
+            .contains(&"chat/turnStarted".to_owned())
+    );
+
+    // A resend of the same action is recognised, not applied twice.
+    alice.dispatch(&chat, 1, turn("t1")).await;
+    let duplicate = alice
+        .wait(|m| {
+            m["params"]["rejectionReason"]
+                .as_str()
+                .is_some_and(|r| r.contains("duplicate"))
+        })
+        .await;
+    assert_eq!(duplicate["params"]["channel"], chat);
+
+    // A server-only action is rejected.
+    alice
+        .dispatch(
+            &chat,
+            2,
+            json!({"type": "chat/turnComplete", "turnId": "t1", "duration": 1}),
+        )
+        .await;
+    alice
+        .wait(|m| {
+            m["params"]["rejectionReason"]
+                .as_str()
+                .is_some_and(|r| r.contains("not client-dispatchable"))
+        })
+        .await;
+
+    let disposed = alice
+        .call("disposeSession", json!({"channel": "ahp-session:/s1"}))
+        .await;
+    assert!(disposed.get("error").is_none());
+    alice.wait(|m| m["method"] == "root/sessionRemoved").await;
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert!(provider.calls().contains(&"close s1".to_owned()));
+    assert!(store.0.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn another_owner_cannot_see_or_touch_a_session() {
+    let (host, _, _, recorder) = host(Limits::default());
+    let mut alice = Client::new(&host, "alice");
+    alice.initialize("c1").await;
+    let chat = ready_session(&mut alice, "ahp-session:/s1").await;
+
+    let mut bob = Client::new(&host, "bob");
+    let init = bob.initialize("c1").await;
+    assert!(init.get("result").is_some());
+    let list = bob
+        .call("listSessions", json!({"channel": "ahp-root://"}))
+        .await;
+    assert_eq!(list["result"]["items"], json!([]));
+    let sub = bob
+        .call("subscribe", json!({"channel": "ahp-session:/s1"}))
+        .await;
+    assert!(sub.get("error").is_some());
+    let sub = bob.call("subscribe", json!({"channel": chat})).await;
+    assert!(sub.get("error").is_some());
+    let dispose = bob
+        .call("disposeSession", json!({"channel": "ahp-session:/s1"}))
+        .await;
+    assert_eq!(
+        dispose["error"]["code"],
+        ahp_types::errors::ahp_error_codes::SESSION_NOT_FOUND
+    );
+    bob.dispatch(&chat, 1, turn("t1")).await;
+    // Bob's action is ignored: Alice's listing is unchanged and the mapper saw nothing.
+    let list = alice
+        .call("listSessions", json!({"channel": "ahp-root://"}))
+        .await;
+    assert_eq!(list["result"]["items"].as_array().unwrap().len(), 1);
+    assert!(recorder.0.lock().unwrap().is_empty());
+    assert!(!bob.seen.iter().any(|m| m["method"] == "root/sessionAdded"));
+}
+
+#[tokio::test]
+async fn reconnect_replays_what_the_client_missed() {
+    let (host, _, _, _) = host(Limits::default());
+    let mut alice = Client::new(&host, "alice");
+    let init = alice.initialize("c1").await;
+    let seen = init["result"]["serverSeq"].as_i64().unwrap();
+    let _chat = ready_session(&mut alice, "ahp-session:/s1").await;
+    // Something the client then misses while away.
+    alice
+        .dispatch(
+            "ahp-session:/s1",
+            1,
+            json!({"type": "session/titleChanged", "title": "Away"}),
+        )
+        .await;
+    alice.wait(|m| action_of(m, "session/titleChanged")).await;
+    drop(alice);
+    tokio::time::sleep(Duration::from_millis(20)).await;
+
+    let mut again = Client::new(&host, "alice");
+    let replay = again
+        .call(
+            "reconnect",
+            json!({
+                "channel": "ahp-root://",
+                "clientId": "c1",
+                "lastSeenServerSeq": seen,
+                "subscriptions": ["ahp-root://", "ahp-session:/s1"],
+            }),
+        )
+        .await;
+    assert_eq!(replay["result"]["type"], "replay", "{replay}");
+    assert_ne!(replay["result"]["actions"], json!([]));
+
+    // Another owner using the same clientId gets no replay of Alice's channels.
+    let mut bob = Client::new(&host, "bob");
+    let snapshot = bob
+        .call(
+            "reconnect",
+            json!({
+                "channel": "ahp-root://",
+                "clientId": "c1",
+                "lastSeenServerSeq": seen,
+                "subscriptions": ["ahp-session:/s1"],
+            }),
+        )
+        .await;
+    assert_eq!(snapshot["result"]["type"], "snapshot");
+    assert_eq!(snapshot["result"]["snapshots"], json!([]));
+}
+
+#[tokio::test]
+async fn stored_sessions_are_restored_and_resumed() {
+    let (host, store, provider, _) = host(Limits::default());
+    let now = jiff::Timestamp::now();
+    store.0.lock().unwrap().insert(
+        SessionId::new("old"),
+        SessionRecord {
+            id: SessionId::new("old"),
+            owner: OwnerId::new("alice"),
+            provider: ProviderKind::Codex,
+            account: Some(AccountId::new("work")),
+            provider_session_id: Some("acp-old".into()),
+            working_directories: vec!["/srv/repo".into()],
+            title: Some("Earlier".into()),
+            created_at: now,
+            updated_at: now,
+        },
+    );
+    let mut alice = Client::new(&host, "alice");
+    alice.initialize("c1").await;
+    let list = alice
+        .call("listSessions", json!({"channel": "ahp-root://"}))
+        .await;
+    let item = &list["result"]["items"][0];
+    assert_eq!(item["title"], "Earlier");
+    assert_eq!(item["provider"], "codex");
+    let snapshot = alice
+        .call("subscribe", json!({"channel": "ahp-session:/old"}))
+        .await;
+    let chat = snapshot["result"]["snapshot"]["state"]["defaultChat"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    alice.call("subscribe", json!({"channel": chat})).await;
+    alice.dispatch(&chat, 1, turn("t1")).await;
+    alice.wait(|m| action_of(m, "chat/turnComplete")).await;
+    assert_eq!(
+        provider.calls(),
+        vec![r#"start old /srv/repo Some("acp-old") work"#]
+    );
+}
+
+#[tokio::test]
+async fn running_sessions_are_capped() {
+    let limits = Limits {
+        max_running_sessions: 1,
+        ..Limits::default()
+    };
+    let (host, _, _, _) = host(limits);
+    let mut alice = Client::new(&host, "alice");
+    alice.initialize("c1").await;
+    ready_session(&mut alice, "ahp-session:/s1").await;
+    alice
+        .call(
+            "createSession",
+            json!({"channel": "ahp-session:/s2", "provider": "claude", "workingDirectories": ["file:///tmp"]}),
+        )
+        .await;
+    let snapshot = alice
+        .call("subscribe", json!({"channel": "ahp-session:/s2"}))
+        .await;
+    let state = snapshot["result"]["snapshot"]["state"].clone();
+    let error = if state["lifecycle"] == "failed" {
+        state["creationError"].clone()
+    } else {
+        alice.wait(|m| action_of(m, "session/creationFailed")).await["params"]["action"]["error"]
+            .clone()
+    };
+    let message = error["message"].as_str().unwrap();
+    assert!(message.contains("limit"), "{message}");
+}
+
+#[tokio::test]
+async fn idle_adapters_are_reaped_and_resumed() {
+    let limits = Limits {
+        idle_timeout: Duration::ZERO,
+        reap_interval: Duration::from_millis(20),
+        ..Limits::default()
+    };
+    let (host, _, provider, _) = host(limits);
+    let _reaper = host.run_reaper();
+    let mut alice = Client::new(&host, "alice");
+    alice.initialize("c1").await;
+    let chat = ready_session(&mut alice, "ahp-session:/s1").await;
+    alice
+        .send(json!({"jsonrpc": "2.0", "method": "unsubscribe", "params": {"channel": "ahp-session:/s1"}}))
+        .await;
+    for _ in 0..100 {
+        if provider.calls().contains(&"close s1".to_owned()) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(
+        provider.calls().contains(&"close s1".to_owned()),
+        "{:?}",
+        provider.calls()
+    );
+    alice.call("subscribe", json!({"channel": chat})).await;
+    alice.dispatch(&chat, 1, turn("t1")).await;
+    alice.wait(|m| action_of(m, "chat/turnComplete")).await;
+    assert_eq!(
+        provider.calls().last().unwrap(),
+        r#"start s1 /tmp/work Some("acp-s1") default"#
+    );
+}
+
+#[tokio::test]
+async fn provider_events_reach_the_mapper_and_exits_end_turns() {
+    let (host, _, _, recorder) = host(Limits::default());
+    let (events, receiver) = mpsc::channel(8);
+    let _pump = host.run_provider_events(receiver);
+    let mut alice = Client::new(&host, "alice");
+    alice.initialize("c1").await;
+    ready_session(&mut alice, "ahp-session:/s1").await;
+    events
+        .send(ProviderEvent::Exited {
+            session_id: SessionId::new("s1"),
+            reason: "killed".into(),
+        })
+        .await
+        .unwrap();
+    let exited = |recorder: &Recorder| {
+        recorder
+            .0
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|e| e.starts_with("event Exited"))
+    };
+    for _ in 0..100 {
+        if exited(&recorder) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(exited(&recorder), "the mapper never saw the exit");
+}
+
+#[tokio::test]
+async fn commands_before_initialize_are_refused() {
+    let (host, _, _, _) = host(Limits::default());
+    let mut client = Client::new(&host, "alice");
+    let early = client
+        .call("listSessions", json!({"channel": "ahp-root://"}))
+        .await;
+    assert_eq!(
+        early["error"]["code"],
+        ahp_types::errors::json_rpc_error_codes::INVALID_REQUEST
+    );
+    let bad = client
+        .call(
+            "initialize",
+            json!({"channel": "ahp-root://", "protocolVersions": ["9.0.0"], "clientId": "c"}),
+        )
+        .await;
+    assert_eq!(
+        bad["error"]["code"],
+        ahp_types::errors::ahp_error_codes::UNSUPPORTED_PROTOCOL_VERSION
+    );
+}
+
+#[tokio::test]
+async fn accepted_title_changes_reach_the_index() {
+    let (host, store, _, _) = host(Limits::default());
+    let mut alice = Client::new(&host, "alice");
+    alice.initialize("c1").await;
+    ready_session(&mut alice, "ahp-session:/s1").await;
+    alice
+        .dispatch(
+            "ahp-session:/s1",
+            1,
+            json!({"type": "session/titleChanged", "title": "Fix the build"}),
+        )
+        .await;
+    alice.wait(|m| action_of(m, "session/titleChanged")).await;
+    let stored = || {
+        store
+            .0
+            .lock()
+            .unwrap()
+            .get(&SessionId::new("s1"))
+            .and_then(|r| r.title.clone())
+    };
+    for _ in 0..100 {
+        if stored().is_some() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(stored().as_deref(), Some("Fix the build"));
+}
+
+#[tokio::test]
+async fn a_disposed_id_is_reserved_until_its_cleanup_ends() {
+    let (host, _, _, _) = host(Limits::default());
+    let mut alice = Client::new(&host, "alice");
+    alice.initialize("c1").await;
+    ready_session(&mut alice, "ahp-session:/s1").await;
+    alice
+        .send(json!({"jsonrpc": "2.0", "id": 90, "method": "disposeSession", "params": {"channel": "ahp-session:/s1"}}))
+        .await;
+    alice
+        .send(json!({"jsonrpc": "2.0", "id": 91, "method": "createSession", "params": {"channel": "ahp-session:/s1", "provider": "claude", "workingDirectories": ["file:///tmp"]}}))
+        .await;
+    let again = alice.wait(|m| m["id"] == 91).await;
+    let code = again["error"]["code"].as_i64();
+    // Either the old cleanup already finished, or the id is still reserved.
+    assert!(
+        code.is_none()
+            || code
+                == Some(i64::from(
+                    ahp_types::errors::ahp_error_codes::SESSION_ALREADY_EXISTS
+                )),
+        "{again}"
+    );
+}
+
+#[tokio::test]
+async fn escaped_working_directories_reach_the_adapter_decoded() {
+    let (host, _, provider, _) = host(Limits::default());
+    let mut alice = Client::new(&host, "alice");
+    alice.initialize("c1").await;
+    alice
+        .call(
+            "createSession",
+            json!({"channel": "ahp-session:/s1", "provider": "claude", "workingDirectories": ["file:///tmp/my%20work"]}),
+        )
+        .await;
+    alice
+        .call("subscribe", json!({"channel": "ahp-session:/s1"}))
+        .await;
+    for _ in 0..100 {
+        if !provider.calls().is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(provider.calls(), vec!["start s1 /tmp/my work None default"]);
+}
+
+#[tokio::test]
+async fn a_stored_id_of_another_owner_cannot_be_taken() {
+    let (host, store, _, _) = host(Limits::default());
+    let now = jiff::Timestamp::now();
+    store.0.lock().unwrap().insert(
+        SessionId::new("taken"),
+        SessionRecord {
+            id: SessionId::new("taken"),
+            owner: OwnerId::new("bob"),
+            provider: ProviderKind::Claude,
+            account: None,
+            provider_session_id: None,
+            working_directories: vec!["/srv".into()],
+            title: None,
+            created_at: now,
+            updated_at: now,
+        },
+    );
+    let mut alice = Client::new(&host, "alice");
+    alice.initialize("c1").await;
+    let created = alice
+        .call(
+            "createSession",
+            json!({"channel": "ahp-session:/taken", "provider": "claude", "workingDirectories": ["file:///tmp"]}),
+        )
+        .await;
+    assert_eq!(
+        created["error"]["code"],
+        ahp_types::errors::ahp_error_codes::SESSION_ALREADY_EXISTS
+    );
+    assert_eq!(
+        store.0.lock().unwrap()[&SessionId::new("taken")].owner,
+        OwnerId::new("bob")
+    );
+}

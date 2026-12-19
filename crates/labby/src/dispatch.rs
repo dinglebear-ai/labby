@@ -3,6 +3,10 @@ pub(crate) mod access_bootstrap;
 pub(crate) mod access_errors;
 #[cfg(feature = "gateway")]
 pub(crate) mod agent_events;
+// Agent sessions reach their tools through the gateway, and the account
+// sealer shares agent_events' at-rest key handling.
+#[cfg(feature = "gateway")]
+pub mod agent_host;
 pub(crate) mod agent_llm;
 #[cfg(feature = "gateway")]
 pub(crate) mod agent_messages;
