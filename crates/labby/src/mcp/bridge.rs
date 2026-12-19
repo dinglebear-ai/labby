@@ -76,6 +76,17 @@ pub struct BridgeClientHandler {
     /// `notifications/events/*` from the daemon, matched to the downstream
     /// `events/stream` request by subscription id in `events.rs`.
     events: tokio::sync::broadcast::Sender<CustomNotification>,
+    /// The persistent (stdio) downstream session and the client capabilities
+    /// it last presented, for upstream extension notifications the daemon
+    /// relays. Stateless HTTP proxy sessions are never recorded: their peers
+    /// are per request and may belong to different callers.
+    extension_downstream: std::sync::Arc<std::sync::RwLock<Option<ExtensionDownstream>>>,
+}
+
+#[derive(Clone)]
+struct ExtensionDownstream {
+    peer: Peer<RoleServer>,
+    capabilities: rmcp::model::ClientCapabilities,
 }
 
 impl BridgeClientHandler {
@@ -83,7 +94,23 @@ impl BridgeClientHandler {
         Self {
             progress: tokio::sync::broadcast::Sender::new(64),
             events: tokio::sync::broadcast::Sender::new(256),
+            extension_downstream: std::sync::Arc::default(),
         }
+    }
+
+    fn record_extension_downstream(
+        &self,
+        peer: &Peer<RoleServer>,
+        capabilities: Option<rmcp::model::ClientCapabilities>,
+    ) {
+        let mut slot = self
+            .extension_downstream
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        *slot = Some(ExtensionDownstream {
+            peer: peer.clone(),
+            capabilities: capabilities.unwrap_or_default(),
+        });
     }
 }
 
@@ -102,6 +129,10 @@ impl ClientHandler for BridgeClientHandler {
         drop(self.progress.send(notification));
     }
 
+    /// Relay an upstream extension notification (already attributed by the
+    /// daemon) to the bridge's persistent downstream session when that client
+    /// declared the extension. Labby-owned extensions are not passed here, except
+    /// `notifications/events/*`, which feed the bridge's own `events/stream` relay.
     async fn on_custom_notification(
         &self,
         mut notification: CustomNotification,
@@ -113,6 +144,42 @@ impl ClientHandler for BridgeClientHandler {
             // those into the context before calling us, so put them back.
             *rmcp::model::GetExtensions::extensions_mut(&mut notification) = context.extensions;
             drop(self.events.send(notification));
+            return;
+        }
+        let downstream = self
+            .extension_downstream
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        let Some(downstream) = downstream else {
+            return;
+        };
+        if !labby_gateway::upstream::pool::extensions::client_declares_notification(
+            &downstream.capabilities,
+            &notification.method,
+        ) || downstream.peer.is_transport_closed()
+        {
+            return;
+        }
+        // Keep the daemon's `_meta`, which names the upstream that sent it.
+        labby_gateway::upstream::pool::extensions::restore_notification_meta(
+            &mut notification,
+            context.meta,
+            &context.extensions,
+        );
+        if let Err(error) = downstream
+            .peer
+            .send_notification(ServerNotification::CustomNotification(notification))
+            .await
+        {
+            tracing::debug!(
+                surface = "mcp",
+                service = "labby",
+                action = "bridge.extension_notification",
+                subsystem = "mcp_bridge",
+                error = %error,
+                "failed to relay an upstream extension notification downstream"
+            );
         }
     }
 
@@ -206,6 +273,21 @@ fn bridge_context(action: &str) -> AgentErrorContext {
     AgentErrorContext::for_service_action("labby", format!("bridge.{action}"))
 }
 
+/// Reshape a daemon `resources/read` error for this bridge's own client.
+///
+/// The daemon already answered with the not-found code for the bridge↔daemon
+/// session's protocol version. A recognised not-found goes back as `-32002`
+/// (message and data unchanged apart from Labby's marker) so rmcp gives the
+/// bridge's client the code for *its* version; every other error passes
+/// through untouched.
+fn bridged_resource_read_error(error: ErrorData) -> ErrorData {
+    if crate::mcp::resource_errors::is_resource_not_found(&error) {
+        crate::mcp::resource_errors::as_resource_not_found(error)
+    } else {
+        error
+    }
+}
+
 fn bridge_error(action: &str, error: ServiceError) -> ErrorData {
     if let ServiceError::McpError(error) = error {
         tracing::warn!(
@@ -287,6 +369,14 @@ impl BridgeServerHandler {
         if let Some(client_info) = context.client_info() {
             meta.set_client_info(client_info);
         }
+        // Likewise the input capabilities a legacy client declared once at
+        // initialize, so the daemon may ask for input the bridge can then
+        // downgrade into legacy requests on this session.
+        super::legacy_input::advertise_declared_capabilities(&mut meta, context);
+        if bridge_session_is_persistent(&context.extensions) {
+            self.client
+                .record_extension_downstream(&context.peer, meta.client_capabilities());
+        }
         let options = PeerRequestOptions::no_options().with_meta(meta);
         let downstream_token = context.meta.get_progress_token();
         let mut updates = self.client.progress.subscribe();
@@ -329,6 +419,118 @@ impl BridgeServerHandler {
     }
 }
 
+impl BridgeServerHandler {
+    /// Forward an MRTR-capable request and, for a legacy downstream session,
+    /// answer any `input_required` on that session and retry (see
+    /// `legacy_input`). The daemon's `requestState` is echoed verbatim.
+    async fn forward_with_legacy_input<P: Clone>(
+        &self,
+        params: P,
+        build: fn(P) -> ClientRequest,
+        set_input: fn(&mut P, rmcp::model::InputResponses, Option<String>),
+        context: &RequestContext<RoleServer>,
+        action: &str,
+    ) -> Result<ServerResult, ErrorData> {
+        let first = self
+            .forward_request(build(params.clone()), context, action)
+            .await?;
+        super::legacy_input::drive_legacy_input_rounds(
+            context,
+            super::legacy_input::DEFAULT_LEGACY_INPUT_TIMEOUT,
+            action,
+            first,
+            |responses, state| {
+                let mut retry = params.clone();
+                set_input(&mut retry, responses, state);
+                self.forward_request(build(retry), context, action)
+            },
+        )
+        .await
+    }
+
+    /// Relay the daemon's catalog notifications to a legacy downstream
+    /// session, which cannot open `subscriptions/listen` itself.
+    ///
+    /// The bridge opens one modern subscription to the daemon on the
+    /// session's behalf. The daemon filters it against the bridge
+    /// connection's own caller, route and subject, exactly as it filters any
+    /// subscription, so the session hears only about changes it can see.
+    fn spawn_legacy_change_relay(&self, downstream: Peer<RoleServer>) {
+        let advertised = self.get_info().capabilities;
+        let tools = advertised.tools.as_ref().and_then(|c| c.list_changed) == Some(true);
+        let prompts = advertised.prompts.as_ref().and_then(|c| c.list_changed) == Some(true);
+        let resources = advertised.resources.as_ref().and_then(|c| c.list_changed) == Some(true);
+        if !(tools || prompts || resources) {
+            return;
+        }
+        let mut filter = SubscriptionFilter::builder();
+        if tools {
+            filter = filter.tools_list_changed();
+        }
+        if prompts {
+            filter = filter.prompts_list_changed();
+        }
+        if resources {
+            filter = filter.resources_list_changed();
+        }
+        let filter = filter.build();
+        let upstream = self.peer.clone();
+        tokio::spawn(async move {
+            let mut stream = match upstream.listen(filter).await {
+                Ok(stream) => stream,
+                Err(error) => {
+                    tracing::warn!(
+                        surface = "mcp",
+                        service = "labby",
+                        action = "bridge.subscriptions.legacy_relay",
+                        subsystem = "mcp_bridge",
+                        error = %error,
+                        "could not subscribe to daemon catalog changes for a legacy session"
+                    );
+                    return;
+                }
+            };
+            // rmcp has no session-end hook; stop once the downstream closes.
+            let mut closed_poll = tokio::time::interval(std::time::Duration::from_secs(2));
+            loop {
+                tokio::select! {
+                    _ = closed_poll.tick() => {
+                        if downstream.is_transport_closed() {
+                            drop(stream.cancel().await);
+                            return;
+                        }
+                    }
+                    notification = stream.next() => {
+                        let delivered = match notification {
+                            Ok(Some(ServerNotification::ToolListChangedNotification(_))) => {
+                                downstream.notify_tool_list_changed().await
+                            }
+                            Ok(Some(ServerNotification::PromptListChangedNotification(_))) => {
+                                downstream.notify_prompt_list_changed().await
+                            }
+                            Ok(Some(ServerNotification::ResourceListChangedNotification(_))) => {
+                                downstream.notify_resource_list_changed().await
+                            }
+                            Ok(Some(_)) => Ok(()),
+                            Ok(None) | Err(_) => return,
+                        };
+                        if delivered.is_err() {
+                            drop(stream.cancel().await);
+                            return;
+                        }
+                    }
+                }
+            }
+        });
+    }
+}
+
+/// A bridge serves stdio (persistent) or the stateless HTTP proxy; only the
+/// latter puts HTTP request parts in the extensions.
+fn bridge_session_is_persistent(extensions: &rmcp::model::Extensions) -> bool {
+    extensions.get::<axum::http::request::Parts>().is_none()
+}
+
 impl ServerHandler for BridgeServerHandler {
     fn supported_protocol_versions(&self) -> Cow<'static, [ProtocolVersion]> {
         if self.stdio_channel.is_some() {
@@ -355,6 +557,17 @@ impl ServerHandler for BridgeServerHandler {
         context.peer.set_peer_info(request.clone());
         let mut info = self.get_info();
         info.protocol_version = request.protocol_version;
+        // A legacy session hears about changes only on the session itself.
+        // `on_initialized` relays list changes on a persistent (stdio) session;
+        // the bridge has no `resources/subscribe` relay, so that flag is
+        // always withheld from legacy sessions.
+        super::server::withhold_legacy_unusable_capabilities(
+            &mut info,
+            bridge_session_is_persistent(&context.extensions),
+        );
+        if let Some(resources) = info.capabilities.resources.as_mut() {
+            resources.subscribe = None;
+        }
         Ok(info)
     }
 
@@ -466,6 +679,13 @@ impl ServerHandler for BridgeServerHandler {
         {
             channel.initialized();
         }
+        if bridge_session_is_persistent(&context.extensions)
+            && context.peer.peer_info().is_some_and(|info| {
+                info.protocol_version.as_str() < ProtocolVersion::V_2026_07_28.as_str()
+            })
+        {
+            self.spawn_legacy_change_relay(context.peer.clone());
+        }
     }
 
     async fn list_tools(
@@ -563,8 +783,13 @@ impl ServerHandler for BridgeServerHandler {
             None
         };
         match self
-            .forward_request(
-                ClientRequest::CallToolRequest(CallToolRequest::new(request)),
+            .forward_with_legacy_input(
+                request,
+                |request| ClientRequest::CallToolRequest(CallToolRequest::new(request)),
+                |request, responses, state| {
+                    request.input_responses = Some(responses);
+                    request.request_state = state;
+                },
                 &context,
                 "call_tool",
             )
@@ -669,12 +894,18 @@ impl ServerHandler for BridgeServerHandler {
         context: RequestContext<RoleServer>,
     ) -> Result<ReadResourceResponse, ErrorData> {
         match self
-            .forward_request(
-                ClientRequest::ReadResourceRequest(ReadResourceRequest::new(request)),
+            .forward_with_legacy_input(
+                request,
+                |request| ClientRequest::ReadResourceRequest(ReadResourceRequest::new(request)),
+                |request, responses, state| {
+                    request.input_responses = Some(responses);
+                    request.request_state = state;
+                },
                 &context,
                 "read_resource",
             )
-            .await?
+            .await
+            .map_err(bridged_resource_read_error)?
         {
             ServerResult::ReadResourceResult(result) => Ok(ReadResourceResponse::Complete(result)),
             ServerResult::InputRequiredResult(result) => {
@@ -711,8 +942,13 @@ impl ServerHandler for BridgeServerHandler {
         context: RequestContext<RoleServer>,
     ) -> Result<GetPromptResponse, ErrorData> {
         match self
-            .forward_request(
-                ClientRequest::GetPromptRequest(GetPromptRequest::new(request)),
+            .forward_with_legacy_input(
+                request,
+                |request| ClientRequest::GetPromptRequest(GetPromptRequest::new(request)),
+                |request, responses, state| {
+                    request.input_responses = Some(responses);
+                    request.request_state = state;
+                },
                 &context,
                 "get_prompt",
             )
@@ -986,6 +1222,26 @@ mod tests {
         assert_eq!(bridged.code, daemon_error.code);
         assert_eq!(bridged.message, daemon_error.message);
         assert_eq!(bridged.data, daemon_error.data);
+    }
+
+    #[test]
+    fn bridged_resource_not_found_is_reshaped_for_the_bridge_client_version() {
+        // The daemon session is modern, so its not-found arrives as -32602.
+        let daemon = ErrorData::invalid_params(
+            "Resource not found",
+            Some(json!({"uri": "lab://upstream/alpha/missing"})),
+        );
+        let bridged = bridged_resource_read_error(daemon.clone());
+        assert_eq!(bridged.code, rmcp::model::ErrorCode::RESOURCE_NOT_FOUND);
+        assert_eq!(bridged.message, daemon.message);
+        assert_eq!(
+            bridged.data.as_ref().unwrap()["uri"],
+            "lab://upstream/alpha/missing"
+        );
+
+        // Any other daemon error passes through untouched.
+        let other = ErrorData::invalid_params("bad cursor", Some(json!({"cursor": "x"})));
+        assert_eq!(bridged_resource_read_error(other.clone()), other);
     }
 
     #[test]

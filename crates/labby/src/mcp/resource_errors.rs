@@ -2,12 +2,78 @@
 
 use labby_runtime::agent_error::{AgentErrorContext, AgentErrorOrigin, AgentSideEffectRisk};
 use rmcp::ErrorData;
+#[cfg(feature = "gateway")]
+use rmcp::model::ErrorCode;
+#[cfg(feature = "gateway")]
+use serde_json::Value;
 use serde_json::json;
 
 use crate::mcp::agent_error::{
     internal as internal_agent_error, invalid_params as invalid_params_agent_error,
     protocol_error_data, resource_not_found as resource_not_found_agent_error,
 };
+
+/// Labby-namespaced `data` key marking a resource-not-found error that Labby
+/// passed through from an upstream.
+///
+/// Sessions on 2026-07-28 or later see not-found as `-32602` (rmcp shapes the
+/// code by the session's protocol version), which on its own is
+/// indistinguishable from any other invalid-params error. The marker lets a
+/// later hop — the stdio bridge in front of the daemon — recognise the error
+/// and reshape it for its own client's version.
+#[cfg(feature = "gateway")]
+pub(crate) const RESOURCE_NOT_FOUND_DATA_KEY: &str = "ai.dinglebear.labby/resource_not_found";
+
+/// Whether an error returned for `resources/read` means "no such resource".
+///
+/// `-32002` is the legacy code. On 2026-07-28 sessions not-found is `-32602`
+/// (rmcp re-codes a server's `-32002` to it, keeping message and data), so
+/// `-32602` counts when it carries Labby's marker, Labby's own not-found
+/// envelope (`kind` `not_found` / `app_disabled`), or a message that says
+/// "not found". Only call this for a `resources/read` answer.
+#[must_use]
+#[cfg(feature = "gateway")]
+pub(crate) fn is_resource_not_found(error: &ErrorData) -> bool {
+    if error.code == ErrorCode::RESOURCE_NOT_FOUND {
+        return true;
+    }
+    if error.code != ErrorCode::INVALID_PARAMS {
+        return false;
+    }
+    if error.message.to_ascii_lowercase().contains("not found") {
+        return true;
+    }
+    let Some(Value::Object(data)) = error.data.as_ref() else {
+        return false;
+    };
+    data.get(RESOURCE_NOT_FOUND_DATA_KEY)
+        .and_then(Value::as_bool)
+        == Some(true)
+        || matches!(
+            data.get("kind").and_then(Value::as_str),
+            Some("not_found" | "app_disabled")
+        )
+}
+
+/// Re-express a recognised not-found error as `-32002`, keeping its message
+/// and data, so rmcp gives each downstream session the code its protocol
+/// version expects (`-32602` on 2026-07-28+, `-32002` before). Labby adds
+/// only [`RESOURCE_NOT_FOUND_DATA_KEY`] inside an object (or absent) `data`.
+#[must_use]
+#[cfg(feature = "gateway")]
+pub(crate) fn as_resource_not_found(mut error: ErrorData) -> ErrorData {
+    error.code = ErrorCode::RESOURCE_NOT_FOUND;
+    match error.data.as_mut() {
+        Some(Value::Object(data)) => {
+            data.insert(RESOURCE_NOT_FOUND_DATA_KEY.to_string(), Value::Bool(true));
+        }
+        None => {
+            error.data = Some(json!({ RESOURCE_NOT_FOUND_DATA_KEY: true }));
+        }
+        Some(_) => {}
+    }
+    error
+}
 
 fn context(uri: &str) -> AgentErrorContext {
     let mut context = AgentErrorContext::for_service_action("labby", "read_resource");
@@ -120,9 +186,7 @@ pub(crate) fn classify_fetch_failure(
         CapabilityCallError::Timeout { .. } => ("timeout", "read timed out"),
         CapabilityCallError::Cancelled { .. } => ("cancelled", "read was cancelled"),
         CapabilityCallError::NotExposed { .. } => ("not_found", "is unavailable"),
-        CapabilityCallError::Mcp { data, .. }
-            if data.code == rmcp::model::ErrorCode::RESOURCE_NOT_FOUND =>
-        {
+        CapabilityCallError::Mcp { data, .. } if is_resource_not_found(data) => {
             ("not_found", "is unavailable")
         }
         _ => ("upstream_error", "could not be fetched"),
@@ -168,6 +232,63 @@ mod tests {
         assert_eq!(data["denied_service"], "gateway");
         assert_eq!(data["origin"], "policy");
         assert_eq!(data["side_effects"], "none_expected");
+    }
+
+    #[cfg(feature = "gateway")]
+    #[test]
+    fn not_found_is_recognised_in_both_protocol_shapes() {
+        // Legacy code.
+        assert!(is_resource_not_found(&ErrorData::resource_not_found(
+            "gone", None
+        )));
+        // 2026-07-28 spec shape, and a re-coded `-32002` with no data.
+        assert!(is_resource_not_found(&ErrorData::invalid_params(
+            "Resource not found",
+            Some(json!({"uri": "file:///missing.txt"}))
+        )));
+        assert!(is_resource_not_found(&ErrorData::invalid_params(
+            "fixture resource not found",
+            None
+        )));
+        // Labby's own envelope after rmcp shaped it for a modern session.
+        let mut own = unknown("lab://missing", false);
+        own.code = ErrorCode::INVALID_PARAMS;
+        assert!(is_resource_not_found(&own));
+        // A passthrough Labby marked.
+        let mut marked = as_resource_not_found(ErrorData::invalid_params("nope", None));
+        marked.code = ErrorCode::INVALID_PARAMS;
+        assert!(is_resource_not_found(&marked));
+        // Ordinary invalid params is not not-found.
+        assert!(!is_resource_not_found(&ErrorData::invalid_params(
+            "bad cursor",
+            Some(json!({"uri": "file:///x"}))
+        )));
+        assert!(!is_resource_not_found(&ErrorData::internal_error(
+            "Resource not found",
+            Some(json!({"uri": "file:///x"}))
+        )));
+    }
+
+    #[cfg(feature = "gateway")]
+    #[test]
+    fn not_found_conversion_keeps_message_and_data_and_adds_only_labby_marker() {
+        let upstream = ErrorData::invalid_params(
+            "Resource not found",
+            Some(json!({"uri": "file:///missing.txt", "vendor": {"trace": "t-1"}})),
+        );
+        let converted = as_resource_not_found(upstream.clone());
+        assert_eq!(converted.code, ErrorCode::RESOURCE_NOT_FOUND);
+        assert_eq!(converted.message, upstream.message);
+        let data = converted.data.expect("data kept");
+        assert_eq!(data["uri"], "file:///missing.txt");
+        assert_eq!(data["vendor"]["trace"], "t-1");
+        assert_eq!(data[RESOURCE_NOT_FOUND_DATA_KEY], true);
+        assert_eq!(data.as_object().unwrap().len(), 3);
+
+        // Non-object data is left exactly as the upstream sent it.
+        let scalar =
+            as_resource_not_found(ErrorData::resource_not_found("gone", Some(json!("opaque"))));
+        assert_eq!(scalar.data, Some(json!("opaque")));
     }
 
     #[cfg(feature = "gateway")]

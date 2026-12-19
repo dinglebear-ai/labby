@@ -601,26 +601,46 @@ impl LabMcpServer {
 
 /// Strip capabilities a legacy (pre-2026-07-28) session cannot actually use.
 ///
-/// MCP advertises a single `resources.subscribe` flag for two different
-/// mechanisms: the deprecated `resources/subscribe` RPC pair, and the
-/// `subscriptions/listen` stream that replaced it in 2026-07-28. `get_info`
-/// must keep the flag set, because rmcp intersects a client's requested
-/// `SubscriptionFilter` against it (`SubscriptionFilter::supported_by`) —
-/// clearing it there would silence modern subscriptions, including the
-/// gateway's own upstream negotiation.
+/// A legacy session hears about catalog changes and resource updates only on
+/// the session itself: `notifications/*/list_changed` and
+/// `notifications/resources/updated` pushed to its peer, with resource
+/// interest declared through the deprecated `resources/subscribe` RPC. rmcp
+/// gates `subscriptions/listen` to modern sessions.
 ///
-/// A legacy session can reach neither mechanism: Labby implements no
-/// `resources/subscribe` handler, so rmcp answers with `method_not_found`, and
-/// rmcp gates `subscriptions/listen` to modern sessions. Advertising the flag
-/// on this path therefore promises something that cannot work, so withhold it
-/// for legacy sessions only.
+/// That needs a persistent bidirectional session (`persistent_peer`): stdio,
+/// where `on_initialized` registers the session's own peer for fanout and
+/// `subscribe`/`unsubscribe` maintain its resource set. Labby's HTTP transport
+/// is deliberately stateless (`NeverSessionManager`, no `Mcp-Session-Id`, no
+/// `GET` stream): each POST is a one-shot peer that dies with its response, so
+/// nothing can ever be pushed to a legacy HTTP client. Advertising
+/// `listChanged` or `resources.subscribe` to it would promise something that
+/// cannot work, so both are withheld there.
+///
+/// `get_info` must keep every flag set, because modern sessions negotiate
+/// through it and rmcp intersects a client's requested `SubscriptionFilter`
+/// against it (`SubscriptionFilter::supported_by`) — clearing it there would
+/// silence modern subscriptions, including the gateway's own upstream
+/// negotiation.
 ///
 /// Extracted from `initialize` so it can be unit tested against a fabricated
-/// `ServerConfig` without standing up a gateway manager (the flag is
+/// `ServerConfig` without standing up a gateway manager (the subscribe flag is
 /// gateway-conditional in `get_info`).
-fn withhold_legacy_unusable_capabilities(info: &mut ServerConfig) {
+pub(crate) fn withhold_legacy_unusable_capabilities(
+    info: &mut ServerConfig,
+    persistent_peer: bool,
+) {
+    if persistent_peer {
+        return;
+    }
     if let Some(resources) = info.capabilities.resources.as_mut() {
         resources.subscribe = None;
+        resources.list_changed = None;
+    }
+    if let Some(tools) = info.capabilities.tools.as_mut() {
+        tools.list_changed = None;
+    }
+    if let Some(prompts) = info.capabilities.prompts.as_mut() {
+        prompts.list_changed = None;
     }
 }
 
@@ -654,6 +674,8 @@ impl ServerHandler for LabMcpServer {
         let mut info = self.get_info();
         #[cfg(feature = "gateway")]
         self.add_inbox_binding(&context, &mut info);
+        #[cfg(feature = "gateway")]
+        self.merge_upstream_extensions(&mut info.capabilities).await;
         // RMCP adapts subsequent request validation and wire behavior from the
         // negotiated peer version. Echo the requested version because every
         // SDK-known historical version is explicitly declared above.
@@ -661,7 +683,10 @@ impl ServerHandler for LabMcpServer {
         // This is the only legacy entry point — modern clients negotiate via
         // `discover`, which returns `get_info()` untouched — so it is also the
         // only place a capability can be withheld from legacy sessions alone.
-        withhold_legacy_unusable_capabilities(&mut info);
+        withhold_legacy_unusable_capabilities(
+            &mut info,
+            self.legacy_sessions_have_persistent_peer(),
+        );
         Ok(info)
     }
 
@@ -787,6 +812,7 @@ impl ServerHandler for LabMcpServer {
 
     async fn on_initialized(&self, _context: NotificationContext<RoleServer>) {
         tracing::info!("client initialized");
+        self.register_legacy_peer(&_context).await;
         #[cfg(feature = "gateway")]
         if self.transport_label == "stdio"
             && _context.peer.peer_info().is_some()
@@ -919,6 +945,16 @@ impl ServerHandler for LabMcpServer {
             }
 
             if request.method != MCP_RELAY_CANCELLATION_REQUEST_METHOD {
+                // Methods Labby does not own may belong to an extension an
+                // exposed upstream declared; Labby-owned methods above keep
+                // precedence.
+                #[cfg(feature = "gateway")]
+                if let Some(routed) = self
+                    .route_extension_request(request.clone(), &context)
+                    .await
+                {
+                    return routed;
+                }
                 return Err(ErrorData::new(
                     rmcp::model::ErrorCode::METHOD_NOT_FOUND,
                     request.method,
@@ -967,6 +1003,16 @@ impl ServerHandler for LabMcpServer {
             result.ttl_ms = 0;
             result.cache_scope = CacheScope::Private;
         }
+        // Upstream extension keys depend on the caller's route and on which
+        // upstreams are connected now; never let a client reuse them.
+        #[cfg(feature = "gateway")]
+        if self
+            .merge_upstream_extensions(&mut result.capabilities)
+            .await
+        {
+            result.ttl_ms = 0;
+            result.cache_scope = CacheScope::Private;
+        }
         Ok(result)
     }
 
@@ -988,14 +1034,7 @@ impl ServerHandler for LabMcpServer {
                 .as_ref()
                 .map(|uris| {
                     uris.iter()
-                        .filter(|uri| {
-                            self.route_scope.exposes_resources()
-                                && deliverable.get(*uri).is_some_and(|owners| {
-                                    owners
-                                        .iter()
-                                        .any(|owner| self.route_scope.allows_upstream(owner))
-                                })
-                        })
+                        .filter(|uri| self.resource_uri_deliverable(uri, &deliverable))
                         .cloned()
                         .collect::<Vec<_>>()
                 })
@@ -1104,6 +1143,48 @@ impl ServerHandler for LabMcpServer {
         Ok(())
     }
 
+    #[allow(deprecated)]
+    async fn subscribe(
+        &self,
+        request: rmcp::model::SubscribeRequestParams,
+        _context: RequestContext<RoleServer>,
+    ) -> Result<(), ErrorData> {
+        let target = self
+            .legacy_peer_target()
+            .await
+            .ok_or_else(ErrorData::method_not_found::<rmcp::model::SubscribeRequestMethod>)?;
+        if !self.resource_uri_subscribable(&request.uri) {
+            return Err(super::agent_error::invalid_params(
+                "invalid_param",
+                format!(
+                    "Resource `{}` cannot be subscribed on this route: no upstream visible here delivers updates for it.",
+                    request.uri
+                ),
+                None,
+                &labby_runtime::agent_error::AgentErrorContext::for_service_action(
+                    "labby",
+                    "resources/subscribe",
+                ),
+            ));
+        }
+        target.subscribe_resource(&request.uri);
+        Ok(())
+    }
+
+    #[allow(deprecated)]
+    async fn unsubscribe(
+        &self,
+        request: rmcp::model::UnsubscribeRequestParams,
+        _context: RequestContext<RoleServer>,
+    ) -> Result<(), ErrorData> {
+        let target = self
+            .legacy_peer_target()
+            .await
+            .ok_or_else(ErrorData::method_not_found::<rmcp::model::UnsubscribeRequestMethod>)?;
+        target.unsubscribe_resource(&request.uri);
+        Ok(())
+    }
+
     fn complete(
         &self,
         mut request: CompleteRequestParams,
@@ -1150,11 +1231,38 @@ impl ServerHandler for LabMcpServer {
             #[cfg(feature = "gateway")]
             self.observe_client(&context).await;
             restore_request_meta(&mut request.meta, &context.meta, self.transport_label);
-            let result = labby_runtime::usage_actor::scope_attributed(
+            super::legacy_input::advertise_declared_capabilities_in(&mut request.meta, &context);
+            let first = labby_runtime::usage_actor::scope_attributed(
                 self.request_usage_attribution(&context),
-                self.get_prompt_impl(request, context),
+                self.get_prompt_impl(request.clone(), context.clone()),
             )
             .await;
+            let result = match first {
+                Ok(first) => {
+                    super::legacy_input::drive_legacy_input_rounds(
+                        &context,
+                        self.legacy_input_timeout(&context).await,
+                        "prompts/get",
+                        first,
+                        |responses, state| {
+                            let mut retry = request.clone();
+                            retry.input_responses = Some(responses);
+                            retry.request_state = state;
+                            let context = context.clone();
+                            let attribution = self.request_usage_attribution(&context);
+                            async move {
+                                labby_runtime::usage_actor::scope_attributed(
+                                    attribution,
+                                    self.get_prompt_impl(retry, context),
+                                )
+                                .await
+                            }
+                        },
+                    )
+                    .await
+                }
+                Err(error) => Err(error),
+            };
             #[cfg(feature = "gateway")]
             self.finish_stateless_relay_session().await;
             result.map(provenance::stamp_get_prompt_response)
@@ -1194,6 +1302,7 @@ impl ServerHandler for LabMcpServer {
             #[cfg(feature = "gateway")]
             self.observe_client(&context).await;
             restore_request_meta(&mut request.meta, &context.meta, self.transport_label);
+            super::legacy_input::advertise_declared_capabilities_in(&mut request.meta, &context);
             let ttl_ms = match request.uri.as_str() {
                 super::handlers_resources::AGENT_ERROR_CONTRACT_URI
                 | super::handlers_resources::CODE_MODE_CALL_ERROR_CONTRACT_URI => 60_000,
@@ -1201,13 +1310,39 @@ impl ServerHandler for LabMcpServer {
                 super::handlers_resources::SKILLS_EXTENSION_CONTRACT_URI => 60_000,
                 _ => 0,
             };
-            let response = labby_runtime::usage_actor::scope_attributed(
+            let first = labby_runtime::usage_actor::scope_attributed(
                 self.request_usage_attribution(&context),
                 // The native SDK response types enlarge this future. Keep the
                 // attribution wrappers from storing another full copy on stack.
-                Box::pin(self.read_resource_impl(request, context)),
+                Box::pin(self.read_resource_impl(request.clone(), context.clone())),
             )
             .await;
+            let response = match first {
+                Ok(first) => {
+                    Box::pin(super::legacy_input::drive_legacy_input_rounds(
+                        &context,
+                        self.legacy_input_timeout(&context).await,
+                        "resources/read",
+                        first,
+                        |responses, state| {
+                            let mut retry = request.clone();
+                            retry.input_responses = Some(responses);
+                            retry.request_state = state;
+                            let context = context.clone();
+                            let attribution = self.request_usage_attribution(&context);
+                            async move {
+                                labby_runtime::usage_actor::scope_attributed(
+                                    attribution,
+                                    Box::pin(self.read_resource_impl(retry, context)),
+                                )
+                                .await
+                            }
+                        },
+                    ))
+                    .await
+                }
+                Err(error) => Err(error),
+            };
             #[cfg(feature = "gateway")]
             self.finish_stateless_relay_session().await;
             let response = match response? {
@@ -1260,17 +1395,46 @@ impl ServerHandler for LabMcpServer {
         // and intentionally leaves the typed params field empty. Restore the
         // canonical metadata before handing the envelope to proxy routing.
         restore_request_meta(&mut request.meta, &context.meta, self.transport_label);
+        super::legacy_input::advertise_declared_capabilities_in(&mut request.meta, &context);
         // Keep the full product-dispatch future off rmcp's transport worker
         // stack. In a multi-hop relay, nested Labby servers otherwise poll the
         // all-features dispatch state on Tokio's bounded worker stack and can
         // overflow it as new in-process services enlarge that state machine.
         let client_binding =
             crate::dispatch::setup::client_evidence::binding_from_extensions(&context.extensions);
-        let result = labby_runtime::usage_actor::scope_attributed(
+        let first = labby_runtime::usage_actor::scope_attributed(
             self.request_usage_attribution(&context),
-            self.boxed_call_tool_response_impl(request, context),
+            self.boxed_call_tool_response_impl(request.clone(), context.clone()),
         )
         .await;
+        // A legacy session cannot read `input_required`: answer it on the
+        // session with legacy requests and retry (see `legacy_input`).
+        let result = match first {
+            Ok(first) => {
+                Box::pin(super::legacy_input::drive_legacy_input_rounds(
+                    &context,
+                    self.legacy_input_timeout(&context).await,
+                    "tools/call",
+                    first,
+                    |responses, state| {
+                        let mut retry = request.clone();
+                        retry.input_responses = Some(responses);
+                        retry.request_state = state;
+                        let context = context.clone();
+                        let attribution = self.request_usage_attribution(&context);
+                        async move {
+                            labby_runtime::usage_actor::scope_attributed(
+                                attribution,
+                                self.boxed_call_tool_response_impl(retry, context),
+                            )
+                            .await
+                        }
+                    },
+                ))
+                .await
+            }
+            Err(error) => Err(error),
+        };
         #[cfg(feature = "gateway")]
         self.finish_stateless_relay_session().await;
         let result = result?;
@@ -1306,7 +1470,7 @@ impl ServerHandler for LabMcpServer {
         #[cfg(feature = "gateway")]
         if let Some(pool) = self.current_upstream_pool().await {
             let result = pool
-                .get_task_routed_with_context(
+                .get_task_routed_typed(
                     request,
                     self.request_subject(&context),
                     &self.route_scope.task_authorization(),
@@ -1319,7 +1483,7 @@ impl ServerHandler for LabMcpServer {
                     },
                 )
                 .await
-                .map_err(labby_gateway::upstream::pool::task_protocol_error)?;
+                .map_err(labby_gateway::upstream::pool::task_route_protocol_error)?;
             return Ok(provenance::stamp_get_task_result(result));
         }
         Err(ErrorData::invalid_params("task not found", None))
@@ -1349,7 +1513,7 @@ impl ServerHandler for LabMcpServer {
         #[cfg(feature = "gateway")]
         if let Some(pool) = self.current_upstream_pool().await {
             return pool
-                .update_task_routed_with_context(
+                .update_task_routed_typed(
                     request,
                     self.request_subject(&context),
                     &self.route_scope.task_authorization(),
@@ -1363,7 +1527,7 @@ impl ServerHandler for LabMcpServer {
                     },
                 )
                 .await
-                .map_err(labby_gateway::upstream::pool::task_protocol_error);
+                .map_err(labby_gateway::upstream::pool::task_route_protocol_error);
         }
         Err(ErrorData::invalid_params("task not found", None))
     }
@@ -1386,7 +1550,7 @@ impl ServerHandler for LabMcpServer {
         #[cfg(feature = "gateway")]
         if let Some(pool) = self.current_upstream_pool().await {
             return pool
-                .cancel_task_routed_with_context(
+                .cancel_task_routed_typed(
                     request,
                     self.request_subject(&context),
                     &self.route_scope.task_authorization(),
@@ -1400,7 +1564,7 @@ impl ServerHandler for LabMcpServer {
                     },
                 )
                 .await
-                .map_err(labby_gateway::upstream::pool::task_protocol_error);
+                .map_err(labby_gateway::upstream::pool::task_route_protocol_error);
         }
         Err(ErrorData::invalid_params("task not found", None))
     }
@@ -1441,6 +1605,204 @@ impl LabMcpServer {
         stdio
             && super::context::auth_context_from_extensions(&context.extensions).is_none()
             && super::context::verified_identity_from_extensions(&context.extensions).is_none()
+    }
+
+    /// Whether a legacy (`initialize`) session on this transport is a
+    /// persistent bidirectional session that notifications and legacy
+    /// server-to-client requests can reach. Only stdio is: HTTP is stateless
+    /// one-shot, and the in-process transport carries per-request caller
+    /// authority that an `initialize`-time registration could not honour.
+    pub(crate) fn legacy_sessions_have_persistent_peer(&self) -> bool {
+        self.transport_label == "stdio" || (cfg!(test) && self.transport_label == "test")
+    }
+
+    /// Register a legacy session's own peer for catalog and resource-update
+    /// fanout, exactly as a modern `subscriptions/listen` sink is registered:
+    /// the same per-caller `PeerContract` (route scope, audience, OAuth
+    /// subject) filters what it is told.
+    async fn register_legacy_peer(&self, context: &NotificationContext<RoleServer>) {
+        if !self.legacy_sessions_have_persistent_peer() {
+            return;
+        }
+        let Some(peer_info) = context.peer.peer_info() else {
+            return;
+        };
+        if peer_info.protocol_version.as_str() >= ProtocolVersion::V_2026_07_28.as_str() {
+            return;
+        }
+        // The notification carries the same transport extensions as the
+        // session's requests, so the contract derived here is the one its
+        // `tools/list` sees.
+        let mut request_context =
+            RequestContext::new(rmcp::model::NumberOrString::Number(0), context.peer.clone());
+        request_context.extensions = context.extensions.clone();
+        let contract = self.peer_contract_for_request(&request_context);
+        let owner = self.request_subject(&request_context).map(str::to_owned);
+        let target = crate::mcp::peers::LegacyPeerTarget::new(context.peer.clone());
+        let registered = crate::mcp::peers::RegisteredPeer::from_legacy_peer(
+            target,
+            owner,
+            contract,
+            self.relay_session_id,
+        );
+        let registration_id = registered.registration_id;
+        let session = self.relay_session_id;
+        let pruned_peer_count = crate::mcp::peers::prune_closed_peers(&self.peers).await;
+        {
+            let mut peers = self.peers.write().await;
+            // A re-initialize on the same session replaces its registration.
+            peers.retain(|peer| peer.legacy_session != Some(session));
+            if peers.len() >= labby_runtime::client_registry::MAX_CLIENTS {
+                tracing::warn!(
+                    surface = "mcp",
+                    service = "peers",
+                    action = "peer.connect",
+                    phase = "legacy.initialized",
+                    peer_count = peers.len(),
+                    "notification registry is full; legacy session will not receive change notifications"
+                );
+                return;
+            }
+            peers.push(registered);
+            tracing::info!(
+                surface = "mcp",
+                service = "peers",
+                action = "peer.connect",
+                subsystem = "mcp_server",
+                phase = "legacy.initialized",
+                peer_count = peers.len(),
+                pruned_peer_count,
+                route_scope = self.route_scope.label(),
+                protocol_version = %peer_info.protocol_version,
+                "legacy mcp session registered for change notifications"
+            );
+        }
+        // rmcp has no session-end hook. Drop the registration once the
+        // session's transport closes, independent of whether a notification
+        // ever fails to send. Hold the registry weakly so the watcher never
+        // keeps a shut-down server's registry alive.
+        let peers = Arc::downgrade(&self.peers);
+        let peer = context.peer.clone();
+        tokio::spawn(async move {
+            const POLL: std::time::Duration = std::time::Duration::from_secs(2);
+            loop {
+                tokio::time::sleep(POLL).await;
+                let Some(peers) = peers.upgrade() else {
+                    return;
+                };
+                let mut guard = peers.write().await;
+                if !guard
+                    .iter()
+                    .any(|registered| registered.registration_id == registration_id)
+                {
+                    return;
+                }
+                if peer.is_transport_closed() {
+                    guard.retain(|registered| registered.registration_id != registration_id);
+                    tracing::info!(
+                        surface = "mcp",
+                        service = "peers",
+                        action = "peer.disconnect",
+                        subsystem = "mcp_server",
+                        phase = "legacy.closed",
+                        peer_count = guard.len(),
+                        "legacy mcp session disconnected"
+                    );
+                    return;
+                }
+            }
+        });
+    }
+
+    /// This handler's own legacy registration, if its session registered one.
+    async fn legacy_peer_target(&self) -> Option<crate::mcp::peers::LegacyPeerTarget> {
+        if !self.legacy_sessions_have_persistent_peer() {
+            return None;
+        }
+        self.peers
+            .read()
+            .await
+            .iter()
+            .find(|peer| peer.legacy_session == Some(self.relay_session_id))
+            .and_then(|peer| match &peer.target {
+                crate::mcp::peers::NotificationTarget::LegacyPeer(target) => Some(target.clone()),
+                crate::mcp::peers::NotificationTarget::Subscription(..) => None,
+            })
+    }
+
+    /// Record a complete `tools/list` as the contract this session was last
+    /// told about: the per-subject baseline a later `subscriptions/listen`
+    /// claims, and, for a registered legacy session, its fanout baseline.
+    pub(crate) async fn publish_listed_tool_contract(
+        &self,
+        subject: Option<String>,
+        contract: crate::mcp::catalog::ToolCatalogSnapshot,
+    ) {
+        if self.legacy_sessions_have_persistent_peer()
+            && let Some(registered) = self
+                .peers
+                .write()
+                .await
+                .iter_mut()
+                .find(|peer| peer.legacy_session == Some(self.relay_session_id))
+        {
+            registered.last_contract = Some(contract.clone());
+        }
+        self.last_listed_tool_contract
+            .write()
+            .await
+            .publish(subject, contract);
+    }
+
+    /// Whether `uri` is an exact resource URI some upstream visible on this
+    /// route has acknowledged for update delivery.
+    #[cfg(feature = "gateway")]
+    fn resource_uri_deliverable(
+        &self,
+        uri: &str,
+        deliverable: &std::collections::BTreeMap<String, std::collections::BTreeSet<String>>,
+    ) -> bool {
+        self.route_scope.exposes_resources()
+            && deliverable.get(uri).is_some_and(|owners| {
+                owners
+                    .iter()
+                    .any(|owner| self.route_scope.allows_upstream(owner))
+            })
+    }
+
+    fn resource_uri_subscribable(&self, uri: &str) -> bool {
+        #[cfg(feature = "gateway")]
+        {
+            let deliverable = self
+                .gateway_manager
+                .as_ref()
+                .and_then(|manager| manager.current_pool_sync())
+                .map(|pool| pool.subscribable_resource_uris_snapshot())
+                .unwrap_or_default();
+            self.resource_uri_deliverable(uri, &deliverable)
+        }
+        #[cfg(not(feature = "gateway"))]
+        {
+            let _ = uri;
+            false
+        }
+    }
+
+    /// Deadline for one legacy server-to-client request in the MRTR downgrade:
+    /// the configured relay timeout, since both wait on a human.
+    async fn legacy_input_timeout(
+        &self,
+        context: &RequestContext<RoleServer>,
+    ) -> std::time::Duration {
+        #[cfg(feature = "gateway")]
+        if super::legacy_input::is_legacy_request(context)
+            && let Some(pool) = self.current_upstream_pool().await
+        {
+            return pool.relay_timeout();
+        }
+        #[cfg(not(feature = "gateway"))]
+        let _ = context;
+        super::legacy_input::DEFAULT_LEGACY_INPUT_TIMEOUT
     }
 
     /// `source` attributes the emission — see `labby_runtime::catalog_notify`.
@@ -2011,17 +2373,27 @@ mod tests {
         );
     }
 
-    /// A legacy session can use neither subscription mechanism, so it must not
-    /// be told `resources.subscribe` is available. Regression guard for the
-    /// capability-honesty defect in issue #211.
+    fn fully_advertised_info() -> ServerConfig {
+        ServerConfig::new(
+            ServerCapabilities::builder()
+                .enable_tools()
+                .enable_tool_list_changed()
+                .enable_prompts()
+                .enable_prompts_list_changed()
+                .enable_resources()
+                .enable_resources_list_changed()
+                .enable_resources_subscribe()
+                .build(),
+        )
+    }
+
+    /// A legacy session on stateless HTTP is a one-shot peer per POST: nothing
+    /// can be pushed to it, so it must not be told `listChanged` or
+    /// `resources.subscribe` is available. Regression guard for the
+    /// capability-honesty defect in issue #211, widened to the list flags.
     #[test]
-    fn legacy_initialize_withholds_resource_subscribe_capability() {
-        let capabilities = ServerCapabilities::builder()
-            .enable_resources()
-            .enable_resources_list_changed()
-            .enable_resources_subscribe()
-            .build();
-        let mut info = ServerConfig::new(capabilities);
+    fn stateless_legacy_initialize_withholds_every_push_capability() {
+        let mut info = fully_advertised_info();
         assert_eq!(
             info.capabilities
                 .resources
@@ -2031,25 +2403,53 @@ mod tests {
             "fixture must start with the capability advertised, or this test proves nothing"
         );
 
-        withhold_legacy_unusable_capabilities(&mut info);
+        withhold_legacy_unusable_capabilities(&mut info, false);
 
+        let resources = info.capabilities.resources.as_ref().expect("resources");
+        assert_eq!(resources.subscribe, None);
+        assert_eq!(resources.list_changed, None);
         assert_eq!(
             info.capabilities
-                .resources
+                .tools
                 .as_ref()
-                .and_then(|c| c.subscribe),
-            None,
-            "a legacy session reaches neither resources/subscribe (no handler) nor \
-             subscriptions/listen (rmcp gates it to modern sessions), so advertising \
-             the capability to it promises something that cannot work"
+                .and_then(|c| c.list_changed),
+            None
         );
         assert_eq!(
             info.capabilities
-                .resources
+                .prompts
                 .as_ref()
                 .and_then(|c| c.list_changed),
-            Some(true),
-            "withholding subscribe must not disturb the other resource capabilities"
+            None
+        );
+        assert!(
+            info.capabilities.tools.is_some() && info.capabilities.prompts.is_some(),
+            "withholding push flags must not drop the primitives themselves"
+        );
+    }
+
+    /// A persistent legacy session (stdio) is registered for fanout and has a
+    /// `resources/subscribe` handler, so it keeps every flag.
+    #[test]
+    fn persistent_legacy_initialize_keeps_push_capabilities() {
+        let mut info = fully_advertised_info();
+        withhold_legacy_unusable_capabilities(&mut info, true);
+        let resources = info.capabilities.resources.as_ref().expect("resources");
+        assert_eq!(resources.subscribe, Some(true));
+        assert_eq!(resources.list_changed, Some(true));
+        assert_eq!(
+            info.capabilities
+                .tools
+                .as_ref()
+                .and_then(|c| c.list_changed),
+            Some(true)
+        );
+        assert_eq!(
+            info.capabilities
+                .prompts
+                .as_ref()
+                .and_then(|c| c.list_changed),
+            Some(true)
         );
     }
 
@@ -2058,7 +2458,7 @@ mod tests {
     #[test]
     fn withholding_is_safe_when_no_resource_capability_is_advertised() {
         let mut info = ServerConfig::new(ServerCapabilities::builder().enable_tools().build());
-        withhold_legacy_unusable_capabilities(&mut info);
+        withhold_legacy_unusable_capabilities(&mut info, false);
         assert!(info.capabilities.resources.is_none());
         assert!(
             info.capabilities.tools.is_some(),

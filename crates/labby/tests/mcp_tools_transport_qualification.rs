@@ -15,7 +15,6 @@ mod support {
 }
 
 use qualification::{TransportKind, TransportQualification, assert_typed_error, run_failure_safe};
-use rmcp::model::ElicitationAction;
 
 const SECRET_CANARY: &str = "q1-secret-must-never-cross-the-mcp-boundary";
 
@@ -160,12 +159,16 @@ async fn q1_stdio_failure_path_cleans_before_reporting_the_failure() {
     );
 }
 
+/// Labby adds no confirmation of its own to proxied upstream tools: a
+/// destructive upstream tool runs in one round, exactly once, for clients
+/// with and without form elicitation. An upstream that wants confirmation asks
+/// through its own MRTR `input_required`.
 #[tokio::test]
-async fn q1_elicitation_accept_decline_cancel_malformed_abandon_and_unsupported_matrix() {
+async fn q1_destructive_upstream_tools_pass_through_without_labby_confirmation() {
     for transport in [TransportKind::Stdio, TransportKind::StreamableHttp] {
-        run_failure_safe(transport, SECRET_CANARY, qualify_elicitation)
+        run_failure_safe(transport, SECRET_CANARY, qualify_destructive_passthrough)
             .await
-            .unwrap_or_else(|error| panic!("{transport:?} elicitation failed: {error}"));
+            .unwrap_or_else(|error| panic!("{transport:?} passthrough failed: {error}"));
 
         let unsupported =
             TransportQualification::start_without_elicitation(transport, SECRET_CANARY)
@@ -181,17 +184,20 @@ async fn q1_elicitation_accept_decline_cancel_malformed_abandon_and_unsupported_
         let before = unsupported
             .effect_counts()
             .expect("unsupported before effects");
-        let refusal = unsupported
-            .call_destructive_without_elicitation()
+        let result = unsupported
+            .call_destructive_upstream()
             .await
-            .expect("unsupported-client refusal response");
+            .expect("unsupported-client destructive upstream call");
         let after = unsupported
             .effect_counts()
             .expect("unsupported after effects");
         let cleanup = unsupported.finish().await;
-        assert_typed_error(&refusal, "confirmation_required", SECRET_CANARY)
-            .expect("unsupported client typed refusal");
-        assert_eq!(after, before, "unsupported client must cause no effect");
+        assert_ne!(result.is_error, Some(true), "{transport:?}: {result:?}");
+        assert_eq!(
+            after,
+            (before.0 + 1, 0),
+            "an unsupported client's destructive upstream call must run exactly once"
+        );
         assert!(
             cleanup.is_clean(),
             "{transport:?} cleanup: {:?}",
@@ -200,55 +206,28 @@ async fn q1_elicitation_accept_decline_cancel_malformed_abandon_and_unsupported_
     }
 }
 
-fn qualify_elicitation(
+fn qualify_destructive_passthrough(
     harness: &mut TransportQualification,
 ) -> futures::future::BoxFuture<'_, Result<(), String>> {
     Box::pin(async move {
         let baseline = harness
             .call_raw(
                 "forge.safe",
-                serde_json::json!({"query":"elicitation-baseline","limit":1}),
+                serde_json::json!({"query":"passthrough-baseline","limit":1}),
             )
             .await?;
         if baseline.is_error == Some(true) {
-            return Err(format!("elicitation baseline failed: {baseline:?}"));
+            return Err(format!("passthrough baseline failed: {baseline:?}"));
         }
         let initial = harness.effect_counts()?;
-        harness.abandon_destructive_challenge().await?;
-        if harness.effect_counts()? != initial {
-            return Err("abandoned elicitation challenge caused an effect".into());
-        }
-
-        for (label, action) in [
-            ("declined", ElicitationAction::Decline),
-            ("cancelled", ElicitationAction::Cancel),
-        ] {
-            let refusal = harness.answer_destructive_upstream(action, None).await?;
-            assert_typed_error(&refusal, "confirmation_required", SECRET_CANARY)?;
-            if harness.effect_counts()? != initial {
-                return Err(format!("{label} elicitation caused an effect"));
-            }
-        }
-
-        let malformed = harness.answer_destructive_upstream_malformed().await?;
-        assert_typed_error(&malformed, "confirmation_required", SECRET_CANARY)?;
-        if harness.effect_counts()? != initial {
-            return Err("malformed elicitation response caused an effect".into());
-        }
-
-        let accepted = harness
-            .answer_destructive_upstream(
-                ElicitationAction::Accept,
-                Some(serde_json::json!({"confirm": true})),
-            )
-            .await?;
-        if accepted.is_error == Some(true) {
-            return Err(format!("accepted elicitation failed: {accepted:?}"));
+        let result = harness.call_destructive_upstream().await?;
+        if result.is_error == Some(true) {
+            return Err(format!("destructive upstream call failed: {result:?}"));
         }
         let expected = (initial.0 + 1, 0);
         if harness.effect_counts()? != expected {
             return Err(format!(
-                "accepted elicitation did not settle exactly once: {:?}",
+                "destructive upstream call did not settle exactly once: {:?}",
                 harness.effect_counts()?
             ));
         }

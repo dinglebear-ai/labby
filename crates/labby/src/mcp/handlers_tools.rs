@@ -230,10 +230,11 @@ impl LabMcpServer {
             page_collector.bind_revision(&revision)?;
             let (tools, next_cursor) = page_collector.finish_snapshot(&snapshot)?;
             if next_cursor.is_none() && self.transport_label != "http" {
-                self.last_listed_tool_contract
-                    .write()
-                    .await
-                    .publish(self.request_subject(&context).map(str::to_owned), contract);
+                self.publish_listed_tool_contract(
+                    self.request_subject(&context).map(str::to_owned),
+                    contract,
+                )
+                .await;
             }
             let elapsed_ms = start.elapsed().as_millis();
             tracing::info!(
@@ -792,10 +793,8 @@ impl LabMcpServer {
         }
         if !has_next_cursor && self.transport_label != "http" {
             let subject_key = self.request_subject(&context).map(str::to_owned);
-            self.last_listed_tool_contract
-                .write()
-                .await
-                .publish(subject_key, complete_contract);
+            self.publish_listed_tool_contract(subject_key, complete_contract)
+                .await;
         }
 
         #[cfg(feature = "gateway")]

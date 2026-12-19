@@ -4467,7 +4467,14 @@ mod tests {
                 serde_json::from_slice(&body).expect("legacy initialize response is JSON-RPC");
             assert!(body.get("error").is_none(), "version {version}: {body}");
             assert_eq!(body["result"]["protocolVersion"], version);
-            assert_eq!(body["result"]["capabilities"]["tools"]["listChanged"], true);
+            // Stateless HTTP has no session to push a legacy change notice
+            // on, so `listChanged` is withheld instead of promised.
+            assert!(
+                body["result"]["capabilities"]["tools"]
+                    .get("listChanged")
+                    .is_none_or(|flag| flag == false),
+                "version {version}: {body}"
+            );
         }
     }
 

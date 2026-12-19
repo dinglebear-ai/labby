@@ -4159,7 +4159,7 @@ async fn call_tool_allows_direct_mcp_app_ui_callbacks_with_read_scope() {
 }
 
 #[tokio::test]
-async fn destructive_direct_mcp_app_tools_require_execute_scope_and_elicitation() {
+async fn destructive_direct_mcp_app_tools_require_execute_scope_but_no_labby_confirmation() {
     let upstream_name: Arc<str> = Arc::from("apps");
     let mut ui_tool = fixture_upstream_tool(
         &upstream_name,
@@ -4221,10 +4221,21 @@ async fn destructive_direct_mcp_app_tools_require_execute_scope_and_elicitation(
     .await
     .expect("execute-scope destructive call result");
     let allowed_text = allowed.content[0].as_text().expect("text").text.as_str();
-    let envelope: Value = serde_json::from_str(allowed_text).expect("error envelope");
-    assert_eq!(envelope["error"]["kind"], "confirmation_required");
-    assert!(envelope["error"]["upstream"].is_null());
-    assert!(envelope["error"]["cause"].is_null());
+    assert_reached_upstream_without_labby_confirmation(allowed_text);
+}
+
+/// The fixture pool has no live peer, so a call that passes authorization
+/// fails at the proxy call with `upstream_error`. Reaching it proves Labby
+/// added no confirmation of its own to the proxied upstream tool.
+fn assert_reached_upstream_without_labby_confirmation(text: &str) {
+    assert!(
+        !text.contains("confirmation_required") && !text.contains("destructive_confirmation"),
+        "Labby must not confirm proxied upstream tools, got {text}"
+    );
+    assert!(
+        text.contains("upstream_error"),
+        "an authorized destructive upstream call must reach the proxy call, got {text}"
+    );
 }
 
 #[tokio::test]
@@ -5121,7 +5132,7 @@ async fn list_tools_hides_subject_scoped_oauth_app_when_ui_resource_is_not_expos
 
 #[tokio::test]
 #[cfg(feature = "proxy-testkit")]
-async fn call_tool_blocks_oauth_mcp_app_sibling_callback_before_subject_route_dispatch() {
+async fn call_tool_uses_subject_scoped_route_for_oauth_mcp_app_sibling_callbacks() {
     let upstream_name: Arc<str> = Arc::from("oauth_apps");
     let ui_tool = fixture_upstream_tool(
         &upstream_name,
@@ -5158,15 +5169,17 @@ async fn call_tool_blocks_oauth_mcp_app_sibling_callback_before_subject_route_di
     assert!(result.is_error.unwrap_or(false));
     let text = result.content[0].as_text().expect("text").text.as_str();
     let envelope: Value = serde_json::from_str(text).expect("structured agent error");
+    // Labby adds no confirmation to the (unannotated, so derived destructive)
+    // upstream tool: the sibling callback passes the execute-scope gate and
+    // reaches relayed execution on the caller's subject route.
+    assert_eq!(envelope["error"]["upstream"], "oauth_apps");
+    assert_eq!(envelope["error"]["kind"], "upstream_error");
+    assert_eq!(envelope["error"]["origin"], "upstream_transport");
     assert!(
-        envelope["error"]["upstream"].is_null(),
-        "the redacted transport error must not leak a route name: {text}"
-    );
-    assert_eq!(envelope["error"]["kind"], "confirmation_required");
-    assert_eq!(envelope["error"]["origin"], "policy");
-    assert!(
-        envelope["error"]["cause"].is_null(),
-        "fail-closed policy must run before any subject-scoped upstream transport: {text}"
+        envelope["error"]["cause"]
+            .as_str()
+            .is_some_and(|cause| cause.contains("relayed upstream")),
+        "subject-scoped catalog must pass the sibling callback gate and reach relayed execution: {text}"
     );
 }
 
@@ -5446,7 +5459,7 @@ async fn list_tools_rejects_invalid_cursor() {
 }
 
 #[tokio::test]
-async fn call_tool_blocks_destructive_mcp_app_sibling_callbacks_without_elicitation() {
+async fn destructive_mcp_app_sibling_callbacks_dispatch_without_labby_confirmation() {
     let upstream_name: Arc<str> = Arc::from("apps");
     let ui_tool = fixture_upstream_tool(
         &upstream_name,
@@ -5492,14 +5505,11 @@ async fn call_tool_blocks_destructive_mcp_app_sibling_callbacks_without_elicitat
 
     assert!(result.is_error.unwrap_or(false));
     let text = result.content[0].as_text().expect("text").text.as_str();
-    let envelope: Value = serde_json::from_str(text).expect("error envelope");
-    assert_eq!(envelope["error"]["kind"], "confirmation_required");
-    assert!(envelope["error"]["upstream"].is_null());
-    assert!(envelope["error"]["cause"].is_null());
+    assert_reached_upstream_without_labby_confirmation(text);
 }
 
 #[tokio::test]
-async fn call_tool_blocks_destructive_direct_mcp_app_callbacks_without_elicitation() {
+async fn destructive_direct_mcp_app_callbacks_dispatch_without_labby_confirmation() {
     let upstream_name: Arc<str> = Arc::from("apps");
     let mut ui_tool = fixture_upstream_tool(
         &upstream_name,
@@ -5524,10 +5534,7 @@ async fn call_tool_blocks_destructive_direct_mcp_app_callbacks_without_elicitati
     );
 
     let text = call_tool_error_text(server, "youtube_delete_ui").await;
-    let envelope: Value = serde_json::from_str(&text).expect("error envelope");
-    assert_eq!(envelope["error"]["kind"], "confirmation_required");
-    assert!(envelope["error"]["upstream"].is_null());
-    assert!(envelope["error"]["cause"].is_null());
+    assert_reached_upstream_without_labby_confirmation(&text);
     assert!(
         !text.contains("confirm:true") && !text.contains("confirm\":true"),
         "destructive widget callbacks must not suggest confirm bypasses: {text}"
@@ -5535,7 +5542,7 @@ async fn call_tool_blocks_destructive_direct_mcp_app_callbacks_without_elicitati
 }
 
 #[tokio::test]
-async fn call_tool_blocks_destructive_legacy_widget_callbacks_without_elicitation() {
+async fn destructive_legacy_widget_callbacks_dispatch_without_labby_confirmation() {
     let upstream_name: Arc<str> = Arc::from("apps");
     let mut delete_tool = fixture_upstream_tool(&upstream_name, "youtube_delete", None);
     delete_tool.destructive = true;
@@ -5574,10 +5581,7 @@ async fn call_tool_blocks_destructive_legacy_widget_callbacks_without_elicitatio
 
     assert!(result.is_error.unwrap_or(false));
     let text = result.content[0].as_text().expect("text").text.as_str();
-    let envelope: Value = serde_json::from_str(text).expect("error envelope");
-    assert_eq!(envelope["error"]["kind"], "confirmation_required");
-    assert!(envelope["error"]["upstream"].is_null());
-    assert!(envelope["error"]["cause"].is_null());
+    assert_reached_upstream_without_labby_confirmation(text);
 }
 
 #[tokio::test]
@@ -5862,7 +5866,7 @@ async fn call_tool_rejects_ambiguous_non_destructive_mcp_app_sibling_callbacks()
 }
 
 #[tokio::test]
-async fn call_tool_blocks_destructive_mcp_app_sibling_callback_without_elicitation() {
+async fn destructive_mcp_app_sibling_callback_dispatches_without_labby_confirmation() {
     let upstream_name: Arc<str> = Arc::from("apps");
     let ui_tool = fixture_upstream_tool(
         &upstream_name,
@@ -5906,10 +5910,7 @@ async fn call_tool_blocks_destructive_mcp_app_sibling_callback_without_elicitati
     .expect("call tool result");
     assert!(result.is_error.unwrap_or(false));
     let text = result.content[0].as_text().expect("text").text.as_str();
-    let envelope: Value = serde_json::from_str(text).expect("error envelope");
-    assert_eq!(envelope["error"]["kind"], "confirmation_required");
-    assert!(envelope["error"]["upstream"].is_null());
-    assert!(envelope["error"]["cause"].is_null());
+    assert_reached_upstream_without_labby_confirmation(text);
 }
 
 #[tokio::test]

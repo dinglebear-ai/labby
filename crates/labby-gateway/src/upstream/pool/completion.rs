@@ -7,8 +7,9 @@ use rmcp::model::{CompleteRequestParams, CompleteResult, Reference};
 use labby_runtime::gateway_config::UpstreamConfig;
 
 use super::super::types::UpstreamCapability;
+use super::CapabilityCallError;
 use super::UpstreamPool;
-use super::capability_call::timed_capability_call_str;
+use super::capability_call::timed_capability_call;
 use super::entries::{prompt_exposed, resolve_request_prompt_exposure_policy};
 use super::helpers::{bare_upstream_prompt_name, upstream_transport};
 use super::logging::{UpstreamRequestLog, log_upstream_request_error, log_upstream_request_start};
@@ -75,15 +76,17 @@ impl UpstreamPool {
         &self,
         upstream_name: &str,
         mut params: CompleteRequestParams,
-    ) -> Option<Result<CompleteResult, String>> {
+    ) -> Option<Result<CompleteResult, CapabilityCallError>> {
         let start = Instant::now();
         let (capability, reference) = match rewrite_completion_reference(&mut params, upstream_name)
         {
             Some(rewritten) => rewritten,
             None => {
-                return Some(Err(format!(
-                    "completion reference does not belong to upstream `{upstream_name}`"
-                )));
+                return Some(Err(CapabilityCallError::Other {
+                    message: format!(
+                        "completion reference does not belong to upstream `{upstream_name}`"
+                    ),
+                }));
             }
         };
         // Completions are argument autocomplete *for* a prompt or resource
@@ -94,9 +97,11 @@ impl UpstreamPool {
             .completion_reference_is_exposed(upstream_name, capability, &reference)
             .await
         {
-            return Some(Err(format!(
-                "completion reference is not exposed by upstream `{upstream_name}`"
-            )));
+            return Some(Err(CapabilityCallError::NotExposed {
+                message: format!(
+                    "completion reference is not exposed by upstream `{upstream_name}`"
+                ),
+            }));
         }
         let peer = self
             .acquire_peer(upstream_name, capability, "completion.complete")
@@ -106,7 +111,7 @@ impl UpstreamPool {
         let timeout_ms = self.request_timeout.as_millis();
 
         Some(
-            timed_capability_call_str(
+            timed_capability_call(
                 self,
                 upstream_name,
                 capability,
@@ -128,7 +133,7 @@ impl UpstreamPool {
         upstream: &str,
         generation: CompletionCatalogGeneration,
         params: CompleteRequestParams,
-    ) -> Option<Result<CompleteResult, super::CapabilityCallError>> {
+    ) -> Option<Result<CompleteResult, CapabilityCallError>> {
         use super::CapabilityCallError;
         let deadline = tokio::time::Instant::now() + self.request_timeout;
         let Ok(Ok(_permit)) =
@@ -185,8 +190,9 @@ impl UpstreamPool {
             Ok(Ok(_)) => Err(CapabilityCallError::ResponseTooLarge {
                 message: "completion exceeded the gateway cap".into(),
             }),
-            Ok(Err(error)) => Err(CapabilityCallError::from_service_error(
-                error,
+            Ok(Err(error)) => Err(super::capability_call::capability_error_with_passthrough(
+                super::capability_call::upstream_error_passthrough(&error),
+                super::capability_call::bound_upstream_service_error(error),
                 "upstream completion failed".into(),
             )),
             Err(_) => Err(CapabilityCallError::Timeout {
@@ -201,14 +207,14 @@ impl UpstreamPool {
         config: &UpstreamConfig,
         subject: &str,
         mut params: CompleteRequestParams,
-    ) -> Result<CompleteResult, String> {
+    ) -> Result<CompleteResult, CapabilityCallError> {
         let start = Instant::now();
         let (capability, reference) = rewrite_completion_reference(&mut params, &config.name)
-            .ok_or_else(|| {
-                format!(
+            .ok_or_else(|| CapabilityCallError::Other {
+                message: format!(
                     "completion reference does not belong to upstream `{}`",
                     config.name
-                )
+                ),
             })?;
         // Prompt references only — see `completion_reference_is_exposed`.
         let exposed = match capability {
@@ -225,10 +231,12 @@ impl UpstreamPool {
             | UpstreamCapability::Skills => true,
         };
         if !exposed {
-            return Err(format!(
-                "completion reference is not exposed by upstream `{}`",
-                config.name
-            ));
+            return Err(CapabilityCallError::NotExposed {
+                message: format!(
+                    "completion reference is not exposed by upstream `{}`",
+                    config.name
+                ),
+            });
         }
         let event = UpstreamRequestLog::completion(&config.name, &reference, true)
             .with_transport(upstream_transport(config));
@@ -244,11 +252,13 @@ impl UpstreamPool {
                     None,
                     None,
                 );
-                return Err(error.to_string());
+                return Err(CapabilityCallError::Transport {
+                    message: error.to_string(),
+                });
             }
         };
         let timeout_ms = self.request_timeout.as_millis();
-        timed_capability_call_str(
+        timed_capability_call(
             self,
             &config.name,
             capability,
@@ -339,6 +349,10 @@ mod tests {
             )
             .await
             .expect_err("hidden prompt must fail before any connection is acquired");
-        assert!(error.contains("not exposed"), "{error}");
+        assert!(
+            matches!(error, super::CapabilityCallError::NotExposed { .. }),
+            "{error:?}"
+        );
+        assert!(error.to_string().contains("not exposed"), "{error}");
     }
 }
