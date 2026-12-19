@@ -571,6 +571,7 @@ impl PeerNotifier {
         };
 
         let mut pool_changes = runtime.subscribe_pool_changes();
+        let mut previous_pool: Option<Arc<crate::dispatch::upstream::pool::UpstreamPool>> = None;
         loop {
             let Some(pool) = runtime.current_pool().await else {
                 if pool_changes.changed().await.is_err() {
@@ -579,6 +580,15 @@ impl PeerNotifier {
                 continue;
             };
             let mut notifications = pool.subscribe_notifications();
+            // A replacement pool connects its upstreams before it is
+            // published, so their Events announcements went out before this
+            // receiver existed. Tell opted-in listeners to re-list instead.
+            if previous_pool
+                .replace(Arc::clone(&pool))
+                .is_some_and(|previous| !Arc::ptr_eq(&previous, &pool))
+            {
+                crate::mcp::agent_events::notify_events_list_changed_peers(&self.peers, None).await;
+            }
             // Per-upstream refresh workers scoped to this pool. The consumer
             // never awaits an upstream RPC itself, so one slow or chatty
             // upstream cannot delay another upstream's events or lag the bus.
@@ -615,7 +625,7 @@ impl PeerNotifier {
                             {
                                 crate::mcp::agent_events::notify_events_list_changed_peers(
                                     &self.peers,
-                                    &upstream,
+                                    Some(&upstream),
                                 )
                                 .await;
                             }

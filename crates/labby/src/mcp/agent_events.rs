@@ -44,20 +44,23 @@ pub(super) fn is_method(method: &str) -> bool {
 /// Tell every `subscriptions/listen` stream that opted in to
 /// `eventsListChanged`, and whose route exposes `upstream`, that `events/list`
 /// changed: the upstream connected, went away, or announced a change itself.
+/// `None` reaches every opted-in stream, for a gateway reload that replaced
+/// the whole upstream pool.
 ///
 /// The notice carries no list, so a stream that cannot see the upstream (its
 /// OAuth subject or scope hides it) learns only that it may re-list. A stream
 /// that fails or times out is unregistered, as list-change delivery does.
 pub(crate) async fn notify_events_list_changed_peers(
     peers: &super::peers::PeerRegistry,
-    upstream: &str,
+    upstream: Option<&str>,
 ) {
     let deliveries = peers
         .read()
         .await
         .iter()
         .filter(|registered| {
-            registered.contract.route_scope.allows_upstream(upstream)
+            upstream
+                .is_none_or(|upstream| registered.contract.route_scope.allows_upstream(upstream))
                 && registered.target.wants_events_list_changed()
         })
         .map(|registered| (registered.registration_id, registered.target.clone()))
@@ -89,7 +92,7 @@ pub(crate) async fn notify_events_list_changed_peers(
         surface = "mcp",
         service = "upstream",
         action = "events.list_changed",
-        upstream,
+        upstream = upstream.unwrap_or("*"),
         failed = failed.len(),
         "events list change was not delivered to some subscriptions; dropping them"
     );
@@ -518,7 +521,7 @@ mod tests {
         .await;
         assert!(registered.is_ok(), "the listener registers");
 
-        super::notify_events_list_changed_peers(&peers, "ci").await;
+        super::notify_events_list_changed_peers(&peers, Some("ci")).await;
         let delivered = read_until(&mut stream, "notifications/events/list_changed").await;
         assert!(
             delivered.contains("notifications/events/list_changed")
@@ -529,6 +532,15 @@ mod tests {
             peers.read().await.len(),
             1,
             "a delivered stream stays registered"
+        );
+
+        // A gateway reload that swapped the whole pool reaches every
+        // opted-in stream, whatever upstreams its route exposes.
+        super::notify_events_list_changed_peers(&peers, None).await;
+        let reloaded = read_until(&mut stream, "notifications/events/list_changed").await;
+        assert!(
+            reloaded.contains("notifications/events/list_changed"),
+            "a pool swap reaches the opted-in stream: {reloaded}"
         );
     }
 }

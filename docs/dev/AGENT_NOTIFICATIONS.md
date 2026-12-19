@@ -77,7 +77,8 @@ with the SEP-3415 filter field `eventsListChanged: true`; the acknowledgement
 echoes it on the root route. The stream then carries
 `notifications/events/list_changed`, tagged with its subscription ID, when a
 shared-connection upstream that declares Events connects or goes away, or
-sends its own `notifications/events/list_changed`. Labby asks such an upstream
+sends its own `notifications/events/list_changed`, and after a gateway
+reload replaces the upstream pool. Labby asks such an upstream
 for `eventsListChanged` on its own listen stream when it declares
 `listChanged: true`. Call `events/list` again on the notice; it carries no
 list and may arrive for an upstream this caller cannot see. OAuth
