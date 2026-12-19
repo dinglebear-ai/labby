@@ -596,8 +596,9 @@ impl ChatMapper {
         if let Some(input) = &arrived {
             call.input = Some(input.clone());
         }
+        // A content list, even an empty one, replaces the call's content.
         let blocks = content_blocks(update);
-        if !blocks.is_empty() {
+        if update.get("content").is_some_and(Value::is_array) {
             call.content = blocks.clone();
         }
         let meta = field(update, "_meta");

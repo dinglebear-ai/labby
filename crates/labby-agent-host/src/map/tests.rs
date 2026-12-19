@@ -1508,3 +1508,40 @@ async fn an_edited_steering_message_still_reaches_the_agent() {
     assert_eq!(chat.active_turn.unwrap().message.text, "stop at 4");
     assert!(chat.steering_message.is_none());
 }
+
+#[tokio::test]
+async fn a_detached_adapter_leaves_no_cancel_waiting() {
+    let mut f = Fixture::new().await;
+    f.adapter.hold_prompts();
+    f.start_turn("t1").await;
+    f.dispatch(json!({"type": "chat/turnCancelled", "turnId": "t1", "duration": 1}))
+        .await;
+    // The idle adapter closes before the cancelled prompt ever answers.
+    crate::host::Mapper::<Adapter>::session_detached(&f.mapper, &f.session);
+    f.start_turn("t2").await;
+    assert_eq!(f.adapter.calls("session/prompt").len(), 2);
+}
+
+#[tokio::test]
+async fn an_empty_content_list_clears_a_tools_output() {
+    let mut f = Fixture::new().await;
+    f.adapter.hold_prompts();
+    f.start_turn("t1").await;
+    f.update(json!({
+        "sessionUpdate": "tool_call", "toolCallId": "call-1", "title": "Build",
+        "kind": "execute", "status": "in_progress",
+        "content": [{"type": "content", "content": {"type": "text", "text": "partial"}}],
+    }))
+    .await;
+    f.update(json!({
+        "sessionUpdate": "tool_call_update", "toolCallId": "call-1", "status": "completed",
+        "content": [], "rawOutput": "final",
+    }))
+    .await;
+    let active = f.chat_state().active_turn.unwrap();
+    let ToolCallState::Completed(done) = tool_states(&active.response_parts)[0] else {
+        unreachable!("not completed")
+    };
+    let done = serde_json::to_value(done).unwrap();
+    assert_eq!(done["content"][0]["text"], "final");
+}

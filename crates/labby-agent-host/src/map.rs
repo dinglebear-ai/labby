@@ -986,6 +986,17 @@ where
         self.lock().remove(session);
     }
 
+    fn session_detached(&self, session: &SessionId) {
+        // The closed adapter answers nothing it was asked, so no cancel,
+        // deferred turn or question waits on it; the chat stays known.
+        if let Some(live) = self.lock().get_mut(session) {
+            *live = Live {
+                chat: live.chat.take(),
+                ..Live::default()
+            };
+        }
+    }
+
     async fn provider_event(&self, context: MapContext<'_, P>, event: ProviderEvent) {
         let (dispatcher, session) = (context.dispatcher, context.session);
         match event {

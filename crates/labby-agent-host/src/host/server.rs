@@ -695,6 +695,7 @@ async fn run_session<S, P, A, M>(
                         "adapter close on idle"
                     );
                 }
+                inner.mapper.session_detached(&session);
                 inner.dispatcher.lock().stopped();
             }
             Job::Action { channel, action } => {
