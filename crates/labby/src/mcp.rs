@@ -4,7 +4,7 @@
 
 pub(crate) mod agent_error;
 #[cfg(feature = "gateway")]
-pub(crate) mod agent_events;
+mod agent_events;
 #[cfg(feature = "gateway")]
 pub(crate) mod bound_access;
 #[cfg(feature = "gateway")]

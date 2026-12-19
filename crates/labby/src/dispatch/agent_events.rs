@@ -80,6 +80,14 @@ impl AgentEvents {
         self
     }
 
+    /// A poll-and-push runtime with a fixed key, as a daemon started without
+    /// `--mcp-events`, for tests outside this module.
+    #[cfg(test)]
+    pub(crate) fn without_webhooks_for_tests(store: NoticeStore) -> Self {
+        let encryption = load_key(&STANDARD.encode([b't'; 32])).expect("fixed test key");
+        Self::new(store, encryption, Arc::new(HttpsWebhookSender::default())).without_webhooks()
+    }
+
     /// Whether webhook subscriptions are enabled on this daemon.
     pub(crate) fn webhooks_enabled(&self) -> bool {
         self.webhooks
