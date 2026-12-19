@@ -7,10 +7,16 @@
 //! preserved for the downstream client instead of being fulfilled inside the
 //! gateway.
 //!
-//! The handler deliberately does not implement the removed server-initiated
-//! elicitation, sampling, or roots callbacks. Its dedicated connection is
-//! cached per `(upstream, session_id, subject)` so capabilities and OAuth
-//! identity cannot cross downstream sessions.
+//! A legacy (`initialize`) upstream has no `input_required`; it asks with
+//! server-initiated `elicitation/create`, `sampling/createMessage` or
+//! `roots/list` while its request runs. The handler answers those for the
+//! relayed call: a legacy downstream session gets the same request, and a
+//! 2026-07-28 client gets `input_required` while the upstream call is parked
+//! (see [`super::relay_input`]). It advertises only the capabilities the
+//! downstream session can actually serve, and refuses anything else with
+//! `method_not_found` — never a fabricated empty roots list. Its dedicated
+//! connection is cached per `(upstream, session_id, subject)` so capabilities
+//! and OAuth identity cannot cross downstream sessions.
 //!
 //! ## Cache key — `(upstream, session_id, subject)`
 //!
@@ -63,7 +69,13 @@ use rmcp::model::{
     RequestMetaObject, ResourceUpdatedNotificationParam, ServerNotification, ServerResult,
     TaskStatusNotification, TaskStatusNotificationParams,
 };
-use rmcp::service::{NotificationContext, Peer, PeerRequestOptions, ServiceError};
+#[allow(deprecated)]
+use rmcp::model::{
+    CreateMessageRequest, CreateMessageRequestParams, CreateMessageResult, ElicitRequest,
+    ElicitRequestParams, ElicitResult, ErrorData as McpError, InputRequest, ListRootsRequest,
+    ListRootsResult,
+};
+use rmcp::service::{NotificationContext, Peer, PeerRequestOptions, RequestContext, ServiceError};
 use rmcp::{ClientHandler, RoleClient, RoleServer};
 use tokio::sync::{Mutex, Notify, RwLock};
 use tokio_util::sync::CancellationToken;
@@ -101,6 +113,7 @@ use super::relay_cancellation::{
     PendingRelayRequestId, RelayPermitOutcome, RelaySendOutcome, await_relay_permit,
     await_relay_send, dispatch_relay_cancellation, spawn_bounded_handle_cancellation,
 };
+use super::relay_input;
 use super::tools_call::{
     is_tool_header_mismatch, record_header_mismatch, record_header_retry, refresh_tool_header_cache,
 };
@@ -176,13 +189,18 @@ impl RelayTaskRouteState {
 
 #[derive(Default)]
 pub(super) struct RelayRouteState {
-    cancellation_writes: tokio_util::task::TaskTracker,
+    pub(super) cancellation_writes: tokio_util::task::TaskTracker,
+    /// Relayed calls on this connection that can carry a legacy upstream's
+    /// server-to-client request back to an MRTR client (`relay_input.rs`).
+    pub(super) input_bridges: std::sync::Mutex<relay_input::InputBridges>,
     requests: Mutex<RelayRequestRouteState>,
     progress: Mutex<RelayProgressRouteState>,
     tasks: Mutex<RelayTaskRouteState>,
     cancellation_notification_notify: Notify,
     task_notification_sequence: AtomicU64,
     task_notification_notify: Notify,
+    /// `notifications/events/*` for proxied `events/stream` requests.
+    pub(super) events: super::events::EventBus,
     #[cfg(test)]
     relay_watcher_finish_sequence: AtomicU64,
     #[cfg(test)]
@@ -249,6 +267,35 @@ impl RelayRouteState {
             let mut progress = self.progress.lock().await;
             progress.mappings.remove(&route.upstream_progress_token);
             progress.pending.remove(&route.upstream_progress_token);
+        }
+    }
+
+    /// Point every request and progress route on this connection at a new
+    /// downstream request. A parked relay call (`relay_input.rs`) resumes on
+    /// the client's retry, which is a different downstream request.
+    async fn retarget_requests(
+        &self,
+        downstream_request_id: RequestId,
+        downstream_progress_token: Option<ProgressToken>,
+    ) {
+        let upstream_progress_tokens = {
+            let mut requests = self.requests.lock().await;
+            requests
+                .mappings
+                .values_mut()
+                .map(|route| {
+                    route.downstream_request_id = downstream_request_id.clone();
+                    route.upstream_progress_token.clone()
+                })
+                .collect::<Vec<_>>()
+        };
+        let mut progress = self.progress.lock().await;
+        for token in upstream_progress_tokens {
+            let route = downstream_progress_token
+                .clone()
+                .map_or(RelayProgressRoute::Disabled, RelayProgressRoute::Active);
+            progress.mappings.insert(token.clone(), route);
+            progress.pending.remove(&token);
         }
     }
 
@@ -550,6 +597,12 @@ pub(crate) struct RelayClientHandler {
     /// opened this relay connection. The 2026 protocol forbids inferring these
     /// from a prior request or discovery exchange.
     capabilities: ClientCapabilities,
+    /// The subset of `capabilities` the downstream session can actually
+    /// serve for a legacy upstream's server-to-client requests. This is what
+    /// `initialize` advertises and what those requests are checked against.
+    advertised: ClientCapabilities,
+    /// Deadline for one request forwarded to a legacy downstream session.
+    input_timeout: Duration,
     /// Per-connection translation table for request, progress, and task IDs.
     routes: Arc<RelayRouteState>,
     /// Shared pool event bus for subscription-routed catalog/resource changes.
@@ -583,14 +636,74 @@ impl RelayClientHandler {
         notification_tx: tokio::sync::broadcast::Sender<UpstreamNotificationEvent>,
         publish_catalog_events: bool,
     ) -> Self {
+        let advertised =
+            relay_input::servable_input_capabilities(capabilities.clone(), &downstream);
         Self {
             downstream: Arc::new(RwLock::new(downstream)),
             upstream_name,
             capabilities,
+            advertised,
+            input_timeout: super::helpers::DEFAULT_RELAY_TIMEOUT,
             routes,
             notification_tx,
             publish_catalog_events,
         }
+    }
+
+    /// Bound a request forwarded to a legacy downstream session by the pool's
+    /// relay timeout.
+    pub(super) fn with_input_timeout(mut self, timeout: Duration) -> Self {
+        self.input_timeout = timeout;
+        self
+    }
+
+    /// Resume a parked call on a new downstream request: notifications for
+    /// it go to that request's peer, request ID and progress token.
+    pub(super) async fn retarget_downstream(
+        &self,
+        downstream: Peer<RoleServer>,
+        downstream_request_id: RequestId,
+        downstream_progress_token: Option<ProgressToken>,
+    ) {
+        self.rebind_downstream(downstream).await;
+        self.routes
+            .retarget_requests(downstream_request_id, downstream_progress_token)
+            .await;
+    }
+
+    /// Answer a legacy upstream's server-to-client request: forward it to a
+    /// legacy downstream session, or return it to an MRTR client as
+    /// `input_required` through the relayed call it belongs to.
+    async fn answer_upstream_input<T: serde::de::DeserializeOwned>(
+        &self,
+        request: InputRequest,
+        context: RequestContext<RoleClient>,
+    ) -> Result<T, McpError> {
+        if let Some(error) = relay_input::undeclared_input_error(&self.advertised, &request) {
+            return Err(error);
+        }
+        let method = match &request {
+            InputRequest::CreateMessage(_) => "sampling/createMessage",
+            InputRequest::ListRoots(_) => "roots/list",
+            _ => "elicitation/create",
+        };
+        let downstream = self.downstream().await;
+        let answer = match relay_input::legacy_session_capabilities(&downstream) {
+            Some(declared) => {
+                if let Some(error) = relay_input::undeclared_input_error(&declared, &request) {
+                    return Err(error);
+                }
+                relay_input::forward_to_legacy_session(
+                    &downstream,
+                    request,
+                    &context.ct,
+                    self.input_timeout,
+                )
+                .await
+            }
+            None => relay_input::bridge_to_mrtr(&self.routes, request, &context.ct).await,
+        }?;
+        relay_input::decode_answer(method, answer)
     }
 
     async fn downstream(&self) -> Peer<RoleServer> {
@@ -684,8 +797,45 @@ impl ClientHandler for RelayClientHandler {
     fn get_info(&self) -> ClientConfig {
         let mut info = ClientConfig::default();
         info.client_info = Implementation::new("labby-bridge", env!("CARGO_PKG_VERSION"));
-        info.capabilities = self.capabilities.clone();
+        info.capabilities = self.advertised.clone();
         info
+    }
+
+    async fn create_elicitation(
+        &self,
+        request: ElicitRequestParams,
+        context: RequestContext<RoleClient>,
+    ) -> Result<ElicitResult, McpError> {
+        self.answer_upstream_input(
+            InputRequest::Elicitation(ElicitRequest::new(request)),
+            context,
+        )
+        .await
+    }
+
+    #[allow(deprecated)]
+    async fn create_message(
+        &self,
+        params: CreateMessageRequestParams,
+        context: RequestContext<RoleClient>,
+    ) -> Result<CreateMessageResult, McpError> {
+        self.answer_upstream_input(
+            InputRequest::CreateMessage(CreateMessageRequest::new(params)),
+            context,
+        )
+        .await
+    }
+
+    #[allow(deprecated)]
+    async fn list_roots(
+        &self,
+        context: RequestContext<RoleClient>,
+    ) -> Result<ListRootsResult, McpError> {
+        self.answer_upstream_input(
+            InputRequest::ListRoots(ListRootsRequest::default()),
+            context,
+        )
+        .await
     }
 
     async fn on_cancelled(
@@ -794,11 +944,41 @@ impl ClientHandler for RelayClientHandler {
         self.handle_task_status(params).await;
     }
 
+    /// Forward an extension notification to the bound downstream agent,
+    /// tagged with this upstream's name. Only notifications that belong to an
+    /// extension or experimental key the agent declared for this request pass;
+    /// the rest (and anything in a Labby-owned namespace) are dropped.
     async fn on_custom_notification(
         &self,
-        notification: CustomNotification,
-        _context: NotificationContext<RoleClient>,
+        mut notification: CustomNotification,
+        context: NotificationContext<RoleClient>,
     ) {
+        // Event notifications carry the upstream request id as their
+        // subscription id; the proxied stream re-tags them for the caller.
+        // A custom notification keeps its `_meta` in its extensions, and rmcp
+        // moves those into the context before calling us, so put them back.
+        if super::events::is_event_notification(&notification) {
+            *rmcp::model::GetExtensions::extensions_mut(&mut notification) = context.extensions;
+            self.routes.events.publish(notification);
+            return;
+        }
+        if !super::extensions::client_declares_notification(
+            &self.capabilities,
+            &notification.method,
+        ) {
+            tracing::debug!(
+                upstream = %self.upstream_name,
+                method = %notification.method,
+                "dropped upstream notification the downstream client did not declare"
+            );
+            return;
+        }
+        super::extensions::restore_notification_meta(
+            &mut notification,
+            context.meta,
+            &context.extensions,
+        );
+        super::extensions::attribute_notification(&mut notification, &self.upstream_name);
         let downstream = self.downstream().await;
         drop(
             downstream
@@ -1090,6 +1270,15 @@ fn send_relay_tool_request_with_header_recovery<'a>(
     })
 }
 
+fn relay_input_error_kind(error: &super::CapabilityCallError) -> &'static str {
+    match error {
+        super::CapabilityCallError::InputRequiredRoundsExceeded { .. } => {
+            "input_required_rounds_exceeded"
+        }
+        _ => "relay_input_error",
+    }
+}
+
 fn downstream_cancelled(reason: &str) -> String {
     ServiceError::Cancelled {
         reason: Some(reason.to_string()),
@@ -1189,7 +1378,23 @@ impl UpstreamPool {
                 config, &tool_name,
             )));
         }
+        let resume_token = params
+            .request_state
+            .as_deref()
+            .filter(|state| relay_input::is_relay_input_state(Some(state)))
+            .map(str::to_owned);
+        let binding = relay_input::RelayInputBinding::new(
+            "tools/call",
+            &config.name,
+            subject,
+            caller_subject,
+            &tool_name,
+            Some(&task_authorization),
+        );
         if downstream_cancel.is_cancelled() {
+            if let Some(token) = &resume_token {
+                self.cancel_relay_input(token, &binding).await;
+            }
             return Some(Err(super::CapabilityCallError::Cancelled {
                 message: downstream_cancelled("downstream request was already cancelled"),
             }));
@@ -1214,76 +1419,75 @@ impl UpstreamPool {
         let event = UpstreamRequestLog::tool(&config.name, &tool_name, subject.is_some())
             .with_transport(upstream_transport(config));
         log_upstream_request_start(event);
-        let downstream_for_request = downstream.clone();
-        let connection = tokio::select! {
-            biased;
-            () = downstream_cancel.cancelled() => {
-                log_upstream_request_cancelled(event, started.elapsed().as_millis(), "connect_cancelled");
-                super::usage_record::record_usage_call(self, event, caller_subject, "connect_cancelled", started.elapsed().as_millis());
-                return Some(Err(super::CapabilityCallError::Cancelled {
-                    message: downstream_cancelled("downstream request cancelled while connecting"),
-                }));
+        let (response, relay_key) = if let Some(token) = resume_token {
+            // The client's retry of a call Labby parked for a legacy
+            // upstream's question: answer the upstream and keep waiting.
+            let progress_token = params
+                .meta
+                .as_ref()
+                .and_then(RequestMetaObject::get_progress_token);
+            match self
+                .resume_relay_input(
+                    &token,
+                    &binding,
+                    params.input_responses.take(),
+                    downstream,
+                    downstream_request_id,
+                    progress_token,
+                    &downstream_cancel,
+                )
+                .await
+            {
+                Ok(outcome) => (outcome.response, outcome.relay_key),
+                Err(error) => {
+                    let kind = relay_input_error_kind(&error);
+                    log_upstream_request_error(
+                        event,
+                        started.elapsed().as_millis(),
+                        kind,
+                        None,
+                        None,
+                        None,
+                    );
+                    super::usage_record::record_usage_call(
+                        self,
+                        event,
+                        caller_subject,
+                        kind,
+                        started.elapsed().as_millis(),
+                    );
+                    return Some(Err(error));
+                }
             }
-            () = tokio::time::sleep_until(deadline) => {
-                let message = format!("upstream `{}` relay connection timed out", config.name);
-                log_upstream_request_error(event, started.elapsed().as_millis(), "connect_timeout", None, None, None);
-                super::usage_record::record_usage_call(self, event, caller_subject, "connect_timeout", started.elapsed().as_millis());
-                self.record_relay_failure_for(&config.name, UpstreamCapability::Tools, subject, message.clone()).await;
-                return Some(Err(super::CapabilityCallError::Timeout {
-                    message,
-                }));
-            }
-            connection = self.acquire_or_connect_relay_guarded(
-                config, subject, downstream, session_id, capabilities
-            ) => connection,
-        };
-        let Some(connection) = connection else {
-            log_upstream_request_error(
-                event,
-                started.elapsed().as_millis(),
-                "connect_error",
-                None,
-                None,
-                None,
-            );
-            super::usage_record::record_usage_call(
-                self,
-                event,
-                caller_subject,
-                "connect_error",
-                started.elapsed().as_millis(),
-            );
-            return None;
-        };
-        let (peer, routes, cancellation_sender, generation, _active_call) = connection;
-
-        // Mirror the pooled path's observability + circuit-breaker contract (see
-        // `timed_capability_call`): emit `request.start`/`finish`/`error` and feed
-        // success/failure into the breaker, so a wedged relayed upstream is
-        // excluded just like a pooled one. This matters most for the
-        // subject-scoped branch, whose MCP arm records nothing itself — without
-        // this, a failing OAuth upstream reached over the relay would never trip
-        // the breaker. (`acquire_or_connect_relay` already records connect
-        // failures, so the raw MCP `None` arm skips its record when relaying.)
-        let _stdio_inflight = super::stdio_transport::register_inflight(event, generation);
-
-        // Relayed calls block on a human answering the forwarded elicitation,
-        // so they use the longer `relay_timeout` (default 5 min) rather than the
-        // 30s `request_timeout` the pooled path uses — otherwise a confirmation
-        // dialog left open for a minute would abort the whole upstream call.
-        let _permit = match await_relay_permit(
-            self.acquire_upstream_call_permit(&config.name),
-            &downstream_cancel,
-            deadline,
-        )
-        .await
-        {
-            RelayPermitOutcome::Acquired(Ok(permit)) => permit,
-            RelayPermitOutcome::Acquired(Err(error)) => {
+        } else {
+            let downstream_for_request = downstream.clone();
+            let connection = tokio::select! {
+                biased;
+                () = downstream_cancel.cancelled() => {
+                    log_upstream_request_cancelled(event, started.elapsed().as_millis(), "connect_cancelled");
+                    super::usage_record::record_usage_call(self, event, caller_subject, "connect_cancelled", started.elapsed().as_millis());
+                    return Some(Err(super::CapabilityCallError::Cancelled {
+                        message: downstream_cancelled("downstream request cancelled while connecting"),
+                    }));
+                }
+                () = tokio::time::sleep_until(deadline) => {
+                    let message = format!("upstream `{}` relay connection timed out", config.name);
+                    log_upstream_request_error(event, started.elapsed().as_millis(), "connect_timeout", None, None, None);
+                    super::usage_record::record_usage_call(self, event, caller_subject, "connect_timeout", started.elapsed().as_millis());
+                    self.record_relay_failure_for(&config.name, UpstreamCapability::Tools, subject, message.clone()).await;
+                    return Some(Err(super::CapabilityCallError::Timeout {
+                        message,
+                    }));
+                }
+                connection = self.acquire_or_connect_relay_guarded(
+                    config, subject, downstream, session_id, capabilities
+                ) => connection,
+            };
+            let Some(connection) = connection else {
                 log_upstream_request_error(
                     event,
                     started.elapsed().as_millis(),
-                    "queue_error",
+                    "connect_error",
                     None,
                     None,
                     None,
@@ -1292,67 +1496,160 @@ impl UpstreamPool {
                     self,
                     event,
                     caller_subject,
-                    "queue_error",
+                    "connect_error",
                     started.elapsed().as_millis(),
                 );
-                return Some(Err(super::CapabilityCallError::Other { message: error }));
-            }
-            RelayPermitOutcome::Cancelled => {
-                log_upstream_request_cancelled(event, started.elapsed().as_millis(), "cancelled");
-                super::usage_record::record_usage_call(
-                    self,
-                    event,
-                    caller_subject,
-                    "cancelled",
-                    started.elapsed().as_millis(),
-                );
-                return Some(Err(super::CapabilityCallError::Cancelled {
-                    message: downstream_cancelled("downstream request cancelled while queued"),
-                }));
-            }
-            RelayPermitOutcome::TimedOut => {
-                log_upstream_request_error(
-                    event,
-                    started.elapsed().as_millis(),
-                    "queue_saturated",
-                    None,
-                    None,
-                    None,
-                );
-                let message = format!(
-                    "upstream `{}` relay concurrency queue timed out",
-                    config.name
-                );
-                super::usage_record::record_usage_call(
-                    self,
-                    event,
-                    caller_subject,
-                    "queue_saturated",
-                    started.elapsed().as_millis(),
-                );
-                return Some(Err(super::CapabilityCallError::QueueSaturated { message }));
+                return None;
+            };
+            let (peer, routes, cancellation_sender, generation, active_call) = connection;
+
+            // Mirror the pooled path's observability + circuit-breaker contract (see
+            // `timed_capability_call`): emit `request.start`/`finish`/`error` and feed
+            // success/failure into the breaker, so a wedged relayed upstream is
+            // excluded just like a pooled one. This matters most for the
+            // subject-scoped branch, whose MCP arm records nothing itself — without
+            // this, a failing OAuth upstream reached over the relay would never trip
+            // the breaker. (`acquire_or_connect_relay` already records connect
+            // failures, so the raw MCP `None` arm skips its record when relaying.)
+            let _stdio_inflight = super::stdio_transport::register_inflight(event, generation);
+
+            // Relayed calls block on a human answering the forwarded elicitation,
+            // so they use the longer `relay_timeout` (default 5 min) rather than the
+            // 30s `request_timeout` the pooled path uses — otherwise a confirmation
+            // dialog left open for a minute would abort the whole upstream call.
+            let permit = match await_relay_permit(
+                self.acquire_upstream_call_permit(&config.name),
+                &downstream_cancel,
+                deadline,
+            )
+            .await
+            {
+                RelayPermitOutcome::Acquired(Ok(permit)) => permit,
+                RelayPermitOutcome::Acquired(Err(error)) => {
+                    log_upstream_request_error(
+                        event,
+                        started.elapsed().as_millis(),
+                        "queue_error",
+                        None,
+                        None,
+                        None,
+                    );
+                    super::usage_record::record_usage_call(
+                        self,
+                        event,
+                        caller_subject,
+                        "queue_error",
+                        started.elapsed().as_millis(),
+                    );
+                    return Some(Err(super::CapabilityCallError::Other { message: error }));
+                }
+                RelayPermitOutcome::Cancelled => {
+                    log_upstream_request_cancelled(
+                        event,
+                        started.elapsed().as_millis(),
+                        "cancelled",
+                    );
+                    super::usage_record::record_usage_call(
+                        self,
+                        event,
+                        caller_subject,
+                        "cancelled",
+                        started.elapsed().as_millis(),
+                    );
+                    return Some(Err(super::CapabilityCallError::Cancelled {
+                        message: downstream_cancelled("downstream request cancelled while queued"),
+                    }));
+                }
+                RelayPermitOutcome::TimedOut => {
+                    log_upstream_request_error(
+                        event,
+                        started.elapsed().as_millis(),
+                        "queue_saturated",
+                        None,
+                        None,
+                        None,
+                    );
+                    let message = format!(
+                        "upstream `{}` relay concurrency queue timed out",
+                        config.name
+                    );
+                    super::usage_record::record_usage_call(
+                        self,
+                        event,
+                        caller_subject,
+                        "queue_saturated",
+                        started.elapsed().as_millis(),
+                    );
+                    return Some(Err(super::CapabilityCallError::QueueSaturated { message }));
+                }
+            };
+            // Keep the HeaderMismatch refresh/replay state out of this already-large
+            // relay future. Multi-hop relays nest this future recursively; carrying
+            // the retry branch inline pushed Tokio worker stacks over the edge even
+            // when HeaderMismatch recovery was never exercised. Boxing the focused
+            // request future keeps the normal relay connection path stack-bounded.
+            // The request runs as a bridged call so a legacy upstream's
+            // elicitation/sampling/roots request can park it and reach an MRTR
+            // client as `input_required` (see `relay_input`).
+            let call = relay_input::BridgedCall::new(&routes, |cancel| {
+                let pool = self.clone();
+                let peer = peer.clone();
+                let routes = Arc::clone(&routes);
+                let downstream = downstream_for_request.clone();
+                let upstream_name = config.name.clone();
+                let cancellation_sender = cancellation_sender.clone();
+                let request_deadline = relay_input::bridged_request_deadline(timeout);
+                async move {
+                    send_relay_tool_request_with_header_recovery(
+                        &pool,
+                        &peer,
+                        &routes,
+                        &downstream,
+                        &upstream_name,
+                        cancellation_sender.as_ref(),
+                        params,
+                        request_meta,
+                        downstream_request_id,
+                        cancel,
+                        timeout,
+                        request_deadline,
+                    )
+                    .await
+                }
+            });
+            let park = relay_input::RelayInputPark::new(
+                binding,
+                relay_key.clone(),
+                active_call,
+                permit,
+                timeout,
+            );
+            match self
+                .run_bridged_relay_call(call, park, &downstream_cancel, deadline)
+                .await
+            {
+                Ok(outcome) => (outcome.response, outcome.relay_key),
+                Err(error) => {
+                    let kind = relay_input_error_kind(&error);
+                    log_upstream_request_error(
+                        event,
+                        started.elapsed().as_millis(),
+                        kind,
+                        None,
+                        None,
+                        None,
+                    );
+                    super::usage_record::record_usage_call(
+                        self,
+                        event,
+                        caller_subject,
+                        kind,
+                        started.elapsed().as_millis(),
+                    );
+                    return Some(Err(error));
+                }
             }
         };
-        // Keep the HeaderMismatch refresh/replay state out of this already-large
-        // relay future. Multi-hop relays nest this future recursively; carrying
-        // the retry branch inline pushed Tokio worker stacks over the edge even
-        // when HeaderMismatch recovery was never exercised. Boxing the focused
-        // request future keeps the normal relay connection path stack-bounded.
-        let response = send_relay_tool_request_with_header_recovery(
-            self,
-            &peer,
-            &routes,
-            &downstream_for_request,
-            &config.name,
-            cancellation_sender.as_ref(),
-            params,
-            request_meta,
-            downstream_request_id,
-            downstream_cancel,
-            timeout,
-            deadline,
-        )
-        .await;
         match response {
             Ok(result) => {
                 let result = match result {
@@ -1536,9 +1833,13 @@ impl UpstreamPool {
                     kind,
                     started.elapsed().as_millis(),
                 );
-                Some(Err(super::CapabilityCallError::from_service_error(
-                    error, message,
-                )))
+                Some(Err(
+                    super::capability_call::capability_error_with_passthrough(
+                        super::capability_call::upstream_error_passthrough(&error),
+                        error,
+                        message,
+                    ),
+                ))
             }
         }
     }
@@ -1565,6 +1866,7 @@ impl UpstreamPool {
             downstream_cancel,
             session_id,
             capabilities,
+            None,
         )
         .await
         .map(|result| result.map_err(|error| error.to_string()))
@@ -1581,6 +1883,7 @@ impl UpstreamPool {
         downstream_cancel: CancellationToken,
         session_id: u64,
         capabilities: ClientCapabilities,
+        caller_subject: Option<&str>,
     ) -> Option<Result<GetPromptResponse, super::CapabilityCallError>> {
         let capabilities = super::relay_client_capabilities(capabilities);
         let started = Instant::now();
@@ -1612,7 +1915,23 @@ impl UpstreamPool {
                 ),
             }));
         }
+        let resume_token = params
+            .request_state
+            .as_deref()
+            .filter(|state| relay_input::is_relay_input_state(Some(state)))
+            .map(str::to_owned);
+        let binding = relay_input::RelayInputBinding::new(
+            "prompts/get",
+            &config.name,
+            subject,
+            caller_subject,
+            &prompt_name,
+            None,
+        );
         if downstream_cancel.is_cancelled() {
+            if let Some(token) = &resume_token {
+                self.cancel_relay_input(token, &binding).await;
+            }
             return Some(Err(super::CapabilityCallError::Cancelled {
                 message: downstream_cancelled("downstream request was already cancelled"),
             }));
@@ -1632,104 +1951,190 @@ impl UpstreamPool {
         let event = UpstreamRequestLog::prompt(&config.name, &prompt_name, subject.is_some())
             .with_transport(upstream_transport(config));
         log_upstream_request_start(event);
-        let downstream_for_request = downstream.clone();
-        let connection = tokio::select! {
-            biased;
-            () = downstream_cancel.cancelled() => {
-                log_upstream_request_cancelled(event, started.elapsed().as_millis(), "connect_cancelled");
-                super::usage_record::record_usage_call(self, event, subject, "connect_cancelled", started.elapsed().as_millis());
-                return Some(Err(super::CapabilityCallError::Cancelled { message: downstream_cancelled(
-                    "downstream request cancelled while connecting",
-                ) }));
+        let (response, relay_key) = if let Some(token) = resume_token {
+            let progress_token = params
+                .meta
+                .as_ref()
+                .and_then(RequestMetaObject::get_progress_token);
+            match self
+                .resume_relay_input(
+                    &token,
+                    &binding,
+                    params.input_responses.take(),
+                    downstream,
+                    downstream_request_id,
+                    progress_token,
+                    &downstream_cancel,
+                )
+                .await
+            {
+                Ok(outcome) => (outcome.response, outcome.relay_key),
+                Err(error) => {
+                    let kind = relay_input_error_kind(&error);
+                    log_upstream_request_error(
+                        event,
+                        started.elapsed().as_millis(),
+                        kind,
+                        None,
+                        None,
+                        None,
+                    );
+                    super::usage_record::record_usage_call(
+                        self,
+                        event,
+                        subject,
+                        kind,
+                        started.elapsed().as_millis(),
+                    );
+                    return Some(Err(error));
+                }
             }
-            () = tokio::time::sleep_until(deadline) => {
-                let message = format!("upstream `{}` relay connection timed out", config.name);
-                log_upstream_request_error(event, started.elapsed().as_millis(), "connect_timeout", None, None, None);
-                super::usage_record::record_usage_call(self, event, subject, "connect_timeout", started.elapsed().as_millis());
-                self.record_relay_failure_for(&config.name, UpstreamCapability::Prompts, subject, message.clone()).await;
-                return Some(Err(super::CapabilityCallError::Timeout { message }));
-            }
-            connection = self.acquire_or_connect_relay(
-                config, subject, downstream, session_id, capabilities
-            ) => connection,
-        };
-        let Some(connection) = connection else {
-            log_upstream_request_error(
-                event,
-                started.elapsed().as_millis(),
-                "connect_error",
-                None,
-                None,
-                None,
-            );
-            super::usage_record::record_usage_call(
-                self,
-                event,
-                subject,
-                "connect_error",
-                started.elapsed().as_millis(),
-            );
-            return None;
-        };
-        let (peer, routes, cancellation_sender, generation, _active_call) = connection;
-        let _stdio_inflight = super::stdio_transport::register_inflight(event, generation);
+        } else {
+            let downstream_for_request = downstream.clone();
+            let connection = tokio::select! {
+                biased;
+                () = downstream_cancel.cancelled() => {
+                    log_upstream_request_cancelled(event, started.elapsed().as_millis(), "connect_cancelled");
+                    super::usage_record::record_usage_call(self, event, subject, "connect_cancelled", started.elapsed().as_millis());
+                    return Some(Err(super::CapabilityCallError::Cancelled { message: downstream_cancelled(
+                        "downstream request cancelled while connecting",
+                    ) }));
+                }
+                () = tokio::time::sleep_until(deadline) => {
+                    let message = format!("upstream `{}` relay connection timed out", config.name);
+                    log_upstream_request_error(event, started.elapsed().as_millis(), "connect_timeout", None, None, None);
+                    super::usage_record::record_usage_call(self, event, subject, "connect_timeout", started.elapsed().as_millis());
+                    self.record_relay_failure_for(&config.name, UpstreamCapability::Prompts, subject, message.clone()).await;
+                    return Some(Err(super::CapabilityCallError::Timeout { message }));
+                }
+                connection = self.acquire_or_connect_relay(
+                    config, subject, downstream, session_id, capabilities
+                ) => connection,
+            };
+            let Some(connection) = connection else {
+                log_upstream_request_error(
+                    event,
+                    started.elapsed().as_millis(),
+                    "connect_error",
+                    None,
+                    None,
+                    None,
+                );
+                super::usage_record::record_usage_call(
+                    self,
+                    event,
+                    subject,
+                    "connect_error",
+                    started.elapsed().as_millis(),
+                );
+                return None;
+            };
+            let (peer, routes, cancellation_sender, generation, active_call) = connection;
+            let _stdio_inflight = super::stdio_transport::register_inflight(event, generation);
 
-        let _permit = match await_relay_permit(
-            self.acquire_upstream_call_permit(&config.name),
-            &downstream_cancel,
-            deadline,
-        )
-        .await
-        {
-            RelayPermitOutcome::Acquired(Ok(permit)) => permit,
-            RelayPermitOutcome::Acquired(Err(error)) => {
-                log_upstream_request_error(
-                    event,
-                    started.elapsed().as_millis(),
-                    "queue_error",
-                    None,
-                    None,
-                    None,
-                );
-                return Some(Err(super::CapabilityCallError::Other { message: error }));
-            }
-            RelayPermitOutcome::Cancelled => {
-                log_upstream_request_cancelled(event, started.elapsed().as_millis(), "cancelled");
-                return Some(Err(super::CapabilityCallError::Cancelled {
-                    message: downstream_cancelled("downstream request cancelled while queued"),
-                }));
-            }
-            RelayPermitOutcome::TimedOut => {
-                log_upstream_request_error(
-                    event,
-                    started.elapsed().as_millis(),
-                    "queue_saturated",
-                    None,
-                    None,
-                    None,
-                );
-                return Some(Err(super::CapabilityCallError::QueueSaturated {
-                    message: format!(
-                        "upstream `{}` relay concurrency queue timed out",
-                        config.name
-                    ),
-                }));
+            let permit = match await_relay_permit(
+                self.acquire_upstream_call_permit(&config.name),
+                &downstream_cancel,
+                deadline,
+            )
+            .await
+            {
+                RelayPermitOutcome::Acquired(Ok(permit)) => permit,
+                RelayPermitOutcome::Acquired(Err(error)) => {
+                    log_upstream_request_error(
+                        event,
+                        started.elapsed().as_millis(),
+                        "queue_error",
+                        None,
+                        None,
+                        None,
+                    );
+                    return Some(Err(super::CapabilityCallError::Other { message: error }));
+                }
+                RelayPermitOutcome::Cancelled => {
+                    log_upstream_request_cancelled(
+                        event,
+                        started.elapsed().as_millis(),
+                        "cancelled",
+                    );
+                    return Some(Err(super::CapabilityCallError::Cancelled {
+                        message: downstream_cancelled("downstream request cancelled while queued"),
+                    }));
+                }
+                RelayPermitOutcome::TimedOut => {
+                    log_upstream_request_error(
+                        event,
+                        started.elapsed().as_millis(),
+                        "queue_saturated",
+                        None,
+                        None,
+                        None,
+                    );
+                    return Some(Err(super::CapabilityCallError::QueueSaturated {
+                        message: format!(
+                            "upstream `{}` relay concurrency queue timed out",
+                            config.name
+                        ),
+                    }));
+                }
+            };
+            let call = relay_input::BridgedCall::new(&routes, |cancel| {
+                let peer = peer.clone();
+                let routes = Arc::clone(&routes);
+                let downstream = downstream_for_request.clone();
+                let upstream_name = config.name.clone();
+                let cancellation_sender = cancellation_sender.clone();
+                let request_deadline = relay_input::bridged_request_deadline(timeout);
+                async move {
+                    send_relay_request(
+                        &peer,
+                        &routes,
+                        &downstream,
+                        &upstream_name,
+                        cancellation_sender.as_ref(),
+                        ClientRequest::GetPromptRequest(GetPromptRequest::new(params)),
+                        request_meta,
+                        downstream_request_id,
+                        cancel,
+                        timeout,
+                        request_deadline,
+                    )
+                    .await
+                }
+            });
+            let park = relay_input::RelayInputPark::new(
+                binding,
+                relay_key.clone(),
+                active_call,
+                permit,
+                timeout,
+            );
+            match self
+                .run_bridged_relay_call(call, park, &downstream_cancel, deadline)
+                .await
+            {
+                Ok(outcome) => (outcome.response, outcome.relay_key),
+                Err(error) => {
+                    let kind = relay_input_error_kind(&error);
+                    log_upstream_request_error(
+                        event,
+                        started.elapsed().as_millis(),
+                        kind,
+                        None,
+                        None,
+                        None,
+                    );
+                    super::usage_record::record_usage_call(
+                        self,
+                        event,
+                        subject,
+                        kind,
+                        started.elapsed().as_millis(),
+                    );
+                    return Some(Err(error));
+                }
             }
         };
-        let response = send_relay_request(
-            &peer,
-            &routes,
-            &downstream_for_request,
-            &config.name,
-            cancellation_sender.as_ref(),
-            ClientRequest::GetPromptRequest(GetPromptRequest::new(params)),
-            request_meta,
-            downstream_request_id,
-            downstream_cancel,
-            timeout,
-            deadline,
-        )
-        .await;
         match response {
             Ok(result) => {
                 let result = match result {
@@ -1834,10 +2239,13 @@ impl UpstreamPool {
                     None,
                     None,
                 );
-                Some(Err(super::CapabilityCallError::from_service_error(
-                    super::capability_call::bound_upstream_service_error(error),
-                    message,
-                )))
+                Some(Err(
+                    super::capability_call::capability_error_with_passthrough(
+                        super::capability_call::upstream_error_passthrough(&error),
+                        super::capability_call::bound_upstream_service_error(error),
+                        message,
+                    ),
+                ))
             }
         }
     }
@@ -1865,6 +2273,7 @@ impl UpstreamPool {
             downstream_cancel,
             session_id,
             capabilities,
+            None,
         )
         .await
         .map(|result| result.map_err(|error| error.to_string()))
@@ -1881,6 +2290,7 @@ impl UpstreamPool {
         downstream_cancel: CancellationToken,
         session_id: u64,
         capabilities: ClientCapabilities,
+        caller_subject: Option<&str>,
     ) -> Option<Result<ReadResourceResponse, super::CapabilityCallError>> {
         let capabilities = super::relay_client_capabilities(capabilities);
         let started = Instant::now();
@@ -1952,7 +2362,23 @@ impl UpstreamPool {
                 message: format!("resource is not exposed by upstream `{}`", config.name),
             }));
         }
+        let resume_token = params
+            .request_state
+            .as_deref()
+            .filter(|state| relay_input::is_relay_input_state(Some(state)))
+            .map(str::to_owned);
+        let binding = relay_input::RelayInputBinding::new(
+            "resources/read",
+            &config.name,
+            subject,
+            caller_subject,
+            &gateway_uri,
+            None,
+        );
         if downstream_cancel.is_cancelled() {
+            if let Some(token) = &resume_token {
+                self.cancel_relay_input(token, &binding).await;
+            }
             return Some(Err(super::CapabilityCallError::Cancelled {
                 message: downstream_cancelled("downstream request was already cancelled"),
             }));
@@ -1973,104 +2399,190 @@ impl UpstreamPool {
         let event = UpstreamRequestLog::resource(&config.name, redacted_uri, subject.is_some())
             .with_transport(upstream_transport(config));
         log_upstream_request_start(event);
-        let downstream_for_request = downstream.clone();
-        let connection = tokio::select! {
-            biased;
-            () = downstream_cancel.cancelled() => {
-                log_upstream_request_cancelled(event, started.elapsed().as_millis(), "connect_cancelled");
-                super::usage_record::record_usage_call(self, event, subject, "connect_cancelled", started.elapsed().as_millis());
-                return Some(Err(super::CapabilityCallError::Cancelled { message: downstream_cancelled(
-                    "downstream request cancelled while connecting",
-                ) }));
+        let (response, relay_key) = if let Some(token) = resume_token {
+            let progress_token = params
+                .meta
+                .as_ref()
+                .and_then(RequestMetaObject::get_progress_token);
+            match self
+                .resume_relay_input(
+                    &token,
+                    &binding,
+                    params.input_responses.take(),
+                    downstream,
+                    downstream_request_id,
+                    progress_token,
+                    &downstream_cancel,
+                )
+                .await
+            {
+                Ok(outcome) => (outcome.response, outcome.relay_key),
+                Err(error) => {
+                    let kind = relay_input_error_kind(&error);
+                    log_upstream_request_error(
+                        event,
+                        started.elapsed().as_millis(),
+                        kind,
+                        None,
+                        None,
+                        None,
+                    );
+                    super::usage_record::record_usage_call(
+                        self,
+                        event,
+                        subject,
+                        kind,
+                        started.elapsed().as_millis(),
+                    );
+                    return Some(Err(error));
+                }
             }
-            () = tokio::time::sleep_until(deadline) => {
-                let message = format!("upstream `{}` relay connection timed out", config.name);
-                log_upstream_request_error(event, started.elapsed().as_millis(), "connect_timeout", None, None, None);
-                super::usage_record::record_usage_call(self, event, subject, "connect_timeout", started.elapsed().as_millis());
-                self.record_relay_failure_for(&config.name, UpstreamCapability::Resources, subject, message.clone()).await;
-                return Some(Err(super::CapabilityCallError::Timeout { message }));
-            }
-            connection = self.acquire_or_connect_relay(
-                config, subject, downstream, session_id, capabilities
-            ) => connection,
-        };
-        let Some(connection) = connection else {
-            log_upstream_request_error(
-                event,
-                started.elapsed().as_millis(),
-                "connect_error",
-                None,
-                None,
-                None,
-            );
-            super::usage_record::record_usage_call(
-                self,
-                event,
-                subject,
-                "connect_error",
-                started.elapsed().as_millis(),
-            );
-            return None;
-        };
-        let (peer, routes, cancellation_sender, generation, _active_call) = connection;
-        let _stdio_inflight = super::stdio_transport::register_inflight(event, generation);
+        } else {
+            let downstream_for_request = downstream.clone();
+            let connection = tokio::select! {
+                biased;
+                () = downstream_cancel.cancelled() => {
+                    log_upstream_request_cancelled(event, started.elapsed().as_millis(), "connect_cancelled");
+                    super::usage_record::record_usage_call(self, event, subject, "connect_cancelled", started.elapsed().as_millis());
+                    return Some(Err(super::CapabilityCallError::Cancelled { message: downstream_cancelled(
+                        "downstream request cancelled while connecting",
+                    ) }));
+                }
+                () = tokio::time::sleep_until(deadline) => {
+                    let message = format!("upstream `{}` relay connection timed out", config.name);
+                    log_upstream_request_error(event, started.elapsed().as_millis(), "connect_timeout", None, None, None);
+                    super::usage_record::record_usage_call(self, event, subject, "connect_timeout", started.elapsed().as_millis());
+                    self.record_relay_failure_for(&config.name, UpstreamCapability::Resources, subject, message.clone()).await;
+                    return Some(Err(super::CapabilityCallError::Timeout { message }));
+                }
+                connection = self.acquire_or_connect_relay(
+                    config, subject, downstream, session_id, capabilities
+                ) => connection,
+            };
+            let Some(connection) = connection else {
+                log_upstream_request_error(
+                    event,
+                    started.elapsed().as_millis(),
+                    "connect_error",
+                    None,
+                    None,
+                    None,
+                );
+                super::usage_record::record_usage_call(
+                    self,
+                    event,
+                    subject,
+                    "connect_error",
+                    started.elapsed().as_millis(),
+                );
+                return None;
+            };
+            let (peer, routes, cancellation_sender, generation, active_call) = connection;
+            let _stdio_inflight = super::stdio_transport::register_inflight(event, generation);
 
-        let _permit = match await_relay_permit(
-            self.acquire_upstream_call_permit(&config.name),
-            &downstream_cancel,
-            deadline,
-        )
-        .await
-        {
-            RelayPermitOutcome::Acquired(Ok(permit)) => permit,
-            RelayPermitOutcome::Acquired(Err(error)) => {
-                log_upstream_request_error(
-                    event,
-                    started.elapsed().as_millis(),
-                    "queue_error",
-                    None,
-                    None,
-                    None,
-                );
-                return Some(Err(super::CapabilityCallError::Other { message: error }));
-            }
-            RelayPermitOutcome::Cancelled => {
-                log_upstream_request_cancelled(event, started.elapsed().as_millis(), "cancelled");
-                return Some(Err(super::CapabilityCallError::Cancelled {
-                    message: downstream_cancelled("downstream request cancelled while queued"),
-                }));
-            }
-            RelayPermitOutcome::TimedOut => {
-                log_upstream_request_error(
-                    event,
-                    started.elapsed().as_millis(),
-                    "queue_saturated",
-                    None,
-                    None,
-                    None,
-                );
-                return Some(Err(super::CapabilityCallError::QueueSaturated {
-                    message: format!(
-                        "upstream `{}` relay concurrency queue timed out",
-                        config.name
-                    ),
-                }));
+            let permit = match await_relay_permit(
+                self.acquire_upstream_call_permit(&config.name),
+                &downstream_cancel,
+                deadline,
+            )
+            .await
+            {
+                RelayPermitOutcome::Acquired(Ok(permit)) => permit,
+                RelayPermitOutcome::Acquired(Err(error)) => {
+                    log_upstream_request_error(
+                        event,
+                        started.elapsed().as_millis(),
+                        "queue_error",
+                        None,
+                        None,
+                        None,
+                    );
+                    return Some(Err(super::CapabilityCallError::Other { message: error }));
+                }
+                RelayPermitOutcome::Cancelled => {
+                    log_upstream_request_cancelled(
+                        event,
+                        started.elapsed().as_millis(),
+                        "cancelled",
+                    );
+                    return Some(Err(super::CapabilityCallError::Cancelled {
+                        message: downstream_cancelled("downstream request cancelled while queued"),
+                    }));
+                }
+                RelayPermitOutcome::TimedOut => {
+                    log_upstream_request_error(
+                        event,
+                        started.elapsed().as_millis(),
+                        "queue_saturated",
+                        None,
+                        None,
+                        None,
+                    );
+                    return Some(Err(super::CapabilityCallError::QueueSaturated {
+                        message: format!(
+                            "upstream `{}` relay concurrency queue timed out",
+                            config.name
+                        ),
+                    }));
+                }
+            };
+            let call = relay_input::BridgedCall::new(&routes, |cancel| {
+                let peer = peer.clone();
+                let routes = Arc::clone(&routes);
+                let downstream = downstream_for_request.clone();
+                let upstream_name = config.name.clone();
+                let cancellation_sender = cancellation_sender.clone();
+                let request_deadline = relay_input::bridged_request_deadline(timeout);
+                async move {
+                    send_relay_request(
+                        &peer,
+                        &routes,
+                        &downstream,
+                        &upstream_name,
+                        cancellation_sender.as_ref(),
+                        ClientRequest::ReadResourceRequest(ReadResourceRequest::new(params)),
+                        request_meta,
+                        downstream_request_id,
+                        cancel,
+                        timeout,
+                        request_deadline,
+                    )
+                    .await
+                }
+            });
+            let park = relay_input::RelayInputPark::new(
+                binding,
+                relay_key.clone(),
+                active_call,
+                permit,
+                timeout,
+            );
+            match self
+                .run_bridged_relay_call(call, park, &downstream_cancel, deadline)
+                .await
+            {
+                Ok(outcome) => (outcome.response, outcome.relay_key),
+                Err(error) => {
+                    let kind = relay_input_error_kind(&error);
+                    log_upstream_request_error(
+                        event,
+                        started.elapsed().as_millis(),
+                        kind,
+                        None,
+                        None,
+                        None,
+                    );
+                    super::usage_record::record_usage_call(
+                        self,
+                        event,
+                        subject,
+                        kind,
+                        started.elapsed().as_millis(),
+                    );
+                    return Some(Err(error));
+                }
             }
         };
-        let response = send_relay_request(
-            &peer,
-            &routes,
-            &downstream_for_request,
-            &config.name,
-            cancellation_sender.as_ref(),
-            ClientRequest::ReadResourceRequest(ReadResourceRequest::new(params)),
-            request_meta,
-            downstream_request_id,
-            downstream_cancel,
-            timeout,
-            deadline,
-        )
-        .await;
         match response {
             Ok(result) => {
                 let result = match result {
@@ -2192,10 +2704,13 @@ impl UpstreamPool {
                     None,
                     None,
                 );
-                Some(Err(super::CapabilityCallError::from_service_error(
-                    super::capability_call::bound_upstream_service_error(error),
-                    message,
-                )))
+                Some(Err(
+                    super::capability_call::capability_error_with_passthrough(
+                        super::capability_call::upstream_error_passthrough(&error),
+                        super::capability_call::bound_upstream_service_error(error),
+                        message,
+                    ),
+                ))
             }
         }
     }
@@ -2204,7 +2719,7 @@ impl UpstreamPool {
     /// cache a new relay connection. Mirrors `acquire_or_connect_subject`:
     /// write-locked fast path with inline TTL + dead-transport eviction, then a
     /// per-key single-flight slow path.
-    async fn acquire_or_connect_relay(
+    pub(super) async fn acquire_or_connect_relay(
         &self,
         config: &UpstreamConfig,
         subject: Option<&str>,
@@ -2348,7 +2863,8 @@ impl UpstreamPool {
             Arc::clone(&routes),
             self.notification_tx.clone(),
             subject.is_none(),
-        );
+        )
+        .with_input_timeout(self.relay_timeout);
         let notification_interceptor = handler.notification_interceptor();
         let (conn, _tools) = match connect_upstream_with_handler_and_notifications(
             config,
@@ -2596,6 +3112,10 @@ impl UpstreamPool {
         (connections_evicted, locks_pruned)
     }
 }
+
+#[path = "relay_custom_request.rs"]
+mod custom_request;
+pub use custom_request::pooled_client_capabilities;
 
 #[cfg(test)]
 #[path = "relay_task_pending_tests.rs"]
@@ -3267,6 +3787,7 @@ mod tests {
                     CancellationToken::new(),
                     1,
                     capabilities,
+                    None,
                 )
                 .await
                 .unwrap()
@@ -3316,6 +3837,7 @@ mod tests {
                 CancellationToken::new(),
                 1,
                 capabilities.clone(),
+                None,
             )
             .await
             .unwrap()
@@ -3334,6 +3856,7 @@ mod tests {
                 CancellationToken::new(),
                 1,
                 capabilities.clone(),
+                None,
             )
             .await
             .unwrap()
@@ -3357,6 +3880,7 @@ mod tests {
                 cancelled,
                 1,
                 capabilities,
+                None,
             )
             .await
             .unwrap()
@@ -5341,5 +5865,149 @@ mod tests {
         );
 
         drop(gw_server);
+    }
+
+    /// Upstream that answers `events/stream` with a few tagged notifications,
+    /// one notification for some other subscription, then a final result.
+    struct StreamingEventsServer;
+
+    impl ServerHandler for StreamingEventsServer {
+        fn get_info(&self) -> ServerConfig {
+            let mut capabilities = ServerCapabilities::builder().enable_tools().build();
+            let mut extensions = rmcp::model::ExtensionCapabilities::new();
+            extensions.insert(
+                super::super::events::EVENTS_EXTENSION_KEY.to_string(),
+                serde_json::Map::new(),
+            );
+            capabilities.extensions = Some(extensions);
+            ServerConfig::new(capabilities)
+        }
+
+        async fn on_custom_request(
+            &self,
+            request: rmcp::model::CustomRequest,
+            context: RequestContext<RoleServer>,
+        ) -> Result<rmcp::model::CustomResult, ErrorData> {
+            use rmcp::model::GetMeta as _;
+            assert_eq!(request.method, "events/stream");
+            let tagged = |method: &str, params: serde_json::Value, id: RequestId| {
+                let mut notification = CustomNotification::new(method, Some(params));
+                notification.get_meta_mut().set_subscription_id(id);
+                ServerNotification::CustomNotification(notification)
+            };
+            let own = context.id.clone();
+            let peer = context.peer.clone();
+            peer.send_notification(tagged(
+                "notifications/events/active",
+                serde_json::json!({}),
+                own.clone(),
+            ))
+            .await
+            .unwrap();
+            peer.send_notification(tagged(
+                "notifications/events/event",
+                serde_json::json!({ "name": "other.subscription" }),
+                RequestId::Number(987_654),
+            ))
+            .await
+            .unwrap();
+            peer.send_notification(tagged(
+                "notifications/events/event",
+                serde_json::json!({ "name": "build.finished", "cursor": "c1" }),
+                own.clone(),
+            ))
+            .await
+            .unwrap();
+            let mut meta = serde_json::Map::new();
+            meta.insert(
+                "io.modelcontextprotocol/subscriptionId".to_string(),
+                own.into_json_value(),
+            );
+            Ok(rmcp::model::CustomResult(serde_json::json!({
+                "resultType": "complete",
+                "_meta": meta,
+            })))
+        }
+    }
+
+    #[tokio::test]
+    async fn proxied_event_stream_forwards_only_its_own_notifications() {
+        let capabilities = relay_test_capabilities();
+        let (pool, config, downstream) =
+            cached_relay_pool(StreamingEventsServer, (), capabilities.clone()).await;
+        let forwarded = Arc::new(Mutex::new(Vec::new()));
+        let sink = Arc::clone(&forwarded);
+
+        let result = tokio::time::timeout(
+            Duration::from_secs(5),
+            pool.stream_upstream_events(
+                &config,
+                None,
+                downstream.peer().clone(),
+                1,
+                capabilities,
+                serde_json::json!({ "name": "build.finished" }),
+                RequestMetaObject::default(),
+                move |notification: CustomNotification| {
+                    let sink = Arc::clone(&sink);
+                    async move {
+                        sink.lock().await.push((
+                            notification.method.clone(),
+                            notification.params.clone().unwrap_or_default(),
+                        ));
+                        true
+                    }
+                },
+                CancellationToken::new(),
+            ),
+        )
+        .await
+        .expect("stream finishes")
+        .expect("stream succeeds")
+        .expect("upstream returns a final result");
+
+        assert_eq!(result["resultType"], "complete");
+        let forwarded = forwarded.lock().await.clone();
+        let methods: Vec<_> = forwarded
+            .iter()
+            .map(|(method, _)| method.as_str())
+            .collect();
+        assert_eq!(
+            methods,
+            ["notifications/events/active", "notifications/events/event"],
+            "another subscription's notification must not leak into this stream"
+        );
+        assert_eq!(forwarded[1].1["name"], "build.finished");
+    }
+
+    #[tokio::test]
+    async fn proxied_event_stream_stops_when_the_client_goes_away() {
+        let capabilities = relay_test_capabilities();
+        let (pool, config, downstream) =
+            cached_relay_pool(StreamingEventsServer, (), capabilities.clone()).await;
+
+        let outcome = tokio::time::timeout(
+            Duration::from_secs(5),
+            pool.stream_upstream_events(
+                &config,
+                None,
+                downstream.peer().clone(),
+                1,
+                capabilities,
+                serde_json::json!({}),
+                RequestMetaObject::default(),
+                |_notification: CustomNotification| async { false },
+                CancellationToken::new(),
+            ),
+        )
+        .await
+        .expect("stream finishes");
+
+        // Either the client-gone stop or the final result can win the race
+        // with the first notification; neither may hang or leak a stream slot.
+        assert!(matches!(
+            outcome,
+            Err(super::super::events::UpstreamEventError::ClientGone) | Ok(Some(_))
+        ));
     }
 }

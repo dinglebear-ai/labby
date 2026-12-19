@@ -49,17 +49,34 @@ pub(crate) enum InputCallError {
     InputUnsupported,
 }
 
-/// Request options that advertise only the elicitation modes the broker can
-/// deliver. Sampling and roots are never offered on this path.
+/// Request options that advertise the elicitation modes the broker can
+/// deliver, plus the caller's extension and experimental capabilities
+/// (projected like the pooled proxy path, Tasks withheld). Sampling and roots
+/// are never offered on this path.
 fn request_meta(input: &RunInput) -> Option<RequestMetaObject> {
-    let elicitation = input
-        .client_capabilities()
-        .and_then(|capabilities| capabilities.get("elicitation").cloned())
+    let declared = input.client_capabilities()?;
+    let elicitation = declared
+        .get("elicitation")
+        .cloned()
         .and_then(|value| serde_json::from_value::<ElicitationCapability>(value).ok());
-    let elicitation = elicitation?;
-    let capabilities = ClientCapabilities::builder()
-        .enable_elicitation_with(elicitation)
-        .build();
+    let mut passthrough = ClientCapabilities::default();
+    passthrough.extensions = declared
+        .get("extensions")
+        .cloned()
+        .and_then(|value| serde_json::from_value(value).ok());
+    passthrough.experimental = declared
+        .get("experimental")
+        .cloned()
+        .and_then(|value| serde_json::from_value(value).ok());
+    let passthrough = super::pooled_client_capabilities(passthrough);
+    if elicitation.is_none()
+        && passthrough.extensions.is_none()
+        && passthrough.experimental.is_none()
+    {
+        return None;
+    }
+    let mut capabilities = passthrough;
+    capabilities.elicitation = elicitation;
     let mut meta = RequestMetaObject::default();
     meta.set_client_capabilities(capabilities);
     Some(meta)

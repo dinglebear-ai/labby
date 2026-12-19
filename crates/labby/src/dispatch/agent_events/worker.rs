@@ -5,10 +5,11 @@ use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
 
 use super::super::codemode_notices::{
-    NoticeError, PublishNotice, notice_write_error, now_ms, prune,
+    NoticeError, NoticeLevel, PublishNotice, notice_write_error, now_ms, prune,
 };
+use super::replay::event_body;
 use super::subscriptions::disable;
-use super::types::{EVENT_NAME, EventError, WebhookSecret, parse_callback, timestamp};
+use super::types::{EventError, WebhookSecret, parse_callback};
 use super::webhook::{DeliveryOutcome, WebhookAttempt};
 use super::{AgentEvents, EventAuthorityDecision};
 
@@ -24,6 +25,7 @@ pub(in crate::dispatch) fn enqueue(
     now: i64,
     expires: i64,
     message_id: Option<&str>,
+    seq: i64,
 ) -> Result<(), NoticeError> {
     let map_error = |error| notice_write_error(error, message_id.is_some());
     let queued = tx
@@ -42,28 +44,37 @@ pub(in crate::dispatch) fn enqueue(
         )
         .map_err(map_error)?;
     if queued != 0 {
-        let mut data = serde_json::json!({
-            "id": notice_id, "source": input.source, "level": input.level,
-            "message": input.message, "expires_at_unix_ms": expires
-        });
-        if let Some(message_id) = message_id {
-            data["message_id"] = serde_json::Value::String(message_id.to_owned());
-        }
-        let body = serde_json::to_vec(&serde_json::json!({
-            "eventId": notice_id,
-            "name": EVENT_NAME,
-            "timestamp": timestamp(now)?,
-            "cursor": null,
-            "data": data
-        }))
-        .map_err(|_| NoticeError::Invalid)?;
-        tx.execute(
-            "UPDATE agent_notices SET event_body=? WHERE id=?",
-            params![body, notice_id],
-        )
-        .map_err(map_error)?;
+        let level = match input.level {
+            NoticeLevel::Info => "info",
+            NoticeLevel::Warning => "warning",
+        };
+        let body = event_body(
+            &input.inbox_id,
+            seq,
+            notice_id,
+            &input.source,
+            level,
+            &input.message,
+            now,
+            expires,
+            message_id,
+        )?;
+        store_body(tx, notice_id, &body).map_err(map_error)?;
     }
     Ok(())
+}
+
+pub(super) fn store_body(
+    tx: &Connection,
+    notice_id: &str,
+    body: &serde_json::Value,
+) -> Result<(), rusqlite::Error> {
+    let bytes = serde_json::to_vec(body).unwrap_or_default();
+    tx.execute(
+        "UPDATE agent_notices SET event_body=? WHERE id=? AND event_body IS NULL",
+        params![bytes, notice_id],
+    )
+    .map(|_| ())
 }
 
 struct Claim {

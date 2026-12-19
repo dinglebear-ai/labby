@@ -99,7 +99,7 @@ async fn initialized(pipe: &mut BufReader<DuplexStream>) {
 
 #[tokio::test]
 async fn opted_in_stdio_pushes_notice_only_to_its_own_connection() {
-    let directory = tempfile::tempdir().unwrap();
+    let directory = crate::dispatch::codemode_notices::test_root();
     let first_store = NoticeStore::open_at(directory.path()).unwrap();
     let second_store = NoticeStore::open_at(directory.path()).unwrap();
     let producer_store = NoticeStore::open_at(directory.path()).unwrap();
@@ -267,7 +267,7 @@ async fn message_call(
 
 #[tokio::test]
 async fn claude_channel_delivers_reference_to_its_peer() {
-    let directory = tempfile::tempdir().unwrap();
+    let directory = crate::dispatch::codemode_notices::test_root();
     let store = || NoticeStore::open_at(directory.path()).unwrap();
     let (_, mut sender, task1) = fixture(directory.path(), store(), true, true).await;
     let (_, mut target, task2) = fixture(directory.path(), store(), true, true).await;

@@ -19,7 +19,7 @@ const MAX_PER_RECIPIENT: i64 = 32;
 const MAX_INBOXES: i64 = 2_000;
 const MAX_BATCH: usize = 3;
 const INBOX_TTL_MS: i64 = 30 * 24 * 60 * 60 * 1_000;
-const SCHEMA_VERSION: i64 = 4;
+const SCHEMA_VERSION: i64 = 5;
 const MAX_CONVERSATION_INBOXES_PER_ACTOR: i64 = 32;
 const MESSAGE_INBOX_SCOPE: &str = "message_session";
 pub(super) const MESSAGE_RETENTION_MS: i64 = 86_400_000;
@@ -55,7 +55,7 @@ pub(crate) enum NoticeConsumer {
 }
 
 impl NoticeRecipient {
-    pub(super) fn key(&self) -> Result<String, NoticeError> {
+    pub(crate) fn key(&self) -> Result<String, NoticeError> {
         let valid = bounded(&self.route, 512)
             && self.actor.as_ref().is_none_or(|v| bounded(v, 512))
             && match &self.consumer {
@@ -340,6 +340,12 @@ impl NoticeStore {
 
     pub(crate) async fn published(&self) {
         self.published.notified().await;
+    }
+
+    /// The publish signal itself, so a reader can register interest before
+    /// it reads and never miss a publish that lands in between.
+    pub(crate) fn publish_signal(&self) -> Arc<tokio::sync::Notify> {
+        Arc::clone(&self.published)
     }
 
     pub(super) fn notify_published(&self) {
@@ -951,15 +957,24 @@ pub(super) fn insert_notice_in(
         NoticeLevel::Info => "info",
         NoticeLevel::Warning => "warning",
     };
+    // Allocate the replay sequence in the same transaction as the insert, so a
+    // rolled-back publish never leaves a gap in the inbox's event log.
+    let seq: i64 = tx
+        .query_row(
+            "UPDATE agent_inboxes SET last_seq=last_seq+1 WHERE id=? RETURNING last_seq",
+            [&input.inbox_id],
+            |row| row.get(0),
+        )
+        .map_err(|error| notice_write_error(error, message_id.is_some()))?;
     tx.execute(
         "INSERT INTO agent_notices
-            (id,inbox_id,producer,dedupe_key,payload,source,level,message,created,expires,message_id)
-         VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+            (id,inbox_id,producer,dedupe_key,payload,source,level,message,created,expires,message_id,seq)
+         VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
         params![id, input.inbox_id, actor, input.dedupe_key, notice_payload(input)?, input.source,
-            level, input.message, now, expires, message_id],
+            level, input.message, now, expires, message_id, seq],
     )
     .map_err(|error| notice_write_error(error, message_id.is_some()))?;
-    super::agent_events::enqueue(tx, &id, input, now, expires, message_id)?;
+    super::agent_events::enqueue(tx, &id, input, now, expires, message_id, seq)?;
     Ok(PublishReceipt {
         id,
         duplicate: false,
@@ -1109,6 +1124,21 @@ fn deliver_at<T>(
         return Ok(Some(value));
     }
     Ok(None)
+}
+
+/// A temporary installation root with no symlink anywhere in its path.
+///
+/// The store opens SQLite with `SQLITE_OPEN_NOFOLLOW`, which refuses a path
+/// that has a symlink in any component. Production roots are canonical, since
+/// the installation resolver canonicalizes them, but on macOS the system
+/// temporary directory sits behind the `/var -> private/var` symlink. A plain
+/// `tempfile::tempdir()` root there makes every open fail with `Unavailable`.
+#[cfg(test)]
+pub(crate) fn test_root() -> tempfile::TempDir {
+    let parent = std::env::temp_dir()
+        .canonicalize()
+        .expect("canonical system temporary directory");
+    tempfile::tempdir_in(parent).expect("temporary installation root")
 }
 
 /// Backoff between attempts of one contended store call: about 1.4 s in total.
