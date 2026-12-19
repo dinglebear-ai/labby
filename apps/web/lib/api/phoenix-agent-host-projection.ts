@@ -23,7 +23,7 @@ type TurnLike = {
   duration?: number
   message: { text?: string; attachments?: Array<{ label?: string }> }
   responseParts: Part[]
-  usage?: { inputTokens?: number; outputTokens?: number; cacheReadTokens?: number } | undefined
+  usage?: { inputTokens?: number; outputTokens?: number; cacheReadTokens?: number; _meta?: Record<string, unknown> } | undefined
   state?: string
 }
 export type AgentHostChat = {
@@ -147,11 +147,18 @@ function projectTurn(turn: TurnLike, index: number, finished: boolean, view: Pho
     }
   }
   if (turn.usage) {
-    const input = turn.usage.inputTokens ?? 0
-    const output = turn.usage.outputTokens ?? 0
-    push('thread/tokenUsage/updated', {
-      tokenUsage: { total: { totalTokens: input + output, inputTokens: input, outputTokens: output, cachedInputTokens: turn.usage.cacheReadTokens } },
-    })
+    // The host puts the agent's own context report (used of size) in _meta.context.
+    const context = turn.usage._meta?.context && typeof turn.usage._meta.context === 'object' ? turn.usage._meta.context as { used?: unknown; size?: unknown } : {}
+    const used = typeof context.used === 'number' ? context.used : undefined
+    const size = typeof context.size === 'number' ? context.size : undefined
+    const input = turn.usage.inputTokens
+    const output = turn.usage.outputTokens
+    const total = used ?? (input !== undefined || output !== undefined ? (input ?? 0) + (output ?? 0) : undefined)
+    if (total !== undefined || size !== undefined) {
+      push('thread/tokenUsage/updated', {
+        tokenUsage: { total: { totalTokens: total, inputTokens: input, outputTokens: output, cachedInputTokens: turn.usage.cacheReadTokens }, modelContextWindow: size },
+      })
+    }
   }
   if (!finished) return
   if (answer.length) view.messages.push({ role: 'assistant', text: answer.join(''), created_at_ms: at(), turn_id: turn.id })

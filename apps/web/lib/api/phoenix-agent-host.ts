@@ -245,6 +245,8 @@ export class PhoenixAgentHost {
 
   async status(): Promise<PhoenixStatus> {
     await this.connection()
+    // Accounts can change between openings, so availability reads them again.
+    this.providers = undefined
     const agents = await this.usableAgents()
     return {
       enabled: true,

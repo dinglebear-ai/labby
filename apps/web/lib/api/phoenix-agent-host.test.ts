@@ -173,3 +173,13 @@ test('the agent host counts as available only for agents the caller has an accou
   const codexOnly = new PhoenixAgentHost(async () => host.client, async () => ['codex'])
   assert.equal((await codexOnly.status()).available, false)
 })
+
+test('the context report from the host feeds the context meter', async () => {
+  const { phoenixContextWindow, phoenixTotalTokens } = await import('../../components/console/phoenix-event-timeline.tsx')
+  const view = projectAgentHostChat({
+    resource: 'ahp-chat:/c1',
+    turns: [{ id: 't5', startedAt, state: 'complete', message: { text: 'go' }, usage: { _meta: { context: { used: 42000, size: 200000 } } }, responseParts: [] }],
+  })
+  assert.equal(phoenixTotalTokens(view.events), 42000)
+  assert.equal(phoenixContextWindow(view.events), 200000)
+})

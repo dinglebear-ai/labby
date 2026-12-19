@@ -68,7 +68,8 @@ export function PhoenixAvailability() {
   const scrollRef = useRef<HTMLDivElement>(null)
   const closeAfterTurnRef = useRef<string | undefined>(undefined)
   const sessionIdRef = useRef<string | undefined>(undefined)
-  const pendingSendRef = useRef(false)
+  // The session whose turn this page is sending, so another thread's poll never ends it.
+  const pendingSendRef = useRef<string | undefined>(undefined)
   const requestGenerationRef = useRef(0)
   const diagnosticsRequestRef = useRef<{ epoch: number } | undefined>(undefined)
 
@@ -181,7 +182,7 @@ export function PhoenixAvailability() {
         const current = await api.read(sessionId, controller.signal)
         if (!controller.signal.aborted) {
           showSession(current)
-          if (current.running === false && !pendingSendRef.current) setSending(false)
+          if (current.running === false && pendingSendRef.current !== sessionId) setSending(false)
         }
       } catch {
         // The pending turn request owns terminal errors; polling only streams progress.
@@ -206,7 +207,7 @@ export function PhoenixAvailability() {
     setInput('')
     setAttachments([])
     setMessages((current) => [...current, { role: 'user', text: displayText }])
-    pendingSendRef.current = true
+    let sentOn: string | undefined
     try {
       let activeSessionId = forceNewThread || newThreadOnSend ? undefined : sessionId
       if (!activeSessionId) {
@@ -216,6 +217,8 @@ export function PhoenixAvailability() {
         setSessionId(activeSessionId)
         setThreadHistory((current) => current.some((thread) => thread.session_id === started.session_id) ? current : [{ session_id: started.session_id, title: displayText.slice(0, 54), preview: displayText, model: model || null, effort: effort || null, message_count: 1, turn_status: 'in_progress' }, ...current])
       }
+      sentOn = activeSessionId
+      pendingSendRef.current = activeSessionId
       const updated = await api.send(activeSessionId, text, outgoingAttachments)
       if (requestGeneration !== requestGenerationRef.current) return
       setNewThreadOnSend(false)
@@ -227,7 +230,7 @@ export function PhoenixAvailability() {
       setMessages((current) => current.filter((message, index) => index !== current.length - 1 || message.role !== 'user' || message.text !== displayText))
       setError(reason instanceof Error ? reason.message : 'Phoenix could not complete the turn')
     } finally {
-      pendingSendRef.current = false
+      if (pendingSendRef.current === sentOn) pendingSendRef.current = undefined
       if (requestGeneration === requestGenerationRef.current) {
         setSending(false)
         const closing = closeAfterTurnRef.current
