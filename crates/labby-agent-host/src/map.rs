@@ -262,7 +262,13 @@ impl AcpMapper {
         tokio::spawn(async move {
             match provider.request(&session, method, params).await {
                 Ok(result) => tag["result"] = result,
-                Err(error) => tag["error"] = json!(error.to_string()),
+                Err(error) => {
+                    // An exit is the host's to report, as a resumable error.
+                    if matches!(error, crate::AgentHostError::ProviderExited(_)) {
+                        tag["exited"] = json!(true);
+                    }
+                    tag["error"] = json!(error.to_string());
+                }
             }
             let answer = ProviderEvent::Notification {
                 session_id: session,
@@ -287,6 +293,9 @@ impl AcpMapper {
         let Some(turn_id) = text(params, "turnId") else {
             return;
         };
+        if params.get("exited").is_some() {
+            return;
+        }
         let result = field(params, "result");
         let error = text(params, "error");
         let chat = self.chat_of(dispatcher, session);
@@ -577,6 +586,7 @@ impl AcpMapper {
         answers: Option<Map<String, Value>>,
     ) {
         let drafts = draft_answers(context.dispatcher.chat_state(chat).as_ref(), request_id);
+        let mut flushed = Vec::new();
         let decided = self.with(context.session, |live| {
             let (key, form) = live
                 .forms
@@ -585,7 +595,7 @@ impl AcpMapper {
             let key = key.clone();
             let action = elicitation::action_of(response);
             if action != "accept" {
-                live.mapper().note_form(false);
+                flushed = live.mapper().note_form(false);
                 let form = live.forms.remove(&key)?;
                 return Some(Ok((form.request_id, json!({"action": action}))));
             }
@@ -593,7 +603,7 @@ impl AcpMapper {
             merged.extend(answers.unwrap_or_default());
             let problem = match elicitation::content_from(&form.plan.fields, &merged) {
                 Folded::Content(content) => {
-                    live.mapper().note_form(false);
+                    flushed = live.mapper().note_form(false);
                     let form = live.forms.remove(&key)?;
                     return Some(Ok((
                         form.request_id,
@@ -624,6 +634,7 @@ impl AcpMapper {
                         "form answer not delivered"
                     );
                 }
+                self.publish(context.dispatcher, context.session, flushed);
             }
             Some(Err(request)) => self.publish(
                 context.dispatcher,
@@ -650,10 +661,12 @@ impl AcpMapper {
             {
                 return None;
             }
-            live.mapper().note_confirmed(tool_call_id);
-            live.parked.remove(tool_call_id)
+            let flushed = live.mapper().note_confirmed(tool_call_id);
+            live.parked
+                .remove(tool_call_id)
+                .map(|parked| (parked, flushed))
         });
-        let Some(parked) = parked else {
+        let Some((parked, flushed)) = parked else {
             return;
         };
         let answer = prompt::choose_option(&parked.options, approved, selected).map_or_else(
@@ -671,6 +684,7 @@ impl AcpMapper {
                 "permission answer not delivered"
             );
         }
+        self.publish(context.dispatcher, context.session, flushed);
     }
 }
 
@@ -783,9 +797,22 @@ where
             StateAction::ChatTurnCancelled(cancelled) => {
                 let actions = self.with(context.session, |live| {
                     live.drop_turn(&cancelled.turn_id);
-                    let actions = live.mapper().end_local(&cancelled.turn_id, now_ms());
-                    live.cancelled = Some(cancelled.turn_id.clone());
-                    actions
+                    if live
+                        .deferred
+                        .as_ref()
+                        .is_some_and(|deferred| deferred.turn_id == cancelled.turn_id)
+                    {
+                        // Its prompt was never sent.
+                        live.deferred = None;
+                        return Vec::new();
+                    }
+                    if live.mapper().active_turn_id() != Some(cancelled.turn_id.as_str()) {
+                        return Vec::new();
+                    }
+                    // A steer split leaves the agent on the prompt it started
+                    // first, whose answer carries that turn's id.
+                    live.cancelled = live.mapper().active_origin_id().map(str::to_owned);
+                    live.mapper().end_local(&cancelled.turn_id, now_ms())
                 });
                 self.publish(context.dispatcher, context.session, actions);
                 if let Err(error) = context
@@ -849,14 +876,17 @@ where
                 _ => {
                     if method == REQUEST_SETTLED_METHOD {
                         let settled = field(&params, "requestId").clone();
-                        self.with(session, |live| {
+                        let flushed = self.with(session, |live| {
                             live.parked.retain(|_, parked| parked.request_id != settled);
                             let before = live.forms.len();
                             live.forms.retain(|_, form| form.request_id != settled);
+                            let mut flushed = Vec::new();
                             for _ in live.forms.len()..before {
-                                live.mapper().note_form(false);
+                                flushed.extend(live.mapper().note_form(false));
                             }
+                            flushed
                         });
+                        self.publish(dispatcher, session, flushed);
                     }
                     pass_through(
                         dispatcher,

@@ -258,11 +258,25 @@ impl ChatMapper {
 
     /// A form of the open turn was asked (`true`) or answered (`false`); a
     /// steer split waits while one is open.
-    pub(super) fn note_form(&mut self, open: bool) {
+    /// Answering the last one lets a held steer split run; its actions are
+    /// returned.
+    pub(super) fn note_form(&mut self, open: bool) -> Vec<Value> {
         if open {
             self.open_forms += 1;
-        } else {
-            self.open_forms = self.open_forms.saturating_sub(1);
+            return Vec::new();
+        }
+        self.open_forms = self.open_forms.saturating_sub(1);
+        self.flush_steer(now_ms())
+    }
+
+    /// Run a held steer split once nothing it would strand is open.
+    fn flush_steer(&mut self, at: i64) -> Vec<Value> {
+        if self.awaiting_answer() {
+            return Vec::new();
+        }
+        match self.deferred_steer.take() {
+            Some(deferred) => self.split(deferred, at),
+            None => Vec::new(),
         }
     }
 
@@ -291,6 +305,13 @@ impl ChatMapper {
     /// replay or when a prompt answers.
     pub(super) fn close_active(&mut self, stop: &str, at: i64, error: Option<&str>) -> Vec<Value> {
         let mut actions = self.open_pending_user();
+        // A steer the agent took while an answer was open still splits the
+        // turn, so its message shows before the turn ends.
+        if let Some(deferred) = self.deferred_steer.take()
+            && self.turn.is_some()
+        {
+            actions.extend(self.split(deferred, at));
+        }
         if self.turn.is_some() {
             actions.extend(self.end(stop, at, error));
         }
@@ -298,8 +319,9 @@ impl ChatMapper {
     }
 
     /// The confirmation was answered, so later content updates may flow into
-    /// the call again.
-    pub(super) fn note_confirmed(&mut self, tool_call_id: &str) {
+    /// the call again, and a held steer split may run; its actions are
+    /// returned.
+    pub(super) fn note_confirmed(&mut self, tool_call_id: &str) -> Vec<Value> {
         if let Some(call) = self
             .turn
             .as_mut()
@@ -307,6 +329,7 @@ impl ChatMapper {
         {
             call.readied = true;
         }
+        self.flush_steer(now_ms())
     }
 
     /// Puts the call in pending confirmation with the offered options,
@@ -368,16 +391,26 @@ impl ChatMapper {
         message: &Value,
         pending_id: Option<&str>,
     ) -> Vec<Value> {
+        let deferred = DeferredSteer {
+            turn_id: turn_id.to_owned(),
+            message: message.clone(),
+            pending_id: pending_id.map(str::to_owned),
+        };
         // Ending the turn now would strand a confirmation in it, so the split
         // waits for the answer.
         if self.awaiting_answer() {
-            self.deferred_steer = Some(DeferredSteer {
-                turn_id: turn_id.to_owned(),
-                message: message.clone(),
-                pending_id: pending_id.map(str::to_owned),
-            });
+            self.deferred_steer = Some(deferred);
             return Vec::new();
         }
+        self.split(deferred, at)
+    }
+
+    fn split(&mut self, deferred: DeferredSteer, at: i64) -> Vec<Value> {
+        let DeferredSteer {
+            turn_id,
+            message,
+            pending_id,
+        } = deferred;
         let origin = self
             .turn
             .as_ref()
@@ -393,7 +426,7 @@ impl ChatMapper {
         } else {
             Vec::new()
         };
-        actions.extend(self.start(turn_id, at, message, pending_id));
+        actions.extend(self.start(&turn_id, at, &message, pending_id.as_deref()));
         if origin.is_some() {
             if let Some(turn) = self.turn.as_mut() {
                 turn.origin = origin;
@@ -422,18 +455,16 @@ impl ChatMapper {
         queued: Option<&str>,
     ) -> Vec<Value> {
         self.silenced = false;
+        // A replayed exchange ends where the next one begins; live, a new
+        // turn replaces one the agent never finished.
+        let stop = if self.replay { "end_turn" } else { "cancelled" };
         let mut actions = if self.turn.is_some() {
-            self.end("cancelled", started_ms, None)
+            self.end(stop, started_ms, None)
         } else {
             Vec::new()
         };
         if let Some(deferred) = self.deferred_steer.take() {
-            actions.extend(self.steer(
-                &deferred.turn_id,
-                started_ms,
-                &deferred.message,
-                deferred.pending_id.as_deref(),
-            ));
+            actions.extend(self.split(deferred, started_ms));
         }
         self.turn = Some(TurnContext::open(id.to_owned(), started_ms));
         actions.push(turn_started(id, started_ms, message, queued));

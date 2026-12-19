@@ -699,10 +699,87 @@ async fn an_open_form_holds_a_steer_split_until_it_is_answered() {
     .await;
     f.eventually(|f| !f.adapter.calls("respond").is_empty())
         .await;
-    f.update(text_chunk("agent_message_chunk", "thanks")).await;
+    // The answer itself lets the held split run.
+    f.eventually(|f| {
+        f.chat_state()
+            .turns
+            .first()
+            .is_some_and(|turn| turn.id == "t1")
+    })
+    .await;
+    assert_eq!(f.chat_state().active_turn.unwrap().message.text, "hurry");
+}
+
+#[tokio::test]
+async fn a_held_steer_still_splits_when_the_prompt_ends_first() {
+    let mut f = Fixture::new().await;
+    f.adapter
+        .answer("_session/steering", json!({"outcome": "injected"}));
+    f.adapter.hold_prompts();
+    f.start_turn("t1").await;
+    f.ask(
+        4,
+        "elicitation/create",
+        json!({
+            "mode": "form", "message": "Name?",
+            "requestedSchema": {"type": "object", "properties": {"name": {"type": "string"}}},
+        }),
+    )
+    .await;
+    f.dispatch(pending("steering", "p1", "hurry")).await;
+    f.feed_answer(STEER_RESULT_METHOD).await;
+    f.adapter.release_prompt();
+    f.feed_answer(PROMPT_RESULT_METHOD).await;
     let chat = f.chat_state();
-    assert_eq!(chat.turns[0].id, "t1");
-    assert_eq!(chat.active_turn.unwrap().message.text, "hurry");
+    assert!(chat.active_turn.is_none());
+    assert_eq!(chat.turns.len(), 2);
+    assert_eq!(chat.turns[1].message.text, "hurry");
+}
+
+#[tokio::test]
+async fn cancelling_a_steered_turn_waits_for_the_original_prompt() {
+    let mut f = Fixture::new().await;
+    f.adapter
+        .answer("_session/steering", json!({"outcome": "injected"}));
+    f.adapter
+        .answer("session/prompt", json!({"stopReason": "cancelled"}));
+    f.adapter.hold_prompts();
+    f.start_turn("t1").await;
+    f.dispatch(pending("steering", "p1", "stop at 3")).await;
+    f.feed_answer(STEER_RESULT_METHOD).await;
+    let steered = f.chat_state().active_turn.unwrap().id;
+    f.dispatch(json!({"type": "chat/turnCancelled", "turnId": steered, "duration": 1}))
+        .await;
+    f.eventually(|f| !f.adapter.calls("session/cancel").is_empty())
+        .await;
+    f.dispatch(json!({
+        "type": "chat/turnStarted", "turnId": "t3", "startedAt": "2026-12-19T00:00:02Z",
+        "message": {"text": "next", "origin": {"kind": "user"}},
+    }))
+    .await;
+    f.eventually(|f| {
+        f.chat_state()
+            .active_turn
+            .is_some_and(|turn| turn.id == "t3")
+    })
+    .await;
+    f.adapter.release_prompt();
+    // The original prompt's answer carries t1 and frees the waiting turn.
+    f.feed_answer(PROMPT_RESULT_METHOD).await;
+    f.eventually(|f| f.adapter.calls("session/prompt").len() == 2)
+        .await;
+}
+
+#[tokio::test]
+async fn a_prompt_cut_by_an_exit_is_left_to_the_host() {
+    let mut f = Fixture::new().await;
+    f.start_turn("t1").await;
+    f.notify(
+        PROMPT_RESULT_METHOD,
+        json!({"turnId": "t1", "error": "adapter exited", "exited": true}),
+    )
+    .await;
+    assert_eq!(f.chat_state().active_turn.unwrap().id, "t1");
 }
 
 #[tokio::test]
@@ -782,6 +859,7 @@ async fn a_load_replay_becomes_the_chats_past_turns() {
     let chat = f.chat_state();
     assert_eq!(chat.turns.len(), 2);
     assert_eq!(chat.turns[0].message.text, "first question");
+    assert_eq!(chat.turns[0].state, TurnState::Complete);
     assert_eq!(chat.turns[1].message.text, "second");
     assert_eq!(tool_states(&chat.turns[0].response_parts).len(), 1);
     let parts = serde_json::to_value(&chat.turns[1].response_parts).unwrap();
