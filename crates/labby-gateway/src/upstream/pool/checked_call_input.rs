@@ -33,7 +33,7 @@ use super::tools_call::{
 /// Rounds one Code Mode call may drive. Matches rmcp's client default.
 pub(crate) const MAX_CODE_MODE_INPUT_ROUNDS: usize = rmcp::model::DEFAULT_MRTR_MAX_ROUNDS;
 /// Backoff for a state-only round (no requests, only `requestState`).
-const STATE_ONLY_BACKOFF: [Duration; 4] = [
+pub(crate) const STATE_ONLY_BACKOFF: [Duration; 4] = [
     Duration::from_millis(50),
     Duration::from_millis(100),
     Duration::from_millis(200),
@@ -104,7 +104,7 @@ fn request_options(meta: Option<&RequestMetaObject>) -> PeerRequestOptions {
 
 /// Namespace upstream input keys so keys stay unique for the whole run (MCP
 /// task input keys may never be reused) and parallel calls cannot collide.
-fn namespaced_requests(
+pub(crate) fn namespaced_requests(
     key_prefix: &str,
     round: usize,
     requests: &InputRequests,
@@ -123,7 +123,7 @@ fn namespaced_requests(
     Ok((forwarded, keys))
 }
 
-fn restore_keys(
+pub(crate) fn restore_keys(
     keys: &[(String, String)],
     mut answers: serde_json::Map<String, Value>,
 ) -> InputResponses {

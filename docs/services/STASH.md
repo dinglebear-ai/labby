@@ -1,7 +1,7 @@
 ---
 title: "File Stash"
 created: "2026-09-05"
-updated: "2026-09-30"
+updated: "2026-12-19"
 ---
 
 # File Stash
@@ -104,9 +104,11 @@ conversation. It returns file metadata and the stable MCP resource URI. Document
 are private in the caller's Personal Stash by default; an explicit Team selector
 or grant uses the same existing Stash authorization rules.
 
-The native `stash` MCP tool remains available to authenticated callers when
-CodeMode is enabled. Call it directly so Stash receives the caller's identity;
-Stash is excluded from context-free CodeMode synthetic peers.
+When CodeMode is enabled, Stash is the CodeMode `labby::stash` tool for
+callers with a verified identity on a native transport. Each call runs with the
+original request's context, so Stash receives the caller's identity; direct
+calls to the native `stash` tool keep working. Stash is excluded from the
+context-free `__in_process__` synthetic peers.
 
 ```json
 {

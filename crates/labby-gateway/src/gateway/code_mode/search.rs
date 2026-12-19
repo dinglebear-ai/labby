@@ -167,6 +167,10 @@ pub(crate) async fn build_tools_render(
     let metadata_entries = manager
         .code_mode_metadata_entries(caller, surface, scope)
         .await;
+    // Labby's own services join under the native namespace with this request's
+    // own authority; the synthetic in-process peers stay discovery-only.
+    let mut raw_tools = raw_tools;
+    raw_tools.extend(manager.code_mode_native_tools(scope, surface).await);
     let accessible = filter_in_process_for_access(manager, raw_tools, caller);
     let (tools, withheld) = partition_tools_for_access(accessible, scope);
     let mut render = catalog_from_tools_with_generation(

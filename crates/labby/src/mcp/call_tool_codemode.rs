@@ -538,11 +538,21 @@ impl LabMcpServer {
             },
             None => caller,
         };
+        // Labby's own services join this run under the `labby` namespace with
+        // this request's own authority, under the same predicate that takes
+        // their routers off `tools/list`.
+        let native_request = self
+            .peer_contract_for_request(context)
+            .code_mode_native_reachable()
+            .then(|| crate::mcp::codemode_native::register_native_request(self, context));
+        let capability_filter = capability_filter
+            .with_request_native_context(native_request.as_ref().map(|guard| guard.token()));
 
         (
             caller,
             capability_filter,
             (
+                native_request,
                 personal_authority,
                 #[cfg(feature = "skills")]
                 code_mode_skill_context_guard,

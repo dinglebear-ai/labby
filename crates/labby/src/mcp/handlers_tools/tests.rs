@@ -2124,13 +2124,25 @@ async fn mcp_app_individual_disable_only_changes_selected_surface() {
             "{visible} should stay visible"
         );
     }
-    let logs = tools
-        .tools
+    // Without its app UI, the server_logs text service moves into the Code
+    // Mode labby namespace, where it never carries app metadata.
+    assert!(
+        !tools
+            .tools
+            .iter()
+            .any(|tool| tool.name.as_ref() == SERVER_LOGS_TOOL_NAME),
+        "server_logs leaves tools/list once its app UI is hidden"
+    );
+    let native = running
+        .service()
+        .code_mode_native_tool_descriptors(&scoped_context(peer.clone(), &["lab:admin"]))
+        .await;
+    let logs = native
         .iter()
         .find(|tool| tool.name.as_ref() == SERVER_LOGS_TOOL_NAME)
-        .expect("server_logs text service remains available");
+        .expect("server_logs text service remains available through Code Mode");
     assert!(
-        logs.meta.as_ref().is_some_and(|meta| meta
+        logs.meta.as_ref().is_none_or(|meta| meta
             .0
             .get("ui")
             .and_then(|ui| ui.get("resourceUri"))
@@ -2354,13 +2366,25 @@ async fn mcp_app_bulk_disable_hides_managed_apps_but_keeps_manager() {
         serde_json::json!(["model", "app"])
     );
     assert_eq!(manager_meta.0["openai/widgetAccessible"], true);
-    let logs = tools
-        .tools
+    // Without its app UI, the server_logs text service moves into the Code
+    // Mode labby namespace, where it never carries app metadata.
+    assert!(
+        !tools
+            .tools
+            .iter()
+            .any(|tool| tool.name.as_ref() == SERVER_LOGS_TOOL_NAME),
+        "server_logs leaves tools/list once its app UI is hidden"
+    );
+    let native = running
+        .service()
+        .code_mode_native_tool_descriptors(&scoped_context(peer.clone(), &["lab:admin"]))
+        .await;
+    let logs = native
         .iter()
         .find(|tool| tool.name.as_ref() == SERVER_LOGS_TOOL_NAME)
-        .expect("server_logs text service remains available");
+        .expect("server_logs text service remains available through Code Mode");
     assert!(
-        logs.meta.as_ref().is_some_and(|meta| meta
+        logs.meta.as_ref().is_none_or(|meta| meta
             .0
             .get("ui")
             .and_then(|ui| ui.get("resourceUri"))
@@ -2612,8 +2636,16 @@ async fn code_mode_snippets_router_preserves_cli_discovery_and_contract() {
         "wire discovery and notification descriptors must agree"
     );
     assert!(
-        result.tools.iter().any(|tool| tool.name == "snippets"),
-        "snippet management must stay discoverable while Code Mode hides raw tools"
+        !result.tools.iter().any(|tool| tool.name == "snippets"),
+        "snippet management moves into the Code Mode labby namespace"
+    );
+    let native = running
+        .service()
+        .code_mode_native_tool_descriptors(&context)
+        .await;
+    assert!(
+        native.iter().any(|tool| tool.name == "snippets"),
+        "snippet management must stay discoverable through Code Mode"
     );
 
     let mut request = CallToolRequestParams::new("snippets");
@@ -2623,10 +2655,30 @@ async fn code_mode_snippets_router_preserves_cli_discovery_and_contract() {
             .unwrap()
             .clone(),
     );
-    let response = Box::pin(running.service().call_tool_impl(request, context))
-        .await
-        .unwrap();
+    // A client that still calls the router directly keeps working.
+    let direct = Box::pin(
+        running
+            .service()
+            .call_tool_impl(request.clone(), context.clone()),
+    )
+    .await
+    .unwrap();
+    assert!(!direct.is_error.unwrap_or(false), "{direct:?}");
+    let guard = crate::mcp::codemode_native::register_native_request(running.service(), &context);
+    let response = Box::pin(
+        labby_gateway::gateway::code_mode::native::CodeModeNativeProvider::call(
+            &crate::mcp::codemode_native::CanonicalNativeProvider,
+            guard.token(),
+            request,
+        ),
+    )
+    .await
+    .unwrap();
+    let CallToolResponse::Complete(response) = response else {
+        panic!("snippets help must complete");
+    };
     assert!(!response.is_error.unwrap_or(false), "{response:?}");
+    assert_eq!(response.structured_content, direct.structured_content);
     let catalog = &response.structured_content.as_ref().unwrap()["data"]["actions"];
     for action in [
         "snippets.list",
@@ -2647,6 +2699,98 @@ async fn code_mode_snippets_router_preserves_cli_discovery_and_contract() {
             "missing CLI operation {action}: {catalog}"
         );
     }
+}
+
+#[tokio::test]
+async fn code_mode_labby_namespace_replaces_native_routers_only_where_it_is_reachable() {
+    let server = test_server(
+        crate::registry::build_default_registry(),
+        Some(code_mode_manager(true).await),
+        crate::mcp::route_scope::McpRouteScope::Root,
+    );
+    let (transport, _client_transport) = tokio::io::duplex(256 * 1024);
+    let running = rmcp::service::serve_directly::<rmcp::RoleServer, _, _, std::io::Error, _>(
+        server, transport, None,
+    );
+    let names = |tools: &[Tool]| {
+        tools
+            .iter()
+            .map(|tool| tool.name.to_string())
+            .collect::<std::collections::BTreeSet<_>>()
+    };
+
+    // An execute caller reaches every native router through Code Mode.
+    let admin = scoped_context(running.peer().clone(), &["lab:admin"]);
+    let listed = names(
+        &running
+            .service()
+            .list_tools_impl(None, admin.clone())
+            .await
+            .unwrap()
+            .tools,
+    );
+    let native = names(
+        &running
+            .service()
+            .code_mode_native_tool_descriptors(&admin)
+            .await,
+    );
+    for service in ["gateway", "snippets"] {
+        assert!(
+            !listed.contains(service),
+            "{service} left tools/list: {listed:?}"
+        );
+        assert!(
+            native.contains(service),
+            "{service} is in the labby namespace: {native:?}"
+        );
+    }
+    assert!(listed.contains("codemode"), "{listed:?}");
+    assert!(
+        listed.contains("mcp_app"),
+        "MCP App callbacks stay top-level: {listed:?}"
+    );
+    assert!(
+        !native.contains("artifacts"),
+        "the Skill Library keeps its own surface: {native:?}"
+    );
+
+    // A read-only caller cannot reach the namespace, so it keeps the routers
+    // it could call before and no native context is offered.
+    let reader = scoped_context(running.peer().clone(), &["lab:read"]);
+    let reader_native = running
+        .service()
+        .code_mode_native_tool_descriptors(&reader)
+        .await;
+    assert_eq!(reader_native.len(), 0, "{reader_native:?}");
+    let listed = names(
+        &running
+            .service()
+            .list_tools_impl(None, reader)
+            .await
+            .unwrap()
+            .tools,
+    );
+    for service in ["gateway", "snippets"] {
+        assert!(
+            listed.contains(service),
+            "{service} stays for lab:read: {listed:?}"
+        );
+    }
+
+    // A token outlives nothing: once the run's guard drops, the request is gone.
+    let guard = crate::mcp::codemode_native::register_native_request(running.service(), &admin);
+    let token = guard.token().to_owned();
+    drop(guard);
+    let error = Box::pin(
+        labby_gateway::gateway::code_mode::native::CodeModeNativeProvider::tools(
+            &crate::mcp::codemode_native::CanonicalNativeProvider,
+            &token,
+        ),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(error.kind(), "forbidden");
 }
 
 #[tokio::test]
@@ -6094,7 +6238,7 @@ async fn call_tool_allows_direct_mcp_app_ui_tool_in_code_mode() {
 }
 
 #[tokio::test]
-async fn code_mode_tools_list_keeps_gateway_control_plane_visible() {
+async fn code_mode_tools_list_moves_gateway_control_plane_into_code_mode() {
     let mut registry = completion_test_registry();
     registry.register(RegisteredService {
         name: "gateway",
@@ -6131,10 +6275,12 @@ async fn code_mode_tools_list_keeps_gateway_control_plane_visible() {
         CODE_MODE_TOOL_NAME,
         CODE_MODE_UI_TOOL_NAME,
         MCP_APP_TOOL_NAME,
-        "gateway",
     ] {
         assert!(names.contains(name), "Code Mode must advertise {name}");
     }
+    // The gateway control plane is reached through the Code Mode labby
+    // namespace instead of its own top-level router.
+    assert!(!names.contains("gateway"), "{names:?}");
     assert!(
         !names.contains("code"),
         "code must not appear in Code Mode mode"

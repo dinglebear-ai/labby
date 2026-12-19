@@ -1997,11 +1997,11 @@ impl LabMcpServer {
         #[cfg(feature = "gateway")]
         if raw_tool_visibility.hides_raw_tools()
             && !(svc.is_some()
-                && crate::mcp::peer_contract::native_router_visible(
+                && (crate::mcp::peer_contract::native_router_callable(
                     raw_tool_visibility,
                     &service,
                     self.native_stash_caller(&context),
-                ))
+                ) || crate::mcp::codemode_native::is_native_code_mode_dispatch(&context)))
         {
             let widget_callback = if svc.is_none() {
                 match self.resolve_widget_callback_gate(&service, &context).await {

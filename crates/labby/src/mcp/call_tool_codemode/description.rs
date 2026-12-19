@@ -168,7 +168,7 @@ before retrying.";
 
 const TAIL_RULES: &str = "\
 - No `fetch`, `fs`, `require`, or Node APIs; all I/O goes through tools. Labby's own \
-services (e.g. `gateway`) are separate MCP tools, not callable here.
+services are the `labby` upstream: `labby::gateway` takes `{ action, params }`.
 - Optional inputs `upstreams` and `tools` narrow the run; upstream names ignore case and `-`/`_`/`.`.";
 
 fn globals_line(variant: CodeModeDescriptionVariant) -> &'static str {
