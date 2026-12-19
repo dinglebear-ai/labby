@@ -585,9 +585,10 @@ async fn message_session_over_real_http_and_https() {
     let unsubscribe = json!({
         "name":EVENT_NAME,"arguments":args,"delivery":{"mode":"webhook","url":callback}
     });
+    // 2026-07-28 results carry `resultType`; an unsubscribe has no other fields.
     assert_eq!(
         rpc("events/unsubscribe", Some(FIRST), unsubscribe.clone()).await["result"],
-        json!({})
+        json!({"resultType": "complete"})
     );
     let body = "The detailed diagnostic body stays in Labby. ".repeat(100);
     let sent = result(
@@ -624,7 +625,7 @@ async fn message_session_over_real_http_and_https() {
     assert_eq!(ack["acknowledged"], json!([sent["message_id"]]));
     assert_eq!(
         rpc("events/unsubscribe", Some(SECOND), unsubscribe).await["result"],
-        json!({})
+        json!({"resultType": "complete"})
     );
     drop(stop_guard);
     tokio::time::timeout(Duration::from_secs(3), worker)
