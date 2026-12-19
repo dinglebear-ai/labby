@@ -467,8 +467,17 @@ impl UpstreamPool {
                 }
             }
 
+            // After a 429, opening another session is one more request against
+            // the same limit: refuse until the hold ends, sending nothing.
+            if let Some(wait) = self.rate_limit_holds.remaining(&config.name, subject) {
+                anyhow::bail!(super::rate_limit::held_message(&config.name, wait));
+            }
+            // Read before connecting: a 429 from an endpoint that a reconcile
+            // replaced meanwhile must not hold the replacement.
+            let hold_epoch = self.rate_limit_holds.epoch(&config.name);
+
             // Open a new connection, reusing the pool-level shared HTTP client.
-            let (conn, tools) = connect_upstream_with_client(
+            let connected = connect_upstream_with_client(
                 config,
                 Some(subject),
                 self.oauth_client_cache.as_ref(),
@@ -480,7 +489,21 @@ impl UpstreamPool {
                     request_timeout: self.request_timeout,
                 },
             )
-            .await?;
+            .await;
+            let (conn, tools) = match connected {
+                Ok(connected) => connected,
+                Err(error) => {
+                    self.hold_after_connect_rate_limit(
+                        config,
+                        subject,
+                        &error.to_string(),
+                        hold_epoch,
+                    );
+                    return Err(error);
+                }
+            };
+            self.rate_limit_holds
+                .clear_if_current(&config.name, subject, hold_epoch);
 
             let peer = conn.peer.clone();
             let tools: Arc<[rmcp::model::Tool]> = tools.into();

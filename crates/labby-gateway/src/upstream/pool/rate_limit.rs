@@ -1,0 +1,284 @@
+//! Connect holds after an upstream answers HTTP 429.
+//!
+//! A rate limit is the upstream saying "slow down", not a broken peer. Without
+//! a hold, every caller that finds no live connection opens a new one, and each
+//! new `initialize`/`discover` is another request against the same limit, so a
+//! burst of Code Mode runs keeps the upstream limited and every run fails at
+//! catalog refresh. A hold makes those callers fail at once, with the wait, and
+//! sends nothing until it ends.
+
+use std::collections::HashMap;
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+
+/// First wait after a 429 that names none.
+const FIRST_HOLD: Duration = Duration::from_secs(15);
+/// Longest wait this gateway picks itself (doubling from `FIRST_HOLD`).
+const LONGEST_HOLD: Duration = Duration::from_mins(5);
+/// Longest wait an upstream's own `Retry-After` may set.
+const LONGEST_NAMED_HOLD: Duration = Duration::from_mins(15);
+/// Most `(upstream, subject)` holds kept at once; expired ones go first.
+const MOST_HOLDS: usize = 1024;
+
+/// Whether ERROR text is an upstream rate limit: the `HTTP 429` status the
+/// HTTP transport writes. Callers only pass errors from HTTP upstreams (see
+/// `hold_after_connect_rate_limit`), so a stdio child's stderr is never read as one.
+pub(crate) fn is_rate_limited(error: &str) -> bool {
+    error.to_ascii_lowercase().contains("http 429")
+}
+
+/// The wait an upstream named in ERROR text (`retry after N s`), if any.
+pub(super) fn named_wait(error: &str) -> Option<Duration> {
+    let lower = error.to_ascii_lowercase();
+    let rest = &lower[lower.find("retry after ")? + "retry after ".len()..];
+    let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
+    digits.parse::<u64>().ok().map(Duration::from_secs)
+}
+
+/// The message a held caller gets: names the upstream, the 429 and the wait,
+/// in the `retry after N s` form callers (and `named_wait`) read.
+pub(super) fn held_message(upstream: &str, wait: Duration) -> String {
+    format!(
+        "{upstream} is rate limiting this gateway (HTTP 429 Too Many Requests); retry after {} s",
+        wait.as_secs().max(1)
+    )
+}
+
+#[derive(Clone, Copy)]
+struct Hold {
+    until: Instant,
+    strikes: u32,
+}
+
+/// Holds by `(upstream, subject)`; the shared pool uses an empty subject.
+#[derive(Default)]
+pub(super) struct RateLimitHolds {
+    holds: Mutex<HashMap<(String, String), Hold>>,
+    /// Bumped each time an upstream's holds are cleared for a changed or
+    /// removed definition. A call reads it before it sends its request and
+    /// records its 429 only if it is unchanged, so a late 429 from a replaced
+    /// connection can't hold the replacement. Locked before `holds`.
+    epochs: Mutex<HashMap<String, u64>>,
+}
+
+impl RateLimitHolds {
+    /// The time left on KEY's hold, or `None` when nothing holds it.
+    pub(super) fn remaining(&self, upstream: &str, subject: &str) -> Option<Duration> {
+        let holds = self
+            .holds
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let hold = holds.get(&(upstream.to_owned(), subject.to_owned()))?;
+        hold.until
+            .checked_duration_since(Instant::now())
+            .filter(|left| !left.is_zero())
+    }
+
+    /// Hold KEY after a 429 whose text is ERROR. The wait is the one the
+    /// upstream named, else `FIRST_HOLD` doubling per 429 in a row.
+    pub(super) fn record(&self, upstream: &str, subject: &str, error: &str) -> Duration {
+        let mut holds = self
+            .holds
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let now = Instant::now();
+        let key = (upstream.to_owned(), subject.to_owned());
+        let strikes = holds.get(&key).map_or(0, |hold| hold.strikes);
+        let wait = named_wait(error).map_or_else(
+            || {
+                FIRST_HOLD
+                    .saturating_mul(1_u32 << strikes.min(16))
+                    .min(LONGEST_HOLD)
+            },
+            |named| named.min(LONGEST_NAMED_HOLD),
+        );
+        if holds.len() >= MOST_HOLDS && !holds.contains_key(&key) {
+            holds.retain(|_, hold| hold.until > now);
+            if holds.len() >= MOST_HOLDS
+                && let Some(oldest) = holds
+                    .iter()
+                    .min_by_key(|(_, hold)| hold.until)
+                    .map(|(key, _)| key.clone())
+            {
+                holds.remove(&oldest);
+            }
+        }
+        holds.insert(
+            key,
+            Hold {
+                until: now + wait,
+                strikes: strikes.saturating_add(1),
+            },
+        );
+        wait
+    }
+
+    /// UPSTREAM's current clear epoch; see `record_if_current`.
+    pub(super) fn epoch(&self, upstream: &str) -> u64 {
+        self.epochs
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .get(upstream)
+            .copied()
+            .unwrap_or(0)
+    }
+
+    /// `record`, unless UPSTREAM's holds were cleared since EPOCH was read:
+    /// the 429 then came from a connection that has been replaced.
+    pub(super) fn record_if_current(
+        &self,
+        upstream: &str,
+        subject: &str,
+        error: &str,
+        epoch: u64,
+    ) -> Option<Duration> {
+        let epochs = self
+            .epochs
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if epochs.get(upstream).copied().unwrap_or(0) != epoch {
+            return None;
+        }
+        let wait = self.record(upstream, subject, error);
+        drop(epochs);
+        Some(wait)
+    }
+
+    /// `clear`, for a connect that read EPOCH before it started, unless
+    /// UPSTREAM was replaced meanwhile: the hold then belongs to the
+    /// replacement's own attempts and stays.
+    pub(super) fn clear_if_current(&self, upstream: &str, subject: &str, epoch: u64) {
+        let epochs = self
+            .epochs
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if epochs.get(upstream).copied().unwrap_or(0) == epoch {
+            self.clear(upstream, subject);
+        }
+        drop(epochs);
+    }
+
+    /// A connect for KEY succeeded: forget its hold and its strikes.
+    pub(super) fn clear(&self, upstream: &str, subject: &str) {
+        self.holds
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .remove(&(upstream.to_owned(), subject.to_owned()));
+    }
+
+    /// UPSTREAM's definition changed or went away: forget every hold on it,
+    /// for every subject. A new URL or transport starts with a clean slate.
+    pub(super) fn clear_upstream(&self, upstream: &str) {
+        let mut epochs = self
+            .epochs
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let epoch = epochs.entry(upstream.to_owned()).or_insert(0);
+        *epoch = epoch.wrapping_add(1);
+        self.holds
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .retain(|(held, _), _| held != upstream);
+    }
+
+    /// The pool is shutting down: forget every hold.
+    pub(super) fn clear_all(&self) {
+        self.holds
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clear();
+    }
+}
+
+impl super::UpstreamPool {
+    /// Whether ERROR, a failed connect or probe of CONFIG, is a 429 that
+    /// should hold connects. Only an upstream spoken to over streamable HTTP
+    /// (by URL or over a Unix socket) answers with a status: a stdio
+    /// upstream's connect error quotes its child's stderr, which may merely
+    /// mention one.
+    pub(super) fn connect_rate_limit_applies(
+        config: &labby_runtime::gateway_config::UpstreamConfig,
+        error: &str,
+    ) -> bool {
+        use labby_runtime::gateway_config::UpstreamTransport;
+        matches!(
+            config.effective_transport(),
+            Some(UpstreamTransport::Http | UpstreamTransport::UnixSocket)
+        ) && is_rate_limited(error)
+    }
+
+    /// Hold connects after a failed connect of CONFIG, when
+    /// `connect_rate_limit_applies`. EPOCH is `rate_limit_holds.epoch` read
+    /// before the connect started: if CONFIG was replaced meanwhile, the 429
+    /// came from the old endpoint and holds nothing.
+    pub(super) fn hold_after_connect_rate_limit(
+        &self,
+        config: &labby_runtime::gateway_config::UpstreamConfig,
+        subject: &str,
+        error: &str,
+        epoch: u64,
+    ) -> Option<Duration> {
+        if !Self::connect_rate_limit_applies(config, error) {
+            return None;
+        }
+        self.hold_after_call_rate_limit(&config.name, subject, error, epoch)
+    }
+
+    /// `hold_after_connect_rate_limit` for a 429 seen on OBSERVED, recorded
+    /// only while OBSERVED is still the live incarnation. The check runs under
+    /// the lock that replacement takes, so a late 429 from a replaced endpoint
+    /// never holds its replacement.
+    pub(super) async fn hold_observed_after_rate_limit(
+        &self,
+        observed: &super::incarnation::ObservedConnectionCatalogEntry,
+        config: &labby_runtime::gateway_config::UpstreamConfig,
+        error: &str,
+    ) -> Option<Duration> {
+        self.apply_to_observed_entry(observed, |_| {
+            let epoch = self.rate_limit_holds.epoch(&config.name);
+            self.hold_after_connect_rate_limit(config, "", error, epoch)
+        })
+        .await
+        .flatten()
+    }
+
+    /// When ERROR, a call's transport failure on UPSTREAM, is a 429, hold new
+    /// connects for SUBJECT (empty for the shared pool) and return the wait;
+    /// otherwise `None`. EPOCH is `rate_limit_holds.epoch(UPSTREAM)` read
+    /// before the request was sent: a 429 from a connection replaced since
+    /// then holds nothing.
+    pub(super) fn hold_after_call_rate_limit(
+        &self,
+        upstream: &str,
+        subject: &str,
+        error: &str,
+        epoch: u64,
+    ) -> Option<Duration> {
+        if !is_rate_limited(error) {
+            return None;
+        }
+        let wait = self
+            .rate_limit_holds
+            .record_if_current(upstream, subject, error, epoch)?;
+        Self::log_rate_limit_hold(upstream, subject, wait);
+        Some(wait)
+    }
+
+    fn log_rate_limit_hold(upstream: &str, subject: &str, wait: Duration) {
+        tracing::warn!(
+            surface = "dispatch",
+            service = "upstream.pool",
+            action = "upstream.rate_limit",
+            event = "held",
+            upstream = %upstream,
+            subject_scoped = !subject.is_empty(),
+            kind = "rate_limited",
+            hold_ms = wait.as_millis(),
+            "upstream answered HTTP 429; new connects held"
+        );
+    }
+}
+
+#[cfg(test)]
+#[path = "rate_limit_tests.rs"]
+mod tests;

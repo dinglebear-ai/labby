@@ -83,6 +83,8 @@ mod oauth_invalidation;
 #[cfg(test)]
 mod pooled_cancellation_tests;
 mod probe;
+mod rate_limit;
+pub(crate) use rate_limit::is_rate_limited;
 #[cfg(test)]
 mod probe_active_calls_tests;
 mod prompts_exposure;
@@ -453,6 +455,9 @@ pub struct UpstreamPool {
     /// evicted. Identity-scoped views read it so an OAuth upstream whose
     /// subject cannot connect shows why instead of an empty `last_error`.
     subject_connect_errors: Arc<RwLock<HashMap<(String, String), SubjectConnectErrorEntry>>>,
+    /// Connect holds after an upstream answered HTTP 429, by `(upstream,
+    /// subject)` (empty subject for the shared pool). See `rate_limit.rs`.
+    rate_limit_holds: Arc<rate_limit::RateLimitHolds>,
     /// Per-`(upstream, subject)` single-flight locks so concurrent first-requests
     /// for the same key do not open duplicate OAuth connections (mirrors the
     /// `lazy_connect_locks` gate used by the normal pool path).
@@ -800,6 +805,7 @@ impl UpstreamPool {
             lifecycle_tasks: TaskTracker::new(),
             subject_connections: Arc::new(RwLock::new(HashMap::new())),
             subject_connect_errors: Arc::new(RwLock::new(HashMap::new())),
+            rate_limit_holds: Arc::new(rate_limit::RateLimitHolds::default()),
             subject_connect_locks: Arc::new(RwLock::new(HashMap::new())),
             relay_connections: Arc::new(RwLock::new(HashMap::new())),
             relay_connect_locks: Arc::new(RwLock::new(HashMap::new())),

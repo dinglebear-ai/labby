@@ -305,6 +305,12 @@ impl UpstreamPool {
                 );
             }
 
+            // Held after a 429: keep whatever connection there is and send
+            // nothing until the hold ends.
+            if let Some(wait) = self.rate_limit_holds.remaining(&config.name, "") {
+                anyhow::bail!(super::rate_limit::held_message(&config.name, wait));
+            }
+
             self.ensure_lazy_upstream_entry(config).await;
             let stale_connection = self.remove_connection_binding(&config.name).await;
             if let Some(connection) = stale_connection {
@@ -317,6 +323,7 @@ impl UpstreamPool {
             let subject = config.oauth.as_ref().and(oauth_subject);
             let runtime_owner = runtime_owner.or(self.runtime_owner.as_ref());
             let discovery_timeout = upstream_discovery_timeout(config, self.request_timeout);
+            let hold_epoch = self.rate_limit_holds.epoch(&config.name);
             let connect_result = tokio::time::timeout(
                 discovery_timeout,
                 connect_upstream_with_client(
@@ -334,8 +341,13 @@ impl UpstreamPool {
             )
             .await;
             let (conn, tools) = match connect_result {
-                Ok(Ok(connected)) => connected,
+                Ok(Ok(connected)) => {
+                    self.rate_limit_holds
+                        .clear_if_current(&config.name, "", hold_epoch);
+                    connected
+                }
                 Ok(Err(error)) => {
+                    self.hold_after_connect_rate_limit(config, "", &error.to_string(), hold_epoch);
                     self.record_failure_for(
                         &config.name,
                         UpstreamCapability::Tools,
