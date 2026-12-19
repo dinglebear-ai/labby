@@ -1,0 +1,855 @@
+//! Runtime tests against a scripted adapter that speaks newline-delimited
+//! JSON-RPC like `claude-agent-acp` and `codex-acp` do. The script is POSIX
+//! shell, so these tests run on Unix only; the pure helpers run everywhere.
+
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+#[cfg(unix)]
+use std::time::Duration;
+
+#[cfg(unix)]
+use serde_json::Value;
+use serde_json::json;
+use tokio::sync::mpsc;
+
+use super::*;
+use crate::{OwnerId, SecretValue};
+
+fn launch(account: &str, env: &[(&str, &str)]) -> AccountLaunch {
+    AccountLaunch {
+        account_id: AccountId::new(account),
+        env: env
+            .iter()
+            .map(|(key, value)| ((*key).to_owned(), SecretValue::new(*value)))
+            .collect(),
+    }
+}
+
+fn start_request(session: &str, provider: ProviderKind, account: AccountLaunch) -> StartSession {
+    StartSession {
+        session_id: SessionId::new(session),
+        owner: OwnerId::new("jake"),
+        provider,
+        account,
+        cwd: PathBuf::from("/tmp"),
+        mcp_servers: vec![McpEndpoint {
+            name: "labby-session".into(),
+            url: "http://127.0.0.1:1/mcp".into(),
+            bearer: SecretValue::new("not-a-real-token"),
+        }],
+        resume: None,
+    }
+}
+
+#[test]
+fn claude_login_goes_per_session_and_codex_env_per_process() {
+    let claude = launch(
+        "c1",
+        &[
+            ("CLAUDE_CODE_OAUTH_TOKEN", "tok-a"),
+            ("CLAUDE_CONFIG_DIR", "/cfg"),
+        ],
+    );
+    let (key, session_env) = split_account(ProviderKind::Claude, &claude);
+    assert_eq!(key.account, None);
+    assert_eq!(
+        key.env,
+        vec![("CLAUDE_CONFIG_DIR".to_owned(), "/cfg".to_owned())]
+    );
+    assert_eq!(
+        session_env
+            .get("CLAUDE_CODE_OAUTH_TOKEN")
+            .map(String::as_str),
+        Some("tok-a")
+    );
+
+    let params = session_params(
+        &start_request("h", ProviderKind::Claude, claude),
+        &session_env,
+    )
+    .unwrap();
+    assert_eq!(
+        params["_meta"]["claudeCode"]["options"]["env"]["CLAUDE_CODE_OAUTH_TOKEN"],
+        "tok-a"
+    );
+    assert_eq!(params["mcpServers"][0]["type"], "http");
+    assert_eq!(
+        params["mcpServers"][0]["headers"][0]["value"],
+        "Bearer not-a-real-token"
+    );
+    assert_eq!(params["cwd"], "/tmp");
+
+    let codex = launch("x1", &[("CODEX_HOME", "/codex/x1")]);
+    let (key, session_env) = split_account(ProviderKind::Codex, &codex);
+    assert_eq!(key.account, Some(AccountId::new("x1")));
+    assert!(session_env.is_empty());
+    let params = session_params(
+        &start_request("h", ProviderKind::Codex, codex),
+        &session_env,
+    )
+    .unwrap();
+    assert!(params.get("_meta").is_none());
+}
+
+#[test]
+fn initialize_advertises_questions_and_acp_v1() {
+    let request = serde_json::to_value(initialize_request()).unwrap();
+    assert_eq!(request["protocolVersion"], 1);
+    assert!(request["clientCapabilities"]["elicitation"]["form"].is_object());
+    assert!(request["clientCapabilities"]["elicitation"]["url"].is_object());
+    assert_eq!(request["clientCapabilities"]["terminal"], false);
+    assert_eq!(request["clientInfo"]["name"], "labby-agent-host");
+}
+
+#[test]
+fn cancel_answers_follow_acp() {
+    let permission = cancelled_answer("session/request_permission").unwrap();
+    assert_eq!(permission, json!({ "outcome": { "outcome": "cancelled" } }));
+    assert_eq!(
+        cancelled_answer("elicitation/create").unwrap(),
+        json!({ "action": "cancel" })
+    );
+    assert!(cancelled_answer("fs/read_text_file").is_err());
+}
+
+#[tokio::test]
+async fn a_missing_adapter_is_a_provider_error() {
+    let (sink, _events) = mpsc::channel(4);
+    let config = ProviderConfig {
+        codex: LaunchSpec::new("labby-no-such-adapter-binary"),
+        ..ProviderConfig::default()
+    };
+    let runtime = AcpProviderRuntime::new(config, sink);
+    let started = runtime
+        .start(start_request("h1", ProviderKind::Codex, launch("x", &[])))
+        .await;
+    assert!(
+        matches!(started, Err(AgentHostError::Provider(_))),
+        "{started:?}"
+    );
+    assert!(lock(&runtime.processes).is_empty());
+    let mut relative = start_request("h2", ProviderKind::Codex, launch("x", &[]));
+    relative.cwd = PathBuf::from("work");
+    let refused = runtime.start(relative).await;
+    assert!(
+        matches!(refused, Err(AgentHostError::InvalidRequest(_))),
+        "{refused:?}"
+    );
+    let health = runtime.health();
+    let codex = health
+        .iter()
+        .find(|entry| entry.provider == ProviderKind::Codex)
+        .unwrap();
+    assert!(!codex.available());
+}
+
+/// The scripted adapter. Session ids are `s-1`, `s-2`, ...; `session/prompt`
+/// asks a question (`elicitation/create`, id 901) and ends the turn when it is
+/// answered, `cancelled` if the answer was a cancel. Steering answers
+/// `injected` while a prompt waits.
+#[cfg(unix)]
+const FAKE_ADAPTER: &str = r#"
+echo "adapter starting with token=sk-ant-notreal-123456 in /home/alice/work" >&2
+if [ -n "${LABBY_FAKE_PIDFILE:-}" ]; then sleep 300 & echo $! > "$LABBY_FAKE_PIDFILE"; fi
+n=0
+id_of() { printf '%s' "$1" | sed -n 's/^{[^}]*"id":\([0-9][0-9]*\).*/\1/p'; }
+method_of() { printf '%s' "$1" | sed -n 's/^{[^}]*"method":"\([^"]*\)".*/\1/p'; }
+sid_of() { printf '%s' "$1" | sed -n 's/.*"sessionId":"\([^"]*\)".*/\1/p'; }
+ok() { printf '{"jsonrpc":"2.0","id":%s,"result":%s}\n' "$1" "$2"; }
+while IFS= read -r line; do
+  id=$(id_of "$line"); method=$(method_of "$line")
+  case "$method" in
+    initialize)
+      ok "$id" "{\"protocolVersion\":1,\"agentCapabilities\":{\"loadSession\":true,\"sessionCapabilities\":{\"close\":{}}},\"_meta\":{\"pid\":$$,\"codexHome\":\"${CODEX_HOME:-}\"}}" ;;
+    session/new)
+      n=$((n+1))
+      ok "$id" "{\"sessionId\":\"s-$n\"}"
+      printf '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s-%s","update":{"sessionUpdate":"available_commands_update"}}}\n' "$n" ;;
+    session/load)
+      sid=$(sid_of "$line")
+      printf '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"%s","update":{"sessionUpdate":"user_message_chunk"}}}\n' "$sid"
+      ok "$id" '{}' ;;
+    session/prompt)
+      sid=$(sid_of "$line"); turn=$id
+      printf '{"jsonrpc":"2.0","id":901,"method":"elicitation/create","params":{"sessionId":"%s","message":"Which branch?"}}\n' "$sid"
+      while IFS= read -r inner; do
+        iid=$(id_of "$inner"); im=$(method_of "$inner")
+        if [ "$im" = "_session/steering" ]; then ok "$iid" '{"outcome":"injected"}'; continue; fi
+        if [ -z "$im" ] && [ "$iid" = "901" ]; then
+          case "$inner" in *'"cancel"'*) stop=cancelled ;; *) stop=end_turn ;; esac
+          ok "$turn" "{\"stopReason\":\"$stop\"}"
+          break
+        fi
+      done ;;
+    session/close|session/set_mode) ok "$id" '{}' ;;
+    session/cancel) ;;
+    session/list)
+      case "$line" in *'"slow"'*) sleep 5 ;; esac
+      ok "$id" '{"sessions":[]}' ;;
+    test/noise)
+      echo 'plain text with password=hunter22'
+      printf '{"jsonrpc":"2.0","method":"_vendor/thing","params":{"x":1}}\n'
+      ok "$id" '{}' ;;
+    test/die) exit 3 ;;
+    test/last) ok "$id" '{"last":true}'; exit 0 ;;
+    test/detach) sleep 300 & echo $! > "${LABBY_FAKE_PIDFILE:-/dev/null}.detached"; exit 0 ;;
+    "") ;;
+    *) printf '{"jsonrpc":"2.0","id":%s,"error":{"code":-32601,"message":"no %s at /Users/bob"}}\n' "$id" "$method" ;;
+  esac
+done
+"#;
+
+#[cfg(unix)]
+struct Harness {
+    runtime: Arc<AcpProviderRuntime>,
+    events: mpsc::Receiver<ProviderEvent>,
+    _dir: tempfile::TempDir,
+}
+
+#[cfg(unix)]
+fn harness() -> Harness {
+    harness_with_env(BTreeMap::new())
+}
+
+#[cfg(unix)]
+fn harness_with_env(env: BTreeMap<String, String>) -> Harness {
+    let dir = tempfile::tempdir().unwrap();
+    let script = dir.path().join("fake-adapter.sh");
+    std::fs::write(&script, FAKE_ADAPTER).unwrap();
+    let spec = LaunchSpec {
+        command: "sh".into(),
+        args: vec![script.to_string_lossy().into_owned()],
+        env,
+    };
+    let config = ProviderConfig {
+        claude: spec.clone(),
+        codex: spec,
+        initialize_timeout: Duration::from_secs(10),
+        shutdown_grace: Duration::from_millis(500),
+    };
+    let (sink, events) = mpsc::channel(64);
+    Harness {
+        runtime: Arc::new(AcpProviderRuntime::new(config, sink)),
+        events,
+        _dir: dir,
+    }
+}
+
+/// The next event that `pick` accepts, skipping others.
+#[cfg(unix)]
+async fn wait_for(
+    events: &mut mpsc::Receiver<ProviderEvent>,
+    mut pick: impl FnMut(&ProviderEvent) -> bool,
+) -> ProviderEvent {
+    loop {
+        let next = tokio::time::timeout(Duration::from_secs(10), events.recv()).await;
+        let event = next.expect("event in time").expect("sink open");
+        if pick(&event) {
+            return event;
+        }
+    }
+}
+
+#[cfg(unix)]
+fn is_notification(event: &ProviderEvent, wanted: &str) -> bool {
+    matches!(event, ProviderEvent::Notification { method, .. } if method == wanted)
+}
+
+#[cfg(unix)]
+fn pid_of(runtime: &AcpProviderRuntime, session: &str) -> u64 {
+    let info = runtime.agent_info(&SessionId::new(session)).unwrap();
+    info["_meta"]["pid"].as_u64().unwrap()
+}
+
+#[cfg(unix)]
+fn spawn_prompt(
+    runtime: &Arc<AcpProviderRuntime>,
+    session: &str,
+) -> tokio::task::JoinHandle<Result<Value>> {
+    let runtime = Arc::clone(runtime);
+    let session = SessionId::new(session);
+    tokio::spawn(async move {
+        runtime
+            .request(&session, "session/prompt", json!({ "prompt": [] }))
+            .await
+    })
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn updates_sent_right_after_session_new_reach_the_session() {
+    let mut h = harness();
+    let claude = launch("c1", &[("CLAUDE_CODE_OAUTH_TOKEN", "tok-a")]);
+    let started = h
+        .runtime
+        .start(start_request("h1", ProviderKind::Claude, claude))
+        .await
+        .unwrap();
+    assert_eq!(started.provider_session_id, "s-1");
+    let event = wait_for(&mut h.events, |event| {
+        is_notification(event, "session/update")
+    })
+    .await;
+    let ProviderEvent::Notification {
+        session_id, params, ..
+    } = event
+    else {
+        unreachable!()
+    };
+    assert_eq!(session_id, SessionId::new("h1"));
+    assert_eq!(params["sessionId"], "s-1", "params stay verbatim");
+    h.runtime.shutdown().await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn questions_wait_for_the_host_and_steering_runs_mid_turn() {
+    let mut h = harness();
+    h.runtime
+        .start(start_request("h1", ProviderKind::Codex, launch("x1", &[])))
+        .await
+        .unwrap();
+    let session = SessionId::new("h1");
+    let prompt = spawn_prompt(&h.runtime, "h1");
+    let event = wait_for(&mut h.events, |event| {
+        matches!(event, ProviderEvent::Request { .. })
+    })
+    .await;
+    let ProviderEvent::Request {
+        session_id,
+        request_id,
+        method,
+        params,
+    } = event
+    else {
+        unreachable!()
+    };
+    assert_eq!(
+        (session_id.as_str(), method.as_str()),
+        ("h1", "elicitation/create")
+    );
+    assert_eq!(params["message"], "Which branch?");
+
+    let steered = h
+        .runtime
+        .request(&session, "_session/steering", json!({ "prompt": [] }))
+        .await
+        .unwrap();
+    assert_eq!(steered["outcome"], "injected");
+    assert!(
+        !prompt.is_finished(),
+        "the turn waits for the question's answer"
+    );
+
+    let other = h
+        .runtime
+        .respond(&SessionId::new("nope"), request_id.clone(), Ok(json!({})))
+        .await;
+    assert!(matches!(other, Err(AgentHostError::NotFound(_))));
+    let answer = json!({ "action": "accept", "content": { "branch": "main" } });
+    h.runtime
+        .respond(&session, request_id.clone(), Ok(answer))
+        .await
+        .unwrap();
+    assert_eq!(prompt.await.unwrap().unwrap()["stopReason"], "end_turn");
+    let again = h.runtime.respond(&session, request_id, Ok(json!({}))).await;
+    assert!(
+        matches!(again, Err(AgentHostError::NotFound(_))),
+        "an answered request is closed"
+    );
+    h.runtime.shutdown().await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn cancel_settles_open_questions_as_acp_requires() {
+    let mut h = harness();
+    h.runtime
+        .start(start_request("h1", ProviderKind::Codex, launch("x1", &[])))
+        .await
+        .unwrap();
+    let session = SessionId::new("h1");
+    let prompt = spawn_prompt(&h.runtime, "h1");
+    let event = wait_for(&mut h.events, |event| {
+        matches!(event, ProviderEvent::Request { .. })
+    })
+    .await;
+    let ProviderEvent::Request { request_id, .. } = event else {
+        unreachable!()
+    };
+    h.runtime
+        .notify(&session, "session/cancel", json!({}))
+        .await
+        .unwrap();
+    let settled = wait_for(&mut h.events, |event| {
+        is_notification(event, REQUEST_SETTLED_METHOD)
+    })
+    .await;
+    let ProviderEvent::Notification { params, .. } = settled else {
+        unreachable!()
+    };
+    assert_eq!(params["requestId"], request_id);
+    assert_eq!(params["answer"]["result"]["action"], "cancel");
+    assert_eq!(prompt.await.unwrap().unwrap()["stopReason"], "cancelled");
+    let late = h.runtime.respond(&session, request_id, Ok(json!({}))).await;
+    assert!(matches!(late, Err(AgentHostError::NotFound(_))));
+    h.runtime.shutdown().await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn resume_loads_history_before_the_answer() {
+    let mut h = harness();
+    let mut request = start_request("h9", ProviderKind::Claude, launch("c1", &[]));
+    request.resume = Some("old-7".into());
+    let started = h.runtime.start(request).await.unwrap();
+    assert_eq!(started.provider_session_id, "old-7");
+    let replay = wait_for(&mut h.events, |event| {
+        is_notification(event, "session/update")
+    })
+    .await;
+    let ProviderEvent::Notification {
+        session_id, params, ..
+    } = replay
+    else {
+        unreachable!()
+    };
+    assert_eq!(session_id, SessionId::new("h9"));
+    assert_eq!(params["update"]["sessionUpdate"], "user_message_chunk");
+    let session = SessionId::new("h9");
+    let mode = h
+        .runtime
+        .request(&session, "session/set_mode", json!({ "modeId": "plan" }))
+        .await;
+    assert!(mode.is_ok());
+    h.runtime.shutdown().await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_second_resume_of_an_open_session_is_refused() {
+    let mut h = harness();
+    let mut first = start_request("h1", ProviderKind::Codex, launch("x", &[]));
+    first.resume = Some("old-1".into());
+    h.runtime.start(first).await.unwrap();
+    let mut second = start_request("h2", ProviderKind::Codex, launch("x", &[]));
+    second.resume = Some("old-1".into());
+    let refused = h.runtime.start(second).await;
+    assert!(
+        matches!(refused, Err(AgentHostError::Conflict(_))),
+        "{refused:?}"
+    );
+    // h1 keeps its route: its next prompt's question still reaches h1.
+    let prompt = spawn_prompt(&h.runtime, "h1");
+    let event = wait_for(&mut h.events, |event| {
+        matches!(event, ProviderEvent::Request { .. })
+    })
+    .await;
+    let ProviderEvent::Request {
+        session_id,
+        request_id,
+        ..
+    } = event
+    else {
+        unreachable!()
+    };
+    assert_eq!(session_id, SessionId::new("h1"));
+    let answer = json!({ "action": "decline" });
+    h.runtime
+        .respond(&session_id, request_id, Ok(answer))
+        .await
+        .unwrap();
+    assert_eq!(prompt.await.unwrap().unwrap()["stopReason"], "end_turn");
+    h.runtime.shutdown().await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn codex_gets_a_process_per_account_and_claude_shares_one() {
+    let h = harness();
+    let rt = &h.runtime;
+    let home = |dir: &str| launch(dir, &[("CODEX_HOME", dir)]);
+    rt.start(start_request("a1", ProviderKind::Codex, home("/codex/a")))
+        .await
+        .unwrap();
+    rt.start(start_request("a2", ProviderKind::Codex, home("/codex/a")))
+        .await
+        .unwrap();
+    rt.start(start_request("b1", ProviderKind::Codex, home("/codex/b")))
+        .await
+        .unwrap();
+    assert_eq!(pid_of(rt, "a1"), pid_of(rt, "a2"));
+    assert_ne!(pid_of(rt, "a1"), pid_of(rt, "b1"));
+    let info = rt.agent_info(&SessionId::new("b1")).unwrap();
+    assert_eq!(info["_meta"]["codexHome"], "/codex/b");
+
+    let token = |value: &str| launch(value, &[("CLAUDE_CODE_OAUTH_TOKEN", value)]);
+    rt.start(start_request("c1", ProviderKind::Claude, token("tok-1")))
+        .await
+        .unwrap();
+    rt.start(start_request("c2", ProviderKind::Claude, token("tok-2")))
+        .await
+        .unwrap();
+    assert_eq!(pid_of(rt, "c1"), pid_of(rt, "c2"));
+    assert_eq!(lock(&rt.processes).len(), 3);
+
+    let duplicate = rt
+        .start(start_request("c1", ProviderKind::Claude, token("tok-1")))
+        .await;
+    assert!(matches!(duplicate, Err(AgentHostError::Conflict(_))));
+    rt.shutdown().await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn closing_the_last_session_stops_its_process() {
+    let h = harness();
+    let rt = &h.runtime;
+    rt.start(start_request("a1", ProviderKind::Codex, launch("x", &[])))
+        .await
+        .unwrap();
+    rt.start(start_request("a2", ProviderKind::Codex, launch("x", &[])))
+        .await
+        .unwrap();
+    rt.close(&SessionId::new("a1")).await.unwrap();
+    assert_eq!(lock(&rt.processes).len(), 1, "a2 still runs");
+    rt.close(&SessionId::new("a2")).await.unwrap();
+    assert!(lock(&rt.processes).is_empty());
+    assert!(matches!(
+        rt.close(&SessionId::new("a2")).await,
+        Err(AgentHostError::NotFound(_))
+    ));
+    let account = launch("x", &[]);
+    let listed = rt
+        .list_sessions(ProviderKind::Codex, &account, json!({ "cwd": "/tmp" }))
+        .await;
+    assert_eq!(listed.unwrap(), json!({ "sessions": [] }));
+    assert!(
+        lock(&rt.processes).is_empty(),
+        "a list-only process stops too"
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn stderr_output_and_unknown_messages_are_forwarded_redacted() {
+    let mut h = harness();
+    h.runtime
+        .start(start_request("h1", ProviderKind::Codex, launch("x", &[])))
+        .await
+        .unwrap();
+    let session = SessionId::new("h1");
+    h.runtime
+        .request(&session, "test/noise", json!({}))
+        .await
+        .unwrap();
+    let mut seen = BTreeMap::new();
+    while !(seen.contains_key(OUTPUT_METHOD) && seen.contains_key("_vendor/thing")) {
+        if let ProviderEvent::Notification {
+            method,
+            params,
+            session_id,
+        } = wait_for(&mut h.events, |_| true).await
+        {
+            assert_eq!(session_id, session);
+            seen.insert(method, params);
+        }
+    }
+    // stderr can come before the session exists; it is then logged instead.
+    if let Some(params) = seen.get(STDERR_METHOD) {
+        let line = params["line"].as_str().unwrap_or_default();
+        assert!(
+            !line.contains("sk-ant") && !line.contains("alice"),
+            "{line}"
+        );
+    }
+    assert_eq!(
+        seen[OUTPUT_METHOD]["line"],
+        "plain text with password=[redacted]"
+    );
+    assert_eq!(seen["_vendor/thing"], json!({ "x": 1 }));
+
+    let error = h
+        .runtime
+        .request(&session, "unknown/method", json!({}))
+        .await
+        .unwrap_err();
+    let AgentHostError::Provider(text) = error else {
+        unreachable!("provider error expected, got {error:?}")
+    };
+    let error: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(error["code"], -32601);
+    assert!(!error["message"].as_str().unwrap().contains("bob"));
+    h.runtime.shutdown().await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn an_exited_adapter_fails_waiting_requests_and_says_so() {
+    let mut h = harness();
+    h.runtime
+        .start(start_request("h1", ProviderKind::Codex, launch("x", &[])))
+        .await
+        .unwrap();
+    let session = SessionId::new("h1");
+    let failed = h.runtime.request(&session, "test/die", json!({})).await;
+    assert!(
+        matches!(failed, Err(AgentHostError::ProviderExited(_))),
+        "{failed:?}"
+    );
+    let exited = wait_for(&mut h.events, |event| {
+        matches!(event, ProviderEvent::Exited { .. })
+    })
+    .await;
+    let ProviderEvent::Exited { session_id, reason } = exited else {
+        unreachable!()
+    };
+    assert_eq!(session_id, session);
+    assert!(reason.contains("exit"), "{reason}");
+    let later = h
+        .runtime
+        .request(&session, "session/set_mode", json!({}))
+        .await;
+    assert!(matches!(later, Err(AgentHostError::ProviderExited(_))));
+    // A new session on the same account gets a fresh process.
+    h.runtime
+        .start(start_request("h2", ProviderKind::Codex, launch("x", &[])))
+        .await
+        .unwrap();
+    h.runtime.shutdown().await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn an_adapter_abandoned_during_initialize_is_stopped() {
+    let dir = tempfile::tempdir().unwrap();
+    let pid_file = dir.path().join("pid");
+    let script = format!("echo $$ > '{}'; exec sleep 30", pid_file.display());
+    let spec = LaunchSpec {
+        command: "sh".into(),
+        args: vec!["-c".into(), script],
+        env: BTreeMap::new(),
+    };
+    let config = ProviderConfig {
+        codex: spec,
+        shutdown_grace: Duration::from_millis(200),
+        ..ProviderConfig::default()
+    };
+    let (sink, _events) = mpsc::channel(8);
+    let runtime = Arc::new(AcpProviderRuntime::new(config, sink));
+    let starting = {
+        let runtime = Arc::clone(&runtime);
+        tokio::spawn(async move {
+            runtime
+                .start(start_request("h1", ProviderKind::Codex, launch("x", &[])))
+                .await
+        })
+    };
+    let pid = loop {
+        if let Ok(text) = std::fs::read_to_string(&pid_file)
+            && let Ok(pid) = text.trim().parse::<u32>()
+        {
+            break pid;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    };
+    starting.abort();
+    let mut alive = true;
+    for _ in 0..100 {
+        alive = pid_alive(pid).await;
+        if !alive {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(!alive, "the abandoned adapter {pid} is still running");
+}
+
+#[cfg(unix)]
+async fn pid_alive(pid: u32) -> bool {
+    let mut probe = tokio::process::Command::new("kill");
+    probe
+        .args(["-0", &pid.to_string()])
+        .stderr(std::process::Stdio::null());
+    probe.status().await.unwrap().success()
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn stopping_an_adapter_also_stops_tools_it_left_running() {
+    let dir = tempfile::tempdir().unwrap();
+    let pid_file = dir.path().join("tool.pid");
+    let env = BTreeMap::from([(
+        "LABBY_FAKE_PIDFILE".to_owned(),
+        pid_file.to_string_lossy().into_owned(),
+    )]);
+    let h = harness_with_env(env);
+    let account = launch("x", &[]);
+    let listed = h
+        .runtime
+        .list_sessions(ProviderKind::Codex, &account, json!({ "cwd": "/tmp" }))
+        .await;
+    assert!(listed.is_ok(), "{listed:?}");
+    let pid: u32 = std::fs::read_to_string(&pid_file)
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    let mut alive = true;
+    for _ in 0..100 {
+        alive = pid_alive(pid).await;
+        if !alive {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(!alive, "the adapter's tool {pid} outlived it");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn nothing_starts_after_shutdown() {
+    let h = harness();
+    h.runtime.shutdown().await;
+    let started = h
+        .runtime
+        .start(start_request("h1", ProviderKind::Codex, launch("x", &[])))
+        .await;
+    assert!(
+        matches!(started, Err(AgentHostError::ProviderExited(_))),
+        "{started:?}"
+    );
+    assert!(lock(&h.runtime.processes).is_empty());
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn concurrent_starts_of_one_host_id_open_one_session() {
+    let h = harness();
+    let first = h
+        .runtime
+        .start(start_request("h1", ProviderKind::Codex, launch("x", &[])));
+    let second = h
+        .runtime
+        .start(start_request("h1", ProviderKind::Codex, launch("x", &[])));
+    let (first, second) = tokio::join!(first, second);
+    let conflicts = [&first, &second]
+        .iter()
+        .filter(|started| matches!(started, Err(AgentHostError::Conflict(_))))
+        .count();
+    assert_eq!(
+        (first.is_ok() ^ second.is_ok(), conflicts),
+        (true, 1),
+        "{first:?} {second:?}"
+    );
+    h.runtime.shutdown().await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn an_adapter_exit_is_seen_while_a_tool_holds_its_output() {
+    let dir = tempfile::tempdir().unwrap();
+    let pid_file = dir.path().join("tool.pid");
+    let env = BTreeMap::from([(
+        "LABBY_FAKE_PIDFILE".to_owned(),
+        pid_file.to_string_lossy().into_owned(),
+    )]);
+    let mut h = harness_with_env(env);
+    h.runtime
+        .start(start_request("h1", ProviderKind::Codex, launch("x", &[])))
+        .await
+        .unwrap();
+    let session = SessionId::new("h1");
+    let failed = h.runtime.request(&session, "test/detach", json!({})).await;
+    assert!(
+        matches!(failed, Err(AgentHostError::ProviderExited(_))),
+        "{failed:?}"
+    );
+    let exited = wait_for(&mut h.events, |event| {
+        matches!(event, ProviderEvent::Exited { .. })
+    })
+    .await;
+    assert!(matches!(exited, ProviderEvent::Exited { .. }));
+    let detached = dir.path().join("tool.pid.detached");
+    let pid: u32 = std::fs::read_to_string(&detached)
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    let mut alive = true;
+    for _ in 0..100 {
+        alive = pid_alive(pid).await;
+        if !alive {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(
+        !alive,
+        "the tool {pid} that held the adapter's output is still running"
+    );
+    h.runtime.shutdown().await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn an_answer_written_just_before_exit_is_delivered() {
+    let h = harness();
+    h.runtime
+        .start(start_request("h1", ProviderKind::Codex, launch("x", &[])))
+        .await
+        .unwrap();
+    let answer = h
+        .runtime
+        .request(&SessionId::new("h1"), "test/last", json!({}))
+        .await;
+    assert_eq!(answer.unwrap(), json!({ "last": true }));
+    h.runtime.shutdown().await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_cancelled_listing_still_stops_its_adapter() {
+    let dir = tempfile::tempdir().unwrap();
+    let pid_file = dir.path().join("tool.pid");
+    let env = BTreeMap::from([(
+        "LABBY_FAKE_PIDFILE".to_owned(),
+        pid_file.to_string_lossy().into_owned(),
+    )]);
+    let h = harness_with_env(env);
+    let listing = {
+        let runtime = Arc::clone(&h.runtime);
+        tokio::spawn(async move {
+            let account = launch("x", &[]);
+            runtime
+                .list_sessions(
+                    ProviderKind::Codex,
+                    &account,
+                    json!({ "cwd": "/tmp", "slow": true }),
+                )
+                .await
+        })
+    };
+    let pid = loop {
+        if let Ok(text) = std::fs::read_to_string(&pid_file)
+            && let Ok(pid) = text.trim().parse::<u32>()
+        {
+            break pid;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    };
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    listing.abort();
+    let mut alive = true;
+    for _ in 0..100 {
+        alive = pid_alive(pid).await;
+        if !alive {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(
+        !alive,
+        "the listing's adapter group ({pid}) is still running"
+    );
+}

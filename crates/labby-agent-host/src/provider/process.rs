@@ -1,0 +1,955 @@
+//! One adapter process and its JSON-RPC connection.
+//!
+//! A process reads its stdout line by line and forwards every message: answers
+//! go to the host request that waits for them, and agent requests and
+//! notifications go to the [`ProviderEventSink`] as [`ProviderEvent`]s, routed
+//! by the adapter `sessionId` they carry. Nothing is dropped: messages without
+//! a known session, non-JSON lines and stderr are still forwarded where that
+//! cannot leak across owners, and logged otherwise.
+
+use std::collections::{BTreeMap, HashMap};
+use std::path::PathBuf;
+use std::process::Stdio;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
+
+use serde_json::{Value, json};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::process::{Child, ChildStdin, Command};
+use tokio::sync::{Notify, mpsc, oneshot, watch};
+
+use super::redact::{redact_line, redact_value};
+use super::rpc::{self, Incoming};
+use crate::{
+    AgentHostError, OwnerId, ProviderEvent, ProviderEventSink, ProviderKind, Result, SessionId,
+};
+
+/// How long an exited adapter's remaining output may take to read.
+const STDOUT_DRAIN: Duration = Duration::from_secs(2);
+
+/// Frames queued for an adapter before writers wait for it to read.
+const OUTBOUND_FRAMES: usize = 64;
+
+/// Notification method for a redacted adapter stderr line.
+pub const STDERR_METHOD: &str = "_labby/provider_stderr";
+/// Notification method for a stdout line that is not JSON-RPC.
+pub const OUTPUT_METHOD: &str = "_labby/provider_output";
+/// Notification method for an answer to a request the host never sent.
+pub const STRAY_RESPONSE_METHOD: &str = "_labby/stray_response";
+/// Notification method telling clients the host answered an agent request
+/// itself, as ACP requires on cancel and close.
+pub const REQUEST_SETTLED_METHOD: &str = "_labby/request_settled";
+
+/// How to start an adapter.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LaunchSpec {
+    /// Program name or path.
+    pub command: String,
+    /// Arguments, passed as given.
+    pub args: Vec<String>,
+    /// Extra environment for the adapter, on top of the allowlist.
+    pub env: BTreeMap<String, String>,
+}
+
+impl LaunchSpec {
+    /// A spec with no arguments or extra environment.
+    #[must_use]
+    pub fn new(command: impl Into<String>) -> Self {
+        Self {
+            command: command.into(),
+            args: Vec::new(),
+            env: BTreeMap::new(),
+        }
+    }
+}
+
+/// Environment variables inherited from Labby's own process. Everything
+/// else reaches an adapter only through its [`LaunchSpec`] or account.
+const INHERITED_ENV: &[&str] = &[
+    "PATH",
+    "HOME",
+    "TMPDIR",
+    "TEMP",
+    "TMP",
+    "LANG",
+    "LC_ALL",
+    "TERM",
+    "USER",
+    "USERNAME",
+    "SHELL",
+    "SystemRoot",
+    "SYSTEMROOT",
+    "ComSpec",
+    "COMSPEC",
+    "PATHEXT",
+];
+
+/// The allowlisted part of an environment, sorted and deduplicated.
+pub(super) fn inherited_env<I>(vars: I) -> Vec<(String, String)>
+where
+    I: IntoIterator<Item = (String, String)>,
+{
+    let mut env: Vec<(String, String)> = vars
+        .into_iter()
+        .filter(|(key, _)| INHERITED_ENV.contains(&key.as_str()))
+        .collect();
+    env.sort();
+    env.dedup_by(|left, right| left.0 == right.0);
+    env
+}
+
+type Pending = HashMap<u64, PendingRequest>;
+
+struct PendingRequest {
+    reply: oneshot::Sender<std::result::Result<Value, Value>>,
+    /// For `session/new`: the host session to route the answer's `sessionId` to,
+    /// registered before the next line is read so no update can miss it.
+    register: Option<(SessionId, OwnerId)>,
+}
+
+/// Where an adapter session's messages go.
+#[derive(Debug, Clone)]
+struct Route {
+    session_id: SessionId,
+    owner: OwnerId,
+}
+
+/// An agent-to-client request still waiting for the host's answer.
+#[derive(Debug, Clone)]
+pub(super) struct InboundRequest {
+    pub(super) session_id: SessionId,
+    pub(super) id: Value,
+    pub(super) method: String,
+}
+
+#[derive(Default)]
+struct Routing {
+    /// Adapter session id to host session.
+    routes: HashMap<String, Route>,
+    /// Open agent requests, keyed by [`rpc::request_key`].
+    inbound: HashMap<String, InboundRequest>,
+}
+
+/// A running adapter.
+pub(super) struct AdapterProcess {
+    provider: ProviderKind,
+    pid: Option<u32>,
+    /// Whole frames for the writer task; `None` once stdin is being closed.
+    stdin: Mutex<Option<mpsc::Sender<String>>>,
+    /// The exit reason, once the watcher has seen the adapter exit.
+    exit: watch::Receiver<Option<String>>,
+    /// Asks the watcher, which owns the child, to kill it.
+    kill: Arc<Notify>,
+    next_id: AtomicU64,
+    pending: Arc<Mutex<Pending>>,
+    routing: Arc<Mutex<Routing>>,
+    alive: Arc<AtomicBool>,
+    initialize: Mutex<Option<Value>>,
+    /// Operations in flight. Taking a lease and retiring an idle process both
+    /// hold this lock, so a process is never retired under a new lease.
+    leases: Mutex<usize>,
+}
+
+/// Removes a host request's pending entry unless its frame was queued.
+struct Unsent<'a> {
+    pending: &'a Mutex<Pending>,
+    id: u64,
+    armed: bool,
+}
+
+impl Unsent<'_> {
+    fn sent(mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for Unsent<'_> {
+    fn drop(&mut self) {
+        if self.armed {
+            lock(self.pending).remove(&self.id);
+        }
+    }
+}
+
+/// An in-flight operation on a process; dropping it ends the lease.
+pub(super) struct Lease(Arc<AdapterProcess>);
+
+impl Lease {
+    pub(super) fn process(&self) -> &Arc<AdapterProcess> {
+        &self.0
+    }
+}
+
+impl Drop for Lease {
+    /// The last lease on a process with no sessions stops it, also when the
+    /// operation that held it was cancelled; the exit watcher cleans up and
+    /// the pool replaces the dead process on next use.
+    fn drop(&mut self) {
+        let mut leases = lock(&self.0.leases);
+        *leases = leases.saturating_sub(1);
+        if *leases == 0 && self.0.session_count() == 0 {
+            // Dead from here on, so no later lease can be handed out on it.
+            self.0.alive.store(false, Ordering::Release);
+            self.0.kill.notify_one();
+        }
+    }
+}
+
+impl AdapterProcess {
+    /// Spawn an adapter with `env` on top of the allowlist and the spec's own.
+    pub(super) fn spawn(
+        provider: ProviderKind,
+        spec: &LaunchSpec,
+        env: &[(String, String)],
+        events: ProviderEventSink,
+    ) -> Result<Arc<Self>> {
+        let mut command = Command::new(&spec.command);
+        command
+            .args(&spec.args)
+            .env_clear()
+            .envs(inherited_env(std::env::vars()))
+            .envs(&spec.env)
+            .envs(env.iter().map(|(key, value)| (key, value)))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true);
+        #[cfg(unix)]
+        command.process_group(0);
+        let mut child = command.spawn().map_err(|error| {
+            AgentHostError::Provider(format!(
+                "could not start {} adapter `{}`: {error}",
+                provider.as_str(),
+                spec.command
+            ))
+        })?;
+        let stdin = child.stdin.take();
+        let stdout = child
+            .stdout
+            .take()
+            .ok_or_else(|| AgentHostError::Provider("adapter stdout missing".into()))?;
+        let stderr = child
+            .stderr
+            .take()
+            .ok_or_else(|| AgentHostError::Provider("adapter stderr missing".into()))?;
+        let (exited, exit) = watch::channel(None);
+        let kill = Arc::new(Notify::new());
+        let process = Arc::new(Self {
+            provider,
+            pid: child.id(),
+            stdin: Mutex::new(stdin.map(|stdin| spawn_writer(stdin, Arc::clone(&kill)))),
+            exit,
+            kill: Arc::clone(&kill),
+            next_id: AtomicU64::new(1),
+            pending: Arc::default(),
+            routing: Arc::default(),
+            alive: Arc::new(AtomicBool::new(true)),
+            initialize: Mutex::new(None),
+            leases: Mutex::new(0),
+        });
+        tokio::spawn(read_stderr(
+            stderr,
+            Arc::clone(&process.routing),
+            events.clone(),
+        ));
+        let (drained, stdout_done) = oneshot::channel();
+        tokio::spawn(read_stdout(
+            stdout,
+            Arc::clone(&process),
+            events.clone(),
+            drained,
+        ));
+        tokio::spawn(watch_exit(
+            child,
+            kill,
+            exited,
+            stdout_done,
+            Arc::clone(&process),
+            events.clone(),
+        ));
+        Ok(process)
+    }
+
+    pub(super) fn provider(&self) -> ProviderKind {
+        self.provider
+    }
+
+    pub(super) fn is_alive(&self) -> bool {
+        self.alive.load(Ordering::Acquire)
+    }
+
+    /// The adapter's `initialize` result, once it has answered.
+    pub(super) fn initialize_result(&self) -> Option<Value> {
+        lock(&self.initialize).clone()
+    }
+
+    pub(super) fn set_initialize_result(&self, result: Value) {
+        *lock(&self.initialize) = Some(result);
+    }
+
+    /// Whether `initialize` advertised a capability, by JSON pointer under
+    /// `agentCapabilities` (for example `/loadSession`).
+    pub(super) fn advertises(&self, pointer: &str) -> bool {
+        lock(&self.initialize)
+            .as_ref()
+            .and_then(|init| init.pointer(&format!("/agentCapabilities{pointer}")))
+            .is_some_and(|value| !matches!(value, Value::Null | Value::Bool(false)))
+    }
+
+    /// Send a request and wait for its answer. `register` routes the answer's
+    /// `sessionId` to a host session (for `session/new`).
+    pub(super) async fn request(
+        &self,
+        method: &str,
+        params: Value,
+        register: Option<(SessionId, OwnerId)>,
+    ) -> Result<Value> {
+        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        let (reply, answer) = oneshot::channel();
+        lock(&self.pending).insert(id, PendingRequest { reply, register });
+        // Dropped before the frame is queued (exit, error or cancel): the
+        // adapter can never answer this id, so forget it.
+        let unsent = Unsent {
+            pending: &self.pending,
+            id,
+            armed: true,
+        };
+        if !self.is_alive() {
+            return Err(AgentHostError::ProviderExited(format!(
+                "{} adapter has exited",
+                self.provider.as_str()
+            )));
+        }
+        self.write(rpc::request_line(id, method, &params)).await?;
+        unsent.sent();
+        match answer.await {
+            Ok(Ok(result)) => Ok(result),
+            Ok(Err(mut error)) => {
+                redact_value(&mut error);
+                Err(AgentHostError::Provider(error.to_string()))
+            }
+            Err(_) => Err(AgentHostError::ProviderExited(format!(
+                "{} adapter exited before answering {method}",
+                self.provider.as_str()
+            ))),
+        }
+    }
+
+    pub(super) async fn notify(&self, method: &str, params: &Value) -> Result<()> {
+        self.write(rpc::notification_line(method, params)).await
+    }
+
+    /// Answer an agent request. Fails with `NotFound` unless it is open and
+    /// belongs to `session_id`.
+    pub(super) async fn respond(
+        &self,
+        session_id: &SessionId,
+        id: &Value,
+        outcome: &std::result::Result<Value, Value>,
+    ) -> Result<()> {
+        let key = rpc::request_key(id);
+        let is_open = |routing: &Routing| {
+            routing
+                .inbound
+                .get(&key)
+                .is_some_and(|open| &open.session_id == session_id)
+        };
+        let not_found = || AgentHostError::NotFound(format!("open agent request {key}"));
+        if !is_open(&lock(&self.routing)) {
+            return Err(not_found());
+        }
+        // Room in the queue first: a caller dropped while waiting leaves the
+        // request open, to answer again or to settle on cancel.
+        let writer = lock(&self.stdin).clone();
+        let permit = match &writer {
+            Some(writer) => writer.reserve().await.ok(),
+            None => None,
+        };
+        let Some(permit) = permit else {
+            return Err(AgentHostError::ProviderExited(format!(
+                "{} adapter stdin is closed",
+                self.provider.as_str()
+            )));
+        };
+        {
+            let mut routing = lock(&self.routing);
+            if !is_open(&routing) {
+                return Err(not_found());
+            }
+            routing.inbound.remove(&key);
+        }
+        let mut line = rpc::response_line(id, outcome);
+        line.push('\n');
+        permit.send(line);
+        Ok(())
+    }
+
+    /// Write an answer to an agent request already taken from the open set.
+    /// The open agent requests of one session. They stay open until each is
+    /// answered through [`AdapterProcess::respond`].
+    pub(super) fn open_requests(&self, session_id: &SessionId) -> Vec<InboundRequest> {
+        let routing = lock(&self.routing);
+        routing
+            .inbound
+            .values()
+            .filter(|open| &open.session_id == session_id)
+            .cloned()
+            .collect()
+    }
+
+    /// Route an adapter session id to a host session. Returns `false`, and
+    /// changes nothing, when another host session already has it.
+    pub(super) fn register(
+        &self,
+        provider_session_id: &str,
+        session_id: SessionId,
+        owner: OwnerId,
+    ) -> bool {
+        let mut routing = lock(&self.routing);
+        if routing.routes.contains_key(provider_session_id) {
+            return false;
+        }
+        routing
+            .routes
+            .insert(provider_session_id.to_owned(), Route { session_id, owner });
+        true
+    }
+
+    /// Hold the process open while an operation is in flight; see
+    /// [`AdapterProcess::is_idle`].
+    /// `None` when the process is dead or already retiring.
+    pub(super) fn lease(self: &Arc<Self>) -> Option<Lease> {
+        let mut leases = lock(&self.leases);
+        if !self.is_alive() {
+            return None;
+        }
+        *leases += 1;
+        Some(Lease(Arc::clone(self)))
+    }
+
+    /// No sessions routed and no operation in flight.
+    pub(super) fn is_idle(&self) -> bool {
+        *lock(&self.leases) == 0 && self.session_count() == 0
+    }
+
+    /// Send a request whose answer nobody waits for (cleanup), so the answer
+    /// is consumed instead of surfacing as a stray response.
+    async fn send_unawaited(&self, method: &str, params: &Value) {
+        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        let (reply, _answer) = oneshot::channel();
+        lock(&self.pending).insert(
+            id,
+            PendingRequest {
+                reply,
+                register: None,
+            },
+        );
+        if let Err(error) = self.write(rpc::request_line(id, method, params)).await {
+            lock(&self.pending).remove(&id);
+            tracing::debug!(%error, method, "adapter cleanup request failed");
+        }
+    }
+
+    /// Drop every route that points at `session_id`.
+    pub(super) fn unregister_session(&self, session_id: &SessionId) {
+        lock(&self.routing)
+            .routes
+            .retain(|_, route| &route.session_id != session_id);
+    }
+
+    /// Drop the route of `provider_session_id`, only while it still belongs
+    /// to `session_id`: a later session that resumed the same adapter session
+    /// keeps its own route.
+    pub(super) fn unregister(&self, provider_session_id: &str, session_id: &SessionId) {
+        let mut routing = lock(&self.routing);
+        if routing
+            .routes
+            .get(provider_session_id)
+            .is_some_and(|route| &route.session_id == session_id)
+        {
+            routing.routes.remove(provider_session_id);
+        }
+    }
+
+    pub(super) fn session_count(&self) -> usize {
+        lock(&self.routing).routes.len()
+    }
+
+    /// Queue one whole frame. The writer task owns stdin, so a caller that is
+    /// cancelled mid-write can never leave half a frame in the pipe.
+    async fn write(&self, mut line: String) -> Result<()> {
+        line.push('\n');
+        // Bounded: a stalled adapter makes callers wait, not the host's memory
+        // grow. A caller dropped while waiting sends nothing, never half a frame.
+        let writer = lock(&self.stdin).clone();
+        let sent = match writer {
+            Some(writer) => writer.send(line).await.is_ok(),
+            None => false,
+        };
+        if sent {
+            return Ok(());
+        }
+        Err(AgentHostError::ProviderExited(format!(
+            "{} adapter stdin is closed",
+            self.provider.as_str()
+        )))
+    }
+
+    /// Close stdin, give the adapter `grace` to exit, then kill its process
+    /// group (Unix) or the process itself.
+    ///
+    /// The group is signalled even when the adapter exits on its own, so tools
+    /// it started that outlive it are stopped too.
+    pub(super) async fn shutdown(&self, grace: Duration) {
+        // Closing the queue lets the writer flush what is queued, then EOF.
+        drop(lock(&self.stdin).take());
+        if !self.wait_exit(grace).await {
+            self.signal_group("-TERM").await;
+            let _exited = self.wait_exit(grace).await;
+        }
+        // Whatever is left of the group, the leader included, goes now.
+        self.signal_group("-KILL").await;
+        self.kill.notify_one();
+        let _exited = self.wait_exit(grace).await;
+    }
+
+    /// Wait up to `limit` for the adapter to exit; `true` once it has.
+    async fn wait_exit(&self, limit: Duration) -> bool {
+        let mut exit = self.exit.clone();
+        tokio::time::timeout(limit, exit.wait_for(Option::is_some))
+            .await
+            .is_ok_and(|seen| seen.is_ok())
+    }
+
+    /// Signal the whole process group, so tools the agent started go too.
+    /// Uses the system `kill` because this crate keeps no libc binding.
+    #[cfg(unix)]
+    async fn signal_group(&self, signal: &str) {
+        signal_group(self.pid, signal).await;
+    }
+
+    /// Without process groups, ask the watcher to kill the adapter itself.
+    #[cfg(not(unix))]
+    async fn signal_group(&self, _signal: &str) {
+        self.kill.notify_one();
+    }
+}
+
+#[cfg(unix)]
+async fn signal_group(pid: Option<u32>, signal: &str) {
+    let Some(pid) = pid else { return };
+    let result = Command::new("kill")
+        .args([signal, "--", &format!("-{pid}")])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .await;
+    if let Err(error) = result {
+        tracing::debug!(%error, signal, "adapter process group signal failed");
+    }
+}
+
+/// Own the child and act when it exits, whether or not its stdout closed (a
+/// tool can keep it open): mark the process dead, fail what waits on it, kill
+/// what is left of its group, and tell its sessions.
+async fn watch_exit(
+    mut child: Child,
+    kill: Arc<Notify>,
+    exited: watch::Sender<Option<String>>,
+    stdout_done: oneshot::Receiver<()>,
+    process: Arc<AdapterProcess>,
+    events: ProviderEventSink,
+) {
+    let provider = process.provider.as_str();
+    let status = tokio::select! {
+        status = child.wait() => status,
+        () = kill.notified() => {
+            if let Err(error) = child.start_kill() {
+                tracing::debug!(%error, "adapter kill failed");
+            }
+            child.wait().await
+        }
+    };
+    let reason = match status {
+        Ok(status) => format!("{provider} adapter exited: {status}"),
+        Err(error) => format!("{provider} adapter exit unknown: {error}"),
+    };
+    // Let the reader deliver what the adapter wrote before it exited; a tool
+    // holding stdout open only delays this by the bound.
+    let _drained = tokio::time::timeout(STDOUT_DRAIN, stdout_done).await;
+    process.alive.store(false, Ordering::Release);
+    // Fail every waiting host request; dropping the senders does that.
+    lock(&process.pending).clear();
+    #[cfg(unix)]
+    signal_group(process.pid, "-KILL").await;
+    let sessions: Vec<SessionId> = {
+        let mut routing = lock(&process.routing);
+        routing.inbound.clear();
+        routing
+            .routes
+            .drain()
+            .map(|(_, route)| route.session_id)
+            .collect()
+    };
+    exited.send_replace(Some(reason.clone()));
+    for session_id in sessions {
+        send(
+            &events,
+            ProviderEvent::Exited {
+                session_id,
+                reason: reason.clone(),
+            },
+        )
+        .await;
+    }
+}
+
+/// Own stdin and write whole frames in order until the queue closes.
+/// A write failure stops the adapter, so requests already queued fail through
+/// the exit watcher instead of waiting forever.
+fn spawn_writer(mut stdin: ChildStdin, kill: Arc<Notify>) -> mpsc::Sender<String> {
+    let (frames, mut queue) = mpsc::channel::<String>(OUTBOUND_FRAMES);
+    tokio::spawn(async move {
+        while let Some(frame) = queue.recv().await {
+            let written = async {
+                stdin.write_all(frame.as_bytes()).await?;
+                stdin.flush().await
+            };
+            if let Err(error) = written.await {
+                tracing::debug!(%error, "adapter stdin closed");
+                kill.notify_one();
+                break;
+            }
+        }
+    });
+    frames
+}
+
+/// The host sessions a message without a known `sessionId` may go to: every
+/// session on the process when they all share one owner, else none.
+fn single_owner_targets(routing: &Routing) -> Vec<SessionId> {
+    let mut owners = routing.routes.values().map(|route| &route.owner);
+    let Some(first) = owners.next() else {
+        return Vec::new();
+    };
+    if owners.all(|owner| owner == first) {
+        let mut targets: Vec<SessionId> = routing
+            .routes
+            .values()
+            .map(|route| route.session_id.clone())
+            .collect();
+        targets.sort();
+        targets
+    } else {
+        Vec::new()
+    }
+}
+
+/// Where an adapter message goes: the session its `sessionId` names, or, when
+/// it names none, the process's sessions if they share one owner. A message
+/// naming a session that is not (or no longer) routed goes nowhere, so a
+/// closed session's late messages never reach another owner.
+fn targets_for(routing: &Routing, params: &Value) -> Vec<SessionId> {
+    match rpc::session_id_of(params) {
+        Some(id) => routing
+            .routes
+            .get(id)
+            .map(|route| route.session_id.clone())
+            .into_iter()
+            .collect(),
+        None => single_owner_targets(routing),
+    }
+}
+
+async fn read_stdout(
+    stdout: tokio::process::ChildStdout,
+    process: Arc<AdapterProcess>,
+    events: ProviderEventSink,
+    drained: oneshot::Sender<()>,
+) {
+    let provider = process.provider.as_str();
+    let mut lines = BufReader::new(stdout).lines();
+    loop {
+        let line = match lines.next_line().await {
+            Ok(Some(line)) => line,
+            Ok(None) => break,
+            Err(error) => {
+                tracing::warn!(provider, %error, "adapter stdout read failed");
+                break;
+            }
+        };
+        if line.trim().is_empty() {
+            continue;
+        }
+        match rpc::classify(&line) {
+            Incoming::Response { id, outcome } => {
+                let Some(pending) = lock(&process.pending).remove(&id) else {
+                    let outcome = match outcome {
+                        Ok(result) => json!({ "result": result }),
+                        Err(error) => json!({ "error": error }),
+                    };
+                    let mut notice = json!({ "id": id, "outcome": outcome });
+                    redact_value(&mut notice);
+                    broadcast(&process.routing, &events, STRAY_RESPONSE_METHOD, notice).await;
+                    continue;
+                };
+                let created = match (&pending.register, &outcome) {
+                    (Some(_), Ok(result)) => result.get("sessionId").and_then(Value::as_str),
+                    _ => None,
+                };
+                if let (Some((session_id, owner)), Some(provider_session_id)) =
+                    (&pending.register, created)
+                {
+                    if pending.reply.is_closed() {
+                        // The caller gave up (timeout or cancel): close the
+                        // session it will never own instead of routing it.
+                        let params = json!({ "sessionId": provider_session_id });
+                        if process.advertises("/sessionCapabilities/close") {
+                            process.send_unawaited("session/close", &params).await;
+                        }
+                        continue;
+                    }
+                    process.register(provider_session_id, session_id.clone(), owner.clone());
+                }
+                let _receiver_gone = pending.reply.send(outcome);
+            }
+            Incoming::StrayResponse(mut notice) => {
+                redact_value(&mut notice);
+                broadcast(&process.routing, &events, STRAY_RESPONSE_METHOD, notice).await;
+            }
+            Incoming::Request { id, method, params } => {
+                let target = {
+                    let mut routing = lock(&process.routing);
+                    let target = targets_for(&routing, &params).into_iter().next();
+                    if let Some(session_id) = &target {
+                        routing.inbound.insert(
+                            rpc::request_key(&id),
+                            InboundRequest {
+                                session_id: session_id.clone(),
+                                id: id.clone(),
+                                method: method.clone(),
+                            },
+                        );
+                    }
+                    target
+                };
+                match target {
+                    Some(session_id) => {
+                        send(
+                            &events,
+                            ProviderEvent::Request {
+                                session_id,
+                                request_id: id,
+                                method,
+                                params,
+                            },
+                        )
+                        .await
+                    }
+                    None => {
+                        tracing::warn!(
+                            provider,
+                            method,
+                            "agent request for an unknown session refused"
+                        );
+                        let answer = rpc::response_line(
+                            &id,
+                            &Err(rpc::error_object(-32602, "unknown session")),
+                        );
+                        if let Err(error) = process.write(answer).await {
+                            tracing::debug!(%error, "could not refuse agent request");
+                        }
+                    }
+                }
+            }
+            Incoming::Notification { method, params } => {
+                let targets = targets_for(&lock(&process.routing), &params);
+                if targets.is_empty() {
+                    tracing::warn!(
+                        provider,
+                        method,
+                        "adapter notification for an unknown session"
+                    );
+                }
+                for session_id in targets {
+                    send(
+                        &events,
+                        ProviderEvent::Notification {
+                            session_id,
+                            method: method.clone(),
+                            params: params.clone(),
+                        },
+                    )
+                    .await;
+                }
+            }
+            Incoming::Invalid(text) => {
+                let (line, truncated) = redact_line(&text);
+                broadcast(
+                    &process.routing,
+                    &events,
+                    OUTPUT_METHOD,
+                    json!({ "line": line, "truncated": truncated }),
+                )
+                .await;
+            }
+        }
+    }
+    let _watcher_gone = drained.send(());
+    // An adapter without output can't answer anything: stop it, and the
+    // exit watcher does the rest.
+    process.kill.notify_one();
+}
+
+async fn read_stderr(
+    stderr: tokio::process::ChildStderr,
+    routing: Arc<Mutex<Routing>>,
+    events: ProviderEventSink,
+) {
+    let mut lines = BufReader::new(stderr).lines();
+    while let Ok(Some(text)) = lines.next_line().await {
+        if text.trim().is_empty() {
+            continue;
+        }
+        let (line, truncated) = redact_line(&text);
+        broadcast(
+            &routing,
+            &events,
+            STDERR_METHOD,
+            json!({ "line": line, "truncated": truncated }),
+        )
+        .await;
+    }
+}
+
+/// Send a process-level notice to the sessions that may see it, or log it.
+async fn broadcast(
+    routing: &Mutex<Routing>,
+    events: &ProviderEventSink,
+    method: &str,
+    params: Value,
+) {
+    let targets = single_owner_targets(&lock(routing));
+    if targets.is_empty() {
+        tracing::info!(method, %params, "adapter notice with no session to receive it");
+    }
+    for session_id in targets {
+        send(
+            events,
+            ProviderEvent::Notification {
+                session_id,
+                method: method.to_owned(),
+                params: params.clone(),
+            },
+        )
+        .await;
+    }
+}
+
+async fn send(events: &ProviderEventSink, event: ProviderEvent) {
+    if events.send(event).await.is_err() {
+        tracing::debug!("provider event sink closed");
+    }
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Where a provider's command was found, for health checks.
+pub(super) fn find_command(command: &str) -> Option<PathBuf> {
+    let path = std::path::Path::new(command);
+    if path.components().count() > 1 {
+        return path.is_file().then(|| path.to_path_buf());
+    }
+    let extensions: Vec<String> = if cfg!(windows) {
+        std::env::var("PATHEXT")
+            .unwrap_or_else(|_| ".EXE;.CMD;.BAT".into())
+            .split(';')
+            .map(str::to_owned)
+            .collect()
+    } else {
+        vec![String::new()]
+    };
+    std::env::split_paths(&std::env::var_os("PATH")?).find_map(|dir| {
+        extensions
+            .iter()
+            .map(|ext| dir.join(format!("{command}{ext}")))
+            .find(|candidate| candidate.is_file())
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_allowlisted_env_is_inherited() {
+        let env = inherited_env([
+            ("PATH".to_owned(), "/bin".to_owned()),
+            ("ANTHROPIC_API_KEY".to_owned(), "not-real".to_owned()),
+            ("HOME".to_owned(), "/h".to_owned()),
+            ("PATH".to_owned(), "/other".to_owned()),
+        ]);
+        assert_eq!(
+            env,
+            vec![
+                ("HOME".to_owned(), "/h".to_owned()),
+                ("PATH".to_owned(), "/bin".to_owned())
+            ]
+        );
+    }
+
+    #[test]
+    fn unknown_session_messages_go_only_to_a_single_owner() {
+        let mut routing = Routing::default();
+        assert_eq!(single_owner_targets(&routing), Vec::<SessionId>::new());
+        routing.routes.insert(
+            "a".into(),
+            Route {
+                session_id: SessionId::new("h1"),
+                owner: OwnerId::new("jake"),
+            },
+        );
+        routing.routes.insert(
+            "b".into(),
+            Route {
+                session_id: SessionId::new("h2"),
+                owner: OwnerId::new("jake"),
+            },
+        );
+        assert_eq!(
+            targets_for(&routing, &json!({ "sessionId": "a" })),
+            vec![SessionId::new("h1")]
+        );
+        assert_eq!(targets_for(&routing, &json!({})).len(), 2);
+        assert_eq!(
+            targets_for(&routing, &json!({ "sessionId": "closed" })),
+            Vec::<SessionId>::new(),
+            "a named but unrouted session goes nowhere, even with one owner"
+        );
+        routing.routes.insert(
+            "c".into(),
+            Route {
+                session_id: SessionId::new("h3"),
+                owner: OwnerId::new("eli"),
+            },
+        );
+        assert_eq!(
+            targets_for(&routing, &json!({ "sessionId": "zzz" })),
+            Vec::<SessionId>::new()
+        );
+        assert_eq!(
+            targets_for(&routing, &json!({ "sessionId": "c" })),
+            vec![SessionId::new("h3")]
+        );
+    }
+
+    #[test]
+    fn finds_commands_on_path() {
+        #[cfg(unix)]
+        assert!(find_command("sh").is_some());
+        assert!(find_command("labby-no-such-adapter-binary").is_none());
+    }
+}
