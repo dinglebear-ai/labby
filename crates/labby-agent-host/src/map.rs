@@ -25,6 +25,7 @@
 //! Magnuson, <https://github.com/smagnuso/hydra-ahp>): `src/bridge/mapping.ts`,
 //! `turns.ts`, `elicitation.ts`, `prompt.ts` and `replay.ts`.
 
+pub(crate) mod config;
 mod elicitation;
 mod prompt;
 mod turns;
@@ -104,6 +105,8 @@ struct Live {
     /// id with the text sent and the prompt it went beside, so one is never
     /// sent twice to the same prompt and an edit still is.
     steering: HashMap<String, (Value, Option<String>)>,
+    /// Session config values the agent confirmed since its session result.
+    config: Map<String, Value>,
 }
 
 impl Live {
@@ -552,6 +555,16 @@ impl AcpMapper {
             self.session_info(dispatcher, session, params);
             return;
         }
+        if let Some(values) = config::update_values(update) {
+            self.config_confirmed(dispatcher, session, values);
+            // The update's other fields (new choices, names) still reach clients.
+            pass_through(
+                dispatcher,
+                session,
+                json!({"method": "session/update", "params": params}),
+            );
+            return;
+        }
         let now = now_ms();
         let (mapped, unmapped) = self.with(session, |live| match &mut live.history {
             Some(history) => {
@@ -589,6 +602,73 @@ impl AcpMapper {
                 session,
                 json!({"method": "session/update", "params": params}),
             ),
+        }
+    }
+
+    /// The agent reported config values: they become the session's.
+    fn config_confirmed(
+        &self,
+        dispatcher: &Dispatcher,
+        session: &SessionId,
+        values: Map<String, Value>,
+    ) {
+        if values.is_empty() {
+            return;
+        }
+        self.with(session, |live| live.config.extend(values.clone()));
+        self.publish(
+            dispatcher,
+            session,
+            vec![json!({"type": "session/configChanged", "config": values})],
+        );
+    }
+
+    /// Send a client's config change to the agent. A refused change goes back
+    /// to the value the agent last confirmed, and the refusal reaches clients.
+    async fn change_config<P: ProviderRuntime>(
+        &self,
+        context: &MapContext<'_, P>,
+        change: &Map<String, Value>,
+    ) {
+        let (dispatcher, session) = (context.dispatcher, context.session);
+        let result = dispatcher
+            .session_state(&dispatcher.session_uri(session))
+            .and_then(|state| state.meta)
+            .and_then(|mut meta| meta.remove("acpSession"))
+            .unwrap_or(Value::Null);
+        for (key, value) in change {
+            let (method, params) = config::set_request(&result, key, value);
+            match context.provider.request(session, method, params).await {
+                Ok(answer) => {
+                    let mut confirmed = config::values(&answer);
+                    confirmed
+                        .entry(key.clone())
+                        .or_insert_with(|| value.clone());
+                    self.with(session, |live| live.config.extend(confirmed.clone()));
+                    // set_config_option answers with every option's value.
+                    confirmed.remove(key);
+                    self.config_confirmed(dispatcher, session, confirmed);
+                }
+                Err(error) => {
+                    let previous = self
+                        .with(session, |live| live.config.get(key).cloned())
+                        .or_else(|| config::values(&result).remove(key));
+                    if let Some(previous) = previous {
+                        self.publish(
+                            dispatcher,
+                            session,
+                            vec![
+                                json!({"type": "session/configChanged", "config": {key: previous}}),
+                            ],
+                        );
+                    }
+                    pass_through(
+                        dispatcher,
+                        session,
+                        json!({"method": method, "configId": key, "error": error.to_string()}),
+                    );
+                }
+            }
         }
     }
 
@@ -1019,6 +1099,9 @@ where
                     .and_then(|answers| answers.as_object().cloned());
                 self.answer_form(&context, channel, &completed.request_id, &response, answers)
                     .await;
+            }
+            StateAction::SessionConfigChanged(change) => {
+                self.change_config(&context, &change.config).await;
             }
             StateAction::ChatPendingMessageSet(pending)
                 if pending.kind == PendingMessageKind::Steering =>

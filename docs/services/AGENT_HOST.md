@@ -93,6 +93,10 @@ bridge (MIT). Every state change goes through the `ahp` crate's reducers.
 | a synthetic `plan` tool call | `plan` |
 | `chat/usage` `_meta.context` | `usage_update` |
 | `session/titleChanged` | `session_info_update` title |
+| the session config: `mode`, and each config option under its id, all `sessionMutable` | the `modes` and `configOptions` of the agent's session result |
+| `session/configChanged` from a client | `session/set_mode` or `session/set_config_option`; a refused change goes back to the agent's value and the refusal reaches `_meta.acp` |
+| `session/configChanged` from the host | `current_mode_update`, `config_option_update` |
+| `chat/responsePart` `systemNotification`, severity under `_meta.acp.notice` | `notice` during a turn (the host advertises `session.notices`) |
 | `chat/turnsLoaded` | the replay of `session/load`, between the provider's `_labby/history_started` and `_labby/history_loaded` |
 | `session/metaChanged` `_meta.acp` | everything else, including URL elicitations and any other agent request, which stays open for a client |
 
@@ -147,8 +151,9 @@ signs for the session's owner:
   that need a verified identity refuse it.
 
 A restored session's history loads when its next turn reattaches the agent,
-not when a client opens it. Session config (mode, model) has no AHP schema
-yet, so `session/configChanged` is refused until the host offers one.
+not when a client opens it. AHP has no action that sets a config schema, so
+the session config lands in the session's state before it is ready and reaches
+clients in their snapshot.
 
 ## Contract
 

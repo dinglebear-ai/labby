@@ -1626,6 +1626,19 @@ impl Core {
         }
     }
 
+    /// Set the session config the agent's session result describes. AHP has
+    /// no action that sets a schema, so it lands in the state before the
+    /// session is ready, and subscribers see it in their snapshot.
+    pub(super) fn set_session_config(
+        &mut self,
+        uri: &str,
+        config: ahp_types::state::SessionConfigState,
+    ) {
+        if let Some(entry) = self.sessions.get_mut(uri) {
+            entry.state.config = Some(config);
+        }
+    }
+
     /// The session's adapter ended: end its active turns with an error, since
     /// no agent is left to finish them.
     pub(super) fn exited(&mut self, uri: &str, reason: &str) {

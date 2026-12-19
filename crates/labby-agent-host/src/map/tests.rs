@@ -118,9 +118,10 @@ impl Adapter {
 impl ProviderRuntime for Adapter {
     async fn start(&self, request: StartSession) -> Result<StartedSession> {
         self.record("start", json!({"resume": request.resume}));
+        let result = self.answers.lock().unwrap().get("start").cloned();
         Ok(StartedSession {
             provider_session_id: format!("acp-{}", request.session_id),
-            result: Value::Null,
+            result: result.unwrap_or(Value::Null),
         })
     }
     async fn request(&self, _: &SessionId, method: &str, params: Value) -> Result<Value> {
@@ -134,6 +135,13 @@ impl ProviderRuntime for Adapter {
             self.held_steer.notified().await;
         }
         let answer = self.answers.lock().unwrap().get(method).cloned();
+        if let Some(message) = answer
+            .as_ref()
+            .and_then(|answer| answer.get("refuse"))
+            .and_then(Value::as_str)
+        {
+            return Err(crate::AgentHostError::Provider(message.to_owned()));
+        }
         Ok(answer.unwrap_or(json!({})))
     }
     async fn notify(&self, _: &SessionId, method: &str, params: Value) -> Result<()> {
@@ -190,7 +198,13 @@ struct Fixture {
 impl Fixture {
     /// A host with one ready Claude session whose chat the client watches.
     async fn new() -> Self {
+        Self::started_with(Value::Null).await
+    }
+
+    /// [`Self::new`], with the adapter's session result.
+    async fn started_with(result: Value) -> Self {
         let mut fixture = Self::build(Store::default()).await;
+        fixture.adapter.answer("start", result);
         let created = fixture
             .call(
                 "createSession",
@@ -1048,6 +1062,90 @@ async fn a_notice_in_a_turn_becomes_a_system_notification() {
     f.update(json!({"sessionUpdate": "notice", "severity": "info", "title": "Idle"}))
         .await;
     assert_eq!(f.acp_meta()["params"]["update"]["title"], "Idle");
+}
+
+#[tokio::test]
+async fn modes_and_config_options_become_the_session_config_both_ways() {
+    let mut f = Fixture::started_with(json!({
+        "sessionId": "acp-s1",
+        "modes": {"currentModeId": "default", "availableModes": [{"id": "default", "name": "Default"}, {"id": "plan", "name": "Plan"}]},
+        "configOptions": [
+            {"id": "model", "name": "Model", "type": "select", "currentValue": "opus",
+             "options": [{"value": "opus", "name": "Opus"}, {"group": "older", "name": "Older", "options": [{"value": "sonnet", "name": "Sonnet"}]}]},
+            {"id": "fast", "name": "Fast", "type": "boolean", "currentValue": false},
+        ],
+    }))
+    .await;
+    let config = |f: &Fixture| {
+        f.host
+            .dispatcher()
+            .session_state("ahp-session:/s1")
+            .unwrap()
+            .config
+            .unwrap()
+    };
+    let schema = serde_json::to_value(&config(&f).schema).unwrap();
+    assert_eq!(
+        schema["properties"]["mode"]["enum"],
+        json!(["default", "plan"])
+    );
+    assert_eq!(
+        schema["properties"]["model"]["enum"],
+        json!(["opus", "sonnet"])
+    );
+    assert_eq!(schema["properties"]["fast"]["type"], "boolean");
+    assert_eq!(
+        serde_json::to_value(&config(&f).values).unwrap(),
+        json!({"mode": "default", "model": "opus", "fast": false})
+    );
+
+    // A client's change goes to the agent.
+    let session = "ahp-session:/s1";
+    f.dispatch_on(
+        session,
+        json!({"type": "session/configChanged", "config": {"mode": "plan"}}),
+    )
+    .await;
+    f.eventually(|f| !f.adapter.calls("session/set_mode").is_empty())
+        .await;
+    assert_eq!(f.adapter.calls("session/set_mode")[0]["modeId"], "plan");
+    f.dispatch_on(
+        session,
+        json!({"type": "session/configChanged", "config": {"fast": true}}),
+    )
+    .await;
+    f.eventually(|f| !f.adapter.calls("session/set_config_option").is_empty())
+        .await;
+    assert_eq!(
+        f.adapter.calls("session/set_config_option")[0],
+        json!({"configId": "fast", "type": "boolean", "value": true})
+    );
+
+    // A refused change goes back to the agent's value, and the refusal shows.
+    f.adapter.answer(
+        "session/set_config_option",
+        json!({"refuse": "no such model"}),
+    );
+    f.dispatch_on(
+        session,
+        json!({"type": "session/configChanged", "config": {"model": "sonnet"}}),
+    )
+    .await;
+    f.eventually(|f| f.acp_meta()["configId"] == "model").await;
+    assert_eq!(config(&f).values["model"], json!("opus"));
+    assert!(
+        f.acp_meta()["error"]
+            .as_str()
+            .unwrap()
+            .contains("no such model")
+    );
+
+    // The agent's own changes come back as config values.
+    f.update(json!({"sessionUpdate": "current_mode_update", "currentModeId": "default"}))
+        .await;
+    f.update(json!({"sessionUpdate": "config_option_update", "configOptions": [{"id": "model", "type": "select", "currentValue": "sonnet", "options": []}]})).await;
+    assert_eq!(config(&f).values["mode"], json!("default"));
+    assert_eq!(config(&f).values["model"], json!("sonnet"));
 }
 
 #[tokio::test]
