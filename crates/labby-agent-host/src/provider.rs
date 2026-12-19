@@ -423,10 +423,14 @@ impl AcpProviderRuntime {
     /// Answer a session's open agent requests as cancelled, per ACP, and tell
     /// clients that the host answered them.
     async fn settle_open_requests(&self, process: &AdapterProcess, session_id: &SessionId) {
-        for open in process.take_inbound(session_id) {
+        // Each request stays open until its own answer is queued, so a
+        // settlement that is cancelled part way can simply run again.
+        for open in process.open_requests(session_id) {
             let answer = cancelled_answer(&open.method);
-            if let Err(error) = process.answer(&open.id, &answer).await {
+            if let Err(error) = process.respond(session_id, &open.id, &answer).await {
+                // Answered by a client meanwhile, or the adapter is gone.
                 tracing::debug!(%error, "could not settle agent request");
+                continue;
             }
             let notice = ProviderEvent::Notification {
                 session_id: session_id.clone(),

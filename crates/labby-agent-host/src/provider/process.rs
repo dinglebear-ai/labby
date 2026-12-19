@@ -143,6 +143,27 @@ pub(super) struct AdapterProcess {
     leases: AtomicUsize,
 }
 
+/// Removes a host request's pending entry unless its frame was queued.
+struct Unsent<'a> {
+    pending: &'a Mutex<Pending>,
+    id: u64,
+    armed: bool,
+}
+
+impl Unsent<'_> {
+    fn sent(mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for Unsent<'_> {
+    fn drop(&mut self) {
+        if self.armed {
+            lock(self.pending).remove(&self.id);
+        }
+    }
+}
+
 /// An in-flight operation on a process; dropping it ends the lease.
 pub(super) struct Lease(Arc<AdapterProcess>);
 
@@ -253,17 +274,21 @@ impl AdapterProcess {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let (reply, answer) = oneshot::channel();
         lock(&self.pending).insert(id, PendingRequest { reply, register });
+        // Dropped before the frame is queued (exit, error or cancel): the
+        // adapter can never answer this id, so forget it.
+        let unsent = Unsent {
+            pending: &self.pending,
+            id,
+            armed: true,
+        };
         if !self.is_alive() {
-            lock(&self.pending).remove(&id);
             return Err(AgentHostError::ProviderExited(format!(
                 "{} adapter has exited",
                 self.provider.as_str()
             )));
         }
-        if let Err(error) = self.write(rpc::request_line(id, method, &params)).await {
-            lock(&self.pending).remove(&id);
-            return Err(error);
-        }
+        self.write(rpc::request_line(id, method, &params)).await?;
+        unsent.sent();
         match answer.await {
             Ok(Ok(result)) => Ok(result),
             Ok(Err(mut error)) => {
@@ -327,25 +352,15 @@ impl AdapterProcess {
     }
 
     /// Write an answer to an agent request already taken from the open set.
-    pub(super) async fn answer(
-        &self,
-        id: &Value,
-        outcome: &std::result::Result<Value, Value>,
-    ) -> Result<()> {
-        self.write(rpc::response_line(id, outcome)).await
-    }
-
-    /// Take the open agent requests of one session, for the host to settle.
-    pub(super) fn take_inbound(&self, session_id: &SessionId) -> Vec<InboundRequest> {
-        let mut routing = lock(&self.routing);
-        let keys: Vec<String> = routing
+    /// The open agent requests of one session. They stay open until each is
+    /// answered through [`AdapterProcess::respond`].
+    pub(super) fn open_requests(&self, session_id: &SessionId) -> Vec<InboundRequest> {
+        let routing = lock(&self.routing);
+        routing
             .inbound
-            .iter()
-            .filter(|(_, open)| &open.session_id == session_id)
-            .map(|(key, _)| key.clone())
-            .collect();
-        keys.into_iter()
-            .filter_map(|key| routing.inbound.remove(&key))
+            .values()
+            .filter(|open| &open.session_id == session_id)
+            .cloned()
             .collect()
     }
 
