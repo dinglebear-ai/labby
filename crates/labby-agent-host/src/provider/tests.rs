@@ -717,3 +717,26 @@ async fn nothing_starts_after_shutdown() {
     );
     assert!(lock(&h.runtime.processes).is_empty());
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn concurrent_starts_of_one_host_id_open_one_session() {
+    let h = harness();
+    let first = h
+        .runtime
+        .start(start_request("h1", ProviderKind::Codex, launch("x", &[])));
+    let second = h
+        .runtime
+        .start(start_request("h1", ProviderKind::Codex, launch("x", &[])));
+    let (first, second) = tokio::join!(first, second);
+    let conflicts = [&first, &second]
+        .iter()
+        .filter(|started| matches!(started, Err(AgentHostError::Conflict(_))))
+        .count();
+    assert_eq!(
+        (first.is_ok() ^ second.is_ok(), conflicts),
+        (true, 1),
+        "{first:?} {second:?}"
+    );
+    h.runtime.shutdown().await;
+}

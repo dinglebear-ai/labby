@@ -290,20 +290,40 @@ impl AdapterProcess {
         outcome: &std::result::Result<Value, Value>,
     ) -> Result<()> {
         let key = rpc::request_key(id);
+        let is_open = |routing: &Routing| {
+            routing
+                .inbound
+                .get(&key)
+                .is_some_and(|open| &open.session_id == session_id)
+        };
+        let not_found = || AgentHostError::NotFound(format!("open agent request {key}"));
+        if !is_open(&lock(&self.routing)) {
+            return Err(not_found());
+        }
+        // Room in the queue first: a caller dropped while waiting leaves the
+        // request open, to answer again or to settle on cancel.
+        let writer = lock(&self.stdin).clone();
+        let permit = match &writer {
+            Some(writer) => writer.reserve().await.ok(),
+            None => None,
+        };
+        let Some(permit) = permit else {
+            return Err(AgentHostError::ProviderExited(format!(
+                "{} adapter stdin is closed",
+                self.provider.as_str()
+            )));
+        };
         {
             let mut routing = lock(&self.routing);
-            match routing.inbound.get(&key) {
-                Some(open) if &open.session_id == session_id => {
-                    routing.inbound.remove(&key);
-                }
-                _ => {
-                    return Err(AgentHostError::NotFound(format!(
-                        "open agent request {key}"
-                    )));
-                }
+            if !is_open(&routing) {
+                return Err(not_found());
             }
+            routing.inbound.remove(&key);
         }
-        self.answer(id, outcome).await
+        let mut line = rpc::response_line(id, outcome);
+        line.push('\n');
+        permit.send(line);
+        Ok(())
     }
 
     /// Write an answer to an agent request already taken from the open set.

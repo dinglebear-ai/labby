@@ -44,7 +44,7 @@ mod process;
 mod redact;
 mod rpc;
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -197,6 +197,18 @@ struct SessionEntry {
     closing: bool,
 }
 
+/// Frees a reserved host id when its start ends, however it ends.
+struct StartReservation<'a> {
+    starting: &'a Mutex<HashSet<SessionId>>,
+    session_id: &'a SessionId,
+}
+
+impl Drop for StartReservation<'_> {
+    fn drop(&mut self) {
+        lock(self.starting).remove(self.session_id);
+    }
+}
+
 /// Removes a closing session's entry and route when its close ends, whether it
 /// finishes or its future is dropped.
 struct CloseReservation<'a> {
@@ -221,6 +233,8 @@ pub struct AcpProviderRuntime {
     events: ProviderEventSink,
     processes: Mutex<HashMap<ProcessKey, ProcessSlot>>,
     sessions: Mutex<HashMap<SessionId, SessionEntry>>,
+    /// Host ids of starts still opening their adapter session.
+    starting: Mutex<HashSet<SessionId>>,
     /// Set by [`AcpProviderRuntime::shutdown`]; no process starts after it.
     stopped: AtomicBool,
 }
@@ -243,6 +257,7 @@ impl AcpProviderRuntime {
             events,
             processes: Mutex::default(),
             sessions: Mutex::default(),
+            starting: Mutex::default(),
             stopped: AtomicBool::new(false),
         }
     }
@@ -508,15 +523,27 @@ impl ProviderRuntime for AcpProviderRuntime {
                 request.session_id
             ))
         };
-        if lock(&self.sessions).contains_key(&request.session_id) {
-            return Err(conflict());
-        }
         if !request.cwd.is_absolute() {
             let cwd = request.cwd.display();
             return Err(AgentHostError::InvalidRequest(format!(
                 "cwd must be absolute: {cwd}"
             )));
         }
+        // Reserve the host id before any await, so two starts of one id can
+        // never both open adapter sessions under it.
+        {
+            let sessions = lock(&self.sessions);
+            let mut starting = lock(&self.starting);
+            if sessions.contains_key(&request.session_id)
+                || !starting.insert(request.session_id.clone())
+            {
+                return Err(conflict());
+            }
+        }
+        let _reserved = StartReservation {
+            starting: &self.starting,
+            session_id: &request.session_id,
+        };
         let (key, session_env) = split_account(request.provider, &request.account);
         let lease = self.process(key).await?;
         let process = Arc::clone(lease.process());
