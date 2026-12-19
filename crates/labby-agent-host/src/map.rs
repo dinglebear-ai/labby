@@ -964,6 +964,7 @@ where
                     let parts = turn.response_parts.len();
                     self.start_turn(&context, channel, &resume.turn_id, &message, parts)
                         .await;
+                    self.send_waiting_steer(&context, channel).await;
                 }
             }
             StateAction::ChatTurnCancelled(cancelled) => {

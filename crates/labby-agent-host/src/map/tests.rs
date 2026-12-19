@@ -1658,3 +1658,34 @@ async fn a_held_split_leaves_a_newer_edit_of_its_steer_pending() {
     assert_eq!(chat.active_turn.unwrap().message.text, "stop at 3");
     assert_eq!(chat.steering_message.unwrap().message.text, "stop at 4");
 }
+
+#[tokio::test]
+async fn a_resumed_turn_sends_the_steer_still_pending() {
+    let mut f = Fixture::new().await;
+    f.adapter.hold_prompts();
+    f.adapter.hold_steering();
+    f.start_turn("t1").await;
+    f.dispatch(pending("steering", "p1", "and this")).await;
+    f.eventually(|f| f.adapter.calls("_session/steering").len() == 1)
+        .await;
+    let failed = serde_json::from_value(json!({
+        "type": "chat/error", "turnId": "t1", "duration": 1,
+        "part": {"kind": "error", "error": {"errorType": "providerExited", "message": "gone"}, "resumable": true},
+    }))
+    .unwrap();
+    let chat = f.chat.clone();
+    f.host.dispatcher().dispatch(&chat, failed).unwrap();
+    f.feed(ProviderEvent::Exited {
+        session_id: f.session.clone(),
+        reason: "gone".into(),
+    })
+    .await;
+    f.dispatch(json!({"type": "chat/turnResume", "turnId": "t1"}))
+        .await;
+    f.eventually(|f| f.adapter.calls("_session/steering").len() == 2)
+        .await;
+    assert_eq!(
+        f.adapter.order().last().map(String::as_str),
+        Some("_session/steering")
+    );
+}
