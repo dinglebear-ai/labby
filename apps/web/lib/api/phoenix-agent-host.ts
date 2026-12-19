@@ -6,7 +6,8 @@
 import { SUPPORTED_PROTOCOL_VERSIONS, chatReducer, type ActionEnvelope, type ChatAction, type ChatState, type Snapshot, type StateAction } from '@microsoft/agent-host-protocol'
 import { AhpClient, AhpStateMirror, type SubscriptionEvent } from '@microsoft/agent-host-protocol/client'
 import { WebSocketTransport } from '@microsoft/agent-host-protocol/ws'
-import { phoenixApi, type PhoenixAttachment, type PhoenixDiagnostics, type PhoenixModel, type PhoenixReview, type PhoenixSession, type PhoenixSessionList, type PhoenixSessionSummary, type PhoenixStatus, type PhoenixTurnControl } from './phoenix-client.ts'
+import { performServiceAction } from './service-action-client.ts'
+import { PhoenixApiError, phoenixApi, type PhoenixAttachment, type PhoenixDiagnostics, type PhoenixModel, type PhoenixReview, type PhoenixSession, type PhoenixSessionList, type PhoenixSessionSummary, type PhoenixStatus, type PhoenixTurnControl } from './phoenix-client.ts'
 import { projectAgentHostChat, type AgentHostChat, type PhoenixPendingApproval } from './phoenix-agent-host-projection.ts'
 
 const ROOT = 'ahp-root://'
@@ -16,6 +17,22 @@ const IN_PROGRESS = 8
 /** What the agent host connection needs from Microsoft's client; tests pass a stand-in. */
 export type AgentHostClient = Pick<AhpClient, 'initialize' | 'subscribe' | 'unsubscribe' | 'dispatch' | 'request' | 'shutdown' | 'connectionState'>
 export type AgentHostOpener = () => Promise<AgentHostClient>
+/** The providers the caller has an agent host account for. */
+export type AgentHostAccounts = () => Promise<string[]>
+
+// The host advertises every agent it can run, with or without an account, so
+// Phoenix asks which ones this caller can sign in to before preferring it.
+async function listAccountProviders(): Promise<string[]> {
+  const accounts = await performServiceAction<Array<{ provider?: string }>, PhoenixApiError>({
+    action: 'agent_host.accounts.list',
+    params: {},
+    serviceLabel: 'Agent host',
+    url: '/v1/agent-host',
+    source: 'agent-host',
+    createError: (message, status, code) => new PhoenixApiError(status, message, code),
+  })
+  return [...new Set((Array.isArray(accounts) ? accounts : []).map((account) => String(account.provider ?? '')).filter(Boolean))]
+}
 
 function socketUrl(): string {
   const url = new URL('/v1/agent-host', window.location.href)
@@ -103,7 +120,16 @@ export class PhoenixAgentHost {
   private readonly rejected = new Map<string, string>()
   private failure?: Error
 
-  constructor(private readonly open: AgentHostOpener = openBrowserClient) {}
+  private providers?: Promise<string[]>
+
+  constructor(private readonly open: AgentHostOpener = openBrowserClient, private readonly accounts: AgentHostAccounts = listAccountProviders) {}
+
+  /** The host's agents this caller has an account for, in the host's order. */
+  private async usableAgents() {
+    this.providers ??= this.accounts().catch(() => [])
+    const providers = await this.providers
+    return this.mirror.root.agents.filter((agent) => providers.includes(agent.provider))
+  }
 
   /** Notified after every applied snapshot or action. */
   onChange(listener: () => void): () => void {
@@ -214,14 +240,15 @@ export class PhoenixAgentHost {
 
   private session(sessionId: string, chatUri: string): PhoenixSession {
     const view = this.view(chatUri)
-    return { session_id: sessionId, status: 'ready', messages: view.messages, events: view.events, approvals: view.approvals, inputs: view.inputs }
+    return { session_id: sessionId, status: 'ready', messages: view.messages, events: view.events, approvals: view.approvals, inputs: view.inputs, running: view.running }
   }
 
   async status(): Promise<PhoenixStatus> {
     await this.connection()
+    const agents = await this.usableAgents()
     return {
       enabled: true,
-      available: this.mirror.root.agents.length > 0,
+      available: agents.length > 0,
       runtime: 'container_local',
       service: 'agent-host',
       sandbox: 'host',
@@ -238,8 +265,9 @@ export class PhoenixAgentHost {
   /** The host's agents (Claude, Codex) in the model picker's shape. */
   async models(): Promise<{ models: PhoenixModel[] }> {
     await this.connection()
+    const agents = await this.usableAgents()
     return {
-      models: this.mirror.root.agents.map((agent, index) => ({
+      models: agents.map((agent, index) => ({
         id: agent.provider,
         model: agent.provider,
         displayName: agent.displayName,
@@ -386,6 +414,7 @@ export class PhoenixAgentHost {
     this.subscribed.clear()
     this.chats.clear()
     this.rejected.clear()
+    this.providers = undefined
     this.mirror = new AhpStateMirror()
     this.failure = new Error('Phoenix closed its agent host connection')
     this.changed()

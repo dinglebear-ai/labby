@@ -67,6 +67,8 @@ export function PhoenixAvailability() {
   const panelRef = useRef<HTMLElement>(null)
   const scrollRef = useRef<HTMLDivElement>(null)
   const closeAfterTurnRef = useRef<string | undefined>(undefined)
+  const sessionIdRef = useRef<string | undefined>(undefined)
+  const pendingSendRef = useRef(false)
   const requestGenerationRef = useRef(0)
   const diagnosticsRequestRef = useRef<{ epoch: number } | undefined>(undefined)
 
@@ -129,6 +131,8 @@ export function PhoenixAvailability() {
     void resolvePhoenixBackend(controller.signal, phoenixAgentHost(String(identity ?? ''))).then(async (chosen) => {
       if (controller.signal.aborted) return
       const nextStatus = chosen.status
+      const current = sessionIdRef.current
+      if (current && current.startsWith('ahp-session:') !== Boolean(chosen.host)) startNewThread()
       setBackend({ api: chosen.api, host: chosen.host })
       setStatus(nextStatus)
       if (!nextStatus.available) return
@@ -153,6 +157,8 @@ export function PhoenixAvailability() {
     return () => controller.abort()
   }, [api, identity, open, session.status, status?.available])
 
+  useEffect(() => { sessionIdRef.current = sessionId }, [sessionId])
+
   // Stop watching a host session once Phoenix leaves it, so its adapter can idle out.
   useEffect(() => {
     if (!open || !sessionId || !agentHost) return
@@ -173,7 +179,10 @@ export function PhoenixAvailability() {
       reading = true
       try {
         const current = await api.read(sessionId, controller.signal)
-        if (!controller.signal.aborted) showSession(current)
+        if (!controller.signal.aborted) {
+          showSession(current)
+          if (current.running === false && !pendingSendRef.current) setSending(false)
+        }
       } catch {
         // The pending turn request owns terminal errors; polling only streams progress.
       } finally {
@@ -197,6 +206,7 @@ export function PhoenixAvailability() {
     setInput('')
     setAttachments([])
     setMessages((current) => [...current, { role: 'user', text: displayText }])
+    pendingSendRef.current = true
     try {
       let activeSessionId = forceNewThread || newThreadOnSend ? undefined : sessionId
       if (!activeSessionId) {
@@ -217,6 +227,7 @@ export function PhoenixAvailability() {
       setMessages((current) => current.filter((message, index) => index !== current.length - 1 || message.role !== 'user' || message.text !== displayText))
       setError(reason instanceof Error ? reason.message : 'Phoenix could not complete the turn')
     } finally {
+      pendingSendRef.current = false
       if (requestGeneration === requestGenerationRef.current) {
         setSending(false)
         const closing = closeAfterTurnRef.current
@@ -406,6 +417,7 @@ export function PhoenixAvailability() {
       setAttachments([])
       setTitle(threadHistory.find((item) => item.session_id === id)?.title || 'Phoenix')
       showSession(thread)
+      if (thread.running) setSending(true)
       setThreadMenuOpen(false)
     } catch (reason) {
       if (requestGeneration !== requestGenerationRef.current) return

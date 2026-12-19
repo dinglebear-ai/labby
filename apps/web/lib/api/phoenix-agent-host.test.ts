@@ -111,7 +111,7 @@ function fakeHost() {
 test('Phoenix starts a session, then steers and stops it, through AHP actions', async () => {
   Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: { getItem: () => '/work/my repo', setItem: () => undefined, removeItem: () => undefined } })
   const host = fakeHost()
-  const phoenix = new PhoenixAgentHost(async () => host.client)
+  const phoenix = new PhoenixAgentHost(async () => host.client, async () => ['claude'])
   const status = await phoenix.status()
   assert.equal(status.service, 'agent-host')
   assert.equal(status.available, true)
@@ -163,4 +163,13 @@ test('a tool that completes without success reads as failed, with its error', ()
   const item = (view.events[0].params as { item: { status: string } }).item
   assert.equal(item.status, 'failed')
   assert.deepEqual(view.events[1], { method: 'error', params: { turnId: 't4', message: 'exit 1' }, received_at_ms: Date.parse(startedAt) + 2, sequence: 1 })
+})
+
+test('the agent host counts as available only for agents the caller has an account for', async () => {
+  const host = fakeHost()
+  const none = new PhoenixAgentHost(async () => host.client, async () => [])
+  assert.equal((await none.status()).available, false)
+  assert.deepEqual((await none.models()).models, [])
+  const codexOnly = new PhoenixAgentHost(async () => host.client, async () => ['codex'])
+  assert.equal((await codexOnly.status()).available, false)
 })
