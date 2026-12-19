@@ -27,7 +27,14 @@ const SECRET_PREFIXES: &[&str] = &["sk-", "sk_", "ghp_", "gho_", "github_pat_", 
 
 /// Redact one stderr line and cap its length. The flag says whether it was cut.
 pub(super) fn redact_line(line: &str) -> (String, bool) {
-    let redacted = redact_text(line);
+    // A JSON diagnostic line is redacted field by field, by its key names.
+    let redacted = match serde_json::from_str::<Value>(line) {
+        Ok(mut value @ (Value::Object(_) | Value::Array(_))) => {
+            redact_value(&mut value);
+            value.to_string()
+        }
+        _ => redact_text(line),
+    };
     if redacted.chars().count() <= MAX_LINE_CHARS {
         return (redacted, false);
     }
@@ -75,11 +82,27 @@ fn flush_word(out: &mut String, word: &mut String, after_bearer: &mut bool) {
     }
     if std::mem::take(after_bearer) {
         out.push_str("[redacted]");
+        // `Authorization: Bearer <token>`: the token follows the scheme.
+        *after_bearer = word.eq_ignore_ascii_case("bearer") || word.eq_ignore_ascii_case("basic");
     } else {
         out.push_str(&redact_word(word));
-        *after_bearer = word.eq_ignore_ascii_case("bearer") || word.eq_ignore_ascii_case("bearer:");
+        *after_bearer = word.eq_ignore_ascii_case("bearer")
+            || word.eq_ignore_ascii_case("bearer:")
+            || names_secret_without_value(word);
     }
     word.clear();
+}
+
+/// A word such as `"password":` or `token=` whose value is the next word.
+fn names_secret_without_value(word: &str) -> bool {
+    let trimmed = word.trim_matches(|c: char| matches!(c, '{' | ',' | ' '));
+    let Some(key) = trimmed
+        .strip_suffix(':')
+        .or_else(|| trimmed.strip_suffix('='))
+    else {
+        return false;
+    };
+    is_secret_key(key.trim_matches(|c: char| matches!(c, '"' | '\'')))
 }
 
 fn redact_word(word: &str) -> String {
@@ -166,6 +189,18 @@ mod tests {
         let text = "Warning: model fallback to sonnet (rate limited), retry 2/3";
         assert_eq!(redact_text(text), text);
         assert_eq!(redact_text("version 1.2.3.4"), "version [redacted-ip]");
+    }
+
+    #[test]
+    fn json_and_spaced_secret_fields_are_masked() {
+        let (line, _) = redact_line(r#"{"password": "hunter22", "detail": "ok"}"#);
+        assert!(!line.contains("hunter22"), "{line}");
+        assert!(line.contains("\"detail\":\"ok\""), "{line}");
+        let text = redact_text(r#"warn {"password": "hunter22"} token= abc123"#);
+        assert!(
+            !text.contains("hunter22") && !text.contains("abc123"),
+            "{text}"
+        );
     }
 
     #[test]
