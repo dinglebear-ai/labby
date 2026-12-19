@@ -285,7 +285,8 @@ pub struct ServeArgs {
     /// Enable private session messaging on authenticated TCP MCP.
     #[arg(long)]
     pub agent_messages: bool,
-    /// Enable authenticated MCP Events webhook subscriptions on the HTTP MCP route.
+    /// Enable MCP Events webhook subscriptions on the HTTP MCP route. Poll and
+    /// push streams are on for any authenticated HTTP daemon without it.
     #[arg(long)]
     pub mcp_events: bool,
     #[arg(skip)]
@@ -1164,13 +1165,31 @@ async fn run_server(
                 }
             };
     }
+    // MCP Events poll and push streams are on for every authenticated HTTP
+    // daemon; `--mcp-events` adds webhook subscriptions, the only mode that
+    // makes Labby call out to a caller-chosen URL.
     #[cfg(feature = "gateway")]
-    if args.mcp_events {
-        state.agent_events = Some(Arc::new(
-            crate::dispatch::agent_events::AgentEvents::open(state.agent_notifications.clone())
-                .await
-                .context("open durable MCP Events delivery")?,
-        ));
+    if args.mcp_events
+        || (matches!(transport, Transport::Http)
+            && (bearer_token.is_some() || oauth_state.is_some())
+            && state.agent_notifications.is_enabled())
+    {
+        match crate::dispatch::agent_events::AgentEvents::open(
+            state.agent_notifications.clone(),
+            args.mcp_events,
+        )
+        .await
+        {
+            Ok(events) => state.agent_events = Some(Arc::new(events)),
+            Err(error) if args.mcp_events => {
+                return Err(anyhow::Error::new(error).context("open durable MCP Events delivery"));
+            }
+            Err(error) => tracing::warn!(
+                subsystem = "agent_events",
+                error = %error,
+                "MCP Events unavailable; events/* answers method not found"
+            ),
+        }
     }
     #[cfg(feature = "gateway")]
     if args.agent_messages {
@@ -1865,11 +1884,13 @@ async fn run_http(
         }
     };
     #[cfg(feature = "gateway")]
-    let event_worker = agent_events.map(|events| {
-        let cancel = tokio_util::sync::CancellationToken::new();
-        let guard = cancel.clone().drop_guard();
-        (guard, tokio::spawn(events.run(cancel)))
-    });
+    let event_worker = agent_events
+        .filter(|events| events.webhooks_enabled())
+        .map(|events| {
+            let cancel = tokio_util::sync::CancellationToken::new();
+            let guard = cancel.clone().drop_guard();
+            (guard, tokio::spawn(events.run(cancel)))
+        });
     let hosted_result = if let Some(registry) = resource_registry {
         tokio::select! {
             result = hosted_listener => result,

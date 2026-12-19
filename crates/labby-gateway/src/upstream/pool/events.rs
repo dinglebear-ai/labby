@@ -110,6 +110,23 @@ pub(super) fn is_event_notification(notification: &CustomNotification) -> bool {
     notification.method.starts_with(NOTIFICATION_PREFIX)
 }
 
+/// The `subscriptions/listen` filter field for
+/// `notifications/events/list_changed` (SEP-3415).
+pub(super) const EVENTS_LIST_CHANGED_FILTER: &str = "eventsListChanged";
+
+/// Whether an upstream's Events declaration says it sends
+/// `notifications/events/list_changed`.
+pub(super) fn server_announces_events_list_changed(
+    capabilities: &rmcp::model::ServerCapabilities,
+) -> bool {
+    capabilities
+        .extensions
+        .as_ref()
+        .and_then(|extensions| extensions.get(EVENTS_EXTENSION_KEY))
+        .and_then(|settings| settings.get("listChanged"))
+        == Some(&Value::Bool(true))
+}
+
 pub(super) fn peer_declares_events(peer: &Peer<RoleClient>) -> bool {
     peer.peer_info().is_some_and(|info| {
         info.capabilities
@@ -119,7 +136,29 @@ pub(super) fn peer_declares_events(peer: &Peer<RoleClient>) -> bool {
     })
 }
 
+/// The notification announcing that an upstream's event types changed.
+pub(super) const EVENTS_LIST_CHANGED: &str = "notifications/events/list_changed";
+
 impl UpstreamPool {
+    /// Announce on the notification bus that `upstream`'s event types came or
+    /// went, when `peer` (the connection installed or removed) declares the
+    /// Events extension. The daemon turns this into
+    /// `notifications/events/list_changed` for listeners that opted in.
+    pub(super) fn announce_events_list_changed(&self, upstream: &str, peer: &Peer<RoleClient>) {
+        if !peer_declares_events(peer) {
+            return;
+        }
+        let mut notification = CustomNotification::new(EVENTS_LIST_CHANGED, None);
+        super::extensions::attribute_notification(&mut notification, upstream);
+        drop(
+            self.notification_tx
+                .send(super::UpstreamNotificationEvent::Extension {
+                    upstream: upstream.to_owned(),
+                    notification: notification.into(),
+                }),
+        );
+    }
+
     /// List the events of every given upstream that declares the extension.
     /// Upstreams that fail or time out are left out; the result is sorted by
     /// upstream name so it does not depend on which answered first.

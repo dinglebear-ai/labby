@@ -663,7 +663,9 @@ pub async fn run() -> ExitCode {
         log_filter_override.as_deref(),
         !cli.quiet && !json_output,
         cli.verbose > 0 || matches!(&cli.command, cli::Command::Serve(_) | cli::Command::Mcp(_)),
-        matches!(&cli.command, cli::Command::Serve(args) if args.mcp_events || args.agent_messages)
+        // Every `labby serve` can push MCP Events notices now, not only one
+        // started with `--mcp-events`, so transport debug logs stay quiet.
+        matches!(&cli.command, cli::Command::Serve(_))
             || matches!(&cli.command, cli::Command::Mcp(args) if args.claude_channel || args.agent_messages),
     );
 
