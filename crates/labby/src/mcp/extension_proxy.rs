@@ -152,6 +152,25 @@ impl LabMcpServer {
                 )));
             }
         };
+        // An extension method carries no read-only declaration Labby can
+        // trust, so forwarding one needs the same execute scope as an
+        // unannotated upstream tool.
+        if !crate::mcp::context::tool_execute_scope_allowed(
+            crate::mcp::context::auth_context_from_extensions(&context.extensions),
+        ) {
+            return Some(Err(ErrorData::new(
+                ErrorCode::INVALID_REQUEST,
+                format!(
+                    "{} needs an execute scope (`lab` or `lab:admin`)",
+                    request.method
+                ),
+                Some(json!({
+                    "kind": "forbidden",
+                    "upstream": upstream,
+                    "method": request.method,
+                })),
+            )));
+        }
         prepare_for_upstream(&mut request, &upstream);
 
         let mut meta = context.meta.clone();

@@ -263,6 +263,10 @@ impl UpstreamPool {
             .await
             .map_err(|_| UpstreamEventError::Transport)?;
         let upstream_id = handle.id.clone();
+        // If this future is dropped mid-stream, tell the upstream to stop;
+        // every branch below cancels or completes explicitly, then disarms.
+        let mut abandon_guard =
+            CancelUpstreamOnDrop::armed(handle.peer.clone(), &config.name, upstream_id.clone());
         let ours = |notification: &CustomNotification| {
             notification.get_meta().subscription_id().as_ref() == Some(&upstream_id)
         };
@@ -315,6 +319,7 @@ impl UpstreamPool {
                 }
             }
         };
+        abandon_guard.disarm();
         drop(active_calls);
         outcome
     }

@@ -300,7 +300,14 @@ impl<H: ClientHandler> ClientHandler for VersionedClientHandler<H> {
         context: NotificationContext<RoleClient>,
     ) -> impl Future<Output = ()> + MaybeSendFuture + '_ {
         if Self::is_pooled() {
-            self.pooled.extension(notification.clone());
+            // rmcp moved the upstream's `_meta` into the context on receipt.
+            let mut published = notification.clone();
+            super::extensions::restore_notification_meta(
+                &mut published,
+                context.meta.clone(),
+                &context.extensions,
+            );
+            self.pooled.extension(published);
         }
         self.inner.on_custom_notification(notification, context)
     }

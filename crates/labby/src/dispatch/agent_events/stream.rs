@@ -180,6 +180,10 @@ impl AgentEvents {
         if !self.push(&inbox, &mut request, first, sink).await? {
             return Ok(StreamEnd::ClientGone);
         }
+        // `maxAgeMs` bounds the backlog replayed at open. Everything after
+        // it is newer than that floor, so live catch-ups must not recompute
+        // the floor against the current time and drop delayed events.
+        request.max_age_ms = None;
         let period = Duration::from_millis(heartbeat_ms);
         let mut heartbeat = tokio::time::interval_at(tokio::time::Instant::now() + period, period);
         heartbeat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);

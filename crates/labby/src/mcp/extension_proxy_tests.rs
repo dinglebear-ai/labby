@@ -243,11 +243,36 @@ async fn call(
     params: Value,
     hint: Option<&str>,
 ) -> Result<Value, ErrorData> {
+    call_as(server, method, params, hint, None).await
+}
+
+async fn call_as(
+    server: LabMcpServer,
+    method: &str,
+    params: Value,
+    hint: Option<&str>,
+    scopes: Option<&[&str]>,
+) -> Result<Value, ErrorData> {
     let (transport, _client) = tokio::io::duplex(1024 * 1024);
     let running = rmcp::service::serve_directly::<RoleServer, _, _, std::io::Error, _>(
         server, transport, None,
     );
     let mut context = RequestContext::new(NumberOrString::Number(7), running.peer().clone());
+    if let Some(scopes) = scopes {
+        let (mut parts, ()) = axum::http::Request::new(()).into_parts();
+        parts
+            .extensions
+            .insert(labby_auth::auth_context::AuthContext {
+                sub: "reader".to_owned(),
+                actor_key: None,
+                scopes: scopes.iter().map(|scope| (*scope).to_owned()).collect(),
+                issuer: "local".to_owned(),
+                via_session: false,
+                csrf_token: None,
+                email: None,
+            });
+        context.extensions.insert(parts);
+    }
     context.meta = RequestMetaObject::new();
     context.meta.set_client_capabilities(client_capabilities());
     if let Some(hint) = hint {
@@ -333,6 +358,39 @@ async fn extension_requests_reach_the_declaring_upstream_with_client_capabilitie
             "pooled={pooled}: {seen}"
         );
         assert_eq!(seen["experimental"][EXPERIMENT], json!({"opt": true}));
+    }
+}
+
+/// A read-only caller cannot reach an upstream extension method: Labby has
+/// no trustworthy read-only declaration for one, so it needs execute scope.
+#[tokio::test]
+async fn extension_requests_need_an_execute_scope() {
+    for pooled in [false, true] {
+        let fixture = fixture(pooled).await;
+        let error = call_as(
+            fixture.server(McpRouteScope::Root, 3),
+            "bar/echo",
+            json!({"x": 1}),
+            None,
+            Some(&["lab:read"]),
+        )
+        .await
+        .expect_err("read-only caller is refused");
+        assert_eq!(
+            error.data.as_ref().unwrap()["kind"],
+            "forbidden",
+            "pooled={pooled}"
+        );
+        let echoed = call_as(
+            fixture.server(McpRouteScope::Root, 3),
+            "bar/echo",
+            json!({"x": 1}),
+            None,
+            Some(&["lab"]),
+        )
+        .await
+        .unwrap_or_else(|error| panic!("pooled={pooled}: {error:?}"));
+        assert_eq!(echoed["upstream"], B, "pooled={pooled}");
     }
 }
 
