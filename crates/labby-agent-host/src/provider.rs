@@ -199,6 +199,28 @@ struct SessionEntry {
     closing: bool,
 }
 
+/// Removes every route of a host session that start never published. The
+/// host id is reserved for this start, so no other session owns those routes.
+struct UnpublishedRoutes<'a> {
+    process: &'a AdapterProcess,
+    session_id: &'a SessionId,
+    armed: bool,
+}
+
+impl UnpublishedRoutes<'_> {
+    fn publish(mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for UnpublishedRoutes<'_> {
+    fn drop(&mut self) {
+        if self.armed {
+            self.process.unregister_session(self.session_id);
+        }
+    }
+}
+
 /// Frees a reserved host id when its start ends, however it ends.
 struct StartReservation<'a> {
     starting: &'a Mutex<HashSet<SessionId>>,
@@ -572,6 +594,13 @@ impl ProviderRuntime for AcpProviderRuntime {
         let (key, session_env) = split_account(request.provider, &request.account);
         let lease = self.process(key).await?;
         let process = Arc::clone(lease.process());
+        // Until the session is published, any route opened for this host id
+        // is dropped if start ends early, including by cancellation.
+        let unpublished = UnpublishedRoutes {
+            process: &process,
+            session_id: &request.session_id,
+            armed: true,
+        };
         let opened = match session_params(&request, &session_env) {
             Ok(params) => self.open(&process, &request, params).await,
             Err(error) => Err(error),
@@ -596,6 +625,7 @@ impl ProviderRuntime for AcpProviderRuntime {
                     closing: false,
                 };
                 sessions.insert(request.session_id.clone(), entry);
+                unpublished.publish();
                 return Ok(StartedSession {
                     provider_session_id,
                     result,

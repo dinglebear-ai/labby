@@ -451,6 +451,13 @@ impl AdapterProcess {
         }
     }
 
+    /// Drop every route that points at `session_id`.
+    pub(super) fn unregister_session(&self, session_id: &SessionId) {
+        lock(&self.routing)
+            .routes
+            .retain(|_, route| &route.session_id != session_id);
+    }
+
     /// Drop the route of `provider_session_id`, only while it still belongs
     /// to `session_id`: a later session that resumed the same adapter session
     /// keeps its own route.
