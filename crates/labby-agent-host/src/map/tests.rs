@@ -1517,7 +1517,7 @@ async fn a_detached_adapter_leaves_no_cancel_waiting() {
     f.dispatch(json!({"type": "chat/turnCancelled", "turnId": "t1", "duration": 1}))
         .await;
     // The idle adapter closes before the cancelled prompt ever answers.
-    crate::host::Mapper::<Adapter>::session_detached(&f.mapper, &f.session);
+    Mapper::<Adapter>::session_detached(&f.mapper, &f.session);
     f.start_turn("t2").await;
     assert_eq!(f.adapter.calls("session/prompt").len(), 2);
 }
