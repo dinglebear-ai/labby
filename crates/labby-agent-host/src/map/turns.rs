@@ -922,7 +922,34 @@ fn image_block(inner: &Value) -> Option<Value> {
     Some(json!({"type": "embeddedResource", "data": data, "contentType": mime}))
 }
 
-fn content_blocks(update: &Value) -> Vec<Value> {
+/// A resource a tool returned: a link stays a link, and an embedded one
+/// keeps its text or data.
+fn resource_block(inner: &Value) -> Option<Value> {
+    match text(inner, "type")? {
+        "resource_link" => {
+            let mut block = json!({"type": "resource", "uri": text(inner, "uri")?});
+            if let Some(mime) = text(inner, "mimeType") {
+                block["contentType"] = json!(mime);
+            }
+            if let Some(size) = inner.get("size").and_then(Value::as_i64) {
+                block["sizeHint"] = json!(size);
+            }
+            Some(block)
+        }
+        "resource" => {
+            let resource = field(inner, "resource");
+            if let Some(body) = text(resource, "text") {
+                return Some(json!({"type": "text", "text": body}));
+            }
+            let data = text(resource, "blob")?;
+            let mime = text(resource, "mimeType").unwrap_or("application/octet-stream");
+            Some(json!({"type": "embeddedResource", "data": data, "contentType": mime}))
+        }
+        _ => None,
+    }
+}
+
+pub(super) fn content_blocks(update: &Value) -> Vec<Value> {
     let mut blocks = Vec::new();
     for entry in field(update, "content").as_array().into_iter().flatten() {
         match text(entry, "type") {
@@ -934,6 +961,7 @@ fn content_blocks(update: &Value) -> Vec<Value> {
                     blocks.push(json!({"type": "text", "text": body}));
                 }
                 blocks.extend(image_block(inner));
+                blocks.extend(resource_block(inner));
             }
             Some("diff") => {
                 if let Some(path) = text(entry, "path") {

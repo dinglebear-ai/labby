@@ -1236,8 +1236,10 @@ impl Core {
                         == Some(true)
                 };
                 let consume = matches!(action, StateAction::ChatTurnComplete(done) if !steered(done.meta.as_ref()))
+                    // A steering message starts its own turn when idle.
                     || (source == Source::Client
-                        && matches!(action, StateAction::ChatPendingMessageSet(_)));
+                        && matches!(action, StateAction::ChatPendingMessageSet(set)
+                            if set.kind != ahp_types::state::PendingMessageKind::Steering));
                 if consume {
                     self.consume_queued(channel);
                 }

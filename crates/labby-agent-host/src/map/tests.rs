@@ -1204,3 +1204,43 @@ async fn an_attachment_only_message_keeps_its_place_in_a_replay() {
     let parts = serde_json::to_value(&chat.turns[1].response_parts).unwrap();
     assert_eq!(parts[0]["content"], "about the picture");
 }
+
+#[tokio::test]
+async fn an_idle_steer_beside_a_waiting_queued_message_starts_one_turn() {
+    let mut f = Fixture::new().await;
+    f.adapter
+        .answer("session/prompt", json!({"stopReason": "cancelled"}));
+    f.adapter.hold_prompts();
+    f.start_turn("t1").await;
+    f.dispatch(pending("queued", "q1", "later")).await;
+    f.dispatch(json!({"type": "chat/turnCancelled", "turnId": "t1", "duration": 1}))
+        .await;
+    f.adapter.release_prompt();
+    f.feed_answer(PROMPT_RESULT_METHOD).await;
+    assert_eq!(f.chat_state().queued_messages.unwrap()[0].id, "q1");
+    f.dispatch(pending("steering", "p1", "now")).await;
+    f.eventually(|f| f.adapter.calls("session/prompt").len() == 2)
+        .await;
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert_eq!(f.adapter.calls("session/prompt").len(), 2);
+    let chat = f.chat_state();
+    assert_eq!(chat.active_turn.unwrap().message.text, "now");
+    assert_eq!(chat.queued_messages.unwrap()[0].id, "q1");
+}
+
+#[test]
+fn a_tool_result_keeps_its_resources() {
+    let blocks = super::turns::content_blocks(&json!({"content": [
+        {"type": "content", "content": {"type": "resource_link", "uri": "file:///tmp/report.txt", "name": "report", "mimeType": "text/plain", "size": 12}},
+        {"type": "content", "content": {"type": "resource", "resource": {"uri": "file:///tmp/a.txt", "text": "inline"}}},
+        {"type": "content", "content": {"type": "resource", "resource": {"uri": "file:///tmp/b.bin", "blob": "AAAA"}}},
+    ]}));
+    assert_eq!(
+        blocks,
+        vec![
+            json!({"type": "resource", "uri": "file:///tmp/report.txt", "contentType": "text/plain", "sizeHint": 12}),
+            json!({"type": "text", "text": "inline"}),
+            json!({"type": "embeddedResource", "data": "AAAA", "contentType": "application/octet-stream"}),
+        ]
+    );
+}
