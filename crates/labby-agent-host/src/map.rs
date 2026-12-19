@@ -377,6 +377,20 @@ impl AcpMapper {
         if let Some(deferred) = deferred {
             self.send_prompt(provider, session, &deferred.turn_id, deferred.blocks)
                 .await;
+            // A steer sent while the turn waited goes out behind its prompt.
+            let steering = chat
+                .as_deref()
+                .and_then(|chat| dispatcher.chat_state(chat))
+                .and_then(|state| state.steering_message);
+            if let (Some(chat), Some(steering)) = (chat.as_deref(), steering) {
+                let context = MapContext {
+                    provider,
+                    dispatcher,
+                    session,
+                };
+                let message = serde_json::to_value(&steering.message).unwrap_or_default();
+                self.steer(&context, chat, &steering.id, &message).await;
+            }
             return;
         }
         // The rest of the answer, such as its `_meta`, still reaches clients.
@@ -396,9 +410,17 @@ impl AcpMapper {
     where
         P: ProviderRuntime + Clone + 'static,
     {
-        let origin = self.with(context.session, |live| {
-            live.mapper().active_origin_id().map(str::to_owned)
+        let (origin, deferred) = self.with(context.session, |live| {
+            (
+                live.mapper().active_origin_id().map(str::to_owned),
+                live.deferred.is_some(),
+            )
         });
+        if deferred {
+            // A turn waits for a cancel to settle; the steer stays pending and
+            // is sent once that turn's prompt goes out.
+            return;
+        }
         if origin.is_none() {
             // Nothing to steer: the message starts a turn of its own.
             let turn_id = uuid::Uuid::new_v4().to_string();

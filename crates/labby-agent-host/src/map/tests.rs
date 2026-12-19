@@ -1263,3 +1263,39 @@ async fn a_mapped_update_with_extension_metadata_also_passes_through() {
         "abc"
     );
 }
+
+#[tokio::test]
+async fn a_steer_while_a_turn_waits_on_a_cancel_follows_its_prompt() {
+    let mut f = Fixture::new().await;
+    f.adapter
+        .answer("session/prompt", json!({"stopReason": "cancelled"}));
+    f.adapter
+        .answer("_session/steering", json!({"outcome": "injected"}));
+    f.adapter.hold_prompts();
+    f.start_turn("t1").await;
+    f.dispatch(json!({"type": "chat/turnCancelled", "turnId": "t1", "duration": 1}))
+        .await;
+    f.dispatch(json!({
+        "type": "chat/turnStarted", "turnId": "t2", "startedAt": "2026-12-19T00:00:01Z",
+        "message": {"text": "again", "origin": {"kind": "user"}},
+    }))
+    .await;
+    f.dispatch(pending("steering", "p1", "and this")).await;
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert!(f.adapter.calls("_session/steering").is_empty());
+    f.adapter.release_prompt();
+    f.feed_answer(PROMPT_RESULT_METHOD).await;
+    f.eventually(|f| !f.adapter.calls("_session/steering").is_empty())
+        .await;
+    let prompts = f.adapter.calls("session/prompt");
+    assert_eq!(prompts.len(), 2);
+    assert_eq!(prompts[1]["prompt"][0]["text"], "again");
+    assert_eq!(
+        f.adapter.calls("_session/steering")[0]["prompt"][0]["text"],
+        "and this"
+    );
+    assert_eq!(
+        f.adapter.order().last().map(String::as_str),
+        Some("_session/steering")
+    );
+}
