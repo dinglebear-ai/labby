@@ -155,6 +155,9 @@ pub(super) struct ChatMapper {
     orphans: u64,
     /// Form requests of the open turn still waiting for an answer.
     open_forms: usize,
+    /// The last status shown for each compaction, so an upsert that changes
+    /// nothing shows nothing.
+    compactions: HashMap<String, String>,
 }
 
 fn turn_started(id: &str, started_ms: i64, message: &Value, queued: Option<&str>) -> Value {
@@ -181,6 +184,7 @@ impl ChatMapper {
             pending_user: None,
             orphans: 0,
             open_forms: 0,
+            compactions: HashMap::new(),
         }
     }
 
@@ -227,6 +231,13 @@ impl ChatMapper {
             "agent_thought_chunk" => self.agent_chunk(PartKind::Reasoning, update, at),
             "tool_call" | "tool_call_update" => self.tool_call(update, at),
             "plan" => self.plan(update, at),
+            // ACP's newer plan updates: an item list rewrites the turn's plan
+            // and a removal clears it. Markdown plans pass through.
+            "plan_update" if text(field(update, "plan"), "type") == Some("items") => {
+                self.plan(field(update, "plan"), at)
+            }
+            "plan_removed" => self.plan(&json!({"entries": []}), at),
+            "compaction_update" => self.compaction(update),
             "usage_update" => Some(self.usage(update)),
             "notice" => self.notice(update),
             _ => None,
@@ -685,12 +696,42 @@ impl ChatMapper {
     /// An ACP notice during a turn becomes a system notification in it, with
     /// its severity under `_meta.acp`. Outside a turn it passes through.
     fn notice(&mut self, update: &Value) -> Option<Vec<Value>> {
-        let turn = self.turn.as_mut()?;
         let title = text(update, "title")?;
         let content = match text(update, "description") {
             Some(description) if !description.is_empty() => format!("{title}\n\n{description}"),
             _ => title.to_owned(),
         };
+        self.system_notification(
+            content,
+            json!({"notice": {"severity": field(update, "severity")}}),
+        )
+    }
+
+    /// A compaction shows as a system notification each time its status
+    /// changes, with the update under `_meta.acp.compaction`.
+    fn compaction(&mut self, update: &Value) -> Option<Vec<Value>> {
+        self.turn.as_ref()?;
+        let id = text(update, "compactionId")?.to_owned();
+        let status = text(update, "status").unwrap_or("in_progress").to_owned();
+        if self.compactions.get(&id) == Some(&status) {
+            return Some(Vec::new());
+        }
+        self.compactions.insert(id, status.clone());
+        let content = match status.as_str() {
+            "in_progress" => "Compacting the conversation".to_owned(),
+            "completed" => "Compacted the conversation".to_owned(),
+            "cancelled" => "Compaction cancelled".to_owned(),
+            "failed" => match text(update, "error") {
+                Some(error) => format!("Compaction failed: {error}"),
+                None => "Compaction failed".to_owned(),
+            },
+            other => format!("Compaction {other}"),
+        };
+        self.system_notification(content, json!({"compaction": update}))
+    }
+
+    fn system_notification(&mut self, content: String, acp: Value) -> Option<Vec<Value>> {
+        let turn = self.turn.as_mut()?;
         turn.waiting = None;
         let id = format!("{}:{}", turn.id, turn.offset + turn.parts.len());
         turn.parts.push(Part {
@@ -703,7 +744,7 @@ impl ChatMapper {
             "part": {
                 "kind": "systemNotification",
                 "content": content,
-                "_meta": {"acp": {"notice": {"severity": field(update, "severity")}}},
+                "_meta": {"acp": acp},
             },
         })])
     }

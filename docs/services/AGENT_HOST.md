@@ -90,7 +90,8 @@ bridge (MIT). Every state change goes through the `ahp` crate's reducers.
 | `chat/inputRequested`, answered by `chat/inputCompleted` | `elicitation/create` forms; an answer that misses a required field or a limit is asked again with the drafts kept |
 | `chat/responsePart`, `chat/delta`, `chat/reasoning` | `agent_message_chunk`, `agent_thought_chunk` |
 | `chat/toolCallStart`, `chat/toolCallReady`, `chat/toolCallContentChanged`, `chat/toolCallComplete` | `tool_call`, `tool_call_update` |
-| a synthetic `plan` tool call | `plan` |
+| a synthetic `plan` tool call | `plan`, and `plan_update` item lists and `plan_removed` (markdown plans pass through) |
+| `chat/responsePart` `systemNotification`, the update under `_meta.acp.compaction` | `compaction_update`, once per status change |
 | `chat/usage` `_meta.context` | `usage_update` |
 | `session/titleChanged` | `session_info_update` title |
 | the session config: `mode`, and each config option under its id, all `sessionMutable` | the `modes` and `configOptions` of the agent's session result |

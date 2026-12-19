@@ -179,6 +179,9 @@ fn a_system_prompt_goes_to_the_agent_or_into_the_first_prompt() {
 fn initialize_advertises_questions_notices_and_acp_v1() {
     let request = initialize_params().unwrap();
     assert!(request["clientCapabilities"]["session"]["notices"].is_object());
+    assert!(request["clientCapabilities"]["session"]["configOptions"]["boolean"].is_object());
+    assert!(request["clientCapabilities"]["session"]["compaction"].is_object());
+    assert!(request["clientCapabilities"]["plan"].is_object());
     assert_eq!(request["protocolVersion"], 1);
     assert!(request["clientCapabilities"]["elicitation"]["form"].is_object());
     assert!(request["clientCapabilities"]["elicitation"]["url"].is_object());

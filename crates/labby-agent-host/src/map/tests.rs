@@ -1149,6 +1149,43 @@ async fn modes_and_config_options_become_the_session_config_both_ways() {
 }
 
 #[tokio::test]
+async fn plan_updates_and_compactions_show_in_the_turn() {
+    let mut f = Fixture::new().await;
+    f.adapter
+        .answer("session/prompt", json!({"stopReason": "end_turn"}));
+    f.start_turn("t1").await;
+    f.update(
+        json!({"sessionUpdate": "plan_update", "plan": {"type": "items", "planId": "p1",
+        "entries": [{"content": "Read the code", "status": "in_progress", "priority": "high"}]}}),
+    )
+    .await;
+    for status in ["in_progress", "in_progress", "completed"] {
+        f.update(
+            json!({"sessionUpdate": "compaction_update", "compactionId": "c1", "status": status}),
+        )
+        .await;
+    }
+    f.feed_answer(PROMPT_RESULT_METHOD).await;
+    let parts = serde_json::to_value(&f.chat_state().turns[0].response_parts).unwrap();
+    let parts = parts.as_array().unwrap();
+    assert!(
+        parts[0]["toolCall"].to_string().contains("Read the code"),
+        "{}",
+        parts[0]
+    );
+    let notes: Vec<&Value> = parts
+        .iter()
+        .filter(|part| part["kind"] == "systemNotification")
+        .map(|part| &part["content"])
+        .collect();
+    // The repeated in_progress upsert shows once.
+    assert_eq!(
+        notes,
+        ["Compacting the conversation", "Compacted the conversation"]
+    );
+}
+
+#[tokio::test]
 async fn titles_map_and_everything_else_passes_through() {
     let f = Fixture::new().await;
     f.update(json!({"sessionUpdate": "session_info_update", "title": "Fix the build"}))

@@ -864,12 +864,17 @@ fn initialize_request() -> InitializeRequest {
         ))
 }
 
-/// `initialize` as sent. ACP schema 1.38 added `session.notices`, which the
-/// Rust schema crate predates, so it is set on the JSON: the mapper shows
-/// every notice an agent sends.
+/// `initialize` as sent. ACP schema 1.38's newer client capabilities, which
+/// the Rust schema crate predates, are set on the JSON, for the updates the
+/// mapper shows: notices, boolean config options, compactions and plans.
 fn initialize_params() -> Result<Value> {
     let mut params = serde_json::to_value(initialize_request())?;
-    params["clientCapabilities"]["session"]["notices"] = json!({});
+    let capabilities = &mut params["clientCapabilities"];
+    capabilities["session"]["notices"] = json!({});
+    // Boolean config options, compactions and plan updates map to AHP too.
+    capabilities["session"]["configOptions"] = json!({"boolean": {}});
+    capabilities["session"]["compaction"] = json!({});
+    capabilities["plan"] = json!({});
     Ok(params)
 }
 
