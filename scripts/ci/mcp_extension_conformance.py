@@ -51,6 +51,18 @@ FILES_FIXTURE = "examples/servers/typescript/file-uploads-server.ts"
 FILES_FIXTURE_DEPS = "examples/servers/typescript"
 TOKEN = "mcp-extension-conformance-token"
 MAX_REQUEST_BYTES = 8 * 1024 * 1024
+# Response headers the scenarios read, by lower-case name. Everything else,
+# hop-by-hop framing included, stays behind the relay.
+RELAYED_HEADERS = {
+    name.lower(): name
+    for name in (
+        "Content-Type", "Content-Encoding", "Cache-Control", "ETag", "Location", "Vary",
+        "WWW-Authenticate", "Mcp-Session-Id", "MCP-Protocol-Version",
+        "Access-Control-Allow-Origin", "Access-Control-Allow-Methods",
+        "Access-Control-Allow-Headers", "Access-Control-Expose-Headers",
+        "Access-Control-Max-Age", "Retry-After",
+    )
+}
 URL_PATTERN = re.compile(r"(http://127\.0\.0\.1:\d+/mcp)")
 
 
@@ -158,11 +170,11 @@ def relay_handler(upstream_port: int, token: str):
                 response = conn.getresponse()
                 self.send_response(response.status)
                 for key, value in response.getheaders():
-                    if key.lower() in {"transfer-encoding", "content-length", "connection"}:
+                    name = RELAYED_HEADERS.get(key.lower())
+                    if name is None:
                         continue
-                    if any(ch in key + value for ch in "\r\n"):
-                        continue  # Never let a header value split the response.
-                    self.send_header(key, value)
+                    # Never let a header value split the response.
+                    self.send_header(name, value.replace("\r", "").replace("\n", ""))
                 self.send_header("Transfer-Encoding", "chunked")
                 self.send_header("Connection", "close")
                 self.end_headers()
