@@ -363,6 +363,15 @@ async fn reconnect_replays_what_the_client_missed() {
     let init = alice.initialize("c1").await;
     let seen = init["result"]["serverSeq"].as_i64().unwrap();
     let _chat = ready_session(&mut alice, "ahp-session:/s1").await;
+    // Something the client then misses while away.
+    alice
+        .dispatch(
+            "ahp-session:/s1",
+            1,
+            json!({"type": "session/titleChanged", "title": "Away"}),
+        )
+        .await;
+    alice.wait(|m| action_of(m, "session/titleChanged")).await;
     drop(alice);
     tokio::time::sleep(Duration::from_millis(20)).await;
 

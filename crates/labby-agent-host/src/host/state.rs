@@ -163,7 +163,9 @@ impl Core {
             touch: 0,
             root: RootState {
                 agents,
-                active_sessions: Some(0),
+                // Not published: a count over every owner's sessions would
+                // tell each owner about sessions it cannot see.
+                active_sessions: None,
                 terminals: None,
                 config: None,
                 meta: None,
@@ -670,16 +672,7 @@ impl Core {
             "root/sessionAdded",
             json!({"channel": ahp_types::common::ROOT_RESOURCE_URI, "summary": summary}),
         );
-        self.commit_active_sessions();
         receiver
-    }
-
-    fn commit_active_sessions(&mut self) {
-        let count = self.sessions.len();
-        self.commit_internal(
-            ahp_types::common::ROOT_RESOURCE_URI,
-            action(json!({"type": "root/activeSessionsChanged", "activeSessions": count})),
-        );
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -823,7 +816,6 @@ impl Core {
                 }
             }
         }
-        self.commit_active_sessions();
     }
 
     fn drop_chat(&mut self, uri: &str) {
@@ -1526,11 +1518,13 @@ impl Core {
     /// so the jobs before it still saw the adapter running. Returns whether
     /// there was an adapter to stop.
     pub(super) fn begin_detach(&mut self, uri: &str) -> bool {
+        // The decision was made earlier; abandon it if the session is in use now.
+        let idle = self.is_idle(uri, self.limits.idle_timeout);
         let Some(entry) = self.sessions.get_mut(uri) else {
             return false;
         };
         entry.detaching = false;
-        if !entry.attached {
+        if !idle {
             return false;
         }
         entry.attached = false;
@@ -1614,24 +1608,27 @@ impl Core {
     /// Sessions whose adapter has been idle longer than the limit: attached,
     /// with no active turn and no subscribers. Marks them detached; the
     /// caller closes their adapters.
+    /// Attached, unwatched, with no active turn, and quiet past `timeout`.
+    fn is_idle(&self, uri: &str, timeout: std::time::Duration) -> bool {
+        let Some(s) = self.sessions.get(uri) else {
+            return false;
+        };
+        s.attached
+            && s.subs.is_empty()
+            && s.last_activity.elapsed() >= timeout
+            && s.state.chats.iter().all(|c| {
+                self.chats
+                    .get(&c.resource)
+                    .is_none_or(|chat| chat.state.active_turn.is_none() && chat.subs.is_empty())
+            })
+    }
+
     pub(super) fn take_idle(&mut self) -> Vec<String> {
         let timeout = self.limits.idle_timeout;
         let idle: Vec<String> = self
             .sessions
             .iter()
-            .filter(|(_, s)| {
-                !s.detaching
-                    && s.attached
-                    && s.subs.is_empty()
-                    && s.last_activity.elapsed() >= timeout
-            })
-            .filter(|(_, s)| {
-                s.state.chats.iter().all(|c| {
-                    self.chats
-                        .get(&c.resource)
-                        .is_none_or(|chat| chat.state.active_turn.is_none() && chat.subs.is_empty())
-                })
-            })
+            .filter(|(uri, s)| !s.detaching && self.is_idle(uri, timeout))
             .map(|(uri, _)| uri.clone())
             .collect();
         for uri in &idle {
