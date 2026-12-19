@@ -211,20 +211,21 @@ impl Accounts {
     }
 
     /// Remove an account, its sealed token and, for Codex, its home.
+    /// The Codex home goes first, so a failed cleanup leaves the row in place
+    /// and the removal can be retried.
     pub async fn remove(&self, owner: &OwnerId, account: &AccountId) -> Result<Account> {
-        let (owner, id) = (owner.clone(), account.clone());
-        let removed = self
-            .blocking(move |connection| store::remove(connection, &owner, &id))
-            .await?;
-        if removed.provider == ProviderKind::Codex {
-            let home = codex::home(&self.codex_root, &removed.id)?;
+        let record = self.owned(owner, account).await?;
+        if record.account.provider == ProviderKind::Codex {
+            let home = codex::home(&self.codex_root, account)?;
             match tokio::fs::remove_dir_all(&home).await {
                 Ok(()) => {}
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
                 Err(error) => return Err(error.into()),
             }
         }
-        Ok(removed)
+        let (owner, id) = (owner.clone(), account.clone());
+        self.blocking(move |connection| store::remove(connection, &owner, &id))
+            .await
     }
 
     /// How to sign a Codex account in again, for example after a revoked login.

@@ -365,3 +365,36 @@ fn malformed_account_ids_never_become_paths() {
     assert!(codex::home(root, &AccountId::new("../escape")).is_err());
     assert!(codex::home(root, &AccountId::new(uuid::Uuid::new_v4().to_string())).is_ok());
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_failed_codex_cleanup_keeps_the_account_for_a_retry() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let (_dir, accounts) = fixture();
+    let jake = owner("user-jake");
+    let (account, login) = accounts.add_codex(&jake, "work").await.unwrap();
+    let locked = login.codex_home.join("locked");
+    std::fs::create_dir(&locked).unwrap();
+    std::fs::write(locked.join("auth.json"), "{}").unwrap();
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o500)).unwrap();
+
+    if accounts.remove(&jake, &account.id).await.is_ok() {
+        // Running as root: permissions do not stop the delete.
+        return;
+    }
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o700)).unwrap();
+    assert_eq!(accounts.list(&jake, None).await.unwrap().len(), 1);
+    accounts.remove(&jake, &account.id).await.unwrap();
+    assert!(!login.codex_home.exists());
+}
+
+#[test]
+fn opening_an_initialized_file_twice_keeps_one_schema() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("accounts.sqlite3");
+    let mut first = rusqlite::Connection::open(&path).unwrap();
+    let mut second = rusqlite::Connection::open(&path).unwrap();
+    store::migrate(&mut first).unwrap();
+    store::migrate(&mut second).unwrap();
+}

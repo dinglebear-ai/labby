@@ -320,7 +320,7 @@ fn tool_error(error: AgentHostError) -> ToolError {
         },
         AgentHostError::Io(_) | AgentHostError::Store(_) => {
             tracing::warn!(
-                surface = SERVICE,
+                service = SERVICE,
                 kind = error.kind(),
                 error = %error,
                 "agent host account store failed"
