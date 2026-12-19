@@ -362,6 +362,8 @@ impl ChatMapper {
             call.input = Some(raw.to_string());
         }
         call.asked = true;
+        // A fresh confirmation waits on its own answer.
+        call.readied = false;
         let mut ready = json!({
             "type": "chat/toolCallReady",
             "turnId": turn_id,

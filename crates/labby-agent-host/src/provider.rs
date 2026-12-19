@@ -560,14 +560,20 @@ impl AcpProviderRuntime {
         };
         let replays = method == "session/load";
         if replays {
-            self.history_marker(&request.session_id, HISTORY_STARTED_METHOD)
+            self.history_marker(&request.session_id, HISTORY_STARTED_METHOD, json!({}))
                 .await;
         }
         let result = process.request(method, Value::Object(params), None).await;
         // Sent after the answer, so it follows every replayed update; also
         // on failure, so the replay is never left open.
         if replays {
-            self.history_marker(&request.session_id, HISTORY_LOADED_METHOD)
+            // A failed load marks the replay so its partial turns are dropped.
+            let params = if result.is_ok() {
+                json!({})
+            } else {
+                json!({"failed": true})
+            };
+            self.history_marker(&request.session_id, HISTORY_LOADED_METHOD, params)
                 .await;
         }
         let result = result?;
@@ -575,11 +581,11 @@ impl AcpProviderRuntime {
         Ok((provider_session_id.clone(), result))
     }
 
-    async fn history_marker(&self, session_id: &SessionId, method: &str) {
+    async fn history_marker(&self, session_id: &SessionId, method: &str, params: Value) {
         let marker = ProviderEvent::Notification {
             session_id: session_id.clone(),
             method: method.to_owned(),
-            params: json!({}),
+            params,
         };
         if self.events.send(marker).await.is_err() {
             tracing::debug!("provider event sink closed");

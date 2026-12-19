@@ -322,10 +322,16 @@ impl AcpMapper {
         let result = field(params, "result");
         let error = text(params, "error");
         let chat = self.chat_of(dispatcher, session);
+        // A steered prompt's usage belongs to the turn now on screen.
+        let visible = self
+            .with(session, |live| {
+                live.mapper().active_turn_id().map(str::to_owned)
+            })
+            .unwrap_or_else(|| turn_id.to_owned());
         let usage = result
             .get("usage")
             .filter(|usage| usage.is_object())
-            .map(|usage| prompt_usage(dispatcher, chat.as_deref(), turn_id, usage));
+            .map(|usage| prompt_usage(dispatcher, chat.as_deref(), &visible, usage));
         let actions = self.with(session, |live| {
             if live.cancelled.as_deref() == Some(turn_id) {
                 live.cancelled = None;
@@ -511,10 +517,14 @@ impl AcpMapper {
         }
     }
 
-    fn finish_history(&self, dispatcher: &Dispatcher, session: &SessionId) {
+    fn finish_history(&self, dispatcher: &Dispatcher, session: &SessionId, failed: bool) {
         let Some(mut history) = self.with(session, |live| live.history.take()) else {
             return;
         };
+        if failed {
+            // A load that failed partway shows no half-replayed history.
+            return;
+        }
         for raw in history.mapper.close_active("end_turn", now_ms(), None) {
             if let Ok(action) = serde_json::from_value::<StateAction>(raw) {
                 drop(apply_action_to_chat(&mut history.chat, &action));
@@ -664,6 +674,8 @@ impl AcpMapper {
         });
         match decided {
             Some(Ok((id, answer))) => {
+                // A split the form held lands before the agent can answer on.
+                self.publish(context.dispatcher, context.session, flushed);
                 if let Err(error) = context
                     .provider
                     .respond(context.session, id, Ok(answer))
@@ -675,7 +687,6 @@ impl AcpMapper {
                         "form answer not delivered"
                     );
                 }
-                self.publish(context.dispatcher, context.session, flushed);
             }
             Some(Err(request)) => self.publish(
                 context.dispatcher,
@@ -714,6 +725,8 @@ impl AcpMapper {
             || json!({"outcome": {"outcome": "cancelled"}}),
             |option| json!({"outcome": {"outcome": "selected", "optionId": option}}),
         );
+        // A split the approval held lands before the agent can answer on.
+        self.publish(context.dispatcher, context.session, flushed);
         if let Err(error) = context
             .provider
             .respond(context.session, parked.request_id, Ok(answer))
@@ -725,7 +738,6 @@ impl AcpMapper {
                 "permission answer not delivered"
             );
         }
-        self.publish(context.dispatcher, context.session, flushed);
     }
 }
 
@@ -912,7 +924,10 @@ where
                         chat: scratch_chat(),
                     });
                 }),
-                HISTORY_LOADED_METHOD => self.finish_history(dispatcher, session),
+                HISTORY_LOADED_METHOD => {
+                    let failed = params.get("failed").and_then(Value::as_bool) == Some(true);
+                    self.finish_history(dispatcher, session, failed);
+                }
                 PROMPT_RESULT_METHOD => {
                     self.prompt_result(context.provider, dispatcher, session, &params)
                         .await;

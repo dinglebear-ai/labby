@@ -1063,3 +1063,98 @@ fn messages_become_prompts_with_their_attachments() {
     assert_eq!(blocks[2]["type"], "image");
     assert!(super::prompt::to_acp_prompt(&json!({"text": ""})).is_err());
 }
+
+#[tokio::test]
+async fn a_failed_load_shows_none_of_its_partial_history() {
+    let f = Fixture::new().await;
+    f.notify(HISTORY_STARTED_METHOD, json!({})).await;
+    f.update(text_chunk("user_message_chunk", "half")).await;
+    f.update(text_chunk("agent_message_chunk", "replayed"))
+        .await;
+    f.notify(HISTORY_LOADED_METHOD, json!({"failed": true}))
+        .await;
+    assert!(f.chat_state().turns.is_empty(), "no half-replayed turns");
+}
+
+#[tokio::test]
+async fn a_tool_asked_again_holds_a_steer_until_its_second_answer() {
+    let mut f = Fixture::new().await;
+    f.adapter
+        .answer("_session/steering", json!({"outcome": "injected"}));
+    f.adapter.hold_prompts();
+    f.start_turn("t1").await;
+    let ask = |id| async move {
+        (
+            id,
+            json!({
+                "sessionId": "acp-s1",
+                "toolCall": {"toolCallId": "call-1", "title": "Write file"},
+                "options": [
+                    {"optionId": "yes", "name": "Allow", "kind": "allow_once"},
+                    {"optionId": "no", "name": "Reject", "kind": "reject_once"},
+                ],
+            }),
+        )
+    };
+    let (id, params) = ask(7).await;
+    f.ask(id, "session/request_permission", params).await;
+    let confirm = json!({
+        "type": "chat/toolCallConfirmed", "turnId": "t1", "toolCallId": "call-1",
+        "approved": true,
+    });
+    f.dispatch(confirm.clone()).await;
+    f.eventually(|f| f.adapter.calls("respond").len() == 1)
+        .await;
+    let (id, params) = ask(8).await;
+    f.ask(id, "session/request_permission", params).await;
+    let active = f.chat_state().active_turn.unwrap();
+    assert!(
+        matches!(
+            tool_states(&active.response_parts)[0],
+            ToolCallState::PendingConfirmation(_)
+        ),
+        "the second ask waits on the client"
+    );
+    f.dispatch(json!({
+        "type": "chat/pendingMessageSet", "kind": "steering", "id": "p1",
+        "message": {"text": "stop at 3", "origin": {"kind": "user"}},
+    }))
+    .await;
+    f.feed_answer(STEER_RESULT_METHOD).await;
+    assert!(
+        f.chat_state().turns.is_empty(),
+        "the split waits for the answer"
+    );
+    f.dispatch(confirm).await;
+    f.eventually(|f| f.adapter.calls("respond").len() == 2)
+        .await;
+    assert_eq!(f.adapter.calls("respond")[1]["id"], 8);
+    f.eventually(|f| f.chat_state().turns.len() == 1).await;
+}
+
+#[tokio::test]
+async fn a_steered_prompts_usage_keeps_the_new_turns_context() {
+    let mut f = Fixture::new().await;
+    f.adapter
+        .answer("_session/steering", json!({"outcome": "injected"}));
+    f.adapter.answer(
+        "session/prompt",
+        json!({"stopReason": "end_turn", "usage": {"inputTokens": 12, "outputTokens": 5, "totalTokens": 17}}),
+    );
+    f.adapter.hold_prompts();
+    f.start_turn("t1").await;
+    f.dispatch(json!({
+        "type": "chat/pendingMessageSet", "kind": "steering", "id": "p1",
+        "message": {"text": "stop at 3", "origin": {"kind": "user"}},
+    }))
+    .await;
+    f.feed_answer(STEER_RESULT_METHOD).await;
+    f.update(json!({"sessionUpdate": "usage_update", "used": 100, "size": 1000}))
+        .await;
+    f.adapter.release_prompt();
+    f.feed_answer(PROMPT_RESULT_METHOD).await;
+    let chat = f.chat_state();
+    let usage = serde_json::to_value(chat.turns[1].usage.as_ref().unwrap()).unwrap();
+    assert_eq!(usage["inputTokens"], 12);
+    assert_eq!(usage["_meta"]["context"]["used"], 100);
+}
