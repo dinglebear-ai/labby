@@ -62,7 +62,29 @@ pub use process::{
     LaunchSpec, OUTPUT_METHOD, REQUEST_SETTLED_METHOD, STDERR_METHOD, STRAY_RESPONSE_METHOD,
 };
 
-use process::AdapterProcess;
+use process::{AdapterProcess, Lease};
+
+/// Removes a pre-registered route unless the open succeeds, including when the
+/// caller drops the start future mid-load.
+struct RouteGuard<'a> {
+    process: &'a AdapterProcess,
+    provider_session_id: &'a str,
+    armed: bool,
+}
+
+impl RouteGuard<'_> {
+    fn keep(mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for RouteGuard<'_> {
+    fn drop(&mut self) {
+        if self.armed {
+            self.process.unregister(self.provider_session_id);
+        }
+    }
+}
 
 use crate::{
     AccountId, AccountLaunch, AgentHostError, McpEndpoint, ProviderEvent, ProviderEventSink,
@@ -208,8 +230,10 @@ impl AcpProviderRuntime {
         params: Value,
     ) -> Result<Value> {
         let (key, _) = split_account(provider, account);
-        let process = self.process(key).await?;
+        let lease = self.process(key).await?;
+        let process = Arc::clone(lease.process());
         let result = process.request("session/list", params, None).await;
+        drop(lease);
         self.stop_if_idle(&process).await;
         result
     }
@@ -229,29 +253,40 @@ impl AcpProviderRuntime {
     }
 
     /// The running process for `key`, started and initialised on first use.
-    async fn process(&self, key: ProcessKey) -> Result<Arc<AdapterProcess>> {
-        let slot = {
+    ///
+    /// The lease is taken under the pool lock, the same lock under which an
+    /// idle process is retired, so a process is never stopped under a start or
+    /// list that is still using it.
+    async fn process(&self, key: ProcessKey) -> Result<Lease> {
+        loop {
+            let slot = {
+                let mut processes = lock(&self.processes);
+                let dead = processes
+                    .get(&key)
+                    .and_then(|slot| slot.get())
+                    .is_some_and(|process| !process.is_alive());
+                if dead {
+                    processes.remove(&key);
+                }
+                Arc::clone(processes.entry(key.clone()).or_default())
+            };
+            let started = slot.get_or_try_init(|| self.spawn(&key)).await.cloned();
             let mut processes = lock(&self.processes);
-            let dead = processes
+            let current = processes
                 .get(&key)
-                .and_then(|slot| slot.get())
-                .is_some_and(|process| !process.is_alive());
-            if dead {
-                processes.remove(&key);
-            }
-            Arc::clone(processes.entry(key.clone()).or_default())
-        };
-        let started = slot.get_or_try_init(|| self.spawn(&key)).await.cloned();
-        if started.is_err() {
-            let mut processes = lock(&self.processes);
-            if processes
-                .get(&key)
-                .is_some_and(|current| Arc::ptr_eq(current, &slot))
-            {
-                processes.remove(&key);
+                .is_some_and(|entry| Arc::ptr_eq(entry, &slot));
+            match started {
+                Ok(process) if current => return Ok(process.lease()),
+                // Retired while we waited for it to start: take a fresh one.
+                Ok(_) => continue,
+                Err(error) => {
+                    if current {
+                        processes.remove(&key);
+                    }
+                    return Err(error);
+                }
             }
         }
-        started
     }
 
     async fn spawn(&self, key: &ProcessKey) -> Result<Arc<AdapterProcess>> {
@@ -317,21 +352,22 @@ impl AcpProviderRuntime {
     }
 
     /// Stop a process that no longer has sessions.
+    /// Callers drop their own [`Lease`] first.
     async fn stop_if_idle(&self, process: &Arc<AdapterProcess>) {
-        if process.session_count() > 0 {
-            return;
+        {
+            let mut processes = lock(&self.processes);
+            let in_use = lock(&self.sessions)
+                .values()
+                .any(|entry| Arc::ptr_eq(&entry.process, process));
+            if in_use || !process.is_idle() {
+                return;
+            }
+            processes.retain(|_, slot| {
+                !slot
+                    .get()
+                    .is_some_and(|running| Arc::ptr_eq(running, process))
+            });
         }
-        let in_use = lock(&self.sessions)
-            .values()
-            .any(|entry| Arc::ptr_eq(&entry.process, process));
-        if in_use {
-            return;
-        }
-        lock(&self.processes).retain(|_, slot| {
-            !slot
-                .get()
-                .is_some_and(|running| Arc::ptr_eq(running, process))
-        });
         process.shutdown(self.config.shutdown_grace).await;
     }
 
@@ -366,18 +402,24 @@ impl AcpProviderRuntime {
             Value::String(provider_session_id.clone()),
         );
         // Routed before sending: session/load replays history before it answers.
-        process.register(
+        let fresh = process.register(
             provider_session_id,
             request.session_id.clone(),
             request.owner.clone(),
         );
-        match process.request(method, Value::Object(params), None).await {
-            Ok(result) => Ok((provider_session_id.clone(), result)),
-            Err(error) => {
-                process.unregister(provider_session_id);
-                Err(error)
-            }
+        if !fresh {
+            return Err(AgentHostError::Conflict(format!(
+                "adapter session {provider_session_id} is already open"
+            )));
         }
+        let route = RouteGuard {
+            process,
+            provider_session_id,
+            armed: true,
+        };
+        let result = process.request(method, Value::Object(params), None).await?;
+        route.keep();
+        Ok((provider_session_id.clone(), result))
     }
 }
 
@@ -399,7 +441,8 @@ impl ProviderRuntime for AcpProviderRuntime {
             )));
         }
         let (key, session_env) = split_account(request.provider, &request.account);
-        let process = self.process(key).await?;
+        let lease = self.process(key).await?;
+        let process = Arc::clone(lease.process());
         let opened = match session_params(&request, &session_env) {
             Ok(params) => self.open(&process, &request, params).await,
             Err(error) => Err(error),
@@ -407,6 +450,7 @@ impl ProviderRuntime for AcpProviderRuntime {
         let (provider_session_id, result) = match opened {
             Ok(opened) => opened,
             Err(error) => {
+                drop(lease);
                 self.stop_if_idle(&process).await;
                 return Err(error);
             }
@@ -426,6 +470,8 @@ impl ProviderRuntime for AcpProviderRuntime {
             }
         }
         process.unregister(&provider_session_id);
+        drop(lease);
+        self.stop_if_idle(&process).await;
         Err(conflict())
     }
 
@@ -467,6 +513,11 @@ impl ProviderRuntime for AcpProviderRuntime {
             .ok_or_else(|| AgentHostError::NotFound(format!("agent session {session_id}")))?;
         let process = entry.process;
         if process.is_alive() {
+            // Stop any running turn even when the adapter can't close sessions.
+            let cancel = json!({ "sessionId": entry.provider_session_id });
+            if let Err(error) = process.notify("session/cancel", &cancel).await {
+                tracing::debug!(%error, "adapter session/cancel failed");
+            }
             self.settle_open_requests(&process, session_id).await;
             if process.advertises("/sessionCapabilities/close") {
                 let params = json!({ "sessionId": entry.provider_session_id });

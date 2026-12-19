@@ -181,6 +181,7 @@ while IFS= read -r line; do
         fi
       done ;;
     session/close|session/set_mode) ok "$id" '{}' ;;
+    session/cancel) ;;
     session/list) ok "$id" '{"sessions":[]}' ;;
     test/noise)
       echo 'plain text with password=hunter22'
@@ -411,6 +412,44 @@ async fn resume_loads_history_before_the_answer() {
         .request(&session, "session/set_mode", json!({ "modeId": "plan" }))
         .await;
     assert!(mode.is_ok());
+    h.runtime.shutdown().await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_second_resume_of_an_open_session_is_refused() {
+    let mut h = harness();
+    let mut first = start_request("h1", ProviderKind::Codex, launch("x", &[]));
+    first.resume = Some("old-1".into());
+    h.runtime.start(first).await.unwrap();
+    let mut second = start_request("h2", ProviderKind::Codex, launch("x", &[]));
+    second.resume = Some("old-1".into());
+    let refused = h.runtime.start(second).await;
+    assert!(
+        matches!(refused, Err(AgentHostError::Conflict(_))),
+        "{refused:?}"
+    );
+    // h1 keeps its route: its next prompt's question still reaches h1.
+    let prompt = spawn_prompt(&h.runtime, "h1");
+    let event = wait_for(&mut h.events, |event| {
+        matches!(event, ProviderEvent::Request { .. })
+    })
+    .await;
+    let ProviderEvent::Request {
+        session_id,
+        request_id,
+        ..
+    } = event
+    else {
+        unreachable!()
+    };
+    assert_eq!(session_id, SessionId::new("h1"));
+    let answer = json!({ "action": "decline" });
+    h.runtime
+        .respond(&session_id, request_id, Ok(answer))
+        .await
+        .unwrap();
+    assert_eq!(prompt.await.unwrap().unwrap()["stopReason"], "end_turn");
     h.runtime.shutdown().await;
 }
 
