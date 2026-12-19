@@ -136,9 +136,9 @@ pub(crate) const SECURITY_INVARIANTS: &[SecurityInvariant] = &[
 // and the admin-only POST /v1/skill_sources dispatch for git skill sources,
 // and the admin-only GET /v1/agent-host AHP WebSocket upgrade and its
 // POST account-action dispatch.
-pub(crate) const PINNED_ROUTE_COUNT: usize = 145;
+pub(crate) const PINNED_ROUTE_COUNT: usize = 147;
 pub(crate) const PINNED_METHOD_PATH_SHA256: &str =
-    "bf82d9d7359c46e81696e6d5189b1a3d6f10a64b93aeadfc36172363e8626631";
+    "740d955301a7933864d004527a39bfcbaf58d931cab1c8b5efc350fa9ab66369";
 
 const MESSAGE_BRIDGE_PROOF: &str = "/v1/notifications/agent/message-bridge-proof";
 

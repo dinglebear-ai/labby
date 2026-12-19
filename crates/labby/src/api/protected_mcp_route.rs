@@ -6,6 +6,8 @@ mod auth;
 mod policy;
 #[path = "protected_mcp_route/proxy.rs"]
 mod proxy;
+#[path = "protected_mcp_route/server_card.rs"]
+mod server_card;
 
 use super::{is_public_relay_reserved_path, protected_route_metadata_response, request_host};
 use crate::api::{error::ApiError, state::AppState};
@@ -32,6 +34,9 @@ pub(super) use policy::{
     prepare_protected_route_request, protected_route_exposure_decision,
     protected_route_json_rpc_error,
 };
+#[cfg(test)]
+pub(super) use server_card::republish_upstream_card;
+pub(super) use server_card::server_card_catalog_entries;
 
 fn team_member_auto_provision_candidate(has_oauth_delegation: bool, upstreams: &[String]) -> bool {
     has_oauth_delegation
@@ -73,6 +78,13 @@ pub(crate) async fn protected_mcp_route_entry(
             "oauth protected resource compatibility metadata served"
         );
         return protected_route_metadata_response(&state, route).await;
+    }
+    // SEP-2127 Server Cards are public discovery documents: serve them before
+    // authentication, like the protected-resource metadata above.
+    if *request.method() == Method::GET
+        && server_card::is_card_request(&route, request.uri().path())
+    {
+        return server_card::protected_route_card_response(&state, &route, request.headers()).await;
     }
     if !matches!(
         *request.method(),

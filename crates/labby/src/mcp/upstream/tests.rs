@@ -4,7 +4,7 @@ use super::normalize_upstream_result;
 use crate::mcp::envelope::build_error;
 use labby_gateway::upstream::tool_error::{LABBY_ERROR_META_KEY, McpToolSafetyHints};
 use rmcp::model::{CallToolResult, ContentBlock, MetaObject};
-use serde_json::{Value, json};
+use serde_json::json;
 
 #[test]
 fn completed_user_error_is_enriched_without_poisoning_health() {
@@ -27,8 +27,8 @@ fn completed_user_error_is_enriched_without_poisoning_health() {
     );
 
     assert_eq!(kind, "missing_param");
-    let diagnostic = normalized.content[0].as_text().expect("diagnostic text");
-    let value: Value = serde_json::from_str(&diagnostic.text).expect("agent error json");
+    assert_eq!(normalized.content.len(), 1, "no Labby block is prepended");
+    let value = &normalized.meta.as_ref().expect("Labby meta")[LABBY_ERROR_META_KEY];
     assert_eq!(value["origin"], "tool_execution");
     assert_eq!(value["tool"], "gateway-alpha::status");
     assert_eq!(value["recovery"]["action"], "revise_and_retry");
@@ -36,10 +36,8 @@ fn completed_user_error_is_enriched_without_poisoning_health() {
 
 /// FR-6 (issue #210, lab-41e7m.2): a SUCCESSFUL upstream result must relay
 /// every payload channel byte-identically — structuredContent, content
-/// blocks, and `_meta` all untouched. The deliberate asymmetry is pinned by
-/// the error-path test below: `isError` results ARE rewrapped
-/// (`{"error": …, "upstream_structured_content": <original>}`), so together
-/// these tests make the asymmetry a contract rather than a suspected bug.
+/// blocks, and `_meta` all untouched. The error-path test below pins the same
+/// for `isError` results, apart from Labby's own namespaced `_meta` key.
 #[test]
 fn successful_upstream_result_relays_every_channel_byte_identically() {
     let mut meta = MetaObject::default();
@@ -106,12 +104,19 @@ fn completed_error_retains_every_upstream_payload_channel() {
     );
 
     assert_eq!(kind, "tool_error");
-    assert_eq!(&normalized.content[1..], original_content.as_slice());
+    assert_eq!(normalized.is_error, Some(true));
+    assert_eq!(normalized.content, original_content);
     assert_eq!(
-        normalized.structured_content.as_ref().unwrap()["upstream_structured_content"],
-        structured
+        normalized.structured_content,
+        Some(structured),
+        "structuredContent must still match the tool's outputSchema"
     );
     let meta = normalized.meta.expect("metadata preserved and enriched");
     assert_eq!(meta.0["vendor.trace"], "trace-42");
     assert!(meta.0.contains_key(LABBY_ERROR_META_KEY));
+    assert_eq!(
+        meta.0.len(),
+        2,
+        "Labby adds only its own namespaced _meta key"
+    );
 }

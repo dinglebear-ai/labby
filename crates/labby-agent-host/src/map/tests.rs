@@ -52,6 +52,9 @@ struct Adapter {
     /// Holds prompts until released, as a running turn does.
     held: Arc<tokio::sync::Notify>,
     holding: Arc<std::sync::atomic::AtomicBool>,
+    /// Holds steering requests the same way.
+    held_steer: Arc<tokio::sync::Notify>,
+    holding_steer: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl Adapter {
@@ -89,6 +92,15 @@ impl Adapter {
         self.held.notify_one();
     }
 
+    fn hold_steering(&self) {
+        self.holding_steer
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    fn release_steering(&self) {
+        self.held_steer.notify_one();
+    }
+
     fn record(&self, method: &str, params: Value) {
         self.calls.lock().unwrap().push((method.to_owned(), params));
     }
@@ -106,6 +118,11 @@ impl ProviderRuntime for Adapter {
         self.record(method, params);
         if method == "session/prompt" && self.holding.load(std::sync::atomic::Ordering::SeqCst) {
             self.held.notified().await;
+        }
+        if method == "_session/steering"
+            && self.holding_steer.load(std::sync::atomic::Ordering::SeqCst)
+        {
+            self.held_steer.notified().await;
         }
         let answer = self.answers.lock().unwrap().get(method).cloned();
         Ok(answer.unwrap_or(json!({})))
@@ -1544,4 +1561,131 @@ async fn an_empty_content_list_clears_a_tools_output() {
     };
     let done = serde_json::to_value(done).unwrap();
     assert_eq!(done["content"][0]["text"], "final");
+}
+
+#[tokio::test]
+async fn an_idle_steer_then_a_queued_message_send_one_prompt() {
+    let mut f = Fixture::new().await;
+    f.adapter.hold_prompts();
+    f.dispatch(pending("steering", "p1", "now")).await;
+    f.dispatch(pending("queued", "q1", "later")).await;
+    f.eventually(|f| !f.adapter.calls("session/prompt").is_empty())
+        .await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let prompts = f.adapter.calls("session/prompt");
+    assert_eq!(prompts.len(), 1, "{prompts:?}");
+    assert_eq!(prompts[0]["prompt"][0]["text"], "later");
+    // The steer goes to the turn that started, behind its prompt.
+    assert_eq!(
+        f.adapter.calls("_session/steering")[0]["prompt"][0]["text"],
+        "now"
+    );
+}
+
+#[tokio::test]
+async fn a_steer_still_reaches_the_prompt_that_replaced_its_own() {
+    let mut f = Fixture::new().await;
+    f.adapter
+        .answer("session/prompt", json!({"stopReason": "cancelled"}));
+    f.adapter
+        .answer("_session/steering", json!({"outcome": "injected"}));
+    f.adapter.hold_prompts();
+    f.adapter.hold_steering();
+    f.start_turn("t1").await;
+    f.dispatch(pending("steering", "p1", "and this")).await;
+    f.eventually(|f| f.adapter.calls("_session/steering").len() == 1)
+        .await;
+    f.dispatch(json!({"type": "chat/turnCancelled", "turnId": "t1", "duration": 1}))
+        .await;
+    f.dispatch(json!({
+        "type": "chat/turnStarted", "turnId": "t2", "startedAt": "2026-12-19T00:00:01Z",
+        "message": {"text": "again", "origin": {"kind": "user"}},
+    }))
+    .await;
+    f.adapter.release_prompt();
+    f.feed_answer(PROMPT_RESULT_METHOD).await;
+    // The replacement prompt gets the steer too, though the first is unanswered.
+    f.eventually(|f| f.adapter.calls("_session/steering").len() == 2)
+        .await;
+    f.adapter.release_steering();
+    f.feed_answer(STEER_RESULT_METHOD).await;
+    f.adapter.release_steering();
+    f.feed_answer(STEER_RESULT_METHOD).await;
+    let chat = f.chat_state();
+    assert_eq!(chat.active_turn.unwrap().message.text, "and this");
+    assert!(chat.steering_message.is_none());
+}
+
+#[tokio::test]
+async fn a_held_split_leaves_a_newer_edit_of_its_steer_pending() {
+    let mut f = Fixture::new().await;
+    f.adapter
+        .answer("_session/steering", json!({"outcome": "injected"}));
+    f.adapter.hold_prompts();
+    f.start_turn("t1").await;
+    f.ask(
+        4,
+        "elicitation/create",
+        json!({
+            "mode": "form", "message": "Name?",
+            "requestedSchema": {"type": "object", "properties": {"name": {"type": "string"}}},
+        }),
+    )
+    .await;
+    f.dispatch(pending("steering", "p1", "stop at 3")).await;
+    f.feed_answer(STEER_RESULT_METHOD).await;
+    f.adapter.hold_steering();
+    f.dispatch(pending("steering", "p1", "stop at 4")).await;
+    f.eventually(|f| f.adapter.calls("_session/steering").len() == 2)
+        .await;
+    let id = f
+        .chat_state()
+        .active_turn
+        .unwrap()
+        .response_parts
+        .iter()
+        .find_map(|part| match part {
+            ResponsePart::InputRequest(input) => Some(input.request.id.clone()),
+            _ => None,
+        });
+    let name = json!({"state": "submitted", "value": {"kind": "text", "value": "Ada"}});
+    f.dispatch(json!({
+        "type": "chat/inputCompleted", "requestId": id, "response": "accept", "answers": {"name": name},
+    }))
+    .await;
+    f.eventually(|f| f.chat_state().turns.len() == 1).await;
+    let chat = f.chat_state();
+    assert_eq!(chat.active_turn.unwrap().message.text, "stop at 3");
+    assert_eq!(chat.steering_message.unwrap().message.text, "stop at 4");
+}
+
+#[tokio::test]
+async fn a_resumed_turn_sends_the_steer_still_pending() {
+    let mut f = Fixture::new().await;
+    f.adapter.hold_prompts();
+    f.adapter.hold_steering();
+    f.start_turn("t1").await;
+    f.dispatch(pending("steering", "p1", "and this")).await;
+    f.eventually(|f| f.adapter.calls("_session/steering").len() == 1)
+        .await;
+    let failed = serde_json::from_value(json!({
+        "type": "chat/error", "turnId": "t1", "duration": 1,
+        "part": {"kind": "error", "error": {"errorType": "providerExited", "message": "gone"}, "resumable": true},
+    }))
+    .unwrap();
+    let chat = f.chat.clone();
+    f.host.dispatcher().dispatch(&chat, failed).unwrap();
+    f.feed(ProviderEvent::Exited {
+        session_id: f.session.clone(),
+        reason: "gone".into(),
+    })
+    .await;
+    f.dispatch(json!({"type": "chat/turnResume", "turnId": "t1"}))
+        .await;
+    f.eventually(|f| f.adapter.calls("_session/steering").len() == 2)
+        .await;
+    assert_eq!(
+        f.adapter.order().last().map(String::as_str),
+        Some("_session/steering")
+    );
 }

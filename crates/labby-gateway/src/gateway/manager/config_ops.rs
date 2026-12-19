@@ -128,6 +128,12 @@ impl GatewayManager {
         self.config.read().await.mcp_apps
     }
 
+    /// Every configured upstream, enabled or not, in configuration order.
+    /// Callers apply their own route, credential and enablement filters.
+    pub async fn upstream_configs(&self) -> Vec<UpstreamConfig> {
+        self.config.read().await.upstream.clone()
+    }
+
     pub async fn upstream_config(&self, name: &str) -> Option<UpstreamConfig> {
         self.config
             .read()

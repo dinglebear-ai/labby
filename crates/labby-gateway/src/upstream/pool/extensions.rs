@@ -1,0 +1,408 @@
+//! Generic passthrough for MCP extensions (SEP-2133) and `experimental`.
+//!
+//! Labby implements a few extensions itself (Tasks, MCP Apps, Skills, Events)
+//! and owns their methods. Every other extension key an upstream declares, and
+//! every `experimental` key, is passed through without Labby code for that
+//! extension:
+//!
+//! - **Advertisement.** [`aggregate_extensions`] folds the declarations of the
+//!   upstreams a caller may see into Labby's own capability map.
+//! - **Client capabilities.** [`super::relay_client_capabilities`] keeps the
+//!   downstream client's extension and experimental settings (bounded), so the
+//!   upstream sees what the real client supports.
+//! - **Methods.** [`resolve_extension_route`] maps a request whose method Labby
+//!   does not own to the one upstream that declared the extension.
+//! - **Notifications.** [`client_declares_notification`] and
+//!   [`attribute_notification`] decide whether an upstream notification may
+//!   reach a client and tag it with the upstream that sent it.
+//!
+//! SEP-2133 does not fix how extension methods are named. Existing extensions
+//! put them under the extension name (`io.modelcontextprotocol/skills` owns
+//! `skills/*`, Events owns `events/*` and `notifications/events/*`), so a key
+//! `vendor/name` owns the method namespaces `name/` and `vendor/name/` and the
+//! notification namespaces `notifications/name` and
+//! `notifications/vendor/name`. An experimental key is matched the same way.
+
+use std::collections::BTreeMap;
+
+use rmcp::model::{
+    ClientCapabilities, CustomNotification, ExperimentalCapabilities, ExtensionCapabilities,
+    GetMeta as _, JsonObject,
+};
+use serde_json::Value;
+
+use super::UpstreamPool;
+
+/// `_meta` key naming the Labby upstream an extension notification came from,
+/// and the routing hint a client may set to pick an upstream for a request.
+pub const UPSTREAM_META_KEY: &str = "ai.dinglebear.labby/upstream";
+
+/// Extensions Labby implements itself. Upstream declarations of these keys are
+/// never advertised or routed generically; Labby's own handlers win.
+pub const LABBY_OWNED_EXTENSIONS: &[&str] = &[
+    rmcp::model::TASKS_EXTENSION_ID,
+    "io.modelcontextprotocol/ui",
+    "io.modelcontextprotocol/skills",
+    "io.modelcontextprotocol/events",
+];
+
+/// Method namespaces of the core protocol. An extension can never claim one,
+/// whatever its key, so `com.example/tools` does not capture `tools/*`.
+const CORE_NAMESPACES: &[&str] = &[
+    "completion",
+    "elicitation",
+    "initialize",
+    "logging",
+    "notifications",
+    "ping",
+    "prompts",
+    "resources",
+    "roots",
+    "sampling",
+    "server",
+    "subscriptions",
+    "tasks",
+    "tools",
+];
+
+/// Most extension or experimental entries forwarded, advertised or kept per map.
+pub const MAX_PASSTHROUGH_ENTRIES: usize = 32;
+/// Largest serialized settings object kept for one entry.
+pub const MAX_PASSTHROUGH_SETTINGS_BYTES: usize = 4096;
+/// Longest key kept.
+const MAX_PASSTHROUGH_KEY_BYTES: usize = 256;
+
+/// Whether Labby implements `key` itself.
+pub fn is_labby_owned_extension(key: &str) -> bool {
+    LABBY_OWNED_EXTENSIONS.contains(&key)
+}
+
+/// Method namespaces an extension or experimental key owns: the full key and
+/// its last path segment.
+fn namespaces(key: &str) -> impl Iterator<Item = &str> {
+    let short = key.rsplit('/').next().filter(|short| *short != key);
+    std::iter::once(key)
+        .chain(short)
+        .filter(|namespace| !namespace.is_empty() && !CORE_NAMESPACES.contains(namespace))
+}
+
+fn under_namespace(method: &str, namespace: &str) -> bool {
+    method
+        .strip_prefix(namespace)
+        .is_some_and(|rest| rest.len() > 1 && rest.starts_with('/'))
+}
+
+/// Whether a request method belongs to the extension or experimental `key`.
+pub fn method_belongs_to(method: &str, key: &str) -> bool {
+    namespaces(key).any(|namespace| under_namespace(method, namespace))
+}
+
+/// Whether a notification method belongs to the extension or experimental `key`.
+pub fn notification_belongs_to(method: &str, key: &str) -> bool {
+    let Some(rest) = method.strip_prefix("notifications/") else {
+        return false;
+    };
+    namespaces(key).any(|namespace| rest == namespace || under_namespace(rest, namespace))
+}
+
+/// Whether the method's leading segment is a core protocol namespace.
+pub fn is_core_method(method: &str) -> bool {
+    let head = method.split('/').next().unwrap_or(method);
+    CORE_NAMESPACES.contains(&head)
+}
+
+/// Extension and experimental keys a client declared, Labby-owned ones aside.
+pub fn passthrough_keys(capabilities: &ClientCapabilities) -> impl Iterator<Item = &str> {
+    capabilities
+        .extensions
+        .iter()
+        .flat_map(|extensions| extensions.keys())
+        .chain(
+            capabilities
+                .experimental
+                .iter()
+                .flat_map(|experimental| experimental.keys()),
+        )
+        .map(String::as_str)
+        .filter(|key| !is_labby_owned_extension(key))
+}
+
+/// Whether an upstream notification may be delivered to a client with these
+/// capabilities: it must belong to an extension or experimental key the client
+/// declared, and not to one Labby owns.
+pub fn client_declares_notification(capabilities: &ClientCapabilities, method: &str) -> bool {
+    passthrough_keys(capabilities).any(|key| notification_belongs_to(method, key))
+}
+
+/// Tag a notification with the Labby upstream that sent it. An existing value
+/// (from a nested Labby) is replaced: the client routes back through this
+/// Labby, so this hop's upstream name is the useful one.
+pub fn attribute_notification(notification: &mut CustomNotification, upstream: &str) {
+    notification.get_meta_mut().0.0.insert(
+        UPSTREAM_META_KEY.to_owned(),
+        Value::String(upstream.to_owned()),
+    );
+}
+
+/// Put back the `_meta` rmcp moved off a notification on receipt, so a
+/// forwarded notification keeps the sender's own metadata. Entries already on
+/// the notification win.
+///
+/// rmcp moves the notification's extensions into the context before it takes
+/// the metadata, so the metadata usually sits in `context.extensions` rather
+/// than `context.meta`; both are read.
+pub fn restore_notification_meta(
+    notification: &mut CustomNotification,
+    meta: rmcp::model::NotificationMetaObject,
+    extensions: &rmcp::model::Extensions,
+) {
+    let carried = extensions
+        .get::<rmcp::model::NotificationMetaObject>()
+        .map(|meta| meta.0.0.clone())
+        .unwrap_or_default();
+    let target = &mut notification.get_meta_mut().0.0;
+    for (key, value) in meta.0.0.into_iter().chain(carried) {
+        target.entry(key).or_insert(value);
+    }
+}
+
+/// A custom notification in comparable form, for the pool's event bus.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExtensionNotification {
+    pub method: String,
+    pub params: Option<Value>,
+    pub meta: JsonObject,
+}
+
+impl From<CustomNotification> for ExtensionNotification {
+    fn from(notification: CustomNotification) -> Self {
+        let meta = notification.get_meta().0.0.clone();
+        Self {
+            method: notification.method,
+            params: notification.params,
+            meta,
+        }
+    }
+}
+
+impl From<ExtensionNotification> for CustomNotification {
+    fn from(notification: ExtensionNotification) -> Self {
+        let mut custom = CustomNotification::new(notification.method, notification.params);
+        if !notification.meta.is_empty() {
+            custom.get_meta_mut().0.0.extend(notification.meta);
+        }
+        custom
+    }
+}
+
+fn settings_fit(key: &str, settings: &JsonObject) -> bool {
+    key.len() <= MAX_PASSTHROUGH_KEY_BYTES
+        && serde_json::to_vec(settings)
+            .is_ok_and(|bytes| bytes.len() <= MAX_PASSTHROUGH_SETTINGS_BYTES)
+}
+
+/// Keep at most [`MAX_PASSTHROUGH_ENTRIES`] entries that fit the key and
+/// settings bounds, in key order. `None` when nothing is left.
+pub fn bounded_passthrough_map(
+    map: Option<BTreeMap<String, JsonObject>>,
+) -> Option<BTreeMap<String, JsonObject>> {
+    let map = map?
+        .into_iter()
+        .filter(|(key, settings)| settings_fit(key, settings))
+        .take(MAX_PASSTHROUGH_ENTRIES)
+        .collect::<BTreeMap<_, _>>();
+    (!map.is_empty()).then_some(map)
+}
+
+/// One connected upstream's declared extension and experimental capabilities,
+/// Labby-owned extensions removed.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct UpstreamExtensionDeclaration {
+    pub upstream: String,
+    pub extensions: ExtensionCapabilities,
+    pub experimental: ExperimentalCapabilities,
+}
+
+impl UpstreamExtensionDeclaration {
+    fn keys(&self) -> impl Iterator<Item = &str> {
+        self.extensions
+            .keys()
+            .chain(self.experimental.keys())
+            .map(String::as_str)
+    }
+
+    /// Whether this upstream declared a key that owns `method`.
+    pub fn owns_method(&self, method: &str) -> bool {
+        self.keys().any(|key| method_belongs_to(method, key))
+    }
+}
+
+/// Build a declaration from an upstream's server capabilities, or `None` when
+/// it declares nothing Labby passes through.
+pub fn declaration_from_capabilities(
+    upstream: &str,
+    capabilities: &rmcp::model::ServerCapabilities,
+) -> Option<UpstreamExtensionDeclaration> {
+    let extensions = bounded_passthrough_map(capabilities.extensions.clone().map(|mut map| {
+        map.retain(|key, _| !is_labby_owned_extension(key));
+        map
+    }))
+    .unwrap_or_default();
+    let experimental =
+        bounded_passthrough_map(capabilities.experimental.clone()).unwrap_or_default();
+    (!extensions.is_empty() || !experimental.is_empty()).then(|| UpstreamExtensionDeclaration {
+        upstream: upstream.to_owned(),
+        extensions,
+        experimental,
+    })
+}
+
+/// The extension and experimental entries Labby advertises for one caller.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct AggregatedExtensions {
+    pub extensions: ExtensionCapabilities,
+    pub experimental: ExperimentalCapabilities,
+}
+
+/// Settings entries on which every declarer agrees. One declarer's settings
+/// pass unchanged; disagreeing entries are dropped, which can leave `{}`.
+fn agreed_settings<'a>(mut declared: impl Iterator<Item = &'a JsonObject>) -> JsonObject {
+    let Some(first) = declared.next() else {
+        return JsonObject::new();
+    };
+    let mut agreed = first.clone();
+    for settings in declared {
+        agreed.retain(|key, value| settings.get(key) == Some(value));
+    }
+    agreed
+}
+
+fn merge_maps<'a>(
+    maps: impl Iterator<Item = &'a BTreeMap<String, JsonObject>> + Clone,
+) -> BTreeMap<String, JsonObject> {
+    let keys = maps
+        .clone()
+        .flat_map(BTreeMap::keys)
+        .collect::<std::collections::BTreeSet<_>>();
+    keys.into_iter()
+        .take(MAX_PASSTHROUGH_ENTRIES)
+        .map(|key| {
+            let settings = agreed_settings(maps.clone().filter_map(|map| map.get(key)));
+            (key.clone(), settings)
+        })
+        .collect()
+}
+
+/// Union of the declarations of the upstreams `visible` admits.
+///
+/// Deterministic regardless of order: for each key, settings every declarer
+/// agrees on are kept and the rest dropped (a single declarer's settings pass
+/// unchanged). Labby-owned keys are already absent from declarations, so
+/// Labby's own advertisement for them always wins when the caller merges.
+pub fn aggregate_extensions(
+    declarations: &[UpstreamExtensionDeclaration],
+    visible: impl Fn(&str) -> bool,
+) -> AggregatedExtensions {
+    let admitted = declarations
+        .iter()
+        .filter(|declaration| visible(&declaration.upstream))
+        .collect::<Vec<_>>();
+    AggregatedExtensions {
+        extensions: merge_maps(admitted.iter().map(|declaration| &declaration.extensions)),
+        experimental: merge_maps(admitted.iter().map(|declaration| &declaration.experimental)),
+    }
+}
+
+/// Insert aggregated entries into a capability map without replacing any key
+/// already present (Labby's own entries win).
+pub fn merge_missing(
+    target: &mut Option<BTreeMap<String, JsonObject>>,
+    entries: BTreeMap<String, JsonObject>,
+) {
+    if entries.is_empty() {
+        return;
+    }
+    let target = target.get_or_insert_with(BTreeMap::new);
+    for (key, settings) in entries {
+        target.entry(key).or_insert(settings);
+    }
+}
+
+/// Where a request for a method Labby does not own should go.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ExtensionRoute {
+    /// No visible upstream declared an extension that owns the method.
+    NotExtension,
+    /// Exactly one candidate, or the one the hint named.
+    Upstream(String),
+    /// Several visible upstreams declared it and no hint picked one.
+    Ambiguous { candidates: Vec<String> },
+    /// The hint named an upstream that is not a visible declarer.
+    HintMismatch {
+        hint: String,
+        candidates: Vec<String>,
+    },
+}
+
+/// Pick the upstream for an extension method.
+pub fn resolve_extension_route(
+    method: &str,
+    declarations: &[UpstreamExtensionDeclaration],
+    visible: impl Fn(&str) -> bool,
+    hint: Option<&str>,
+) -> ExtensionRoute {
+    if is_core_method(method) {
+        return ExtensionRoute::NotExtension;
+    }
+    let mut candidates = declarations
+        .iter()
+        .filter(|declaration| visible(&declaration.upstream) && declaration.owns_method(method))
+        .map(|declaration| declaration.upstream.clone())
+        .collect::<Vec<_>>();
+    candidates.sort();
+    candidates.dedup();
+    match (hint, candidates.len()) {
+        (_, 0) => ExtensionRoute::NotExtension,
+        (Some(hint), _) if candidates.iter().any(|candidate| candidate == hint) => {
+            ExtensionRoute::Upstream(hint.to_owned())
+        }
+        (Some(hint), _) => ExtensionRoute::HintMismatch {
+            hint: hint.to_owned(),
+            candidates,
+        },
+        (None, 1) => ExtensionRoute::Upstream(candidates.remove(0)),
+        (None, _) => ExtensionRoute::Ambiguous { candidates },
+    }
+}
+
+impl UpstreamPool {
+    /// Extension and experimental declarations of the shared upstream
+    /// connections, sorted by upstream name.
+    ///
+    /// Reads the recorded handshake of connected upstreams only; an upstream
+    /// that has not been connected yet contributes once any discovery or call
+    /// connects it. In-process Labby services and connections authenticated as
+    /// one OAuth subject are left out, so one caller's identity never shapes
+    /// another caller's advertisement or routing.
+    pub async fn upstream_extension_declarations(&self) -> Vec<UpstreamExtensionDeclaration> {
+        let oauth = self.generic_oauth_subjects.read().await;
+        let connections = self.connections.read().await;
+        let mut declarations = connections
+            .iter()
+            .filter(|(name, _)| {
+                !name.starts_with(labby_runtime::gateway_config::IN_PROCESS_UPSTREAM_PREFIX)
+                    && !oauth.contains_key(name.as_str())
+            })
+            .filter_map(|(name, connection)| {
+                let info = connection.peer.peer_info()?;
+                declaration_from_capabilities(name, &info.capabilities)
+            })
+            .collect::<Vec<_>>();
+        declarations.sort_by(|a, b| a.upstream.cmp(&b.upstream));
+        declarations
+    }
+}
+
+#[cfg(test)]
+#[path = "extensions_tests.rs"]
+mod tests;

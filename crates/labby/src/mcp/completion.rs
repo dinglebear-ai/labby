@@ -291,7 +291,7 @@ impl LabMcpServer {
                     return pool
                         .subject_scoped_complete_reference(&config, oauth_subject, request)
                         .await
-                        .map_err(|message| ErrorData::internal_error(message, None));
+                        .map_err(|error| completion_proxy_error(&error));
                 }
             }
 
@@ -313,7 +313,7 @@ impl LabMcpServer {
             {
                 match pool.complete_reference(&owner, request).await {
                     Some(Ok(result)) => return Ok(result),
-                    Some(Err(message)) => {
+                    Some(Err(error)) => {
                         let elapsed_ms = start.elapsed().as_millis();
                         self.trace_dispatch_outcome(
                             &context,
@@ -325,7 +325,7 @@ impl LabMcpServer {
                                 kind: "upstream_error".into(),
                             },
                         );
-                        return Err(ErrorData::internal_error(message, None));
+                        return Err(completion_proxy_error(&error));
                     }
                     None => {}
                 }
@@ -343,6 +343,17 @@ impl LabMcpServer {
         );
         Ok(CompleteResult::new(completion))
     }
+}
+
+/// The error `completion/complete` returns for a failed proxied completion.
+///
+/// The upstream's own JSON-RPC error goes back unchanged (code, message and
+/// data); Labby's own failures (exposure, connect, timeout) keep Labby's
+/// internal error.
+#[cfg(feature = "gateway")]
+fn completion_proxy_error(error: &labby_gateway::upstream::pool::CapabilityCallError) -> ErrorData {
+    crate::mcp::upstream::upstream_rpc_error(error)
+        .unwrap_or_else(|| ErrorData::internal_error(error.to_string(), None))
 }
 
 #[cfg(test)]

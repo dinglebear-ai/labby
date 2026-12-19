@@ -242,7 +242,7 @@ async fn message_subscription_filters_typed_references() {
 #[tokio::test]
 async fn late_subscription_commit_keeps_current_authority() {
     for rollback in [false, true] {
-        let root = tempfile::tempdir().unwrap();
+        let root = crate::dispatch::codemode_notices::test_root();
         let store = NoticeStore::open_at(root.path()).unwrap();
         store
             .run_event_settled(move |db| {
@@ -431,7 +431,7 @@ async fn message_session_over_real_http_and_https() {
     const FIRST: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
     const SECOND: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
 
-    let root = tempfile::tempdir().unwrap();
+    let root = crate::dispatch::codemode_notices::test_root();
     let store = NoticeStore::open_at(root.path()).unwrap();
     let (sender, callback, secret, mut received, https) = webhook::tests::receiver(2).await;
     // Production gives Events a clone of the request store (`serve`), so the
@@ -585,9 +585,10 @@ async fn message_session_over_real_http_and_https() {
     let unsubscribe = json!({
         "name":EVENT_NAME,"arguments":args,"delivery":{"mode":"webhook","url":callback}
     });
+    // 2026-07-28 results carry `resultType`; an unsubscribe has no other fields.
     assert_eq!(
         rpc("events/unsubscribe", Some(FIRST), unsubscribe.clone()).await["result"],
-        json!({})
+        json!({"resultType": "complete"})
     );
     let body = "The detailed diagnostic body stays in Labby. ".repeat(100);
     let sent = result(
@@ -624,7 +625,7 @@ async fn message_session_over_real_http_and_https() {
     assert_eq!(ack["acknowledged"], json!([sent["message_id"]]));
     assert_eq!(
         rpc("events/unsubscribe", Some(SECOND), unsubscribe).await["result"],
-        json!({})
+        json!({"resultType": "complete"})
     );
     drop(stop_guard);
     tokio::time::timeout(Duration::from_secs(3), worker)

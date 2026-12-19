@@ -101,8 +101,9 @@ struct Live {
     forms: HashMap<String, Form>,
     history: Option<History>,
     /// Steering messages sent to the agent and not yet answered, by pending
-    /// id with the text sent, so one is never sent twice and an edit still is.
-    steering: HashMap<String, Value>,
+    /// id with the text sent and the prompt it went beside, so one is never
+    /// sent twice to the same prompt and an edit still is.
+    steering: HashMap<String, (Value, Option<String>)>,
 }
 
 impl Live {
@@ -167,8 +168,11 @@ impl AcpMapper {
         }
         let chat = self.chat_of(dispatcher, session);
         let session_uri = dispatcher.session_uri(session);
-        for raw in actions {
+        for mut raw in actions {
             let kind = text(&raw, "type").unwrap_or_default().to_owned();
+            if kind == "chat/turnStarted" {
+                keep_newer_steer(dispatcher, chat.as_deref(), &mut raw);
+            }
             let channel = if kind.starts_with("session/") {
                 Some(session_uri.as_str())
             } else {
@@ -381,18 +385,13 @@ impl AcpMapper {
             self.send_prompt(provider, session, &deferred.turn_id, deferred.blocks)
                 .await;
             // A steer sent while the turn waited goes out behind its prompt.
-            let steering = chat
-                .as_deref()
-                .and_then(|chat| dispatcher.chat_state(chat))
-                .and_then(|state| state.steering_message);
-            if let (Some(chat), Some(steering)) = (chat.as_deref(), steering) {
+            if let Some(chat) = chat.as_deref() {
                 let context = MapContext {
                     provider,
                     dispatcher,
                     session,
                 };
-                let message = serde_json::to_value(&steering.message).unwrap_or_default();
-                self.steer(&context, chat, &steering.id, &message).await;
+                self.send_waiting_steer(&context, chat).await;
             }
             return;
         }
@@ -424,6 +423,15 @@ impl AcpMapper {
             // is sent once that turn's prompt goes out.
             return;
         }
+        let starting = context
+            .dispatcher
+            .chat_state(chat)
+            .is_some_and(|state| state.active_turn.is_some());
+        if origin.is_none() && starting {
+            // The host just started a turn the mapper has yet to send; the
+            // steer stays pending and follows that turn's prompt.
+            return;
+        }
         if origin.is_none() {
             // Nothing to steer: the message starts a turn of its own.
             let turn_id = uuid::Uuid::new_v4().to_string();
@@ -439,11 +447,9 @@ impl AcpMapper {
             self.start_turn(context, chat, &turn_id, message, 0).await;
             return;
         }
+        let claim = (message.clone(), origin.clone());
         let sent = self.with(context.session, |live| {
-            live.steering
-                .insert(id.to_owned(), message.clone())
-                .as_ref()
-                == Some(message)
+            live.steering.insert(id.to_owned(), claim.clone()) == Some(claim)
         });
         if sent {
             return;
@@ -471,12 +477,34 @@ impl AcpMapper {
         }
     }
 
+    /// Send a steering message left pending while a turn was starting.
+    async fn send_waiting_steer<P>(&self, context: &MapContext<'_, P>, chat: &str)
+    where
+        P: ProviderRuntime + Clone + 'static,
+    {
+        let running = self.with(context.session, |live| {
+            live.mapper().active_origin_id().is_some()
+        });
+        let steering = context
+            .dispatcher
+            .chat_state(chat)
+            .and_then(|state| state.steering_message);
+        if let (true, Some(steering)) = (running, steering) {
+            let message = serde_json::to_value(&steering.message).unwrap_or_default();
+            self.steer(context, chat, &steering.id, &message).await;
+        }
+    }
+
     fn steer_result(&self, dispatcher: &Dispatcher, session: &SessionId, params: &Value) {
         // An answer for text a client has since edited leaves the edit
         // pending, for its own answer to consume.
         let current = text(params, "pendingId").is_some_and(|pending| {
             self.with(session, |live| {
-                if live.steering.get(pending) == params.get("message") {
+                let answered = (
+                    field(params, "message").clone(),
+                    text(params, "origin").map(str::to_owned),
+                );
+                if live.steering.get(pending) == Some(&answered) {
                     live.steering.remove(pending);
                     true
                 } else {
@@ -813,6 +841,24 @@ impl AcpMapper {
     }
 }
 
+/// A split released after a client edited its steering message must not
+/// consume the edit: the newer text stays pending for its own answer.
+fn keep_newer_steer(dispatcher: &Dispatcher, chat: Option<&str>, started: &mut Value) {
+    let Some(pending) = text(started, "queuedMessageId") else {
+        return;
+    };
+    let steering = chat
+        .and_then(|chat| dispatcher.chat_state(chat))
+        .and_then(|state| state.steering_message)
+        .filter(|steering| steering.id == pending);
+    if let Some(steering) = steering
+        && serde_json::to_value(&steering.message).ok().as_ref() != started.get("message")
+        && let Some(fields) = started.as_object_mut()
+    {
+        fields.remove("queuedMessageId");
+    }
+}
+
 /// `chat/usage` for a prompt's token counts, keeping the context-window
 /// report already on the turn.
 fn prompt_usage(
@@ -903,6 +949,7 @@ where
                 let message = serde_json::to_value(&start.message).unwrap_or_default();
                 self.start_turn(&context, channel, &start.turn_id, &message, 0)
                     .await;
+                self.send_waiting_steer(&context, channel).await;
             }
             StateAction::ChatTurnResume(resume) => {
                 // The turn failed when its agent stopped; send its message again
@@ -917,6 +964,7 @@ where
                     let parts = turn.response_parts.len();
                     self.start_turn(&context, channel, &resume.turn_id, &message, parts)
                         .await;
+                    self.send_waiting_steer(&context, channel).await;
                 }
             }
             StateAction::ChatTurnCancelled(cancelled) => {

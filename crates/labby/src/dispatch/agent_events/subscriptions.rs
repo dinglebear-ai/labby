@@ -3,7 +3,9 @@ use rusqlite::{Connection, OptionalExtension as _, TransactionBehavior, params};
 use super::super::codemode_notices::{
     NoticeConsumer, NoticeError, NoticeStore, prune, register_in,
 };
+use super::replay::{EventCursor, ReplayRequest, head, read};
 use super::types::*;
+use super::worker::store_body;
 
 impl NoticeStore {
     pub(super) async fn check_subscription_capacity(
@@ -128,13 +130,72 @@ pub(super) fn activate(
         "UPDATE agent_event_deliveries SET generation=?2 WHERE subscription_id=?1 AND status='pending'",
         params![id, generation],
     )?;
+    let truncated = replay_into(&tx, &id, &inbox_id, generation, &validated.replay, now)?;
+    let cursor = watermark(&tx, &id, &inbox_id, now)?;
     tx.commit()?;
     Ok(EventSubscription {
         id,
         inbox_id,
         expires: validated.expires,
         replaced_authority: existing.map(|(_, key)| key),
+        cursor,
+        truncated,
     })
+}
+
+/// Queue retained events after the subscriber's cursor. Webhook delivery
+/// stops at acknowledgment, so acknowledged notices are not requeued.
+fn replay_into(
+    tx: &Connection,
+    id: &str,
+    inbox_id: &str,
+    generation: i64,
+    request: &ReplayRequest,
+    now: i64,
+) -> Result<bool, NoticeError> {
+    if request.cursor.is_none() {
+        return Ok(false);
+    }
+    let mut request = request.clone();
+    let mut truncated = false;
+    loop {
+        let batch = read(tx, inbox_id, &request, now).map_err(|error| match error {
+            EventError::Store(error) => error,
+            _ => NoticeError::Invalid,
+        })?;
+        truncated |= batch.truncated;
+        for event in &batch.events {
+            let notice = event["eventId"].as_str().ok_or(NoticeError::Invalid)?;
+            let queued = tx.execute(
+                "INSERT OR IGNORE INTO agent_event_deliveries(subscription_id,notice_id,generation,next_attempt)
+                 SELECT ?1,id,?3,?4 FROM agent_notices WHERE id=?2 AND acknowledged=0",
+                params![id, notice, generation, now],
+            )?;
+            if queued != 0 {
+                store_body(tx, notice, event)?;
+            }
+        }
+        if !batch.has_more {
+            return Ok(truncated);
+        }
+        request.cursor = Some(batch.cursor);
+    }
+}
+
+/// The safe-to-persist cursor: just before the oldest event still owed to
+/// this subscription, or the log head when nothing is owed.
+fn watermark(tx: &Connection, id: &str, inbox_id: &str, now: i64) -> Result<String, NoticeError> {
+    let oldest: Option<i64> = tx.query_row(
+        "SELECT min(n.seq) FROM agent_event_deliveries d JOIN agent_notices n ON n.id=d.notice_id
+         WHERE d.subscription_id=?1 AND d.status='pending' AND n.expires>?2 AND n.acknowledged=0",
+        params![id, now],
+        |row| row.get(0),
+    )?;
+    let position = match oldest {
+        Some(seq) => seq.saturating_sub(1),
+        None => head(tx, inbox_id, now)?,
+    };
+    Ok(EventCursor::new(inbox_id, position).encode())
 }
 
 pub(super) fn disable(db: &Connection, id: &str, recipient: &str) -> Result<(), NoticeError> {

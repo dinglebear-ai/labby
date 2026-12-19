@@ -952,6 +952,11 @@ mod tests {
             guard[0].contract.route_scope = crate::mcp::route_scope::McpRouteScope::Root;
             guard[0].clone()
         };
+        // A legacy session only receives updates for URIs it subscribed.
+        let crate::mcp::peers::NotificationTarget::LegacyPeer(target) = &registered.target else {
+            panic!("fixture registers a legacy peer");
+        };
+        target.subscribe_resource(uri);
         catch_up_resource_updates(&peers, &registered).await;
 
         tokio::time::timeout(Duration::from_secs(5), async {

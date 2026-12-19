@@ -1,7 +1,7 @@
 ---
 title: "Agent Notifications"
 created: "2026-10-02"
-updated: "2026-11-15"
+updated: "2026-12-18"
 ---
 
 # Agent Notifications
@@ -43,22 +43,64 @@ or authorization. Foreign/unknown/expired/never-offered IDs cannot be acknowledg
 
 ## Push delivery
 
-### MCP Events over HTTPS
+### MCP Events
 
 Start the gateway with `labby serve --mcp-events`. The authenticated root HTTP
-MCP route advertises `capabilities.events` on legacy initialization and
-`server/discover`. Default, Unix, stdio, and protected subset routes do not
-offer webhook subscriptions.
+MCP route advertises the SEP-3415 extension under
+`capabilities.extensions["io.modelcontextprotocol/events"]`, on legacy
+initialization and `server/discover`. The bare `capabilities.events` key stays
+for older clients. Default, Unix and protected subset routes offer no Events.
+The `labby mcp` stdio bridge relays `events/list`, `events/poll` and
+`events/stream` to the live daemon; it has no public callback, so webhook
+subscribe and unsubscribe there return `-32026` (`deliveryMode: webhook`).
 
-`events/list` describes `labby.notification.created`. Subscribe through
-`events/subscribe` with its name, optional exact `arguments.source`, and
-webhook `delivery` (`mode`, `url`, `secret`). The signed HTTPS challenge
-must succeed before activation. Labby derives the inbox from the authenticated
-caller, so subscription arguments cannot select someone else's address.
-Subscribe and unsubscribe require `lab` or `lab:admin`; authenticated read
-authority can list the definition. OAuth requires a current refresh grant for
-the same client, identity, scope, and resource. Product credentials must still
-match live access policy. Browser cookies do not enroll subscriptions.
+`events/list` describes `labby.notification.created` and the delivery modes
+the calling transport can use: `push`, `poll` and, on HTTP, `webhook`. All
+three read the same inbox, which Labby derives from the authenticated caller,
+so arguments such as `source` only filter it and cannot select someone else's
+address. Listing, polling and streaming need authenticated read authority.
+Subscribe and unsubscribe require `lab` or `lab:admin`. A request that sends an
+`Mcp-Name` header must send the event's name; a different value returns
+`-32020`.
+
+#### Replay cursors
+
+Every notice has a per-inbox sequence, so every delivery carries a cursor of
+the form `lbe1.<inbox>.<seq>`. Treat it as opaque. Pass the last cursor you
+handled to resume after it; a malformed cursor returns `-32602`. A cursor never
+reaches another caller's inbox: one for a different or recreated inbox, or
+from the future, replays what the caller's own inbox still keeps. Whenever
+notices the reader expected are gone (expired, pruned, or older than the
+request's `maxAgeMs`), the batch is marked `truncated` instead of failing.
+
+#### Poll
+
+`events/poll` takes the event name, optional `arguments`, an optional
+`cursor`, `maxEvents` (default 50, at most 100) and optional `maxAgeMs`. It
+returns the matching events in order, a `cursor` to pass next time,
+`truncated`, `hasMore`, and `nextPollMs`: 0 when more is waiting, otherwise
+the 10 seconds Labby asks the client to wait.
+
+#### Push stream
+
+`events/stream` keeps the request open and sends notifications tagged with
+`_meta["io.modelcontextprotocol/subscriptionId"]`, the stream's request ID:
+`notifications/events/active` once the stream is live, `.../event` for each
+notice, `.../heartbeat` with the current cursor every `heartbeatMs` (default
+30 seconds, 5 seconds to 5 minutes), `.../error` for a recoverable problem and
+`.../terminated` when Labby ends the stream, for example after the caller's
+authority lapses. Cancelling the request ends it. The final result is
+`resultType: "complete"`. Labby keeps at most 256 streams, eight per
+recipient; more return `-32025`. Streams work over the root HTTP route and the
+stdio bridge.
+
+#### Webhooks
+
+Subscribe through `events/subscribe` with webhook `delivery` (`mode`, `url`,
+`secret`). The signed HTTPS challenge must succeed before activation. OAuth
+requires a current refresh grant for the same client, identity, scope, and
+resource. Product credentials must still match live access policy. Browser
+cookies do not enroll subscriptions.
 
 Use a secret in Standard Webhooks format. Prefix the standard Base64 encoding
 of 24–64 random bytes with `whsec_`. Verify `webhook-signature` against the
@@ -75,9 +117,15 @@ Refresh with the same identity tuple and a fresh authenticated request.
 The response gives a finite `refreshBefore`. For ordinary notices it also
 returns the producer address in `_meta["ai.dinglebear.labby/inboxId"]`. Use
 that address to publish to the subscription. Use the same event name,
-filter, and URL, without the secret, to unsubscribe. Labby has no replay cursor.
+filter, and URL, without the secret, to unsubscribe. Each delivery carries its
+replay cursor, so a receiver that missed deliveries can catch up with
+`events/poll`.
 
-Callbacks must resolve exclusively to public addresses. Labby pins the checked
+Callbacks must resolve exclusively to public addresses. A malformed or blocked
+callback URL returns `-32602` with `reason` `invalid_url` or
+`destination_blocked`. A callback that fails its challenge returns `-32027`
+(`CallbackEndpointError`) with a bounded reason; verification that cannot run
+right now returns `-32603` with `kind: "unavailable"`. Labby pins the checked
 addresses for each request, verifies TLS, and disables redirects and ambient
 proxies. Signing keys are encrypted in the private database; keep
 `webhook-encryption.key` with any protected inbox backup. A refresh can replace
@@ -92,6 +140,31 @@ retries. The notice remains available to its recipient until ACK or expiry.
 An ACK stops pending retries for that notice. See the [ChatGPT MCP Events
 profile](https://developers.openai.com/plugins/build/mcp-events) for the client
 and workspace requirements; local Codex sessions do not use that receiver.
+
+#### Upstream servers' events
+
+When an enabled upstream declares the Events extension, the root route lists
+its events as `{upstream}/{name}` beside Labby's own, and forwards `events/poll`,
+`events/stream`, `events/subscribe` and `events/unsubscribe` for that name to
+the upstream with the prefix removed. Results, events and notifications come
+back with the prefix restored and, for streams, retagged with the caller's own
+request ID. Route scope, Team credentials and the caller's OAuth subject apply
+as they do for tools. An upstream outside them reads as an unknown event
+(`-32023`).
+
+- An OAuth upstream is called as the caller's own subject. Read scope can list,
+  poll and stream; `lab` or `lab:admin` can subscribe. Without a subject the
+  upstream's events are not listed.
+- A shared-credential upstream sees every Labby caller as one principal.
+  Listing, polling and streaming need `lab` or `lab:admin`, and webhook
+  subscriptions need `lab:admin`, because they outlive the request and are not
+  owned per caller upstream. The upstream receives the webhook secret.
+- A callback URL for an upstream subscription passes the same public-address
+  check as Labby's own before it is forwarded.
+- Streams need an upstream connected in relay mode; others return `-32026`
+  (`push`). Labby proxies at most 128 upstream streams. If the upstream
+  connection drops after a stream opened, the caller gets `terminated` and a
+  complete result, and can resume from its last cursor.
 
 ### Claude Code Channels
 
