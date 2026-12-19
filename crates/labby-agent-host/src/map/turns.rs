@@ -996,9 +996,15 @@ fn truncate(found: &str) -> String {
     }
 }
 
+/// A tool's raw output as text: a string, an `output` field, or else the
+/// structured value itself as JSON, so no result is lost.
 fn output_text(raw_output: &Value) -> Option<String> {
-    let found = raw_output.as_str().or_else(|| text(raw_output, "output"))?;
-    (!found.trim().is_empty()).then(|| truncate(found))
+    let found = match raw_output.as_str().or_else(|| text(raw_output, "output")) {
+        Some(found) => found.to_owned(),
+        None if raw_output.is_null() => return None,
+        None => serde_json::to_string_pretty(raw_output).ok()?,
+    };
+    (!found.trim().is_empty()).then(|| truncate(&found))
 }
 
 fn content_text(blocks: &[Value]) -> String {
