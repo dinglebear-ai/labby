@@ -1615,3 +1615,46 @@ async fn a_steer_still_reaches_the_prompt_that_replaced_its_own() {
     assert_eq!(chat.active_turn.unwrap().message.text, "and this");
     assert!(chat.steering_message.is_none());
 }
+
+#[tokio::test]
+async fn a_held_split_leaves_a_newer_edit_of_its_steer_pending() {
+    let mut f = Fixture::new().await;
+    f.adapter
+        .answer("_session/steering", json!({"outcome": "injected"}));
+    f.adapter.hold_prompts();
+    f.start_turn("t1").await;
+    f.ask(
+        4,
+        "elicitation/create",
+        json!({
+            "mode": "form", "message": "Name?",
+            "requestedSchema": {"type": "object", "properties": {"name": {"type": "string"}}},
+        }),
+    )
+    .await;
+    f.dispatch(pending("steering", "p1", "stop at 3")).await;
+    f.feed_answer(STEER_RESULT_METHOD).await;
+    f.adapter.hold_steering();
+    f.dispatch(pending("steering", "p1", "stop at 4")).await;
+    f.eventually(|f| f.adapter.calls("_session/steering").len() == 2)
+        .await;
+    let id = f
+        .chat_state()
+        .active_turn
+        .unwrap()
+        .response_parts
+        .iter()
+        .find_map(|part| match part {
+            ResponsePart::InputRequest(input) => Some(input.request.id.clone()),
+            _ => None,
+        });
+    let name = json!({"state": "submitted", "value": {"kind": "text", "value": "Ada"}});
+    f.dispatch(json!({
+        "type": "chat/inputCompleted", "requestId": id, "response": "accept", "answers": {"name": name},
+    }))
+    .await;
+    f.eventually(|f| f.chat_state().turns.len() == 1).await;
+    let chat = f.chat_state();
+    assert_eq!(chat.active_turn.unwrap().message.text, "stop at 3");
+    assert_eq!(chat.steering_message.unwrap().message.text, "stop at 4");
+}

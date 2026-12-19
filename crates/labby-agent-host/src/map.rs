@@ -168,8 +168,11 @@ impl AcpMapper {
         }
         let chat = self.chat_of(dispatcher, session);
         let session_uri = dispatcher.session_uri(session);
-        for raw in actions {
+        for mut raw in actions {
             let kind = text(&raw, "type").unwrap_or_default().to_owned();
+            if kind == "chat/turnStarted" {
+                keep_newer_steer(dispatcher, chat.as_deref(), &mut raw);
+            }
             let channel = if kind.starts_with("session/") {
                 Some(session_uri.as_str())
             } else {
@@ -835,6 +838,24 @@ impl AcpMapper {
                 "permission answer not delivered"
             );
         }
+    }
+}
+
+/// A split released after a client edited its steering message must not
+/// consume the edit: the newer text stays pending for its own answer.
+fn keep_newer_steer(dispatcher: &Dispatcher, chat: Option<&str>, started: &mut Value) {
+    let Some(pending) = text(started, "queuedMessageId") else {
+        return;
+    };
+    let steering = chat
+        .and_then(|chat| dispatcher.chat_state(chat))
+        .and_then(|state| state.steering_message)
+        .filter(|steering| steering.id == pending);
+    if let Some(steering) = steering
+        && serde_json::to_value(&steering.message).ok().as_ref() != started.get("message")
+        && let Some(fields) = started.as_object_mut()
+    {
+        fields.remove("queuedMessageId");
     }
 }
 
