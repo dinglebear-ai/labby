@@ -327,7 +327,15 @@ impl AcpProviderRuntime {
         let (key, _) = split_account(provider, account);
         let lease = self.process(key).await?;
         let process = Arc::clone(lease.process());
-        let result = process.request("session/list", params, None).await;
+        // ACP: never call session/list on an adapter that does not offer it.
+        let result = if process.advertises("/sessionCapabilities/list") {
+            process.request("session/list", params, None).await
+        } else {
+            Err(AgentHostError::InvalidRequest(format!(
+                "the {} adapter does not list sessions",
+                provider.as_str()
+            )))
+        };
         drop(lease);
         self.stop_if_idle(&process).await;
         result
@@ -430,6 +438,15 @@ impl AcpProviderRuntime {
         let answer =
             tokio::time::timeout(timeout, process.request("initialize", initialize, None)).await;
         let failure = match answer {
+            // ACP: a client that does not support the version the agent
+            // chose closes the connection.
+            Ok(Ok(result)) if result.get("protocolVersion") != Some(&json!(1)) => {
+                AgentHostError::Provider(format!(
+                    "{} adapter chose ACP protocol version {}, and the host speaks only version 1",
+                    key.provider.as_str(),
+                    result.get("protocolVersion").unwrap_or(&Value::Null)
+                ))
+            }
             Ok(Ok(result)) => {
                 process.set_initialize_result(result);
                 guard.disarm();
@@ -531,10 +548,16 @@ impl AcpProviderRuntime {
             })?;
             return Ok((id, result));
         };
+        // ACP: check the capability before calling either method.
         let method = if process.advertises("/loadSession") {
             "session/load"
-        } else {
+        } else if process.advertises("/sessionCapabilities/resume") {
             "session/resume"
+        } else {
+            return Err(AgentHostError::InvalidRequest(format!(
+                "the {} adapter can neither load nor resume sessions",
+                process.provider().as_str()
+            )));
         };
         let mut params = params;
         params.insert(
@@ -632,7 +655,8 @@ impl ProviderRuntime for AcpProviderRuntime {
             session_id: &request.session_id,
             armed: true,
         };
-        let opened = match session_params(&request, &session_env) {
+        let http_mcp = process.advertises("/mcpCapabilities/http");
+        let opened = match session_params(&request, &session_env, http_mcp) {
             Ok(params) => self.open(&process, &request, params).await,
             Err(error) => Err(error),
         };
@@ -674,6 +698,9 @@ impl ProviderRuntime for AcpProviderRuntime {
 
     async fn request(&self, session_id: &SessionId, method: &str, params: Value) -> Result<Value> {
         let (process, provider_session_id) = self.entry(session_id)?;
+        if method == "session/prompt" {
+            check_prompt_content(&process, &params)?;
+        }
         process
             .request(
                 method,
@@ -793,17 +820,54 @@ fn split_account(
     )
 }
 
+/// ACP: a prompt may only carry the content types the agent's
+/// `promptCapabilities` allow. Text and resource links are always allowed.
+fn check_prompt_content(process: &AdapterProcess, params: &Value) -> Result<()> {
+    let blocks = params.get("prompt").and_then(Value::as_array);
+    for block in blocks.into_iter().flatten() {
+        let needs = match block.get("type").and_then(Value::as_str) {
+            Some("image") => Some(("/promptCapabilities/image", "images")),
+            Some("audio") => Some(("/promptCapabilities/audio", "audio")),
+            Some("resource") => Some(("/promptCapabilities/embeddedContext", "embedded files")),
+            _ => None,
+        };
+        if let Some((pointer, what)) = needs
+            && !process.advertises(pointer)
+        {
+            return Err(AgentHostError::InvalidRequest(format!(
+                "the {} agent does not accept {what} in a prompt",
+                process.provider().as_str()
+            )));
+        }
+    }
+    Ok(())
+}
+
 /// `session/new`, `session/load` and `session/resume` params without the id.
+///
+/// Labby's MCP endpoints are Streamable HTTP, so they go only to an adapter
+/// that advertised `mcpCapabilities.http`, as ACP requires.
 fn session_params(
     request: &StartSession,
     session_env: &BTreeMap<String, String>,
+    http_mcp: bool,
 ) -> Result<Map<String, Value>> {
     let mut params = Map::new();
     params.insert(
         "cwd".to_owned(),
         Value::String(request.cwd.to_string_lossy().into_owned()),
     );
-    let servers: Vec<McpServer> = request.mcp_servers.iter().map(mcp_server).collect();
+    let servers: Vec<McpServer> = if http_mcp {
+        request.mcp_servers.iter().map(mcp_server).collect()
+    } else {
+        if !request.mcp_servers.is_empty() {
+            tracing::warn!(
+                provider = request.provider.as_str(),
+                "adapter does not accept HTTP MCP servers; its session gets no Labby MCP endpoint"
+            );
+        }
+        Vec::new()
+    };
     params.insert("mcpServers".to_owned(), serde_json::to_value(servers)?);
     if !session_env.is_empty() {
         let meta = json!({ "claudeCode": { "options": { "env": session_env } } });
@@ -846,5 +910,7 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+#[cfg(all(test, unix))]
+mod conformance_tests;
 #[cfg(test)]
 mod tests;

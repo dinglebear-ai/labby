@@ -727,6 +727,15 @@ async fn read_stdout(
                 broadcast(&process.routing, &events, STRAY_RESPONSE_METHOD, notice).await;
             }
             Incoming::Request { id, method, params } => {
+                if let Some(error) = unadvertised(&method, &params) {
+                    // ACP: answer what the host never offered instead of
+                    // leaving the agent waiting on a client that cannot.
+                    let answer = rpc::response_line(&id, &Err(error));
+                    if let Err(error) = process.write(answer).await {
+                        tracing::debug!(%error, "could not refuse agent request");
+                    }
+                    continue;
+                }
                 let target = {
                     let mut routing = lock(&process.routing);
                     let target = targets_for(&routing, &params).into_iter().next();
@@ -808,6 +817,24 @@ async fn read_stdout(
     // An adapter without output can't answer anything: stop it, and the
     // exit watcher does the rest.
     process.kill.notify_one();
+}
+
+/// The error for an agent request that the host's `initialize` did not
+/// offer, if it is one. The host advertises neither the file system nor
+/// terminals (the agents use their own), and only the form and URL
+/// elicitation modes.
+fn unadvertised(method: &str, params: &Value) -> Option<Value> {
+    if method.starts_with("fs/") || method.starts_with("terminal/") {
+        return Some(rpc::error_object(-32601, "Method not found"));
+    }
+    let mode = params.get("mode").and_then(Value::as_str);
+    if method == "elicitation/create" && !matches!(mode, Some("form" | "url")) {
+        return Some(rpc::error_object(
+            -32602,
+            "elicitation mode not advertised by the client",
+        ));
+    }
+    None
 }
 
 async fn read_stderr(
