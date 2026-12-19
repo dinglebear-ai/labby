@@ -1104,7 +1104,7 @@ async fn slow_offer_commit_still_releases_the_body() {
         }
     }
 
-    let directory = tempfile::tempdir().unwrap();
+    let directory = crate::dispatch::codemode_notices::test_root();
     let store = NoticeStore::open_at(directory.path()).unwrap();
     // The store's 25 ms lock wait would turn the held writer into `Busy`;
     // 2 s lets the offer wait it out, so only the request deadline can fail it.
