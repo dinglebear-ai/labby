@@ -94,6 +94,12 @@ impl BridgeServerHandler {
             .await
             .map_err(|error| bridge_error(ACTION, error))?;
         let upstream = handle.id.clone();
+        // A dropped await must still end the daemon's stream and free its slot.
+        let mut abandon_guard = labby_gateway::upstream::pool::CancelUpstreamOnDrop::armed(
+            handle.peer.clone(),
+            "labby-daemon",
+            upstream.clone(),
+        );
         let downstream = context.id.clone();
         let relay = Relay {
             context,
@@ -105,12 +111,14 @@ impl BridgeServerHandler {
             tokio::select! {
                 biased;
                 () = context.ct.cancelled() => {
+                    abandon_guard.disarm();
                     drop(handle.cancel(Some("downstream stream cancelled".to_owned())).await);
                     return Ok(complete(&downstream));
                 }
                 event = events.recv() => match event {
                     Ok(notification) => {
                         if !relay.forward(notification).await {
+                            abandon_guard.disarm();
                             drop(handle.cancel(Some("downstream client went away".to_owned())).await);
                             return Ok(complete(&downstream));
                         }
@@ -125,15 +133,18 @@ impl BridgeServerHandler {
                             "event relay fell behind; ending the stream so the client resumes from its cursor"
                         );
                         relay.terminate_lagged().await;
+                        abandon_guard.disarm();
                         drop(handle.cancel(Some("bridge event relay fell behind".to_owned())).await);
                         return Ok(complete(&downstream));
                     }
                     Err(RecvError::Closed) => {
+                        abandon_guard.disarm();
                         drop(handle.cancel(Some("bridge event relay closed".to_owned())).await);
                         return Ok(complete(&downstream));
                     }
                 },
                 response = &mut handle.rx => {
+                    abandon_guard.disarm();
                     let response = response
                         .map_err(|_| bridge_error(ACTION, rmcp::service::ServiceError::TransportClosed))?
                         .map_err(|error| bridge_error(ACTION, error));

@@ -30,7 +30,7 @@ use super::super::server_card::{
     protected_route_card_path, split_host_port, static_bearer_header_inputs,
     streamable_http_remote, truncate_chars,
 };
-use super::proxy::protected_route_upstream_target;
+use super::proxy::protected_route_upstream_url;
 use crate::api::state::AppState;
 use crate::config::{ProtectedMcpRouteConfig, ProtectedMcpRouteEffectiveTarget};
 
@@ -178,10 +178,10 @@ fn catalog_name(name: &str) -> String {
 }
 
 async fn upstream_card(state: &AppState, route: &ProtectedMcpRouteConfig) -> Option<Value> {
-    // The backend's own card endpoint is public by spec, so the upstream
-    // bearer token is deliberately not sent.
-    let (target, _upstream_token, _label, _exposure) =
-        protected_route_upstream_target(state, route).await.ok()?;
+    // The backend's own card endpoint is public by spec, so no upstream
+    // credential is acquired or sent: a missing or expired one must not hide
+    // a public card.
+    let (target, _label, _exposure) = protected_route_upstream_url(state, route).await.ok()?;
     let card_url = upstream_card_url(target);
     let key = format!("{}\n{card_url}", route.name);
     if let Some(cached) = cached_upstream_card(&key) {

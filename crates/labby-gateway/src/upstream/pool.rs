@@ -163,6 +163,7 @@ pub use tasks::task_protocol_error;
 #[cfg(any(test, feature = "testkit"))]
 pub(crate) mod testsupport;
 mod tool_call_cancel;
+pub use tool_call_cancel::CancelUpstreamOnDrop;
 mod tools;
 mod tools_call;
 mod tools_call_exact;

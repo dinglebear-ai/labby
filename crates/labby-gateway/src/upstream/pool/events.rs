@@ -237,16 +237,20 @@ impl UpstreamPool {
         let _slot = PROXIED_STREAMS
             .try_acquire()
             .map_err(|_| UpstreamEventError::Busy)?;
-        let (peer, routes, _, _, active_calls) = self
-            .acquire_or_connect_relay(
+        // An abandoned request must not connect or start a remote stream.
+        let connected = tokio::select! {
+            biased;
+            () = cancel.cancelled() => return Ok(None),
+            connected = self.acquire_or_connect_relay(
                 config,
                 subject,
                 downstream,
                 session_id,
                 capabilities.clone(),
-            )
-            .await
-            .ok_or(UpstreamEventError::Unavailable)?;
+            ) => connected,
+        };
+        let (peer, routes, _, _, active_calls) =
+            connected.ok_or(UpstreamEventError::Unavailable)?;
         if !peer_declares_events(&peer) {
             return Err(UpstreamEventError::Unavailable);
         }
@@ -255,6 +259,9 @@ impl UpstreamPool {
         // ahead of the receiver.
         let mut events = routes.events.subscribe();
         let request = CustomRequest::new("events/stream", Some(params));
+        if cancel.is_cancelled() {
+            return Ok(None);
+        }
         let mut handle = peer
             .send_cancellable_request(
                 ClientRequest::CustomRequest(request),
