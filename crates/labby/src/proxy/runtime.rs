@@ -357,8 +357,9 @@ impl PreparedLocalProxy {
                     None => host.to_string(),
                 });
             }
-            let origin = resource.origin().ascii_serialization();
-            if origin != "null" {
+            // rmcp lets an allowlist entry without a port match any port, so
+            // write the resource origin with its port.
+            if let Some(origin) = crate::mcp::origin_guard::explicit_port_origin(resource) {
                 allowed_origins.push(origin);
             }
         }
@@ -387,7 +388,12 @@ impl PreparedLocalProxy {
             service_config,
         );
 
-        let mut mcp_router = Router::new().nest_service(&self.path, mcp_service);
+        let mut mcp_router =
+            Router::new()
+                .nest_service(&self.path, mcp_service)
+                .layer(axum::middleware::from_fn(
+                    crate::mcp::origin_guard::reject_ambiguous_origin,
+                ));
         let auth_mode = match auth {
             LocalProxyAuthPolicy::None => ProxyAuthMode::None,
             LocalProxyAuthPolicy::Bearer { token, resource } => {

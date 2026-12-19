@@ -4718,10 +4718,17 @@ Object.assign(globalThis, {{ document, window, requestAnimationFrame, confirm }}
         };
         assert_eq!(uri, UPSTREAM_UI_URI);
         assert!(upstream_html.contains("quick shell widget"));
+        // rmcp's server dispatch backfills the discriminator for 2026-07-28 peers
+        // (and strips it for legacy ones); this test calls the handler directly.
+        let mut wire = rmcp::model::ServerResult::ReadResourceResult(upstream_read.clone());
+        wire.fill_missing_result_type();
+        let rmcp::model::ServerResult::ReadResourceResult(wire) = wire else {
+            unreachable!("still a read result");
+        };
         assert_eq!(
-            upstream_read.result_type,
+            wire.result_type,
             Some(rmcp::model::ResultType::COMPLETE),
-            "Labby must restore the current-protocol discriminator omitted by an older upstream"
+            "an older upstream's omitted discriminator must be restorable on the wire"
         );
     }
 

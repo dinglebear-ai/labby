@@ -58,6 +58,9 @@ pub use callback_store::{CredentialSaveFence, CredentialSaveValidation};
 #[path = "machine_grants.rs"]
 mod machine_grants;
 
+/// Issuer that `google_provider` credential sources must authorize against.
+const GOOGLE_PROVIDER_ISSUER: &str = "https://accounts.google.com";
+
 static SHARED_GOOGLE_REFRESH_FLIGHTS: OnceLock<Arc<RefreshLocks>> = OnceLock::new();
 
 pub use discovery::discover_published_metadata;
@@ -380,6 +383,7 @@ impl UpstreamOauthManager {
                 );
                 e
             })?;
+        self.pin_google_provider_issuer(&mut manager)?;
 
         drop(self.install_credential_store(&mut manager, subject, scopes_owned.clone())?);
         let state_store = SqliteStateStore::new(self.sqlite.clone(), &self.upstream.name, subject);
@@ -406,7 +410,6 @@ impl UpstreamOauthManager {
             "upstream oauth: AS metadata ready"
         );
 
-        self.verify_google_provider_issuer(&metadata)?;
         Self::verify_s256(&metadata.code_challenge_methods_supported).inspect_err(|e| {
             tracing::warn!(
                 upstream = %self.upstream.name,
@@ -441,14 +444,15 @@ impl UpstreamOauthManager {
             })?;
 
         manager.configure_client(client_cfg).map_err(|e| {
+            let error = map_configure_client_error(e);
             tracing::warn!(
                 upstream = %self.upstream.name,
                 subject_id = %crate::util::fingerprint(subject),
-                kind = "internal_error",
-                error = %e,
+                kind = error.kind(),
+                error = %error,
                 "upstream oauth: client configuration failed"
             );
-            OauthError::Internal(format!("configure client: {e}"))
+            error
         })?;
 
         let authorization_url = self
@@ -1131,6 +1135,7 @@ impl UpstreamOauthManager {
         let scopes: Vec<&str> = scopes_owned.iter().map(String::as_str).collect();
 
         let mut manager = authorization_manager_for_upstream(upstream_url.as_str()).await?;
+        self.pin_google_provider_issuer(&mut manager)?;
 
         let google_store =
             self.install_credential_store(&mut manager, subject, scopes_owned.clone())?;
@@ -1138,7 +1143,6 @@ impl UpstreamOauthManager {
         manager.set_state_store(state_store);
 
         let metadata = self.get_or_discover_metadata(&mut manager, false).await?;
-        self.verify_google_provider_issuer(&metadata)?;
         Self::verify_s256(&metadata.code_challenge_methods_supported)?;
         manager.set_metadata(metadata);
 
@@ -1147,24 +1151,25 @@ impl UpstreamOauthManager {
             .await?;
         manager
             .configure_client(client_cfg)
-            .map_err(|e| OauthError::Internal(format!("configure client: {e}")))?;
+            .map_err(map_configure_client_error)?;
         Ok((manager, google_store))
     }
 
-    fn verify_google_provider_issuer(
+    /// Pin Google's issuer on the rmcp manager for `google_provider` sources.
+    ///
+    /// rmcp then checks the issuer when it discovers metadata and again in
+    /// `configure_client`, which also covers metadata that Labby cached or
+    /// found through its own published-metadata fallback.
+    fn pin_google_provider_issuer(
         &self,
-        metadata: &AuthorizationMetadata,
+        manager: &mut AuthorizationManager,
     ) -> Result<(), OauthError> {
         if !self.oauth_config()?.credential.is_google_provider() {
             return Ok(());
         }
-        let issuer = metadata.issuer.as_deref().unwrap_or_default();
-        if issuer != "https://accounts.google.com" {
-            return Err(OauthError::IssuerMismatch(format!(
-                "google_provider credential source requires issuer 'https://accounts.google.com', received '{issuer}'"
-            )));
-        }
-        Ok(())
+        manager
+            .set_expected_issuer(GOOGLE_PROVIDER_ISSUER)
+            .map_err(map_auth_error)
     }
 
     fn effective_scopes(&self) -> Result<Vec<String>, OauthError> {
@@ -1806,6 +1811,17 @@ fn map_auth_error(e: rmcp::transport::AuthError) -> OauthError {
     }
 }
 
+/// Keep rmcp's issuer checks in `configure_client` as issuer mismatches.
+fn map_configure_client_error(error: rmcp::transport::AuthError) -> OauthError {
+    match error {
+        rmcp::transport::AuthError::AuthorizationServerMismatch { .. }
+        | rmcp::transport::AuthError::AuthorizationServerMissingIssuer { .. } => {
+            map_auth_error(error)
+        }
+        other => OauthError::Internal(format!("configure client: {other}")),
+    }
+}
+
 #[cfg(test)]
 mod url_tests {
     use super::{
@@ -2197,7 +2213,8 @@ mod url_tests {
             token.set_refresh_token(Some(RefreshToken::new(format!("{subject}-refresh"))));
             token.set_expires_in(Some(&std::time::Duration::from_hours(1)));
             let credentials =
-                StoredCredentials::new("client-id".to_string(), Some(token), Vec::new(), Some(now));
+                StoredCredentials::new("client-id".to_string(), Some(token), Vec::new(), Some(now))
+                    .with_issuer(Some(format!("{}/mcp", server.uri())));
             CredentialStore::save(
                 &SqliteCredentialStore::new(
                     sqlite.clone(),

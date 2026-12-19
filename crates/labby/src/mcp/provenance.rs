@@ -51,14 +51,9 @@ pub(crate) fn stamp_read_resource_response(
     mut response: ReadResourceResponse,
 ) -> ReadResourceResponse {
     match &mut response {
-        ReadResourceResponse::Complete(result) => {
-            // Legacy upstreams omit this field. Labby owns the downstream
-            // envelope; RMCP strips it again for legacy downstream peers.
-            result
-                .result_type
-                .get_or_insert(rmcp::model::ResultType::COMPLETE);
-            stamp_meta(&mut result.meta);
-        }
+        // rmcp fills a missing `resultType` for 2026-07-28 peers and strips
+        // it for older ones when the response is sent.
+        ReadResourceResponse::Complete(result) => stamp_meta(&mut result.meta),
         ReadResourceResponse::InputRequired(InputRequiredResult { meta, .. }) => stamp_meta(meta),
         _ => {}
     }
@@ -105,7 +100,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn legacy_resource_response_gets_required_downstream_discriminator() {
+    fn legacy_resource_response_gets_discriminator_from_rmcp_dispatch() {
         let upstream = json!({"contents": [{
             "uri": "lab://upstream/qa-vm-service/qa-vm-service://skill",
             "mimeType": "text/markdown",
@@ -114,6 +109,8 @@ mod tests {
         let result: ReadResourceResult = serde_json::from_value(upstream.clone()).unwrap();
         let response = stamp_read_resource_response(result.into());
         let mut result: rmcp::model::ServerResult = response.into();
+        // What rmcp's server dispatch does for a 2026-07-28 peer.
+        result.fill_missing_result_type();
         let wire = serde_json::to_value(&result).unwrap();
         assert_eq!(wire["resultType"], "complete");
         assert_eq!(wire["contents"], upstream["contents"]);
