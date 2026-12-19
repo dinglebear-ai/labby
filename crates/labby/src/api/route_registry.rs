@@ -482,6 +482,10 @@ pub fn build_route_descriptors() -> Vec<RouteDescriptor> {
         crate::api::services::browser::descriptors(),
     ));
     routes.extend(prefixed(
+        "/v1/agent-host",
+        crate::api::services::agent_host::descriptors(),
+    ));
+    routes.extend(prefixed(
         "/v1/integration",
         crate::api::services::integration_identity::descriptors(),
     ));

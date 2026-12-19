@@ -1,0 +1,791 @@
+//! The host's connections, JSON-RPC commands, per-session queues, the
+//! provider event pump and the idle reaper.
+
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+
+use ahp_types::actions::StateAction;
+use ahp_types::commands::{
+    CreateChatParams, CreateSessionParams, InitializeParams, ReconnectParams,
+};
+use ahp_types::errors::{ahp_error_codes as ahp_codes, json_rpc_error_codes as rpc_codes};
+use ahp_types::state::{AgentInfo, ChatState, SessionState};
+use serde_json::{Value, json};
+use tokio::sync::mpsc;
+use tokio::task::JoinHandle;
+
+use super::dispatchable::{self, session_id_of};
+use super::owners::{Limits, StormBreaker};
+use super::state::{ConnId, Core, RpcError, rpc_error};
+use super::{Job, MapContext, Mapper};
+use crate::{
+    AccountId, AccountResolver, OwnerId, ProviderEvent, ProviderKind, ProviderRuntime, SessionId,
+    SessionRecord, SessionStore, StartSession,
+};
+
+/// One client's socket, as the host sees it: send each text frame the client
+/// sends into `inbound`, and write each message from `outbound` to the
+/// client. Dropping `inbound` ends the connection; `outbound` closes when the
+/// host drops a client that fell too far behind.
+#[derive(Debug)]
+pub struct Connection {
+    /// Text frames from the client.
+    pub inbound: mpsc::Sender<String>,
+    /// JSON-RPC messages for the client.
+    pub outbound: mpsc::Receiver<String>,
+}
+
+/// Opens connections for an owner without naming the host's types.
+pub type Connector = Arc<dyn Fn(OwnerId) -> Connection + Send + Sync>;
+
+/// Dispatches server actions and reads state. Cheap to clone.
+#[derive(Clone)]
+pub struct Dispatcher {
+    core: Arc<Mutex<Core>>,
+}
+
+impl std::fmt::Debug for Dispatcher {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Dispatcher")
+    }
+}
+
+impl Dispatcher {
+    fn lock(&self) -> MutexGuard<'_, Core> {
+        self.core.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Apply a server action to a channel and send it to its subscribers.
+    /// Returns its serverSeq, or why it was not applied (an unknown channel,
+    /// an action for another kind of channel, or one that changes nothing).
+    pub fn dispatch(&self, channel: &str, action: StateAction) -> Result<u64, String> {
+        self.lock().dispatch_server(channel, action)
+    }
+
+    /// The AHP URI of a host session.
+    #[must_use]
+    pub fn session_uri(&self, session: &SessionId) -> String {
+        dispatchable::session_uri(session.as_str())
+    }
+
+    /// A copy of a session's state.
+    #[must_use]
+    pub fn session_state(&self, uri: &str) -> Option<SessionState> {
+        self.lock().session_state(uri)
+    }
+
+    /// A copy of a chat's state.
+    #[must_use]
+    pub fn chat_state(&self, uri: &str) -> Option<ChatState> {
+        self.lock().chat_state(uri)
+    }
+}
+
+struct Inner<S, P, A, M> {
+    dispatcher: Dispatcher,
+    limits: Limits,
+    store: S,
+    provider: P,
+    accounts: A,
+    mapper: M,
+    storm: StormBreaker,
+    starting: AtomicUsize,
+}
+
+/// The AHP host. Cheap to clone; every clone serves the same state.
+pub struct Host<S, P, A, M> {
+    inner: Arc<Inner<S, P, A, M>>,
+}
+
+impl<S, P, A, M> Clone for Host<S, P, A, M> {
+    fn clone(&self) -> Self {
+        Self {
+            inner: Arc::clone(&self.inner),
+        }
+    }
+}
+
+/// The two agents this host runs, as AHP advertises them.
+#[must_use]
+pub fn default_agents() -> Vec<AgentInfo> {
+    [
+        ("claude", "Claude", "Claude Code through claude-agent-acp"),
+        ("codex", "Codex", "Codex through codex-acp"),
+    ]
+    .into_iter()
+    .filter_map(|(provider, name, description)| {
+        serde_json::from_value(json!({
+            "provider": provider,
+            "displayName": name,
+            "description": description,
+            "models": [],
+        }))
+        .ok()
+    })
+    .collect()
+}
+
+fn provider_kind(name: &str) -> Option<ProviderKind> {
+    match name {
+        "claude" => Some(ProviderKind::Claude),
+        "codex" => Some(ProviderKind::Codex),
+        _ => None,
+    }
+}
+
+/// A working directory URI as a path.
+fn directory_path(uri: &str) -> PathBuf {
+    PathBuf::from(uri.strip_prefix("file://").unwrap_or(uri))
+}
+
+impl<S, P, A, M> Host<S, P, A, M>
+where
+    S: SessionStore + 'static,
+    P: ProviderRuntime + 'static,
+    A: AccountResolver + 'static,
+    M: Mapper<P>,
+{
+    /// A host advertising the default agents. Start the provider event pump
+    /// with [`Self::run_provider_events`] and the reaper with
+    /// [`Self::run_reaper`].
+    pub fn new(limits: Limits, store: S, provider: P, accounts: A, mapper: M) -> Self {
+        Self::with_agents(limits, default_agents(), store, provider, accounts, mapper)
+    }
+
+    /// A host advertising `agents`; each agent's `provider` must be `claude`
+    /// or `codex`.
+    pub fn with_agents(
+        limits: Limits,
+        agents: Vec<AgentInfo>,
+        store: S,
+        provider: P,
+        accounts: A,
+        mapper: M,
+    ) -> Self {
+        let core = Arc::new(Mutex::new(Core::new(limits.clone(), agents)));
+        Self {
+            inner: Arc::new(Inner {
+                dispatcher: Dispatcher { core },
+                limits,
+                store,
+                provider,
+                accounts,
+                mapper,
+                storm: StormBreaker::default(),
+                starting: AtomicUsize::new(0),
+            }),
+        }
+    }
+
+    /// Dispatches server actions on this host.
+    #[must_use]
+    pub fn dispatcher(&self) -> Dispatcher {
+        self.inner.dispatcher.clone()
+    }
+
+    /// Open a connection for `owner`. Must be called inside a Tokio runtime.
+    pub fn connect(&self, owner: OwnerId) -> Connection {
+        let (inbound, inbound_rx) = mpsc::channel(64);
+        let (outbound_tx, outbound) = mpsc::channel(self.inner.limits.outbound_queue);
+        let conn = self.inner.dispatcher.lock().add_conn(owner, outbound_tx);
+        tokio::spawn(run_connection(Arc::clone(&self.inner), conn, inbound_rx));
+        Connection { inbound, outbound }
+    }
+
+    /// A [`Connector`] for this host, for surfaces that should not name its
+    /// type parameters.
+    #[must_use]
+    pub fn connector(&self) -> Connector {
+        let host = self.clone();
+        Arc::new(move |owner| host.connect(owner))
+    }
+
+    /// Read the events the provider runtime writes until the runtime drops
+    /// its sender.
+    pub fn run_provider_events(&self, mut events: mpsc::Receiver<ProviderEvent>) -> JoinHandle<()> {
+        let inner = Arc::clone(&self.inner);
+        tokio::spawn(async move {
+            while let Some(event) = events.recv().await {
+                let session = match &event {
+                    ProviderEvent::Notification { session_id, .. }
+                    | ProviderEvent::Request { session_id, .. }
+                    | ProviderEvent::Exited { session_id, .. } => session_id.clone(),
+                };
+                let uri = dispatchable::session_uri(session.as_str());
+                if let ProviderEvent::Exited { reason, .. } = &event {
+                    inner.dispatcher.lock().exited(&uri, reason);
+                }
+                let context = MapContext {
+                    provider: &inner.provider,
+                    dispatcher: &inner.dispatcher,
+                    session: &session,
+                };
+                inner.mapper.provider_event(context, event).await;
+            }
+        })
+    }
+
+    /// Stop adapters that have been idle past [`Limits::idle_timeout`], every
+    /// [`Limits::reap_interval`], until the host is dropped.
+    pub fn run_reaper(&self) -> JoinHandle<()> {
+        let weak = Arc::downgrade(&self.inner);
+        let interval = self.inner.limits.reap_interval;
+        tokio::spawn(async move {
+            let mut ticker = tokio::time::interval(interval);
+            ticker.tick().await;
+            loop {
+                ticker.tick().await;
+                let Some(inner) = weak.upgrade() else {
+                    return;
+                };
+                let idle = inner.dispatcher.lock().take_idle();
+                for uri in idle {
+                    tracing::info!(
+                        surface = "agent_host",
+                        action = "idle_reap",
+                        session = uri,
+                        "stopping idle agent"
+                    );
+                }
+            }
+        })
+    }
+}
+
+async fn run_connection<S, P, A, M>(
+    inner: Arc<Inner<S, P, A, M>>,
+    conn: ConnId,
+    mut inbound: mpsc::Receiver<String>,
+) where
+    S: SessionStore + 'static,
+    P: ProviderRuntime + 'static,
+    A: AccountResolver + 'static,
+    M: Mapper<P>,
+{
+    while let Some(text) = inbound.recv().await {
+        handle_message(&inner, conn, &text).await;
+        if !inner.dispatcher.lock().is_open(conn) {
+            break;
+        }
+    }
+    let grace = inner.dispatcher.lock().remove_conn(conn);
+    if let Some((key, generation)) = grace {
+        let core = Arc::clone(&inner.dispatcher.core);
+        let delay = inner.limits.active_client_grace;
+        tokio::spawn(async move {
+            tokio::time::sleep(delay).await;
+            core.lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .grace_expired(&key, generation);
+        });
+    }
+}
+
+fn reply(id: &Value, outcome: Result<Value, RpcError>) -> String {
+    match outcome {
+        Ok(result) => json!({"jsonrpc": "2.0", "id": id, "result": result}),
+        Err(error) => json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "error": {"code": error.code, "message": error.message},
+        }),
+    }
+    .to_string()
+}
+
+fn params<T: serde::de::DeserializeOwned>(raw: &Value) -> Result<T, RpcError> {
+    serde_json::from_value(raw.clone()).map_err(|error| {
+        rpc_error(
+            rpc_codes::INVALID_PARAMS,
+            format!("invalid params: {error}"),
+        )
+    })
+}
+
+async fn handle_message<S, P, A, M>(inner: &Arc<Inner<S, P, A, M>>, conn: ConnId, text: &str)
+where
+    S: SessionStore + 'static,
+    P: ProviderRuntime + 'static,
+    A: AccountResolver + 'static,
+    M: Mapper<P>,
+{
+    let Ok(message) = serde_json::from_str::<Value>(text) else {
+        let error = rpc_error(rpc_codes::PARSE_ERROR, "invalid JSON");
+        inner
+            .dispatcher
+            .lock()
+            .send(conn, reply(&Value::Null, Err(error)));
+        return;
+    };
+    let method = message["method"].as_str().unwrap_or_default().to_owned();
+    let raw = message.get("params").cloned().unwrap_or(Value::Null);
+    match method.as_str() {
+        "dispatchAction" => {
+            let channel = raw["channel"].as_str().unwrap_or_default();
+            let client_seq = raw["clientSeq"].as_i64().unwrap_or_default();
+            inner
+                .dispatcher
+                .lock()
+                .dispatch_client(conn, channel, client_seq, &raw["action"]);
+            return;
+        }
+        "unsubscribe" => {
+            if let Some(channel) = raw["channel"].as_str() {
+                inner.dispatcher.lock().unsubscribe(conn, channel);
+            }
+            return;
+        }
+        _ => {}
+    }
+    // Notifications other than the two above get no reply.
+    let Some(id) = message.get("id").cloned() else {
+        return;
+    };
+    let outcome = command(inner, conn, &method, &raw).await;
+    let close =
+        matches!(&outcome, Err(error) if error.code == ahp_codes::UNSUPPORTED_PROTOCOL_VERSION);
+    let mut core = inner.dispatcher.lock();
+    core.send(conn, reply(&id, outcome));
+    if close {
+        drop(core.remove_conn(conn));
+    }
+}
+
+async fn command<S, P, A, M>(
+    inner: &Arc<Inner<S, P, A, M>>,
+    conn: ConnId,
+    method: &str,
+    raw: &Value,
+) -> Result<Value, RpcError>
+where
+    S: SessionStore + 'static,
+    P: ProviderRuntime + 'static,
+    A: AccountResolver + 'static,
+    M: Mapper<P>,
+{
+    match method {
+        "initialize" => {
+            let p: InitializeParams = params(raw)?;
+            let version = ahp_types::negotiate_protocol_version(&p.protocol_versions)
+                .map_err(|error| rpc_error(rpc_codes::INVALID_PARAMS, error))?
+                .ok_or_else(|| {
+                    rpc_error(
+                        ahp_codes::UNSUPPORTED_PROTOCOL_VERSION,
+                        "none of the offered protocol versions is supported",
+                    )
+                })?
+                .to_owned();
+            restore(inner, conn).await;
+            let initial = p.initial_subscriptions.unwrap_or_default();
+            inner
+                .dispatcher
+                .lock()
+                .initialize(conn, &p.client_id, &version, &initial)
+        }
+        "reconnect" => {
+            let p: ReconnectParams = params(raw)?;
+            restore(inner, conn).await;
+            inner.dispatcher.lock().reconnect(
+                conn,
+                &p.client_id,
+                p.last_seen_server_seq,
+                &p.subscriptions,
+            )
+        }
+        "ping" => Ok(Value::Null),
+        _ => {
+            if !inner.dispatcher.lock().is_ready(conn) {
+                return Err(rpc_error(
+                    rpc_codes::INVALID_REQUEST,
+                    "initialize or reconnect first",
+                ));
+            }
+            ready_command(inner, conn, method, raw)
+        }
+    }
+}
+
+fn ready_command<S, P, A, M>(
+    inner: &Arc<Inner<S, P, A, M>>,
+    conn: ConnId,
+    method: &str,
+    raw: &Value,
+) -> Result<Value, RpcError>
+where
+    S: SessionStore + 'static,
+    P: ProviderRuntime + 'static,
+    A: AccountResolver + 'static,
+    M: Mapper<P>,
+{
+    let channel = raw["channel"].as_str().unwrap_or_default();
+    match method {
+        "subscribe" => inner
+            .dispatcher
+            .lock()
+            .subscribe(conn, channel)
+            .map(|snapshot| json!({"snapshot": snapshot}))
+            .ok_or_else(|| {
+                rpc_error(
+                    ahp_codes::NOT_FOUND,
+                    format!("channel not found: {channel}"),
+                )
+            }),
+        "createSession" => create_session(inner, conn, raw).map(|()| Value::Null),
+        "disposeSession" => inner
+            .dispatcher
+            .lock()
+            .dispose_session(conn, channel)
+            .map(|()| Value::Null),
+        "createChat" => {
+            let p: CreateChatParams = params(raw)?;
+            let message = p
+                .initial_message
+                .as_ref()
+                .map(|m| serde_json::to_value(m).unwrap_or_default());
+            inner
+                .dispatcher
+                .lock()
+                .create_chat(
+                    conn,
+                    &p.channel,
+                    &p.chat,
+                    p.title,
+                    message,
+                    p.source.is_some(),
+                )
+                .map(|()| Value::Null)
+        }
+        "disposeChat" => inner
+            .dispatcher
+            .lock()
+            .dispose_chat(conn, channel)
+            .map(|()| Value::Null),
+        "listSessions" => inner.dispatcher.lock().list_sessions(
+            conn,
+            raw["limit"].as_i64(),
+            raw["cursor"].as_str(),
+        ),
+        // This host sends whole chats, so there is never an earlier page.
+        "fetchTurns" if raw.get("cursor").is_none_or(Value::is_null) => Ok(json!({})),
+        "fetchTurns" => Err(rpc_error(
+            rpc_codes::INVALID_PARAMS,
+            "this host sends every turn",
+        )),
+        _ => Err(rpc_error(
+            rpc_codes::METHOD_NOT_FOUND,
+            format!("method not supported: {method}"),
+        )),
+    }
+}
+
+fn create_session<S, P, A, M>(
+    inner: &Arc<Inner<S, P, A, M>>,
+    conn: ConnId,
+    raw: &Value,
+) -> Result<(), RpcError>
+where
+    S: SessionStore + 'static,
+    P: ProviderRuntime + 'static,
+    A: AccountResolver + 'static,
+    M: Mapper<P>,
+{
+    let p: CreateSessionParams = params(raw)?;
+    let agents = inner.dispatcher.lock().agents();
+    let name = p
+        .provider
+        .clone()
+        .or_else(|| agents.first().map(|agent| agent.provider.clone()))
+        .unwrap_or_default();
+    let agent = agents.iter().find(|agent| agent.provider == name);
+    let (Some(agent), Some(provider)) = (agent, provider_kind(&name)) else {
+        return Err(rpc_error(
+            ahp_codes::PROVIDER_NOT_FOUND,
+            format!("unknown provider {name:?}"),
+        ));
+    };
+    let directories = p.working_directories.unwrap_or_default();
+    let multiple = agent
+        .capabilities
+        .as_ref()
+        .is_some_and(|caps| caps.multiple_working_directories.is_some());
+    if directories.len() > 1 && !multiple {
+        return Err(rpc_error(
+            rpc_codes::INVALID_PARAMS,
+            format!("provider {name:?} accepts at most one working directory"),
+        ));
+    }
+    let active_client = match p.active_client {
+        None => None,
+        Some(client) => {
+            let caller = inner.dispatcher.lock().client_id(conn);
+            if caller.as_deref() != Some(client.client_id.as_str()) {
+                return Err(rpc_error(
+                    rpc_codes::INVALID_PARAMS,
+                    "activeClient.clientId must be the caller's clientId",
+                ));
+            }
+            Some(serde_json::to_value(client).unwrap_or_default())
+        }
+    };
+    let account = p
+        .config
+        .as_ref()
+        .and_then(|config| config.get("account"))
+        .and_then(Value::as_str)
+        .map(AccountId::new);
+    inner
+        .storm
+        .admit(&inner.limits)
+        .map_err(|message| rpc_error(ahp_codes::CONFLICT, message))?;
+    let jobs = inner.dispatcher.lock().create_session(
+        conn,
+        &p.channel,
+        provider,
+        directories,
+        active_client,
+        Job::Create { account },
+    )?;
+    tokio::spawn(run_session(Arc::clone(inner), p.channel, jobs));
+    Ok(())
+}
+
+/// Add the owner's stored sessions that this process does not hold yet.
+async fn restore<S, P, A, M>(inner: &Arc<Inner<S, P, A, M>>, conn: ConnId)
+where
+    S: SessionStore + 'static,
+    P: ProviderRuntime + 'static,
+    A: AccountResolver + 'static,
+    M: Mapper<P>,
+{
+    let Some(owner) = inner.dispatcher.lock().owner_of(conn) else {
+        return;
+    };
+    let records = match inner.store.list_sessions(&owner).await {
+        Ok(records) => records,
+        Err(error) => {
+            tracing::warn!(
+                surface = "agent_host",
+                action = "restore",
+                kind = error.kind(),
+                "could not read the session index"
+            );
+            return;
+        }
+    };
+    let queues = inner.dispatcher.lock().hydrate(records);
+    for (uri, jobs) in queues {
+        tokio::spawn(run_session(Arc::clone(inner), uri, jobs));
+    }
+}
+
+/// Run one session's jobs in order until the session is removed.
+async fn run_session<S, P, A, M>(
+    inner: Arc<Inner<S, P, A, M>>,
+    uri: String,
+    mut jobs: mpsc::UnboundedReceiver<Job>,
+) where
+    S: SessionStore + 'static,
+    P: ProviderRuntime + 'static,
+    A: AccountResolver + 'static,
+    M: Mapper<P>,
+{
+    let session = SessionId::new(session_id_of(&uri).unwrap_or(&uri));
+    while let Some(job) = jobs.recv().await {
+        match job {
+            Job::Create { account } => {
+                let outcome = attach(&inner, &uri, account, None).await;
+                inner.dispatcher.lock().finish_create(&uri, outcome);
+            }
+            Job::Dispose => {
+                if let Err(error) = inner.provider.close(&session).await {
+                    tracing::debug!(
+                        surface = "agent_host",
+                        kind = error.kind(),
+                        "adapter close on dispose"
+                    );
+                }
+                if let Err(error) = inner.store.delete_session(&session).await {
+                    tracing::warn!(
+                        surface = "agent_host",
+                        kind = error.kind(),
+                        "could not remove a session from the index"
+                    );
+                }
+            }
+            Job::Detach => {
+                if let Err(error) = inner.provider.close(&session).await {
+                    tracing::debug!(
+                        surface = "agent_host",
+                        kind = error.kind(),
+                        "adapter close on idle"
+                    );
+                }
+            }
+            Job::Action { channel, action } => {
+                if !ensure_attached(&inner, &uri, &channel, &action).await {
+                    continue;
+                }
+                let context = MapContext {
+                    provider: &inner.provider,
+                    dispatcher: &inner.dispatcher,
+                    session: &session,
+                };
+                inner.mapper.client_action(context, &channel, &action).await;
+            }
+        }
+    }
+}
+
+/// Resume a restored or reaped session before the mapper sees an action for
+/// it. A turn that cannot reach an agent ends with an error.
+async fn ensure_attached<S, P, A, M>(
+    inner: &Arc<Inner<S, P, A, M>>,
+    uri: &str,
+    channel: &str,
+    action: &StateAction,
+) -> bool
+where
+    S: SessionStore + 'static,
+    P: ProviderRuntime + 'static,
+    A: AccountResolver + 'static,
+    M: Mapper<P>,
+{
+    let record = {
+        let core = inner.dispatcher.lock();
+        match core.sessions.get(uri) {
+            None => return false,
+            Some(entry) if entry.attached => return true,
+            Some(entry) => entry.record.clone(),
+        }
+    };
+    let account = record.as_ref().and_then(|r| r.account.clone());
+    let resume = record.and_then(|r| r.provider_session_id);
+    match attach(inner, uri, account, resume).await {
+        Ok(_) => true,
+        Err(message) => {
+            if let StateAction::ChatTurnStarted(start) = action {
+                let failed = serde_json::from_value(json!({
+                    "type": "chat/error",
+                    "turnId": start.turn_id,
+                    "duration": 0,
+                    "part": {"kind": "error", "error": {"errorType": "providerUnavailable", "message": message}, "resumable": true},
+                }));
+                if let Ok(failed) = failed {
+                    drop(inner.dispatcher.dispatch(channel, failed));
+                }
+            }
+            false
+        }
+    }
+}
+
+/// Start or resume the session's adapter under its account and record it in
+/// the index.
+async fn attach<S, P, A, M>(
+    inner: &Arc<Inner<S, P, A, M>>,
+    uri: &str,
+    account: Option<AccountId>,
+    resume: Option<String>,
+) -> Result<SessionRecord, String>
+where
+    S: SessionStore + 'static,
+    P: ProviderRuntime + 'static,
+    A: AccountResolver + 'static,
+    M: Mapper<P>,
+{
+    let (id, owner, provider, directories, title, created_at) = {
+        let core = inner.dispatcher.lock();
+        let entry = core.sessions.get(uri).ok_or("the session was removed")?;
+        // Reserve the slot before launching, so two starts cannot both pass.
+        let running = core.attached_count() + inner.starting.fetch_add(1, Ordering::SeqCst);
+        if running >= inner.limits.max_running_sessions {
+            inner.starting.fetch_sub(1, Ordering::SeqCst);
+            return Err(format!(
+                "{running} agents are running, the limit; close a session before starting another"
+            ));
+        }
+        let directories: Vec<PathBuf> = entry
+            .state
+            .working_directories
+            .iter()
+            .flatten()
+            .map(|dir| directory_path(dir))
+            .collect();
+        let created_at = entry.record.as_ref().map(|r| r.created_at);
+        (
+            entry.id.clone(),
+            entry.owner.clone(),
+            entry.provider,
+            directories,
+            (!entry.state.title.is_empty()).then(|| entry.state.title.clone()),
+            created_at,
+        )
+    };
+    let outcome = launch(inner, &id, &owner, provider, &directories, account, resume).await;
+    inner.starting.fetch_sub(1, Ordering::SeqCst);
+    let (account_id, provider_session_id) = outcome?;
+    let now = jiff::Timestamp::now();
+    let record = SessionRecord {
+        id,
+        owner,
+        provider,
+        account: Some(account_id),
+        provider_session_id: Some(provider_session_id),
+        working_directories: directories,
+        title,
+        created_at: created_at.unwrap_or(now),
+        updated_at: now,
+    };
+    inner
+        .store
+        .put_session(&record)
+        .await
+        .map_err(|error| error.to_string())?;
+    inner
+        .dispatcher
+        .lock()
+        .set_attached(uri, Some(record.clone()));
+    Ok(record)
+}
+
+async fn launch<S, P, A, M>(
+    inner: &Arc<Inner<S, P, A, M>>,
+    id: &SessionId,
+    owner: &OwnerId,
+    provider: ProviderKind,
+    directories: &[PathBuf],
+    account: Option<AccountId>,
+    resume: Option<String>,
+) -> Result<(AccountId, String), String>
+where
+    S: SessionStore + 'static,
+    P: ProviderRuntime + 'static,
+    A: AccountResolver + 'static,
+    M: Mapper<P>,
+{
+    let cwd = directories
+        .first()
+        .cloned()
+        .ok_or("a working directory is required")?;
+    let launch = inner
+        .accounts
+        .resolve(owner, provider, account.as_ref())
+        .await
+        .map_err(|error| error.to_string())?;
+    let account_id = launch.account_id.clone();
+    let started = inner
+        .provider
+        .start(StartSession {
+            session_id: id.clone(),
+            owner: owner.clone(),
+            provider,
+            account: launch,
+            cwd,
+            mcp_servers: Vec::new(),
+            resume,
+        })
+        .await
+        .map_err(|error| error.to_string())?;
+    Ok((account_id, started.provider_session_id))
+}
