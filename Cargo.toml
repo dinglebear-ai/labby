@@ -1,10 +1,10 @@
 [workspace]
 resolver = "3"
 exclude = ["tools/verification"]
-members = ["crates/labby-tailcat", "crates/labby-apis", "crates/labby", "crates/labby-auth", "crates/labby-browser", "crates/labby-codemode", "crates/labby-gateway", "crates/labby-model", "crates/labby-openapi", "crates/labby-web", "crates/labby-runtime", "crates/labby-winjob", "crates/labby-primitives", "crates/xtask"]
+members = ["crates/labby-tailcat", "crates/labby-apis", "crates/labby", "crates/labby-auth", "crates/labby-browser", "crates/labby-agent-host", "crates/labby-codemode", "crates/labby-gateway", "crates/labby-model", "crates/labby-openapi", "crates/labby-web", "crates/labby-runtime", "crates/labby-winjob", "crates/labby-primitives", "crates/xtask"]
 
 [workspace.package]
-version = "2.10.0"
+version = "2.11.0"
 edition = "2024"
 rust-version = "1.99.1"
 keywords = ["mcp", "gateway", "homelab", "labby", "agents"]
@@ -112,6 +112,13 @@ percent-encoding = "2.3"
 unicode-normalization = "0.1"
 unicode-casefold = "0.2"
 uuid = { version = "1", features = ["v4", "serde"] }
+
+# agent host (crates/labby-agent-host). AHP is pinned exactly: 1.1's root,
+# session, chat and terminal channels are stable, the rest are release
+# candidates. ACP stays on protocol v1 (Claude's steering is v1-only).
+ahp = "=1.1.0"
+ahp-types = "=1.1.0"
+agent-client-protocol = "5.9"
 
 # http server (lab binary only)
 axum = { version = "0.8", features = [

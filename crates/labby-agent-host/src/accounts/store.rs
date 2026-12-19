@@ -1,0 +1,232 @@
+//! The account table. Secrets are stored only as the sealer's output.
+
+use rusqlite::{Connection, OptionalExtension, Row, TransactionBehavior, params};
+
+use super::Account;
+use crate::{AccountId, AgentHostError, OwnerId, ProviderKind, Result};
+
+const SCHEMA_VERSION: i64 = 1;
+
+const SCHEMA: &str = "
+CREATE TABLE accounts (
+    id TEXT PRIMARY KEY NOT NULL,
+    owner TEXT NOT NULL,
+    provider TEXT NOT NULL CHECK (provider IN ('claude', 'codex')),
+    label TEXT NOT NULL,
+    sealed BLOB,
+    is_default INTEGER NOT NULL DEFAULT 0 CHECK (is_default IN (0, 1)),
+    created_at TEXT NOT NULL,
+    UNIQUE (owner, provider, label)
+);
+CREATE UNIQUE INDEX accounts_one_default ON accounts (owner, provider) WHERE is_default = 1;
+";
+
+const COLUMNS: &str = "id, owner, provider, label, is_default, created_at, sealed";
+
+/// A row as written by [`insert`].
+pub(super) struct NewAccount {
+    pub(super) id: AccountId,
+    pub(super) owner: OwnerId,
+    pub(super) provider: ProviderKind,
+    pub(super) label: String,
+    pub(super) sealed: Option<Vec<u8>>,
+}
+
+/// A row with its sealed secret, which never leaves this module's callers.
+pub(super) struct StoredAccount {
+    pub(super) account: Account,
+    pub(super) sealed: Option<Vec<u8>>,
+}
+
+pub(super) fn migrate(connection: &mut Connection) -> Result<()> {
+    // Read the version under the write lock, so two first opens of one new
+    // file cannot both create the schema.
+    let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let version: i64 = tx.query_row("PRAGMA user_version", [], |row| row.get(0))?;
+    match version {
+        0 => {
+            tx.execute_batch(SCHEMA)?;
+            tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+            tx.commit()?;
+            Ok(())
+        }
+        SCHEMA_VERSION => Ok(()),
+        newer => Err(AgentHostError::Conflict(format!(
+            "account store schema {newer} is newer than this Labby understands"
+        ))),
+    }
+}
+
+/// Insert an account. The first account for an owner and provider becomes
+/// the default.
+pub(super) fn insert(connection: &mut Connection, row: &NewAccount) -> Result<Account> {
+    let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let has_default: bool = tx.query_row(
+        "SELECT EXISTS (SELECT 1 FROM accounts WHERE owner = ?1 AND provider = ?2 AND is_default = 1)",
+        params![row.owner.as_str(), row.provider.as_str()],
+        |r| r.get(0),
+    )?;
+    let created_at = jiff::Timestamp::now();
+    let inserted = tx.execute(
+        "INSERT INTO accounts (id, owner, provider, label, sealed, is_default, created_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        params![
+            row.id.as_str(),
+            row.owner.as_str(),
+            row.provider.as_str(),
+            row.label,
+            row.sealed,
+            !has_default,
+            created_at.to_string(),
+        ],
+    );
+    match inserted {
+        Ok(_) => {}
+        Err(rusqlite::Error::SqliteFailure(error, _))
+            if error.code == rusqlite::ErrorCode::ConstraintViolation =>
+        {
+            return Err(AgentHostError::Conflict(format!(
+                "a {} account named `{}` already exists",
+                row.provider.as_str(),
+                row.label
+            )));
+        }
+        Err(error) => return Err(error.into()),
+    }
+    tx.commit()?;
+    Ok(Account {
+        id: row.id.clone(),
+        owner: row.owner.clone(),
+        provider: row.provider,
+        label: row.label.clone(),
+        is_default: !has_default,
+        created_at,
+    })
+}
+
+pub(super) fn get(connection: &mut Connection, id: &AccountId) -> Result<Option<StoredAccount>> {
+    Ok(connection
+        .query_row(
+            &format!("SELECT {COLUMNS} FROM accounts WHERE id = ?1"),
+            [id.as_str()],
+            stored,
+        )
+        .optional()?
+        .transpose()?)
+}
+
+pub(super) fn list(
+    connection: &mut Connection,
+    owner: &OwnerId,
+    provider: Option<ProviderKind>,
+) -> Result<Vec<Account>> {
+    let mut statement = connection.prepare(&format!(
+        "SELECT {COLUMNS} FROM accounts
+         WHERE owner = ?1 AND (?2 IS NULL OR provider = ?2)
+         ORDER BY provider, is_default DESC, label"
+    ))?;
+    let rows = statement.query_map(
+        params![owner.as_str(), provider.map(ProviderKind::as_str)],
+        stored,
+    )?;
+    rows.map(|row| Ok(row??.account)).collect()
+}
+
+/// The owner's default for `provider`, or the only account when there is
+/// just one.
+pub(super) fn default_for(
+    connection: &mut Connection,
+    owner: &OwnerId,
+    provider: ProviderKind,
+) -> Result<Option<AccountId>> {
+    let accounts = list(connection, owner, Some(provider))?;
+    Ok(accounts
+        .iter()
+        .find(|account| account.is_default)
+        .or_else(|| (accounts.len() == 1).then(|| &accounts[0]))
+        .map(|account| account.id.clone()))
+}
+
+pub(super) fn set_default(
+    connection: &mut Connection,
+    owner: &OwnerId,
+    id: &AccountId,
+) -> Result<Account> {
+    let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let mut account = owned(&tx, owner, id)?;
+    tx.execute(
+        "UPDATE accounts SET is_default = 0 WHERE owner = ?1 AND provider = ?2",
+        params![owner.as_str(), account.provider.as_str()],
+    )?;
+    tx.execute(
+        "UPDATE accounts SET is_default = 1 WHERE id = ?1",
+        [id.as_str()],
+    )?;
+    tx.commit()?;
+    account.is_default = true;
+    Ok(account)
+}
+
+pub(super) fn remove(
+    connection: &mut Connection,
+    owner: &OwnerId,
+    id: &AccountId,
+) -> Result<Account> {
+    let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let account = owned(&tx, owner, id)?;
+    tx.execute("DELETE FROM accounts WHERE id = ?1", [id.as_str()])?;
+    tx.commit()?;
+    Ok(account)
+}
+
+fn owned(connection: &Connection, owner: &OwnerId, id: &AccountId) -> Result<Account> {
+    let record = connection
+        .query_row(
+            &format!("SELECT {COLUMNS} FROM accounts WHERE id = ?1"),
+            [id.as_str()],
+            stored,
+        )
+        .optional()?
+        .transpose()?
+        .ok_or_else(|| AgentHostError::NotFound(format!("account {id}")))?;
+    if &record.account.owner != owner {
+        return Err(AgentHostError::Forbidden);
+    }
+    Ok(record.account)
+}
+
+fn stored(row: &Row<'_>) -> rusqlite::Result<Result<StoredAccount>> {
+    let provider: String = row.get(2)?;
+    let created_at: String = row.get(5)?;
+    let parsed = (|| {
+        let provider = match provider.as_str() {
+            "claude" => ProviderKind::Claude,
+            "codex" => ProviderKind::Codex,
+            other => {
+                return Err(AgentHostError::Conflict(format!(
+                    "stored account has unknown provider `{other}`"
+                )));
+            }
+        };
+        let created_at = created_at.parse().map_err(|_| {
+            AgentHostError::Conflict("stored account has an unreadable creation time".into())
+        })?;
+        Ok((provider, created_at))
+    })();
+    let id: String = row.get(0)?;
+    let owner: String = row.get(1)?;
+    let label: String = row.get(3)?;
+    let is_default: bool = row.get(4)?;
+    let sealed: Option<Vec<u8>> = row.get(6)?;
+    Ok(parsed.map(|(provider, created_at)| StoredAccount {
+        account: Account {
+            id: AccountId::new(id),
+            owner: OwnerId::new(owner),
+            provider,
+            label,
+            is_default,
+            created_at,
+        },
+        sealed,
+    }))
+}

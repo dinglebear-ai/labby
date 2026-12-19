@@ -37,6 +37,7 @@ test = false
 [dependencies]
 indicatif.workspace = true
 labby-apis = { path = "../labby-apis" }
+labby-agent-host = { path = "../labby-agent-host" }
 labby-auth = { path = "../labby-auth", features = ["http-axum", "upstream-oauth-rmcp"] }
 labby-browser = { path = "../labby-browser" }
 labby-primitives = { path = "../labby-primitives" }

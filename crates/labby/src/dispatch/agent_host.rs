@@ -1,0 +1,563 @@
+//! Shared dispatch layer for the agent host's account actions.
+//!
+//! Accounts are the owner's own Claude and Codex logins that AHP sessions run
+//! under (see `docs/services/AGENT_HOST.md`). The runtime lives in
+//! `labby_agent_host::accounts`; this module owns the actions, the
+//! installation's account file and the sealer built on Labby's at-rest key
+//! (`labby_auth::upstream::encryption`, the same AEAD and key handling as
+//! `dispatch/agent_events.rs`).
+//!
+//! Every action is caller-bound: the surface that mounts the agent host binds
+//! the verified owner into [`AgentHostDispatchContext`]. Without one,
+//! [`dispatch_unbound`] serves only `help` and `schema`.
+
+use std::path::Path;
+use std::sync::Arc;
+
+use labby_agent_host::accounts::{Accounts, SecretSealer};
+use labby_agent_host::{AccountId, AgentHostError, OwnerId, ProviderKind, SecretValue};
+use labby_auth::upstream::encryption::{EncryptionKey, open_with_aad, seal_with_aad};
+use labby_primitives::action::{ActionSpec, ParamSpec};
+use serde_json::{Value, json};
+use tokio::sync::OnceCell;
+
+use crate::dispatch::error::ToolError;
+use crate::dispatch::helpers::{action_schema, help_payload, optional_str, require_str, to_json};
+
+/// Service name.
+pub const SERVICE: &str = "agent_host";
+
+const ACCOUNT_ID: ParamSpec = ParamSpec {
+    name: "account_id",
+    ty: "string",
+    required: true,
+    description: "Account id from agent_host.accounts.list",
+};
+
+/// Action catalog for the agent host's accounts.
+pub const ACTIONS: &[ActionSpec] = &[
+    ActionSpec {
+        name: "help",
+        description: "Show this action catalog",
+        destructive: false,
+        requires_admin: false,
+        params: &[],
+        returns: "Catalog",
+        output_schema: None,
+    },
+    ActionSpec {
+        name: "schema",
+        description: "Return the parameter schema for a named action",
+        destructive: false,
+        requires_admin: false,
+        params: &[ParamSpec {
+            name: "action",
+            ty: "string",
+            required: true,
+            description: "Action name to describe",
+        }],
+        returns: "Schema",
+        output_schema: None,
+    },
+    ActionSpec {
+        name: "agent_host.accounts.list",
+        description: "List your Claude and Codex accounts for agent sessions, defaults first",
+        destructive: false,
+        requires_admin: true,
+        params: &[ParamSpec {
+            name: "provider",
+            ty: "string",
+            required: false,
+            description: "Only this provider: claude or codex",
+        }],
+        returns: "Account[]",
+        output_schema: None,
+    },
+    ActionSpec {
+        name: "agent_host.accounts.add",
+        description: "Add a Claude account from a `claude setup-token` token, or a Codex account and the command that signs it in",
+        destructive: false,
+        requires_admin: true,
+        params: &[
+            ParamSpec {
+                name: "provider",
+                ty: "string",
+                required: true,
+                description: "claude or codex",
+            },
+            ParamSpec {
+                name: "label",
+                ty: "string",
+                required: true,
+                description: "Your name for the account, unique per provider",
+            },
+            ParamSpec {
+                name: "token",
+                ty: "string",
+                required: false,
+                description: "Claude only: the token `claude setup-token` prints; sealed before it is stored and never returned",
+            },
+        ],
+        returns: "{ account, login? }",
+        output_schema: None,
+    },
+    ActionSpec {
+        name: "agent_host.accounts.remove",
+        description: "Remove an account, its sealed token and its Codex home",
+        destructive: true,
+        requires_admin: true,
+        params: &[ACCOUNT_ID],
+        returns: "Account",
+        output_schema: None,
+    },
+    ActionSpec {
+        name: "agent_host.accounts.set_default",
+        description: "Make an account the default for sessions of its provider that name no account",
+        destructive: false,
+        requires_admin: true,
+        params: &[ACCOUNT_ID],
+        returns: "Account",
+        output_schema: None,
+    },
+    ActionSpec {
+        name: "agent_host.accounts.check",
+        description: "Check whether a session can start under an account",
+        destructive: false,
+        requires_admin: true,
+        params: &[ACCOUNT_ID],
+        returns: "AccountHealth",
+        output_schema: None,
+    },
+    ActionSpec {
+        name: "agent_host.accounts.login",
+        description: "Return the `codex login --device-auth` command that signs a Codex account in again",
+        destructive: false,
+        requires_admin: true,
+        params: &[ACCOUNT_ID],
+        returns: "CodexLogin",
+        output_schema: None,
+    },
+];
+
+/// What a bound surface supplies: the verified owner and the account store.
+#[derive(Clone, Debug)]
+pub struct AgentHostDispatchContext {
+    /// The verified principal acting.
+    pub owner: OwnerId,
+    /// The installation's accounts.
+    pub accounts: Arc<Accounts>,
+}
+
+/// Dispatch an account action for a bound owner.
+pub async fn dispatch(
+    context: &AgentHostDispatchContext,
+    action: &str,
+    params: Value,
+) -> Result<Value, ToolError> {
+    let accounts = &context.accounts;
+    let owner = &context.owner;
+    match action {
+        "help" | "schema" => dispatch_unbound(action, params).await,
+        "agent_host.accounts.list" => {
+            let provider = optional_str(&params, "provider")?
+                .map(provider)
+                .transpose()?;
+            to_json(accounts.list(owner, provider).await.map_err(tool_error)?)
+        }
+        "agent_host.accounts.add" => {
+            let label = require_str(&params, "label")?;
+            let token = optional_str(&params, "token")?;
+            match provider(require_str(&params, "provider")?)? {
+                ProviderKind::Claude => {
+                    let token = token.ok_or_else(|| ToolError::MissingParam {
+                        message: "a Claude account needs the token `claude setup-token` prints"
+                            .into(),
+                        param: "token".into(),
+                    })?;
+                    let account = accounts
+                        .add_claude(owner, label, SecretValue::new(token))
+                        .await
+                        .map_err(tool_error)?;
+                    Ok(json!({ "account": account }))
+                }
+                ProviderKind::Codex => {
+                    if token.is_some() {
+                        return Err(ToolError::InvalidParam {
+                            message: "Codex accounts take no token; sign in with the returned login command".into(),
+                            param: "token".into(),
+                        });
+                    }
+                    let (account, login) =
+                        accounts.add_codex(owner, label).await.map_err(tool_error)?;
+                    Ok(json!({ "account": account, "login": login }))
+                }
+            }
+        }
+        "agent_host.accounts.remove" => to_json(
+            accounts
+                .remove(owner, &account_id(&params)?)
+                .await
+                .map_err(tool_error)?,
+        ),
+        "agent_host.accounts.set_default" => to_json(
+            accounts
+                .set_default(owner, &account_id(&params)?)
+                .await
+                .map_err(tool_error)?,
+        ),
+        "agent_host.accounts.check" => to_json(
+            accounts
+                .check(owner, &account_id(&params)?)
+                .await
+                .map_err(tool_error)?,
+        ),
+        "agent_host.accounts.login" => to_json(
+            accounts
+                .codex_login(owner, &account_id(&params)?)
+                .await
+                .map_err(tool_error)?,
+        ),
+        unknown => Err(unknown_action(unknown)),
+    }
+}
+
+/// Registry fallback with no bound owner: `help` and `schema` only.
+pub async fn dispatch_unbound(action: &str, params: Value) -> Result<Value, ToolError> {
+    match action {
+        "help" => Ok(help_payload(SERVICE, ACTIONS)),
+        "schema" => action_schema(ACTIONS, require_str(&params, "action")?),
+        known if ACTIONS.iter().any(|spec| spec.name == known) => Err(ToolError::Forbidden {
+            message: "agent host actions need a verified owner".into(),
+            required_scopes: Vec::new(),
+        }),
+        unknown => Err(unknown_action(unknown)),
+    }
+}
+
+/// The installation's accounts, opened once under `<root>/agent-host/`.
+pub async fn installation_accounts() -> Result<Arc<Accounts>, ToolError> {
+    static ACCOUNTS: OnceCell<Arc<Accounts>> = OnceCell::const_new();
+    ACCOUNTS
+        .get_or_try_init(|| async {
+            tokio::task::spawn_blocking(|| {
+                let paths =
+                    crate::installation::InstallationPaths::resolve().map_err(|_| unavailable())?;
+                paths.prepare_root().map_err(|_| unavailable())?;
+                open_accounts(&paths.root().join("agent-host"))
+            })
+            .await
+            .map_err(|_| unavailable())?
+        })
+        .await
+        .cloned()
+}
+
+fn open_accounts(directory: &Path) -> Result<Arc<Accounts>, ToolError> {
+    crate::installation::secure_file::create_private_dir(directory).map_err(|_| unavailable())?;
+    let key = crate::dispatch::agent_events::load_or_create_key(
+        &directory.join("account-encryption.key"),
+    )
+    .map_err(|_| unavailable())?;
+    let database = directory.join("accounts.sqlite3");
+    #[cfg(unix)]
+    crate::dispatch::helpers::create_db_file_0600(&database);
+    let accounts = Accounts::open(
+        &database,
+        directory.join("codex"),
+        Arc::new(InstallationSealer(key)),
+    )
+    .map_err(tool_error)?;
+    Ok(Arc::new(accounts))
+}
+
+/// [`SecretSealer`] over Labby's ChaCha20-Poly1305 at-rest encryption. The
+/// stored value is the 12-byte nonce followed by the ciphertext.
+struct InstallationSealer(EncryptionKey);
+
+impl SecretSealer for InstallationSealer {
+    fn seal(&self, aad: &[u8], secret: &[u8]) -> labby_agent_host::Result<Vec<u8>> {
+        let (ciphertext, mut nonce) = seal_with_aad(&self.0, secret, aad)
+            .map_err(|_| AgentHostError::Io(std::io::Error::other("account sealing failed")))?;
+        nonce.extend(ciphertext);
+        Ok(nonce)
+    }
+
+    fn open(&self, aad: &[u8], sealed: &[u8]) -> labby_agent_host::Result<SecretValue> {
+        let unreadable = || AgentHostError::Forbidden;
+        let (nonce, ciphertext) = sealed.split_at_checked(12).ok_or_else(unreadable)?;
+        let plain = zeroize::Zeroizing::new(
+            open_with_aad(&self.0, ciphertext, nonce, aad).map_err(|_| unreadable())?,
+        );
+        let text = std::str::from_utf8(&plain).map_err(|_| unreadable())?;
+        Ok(SecretValue::new(text))
+    }
+}
+
+fn provider(value: &str) -> Result<ProviderKind, ToolError> {
+    match value {
+        "claude" => Ok(ProviderKind::Claude),
+        "codex" => Ok(ProviderKind::Codex),
+        _ => Err(ToolError::InvalidParam {
+            message: "provider must be `claude` or `codex`".into(),
+            param: "provider".into(),
+        }),
+    }
+}
+
+fn account_id(params: &Value) -> Result<AccountId, ToolError> {
+    Ok(AccountId::new(require_str(params, "account_id")?))
+}
+
+fn tool_error(error: AgentHostError) -> ToolError {
+    match error {
+        AgentHostError::Forbidden => ToolError::Forbidden {
+            message: error.to_string(),
+            required_scopes: Vec::new(),
+        },
+        AgentHostError::InvalidRequest(message) => ToolError::InvalidParam {
+            message,
+            param: "params".into(),
+        },
+        AgentHostError::Io(_) | AgentHostError::Store(_) => {
+            tracing::warn!(
+                service = SERVICE,
+                kind = error.kind(),
+                error = %error,
+                "agent host account store failed"
+            );
+            unavailable()
+        }
+        other => ToolError::Sdk {
+            sdk_kind: other.kind().into(),
+            message: other.to_string(),
+        },
+    }
+}
+
+fn unavailable() -> ToolError {
+    ToolError::Sdk {
+        sdk_kind: "service_unavailable".into(),
+        message: "agent host accounts are unavailable".into(),
+    }
+}
+
+fn unknown_action(action: &str) -> ToolError {
+    ToolError::UnknownAction {
+        message: format!("unknown action `{SERVICE}.{action}`"),
+        valid: ACTIONS.iter().map(|spec| spec.name.to_owned()).collect(),
+        hint: None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+    use labby_auth::upstream::encryption::load_key;
+
+    use super::*;
+
+    const NOT_A_REAL_TOKEN: &str = "sk-ant-oat01-made-up-for-tests";
+
+    fn context(dir: &tempfile::TempDir) -> AgentHostDispatchContext {
+        let key = load_key(&STANDARD.encode([b'k'; 32])).unwrap();
+        let accounts =
+            Accounts::memory(dir.path().join("codex"), Arc::new(InstallationSealer(key)))
+                .unwrap()
+                .with_codex_program(dir.path().join("no-codex-here"));
+        AgentHostDispatchContext {
+            owner: OwnerId::new("user-test"),
+            accounts: Arc::new(accounts),
+        }
+    }
+
+    #[tokio::test]
+    async fn accounts_round_trip_without_ever_returning_the_token() {
+        let dir = tempfile::tempdir().unwrap();
+        let context = context(&dir);
+        let mut outputs = Vec::new();
+
+        let claude = dispatch(
+            &context,
+            "agent_host.accounts.add",
+            json!({ "provider": "claude", "label": "personal", "token": NOT_A_REAL_TOKEN }),
+        )
+        .await
+        .unwrap();
+        let claude_id = claude["account"]["id"].as_str().unwrap().to_owned();
+        assert_eq!(claude["account"]["is_default"], true);
+        outputs.push(claude);
+
+        let codex = dispatch(
+            &context,
+            "agent_host.accounts.add",
+            json!({ "provider": "codex", "label": "work" }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(codex["login"]["args"], json!(["login", "--device-auth"]));
+        let codex_id = codex["account"]["id"].as_str().unwrap().to_owned();
+        outputs.push(codex);
+
+        for (action, params) in [
+            ("agent_host.accounts.list", json!({})),
+            ("agent_host.accounts.list", json!({ "provider": "claude" })),
+            (
+                "agent_host.accounts.check",
+                json!({ "account_id": claude_id }),
+            ),
+            (
+                "agent_host.accounts.check",
+                json!({ "account_id": codex_id }),
+            ),
+            (
+                "agent_host.accounts.login",
+                json!({ "account_id": codex_id }),
+            ),
+            (
+                "agent_host.accounts.set_default",
+                json!({ "account_id": claude_id }),
+            ),
+        ] {
+            outputs.push(dispatch(&context, action, params).await.unwrap());
+        }
+        assert_eq!(outputs[2].as_array().unwrap().len(), 2);
+        assert_eq!(outputs[3].as_array().unwrap().len(), 1);
+        assert_eq!(outputs[4]["ready"], true);
+        assert_eq!(outputs[5]["ready"], false);
+
+        let removed = dispatch(
+            &context,
+            "agent_host.accounts.remove",
+            json!({ "account_id": claude_id }),
+        )
+        .await
+        .unwrap();
+        outputs.push(removed);
+        for output in &outputs {
+            assert!(!output.to_string().contains(NOT_A_REAL_TOKEN));
+        }
+    }
+
+    #[tokio::test]
+    async fn bad_provider_and_token_combinations_are_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let context = context(&dir);
+        for params in [
+            json!({ "provider": "gemini", "label": "x" }),
+            json!({ "provider": "claude", "label": "x" }),
+            json!({ "provider": "codex", "label": "x", "token": NOT_A_REAL_TOKEN }),
+            json!({ "provider": "claude", "label": "x", "token": "has a space" }),
+        ] {
+            let error = dispatch(&context, "agent_host.accounts.add", params)
+                .await
+                .unwrap_err();
+            assert!(!format!("{error:?}").contains(NOT_A_REAL_TOKEN));
+        }
+        let error = dispatch(
+            &context,
+            "agent_host.accounts.check",
+            json!({ "account_id": "missing" }),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error.kind(), "not_found");
+    }
+
+    #[tokio::test]
+    async fn another_owner_is_forbidden() {
+        let dir = tempfile::tempdir().unwrap();
+        let context = context(&dir);
+        let added = dispatch(
+            &context,
+            "agent_host.accounts.add",
+            json!({ "provider": "codex", "label": "work" }),
+        )
+        .await
+        .unwrap();
+        let other = AgentHostDispatchContext {
+            owner: OwnerId::new("user-other"),
+            accounts: Arc::clone(&context.accounts),
+        };
+        let error = dispatch(
+            &other,
+            "agent_host.accounts.remove",
+            json!({ "account_id": added["account"]["id"] }),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error.kind(), "forbidden");
+    }
+
+    #[tokio::test]
+    async fn unbound_dispatch_serves_only_the_catalog() {
+        assert!(dispatch_unbound("help", json!({})).await.is_ok());
+        assert!(
+            dispatch_unbound("schema", json!({ "action": "agent_host.accounts.add" }))
+                .await
+                .is_ok()
+        );
+        let error = dispatch_unbound("agent_host.accounts.list", json!({}))
+            .await
+            .unwrap_err();
+        assert_eq!(error.kind(), "forbidden");
+        let error = dispatch_unbound("nope", json!({})).await.unwrap_err();
+        assert_eq!(error.kind(), "unknown_action");
+    }
+
+    #[test]
+    fn every_account_action_requires_admin() {
+        for spec in ACTIONS {
+            assert_eq!(
+                spec.requires_admin,
+                !matches!(spec.name, "help" | "schema"),
+                "{}",
+                spec.name
+            );
+        }
+    }
+
+    #[test]
+    fn sealed_tokens_are_bound_to_their_account() {
+        let key = load_key(&STANDARD.encode([b'k'; 32])).unwrap();
+        let sealer = InstallationSealer(key);
+        let sealed = sealer.seal(b"account-a", b"secret").unwrap();
+        assert_eq!(
+            sealer.open(b"account-a", &sealed).unwrap().expose(),
+            "secret"
+        );
+        assert!(sealer.open(b"account-b", &sealed).is_err());
+        assert!(sealer.open(b"account-a", &sealed[..5]).is_err());
+    }
+
+    #[tokio::test]
+    async fn the_installation_file_is_private() {
+        let dir = tempfile::tempdir().unwrap();
+        let directory = dir.path().join("agent-host");
+        let accounts = open_accounts(&directory).unwrap();
+        accounts
+            .add_claude(
+                &OwnerId::new("user-test"),
+                "personal",
+                SecretValue::new(NOT_A_REAL_TOKEN),
+            )
+            .await
+            .unwrap();
+        let bytes = std::fs::read(directory.join("accounts.sqlite3")).unwrap();
+        assert!(
+            !bytes
+                .windows(NOT_A_REAL_TOKEN.len())
+                .any(|window| window == NOT_A_REAL_TOKEN.as_bytes())
+        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            for path in ["accounts.sqlite3", "account-encryption.key"] {
+                let mode = std::fs::metadata(directory.join(path))
+                    .unwrap()
+                    .permissions()
+                    .mode();
+                assert_eq!(mode & 0o077, 0, "{path}");
+            }
+        }
+    }
+}

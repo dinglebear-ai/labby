@@ -333,24 +333,31 @@ impl AgentEvents {
 }
 
 fn load_installation_key() -> Result<EncryptionKey, NoticeError> {
-    use crate::installation::{InstallationPaths, secure_file};
-    let paths = InstallationPaths::resolve().map_err(|_| NoticeError::Unavailable)?;
-    let path = paths
-        .root()
-        .join("agent-notifications")
-        .join("webhook-encryption.key");
-    let encoded = match secure_file::read_private(&path) {
+    let paths =
+        crate::installation::InstallationPaths::resolve().map_err(|_| NoticeError::Unavailable)?;
+    load_or_create_key(
+        &paths
+            .root()
+            .join("agent-notifications")
+            .join("webhook-encryption.key"),
+    )
+}
+
+/// Read the at-rest key in `path`, creating a random one on first use.
+pub(crate) fn load_or_create_key(path: &std::path::Path) -> Result<EncryptionKey, NoticeError> {
+    use crate::installation::secure_file;
+    let encoded = match secure_file::read_private(path) {
         Ok(bytes) => bytes,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
             let mut bytes = Zeroizing::new([0u8; 32]);
             getrandom::fill(bytes.as_mut()).map_err(|_| NoticeError::Unavailable)?;
             let new = Zeroizing::new(STANDARD.encode(bytes.as_ref()));
-            match secure_file::publish_new(&path, new.as_bytes()) {
+            match secure_file::publish_new(path, new.as_bytes()) {
                 Ok(_) => {}
                 Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
                 Err(_) => return Err(NoticeError::Unavailable),
             }
-            secure_file::read_private(&path).map_err(|_| NoticeError::Unavailable)?
+            secure_file::read_private(path).map_err(|_| NoticeError::Unavailable)?
         }
         Err(_) => return Err(NoticeError::Unavailable),
     };

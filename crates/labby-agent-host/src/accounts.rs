@@ -1,0 +1,436 @@
+//! The owner's Claude and Codex accounts: logins, health checks and the
+//! per-adapter and per-session picker. Implements [`crate::AccountResolver`].
+//!
+//! - **Claude**: the owner pastes a long-lived token from `claude setup-token`.
+//!   It is sealed by the product's [`SecretSealer`] before it is written, and
+//!   reaches the adapter only as `CLAUDE_CODE_OAUTH_TOKEN`.
+//! - **Codex**: each account gets its own `CODEX_HOME`. The owner signs in once
+//!   with `codex login --device-auth` in that home, and Codex refreshes
+//!   `auth.json` itself, so Labby holds no Codex token.
+//!
+//! Each owner has at most one default account per provider. A session that
+//! names no account runs under the default, or under the only account when
+//! there is just one. Team accounts and pools are a later phase.
+
+mod codex;
+mod store;
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+
+use ahp_types::state::SessionConfigPropertySchema;
+use serde::Serialize;
+
+use crate::{
+    AccountId, AccountLaunch, AccountResolver, AgentHostError, OwnerId, ProviderKind, Result,
+    SecretValue,
+};
+
+pub use codex::CodexLogin;
+
+/// The session config property that carries the account pick.
+pub const ACCOUNT_CONFIG_KEY: &str = "account";
+
+/// Environment variable that selects a Claude account in `claude-agent-acp`.
+pub const CLAUDE_TOKEN_ENV: &str = "CLAUDE_CODE_OAUTH_TOKEN";
+
+/// Environment variable that selects a Codex account in `codex-acp`.
+pub const CODEX_HOME_ENV: &str = "CODEX_HOME";
+
+const MAX_LABEL_CHARS: usize = 64;
+const MAX_TOKEN_BYTES: usize = 8 * 1024;
+
+/// Seals and opens account secrets with the product's at-rest key. The
+/// `aad` binds a sealed value to its account, so a row copied onto another
+/// account fails to open.
+pub trait SecretSealer: Send + Sync {
+    /// Encrypt `secret` for storage.
+    fn seal(&self, aad: &[u8], secret: &[u8]) -> Result<Vec<u8>>;
+
+    /// Decrypt a value produced by [`SecretSealer::seal`] with the same `aad`.
+    fn open(&self, aad: &[u8], sealed: &[u8]) -> Result<SecretValue>;
+}
+
+/// One stored account, without its secret.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Account {
+    /// Account id.
+    pub id: AccountId,
+    /// Owning principal.
+    pub owner: OwnerId,
+    /// Which agent it signs in to.
+    pub provider: ProviderKind,
+    /// The owner's name for it, unique per owner and provider.
+    pub label: String,
+    /// Whether sessions that name no account use it.
+    pub is_default: bool,
+    /// When it was added.
+    pub created_at: jiff::Timestamp,
+}
+
+/// Whether an account can start a session now.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct AccountHealth {
+    /// The account checked.
+    pub account_id: AccountId,
+    /// `true` when a session can start under it.
+    pub ready: bool,
+    /// What to do when it is not ready, or what was checked.
+    pub message: String,
+}
+
+/// The owner's accounts, backed by one SQLite file and, for Codex, one
+/// directory per account.
+#[derive(Clone)]
+pub struct Accounts {
+    connection: Arc<Mutex<rusqlite::Connection>>,
+    codex_root: PathBuf,
+    codex_program: PathBuf,
+    sealer: Arc<dyn SecretSealer>,
+}
+
+impl std::fmt::Debug for Accounts {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Accounts")
+            .field("codex_root", &self.codex_root)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Accounts {
+    /// Open or create the account file at `database` and keep Codex homes
+    /// under `codex_root`.
+    pub fn open(
+        database: &Path,
+        codex_root: PathBuf,
+        sealer: Arc<dyn SecretSealer>,
+    ) -> Result<Self> {
+        Self::from_connection(rusqlite::Connection::open(database)?, codex_root, sealer)
+    }
+
+    /// An in-memory account file, for tests.
+    pub fn memory(codex_root: PathBuf, sealer: Arc<dyn SecretSealer>) -> Result<Self> {
+        Self::from_connection(rusqlite::Connection::open_in_memory()?, codex_root, sealer)
+    }
+
+    fn from_connection(
+        mut connection: rusqlite::Connection,
+        codex_root: PathBuf,
+        sealer: Arc<dyn SecretSealer>,
+    ) -> Result<Self> {
+        store::migrate(&mut connection)?;
+        Ok(Self {
+            connection: Arc::new(Mutex::new(connection)),
+            codex_root,
+            codex_program: PathBuf::from("codex"),
+            sealer,
+        })
+    }
+
+    /// Use `program` instead of `codex` from `PATH` for logins and checks.
+    #[must_use]
+    pub fn with_codex_program(mut self, program: impl Into<PathBuf>) -> Self {
+        self.codex_program = program.into();
+        self
+    }
+
+    /// Add a Claude account from a `claude setup-token` token.
+    pub async fn add_claude(
+        &self,
+        owner: &OwnerId,
+        label: &str,
+        token: SecretValue,
+    ) -> Result<Account> {
+        let label = valid_label(label)?;
+        let token = token.expose().trim();
+        if token.is_empty() || token.len() > MAX_TOKEN_BYTES || token.contains(char::is_whitespace)
+        {
+            return Err(AgentHostError::InvalidRequest(
+                "token must be the single-line value `claude setup-token` prints".into(),
+            ));
+        }
+        let id = AccountId::new(uuid::Uuid::new_v4().to_string());
+        let sealed = self.sealer.seal(&aad(&id), token.as_bytes())?;
+        let row = store::NewAccount {
+            id,
+            owner: owner.clone(),
+            provider: ProviderKind::Claude,
+            label,
+            sealed: Some(sealed),
+        };
+        self.blocking(move |connection| store::insert(connection, &row))
+            .await
+    }
+
+    /// Add a Codex account: make its `CODEX_HOME` and return how to sign in.
+    pub async fn add_codex(&self, owner: &OwnerId, label: &str) -> Result<(Account, CodexLogin)> {
+        let label = valid_label(label)?;
+        let id = AccountId::new(uuid::Uuid::new_v4().to_string());
+        let home = codex::home(&self.codex_root, &id)?;
+        let prepared = home.clone();
+        tokio::task::spawn_blocking(move || codex::prepare_home(&prepared))
+            .await
+            .map_err(join_error)??;
+        let row = store::NewAccount {
+            id,
+            owner: owner.clone(),
+            provider: ProviderKind::Codex,
+            label,
+            sealed: None,
+        };
+        let inserted = self
+            .blocking(move |connection| store::insert(connection, &row))
+            .await;
+        match inserted {
+            Ok(account) => Ok((account, CodexLogin::new(&self.codex_program, home))),
+            Err(error) => {
+                // Best effort: the row was never written, so nothing points here.
+                tokio::fs::remove_dir_all(&home).await.ok();
+                Err(error)
+            }
+        }
+    }
+
+    /// The owner's accounts, optionally for one provider, defaults first.
+    pub async fn list(
+        &self,
+        owner: &OwnerId,
+        provider: Option<ProviderKind>,
+    ) -> Result<Vec<Account>> {
+        let owner = owner.clone();
+        self.blocking(move |connection| store::list(connection, &owner, provider))
+            .await
+    }
+
+    /// Make `account` the owner's default for its provider.
+    pub async fn set_default(&self, owner: &OwnerId, account: &AccountId) -> Result<Account> {
+        let (owner, account) = (owner.clone(), account.clone());
+        self.blocking(move |connection| store::set_default(connection, &owner, &account))
+            .await
+    }
+
+    /// Remove an account, its sealed token and, for Codex, its home.
+    /// The Codex home goes first, so a failed cleanup leaves the row in place
+    /// and the removal can be retried.
+    pub async fn remove(&self, owner: &OwnerId, account: &AccountId) -> Result<Account> {
+        let record = self.owned(owner, account).await?;
+        if record.account.provider == ProviderKind::Codex {
+            let home = codex::home(&self.codex_root, account)?;
+            match tokio::fs::remove_dir_all(&home).await {
+                Ok(()) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => return Err(error.into()),
+            }
+        }
+        let (owner, id) = (owner.clone(), account.clone());
+        self.blocking(move |connection| store::remove(connection, &owner, &id))
+            .await
+    }
+
+    /// How to sign a Codex account in again, for example after a revoked login.
+    pub async fn codex_login(&self, owner: &OwnerId, account: &AccountId) -> Result<CodexLogin> {
+        let record = self.owned(owner, account).await?;
+        if record.account.provider != ProviderKind::Codex {
+            return Err(AgentHostError::InvalidRequest(
+                "only Codex accounts sign in through Labby; replace a Claude token by adding it again"
+                    .into(),
+            ));
+        }
+        Ok(CodexLogin::new(
+            &self.codex_program,
+            codex::home(&self.codex_root, account)?,
+        ))
+    }
+
+    /// Whether `account` can start a session now. Codex runs
+    /// `codex login status` in the account's home; Claude checks that the
+    /// sealed token opens, since only Anthropic can say whether it is valid.
+    pub async fn check(&self, owner: &OwnerId, account: &AccountId) -> Result<AccountHealth> {
+        let record = self.owned(owner, account).await?;
+        let (ready, message) = match record.account.provider {
+            ProviderKind::Claude => match self.claude_token(&record) {
+                Ok(_) => (
+                    true,
+                    "token stored; Claude validates it at session start".into(),
+                ),
+                Err(_) => (
+                    false,
+                    "stored token cannot be opened; add the account again".into(),
+                ),
+            },
+            ProviderKind::Codex => {
+                codex::status(
+                    &self.codex_program,
+                    &codex::home(&self.codex_root, account)?,
+                )
+                .await
+            }
+        };
+        Ok(AccountHealth {
+            account_id: account.clone(),
+            ready,
+            message,
+        })
+    }
+
+    /// The account choice for AHP `resolveSessionConfig`, under
+    /// [`ACCOUNT_CONFIG_KEY`]. `None` when the owner has no account for the
+    /// provider. Fixed after creation: an adapter process runs under one
+    /// account.
+    pub async fn session_config_property(
+        &self,
+        owner: &OwnerId,
+        provider: ProviderKind,
+    ) -> Result<Option<SessionConfigPropertySchema>> {
+        let accounts = self.list(owner, Some(provider)).await?;
+        if accounts.is_empty() {
+            return Ok(None);
+        }
+        let default = accounts
+            .iter()
+            .find(|account| account.is_default)
+            .or_else(|| (accounts.len() == 1).then(|| &accounts[0]))
+            .map(|account| account.id.as_str().into());
+        Ok(Some(SessionConfigPropertySchema {
+            r#type: "string".into(),
+            title: "Account".into(),
+            description: Some(format!(
+                "{} login this session runs under",
+                provider.as_str()
+            )),
+            default,
+            r#enum: Some(
+                accounts
+                    .iter()
+                    .map(|account| account.id.as_str().into())
+                    .collect(),
+            ),
+            enum_labels: Some(
+                accounts
+                    .iter()
+                    .map(|account| account.label.clone())
+                    .collect(),
+            ),
+            enum_descriptions: None,
+            read_only: None,
+            items: None,
+            min_items: None,
+            max_items: None,
+            properties: None,
+            required: None,
+            additional_properties: None,
+            enum_dynamic: None,
+            session_mutable: Some(false),
+            chat_mutable: Some(false),
+        }))
+    }
+
+    async fn owned(&self, owner: &OwnerId, account: &AccountId) -> Result<store::StoredAccount> {
+        let id = account.clone();
+        let record = self
+            .blocking(move |connection| store::get(connection, &id))
+            .await?
+            .ok_or_else(|| AgentHostError::NotFound(format!("account {account}")))?;
+        if &record.account.owner != owner {
+            return Err(AgentHostError::Forbidden);
+        }
+        Ok(record)
+    }
+
+    fn claude_token(&self, record: &store::StoredAccount) -> Result<SecretValue> {
+        let sealed = record.sealed.as_deref().ok_or_else(|| {
+            AgentHostError::NotFound(format!("token for account {}", record.account.id))
+        })?;
+        self.sealer.open(&aad(&record.account.id), sealed)
+    }
+
+    async fn blocking<T: Send + 'static>(
+        &self,
+        work: impl FnOnce(&mut rusqlite::Connection) -> Result<T> + Send + 'static,
+    ) -> Result<T> {
+        let connection = Arc::clone(&self.connection);
+        tokio::task::spawn_blocking(move || {
+            let mut connection = connection
+                .lock()
+                .map_err(|_| AgentHostError::Conflict("account store lock poisoned".into()))?;
+            work(&mut connection)
+        })
+        .await
+        .map_err(join_error)?
+    }
+}
+
+impl AccountResolver for Accounts {
+    async fn resolve(
+        &self,
+        owner: &OwnerId,
+        provider: ProviderKind,
+        requested: Option<&AccountId>,
+    ) -> Result<AccountLaunch> {
+        let record = if let Some(requested) = requested {
+            self.owned(owner, requested).await?
+        } else {
+            let (owner, chosen) = (owner.clone(), owner.clone());
+            let default = self
+                .blocking(move |connection| store::default_for(connection, &owner, provider))
+                .await?
+                .ok_or_else(|| {
+                    AgentHostError::NotFound(format!(
+                        "no default {} account for {chosen}; add one or pick one",
+                        provider.as_str()
+                    ))
+                })?;
+            self.owned(&chosen, &default).await?
+        };
+        if record.account.provider != provider {
+            return Err(AgentHostError::InvalidRequest(format!(
+                "account {} is a {} account, not {}",
+                record.account.id,
+                record.account.provider.as_str(),
+                provider.as_str()
+            )));
+        }
+        let mut env = BTreeMap::new();
+        match provider {
+            ProviderKind::Claude => {
+                env.insert(CLAUDE_TOKEN_ENV.to_owned(), self.claude_token(&record)?);
+            }
+            ProviderKind::Codex => {
+                let home = codex::home(&self.codex_root, &record.account.id)?;
+                env.insert(
+                    CODEX_HOME_ENV.to_owned(),
+                    SecretValue::new(home.to_string_lossy().into_owned()),
+                );
+            }
+        }
+        Ok(AccountLaunch {
+            account_id: record.account.id,
+            env,
+        })
+    }
+}
+
+fn aad(id: &AccountId) -> Vec<u8> {
+    format!("labby-agent-host-account/v1/{id}").into_bytes()
+}
+
+fn valid_label(label: &str) -> Result<String> {
+    let label = label.trim();
+    if label.is_empty()
+        || label.chars().count() > MAX_LABEL_CHARS
+        || label.chars().any(char::is_control)
+    {
+        return Err(AgentHostError::InvalidRequest(format!(
+            "label must be 1 to {MAX_LABEL_CHARS} printable characters"
+        )));
+    }
+    Ok(label.to_owned())
+}
+
+fn join_error(error: tokio::task::JoinError) -> AgentHostError {
+    AgentHostError::Io(std::io::Error::other(error))
+}
+
+#[cfg(test)]
+mod tests;

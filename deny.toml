@@ -93,6 +93,10 @@ wrappers = [
     "labby-codemode",
     "labby-gateway",
     "javy",
+    # The ACP SDK and its schema crate wrap anyhow in their own error types;
+    # labby-agent-host itself uses thiserror.
+    "agent-client-protocol",
+    "agent-client-protocol-schema",
 ]
 reason = "labby-apis uses `thiserror`. anyhow is for the binary only."
 

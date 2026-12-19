@@ -49,7 +49,7 @@ async fn foreign_subscription_is_not_visible() {
         .unwrap();
     assert!(
         store
-            .run(move |db| Ok(db.query_row(
+            .run_event_settled(move |db| Ok(db.query_row(
                 "SELECT active=1 AND expires=3600001 FROM agent_event_subscriptions WHERE id=?",
                 [sub.id],
                 |row| row.get::<_, bool>(0),
@@ -67,7 +67,7 @@ async fn foreign_subscription_is_not_visible() {
         .unwrap();
     assert_eq!(
         store
-            .run(|db| Ok(db.query_row(
+            .run_event_settled(|db| Ok(db.query_row(
                 "SELECT count(*) FROM agent_event_subscriptions",
                 [],
                 |row| row.get::<_, u32>(0)
@@ -83,7 +83,7 @@ async fn quota_is_enforced_per_inbox_and_globally() {
     let store = NoticeStore::memory().unwrap();
     // One DB permit, one blocking task. Each activate still uses the same
     // transaction as a production request.
-    store.run(|db: &mut Connection| {
+    store.run_event_settled(|db: &mut Connection| {
         for n in 0..8 {
             activate(db, &owner("actor-0"), &input("ci", n), 1)?;
         }
@@ -550,7 +550,7 @@ async fn mcp_events_through_http_auth_and_signed_delivery() {
     .await;
     assert_eq!(foreign["result"], json!({}));
     let inbox = publishing
-        .run(|db| {
+        .run_event_settled(|db| {
             Ok(db.query_row(
                 "SELECT inbox_id FROM agent_event_subscriptions WHERE active=1 AND generation=2",
                 [],
@@ -635,7 +635,7 @@ async fn mcp_events_through_http_auth_and_signed_delivery() {
         .unwrap();
     assert_eq!(
         publishing
-            .run(|db| Ok(db.query_row(
+            .run_event_settled(|db| Ok(db.query_row(
                 "SELECT count(*) FROM agent_event_subscriptions WHERE active=1",
                 [],
                 |row| row.get::<_, u32>(0),
@@ -964,4 +964,137 @@ async fn revocation_between_attempt_and_body_release_blocks_the_offer() {
         .await
         .unwrap();
     assert_eq!(ack, Some(vec![]));
+}
+
+/// The offer commit gates the body bytes, so the delivery owns its outcome. A
+/// commit that outlasts the 250 ms request deadline (a loaded runner, or a
+/// writer holding the database briefly) must not abort the body while the
+/// detached commit may still record the offer.
+#[tokio::test]
+async fn slow_offer_commit_still_releases_the_body() {
+    use super::super::codemode_notices::{NoticeLevel, NoticeProducer, PublishNotice};
+    use super::webhook::{DeliveryOutcome, WebhookAttempt, WebhookSender};
+    use tokio_util::sync::CancellationToken;
+
+    struct LockedOffer {
+        database: std::path::PathBuf,
+        exposed: tokio::sync::Mutex<Option<bool>>,
+        settled: tokio::sync::Notify,
+    }
+    impl WebhookSender for LockedOffer {
+        fn verify<'a>(
+            &'a self,
+            _: &'a url::Url,
+            _: &'a str,
+            _: &'a WebhookSecret,
+        ) -> futures::future::BoxFuture<'a, Result<(), EventError>> {
+            Box::pin(async { Ok(()) })
+        }
+
+        fn send(
+            &self,
+            mut attempt: WebhookAttempt,
+        ) -> futures::future::BoxFuture<'_, DeliveryOutcome> {
+            Box::pin(async move {
+                // Another writer holds the database for 400 ms while the body
+                // waits on the offer.
+                let database = self.database.clone();
+                let writer = tokio::task::spawn_blocking(move || {
+                    let writer = Connection::open(database).unwrap();
+                    writer.execute_batch("BEGIN IMMEDIATE").unwrap();
+                    writer
+                })
+                .await
+                .unwrap();
+                let release = tokio::spawn(async move {
+                    tokio::time::sleep(Duration::from_millis(400)).await;
+                    writer.execute_batch("COMMIT").unwrap();
+                });
+                let exposed = attempt.offer.take().unwrap()(CancellationToken::new())
+                    .await
+                    .is_ok();
+                release.await.unwrap();
+                *self.exposed.lock().await = Some(exposed);
+                self.settled.notify_one();
+                DeliveryOutcome::Received
+            })
+        }
+    }
+
+    let directory = tempfile::tempdir().unwrap();
+    let store = NoticeStore::open_at(directory.path()).unwrap();
+    // The store's 25 ms lock wait would turn the held writer into `Busy`;
+    // 2 s lets the offer wait it out, so only the request deadline can fail it.
+    store
+        .run_event_settled(|db| {
+            db.busy_timeout(Duration::from_secs(2))?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let sender = Arc::new(LockedOffer {
+        database: directory.path().join("agent-notifications/inbox.sqlite3"),
+        exposed: tokio::sync::Mutex::new(None),
+        settled: tokio::sync::Notify::new(),
+    });
+    let events = Arc::new(AgentEvents::new(
+        store.clone(),
+        load_key(&STANDARD.encode([b't'; 32])).unwrap(),
+        sender.clone(),
+    ));
+    let recipient = owner("slow-offer").recipient;
+    let params = serde_json::from_value(subscribe_request("https://example.com/events")).unwrap();
+    let enrolled = events
+        .subscribe(
+            recipient.clone(),
+            Arc::new(EventAuthority::StaticBearer),
+            params,
+            None,
+        )
+        .await
+        .unwrap();
+    let notice = store
+        .publish(
+            NoticeProducer {
+                actor: "fixture".into(),
+                admin: true,
+            },
+            PublishNotice {
+                inbox_id: enrolled["_meta"]["ai.dinglebear.labby/inboxId"]
+                    .as_str()
+                    .unwrap()
+                    .into(),
+                source: "ci".into(),
+                level: NoticeLevel::Info,
+                message: "Build finished.".into(),
+                dedupe_key: "slow-offer".into(),
+                ttl_seconds: 60,
+            },
+        )
+        .await
+        .unwrap();
+    let cancel = CancellationToken::new();
+    let guard = cancel.clone().drop_guard();
+    let worker = tokio::spawn(events.run(cancel));
+    tokio::time::timeout(Duration::from_secs(5), sender.settled.notified())
+        .await
+        .unwrap();
+    assert_eq!(*sender.exposed.lock().await, Some(true));
+    drop(guard);
+    tokio::time::timeout(Duration::from_secs(3), worker)
+        .await
+        .unwrap()
+        .unwrap();
+    let id = notice.id;
+    let offered: i64 = store
+        .run_event_settled(move |db| {
+            Ok(db.query_row(
+                "SELECT webhook_offered FROM agent_notices WHERE id=?",
+                [id],
+                |row| row.get(0),
+            )?)
+        })
+        .await
+        .unwrap();
+    assert_eq!(offered, 1);
 }

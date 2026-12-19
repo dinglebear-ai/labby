@@ -25,6 +25,8 @@ forbidden_paths=(
   config/acp-adapters.package.json
   config/acp-providers.docker.json
   plugins/scripts/acp-smoke-check
+  crates/labby-agent-host/src/acp.rs
+  crates/labby-agent-host/src/acp
 )
 
 for path in "${forbidden_paths[@]}"; do
@@ -187,6 +189,15 @@ require_present '`invalid_param`, `not_found`, `conflict`, `quota_exceeded`, `bu
   'File Stash contract must preserve stable error-kind names'
 require_present 'RFC 5987 `filename\*`' docs/services/STASH.md \
   'File Stash contract must preserve safe download filename framing'
+
+# The agent host is a generic AHP host, not the retired ACP service. Keep its
+# safety contract written down; its provider module must not take the retired name.
+require_present 'never auto-approves' docs/services/AGENT_HOST.md \
+  'Agent host contract must forbid auto-approving permission requests'
+require_present 'reachable through Code Mode' docs/services/AGENT_HOST.md \
+  'Agent host contract must keep the route out of Code Mode and agent tokens'
+require_present 'Nothing is dropped' docs/services/AGENT_HOST.md \
+  'Agent host contract must keep verbatim passthrough of unmapped ACP messages'
 
 if (( failed != 0 )); then
   exit 1
