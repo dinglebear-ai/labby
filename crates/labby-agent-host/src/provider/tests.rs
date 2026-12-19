@@ -128,6 +128,13 @@ async fn a_missing_adapter_is_a_provider_error() {
         "{started:?}"
     );
     assert!(lock(&runtime.processes).is_empty());
+    let mut relative = start_request("h2", ProviderKind::Codex, launch("x", &[]));
+    relative.cwd = PathBuf::from("work");
+    let refused = runtime.start(relative).await;
+    assert!(
+        matches!(refused, Err(AgentHostError::InvalidRequest(_))),
+        "{refused:?}"
+    );
     let health = runtime.health();
     let codex = health
         .iter()

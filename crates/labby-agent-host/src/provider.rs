@@ -392,6 +392,12 @@ impl ProviderRuntime for AcpProviderRuntime {
         if lock(&self.sessions).contains_key(&request.session_id) {
             return Err(conflict());
         }
+        if !request.cwd.is_absolute() {
+            let cwd = request.cwd.display();
+            return Err(AgentHostError::InvalidRequest(format!(
+                "cwd must be absolute: {cwd}"
+            )));
+        }
         let (key, session_env) = split_account(request.provider, &request.account);
         let process = self.process(key).await?;
         let opened = match session_params(&request, &session_env) {
