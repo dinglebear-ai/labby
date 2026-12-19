@@ -81,6 +81,7 @@ impl UpstreamPool {
             self.upstream_config_fingerprints.remove(upstream);
             self.upstream_bearer_authorities.remove(upstream);
             self.configured_upstreams.remove(upstream);
+            self.rate_limit_holds.clear_upstream(upstream);
         }
     }
 
@@ -184,6 +185,13 @@ impl UpstreamPool {
             .remove_connection_catalog_entries(reconnect_names.iter())
             .await;
         regular.extend(generic);
+        // At the detach boundary, after the old entries are gone: this bumps
+        // the clear epoch, so a connect or call that read it earlier records
+        // no hold, and a heartbeat's 429 fails its incarnation check. Holds
+        // the replacement earns after this point stay.
+        for upstream_name in reconnect_names {
+            self.rate_limit_holds.clear_upstream(upstream_name);
+        }
         self.seed_lazy_upstreams(configs).await;
         {
             let mut locks = self.lazy_connect_locks.write().await;
@@ -289,6 +297,7 @@ impl UpstreamPool {
         self.configured_upstreams.clear();
         self.upstream_config_fingerprints.clear();
         self.upstream_bearer_authorities.clear();
+        self.rate_limit_holds.clear_all();
         self.cancel_all_upstream_subscriptions().await;
 
         // Cancel and await stale-while-revalidate work before dropping the cache.
