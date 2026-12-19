@@ -315,9 +315,17 @@ impl AcpProviderRuntime {
             .drain()
             .map(|(_, slot)| slot)
             .collect();
-        for slot in slots {
-            if let Some(process) = slot.get() {
-                process.shutdown(self.config.shutdown_grace).await;
+        // Each stop runs in its own task, so cancelling this call still stops
+        // every adapter it drained.
+        let grace = self.config.shutdown_grace;
+        let stops: Vec<_> = slots
+            .into_iter()
+            .filter_map(|slot| slot.get().cloned())
+            .map(|process| tokio::spawn(async move { process.shutdown(grace).await }))
+            .collect();
+        for stop in stops {
+            if let Err(error) = stop.await {
+                tracing::debug!(%error, "adapter shutdown task failed");
             }
         }
     }
@@ -361,8 +369,13 @@ impl AcpProviderRuntime {
                 .is_some_and(|entry| Arc::ptr_eq(entry, &slot));
             match started {
                 Ok(process) if current => return Ok(process.lease()),
-                // Retired while we waited for it to start: take a fresh one.
-                Ok(_) => continue,
+                // Retired while we waited for it to start: stop the detached
+                // one and take a fresh one.
+                Ok(detached) => {
+                    let grace = self.config.shutdown_grace;
+                    drop(tokio::spawn(async move { detached.shutdown(grace).await }));
+                    continue;
+                }
                 Err(error) => {
                     if current {
                         processes.remove(&key);
