@@ -3,7 +3,7 @@
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 
 use ahp_types::actions::StateAction;
 use ahp_types::commands::{
@@ -134,11 +134,6 @@ fn provider_kind(name: &str) -> Option<ProviderKind> {
     }
 }
 
-/// A working directory URI as a path.
-fn directory_path(uri: &str) -> PathBuf {
-    PathBuf::from(uri.strip_prefix("file://").unwrap_or(uri))
-}
-
 impl<S, P, A, M> Host<S, P, A, M>
 where
     S: SessionStore + 'static,
@@ -204,9 +199,12 @@ where
     /// Read the events the provider runtime writes until the runtime drops
     /// its sender.
     pub fn run_provider_events(&self, mut events: mpsc::Receiver<ProviderEvent>) -> JoinHandle<()> {
-        let inner = Arc::clone(&self.inner);
+        let weak = Arc::downgrade(&self.inner);
         tokio::spawn(async move {
             while let Some(event) = events.recv().await {
+                let Some(inner) = weak.upgrade() else {
+                    return;
+                };
                 let session = match &event {
                     ProviderEvent::Notification { session_id, .. }
                     | ProviderEvent::Request { session_id, .. }
@@ -546,7 +544,7 @@ where
         active_client,
         Job::Create { account },
     )?;
-    tokio::spawn(run_session(Arc::clone(inner), p.channel, jobs));
+    tokio::spawn(run_session(Arc::downgrade(inner), p.channel, jobs));
     Ok(())
 }
 
@@ -575,13 +573,13 @@ where
     };
     let queues = inner.dispatcher.lock().hydrate(records);
     for (uri, jobs) in queues {
-        tokio::spawn(run_session(Arc::clone(inner), uri, jobs));
+        tokio::spawn(run_session(Arc::downgrade(inner), uri, jobs));
     }
 }
 
 /// Run one session's jobs in order until the session is removed.
 async fn run_session<S, P, A, M>(
-    inner: Arc<Inner<S, P, A, M>>,
+    weak: Weak<Inner<S, P, A, M>>,
     uri: String,
     mut jobs: mpsc::UnboundedReceiver<Job>,
 ) where
@@ -591,19 +589,27 @@ async fn run_session<S, P, A, M>(
     M: Mapper<P>,
 {
     let session = SessionId::new(session_id_of(&uri).unwrap_or(&uri));
+    // Only a weak reference while waiting, so the host can be dropped: its
+    // core owns this queue's sender, and the queue then closes.
     while let Some(job) = jobs.recv().await {
+        let Some(inner) = weak.upgrade() else {
+            return;
+        };
         match job {
             Job::Create { account } => {
                 let outcome = attach(&inner, &uri, account, None).await;
                 inner.dispatcher.lock().finish_create(&uri, outcome);
             }
-            Job::Dispose => {
+            Job::Dispose { attached } => {
                 if let Err(error) = inner.provider.close(&session).await {
                     tracing::debug!(
                         surface = "agent_host",
                         kind = error.kind(),
                         "adapter close on dispose"
                     );
+                }
+                if attached {
+                    inner.dispatcher.lock().stopped();
                 }
                 let deleted = inner.store.delete_session(&session).await;
                 inner.dispatcher.lock().finish_dispose(&uri);
@@ -635,6 +641,7 @@ async fn run_session<S, P, A, M>(
                         "adapter close on idle"
                     );
                 }
+                inner.dispatcher.lock().stopped();
             }
             Job::Action { channel, action } => {
                 if !ensure_attached(&inner, &uri, &channel, &action).await {
@@ -719,13 +726,17 @@ where
                 "{running} agents are running, the limit; close a session before starting another"
             ));
         }
-        let directories: Vec<PathBuf> = entry
+        let directories: Option<Vec<PathBuf>> = entry
             .state
             .working_directories
             .iter()
             .flatten()
-            .map(|dir| directory_path(dir))
+            .map(|dir| dispatchable::uri_path(dir))
             .collect();
+        let Some(directories) = directories else {
+            inner.starting.fetch_sub(1, Ordering::SeqCst);
+            return Err("working directories must be local file: URIs".to_owned());
+        };
         let created_at = entry.record.as_ref().map(|r| r.created_at);
         (
             entry.id.clone(),

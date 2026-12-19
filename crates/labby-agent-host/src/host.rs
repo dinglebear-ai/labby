@@ -39,8 +39,9 @@ use crate::{AccountId, ProviderEvent, ProviderRuntime, SessionId};
 enum Job {
     /// Start the adapter for a new session.
     Create { account: Option<AccountId> },
-    /// Stop the adapter and forget the session.
-    Dispose,
+    /// Stop the adapter and forget the session. `attached` says whether it
+    /// held a running slot, which stays taken until the adapter has stopped.
+    Dispose { attached: bool },
     /// An accepted action the mapper should see.
     Action {
         channel: String,

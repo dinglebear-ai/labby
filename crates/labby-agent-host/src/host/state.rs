@@ -105,6 +105,8 @@ struct ClientRecord {
     dedupe: DedupeWindow,
     /// Bumped on every connect, so a pending grace timer can tell it is stale.
     generation: u64,
+    /// A grace timer is pending; the record is kept until it runs.
+    grace_pending: bool,
     last_use: u64,
 }
 
@@ -126,6 +128,8 @@ pub(super) struct Core {
     next_conn: ConnId,
     /// Sessions disposed whose index row is not deleted yet; restore skips them.
     disposing: HashSet<String>,
+    /// Adapters being stopped; they keep their running slot until stopped.
+    stopping: usize,
 }
 
 pub(super) fn now() -> String {
@@ -165,6 +169,7 @@ impl Core {
             conns: HashMap::new(),
             next_conn: 1,
             disposing: HashSet::new(),
+            stopping: 0,
         }
     }
 
@@ -248,6 +253,7 @@ impl Core {
             return None;
         }
         record.conn = None;
+        record.grace_pending = true;
         Some((ClientKeyRef(key), record.generation))
     }
 
@@ -330,7 +336,7 @@ impl Core {
             let victim = self
                 .clients
                 .iter()
-                .filter(|(_, r)| r.conn.is_none())
+                .filter(|(_, r)| r.conn.is_none() && !r.grace_pending)
                 .min_by_key(|(_, r)| r.last_use)
                 .map(|(k, _)| k.clone());
             if let Some(victim) = victim {
@@ -346,6 +352,7 @@ impl Core {
                 subs: HashMap::new(),
                 dedupe: DedupeWindow::new(dedupe),
                 generation: 0,
+                grace_pending: false,
                 last_use: touch,
             });
         record.last_use = touch;
@@ -546,10 +553,13 @@ impl Core {
     /// The grace period after a disconnect ended without a reconnect.
     pub(super) fn grace_expired(&mut self, key: &ClientKeyRef, generation: u64) {
         let ClientKeyRef((owner, client_id)) = key;
-        let current = self
-            .clients
-            .get(&(owner.clone(), client_id.clone()))
-            .is_some_and(|r| r.conn.is_none() && r.generation == generation);
+        let Some(record) = self.clients.get_mut(&(owner.clone(), client_id.clone())) else {
+            return;
+        };
+        let current = record.conn.is_none() && record.generation == generation;
+        if record.generation == generation {
+            record.grace_pending = false;
+        }
         if !current {
             return;
         }
@@ -669,7 +679,7 @@ impl Core {
                 "channel must be an ahp-session URI",
             ));
         }
-        if self.sessions.contains_key(uri) {
+        if self.sessions.contains_key(uri) || self.disposing.contains(uri) {
             return Err(rpc_error(
                 ahp_codes::SESSION_ALREADY_EXISTS,
                 format!("session already exists: {uri}"),
@@ -711,7 +721,7 @@ impl Core {
             let dirs = record
                 .working_directories
                 .iter()
-                .map(|path| format!("file://{}", path.display()))
+                .map(|path| dispatchable::file_uri(path))
                 .collect();
             let created_at = record.created_at.to_string();
             let mut state = session_state(
@@ -758,7 +768,11 @@ impl Core {
         if kind_of(uri) != Some(Kind::Session) || self.visible_inc(conn, uri).is_none() {
             return Err(not_found(uri));
         }
-        self.enqueue(uri, Job::Dispose);
+        let attached = self.sessions.get(uri).is_some_and(|s| s.attached);
+        if attached {
+            self.stopping += 1;
+        }
+        self.enqueue(uri, Job::Dispose { attached });
         self.disposing.insert(uri.to_owned());
         self.remove_session(uri);
         Ok(())
@@ -1482,7 +1496,12 @@ impl Core {
     // ── Adapter lifecycle ──────────────────────────────────────────────
 
     pub(super) fn attached_count(&self) -> usize {
-        self.sessions.values().filter(|s| s.attached).count()
+        self.sessions.values().filter(|s| s.attached).count() + self.stopping
+    }
+
+    /// An adapter that was being stopped has stopped.
+    pub(super) fn stopped(&mut self) {
+        self.stopping = self.stopping.saturating_sub(1);
     }
 
     /// The disposed session's index row is gone; restore may see the id again.
@@ -1501,7 +1520,7 @@ impl Core {
             .working_directories
             .iter()
             .flatten()
-            .map(|dir| std::path::PathBuf::from(dir.strip_prefix("file://").unwrap_or(dir)))
+            .filter_map(|dir| dispatchable::uri_path(dir))
             .collect();
         record.updated_at = jiff::Timestamp::now();
         Some(record.clone())
@@ -1576,6 +1595,7 @@ impl Core {
             if let Some(entry) = self.sessions.get_mut(uri) {
                 entry.attached = false;
             }
+            self.stopping += 1;
             self.enqueue(uri, Job::Detach);
         }
         idle

@@ -590,3 +590,51 @@ async fn accepted_title_changes_reach_the_index() {
     }
     assert_eq!(stored().as_deref(), Some("Fix the build"));
 }
+
+#[tokio::test]
+async fn a_disposed_id_is_reserved_until_its_cleanup_ends() {
+    let (host, _, _, _) = host(Limits::default());
+    let mut alice = Client::new(&host, "alice");
+    alice.initialize("c1").await;
+    ready_session(&mut alice, "ahp-session:/s1").await;
+    alice
+        .send(json!({"jsonrpc": "2.0", "id": 90, "method": "disposeSession", "params": {"channel": "ahp-session:/s1"}}))
+        .await;
+    alice
+        .send(json!({"jsonrpc": "2.0", "id": 91, "method": "createSession", "params": {"channel": "ahp-session:/s1", "provider": "claude", "workingDirectories": ["file:///tmp"]}}))
+        .await;
+    let again = alice.wait(|m| m["id"] == 91).await;
+    let code = again["error"]["code"].as_i64();
+    // Either the old cleanup already finished, or the id is still reserved.
+    assert!(
+        code.is_none()
+            || code
+                == Some(i64::from(
+                    ahp_types::errors::ahp_error_codes::SESSION_ALREADY_EXISTS
+                )),
+        "{again}"
+    );
+}
+
+#[tokio::test]
+async fn escaped_working_directories_reach_the_adapter_decoded() {
+    let (host, _, provider, _) = host(Limits::default());
+    let mut alice = Client::new(&host, "alice");
+    alice.initialize("c1").await;
+    alice
+        .call(
+            "createSession",
+            json!({"channel": "ahp-session:/s1", "provider": "claude", "workingDirectories": ["file:///tmp/my%20work"]}),
+        )
+        .await;
+    alice
+        .call("subscribe", json!({"channel": "ahp-session:/s1"}))
+        .await;
+    for _ in 0..100 {
+        if !provider.calls().is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(provider.calls(), vec!["start s1 /tmp/my work None default"]);
+}

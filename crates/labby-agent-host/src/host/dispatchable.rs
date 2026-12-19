@@ -100,6 +100,49 @@ pub(super) fn new_chat_uri() -> String {
     format!("{CHAT_PREFIX}{}", uuid::Uuid::new_v4())
 }
 
+/// A local path as a `file://` URI, percent-encoding what a URI path cannot
+/// carry as is.
+pub(super) fn file_uri(path: &std::path::Path) -> String {
+    let mut uri = String::from("file://");
+    for byte in path.to_string_lossy().bytes() {
+        if byte.is_ascii_alphanumeric() || b"/-._~!$&'()*+,;=:@".contains(&byte) {
+            uri.push(char::from(byte));
+        } else {
+            uri.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    uri
+}
+
+/// The local path a working-directory URI names: a `file:` URI with an
+/// empty or `localhost` authority, percent-decoded, or a plain absolute path.
+pub(super) fn uri_path(uri: &str) -> Option<std::path::PathBuf> {
+    let path = match uri.strip_prefix("file://") {
+        Some(rest) => rest.strip_prefix("localhost").unwrap_or(rest),
+        None if uri.starts_with('/') => uri,
+        None => return None,
+    };
+    if !path.starts_with('/') {
+        return None;
+    }
+    let bytes = path.as_bytes();
+    let mut decoded = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' {
+            let hex = std::str::from_utf8(bytes.get(i + 1..i + 3)?).ok()?;
+            decoded.push(u8::from_str_radix(hex, 16).ok()?);
+            i += 3;
+        } else {
+            decoded.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(decoded)
+        .ok()
+        .map(std::path::PathBuf::from)
+}
+
 fn valid_id(id: &str) -> bool {
     !id.is_empty() && id.len() <= 512 && id.chars().all(|c| c > ' ' && c != '\u{7f}')
 }
@@ -430,6 +473,21 @@ mod tests {
         assert_eq!(kind_of("ahp-session:/a b"), None);
         assert_eq!(kind_of("ahp-terminal:/x"), None);
         assert_eq!(session_id_of("ahp-session:/abc"), Some("abc"));
+    }
+
+    #[test]
+    fn file_uris_round_trip_through_paths() {
+        let path = std::path::Path::new("/tmp/my project/ü");
+        let uri = file_uri(path);
+        assert_eq!(uri, "file:///tmp/my%20project/%C3%BC");
+        assert_eq!(uri_path(&uri).as_deref(), Some(path));
+        assert_eq!(
+            uri_path("file://localhost/srv").as_deref(),
+            Some(std::path::Path::new("/srv"))
+        );
+        assert_eq!(uri_path("file://remote/srv"), None);
+        assert_eq!(uri_path("relative"), None);
+        assert_eq!(uri_path("file:///bad%zz"), None);
     }
 
     #[test]
