@@ -17,7 +17,7 @@ use std::time::Duration;
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin, Command};
-use tokio::sync::oneshot;
+use tokio::sync::{mpsc, oneshot};
 
 use super::redact::{redact_line, redact_value};
 use super::rpc::{self, Incoming};
@@ -129,7 +129,8 @@ struct Routing {
 pub(super) struct AdapterProcess {
     provider: ProviderKind,
     pid: Option<u32>,
-    stdin: tokio::sync::Mutex<Option<ChildStdin>>,
+    /// Whole frames for the writer task; `None` once stdin is being closed.
+    stdin: Mutex<Option<mpsc::UnboundedSender<String>>>,
     child: tokio::sync::Mutex<Option<Child>>,
     next_id: AtomicU64,
     pending: Arc<Mutex<Pending>>,
@@ -182,6 +183,7 @@ impl AdapterProcess {
                 spec.command
             ))
         })?;
+        let stdin = child.stdin.take();
         let stdout = child
             .stdout
             .take()
@@ -193,7 +195,7 @@ impl AdapterProcess {
         let process = Arc::new(Self {
             provider,
             pid: child.id(),
-            stdin: tokio::sync::Mutex::new(child.stdin.take()),
+            stdin: Mutex::new(stdin.map(spawn_writer)),
             child: tokio::sync::Mutex::new(Some(child)),
             next_id: AtomicU64::new(1),
             pending: Arc::default(),
@@ -380,51 +382,42 @@ impl AdapterProcess {
         lock(&self.routing).routes.len()
     }
 
+    /// Queue one whole frame. The writer task owns stdin, so a caller that is
+    /// cancelled mid-write can never leave half a frame in the pipe.
     async fn write(&self, mut line: String) -> Result<()> {
         line.push('\n');
-        let mut stdin = self.stdin.lock().await;
-        let Some(pipe) = stdin.as_mut() else {
-            return Err(AgentHostError::ProviderExited(format!(
-                "{} adapter is stopped",
+        let sent = lock(&self.stdin).as_ref().map(|writer| writer.send(line));
+        match sent {
+            Some(Ok(())) => Ok(()),
+            _ => Err(AgentHostError::ProviderExited(format!(
+                "{} adapter stdin is closed",
                 self.provider.as_str()
-            )));
-        };
-        let written = async {
-            pipe.write_all(line.as_bytes()).await?;
-            pipe.flush().await
+            ))),
         }
-        .await;
-        written.map_err(|error| {
-            AgentHostError::ProviderExited(format!(
-                "{} adapter stdin closed: {error}",
-                self.provider.as_str()
-            ))
-        })
     }
 
     /// Close stdin, give the adapter `grace` to exit, then kill its process
     /// group (Unix) or the process itself.
     ///
-    /// A writer stuck on a full pipe holds stdin's lock; shutdown waits for it
-    /// only `grace`, then kills, which fails that write and frees the lock.
+    /// The group is signalled even when the adapter exits on its own, so tools
+    /// it started that outlive it are stopped too.
     pub(super) async fn shutdown(&self, grace: Duration) {
-        if let Ok(mut stdin) = tokio::time::timeout(grace, self.stdin.lock()).await {
-            drop(stdin.take());
-        }
+        // Closing the queue lets the writer flush what is queued, then EOF.
+        drop(lock(&self.stdin).take());
         let mut guard = self.child.lock().await;
         let Some(child) = guard.as_mut() else {
             return;
         };
         if tokio::time::timeout(grace, child.wait()).await.is_err() {
             self.signal_group(child, "-TERM").await;
-            if tokio::time::timeout(grace, child.wait()).await.is_err() {
-                self.signal_group(child, "-KILL").await;
-                if let Err(error) = child.start_kill() {
-                    tracing::debug!(%error, "adapter kill failed");
-                }
-                let _status = child.wait().await;
-            }
+            let _exited = tokio::time::timeout(grace, child.wait()).await;
         }
+        // Whatever is left of the group, the leader included, goes now.
+        self.signal_group(child, "-KILL").await;
+        if let Err(error) = child.start_kill() {
+            tracing::debug!(%error, "adapter kill failed");
+        }
+        let _status = child.wait().await;
         guard.take();
     }
 
@@ -452,6 +445,24 @@ impl AdapterProcess {
             tracing::debug!(%error, "adapter kill failed");
         }
     }
+}
+
+/// Own stdin and write whole frames in order until the queue closes.
+fn spawn_writer(mut stdin: ChildStdin) -> mpsc::UnboundedSender<String> {
+    let (frames, mut queue) = mpsc::unbounded_channel::<String>();
+    tokio::spawn(async move {
+        while let Some(frame) = queue.recv().await {
+            let written = async {
+                stdin.write_all(frame.as_bytes()).await?;
+                stdin.flush().await
+            };
+            if let Err(error) = written.await {
+                tracing::debug!(%error, "adapter stdin closed");
+                break;
+            }
+        }
+    });
+    frames
 }
 
 /// The host sessions a message without a known `sessionId` may go to: every

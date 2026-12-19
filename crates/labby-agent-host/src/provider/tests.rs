@@ -150,6 +150,7 @@ async fn a_missing_adapter_is_a_provider_error() {
 #[cfg(unix)]
 const FAKE_ADAPTER: &str = r#"
 echo "adapter starting with token=sk-ant-notreal-123456 in /home/alice/work" >&2
+if [ -n "${LABBY_FAKE_PIDFILE:-}" ]; then sleep 300 & echo $! > "$LABBY_FAKE_PIDFILE"; fi
 n=0
 id_of() { printf '%s' "$1" | sed -n 's/^{[^}]*"id":\([0-9][0-9]*\).*/\1/p'; }
 method_of() { printf '%s' "$1" | sed -n 's/^{[^}]*"method":"\([^"]*\)".*/\1/p'; }
@@ -203,13 +204,18 @@ struct Harness {
 
 #[cfg(unix)]
 fn harness() -> Harness {
+    harness_with_env(BTreeMap::new())
+}
+
+#[cfg(unix)]
+fn harness_with_env(env: BTreeMap<String, String>) -> Harness {
     let dir = tempfile::tempdir().unwrap();
     let script = dir.path().join("fake-adapter.sh");
     std::fs::write(&script, FAKE_ADAPTER).unwrap();
     let spec = LaunchSpec {
         command: "sh".into(),
         args: vec![script.to_string_lossy().into_owned()],
-        env: BTreeMap::new(),
+        env,
     };
     let config = ProviderConfig {
         claude: spec.clone(),
@@ -646,16 +652,68 @@ async fn an_adapter_abandoned_during_initialize_is_stopped() {
     starting.abort();
     let mut alive = true;
     for _ in 0..100 {
-        let probe = tokio::process::Command::new("kill")
-            .args(["-0", &pid.to_string()])
-            .status()
-            .await
-            .unwrap();
-        alive = probe.success();
+        alive = pid_alive(pid).await;
         if !alive {
             break;
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
     assert!(!alive, "the abandoned adapter {pid} is still running");
+}
+
+#[cfg(unix)]
+async fn pid_alive(pid: u32) -> bool {
+    let mut probe = tokio::process::Command::new("kill");
+    probe
+        .args(["-0", &pid.to_string()])
+        .stderr(std::process::Stdio::null());
+    probe.status().await.unwrap().success()
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn stopping_an_adapter_also_stops_tools_it_left_running() {
+    let dir = tempfile::tempdir().unwrap();
+    let pid_file = dir.path().join("tool.pid");
+    let env = BTreeMap::from([(
+        "LABBY_FAKE_PIDFILE".to_owned(),
+        pid_file.to_string_lossy().into_owned(),
+    )]);
+    let h = harness_with_env(env);
+    let account = launch("x", &[]);
+    let listed = h
+        .runtime
+        .list_sessions(ProviderKind::Codex, &account, json!({ "cwd": "/tmp" }))
+        .await;
+    assert!(listed.is_ok(), "{listed:?}");
+    let pid: u32 = std::fs::read_to_string(&pid_file)
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    let mut alive = true;
+    for _ in 0..100 {
+        alive = pid_alive(pid).await;
+        if !alive {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(!alive, "the adapter's tool {pid} outlived it");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn nothing_starts_after_shutdown() {
+    let h = harness();
+    h.runtime.shutdown().await;
+    let started = h
+        .runtime
+        .start(start_request("h1", ProviderKind::Codex, launch("x", &[])))
+        .await;
+    assert!(
+        matches!(started, Err(AgentHostError::ProviderExited(_))),
+        "{started:?}"
+    );
+    assert!(lock(&h.runtime.processes).is_empty());
 }

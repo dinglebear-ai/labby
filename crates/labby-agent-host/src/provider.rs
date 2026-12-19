@@ -46,6 +46,7 @@ mod rpc;
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -201,6 +202,8 @@ pub struct AcpProviderRuntime {
     events: ProviderEventSink,
     processes: Mutex<HashMap<ProcessKey, ProcessSlot>>,
     sessions: Mutex<HashMap<SessionId, SessionEntry>>,
+    /// Set by [`AcpProviderRuntime::shutdown`]; no process starts after it.
+    stopped: AtomicBool,
 }
 
 impl std::fmt::Debug for AcpProviderRuntime {
@@ -221,6 +224,7 @@ impl AcpProviderRuntime {
             events,
             processes: Mutex::default(),
             sessions: Mutex::default(),
+            stopped: AtomicBool::new(false),
         }
     }
 
@@ -268,8 +272,10 @@ impl AcpProviderRuntime {
         result
     }
 
-    /// Stop every adapter process.
+    /// Stop every adapter process. Starts that are still initialising stop
+    /// their adapter when they finish, and later starts fail.
     pub async fn shutdown(&self) {
+        self.stopped.store(true, Ordering::Release);
         lock(&self.sessions).clear();
         let slots: Vec<ProcessSlot> = lock(&self.processes)
             .drain()
@@ -289,6 +295,9 @@ impl AcpProviderRuntime {
     /// list that is still using it.
     async fn process(&self, key: ProcessKey) -> Result<Lease> {
         loop {
+            if self.stopped.load(Ordering::Acquire) {
+                return Err(stopped_error());
+            }
             let slot = {
                 let mut processes = lock(&self.processes);
                 let dead = processes
@@ -301,6 +310,13 @@ impl AcpProviderRuntime {
                 Arc::clone(processes.entry(key.clone()).or_default())
             };
             let started = slot.get_or_try_init(|| self.spawn(&key)).await.cloned();
+            if self.stopped.load(Ordering::Acquire) {
+                if let Ok(process) = &started {
+                    process.shutdown(self.config.shutdown_grace).await;
+                }
+                lock(&self.processes).remove(&key);
+                return Err(stopped_error());
+            }
             let mut processes = lock(&self.processes);
             let current = processes
                 .get(&key)
@@ -656,6 +672,10 @@ fn outcome_json(outcome: &std::result::Result<Value, Value>) -> Value {
         Ok(result) => json!({ "result": result }),
         Err(error) => json!({ "error": error }),
     }
+}
+
+fn stopped_error() -> AgentHostError {
+    AgentHostError::ProviderExited("the provider runtime is shut down".into())
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
