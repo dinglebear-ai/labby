@@ -123,8 +123,8 @@ async fn list_follows_pages_and_drops_unnamed_entries() {
 }
 
 #[tokio::test]
-async fn list_stops_after_the_page_budget() {
-    // Every page points at another one: the walk must stop, not loop forever.
+async fn list_refuses_a_repeated_cursor() {
+    // Every page points at the same next page: a loop, not a catalog.
     let server = EventsServer::new(vec![
         json!({ "events": [event("tick")], "nextCursor": "again" }),
     ]);
@@ -135,8 +135,25 @@ async fn list_stops_after_the_page_budget() {
         .list_upstream_events(vec![named_test_upstream_config("ci")], None)
         .await;
 
+    assert_eq!(calls.load(Ordering::SeqCst), 2, "stops at the repeat");
+    assert!(listed.is_empty(), "a looping list publishes no prefix");
+}
+
+#[tokio::test]
+async fn list_past_the_page_budget_publishes_no_prefix() {
+    let pages = (0..=super::MAX_LIST_PAGES)
+        .map(|page| json!({ "events": [event("tick")], "nextCursor": format!("c{page}") }))
+        .collect();
+    let server = EventsServer::new(pages);
+    let calls = Arc::clone(&server.list_calls);
+    let pool = catalog_pool_with_server("ci", server).await;
+
+    let listed = pool
+        .list_upstream_events(vec![named_test_upstream_config("ci")], None)
+        .await;
+
     assert_eq!(calls.load(Ordering::SeqCst), super::MAX_LIST_PAGES);
-    assert_eq!(listed[0].events.len(), super::MAX_LIST_PAGES);
+    assert!(listed.is_empty(), "a truncated list publishes no prefix");
 }
 
 #[tokio::test]

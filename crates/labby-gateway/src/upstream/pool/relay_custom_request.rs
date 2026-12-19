@@ -89,7 +89,17 @@ impl UpstreamPool {
         session_id: u64,
         capabilities: ClientCapabilities,
     ) -> Option<Result<CustomResult, CapabilityCallError>> {
-        let capabilities = super::super::relay_client_capabilities(capabilities);
+        let mut capabilities = super::super::relay_client_capabilities(capabilities);
+        // Extension requests do not run as resumable bridged calls, so an
+        // MRTR client cannot answer an upstream's input request here. Only a
+        // legacy session, which answers in flight, keeps its input modes.
+        if super::super::relay_input::legacy_session_capabilities(&downstream).is_none() {
+            capabilities.elicitation = None;
+            capabilities.sampling = None;
+            capabilities.roots = None;
+        }
+        let capabilities =
+            super::super::relay_input::servable_input_capabilities(capabilities, &downstream);
         let started = Instant::now();
         let method = request.method.clone();
         if downstream_cancel.is_cancelled() {

@@ -70,6 +70,10 @@ pub enum UpstreamEventError {
     ClientGone,
     #[error("upstream transport failed")]
     Transport,
+    /// The upstream's `events/list` exceeded Labby's page or event bounds, or
+    /// repeated a cursor; a prefix would look complete, so none is returned.
+    #[error("upstream events/list exceeded its bounds")]
+    ListTooLarge,
     /// The downstream caller cancelled; the upstream was told to stop.
     #[error("downstream request cancelled")]
     Cancelled,
@@ -137,6 +141,18 @@ impl UpstreamPool {
                         events,
                     }),
                     Ok(_) => None,
+                    Err(UpstreamEventError::ListTooLarge) => {
+                        tracing::warn!(
+                            surface = "dispatch",
+                            service = "upstream.pool",
+                            action = "events.list",
+                            upstream = %config.name,
+                            max_pages = MAX_LIST_PAGES,
+                            max_events = MAX_LISTED_EVENTS,
+                            "upstream events/list exceeded its bounds or repeated a cursor; its events are left out"
+                        );
+                        None
+                    }
                     Err(error) => {
                         tracing::debug!(
                             surface = "dispatch",
@@ -166,6 +182,7 @@ impl UpstreamPool {
         let peer = self.event_peer(config, subject).await?;
         let mut events = Vec::new();
         let mut cursor: Option<String> = None;
+        let mut seen_cursors = std::collections::HashSet::new();
         for _ in 0..MAX_LIST_PAGES {
             let params = cursor.take().map_or_else(
                 || serde_json::json!({}),
@@ -179,19 +196,26 @@ impl UpstreamPool {
                     items
                         .iter()
                         .filter(|event| event.get("name").and_then(Value::as_str).is_some())
-                        .take(MAX_LISTED_EVENTS.saturating_sub(events.len()))
                         .cloned(),
                 );
+            }
+            if events.len() > MAX_LISTED_EVENTS {
+                return Err(UpstreamEventError::ListTooLarge);
             }
             cursor = page
                 .get("nextCursor")
                 .and_then(Value::as_str)
                 .map(str::to_owned);
-            if cursor.is_none() || events.len() >= MAX_LISTED_EVENTS {
-                break;
+            match &cursor {
+                None => return Ok(events),
+                Some(next) if !seen_cursors.insert(next.clone()) => {
+                    return Err(UpstreamEventError::ListTooLarge);
+                }
+                Some(_) => {}
             }
         }
-        Ok(events)
+        // Pages remain after the page budget.
+        Err(UpstreamEventError::ListTooLarge)
     }
 
     /// Forward one request/response event method (`events/poll`,
