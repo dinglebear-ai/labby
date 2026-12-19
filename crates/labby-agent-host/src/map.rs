@@ -487,8 +487,20 @@ impl AcpMapper {
             }),
             None => live.mapper().map(update, now),
         });
+        // Extension metadata has no typed home, so the whole update still
+        // reaches clients beside what it mapped to.
+        let extended = update.get("_meta").is_some() || params.get("_meta").is_some();
         match mapped {
-            Some(actions) => self.publish(dispatcher, session, actions),
+            Some(actions) => {
+                self.publish(dispatcher, session, actions);
+                if extended {
+                    pass_through(
+                        dispatcher,
+                        session,
+                        json!({"method": "session/update", "params": params}),
+                    );
+                }
+            }
             None => pass_through(
                 dispatcher,
                 session,

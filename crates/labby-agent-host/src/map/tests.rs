@@ -1244,3 +1244,22 @@ fn a_tool_result_keeps_its_resources() {
         ]
     );
 }
+
+#[tokio::test]
+async fn a_mapped_update_with_extension_metadata_also_passes_through() {
+    let mut f = Fixture::new().await;
+    f.adapter.hold_prompts();
+    f.start_turn("t1").await;
+    f.update(json!({
+        "sessionUpdate": "agent_message_chunk",
+        "content": {"type": "text", "text": "hello"},
+        "_meta": {"vendor": {"trace": "abc"}},
+    }))
+    .await;
+    let parts = serde_json::to_value(f.chat_state().active_turn.unwrap().response_parts).unwrap();
+    assert_eq!(parts[0]["content"], "hello");
+    assert_eq!(
+        f.acp_meta()["params"]["update"]["_meta"]["vendor"]["trace"],
+        "abc"
+    );
+}
