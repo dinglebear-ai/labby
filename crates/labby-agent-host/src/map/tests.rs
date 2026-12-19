@@ -1158,3 +1158,49 @@ async fn a_steered_prompts_usage_keeps_the_new_turns_context() {
     assert_eq!(usage["inputTokens"], 12);
     assert_eq!(usage["_meta"]["context"]["used"], 100);
 }
+
+#[tokio::test]
+async fn a_rejected_message_during_a_cancel_still_drops_the_old_output() {
+    let mut f = Fixture::new().await;
+    f.adapter
+        .answer("session/prompt", json!({"stopReason": "cancelled"}));
+    f.adapter.hold_prompts();
+    f.start_turn("t1").await;
+    f.dispatch(json!({"type": "chat/turnCancelled", "turnId": "t1", "duration": 1}))
+        .await;
+    f.dispatch(json!({
+        "type": "chat/turnStarted", "turnId": "t2", "startedAt": "2026-12-19T00:00:01Z",
+        "message": {"text": "", "origin": {"kind": "user"}},
+    }))
+    .await;
+    f.eventually(|f| f.chat_state().turns.len() == 2).await;
+    f.update(text_chunk("agent_message_chunk", "late")).await;
+    assert!(
+        f.chat_state().active_turn.is_none(),
+        "late output opens no turn"
+    );
+    f.adapter.release_prompt();
+    f.feed_answer(PROMPT_RESULT_METHOD).await;
+    assert!(f.chat_state().active_turn.is_none());
+}
+
+#[tokio::test]
+async fn an_attachment_only_message_keeps_its_place_in_a_replay() {
+    let f = Fixture::new().await;
+    f.notify(HISTORY_STARTED_METHOD, json!({})).await;
+    f.update(text_chunk("user_message_chunk", "first")).await;
+    f.update(text_chunk("agent_message_chunk", "first answer"))
+        .await;
+    f.update(json!({
+        "sessionUpdate": "user_message_chunk",
+        "content": {"type": "image", "mimeType": "image/png", "data": "AAAA"},
+    }))
+    .await;
+    f.update(text_chunk("agent_message_chunk", "about the picture"))
+        .await;
+    f.notify(HISTORY_LOADED_METHOD, json!({})).await;
+    let chat = f.chat_state();
+    assert_eq!(chat.turns.len(), 2);
+    let parts = serde_json::to_value(&chat.turns[1].response_parts).unwrap();
+    assert_eq!(parts[0]["content"], "about the picture");
+}

@@ -206,6 +206,11 @@ impl AcpMapper {
                 Err(reason) => {
                     let mut actions = live.mapper().begin_local(turn_id, now, existing_parts);
                     actions.extend(live.mapper().close_active("error", now, Some(&reason)));
+                    if live.cancelled.is_some() {
+                        // The cancelled prompt has not settled; its trailing
+                        // output is still dropped.
+                        live.mapper().silence();
+                    }
                     (actions, None)
                 }
                 Ok(blocks) if live.cancelled.is_some() => {

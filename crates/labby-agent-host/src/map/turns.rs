@@ -303,6 +303,11 @@ impl ChatMapper {
         self.silenced = false;
     }
 
+    /// Drop what the agent sends until [`Self::unsilence`], as after a cancel.
+    pub(super) fn silence(&mut self) {
+        self.silenced = true;
+    }
+
     /// Closes whatever the mapper believes is open, such as at the end of a
     /// replay or when a prompt answers.
     pub(super) fn close_active(&mut self, stop: &str, at: i64, error: Option<&str>) -> Vec<Value> {
@@ -500,7 +505,14 @@ impl ChatMapper {
             // Live, the adapter echoes the prompt a client already sent.
             return None;
         }
-        let body = text(field(update, "content"), "text")?;
+        let Some(body) = text(field(update, "content"), "text") else {
+            // An attachment passes through, but still marks where the user
+            // spoke, so the answer after it opens a turn of its own.
+            if self.pending_user.is_none() {
+                self.pending_user = Some((String::new(), at));
+            }
+            return None;
+        };
         match &mut self.pending_user {
             Some((held, _)) => held.push_str(body),
             None => self.pending_user = Some((body.to_owned(), at)),
