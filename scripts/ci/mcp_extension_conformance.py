@@ -222,10 +222,12 @@ def compare(results: dict[str, list[dict]], baseline: dict[str, dict[str, str]])
         expected = baseline.get(scenario, {})
         failing = {check["id"] for check in checks if check.get("status") == "FAILURE"}
         for check_id in sorted(failing - expected.keys()):
-            message = next(
-                (c.get("errorMessage") or "" for c in checks if c["id"] == check_id), ""
-            )
-            problems.append(f"{scenario}: unexpected failure {check_id}: {message[:300]}")
+            check = next(c for c in checks if c["id"] == check_id)
+            message = (check.get("errorMessage") or "")[:300]
+            details = check.get("details")
+            if details is not None:
+                message += f" details: {json.dumps(details, sort_keys=True)[:800]}"
+            problems.append(f"{scenario}: unexpected failure {check_id}: {message}")
         for check_id in sorted(expected.keys() - failing):
             problems.append(f"{scenario}: stale baseline entry {check_id} now passes; remove it")
     for scenario in sorted(baseline.keys() - results.keys()):
@@ -367,6 +369,14 @@ def main() -> int:
                   f"({len(baseline.get(name, {}))} expected)")
         if problems:
             print("\n".join(problems), file=sys.stderr)
+            # The artifact holds the whole log; the job log gets its warnings,
+            # so a failure that only happens in CI can be read where it ran.
+            with contextlib.suppress(OSError):
+                noted = [line for line in labby_log.read_text(errors="replace").splitlines()
+                         if "WARN" in line or "ERROR" in line]
+                if noted:
+                    print("Labby warnings and errors (last 40):", file=sys.stderr)
+                    print("\n".join(line[:400] for line in noted[-40:]), file=sys.stderr)
             return 1
         print("Labby MCP extension conformance matched its baseline")
         return 0
