@@ -16,9 +16,12 @@ a Labby MCP endpoint scoped to its owner, so agents get the owner's tools.
 
 Status: in development. The runtime lives in `crates/labby-agent-host`. The
 host core serves `GET /v1/agent-host` (a WebSocket, `lab:admin`, same-origin
-for browsers), which answers `service_unavailable` until the provider runtime,
-store and accounts are wired in. No action or configuration is registered
-yet, and the service is absent from the generated catalogs until it is.
+for browsers). The first connection starts the installation's host: its
+session index in `<root>/agent-host/sessions.sqlite3`, the owner's accounts,
+and the adapters `[agent_host]` configures (see
+[Configuration](../runtime/CONFIG.md#supported-sections)). An adapter that
+speaks ACP can stand in for a provider's official one this way. The service
+is absent from the generated catalogs for now.
 
 ## Why this is not the retired ACP service
 

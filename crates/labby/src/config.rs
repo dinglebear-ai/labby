@@ -486,6 +486,9 @@ pub struct LabConfig {
     /// Gateway-wide Code Mode exposure and execution settings.
     #[serde(default)]
     pub code_mode: CodeModeConfig,
+    /// The ACP adapters the agent host starts.
+    #[serde(default)]
+    pub agent_host: AgentHostPreferences,
     /// Visibility of Labby-owned MCP App surfaces other than Code Mode.
     #[serde(default)]
     pub mcp_apps: McpAppsConfig,
@@ -2036,6 +2039,19 @@ pub struct WorkspacePreferences {
     /// Defaults to `~/.labby/workspace`.
     #[serde(default)]
     pub root: Option<PathBuf>,
+}
+
+/// The ACP adapters the agent host starts. Each one left out runs the
+/// official adapter (`claude-agent-acp`, `codex-acp`) from `PATH`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AgentHostPreferences {
+    /// Launch for Claude sessions.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub claude: Option<labby_agent_host::provider::LaunchSpec>,
+    /// Launch for Codex sessions.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub codex: Option<labby_agent_host::provider::LaunchSpec>,
 }
 
 /// Durable storage preferences for the principal-scoped File Stash.
@@ -3755,6 +3771,24 @@ oauth = { mode = "authorization_code_pkce", registration = { strategy = "dynamic
         let mut cfg: LabConfig = toml::from_str(toml).expect("parse");
         cfg.normalize_protected_mcp_routes().expect("normalize");
         cfg
+    }
+
+    #[test]
+    fn agent_host_adapters_default_and_take_overrides() {
+        let cfg = parse_normalized_config("");
+        assert!(cfg.agent_host.claude.is_none() && cfg.agent_host.codex.is_none());
+        let cfg = parse_normalized_config(
+            "[agent_host.codex]\ncommand = \"node\"\nargs = [\"adapter.mjs\", \"acp\"]\n",
+        );
+        let codex = cfg.agent_host.codex.expect("codex launch");
+        assert_eq!(codex.command, "node");
+        assert_eq!(codex.args, ["adapter.mjs", "acp"]);
+        assert!(codex.env.is_empty());
+        assert!(cfg.agent_host.claude.is_none());
+        assert!(
+            toml::from_str::<LabConfig>("[agent_host.codex]\ncommand = \"x\"\nflags = []\n")
+                .is_err()
+        );
     }
 
     #[test]

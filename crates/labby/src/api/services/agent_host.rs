@@ -11,12 +11,10 @@
 //! [`crate::dispatch::agent_host`] (add, list, remove and check Claude and
 //! Codex accounts, and pick defaults), bound to the caller as owner.
 
-use std::sync::OnceLock;
-
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use std::net::SocketAddr;
 
-use axum::extract::ConnectInfo;
+use axum::extract::{ConnectInfo, State};
 use axum::{
     Extension, Json,
     http::HeaderMap,
@@ -25,7 +23,7 @@ use axum::{
 };
 use futures::{SinkExt as _, StreamExt as _};
 use labby_agent_host::OwnerId;
-use labby_agent_host::host::{Connection, Connector};
+use labby_agent_host::host::Connection;
 
 use crate::api::ActionRequest;
 use crate::api::error::ApiError;
@@ -37,14 +35,6 @@ use crate::dispatch::agent_host::{self as accounts, AgentHostDispatchContext};
 use crate::dispatch::error::ToolError;
 
 const MAX_MESSAGE_BYTES: usize = 4 << 20;
-
-static CONNECTOR: OnceLock<Connector> = OnceLock::new();
-
-/// Serve AHP connections through `connector`. Only the first call takes
-/// effect; it returns whether this one did.
-pub fn install(connector: Connector) -> bool {
-    CONNECTOR.set(connector).is_ok()
-}
 
 pub fn routes(_state: AppState) -> RouteGroup {
     let mut descriptors = descriptors().into_iter();
@@ -129,6 +119,7 @@ fn same_origin(headers: &HeaderMap) -> bool {
 }
 
 async fn upgrade(
+    State(state): State<AppState>,
     headers: HeaderMap,
     auth: Option<Extension<AuthContext>>,
     upgrade: WebSocketUpgrade,
@@ -141,12 +132,9 @@ async fn upgrade(
             required_scopes: Vec::new(),
         }));
     }
-    let Some(connector) = CONNECTOR.get() else {
-        return Err(ApiError::new(ToolError::Sdk {
-            sdk_kind: "service_unavailable".to_string(),
-            message: "the agent host is not running".to_string(),
-        }));
-    };
+    let connector = accounts::installation_host(&state.config.agent_host)
+        .await
+        .map_err(ApiError::new)?;
     let connection = connector(OwnerId::new(auth.sub));
     Ok(upgrade
         .max_message_size(MAX_MESSAGE_BYTES)
