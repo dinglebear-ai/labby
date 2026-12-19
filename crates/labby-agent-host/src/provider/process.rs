@@ -25,6 +25,9 @@ use crate::{
     AgentHostError, OwnerId, ProviderEvent, ProviderEventSink, ProviderKind, Result, SessionId,
 };
 
+/// Frames queued for an adapter before writers wait for it to read.
+const OUTBOUND_FRAMES: usize = 64;
+
 /// Notification method for a redacted adapter stderr line.
 pub const STDERR_METHOD: &str = "_labby/provider_stderr";
 /// Notification method for a stdout line that is not JSON-RPC.
@@ -130,7 +133,7 @@ pub(super) struct AdapterProcess {
     provider: ProviderKind,
     pid: Option<u32>,
     /// Whole frames for the writer task; `None` once stdin is being closed.
-    stdin: Mutex<Option<mpsc::UnboundedSender<String>>>,
+    stdin: Mutex<Option<mpsc::Sender<String>>>,
     child: tokio::sync::Mutex<Option<Child>>,
     next_id: AtomicU64,
     pending: Arc<Mutex<Pending>>,
@@ -386,14 +389,20 @@ impl AdapterProcess {
     /// cancelled mid-write can never leave half a frame in the pipe.
     async fn write(&self, mut line: String) -> Result<()> {
         line.push('\n');
-        let sent = lock(&self.stdin).as_ref().map(|writer| writer.send(line));
-        match sent {
-            Some(Ok(())) => Ok(()),
-            _ => Err(AgentHostError::ProviderExited(format!(
-                "{} adapter stdin is closed",
-                self.provider.as_str()
-            ))),
+        // Bounded: a stalled adapter makes callers wait, not the host's memory
+        // grow. A caller dropped while waiting sends nothing, never half a frame.
+        let writer = lock(&self.stdin).clone();
+        let sent = match writer {
+            Some(writer) => writer.send(line).await.is_ok(),
+            None => false,
+        };
+        if sent {
+            return Ok(());
         }
+        Err(AgentHostError::ProviderExited(format!(
+            "{} adapter stdin is closed",
+            self.provider.as_str()
+        )))
     }
 
     /// Close stdin, give the adapter `grace` to exit, then kill its process
@@ -448,8 +457,8 @@ impl AdapterProcess {
 }
 
 /// Own stdin and write whole frames in order until the queue closes.
-fn spawn_writer(mut stdin: ChildStdin) -> mpsc::UnboundedSender<String> {
-    let (frames, mut queue) = mpsc::unbounded_channel::<String>();
+fn spawn_writer(mut stdin: ChildStdin) -> mpsc::Sender<String> {
+    let (frames, mut queue) = mpsc::channel::<String>(OUTBOUND_FRAMES);
     tokio::spawn(async move {
         while let Some(frame) = queue.recv().await {
             let written = async {

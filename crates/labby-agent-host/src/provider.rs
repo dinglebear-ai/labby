@@ -192,6 +192,25 @@ struct ProcessKey {
 struct SessionEntry {
     process: Arc<AdapterProcess>,
     provider_session_id: String,
+    /// Set while [`ProviderRuntime::close`] runs: the session takes no more
+    /// calls, but its host and adapter ids stay reserved until it is gone.
+    closing: bool,
+}
+
+/// Removes a closing session's entry and route when its close ends, whether it
+/// finishes or its future is dropped.
+struct CloseReservation<'a> {
+    sessions: &'a Mutex<HashMap<SessionId, SessionEntry>>,
+    session_id: &'a SessionId,
+    process: &'a AdapterProcess,
+    provider_session_id: &'a str,
+}
+
+impl Drop for CloseReservation<'_> {
+    fn drop(&mut self) {
+        lock(self.sessions).remove(self.session_id);
+        self.process.unregister(self.provider_session_id);
+    }
 }
 
 type ProcessSlot = Arc<OnceCell<Arc<AdapterProcess>>>;
@@ -304,8 +323,12 @@ impl AcpProviderRuntime {
                     .get(&key)
                     .and_then(|slot| slot.get())
                     .is_some_and(|process| !process.is_alive());
-                if dead {
-                    processes.remove(&key);
+                if dead
+                    && let Some(old) = processes.remove(&key).and_then(|slot| slot.get().cloned())
+                {
+                    // Its tools may outlive it; retire its whole group.
+                    let grace = self.config.shutdown_grace;
+                    drop(tokio::spawn(async move { old.shutdown(grace).await }));
                 }
                 Arc::clone(processes.entry(key.clone()).or_default())
             };
@@ -368,6 +391,7 @@ impl AcpProviderRuntime {
         let sessions = lock(&self.sessions);
         let entry = sessions
             .get(session_id)
+            .filter(|entry| !entry.closing)
             .ok_or_else(|| AgentHostError::NotFound(format!("agent session {session_id}")))?;
         if !entry.process.is_alive() {
             return Err(AgentHostError::ProviderExited(format!(
@@ -517,6 +541,7 @@ impl ProviderRuntime for AcpProviderRuntime {
                 let entry = SessionEntry {
                     process: Arc::clone(&process),
                     provider_session_id: provider_session_id.clone(),
+                    closing: false,
                 };
                 sessions.insert(request.session_id.clone(), entry);
                 return Ok(StartedSession {
@@ -567,22 +592,33 @@ impl ProviderRuntime for AcpProviderRuntime {
     }
 
     async fn close(&self, session_id: &SessionId) -> Result<()> {
-        let entry = lock(&self.sessions)
-            .remove(session_id)
-            .ok_or_else(|| AgentHostError::NotFound(format!("agent session {session_id}")))?;
-        let process = entry.process;
-        // Unrouted before any await, so a close whose future is dropped still
-        // leaves the process idle for the next idle check or shutdown.
-        process.unregister(&entry.provider_session_id);
+        let (process, provider_session_id) = {
+            let mut sessions = lock(&self.sessions);
+            let entry = sessions
+                .get_mut(session_id)
+                .filter(|entry| !entry.closing)
+                .ok_or_else(|| AgentHostError::NotFound(format!("agent session {session_id}")))?;
+            entry.closing = true;
+            (
+                Arc::clone(&entry.process),
+                entry.provider_session_id.clone(),
+            )
+        };
+        let reservation = CloseReservation {
+            sessions: &self.sessions,
+            session_id,
+            process: &process,
+            provider_session_id: &provider_session_id,
+        };
         if process.is_alive() {
             // Stop any running turn even when the adapter can't close sessions.
-            let cancel = json!({ "sessionId": entry.provider_session_id });
+            let cancel = json!({ "sessionId": provider_session_id });
             if let Err(error) = process.notify("session/cancel", &cancel).await {
                 tracing::debug!(%error, "adapter session/cancel failed");
             }
             self.settle_open_requests(&process, session_id).await;
             if process.advertises("/sessionCapabilities/close") {
-                let params = json!({ "sessionId": entry.provider_session_id });
+                let params = json!({ "sessionId": provider_session_id });
                 let closing = process.request("session/close", params, None);
                 match tokio::time::timeout(self.config.shutdown_grace, closing).await {
                     Ok(Ok(_)) => {}
@@ -591,6 +627,7 @@ impl ProviderRuntime for AcpProviderRuntime {
                 }
             }
         }
+        drop(reservation);
         self.stop_if_idle(&process).await;
         Ok(())
     }
