@@ -66,7 +66,7 @@ pub fn relay_client_capabilities(mut capabilities: ClientCapabilities) -> Client
                 // module), so both directions are forwarded as bare markers.
                 // A declaration for a revision Labby does not know is
                 // dropped: the upstream must not see Labby claim it.
-                "io.modelcontextprotocol/files" => {
+                super::extensions::FILES_EXTENSION_ID => {
                     if settings
                         .get("revision")
                         .is_some_and(|value| !value.is_null())

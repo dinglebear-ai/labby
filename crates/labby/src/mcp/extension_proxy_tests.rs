@@ -29,6 +29,7 @@ const B: &str = "ext-b";
 const FOO: &str = "com.example/foo";
 const BAR: &str = "com.example/bar";
 const EXPERIMENT: &str = "com.example.trial";
+const FILES: &str = crate::mcp::files_extension::FILES_EXTENSION_ID;
 
 fn settings(value: Value) -> JsonObject {
     value.as_object().cloned().unwrap()
@@ -44,10 +45,21 @@ struct ExtensionUpstream {
 impl ExtensionUpstream {
     fn extensions(&self) -> Vec<(&'static str, JsonObject)> {
         match self.name {
-            A => vec![(FOO, settings(json!({"version": 1, "shared": true})))],
+            A => vec![
+                (FOO, settings(json!({"version": 1, "shared": true}))),
+                // A files revision Labby does not know: not advertised.
+                (
+                    FILES,
+                    settings(json!({"revision": "2099-01-01", "upload": {}})),
+                ),
+            ],
             _ => vec![
                 (FOO, settings(json!({"version": 2, "shared": true}))),
                 (BAR, settings(json!({"mode": "push"}))),
+                (
+                    FILES,
+                    settings(json!({"upload": {}, "maxInlineBytes": 1_048_576, "future": 1})),
+                ),
             ],
         }
     }
@@ -332,6 +344,27 @@ async fn advertisement_is_a_route_scoped_union() {
     assert!(
         team.experimental
             .is_none_or(|map| !map.contains_key(EXPERIMENT))
+    );
+}
+
+/// Labby advertises files `upload` only on a route that can see an upstream
+/// advertising it, never with an inline limit or unknown settings, and treats
+/// an unknown `revision` as no advertisement.
+#[tokio::test]
+async fn files_upload_is_advertised_only_where_an_upstream_offers_it() {
+    let fixture = fixture(false).await;
+    let upload_only = settings(json!({"upload": {}}));
+
+    let root = discovered(fixture.server(McpRouteScope::Root, 1)).await;
+    assert_eq!(root.extensions.unwrap().get(FILES), Some(&upload_only));
+
+    let with_b = discovered(fixture.server(only(B), 1)).await;
+    assert_eq!(with_b.extensions.unwrap().get(FILES), Some(&upload_only));
+
+    let with_a = discovered(fixture.server(only(A), 1)).await;
+    assert!(
+        !with_a.extensions.unwrap().contains_key(FILES),
+        "ext-a's unknown revision must not make Labby advertise files"
     );
 }
 

@@ -596,10 +596,13 @@ client sends the bytes there, then retries with the echoed `requestState`. A
 tool that returns a file lists download targets in the completed result's
 `_meta`.
 
-Labby advertises `{"upload": {}}` with no `maxInlineBytes`, and forwards a
-caller's per-request `upload` and `download` declaration to the upstream
-(other settings are dropped, and so is a declaration for an unknown
-`revision`). Labby does not carry file bytes itself, so it is a pass-through
+Labby advertises the extension per route: only when an upstream the caller's
+route can see advertises it, with `upload` only when one of those upstreams
+offers `upload`, and never with `maxInlineBytes` or other settings. An
+upstream advertising an unknown `revision` counts as not advertising it, and
+the answer is never cached across routes. Labby forwards a caller's
+per-request `upload` and `download` declaration to the upstream (other
+settings are dropped, and so is a declaration for an unknown `revision`). Labby does not carry file bytes itself, so it is a pass-through
 gateway in the draft's terms, and it enforces these rules on every upstream
 tool call:
 
@@ -609,6 +612,7 @@ tool call:
 | Target shape | Targets must follow the draft: exactly one of `url` and `path`, absolute `https` URLs without user info, no `Authorization`, `Cookie`, `User-Agent` or Fetch-forbidden headers, form uploads over `POST` only, unique `fileId` values |
 | Caller binding | Labby seals the upstream's `requestState` with the verified caller, the tool name and a digest of the arguments. A retry whose state was sealed for another caller, tool or argument set, or has expired (two hours), fails with `-32602` and never reaches the upstream |
 | One upload request | A retry that comes back with a second upload request ends with `isError: true` |
+| Unknown outcomes | When the retry that answers an upload request, or a later retry, gets no usable answer (timeout, lost transport, cancellation) or a `-32602` from the upstream, Labby returns `isError: true` saying the outcome is unknown and does not resend it |
 | Declared directions | An upload request to a caller that did not declare `upload` ends with `isError: true`. Download targets are removed, with a text note, for a caller that did not declare `download` |
 
 An upstream's ordinary multi-round `requestState` that never touches the
@@ -619,7 +623,9 @@ Current limits:
 
 - The sealing key is per process, so a pending upload does not survive a Labby
   restart and does not move between replicas.
-- Code Mode does not carry `x-mcp-file` arguments yet; call file tools directly.
+- Code Mode does not carry `x-mcp-file` arguments yet and never declares the
+  extension to upstreams; an upstream that still asks Code Mode for an upload
+  ends that call with an error. Call file tools directly.
 - Claude only performs file transfers for connectors it trusts for them (for
   example managed MCP servers in Claude Desktop with uploads and downloads
   enabled), so a Labby URL added as a custom connector may see no transfers.

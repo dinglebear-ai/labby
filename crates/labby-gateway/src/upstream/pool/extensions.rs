@@ -37,6 +37,11 @@ use super::UpstreamPool;
 /// and the routing hint a client may set to pick an upstream for a request.
 pub const UPSTREAM_META_KEY: &str = "ai.dinglebear.labby/upstream";
 
+/// The MCP files extension (SEP-3635). Labby passes its targets through on
+/// direct tool calls (see the labby crate's `files_extension` module), but
+/// does not implement it for Code Mode, so Code Mode never declares it.
+pub const FILES_EXTENSION_ID: &str = "io.modelcontextprotocol/files";
+
 /// Extensions Labby implements itself. Upstream declarations of these keys are
 /// never advertised or routed generically; Labby's own handlers win.
 pub const LABBY_OWNED_EXTENSIONS: &[&str] = &[

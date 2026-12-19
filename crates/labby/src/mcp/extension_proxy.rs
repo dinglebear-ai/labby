@@ -27,6 +27,9 @@ use rmcp::{ErrorData, RoleServer};
 use serde_json::{Value, json};
 use std::sync::Arc;
 
+use crate::mcp::files_extension::{
+    FILES_EXTENSION_ID, advertised_settings as advertised_files_settings,
+};
 use crate::mcp::server::LabMcpServer;
 
 /// URI prefix of Labby's upstream-qualified resource URIs.
@@ -106,11 +109,29 @@ impl LabMcpServer {
             return false;
         };
         let declarations = pool.upstream_extension_declarations().await;
-        let aggregated =
-            aggregate_extensions(&declarations, |name| self.route_scope.allows_upstream(name));
-        let added = !aggregated.extensions.is_empty() || !aggregated.experimental.is_empty();
+        let visible = |name: &str| self.route_scope.allows_upstream(name);
+        let mut aggregated = aggregate_extensions(&declarations, visible);
+        // Files is the one passed-through extension Labby takes part in, so
+        // its entry is Labby's own reading of every visible upstream's
+        // settings rather than the generic agreed-settings union.
+        aggregated.extensions.remove(FILES_EXTENSION_ID);
+        let files = advertised_files_settings(
+            declarations
+                .iter()
+                .filter(|declaration| visible(&declaration.upstream))
+                .filter_map(|declaration| declaration.extensions.get(FILES_EXTENSION_ID)),
+        );
+        let added = !aggregated.extensions.is_empty()
+            || !aggregated.experimental.is_empty()
+            || files.is_some();
         merge_missing(&mut capabilities.extensions, aggregated.extensions);
         merge_missing(&mut capabilities.experimental, aggregated.experimental);
+        if let Some(files) = files {
+            capabilities
+                .extensions
+                .get_or_insert_with(Default::default)
+                .insert(FILES_EXTENSION_ID.to_owned(), files);
+        }
         added
     }
 
