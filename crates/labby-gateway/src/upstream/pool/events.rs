@@ -286,9 +286,23 @@ impl UpstreamPool {
                 }
                 event = events.recv() => match event {
                     Ok(notification) if ours(&notification) => {
-                        if !forward(notification).await {
-                            drop(handle.cancel(Some("downstream client went away".to_owned())).await);
-                            break Err(UpstreamEventError::ClientGone);
+                        // Delivery can block on a backpressured client;
+                        // cancellation must still end the stream.
+                        let forwarded = tokio::select! {
+                            biased;
+                            () = cancel.cancelled() => None,
+                            forwarded = forward(notification) => Some(forwarded),
+                        };
+                        match forwarded {
+                            None => {
+                                drop(handle.cancel(Some("downstream stream cancelled".to_owned())).await);
+                                break Ok(None);
+                            }
+                            Some(false) => {
+                                drop(handle.cancel(Some("downstream client went away".to_owned())).await);
+                                break Err(UpstreamEventError::ClientGone);
+                            }
+                            Some(true) => {}
                         }
                     }
                     Ok(_) => {}
@@ -314,7 +328,15 @@ impl UpstreamPool {
                                 _ => break,
                             },
                         };
-                        if ours(&notification) && !forward(notification).await {
+                        if !ours(&notification) {
+                            continue;
+                        }
+                        let forwarded = tokio::select! {
+                            biased;
+                            () = cancel.cancelled() => false,
+                            forwarded = forward(notification) => forwarded,
+                        };
+                        if !forwarded {
                             break;
                         }
                     }

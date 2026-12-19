@@ -230,8 +230,8 @@ impl LabMcpServer {
 /// route exposes `upstream` and whose client declared the owning extension.
 ///
 /// Modern `subscriptions/listen` streams carry only the standard
-/// notifications, so they never receive these. A failed delivery is logged and
-/// left to the session's own close detection.
+/// notifications, so they never receive these. A session that fails or times
+/// out is unregistered, as resource-update delivery does.
 pub(crate) async fn notify_extension_peers(
     peers: &crate::mcp::peers::PeerRegistry,
     upstream: &str,
@@ -250,25 +250,42 @@ pub(crate) async fn notify_extension_peers(
                         client_declares_notification(&capabilities, &notification.method)
                     })
         })
-        .map(|registered| registered.target.clone())
+        .map(|registered| (registered.registration_id, registered.target.clone()))
         .collect::<Vec<_>>();
+    // Deliver concurrently, each bounded by the notification timeout, so a
+    // stalled session neither delays healthy ones nor stays registered.
     let timeout = crate::config::resolved_catalog_notification_timeout();
-    for target in deliveries {
-        let delivered =
-            tokio::time::timeout(timeout, target.notify_extension(notification.clone()))
-                .await
-                .is_ok_and(|result| result.is_ok());
-        if !delivered {
-            tracing::debug!(
-                surface = "mcp",
-                service = "upstream",
-                action = "extension.notify",
-                upstream,
-                method = %notification.method,
-                "extension notification was not delivered to a legacy session"
-            );
-        }
+    let notification = &notification;
+    let outcomes = futures::future::join_all(deliveries.into_iter().map(
+        |(registration_id, target)| async move {
+            let delivered =
+                tokio::time::timeout(timeout, target.notify_extension(notification.clone()))
+                    .await
+                    .is_ok_and(|result| result.is_ok());
+            (registration_id, delivered)
+        },
+    ))
+    .await;
+    let failed = outcomes
+        .into_iter()
+        .filter_map(|(registration_id, delivered)| (!delivered).then_some(registration_id))
+        .collect::<std::collections::HashSet<_>>();
+    if failed.is_empty() {
+        return;
     }
+    tracing::debug!(
+        surface = "mcp",
+        service = "upstream",
+        action = "extension.notify",
+        upstream,
+        method = %notification.method,
+        failed = failed.len(),
+        "extension notification was not delivered to some legacy sessions; dropping them"
+    );
+    peers
+        .write()
+        .await
+        .retain(|registered| !failed.contains(&registered.registration_id));
 }
 
 #[cfg(test)]

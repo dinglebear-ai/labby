@@ -117,7 +117,19 @@ impl BridgeServerHandler {
                 }
                 event = events.recv() => match event {
                     Ok(notification) => {
-                        if !relay.forward(notification).await {
+                        // Delivery can block on a backpressured client;
+                        // cancellation must still end the stream.
+                        let forwarded = tokio::select! {
+                            biased;
+                            () = context.ct.cancelled() => None,
+                            forwarded = relay.forward(notification) => Some(forwarded),
+                        };
+                        let Some(forwarded) = forwarded else {
+                            abandon_guard.disarm();
+                            drop(handle.cancel(Some("downstream stream cancelled".to_owned())).await);
+                            return Ok(complete(&downstream));
+                        };
+                        if !forwarded {
                             abandon_guard.disarm();
                             drop(handle.cancel(Some("downstream client went away".to_owned())).await);
                             return Ok(complete(&downstream));
@@ -160,7 +172,12 @@ impl BridgeServerHandler {
                                 _ => break,
                             },
                         };
-                        if !relay.forward(notification).await {
+                        let forwarded = tokio::select! {
+                            biased;
+                            () = context.ct.cancelled() => false,
+                            forwarded = relay.forward(notification) => forwarded,
+                        };
+                        if !forwarded {
                             break;
                         }
                     }
