@@ -465,7 +465,7 @@ impl AcpProviderRuntime {
             process: Some(Arc::clone(&process)),
             grace: self.config.shutdown_grace,
         };
-        let initialize = serde_json::to_value(initialize_request())?;
+        let initialize = initialize_params()?;
         let timeout = self.config.initialize_timeout;
         let answer =
             tokio::time::timeout(timeout, process.request("initialize", initialize, None)).await;
@@ -862,6 +862,15 @@ fn initialize_request() -> InitializeRequest {
             "labby-agent-host",
             env!("CARGO_PKG_VERSION"),
         ))
+}
+
+/// `initialize` as sent. ACP schema 1.38 added `session.notices`, which the
+/// Rust schema crate predates, so it is set on the JSON: the mapper shows
+/// every notice an agent sends.
+fn initialize_params() -> Result<Value> {
+    let mut params = serde_json::to_value(initialize_request())?;
+    params["clientCapabilities"]["session"]["notices"] = json!({});
+    Ok(params)
 }
 
 /// Split an account's launch into the process key and the per-session env.

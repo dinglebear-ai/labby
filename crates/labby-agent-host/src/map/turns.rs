@@ -56,6 +56,7 @@ enum PartKind {
     Markdown,
     Reasoning,
     ToolCall,
+    SystemNotification,
 }
 
 impl PartKind {
@@ -64,6 +65,7 @@ impl PartKind {
             Self::Markdown => "markdown",
             Self::Reasoning => "reasoning",
             Self::ToolCall => "toolCall",
+            Self::SystemNotification => "systemNotification",
         }
     }
 }
@@ -226,6 +228,7 @@ impl ChatMapper {
             "tool_call" | "tool_call_update" => self.tool_call(update, at),
             "plan" => self.plan(update, at),
             "usage_update" => Some(self.usage(update)),
+            "notice" => self.notice(update),
             _ => None,
         };
         match mapped {
@@ -677,6 +680,32 @@ impl ChatMapper {
             .collect();
         actions.push(tool_content(&turn_id, call));
         Some(actions)
+    }
+
+    /// An ACP notice during a turn becomes a system notification in it, with
+    /// its severity under `_meta.acp`. Outside a turn it passes through.
+    fn notice(&mut self, update: &Value) -> Option<Vec<Value>> {
+        let turn = self.turn.as_mut()?;
+        let title = text(update, "title")?;
+        let content = match text(update, "description") {
+            Some(description) if !description.is_empty() => format!("{title}\n\n{description}"),
+            _ => title.to_owned(),
+        };
+        turn.waiting = None;
+        let id = format!("{}:{}", turn.id, turn.offset + turn.parts.len());
+        turn.parts.push(Part {
+            id,
+            kind: PartKind::SystemNotification,
+        });
+        Some(vec![json!({
+            "type": "chat/responsePart",
+            "turnId": turn.id,
+            "part": {
+                "kind": "systemNotification",
+                "content": content,
+                "_meta": {"acp": {"notice": {"severity": field(update, "severity")}}},
+            },
+        })])
     }
 
     fn usage(&self, update: &Value) -> Vec<Value> {

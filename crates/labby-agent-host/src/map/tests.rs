@@ -1028,6 +1028,29 @@ async fn a_load_replay_becomes_the_chats_past_turns() {
 }
 
 #[tokio::test]
+async fn a_notice_in_a_turn_becomes_a_system_notification() {
+    let mut f = Fixture::new().await;
+    f.adapter
+        .answer("session/prompt", json!({"stopReason": "end_turn"}));
+    f.start_turn("t1").await;
+    f.update(text_chunk("agent_message_chunk", "Working")).await;
+    f.update(json!({"sessionUpdate": "notice", "severity": "warning", "title": "Lost the connection", "description": "Reconnecting"}))
+        .await;
+    f.update(text_chunk("agent_message_chunk", "Done")).await;
+    f.feed_answer(PROMPT_RESULT_METHOD).await;
+    let parts = serde_json::to_value(&f.chat_state().turns[0].response_parts).unwrap();
+    assert_eq!(parts[1]["kind"], "systemNotification");
+    assert_eq!(parts[1]["content"], "Lost the connection\n\nReconnecting");
+    assert_eq!(parts[1]["_meta"]["acp"]["notice"]["severity"], "warning");
+    // Text after the notice opens a part of its own.
+    assert_eq!(parts[2]["content"], "Done");
+    // Outside a turn a notice still reaches clients.
+    f.update(json!({"sessionUpdate": "notice", "severity": "info", "title": "Idle"}))
+        .await;
+    assert_eq!(f.acp_meta()["params"]["update"]["title"], "Idle");
+}
+
+#[tokio::test]
 async fn titles_map_and_everything_else_passes_through() {
     let f = Fixture::new().await;
     f.update(json!({"sessionUpdate": "session_info_update", "title": "Fix the build"}))
