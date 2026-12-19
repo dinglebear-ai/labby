@@ -301,13 +301,20 @@ async fn pooled_legacy_resources_are_subscribed_and_updates_reach_the_bus() {
         }
     );
 
-    // A new generation retires the old subscriptions.
+    // A new generation that keeps the URI keeps its subscription: the old
+    // generation's teardown must not unsubscribe what the replacement holds.
     pool.refresh_upstream_subscription(UPSTREAM).await;
-    tokio::time::timeout(WAIT, async {
-        while server.unsubscribed.lock().await.is_empty() {
-            tokio::time::sleep(Duration::from_millis(10)).await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(
+        server.unsubscribed.lock().await.is_empty(),
+        "a retained URI stays subscribed across generations"
+    );
+    assert_eq!(call(&pool, "touch_resource").await, "touched");
+    assert_eq!(
+        next_event(&mut events).await,
+        UpstreamNotificationEvent::ResourceUpdated {
+            upstream: UPSTREAM.to_string(),
+            uri: UpstreamPool::gateway_resource_uri(UPSTREAM, NATIVE_URI),
         }
-    })
-    .await
-    .expect("the retired generation unsubscribes");
+    );
 }
