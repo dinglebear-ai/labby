@@ -638,3 +638,39 @@ async fn escaped_working_directories_reach_the_adapter_decoded() {
     }
     assert_eq!(provider.calls(), vec!["start s1 /tmp/my work None default"]);
 }
+
+#[tokio::test]
+async fn a_stored_id_of_another_owner_cannot_be_taken() {
+    let (host, store, _, _) = host(Limits::default());
+    let now = jiff::Timestamp::now();
+    store.0.lock().unwrap().insert(
+        SessionId::new("taken"),
+        SessionRecord {
+            id: SessionId::new("taken"),
+            owner: OwnerId::new("bob"),
+            provider: ProviderKind::Claude,
+            account: None,
+            provider_session_id: None,
+            working_directories: vec!["/srv".into()],
+            title: None,
+            created_at: now,
+            updated_at: now,
+        },
+    );
+    let mut alice = Client::new(&host, "alice");
+    alice.initialize("c1").await;
+    let created = alice
+        .call(
+            "createSession",
+            json!({"channel": "ahp-session:/taken", "provider": "claude", "workingDirectories": ["file:///tmp"]}),
+        )
+        .await;
+    assert_eq!(
+        created["error"]["code"],
+        ahp_types::errors::ahp_error_codes::SESSION_ALREADY_EXISTS
+    );
+    assert_eq!(
+        store.0.lock().unwrap()[&SessionId::new("taken")].owner,
+        OwnerId::new("bob")
+    );
+}

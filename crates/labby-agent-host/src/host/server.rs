@@ -399,6 +399,9 @@ where
                     "initialize or reconnect first",
                 ));
             }
+            if method == "createSession" {
+                id_is_free(inner, raw).await?;
+            }
             ready_command(inner, conn, method, raw)
         }
     }
@@ -546,6 +549,32 @@ where
     )?;
     tokio::spawn(run_session(Arc::downgrade(inner), p.channel, jobs));
     Ok(())
+}
+
+/// Refuse a new session whose id the index already holds, whatever its
+/// owner: another owner's sessions are only in memory once they connect,
+/// and writing the new row would replace theirs.
+async fn id_is_free<S, P, A, M>(inner: &Arc<Inner<S, P, A, M>>, raw: &Value) -> Result<(), RpcError>
+where
+    S: SessionStore + 'static,
+    P: ProviderRuntime + 'static,
+    A: AccountResolver + 'static,
+    M: Mapper<P>,
+{
+    let Some(id) = raw["channel"].as_str().and_then(session_id_of) else {
+        return Ok(());
+    };
+    match inner.store.get_session(&SessionId::new(id)).await {
+        Ok(None) => Ok(()),
+        Ok(Some(_)) => Err(rpc_error(
+            ahp_codes::SESSION_ALREADY_EXISTS,
+            format!("session already exists: {}", dispatchable::session_uri(id)),
+        )),
+        Err(error) => Err(rpc_error(
+            rpc_codes::INTERNAL_ERROR,
+            format!("could not read the session index: {}", error.kind()),
+        )),
+    }
 }
 
 /// Add the owner's stored sessions that this process does not hold yet.

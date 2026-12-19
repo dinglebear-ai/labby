@@ -1179,7 +1179,9 @@ impl Core {
             || (source == Source::Host
                 && matches!(
                     action,
-                    StateAction::ChatTurnStarted(_) | StateAction::ChatTurnCancelled(_)
+                    StateAction::ChatTurnStarted(_)
+                        | StateAction::ChatTurnCancelled(_)
+                        | StateAction::ChatToolCallComplete(_)
                 ));
         if notify_mapper && let Some(session) = self.session_of(channel) {
             self.enqueue(
