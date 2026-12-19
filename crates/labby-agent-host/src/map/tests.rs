@@ -1423,3 +1423,16 @@ async fn a_steer_waits_for_a_running_tool_to_finish() {
     );
     assert_eq!(chat.active_turn.unwrap().message.text, "then stop");
 }
+
+#[tokio::test]
+async fn a_steering_message_already_sent_is_not_sent_again() {
+    let mut f = Fixture::new().await;
+    f.adapter
+        .answer("_session/steering", json!({"outcome": "injected"}));
+    f.adapter.hold_prompts();
+    f.start_turn("t1").await;
+    f.dispatch(pending("steering", "p1", "stop at 3")).await;
+    f.dispatch(pending("steering", "p1", "stop at 3")).await;
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert_eq!(f.adapter.calls("_session/steering").len(), 1);
+}

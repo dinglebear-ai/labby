@@ -29,7 +29,7 @@ mod elicitation;
 mod prompt;
 mod turns;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use ahp::reducers::apply_action_to_chat;
@@ -100,6 +100,9 @@ struct Live {
     /// By elicitation id.
     forms: HashMap<String, Form>,
     history: Option<History>,
+    /// Steering messages sent to the agent and not yet answered, so one is
+    /// never sent twice.
+    steering: HashSet<String>,
 }
 
 impl Live {
@@ -436,6 +439,9 @@ impl AcpMapper {
             self.start_turn(context, chat, &turn_id, message, 0).await;
             return;
         }
+        if !self.with(context.session, |live| live.steering.insert(id.to_owned())) {
+            return;
+        }
         match prompt::to_acp_prompt(message) {
             Ok(blocks) => {
                 self.spawn_request(
@@ -448,15 +454,21 @@ impl AcpMapper {
                 )
                 .await
             }
-            Err(reason) => pass_through(
-                context.dispatcher,
-                context.session,
-                json!({"method": "_session/steering", "error": reason, "pendingId": id}),
-            ),
+            Err(reason) => {
+                self.with(context.session, |live| live.steering.remove(id));
+                pass_through(
+                    context.dispatcher,
+                    context.session,
+                    json!({"method": "_session/steering", "error": reason, "pendingId": id}),
+                );
+            }
         }
     }
 
     fn steer_result(&self, dispatcher: &Dispatcher, session: &SessionId, params: &Value) {
+        if let Some(pending) = text(params, "pendingId") {
+            self.with(session, |live| live.steering.remove(pending));
+        }
         let outcome = text(field(params, "result"), "outcome");
         if params.get("error").is_some() || !matches!(outcome, Some("injected" | "startedNewTurn"))
         {
