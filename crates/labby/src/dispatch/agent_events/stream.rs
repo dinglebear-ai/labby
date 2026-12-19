@@ -184,8 +184,20 @@ impl AgentEvents {
         else {
             return Ok(StreamEnd::Cancelled);
         };
-        if !pushed? {
-            return Ok(StreamEnd::ClientGone);
+        // Once `active` is sent, a failure is reported on the stream, as the
+        // live loop does; the next catch-up resumes from the last page sent.
+        match pushed {
+            Ok(true) => {}
+            Ok(false) => return Ok(StreamEnd::ClientGone),
+            Err(error @ EventError::Store(NoticeError::NotFound)) => {
+                return self.terminate(sink, error).await;
+            }
+            Err(error) => {
+                let body = json!({"error": error.wire().to_json()});
+                if !sink.send(ERROR, body).await {
+                    return Ok(StreamEnd::ClientGone);
+                }
+            }
         }
         // `maxAgeMs` bounds the backlog replayed at open. Everything after
         // it is newer than that floor, so live catch-ups must not recompute
