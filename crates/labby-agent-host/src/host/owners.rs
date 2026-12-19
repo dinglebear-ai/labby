@@ -1,0 +1,111 @@
+//! Caps and the creation storm breaker, as Labby's retired ACP registry had
+//! them after its orphaned-process incident: a hard cap on running adapters,
+//! a breaker on bursts of new sessions, and an idle reaper that stops
+//! adapters nobody is using.
+
+use std::collections::VecDeque;
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+
+/// Host limits. The defaults are the retired registry's.
+#[derive(Debug, Clone)]
+pub struct Limits {
+    /// Most sessions with a running adapter at once.
+    pub max_running_sessions: usize,
+    /// Most new sessions inside [`Self::storm_window`].
+    pub storm_max_creations: usize,
+    /// The window of the creation breaker.
+    pub storm_window: Duration,
+    /// An adapter with no turn and no subscribers is stopped after this long.
+    pub idle_timeout: Duration,
+    /// How often the reaper looks.
+    pub reap_interval: Duration,
+    /// Replay ring bound by action count.
+    pub replay_actions: usize,
+    /// Replay ring bound by encoded bytes.
+    pub replay_bytes: usize,
+    /// Disconnected clients remembered for replay and dedupe.
+    pub client_records: usize,
+    /// Recent `clientSeq` values kept per client for dedupe.
+    pub dedupe_window: usize,
+    /// Default and largest `listSessions` page.
+    pub list_sessions: usize,
+    /// Messages queued for one connection before it is dropped as too slow.
+    pub outbound_queue: usize,
+    /// How long a disconnected client stays among a session's active clients.
+    pub active_client_grace: Duration,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Self {
+            max_running_sessions: 20,
+            storm_max_creations: 10,
+            storm_window: Duration::from_mins(1),
+            idle_timeout: Duration::from_mins(30),
+            reap_interval: Duration::from_mins(5),
+            replay_actions: 4096,
+            replay_bytes: 16 << 20,
+            client_records: 1024,
+            dedupe_window: 256,
+            list_sessions: 100,
+            outbound_queue: 4096,
+            active_client_grace: Duration::from_secs(30),
+        }
+    }
+}
+
+/// Counts recent session creations; trips when a burst passes the limit.
+#[derive(Debug, Default)]
+pub(super) struct StormBreaker {
+    recent: Mutex<VecDeque<Instant>>,
+}
+
+impl StormBreaker {
+    /// Record a creation, or refuse it when the window is full.
+    pub(super) fn admit(&self, limits: &Limits) -> Result<(), String> {
+        let mut recent = self
+            .recent
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let now = Instant::now();
+        recent.retain(|at| now.duration_since(*at) < limits.storm_window);
+        if recent.len() >= limits.storm_max_creations {
+            tracing::error!(
+                surface = "agent_host",
+                action = "session.create",
+                creations_in_window = recent.len(),
+                "agent session creation storm, refusing new sessions"
+            );
+            return Err(format!(
+                "{} sessions were created in the last {}s; wait before creating more",
+                recent.len(),
+                limits.storm_window.as_secs()
+            ));
+        }
+        recent.push_back(now);
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn breaker_trips_inside_the_window() {
+        let limits = Limits {
+            storm_max_creations: 2,
+            ..Limits::default()
+        };
+        let breaker = StormBreaker::default();
+        assert!(breaker.admit(&limits).is_ok());
+        assert!(breaker.admit(&limits).is_ok());
+        assert!(breaker.admit(&limits).is_err());
+        let open = Limits {
+            storm_window: Duration::ZERO,
+            ..limits
+        };
+        assert!(breaker.admit(&open).is_ok());
+    }
+}

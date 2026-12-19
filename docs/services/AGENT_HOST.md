@@ -14,9 +14,11 @@ Codex over ACP v1 through their official adapters (`claude-agent-acp`,
 to a session sees the same ordered action stream, and every agent session gets
 a Labby MCP endpoint scoped to its owner, so agents get the owner's tools.
 
-Status: in development. The runtime lives in `crates/labby-agent-host`; no
-route, action or configuration is registered yet, and the service is absent
-from the generated catalogs until it is.
+Status: in development. The runtime lives in `crates/labby-agent-host`. The
+host core serves `GET /v1/agent-host` (a WebSocket, `lab:admin`, same-origin
+for browsers), which answers `service_unavailable` until the provider runtime,
+store and accounts are wired in. No action or configuration is registered
+yet, and the service is absent from the generated catalogs until it is.
 
 ## Why this is not the retired ACP service
 

@@ -1,0 +1,525 @@
+//! Channel kinds, the client-dispatchable action table and server-side
+//! validation of client actions.
+//!
+//! The `ahp` crate's reducers apply actions but do not say which actions a
+//! client may send. This table is `IS_CLIENT_DISPATCHABLE` from AHP 1.1's
+//! `types/action-origin.generated.ts`, as go-ahp (MIT,
+//! github.com/gosuda/go-ahp) copies it in `internal/reducer/actions.go`; the
+//! rules follow go-ahp's `internal/reducer/validate.go` and the "Server
+//! Validation of Client Actions" tables of the AHP channel specifications.
+
+use ahp_types::actions::StateAction;
+use ahp_types::state::{
+    ChatState, PendingMessage, PendingMessageKind, ResponsePart, RootState, SessionLifecycle,
+    SessionState, ToolCallContributor, ToolCallState, TurnState,
+};
+
+const SESSION_PREFIX: &str = "ahp-session:/";
+const CHAT_PREFIX: &str = "ahp-chat:/";
+
+/// Client-dispatchable action types on the channels this host serves.
+const CLIENT_DISPATCHABLE: &[&str] = &[
+    "root/configChanged",
+    "session/titleChanged",
+    "session/activeClientSet",
+    "session/activeClientRemoved",
+    "session/workingDirectorySet",
+    "session/workingDirectoryRemoved",
+    "session/workingDirectoryReplaced",
+    "session/customizationToggled",
+    "session/mcpServerStartRequested",
+    "session/mcpServerStopRequested",
+    "session/mcpServerBackgroundRequested",
+    "session/isReadChanged",
+    "session/isArchivedChanged",
+    "session/configChanged",
+    "chat/turnStarted",
+    "chat/toolCallConfirmed",
+    "chat/toolCallComplete",
+    "chat/toolCallResultConfirmed",
+    "chat/toolCallContentChanged",
+    "chat/turnCancelled",
+    "chat/turnResume",
+    "chat/workingDirectorySet",
+    "chat/workingDirectoryRemoved",
+    "chat/pendingMessageSet",
+    "chat/pendingMessageRemoved",
+    "chat/queuedMessagesReordered",
+    "chat/draftChanged",
+    "chat/isReadChanged",
+    "chat/isArchivedChanged",
+    "chat/configChanged",
+    "chat/inputAnswerChanged",
+    "chat/inputCompleted",
+    "chat/truncated",
+];
+
+/// The kind of channel a URI names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Kind {
+    Root,
+    Session,
+    Chat,
+}
+
+impl Kind {
+    const fn as_str(self) -> &'static str {
+        match self {
+            Self::Root => "root",
+            Self::Session => "session",
+            Self::Chat => "chat",
+        }
+    }
+}
+
+/// Classify a channel URI; `None` for schemes this host does not serve.
+pub(super) fn kind_of(uri: &str) -> Option<Kind> {
+    if uri == ahp_types::common::ROOT_RESOURCE_URI {
+        Some(Kind::Root)
+    } else if uri.strip_prefix(SESSION_PREFIX).is_some_and(valid_id) {
+        Some(Kind::Session)
+    } else if uri.strip_prefix(CHAT_PREFIX).is_some_and(valid_id) {
+        Some(Kind::Chat)
+    } else {
+        None
+    }
+}
+
+/// The identifier part of a session URI.
+pub(super) fn session_id_of(uri: &str) -> Option<&str> {
+    uri.strip_prefix(SESSION_PREFIX).filter(|id| valid_id(id))
+}
+
+/// The session URI for a session id.
+pub(super) fn session_uri(id: &str) -> String {
+    format!("{SESSION_PREFIX}{id}")
+}
+
+/// A fresh chat URI.
+pub(super) fn new_chat_uri() -> String {
+    format!("{CHAT_PREFIX}{}", uuid::Uuid::new_v4())
+}
+
+/// A local path as a `file://` URI, percent-encoding what a URI path cannot
+/// carry as is.
+pub(super) fn file_uri(path: &std::path::Path) -> String {
+    let mut uri = String::from("file://");
+    for byte in path.to_string_lossy().bytes() {
+        if byte.is_ascii_alphanumeric() || b"/-._~!$&'()*+,;=:@".contains(&byte) {
+            uri.push(char::from(byte));
+        } else {
+            uri.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    uri
+}
+
+/// The local path a working-directory URI names: a `file:` URI with an
+/// empty or `localhost` authority, percent-decoded, or a plain absolute path.
+pub(super) fn uri_path(uri: &str) -> Option<std::path::PathBuf> {
+    let path = match uri.strip_prefix("file://") {
+        Some(rest) => rest.strip_prefix("localhost").unwrap_or(rest),
+        None if uri.starts_with('/') => uri,
+        None => return None,
+    };
+    if !path.starts_with('/') {
+        return None;
+    }
+    let bytes = path.as_bytes();
+    let mut decoded = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' {
+            let hex = std::str::from_utf8(bytes.get(i + 1..i + 3)?).ok()?;
+            decoded.push(u8::from_str_radix(hex, 16).ok()?);
+            i += 3;
+        } else {
+            decoded.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(decoded)
+        .ok()
+        .map(std::path::PathBuf::from)
+}
+
+fn valid_id(id: &str) -> bool {
+    !id.is_empty() && id.len() <= 512 && id.chars().all(|c| c > ' ' && c != '\u{7f}')
+}
+
+/// The wire `type` of an action.
+pub(super) fn type_of(action: &StateAction) -> String {
+    serde_json::to_value(action)
+        .ok()
+        .and_then(|value| {
+            value
+                .get("type")
+                .and_then(|t| t.as_str())
+                .map(str::to_owned)
+        })
+        .unwrap_or_default()
+}
+
+/// The channel kind whose reducer handles an action type.
+pub(super) fn scope_of(action_type: &str) -> Option<Kind> {
+    if action_type.starts_with("root/") {
+        Some(Kind::Root)
+    } else if action_type.starts_with("session/") {
+        Some(Kind::Session)
+    } else if action_type.starts_with("chat/") {
+        Some(Kind::Chat)
+    } else {
+        None
+    }
+}
+
+/// State a client action is checked against.
+pub(super) struct Env<'a> {
+    pub(super) client_id: &'a str,
+    pub(super) root: &'a RootState,
+    /// The target session, or for a chat action its session.
+    pub(super) session: Option<&'a SessionState>,
+    pub(super) chat: Option<&'a ChatState>,
+}
+
+/// `None` when the host should accept the action, otherwise the reason it
+/// rejects it.
+pub(super) fn validate(kind: Kind, env: &Env<'_>, action: &StateAction) -> Option<String> {
+    if matches!(action, StateAction::Unknown(_)) {
+        return Some("unknown action type".to_owned());
+    }
+    let action_type = type_of(action);
+    if !CLIENT_DISPATCHABLE.contains(&action_type.as_str()) {
+        return Some(format!("{action_type} is not client-dispatchable"));
+    }
+    if scope_of(&action_type) != Some(kind) {
+        return Some(format!(
+            "{action_type} does not apply to {} channels",
+            kind.as_str()
+        ));
+    }
+    match kind {
+        Kind::Root => validate_root(env, action),
+        Kind::Session => env
+            .session
+            .and_then(|session| validate_session(env, session, action)),
+        Kind::Chat => env.chat.and_then(|chat| validate_chat(env, chat, action)),
+    }
+}
+
+fn validate_root(env: &Env<'_>, action: &StateAction) -> Option<String> {
+    let StateAction::RootConfigChanged(change) = action else {
+        return None;
+    };
+    let Some(config) = env.root.config.as_ref() else {
+        return Some("the host has no root configuration".to_owned());
+    };
+    let schema = serde_json::to_value(&config.schema).unwrap_or_default();
+    for key in change.config.keys() {
+        let Some(property) = schema.pointer(&format!("/properties/{key}")) else {
+            return Some(format!("unknown root config property {key:?}"));
+        };
+        if property.get("readOnly").and_then(|v| v.as_bool()) == Some(true) {
+            return Some(format!("root config property {key:?} is read-only"));
+        }
+    }
+    None
+}
+
+fn validate_session(env: &Env<'_>, session: &SessionState, action: &StateAction) -> Option<String> {
+    match action {
+        StateAction::SessionActiveClientSet(set)
+            if set.active_client.client_id != env.client_id =>
+        {
+            Some("a client can only set its own active-client entry".to_owned())
+        }
+        StateAction::SessionActiveClientRemoved(removed) if removed.client_id != env.client_id => {
+            Some("a client can only remove its own active-client entry".to_owned())
+        }
+        StateAction::SessionConfigChanged(change) => {
+            let Some(config) = session.config.as_ref() else {
+                return Some("the session has no configuration".to_owned());
+            };
+            change
+                .config
+                .keys()
+                .find_map(|key| match config.schema.properties.get(key) {
+                    None => Some(format!("unknown session config property {key:?}")),
+                    Some(property) if property.session_mutable != Some(true) => Some(format!(
+                        "session config property {key:?} is not sessionMutable"
+                    )),
+                    Some(_) => None,
+                })
+        }
+        _ => None,
+    }
+}
+
+fn validate_chat(env: &Env<'_>, chat: &ChatState, action: &StateAction) -> Option<String> {
+    let active = chat.active_turn.as_ref();
+    match action {
+        StateAction::ChatTurnStarted(start) => {
+            if let Some(session) = env.session
+                && session.lifecycle != SessionLifecycle::Ready
+            {
+                return Some("session is not ready".to_owned());
+            }
+            if active.is_some() {
+                return Some("a turn is already in progress".to_owned());
+            }
+            if start.turn_id.is_empty() {
+                return Some("turnId is required".to_owned());
+            }
+            if chat.turns.iter().any(|turn| turn.id == start.turn_id) {
+                return Some(format!("turn {} already exists", start.turn_id));
+            }
+            if let Some(id) = start.queued_message_id.as_deref()
+                && pending(chat, id, None).is_none()
+            {
+                return Some(format!("no pending message {id}"));
+            }
+            None
+        }
+        StateAction::ChatTurnCancelled(cancel) => (active.map(|turn| turn.id.as_str())
+            != Some(cancel.turn_id.as_str()))
+        .then(|| "no active turn to cancel".to_owned()),
+        StateAction::ChatTurnResume(resume) => {
+            if active.is_some() {
+                return Some("a turn is already in progress".to_owned());
+            }
+            let resumable = chat.turns.last().is_some_and(|turn| {
+                turn.id == resume.turn_id
+                    && turn.state == TurnState::Error
+                    && matches!(
+                        turn.response_parts.last(),
+                        Some(ResponsePart::Error(part)) if part.resumable == Some(true)
+                    )
+            });
+            (!resumable).then(|| format!("turn {} is not a resumable errored turn", resume.turn_id))
+        }
+        StateAction::ChatToolCallConfirmed(confirm) => {
+            match tool_call(chat, &confirm.turn_id, &confirm.tool_call_id) {
+                Some(ToolCallState::PendingConfirmation(_)) => None,
+                Some(_) => Some("tool call not pending confirmation".to_owned()),
+                None => Some("tool call not found in the active turn".to_owned()),
+            }
+        }
+        StateAction::ChatToolCallResultConfirmed(confirm) => {
+            match tool_call(chat, &confirm.turn_id, &confirm.tool_call_id) {
+                Some(ToolCallState::PendingResultConfirmation(_)) => None,
+                Some(_) => Some("tool call result not pending confirmation".to_owned()),
+                None => Some("tool call not found in the active turn".to_owned()),
+            }
+        }
+        StateAction::ChatToolCallComplete(complete) => client_tool(
+            chat,
+            env.client_id,
+            &complete.turn_id,
+            &complete.tool_call_id,
+        ),
+        StateAction::ChatToolCallContentChanged(change) => {
+            client_tool(chat, env.client_id, &change.turn_id, &change.tool_call_id)
+        }
+        StateAction::ChatWorkingDirectorySet(set) => env
+            .session
+            .filter(|session| {
+                !session
+                    .working_directories
+                    .as_deref()
+                    .unwrap_or_default()
+                    .contains(&set.directory)
+            })
+            .map(|_| {
+                "a chat working directory must be one of the session's working directories"
+                    .to_owned()
+            }),
+        StateAction::ChatPendingMessageSet(set) => set
+            .id
+            .is_empty()
+            .then(|| "pending message id is required".to_owned()),
+        StateAction::ChatPendingMessageRemoved(removed) => {
+            pending(chat, &removed.id, Some(&removed.kind))
+                .is_none()
+                .then(|| format!("no pending message {}", removed.id))
+        }
+        StateAction::ChatConfigChanged(change) => {
+            let schema = chat
+                .config
+                .as_ref()
+                .and_then(|config| config.schema.as_ref())
+                .or_else(|| {
+                    env.session
+                        .and_then(|s| s.config.as_ref())
+                        .map(|c| &c.schema)
+                });
+            let Some(schema) = schema else {
+                return Some("the chat has no configuration schema".to_owned());
+            };
+            change
+                .config
+                .keys()
+                .find_map(|key| match schema.properties.get(key) {
+                    None => Some(format!("unknown chat config property {key:?}")),
+                    Some(property) if property.chat_mutable != Some(true) => {
+                        Some(format!("config property {key:?} is not chatMutable"))
+                    }
+                    Some(_) => None,
+                })
+        }
+        StateAction::ChatInputAnswerChanged(change) => (!open_input(chat, &change.request_id))
+            .then(|| format!("no open input request {}", change.request_id)),
+        StateAction::ChatInputCompleted(complete) => (!open_input(chat, &complete.request_id))
+            .then(|| format!("no open input request {}", complete.request_id)),
+        StateAction::ChatTruncated(truncate) => truncate
+            .turn_id
+            .as_deref()
+            .filter(|id| !chat.turns.iter().any(|turn| turn.id == *id))
+            .map(|id| format!("turn {id} not found")),
+        _ => None,
+    }
+}
+
+fn tool_call<'a>(
+    chat: &'a ChatState,
+    turn_id: &str,
+    tool_call_id: &str,
+) -> Option<&'a ToolCallState> {
+    let turn = chat
+        .active_turn
+        .as_ref()
+        .filter(|turn| turn.id == turn_id)?;
+    turn.response_parts.iter().find_map(|part| match part {
+        ResponsePart::ToolCall(part) if tool_call_id_of(&part.tool_call) == Some(tool_call_id) => {
+            Some(&part.tool_call)
+        }
+        _ => None,
+    })
+}
+
+/// The id of any tool call state.
+pub(super) fn tool_call_id_of(state: &ToolCallState) -> Option<&str> {
+    Some(match state {
+        ToolCallState::Streaming(s) => &s.tool_call_id,
+        ToolCallState::PendingConfirmation(s) => &s.tool_call_id,
+        ToolCallState::Running(s) => &s.tool_call_id,
+        ToolCallState::AuthRequired(s) => &s.tool_call_id,
+        ToolCallState::PendingResultConfirmation(s) => &s.tool_call_id,
+        ToolCallState::Completed(s) => &s.tool_call_id,
+        ToolCallState::Cancelled(s) => &s.tool_call_id,
+        ToolCallState::Unknown(_) => return None,
+    })
+}
+
+/// The client that runs a client-contributed tool.
+pub(super) fn client_owner(contributor: Option<&ToolCallContributor>) -> Option<&str> {
+    match contributor {
+        Some(ToolCallContributor::Client(client)) => Some(&client.client_id),
+        _ => None,
+    }
+}
+
+fn client_tool(
+    chat: &ChatState,
+    client_id: &str,
+    turn_id: &str,
+    tool_call_id: &str,
+) -> Option<String> {
+    match tool_call(chat, turn_id, tool_call_id) {
+        None => Some("tool call not found in the active turn".to_owned()),
+        Some(ToolCallState::Running(running)) => (client_owner(running.contributor.as_ref())
+            != Some(client_id))
+        .then(|| "tool call is not provided by this client".to_owned()),
+        Some(_) => Some("tool call is not running".to_owned()),
+    }
+}
+
+fn open_input(chat: &ChatState, request_id: &str) -> bool {
+    chat.active_turn.as_ref().is_some_and(|turn| {
+        turn.response_parts.iter().any(|part| {
+            matches!(part, ResponsePart::InputRequest(input)
+                if input.response.is_none() && input.request.id == request_id)
+        })
+    })
+}
+
+/// A pending message's kind, where absent means queued.
+pub(super) fn effective_kind(message: &PendingMessage) -> PendingMessageKind {
+    message.kind.unwrap_or(PendingMessageKind::Queued)
+}
+
+fn pending<'a>(
+    chat: &'a ChatState,
+    id: &str,
+    kind: Option<&PendingMessageKind>,
+) -> Option<&'a PendingMessage> {
+    chat.steering_message
+        .iter()
+        .chain(chat.queued_messages.iter().flatten())
+        .find(|message| {
+            message.id == id && kind.is_none_or(|kind| effective_kind(message) == *kind)
+        })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn kinds_follow_uri_schemes() {
+        assert_eq!(kind_of("ahp-root://"), Some(Kind::Root));
+        assert_eq!(kind_of("ahp-session:/abc"), Some(Kind::Session));
+        assert_eq!(kind_of("ahp-chat:/abc"), Some(Kind::Chat));
+        assert_eq!(kind_of("ahp-session:/"), None);
+        assert_eq!(kind_of("ahp-session:/a b"), None);
+        assert_eq!(kind_of("ahp-terminal:/x"), None);
+        assert_eq!(session_id_of("ahp-session:/abc"), Some("abc"));
+    }
+
+    #[test]
+    fn file_uris_round_trip_through_paths() {
+        let path = std::path::Path::new("/tmp/my project/ü");
+        let uri = file_uri(path);
+        assert_eq!(uri, "file:///tmp/my%20project/%C3%BC");
+        assert_eq!(uri_path(&uri).as_deref(), Some(path));
+        assert_eq!(
+            uri_path("file://localhost/srv").as_deref(),
+            Some(std::path::Path::new("/srv"))
+        );
+        assert_eq!(uri_path("file://remote/srv"), None);
+        assert_eq!(uri_path("relative"), None);
+        assert_eq!(uri_path("file:///bad%zz"), None);
+    }
+
+    #[test]
+    fn server_only_actions_are_rejected() {
+        let root = RootState {
+            agents: vec![],
+            active_sessions: None,
+            terminals: None,
+            config: None,
+            meta: None,
+        };
+        let env = Env {
+            client_id: "c",
+            root: &root,
+            session: None,
+            chat: None,
+        };
+        let action: StateAction = serde_json::from_value(
+            serde_json::json!({"type":"root/activeSessionsChanged","activeSessions":3}),
+        )
+        .unwrap();
+        assert_eq!(
+            validate(Kind::Root, &env, &action).as_deref(),
+            Some("root/activeSessionsChanged is not client-dispatchable")
+        );
+        let title: StateAction =
+            serde_json::from_value(serde_json::json!({"type":"session/titleChanged","title":"x"}))
+                .unwrap();
+        assert!(
+            validate(Kind::Root, &env, &title)
+                .unwrap()
+                .contains("does not apply")
+        );
+    }
+}
