@@ -1,7 +1,7 @@
 ---
 title: "ADR 0006: Code Mode Does Not Suppress Labby Atomic Actions"
 created: "2026-09-24"
-updated: "2026-09-24"
+updated: "2026-12-19"
 ---
 
 # ADR 0006: Code Mode Does Not Suppress Labby Atomic Actions
@@ -12,11 +12,16 @@ Status: Accepted
 
 ## Current implementation
 
-Use the native MCP action or its service router for first-party calls. The Code
-Mode kernel reserves `lab::*`. The gateway can publish one native Code Mode
-operation, `__in_process__gateway::gateway.gateway.oauth.authorize`, for a
-request with verified personal authority. The shared dispatcher described below
-is an architectural target. It does not grant additional execution paths today.
+First-party service routers are reachable in Code Mode as the `labby`
+namespace (`labby::gateway`, `labby::snippets`, ...), dispatched through the
+same `tools/call` path as the direct router with the original request's
+context. Where Code Mode serves that namespace, the generic routers leave
+`tools/list`, which this ADR leaves to router policy; direct router calls keep
+working, and atomic tools are unaffected. The Code Mode kernel reserves
+`lab::*`. The gateway also publishes
+`__in_process__gateway::gateway.gateway.oauth.authorize` for a request with
+verified personal authority. The shared atomic dispatcher described below is
+still an architectural target.
 
 ## Context
 

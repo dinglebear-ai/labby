@@ -1,7 +1,7 @@
 ---
 title: "Code Mode"
 created: "2026-07-30"
-updated: "2026-11-13"
+updated: "2026-12-19"
 ---
 
 # Code Mode
@@ -14,18 +14,41 @@ Code Mode is the JavaScript execution surface behind the MCP `codemode` and
 compact docs, and run one async JavaScript function in a sandbox that can call
 the tools allowed by that entry point.
 
-Code Mode exposes upstream capabilities. Its native Labby action is
-`gateway.oauth.authorize`, when the gateway has verified the caller's personal
-authority. Use the published native MCP tools for other Labby actions.
+Code Mode exposes upstream capabilities and Labby's own services. Labby's own
+service routers (`gateway`, `snippets`, `stash`, `server_logs`, `doctor`,
+`setup`, and the rest the caller may call) are the `labby` namespace:
 
-The native `gateway`, `snippets`, and `server_logs` router tools remain visible
-while Code Mode is enabled. Call `snippets` directly with `action` and `params`
-to manage or execute saved workflows with the original request's authority.
-The native `stash` router also remains visible for callers with
-a verified identity and read scope on an outer native transport. Call `stash`
-directly to save or retrieve [context documents](../services/STASH.md); its
-actions retain the caller's identity and ordinary Stash authorization.
-Caller-bound Stash is excluded from context-free synthetic peers.
+```js
+async () => {
+  const help = await callTool("labby::snippets", { action: "help" });
+  const servers = await callTool("labby::gateway", { action: "gateway.list" });
+  return { actions: help.data.actions.length, servers };
+}
+```
+
+Each `labby::<service>` call runs the same `tools/call` path as calling the
+router directly, with the original request's own context. Route and loadout
+scope, action allowlists, `lab:admin` gates, Stash's caller identity, and
+destructive-action confirmation apply unchanged; a confirmation reaches the
+person through the run's input broker like an upstream's `input_required`.
+`codemode_read` reaches only routers annotated read-only. The namespace is
+served when the caller may run `codemode` on a route that exposes Tools, has
+no upstream allowlist, and is not Project-bound; Stash is listed only for a
+caller with a verified identity on a native transport. A configured upstream
+whose name resolves to `labby` keeps that namespace, and Labby's services then
+stay off the Code Mode catalog.
+
+Where the namespace is served, the routers leave `tools/list`. A client that
+still calls `gateway`, `snippets`, `server_logs`, or `stash` directly keeps
+working. Callers that cannot reach the namespace (for example `lab:read`
+only) keep the routers listed. `server_logs` stays listed while its MCP App UI
+is attached, because a host renders an app only from a top-level tool, and
+`mcp_app` and the opt-in app tools (`codemode_ui`, Gateway Status, Add Server,
+Settings) stay top-level for the same reason.
+
+The synthetic `__in_process__<service>` peers stay discovery-only for
+resources and prompts: they cannot carry a caller's verified identity, so no
+native action is dispatched through them.
 
 ## Surface
 
@@ -585,10 +608,10 @@ definition, and safety metadata remains advisory rather than dispatch authority.
 
 ### Native Labby actions
 
-Use the direct MCP action or its native service router for first-party operations.
-The Code Mode host exposes `__in_process__gateway::gateway.gateway.oauth.authorize`
-only when the personal OAuth provider and the requesting caller's authority are
-available. This action uses the verified transport identity. The generic
+Labby's own service routers are the `labby` namespace (see the start of this
+page). The Code Mode host also exposes
+`__in_process__gateway::gateway.gateway.oauth.authorize` only when the personal
+OAuth provider and the requesting caller's authority are available. This action uses the verified transport identity. The generic
 `lab::*` action syntax is reserved. Only upstream names accepted by route
 configuration can appear in a route's upstream allowlist.
 

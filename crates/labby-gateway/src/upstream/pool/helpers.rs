@@ -645,7 +645,7 @@ pub fn upstream_destructive_from_annotations(
     })
 }
 
-pub(super) fn cached_upstream_tool(
+pub(crate) fn cached_upstream_tool(
     mut tool: rmcp::model::Tool,
     upstream_name: &Arc<str>,
 ) -> (String, UpstreamTool) {

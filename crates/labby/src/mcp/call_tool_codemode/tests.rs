@@ -1032,3 +1032,23 @@ fn upstream_content_budget_counts_both_mcp_channels_and_preserves_status() {
     let text: Value = serde_json::from_str(&result.content[0].as_text().unwrap().text).unwrap();
     assert_eq!(&text, structured);
 }
+
+#[test]
+fn execution_filters_accept_the_native_labby_namespace() {
+    let visible = std::collections::BTreeSet::from(["github".to_string()]);
+    for requested in ["labby", "Labby"] {
+        assert_eq!(
+            super::canonicalize_upstream_filter(requested, &visible, None).unwrap(),
+            "labby"
+        );
+    }
+    // A route allowlist never serves the native namespace.
+    let allowed = std::collections::BTreeSet::from(["github".to_string()]);
+    assert!(super::canonicalize_upstream_filter("labby", &visible, Some(&allowed)).is_err());
+    // A configured upstream that owns the name keeps it.
+    let owned = std::collections::BTreeSet::from(["Labby".to_string()]);
+    assert_eq!(
+        super::canonicalize_upstream_filter("labby", &owned, None).unwrap(),
+        "Labby"
+    );
+}

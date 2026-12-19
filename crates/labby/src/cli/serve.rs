@@ -2822,6 +2822,11 @@ async fn build_gateway_runtime(
     let gateway_manager = gateway_manager.with_code_mode_personal_oauth_provider(Arc::new(
         crate::dispatch::code_mode_authority::CanonicalPersonalOauthProvider,
     ));
+    // Labby's own services reach Code Mode under the `labby` namespace with
+    // each request's own authority (see `mcp::codemode_native`).
+    let gateway_manager = gateway_manager.with_code_mode_native_provider(Arc::new(
+        crate::mcp::codemode_native::CanonicalNativeProvider,
+    ));
     let gateway_manager = gateway_manager
         .with_personal_oauth_return_origins(auth_config.personal_oauth_return_origins.clone());
 
