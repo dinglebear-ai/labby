@@ -40,7 +40,8 @@ pub mod handlers_tools;
 #[cfg(feature = "gateway")]
 pub mod in_process_peer;
 pub(crate) mod legacy_input;
-#[cfg(test)]
+// These tests drive the stdio bridge, which only exists with the gateway.
+#[cfg(all(test, feature = "gateway"))]
 mod legacy_input_tests;
 pub mod logging;
 pub mod meta;
