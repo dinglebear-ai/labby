@@ -611,14 +611,26 @@ async fn run_session<S, P, A, M>(
                 if attached {
                     inner.dispatcher.lock().stopped();
                 }
-                let deleted = inner.store.delete_session(&session).await;
-                inner.dispatcher.lock().finish_dispose(&uri);
-                if let Err(error) = deleted {
-                    tracing::warn!(
-                        surface = "agent_host",
-                        kind = error.kind(),
-                        "could not remove a session from the index"
-                    );
+                // Keep the tombstone until the row is really gone, so restore
+                // never brings back a session whose disposal was answered.
+                let mut delay = std::time::Duration::from_millis(100);
+                for attempt in 1..=5 {
+                    match inner.store.delete_session(&session).await {
+                        Ok(()) => {
+                            inner.dispatcher.lock().finish_dispose(&uri);
+                            break;
+                        }
+                        Err(error) => {
+                            tracing::warn!(
+                                surface = "agent_host",
+                                kind = error.kind(),
+                                attempt,
+                                "could not remove a session from the index"
+                            );
+                            tokio::time::sleep(delay).await;
+                            delay *= 2;
+                        }
+                    }
                 }
             }
             Job::Persist => {
@@ -685,10 +697,15 @@ where
     match attach(inner, uri, account, resume).await {
         Ok(_) => true,
         Err(message) => {
-            if let StateAction::ChatTurnStarted(start) = action {
+            let turn_id = match action {
+                StateAction::ChatTurnStarted(start) => Some(&start.turn_id),
+                StateAction::ChatTurnResume(resume) => Some(&resume.turn_id),
+                _ => None,
+            };
+            if let Some(turn_id) = turn_id {
                 let failed = serde_json::from_value(json!({
                     "type": "chat/error",
-                    "turnId": start.turn_id,
+                    "turnId": turn_id,
                     "duration": 0,
                     "part": {"kind": "error", "error": {"errorType": "providerUnavailable", "message": message}, "resumable": true},
                 }));

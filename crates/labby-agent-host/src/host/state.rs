@@ -394,7 +394,11 @@ impl Core {
             record.subs.clear();
             record.dedupe = DedupeWindow::new(self.limits.dedupe_window);
         }
-        let snapshots: Vec<Value> = unique(initial)
+        let initial = unique(initial);
+        // Starting over also ends the client's presence where it no longer
+        // subscribes, as a reconnect that omits a session does.
+        self.end_presence_except(&key.0, client_id, &initial);
+        let snapshots: Vec<Value> = initial
             .into_iter()
             .filter_map(|uri| self.subscribe(conn, &uri))
             .collect();
@@ -479,19 +483,24 @@ impl Core {
             json!({"type": "snapshot", "snapshots": snapshots})
         };
         // A reconnect that omits a session ends the client's presence there.
-        let listed: HashSet<&String> = subs.iter().collect();
+        self.end_presence_except(&key.0, client_id, &subs);
+        Ok(result)
+    }
+
+    /// End a client's active-client presence in every session of `owner`
+    /// that `listed` does not name.
+    fn end_presence_except(&mut self, owner: &OwnerId, client_id: &str, listed: &[String]) {
         let stale: Vec<String> = self
             .sessions
             .iter()
             .filter(|(uri, s)| {
-                s.owner == key.0 && !listed.contains(uri) && is_active_client(&s.state, client_id)
+                &s.owner == owner && !listed.contains(uri) && is_active_client(&s.state, client_id)
             })
             .map(|(uri, _)| uri.clone())
             .collect();
         for uri in stale {
             self.remove_active_client(&uri, client_id);
         }
-        Ok(result)
     }
 
     fn add_subscriber(&mut self, conn: ConnId, uri: &str) {
