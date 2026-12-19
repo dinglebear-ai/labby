@@ -400,8 +400,20 @@ pub(super) fn classify_timeout_result<R>(
 /// functioning. Tool-level authorization, validation, and execution failures must
 /// remain visible to the caller and request logs without turning the whole upstream
 /// red. Transport/protocol errors continue to feed the circuit breaker.
+///
+/// An HTTP 429 does not: the upstream answered and asked for fewer requests.
+/// Evicting or quarantining on it made the next caller open a new session (one
+/// more request against the same limit) and dropped the upstream's catalog,
+/// so every Code Mode run then failed at catalog refresh.
 pub(super) fn service_error_affects_connection_health(error: &rmcp::ServiceError) -> bool {
+    !matches!(error, rmcp::ServiceError::McpError(_)) && !service_error_is_rate_limit(error)
+}
+
+/// Whether a transport-level failure is the upstream's HTTP 429. Only the
+/// transport's own status text is read, never an MCP error an upstream wrote.
+pub(super) fn service_error_is_rate_limit(error: &rmcp::ServiceError) -> bool {
     !matches!(error, rmcp::ServiceError::McpError(_))
+        && super::rate_limit::is_rate_limited(&error.to_string())
 }
 
 /// Execute `rpc_future` under the pool's request timeout, enforce the
@@ -782,6 +794,11 @@ where
                 &error_message_fn(&error),
                 UPSTREAM_ERROR_MESSAGE_CAP_CHARS,
             );
+            if service_error_is_rate_limit(&error) {
+                // The connection is kept (see the health check below); new
+                // connects wait until the upstream's limit has had time to end.
+                pool.hold_after_rate_limit(upstream_name, subject.unwrap_or(""), &message);
+            }
             if service_error_affects_connection_health(&error) {
                 if subject.is_none() {
                     pool.record_failure_for(upstream_name, capability, message.clone())
@@ -920,6 +937,33 @@ mod tests {
 
     use super::*;
     use crate::upstream::pool::entries::healthy_in_process_entry;
+
+    fn transport_error(text: &str) -> rmcp::ServiceError {
+        rmcp::ServiceError::TransportSend(rmcp::transport::DynamicTransportError::from_parts(
+            "test",
+            std::any::TypeId::of::<()>(),
+            Box::new(std::io::Error::other(text.to_owned())),
+        ))
+    }
+
+    #[test]
+    fn a_429_keeps_the_connection_but_other_transport_failures_do_not() {
+        let limited = transport_error("unexpected server response: HTTP 429 Too Many Requests");
+        assert!(service_error_is_rate_limit(&limited));
+        assert!(!service_error_affects_connection_health(&limited));
+
+        let down = transport_error("unexpected server response: HTTP 503 Service Unavailable");
+        assert!(!service_error_is_rate_limit(&down));
+        assert!(service_error_affects_connection_health(&down));
+
+        // An upstream's own MCP error that mentions 429 is not the transport's 429.
+        let written = rmcp::ServiceError::McpError(ErrorData::new(
+            ErrorCode::INTERNAL_ERROR,
+            "HTTP 429 Too Many Requests",
+            None,
+        ));
+        assert!(!service_error_is_rate_limit(&written));
+    }
 
     #[tokio::test]
     async fn permit_observation_remembers_that_admission_queued() {

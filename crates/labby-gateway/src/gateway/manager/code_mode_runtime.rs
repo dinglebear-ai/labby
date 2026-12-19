@@ -1241,8 +1241,19 @@ impl GatewayManager {
             } else {
                 format!("failed to refresh Code Mode catalog: {details}")
             };
+            // Only upstreams that asked for fewer requests failed: say so, with
+            // their wait, so callers back off instead of retrying at once.
+            let rate_limited = !timed_out
+                && failures
+                    .iter()
+                    .all(|failure| crate::upstream::pool::is_rate_limited(&failure.message));
             return Err(ToolError::Sdk {
-                sdk_kind: "upstream_connect_error".to_string(),
+                sdk_kind: if rate_limited {
+                    "rate_limited"
+                } else {
+                    "upstream_connect_error"
+                }
+                .to_string(),
                 message,
             });
         }
