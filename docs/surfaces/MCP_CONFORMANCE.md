@@ -1,7 +1,7 @@
 ---
 title: "MCP 2026-07-28 Conformance"
 created: "2026-07-30"
-updated: "2026-12-18"
+updated: "2026-12-19"
 ---
 
 # MCP 2026-07-28 Conformance
@@ -32,7 +32,7 @@ An assertion about one role is not accepted as evidence for another role.
 | Component | Pin |
 |---|---|
 | MCP protocol | `2026-07-28` |
-| Labby rmcp dependency | fork `3.16.0`, Git revision [`a1fa34301665c7886c695d5dbdd275a669a72bc3`](https://github.com/dinglebear-ai/rust-sdk/commit/a1fa34301665c7886c695d5dbdd275a669a72bc3) |
+| Labby rmcp dependency | fork `3.16.0`, Git revision [`46cf2df8302864d42edede56a37cdd76779bc53a`](https://github.com/dinglebear-ai/rust-sdk/commit/46cf2df8302864d42edede56a37cdd76779bc53a) |
 | rmcp conformance fixture | stock upstream `3.7.0` |
 | rmcp fixture tag commit | `5d6a11f2ae022f513aec0f6e0f10f89a57891a7f` |
 | MCP conformance package | `0.2.0` |
@@ -161,6 +161,7 @@ unroutable.
 | Error fidelity | Tool error classification is observational; `isError` content, structured content, and metadata pass through unchanged (Labby adds only `_meta["ai.dinglebear.labby/error"]`); upstream JSON-RPC errors on tools, resources, prompts, completion and Tasks keep code, message and data; `-32022` and Labby's own routing/limit failures keep Labby envelopes | upstream normalization tests, `call_tool_upstream` proxy tests, `mcp/upstream_error_passthrough_tests.rs`, routed task tests |
 | Resource not-found | `-32602` on 2026-07-28 sessions, `-32002` on legacy sessions, for Labby's own and an upstream's not-found alike; the stdio bridge reshapes for its own client | `mcp/upstream_error_passthrough_tests.rs`, `resource_errors` and bridge tests |
 | Upstream extensions | Visible upstreams' extension and `experimental` keys are advertised (route-scoped, agreed settings only, Labby-owned keys win); client keys reach upstreams on relay and pooled paths; non-Labby methods route to the single declaring upstream or need `_meta["ai.dinglebear.labby/upstream"]`; extension notifications reach only clients that declared the extension, tagged with the upstream | `labby-gateway` `pool/extensions_tests.rs`, `mcp/extension_proxy_tests.rs` (HTTP, relay, pooled, bridge) |
+| Events list changes | The root route declares Events `listChanged: true`, accepts the `eventsListChanged` listen filter only where it offers Events, and sends `notifications/events/list_changed` when a shared-connection upstream declaring Events connects, goes away or announces a change; the stdio bridge relays it | `mcp/agent_events.rs` (`events_list_changed_reaches_modern_listeners_that_opt_in`), `labby-gateway` `pool/events_tests.rs`, `mcp/bridge.rs` tests |
 | Auth and scope step-up | Labby owns inbound OAuth 2.1 policy, CIMD, RFC 9207 issuer binding, revocation, client credentials, ID-JAG exchange, and RFC 9728 challenges | dated client suite plus Labby auth contract tests |
 
 ### Lifecycle compatibility

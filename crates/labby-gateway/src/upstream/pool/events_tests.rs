@@ -271,3 +271,69 @@ async fn a_disabled_upstream_is_unavailable() {
         .await;
     assert!(matches!(poll, Err(UpstreamEventError::Unavailable)));
 }
+
+/// The next notification-bus event, if one arrives soon.
+async fn next_bus_event(
+    events: &mut tokio::sync::broadcast::Receiver<super::super::UpstreamNotificationEvent>,
+) -> Option<super::super::UpstreamNotificationEvent> {
+    tokio::time::timeout(std::time::Duration::from_millis(200), events.recv())
+        .await
+        .ok()
+        .and_then(Result::ok)
+}
+
+#[tokio::test]
+async fn removing_an_events_upstream_announces_an_events_list_change() {
+    let pool = catalog_pool_with_server("ci", EventsServer::new(Vec::new())).await;
+    let mut events = pool.subscribe_notifications();
+
+    drop(pool.remove_connection_binding("ci").await);
+
+    let (upstream, notification) = match next_bus_event(&mut events).await {
+        Some(super::super::UpstreamNotificationEvent::Extension {
+            upstream,
+            notification,
+        }) => (upstream, notification),
+        other => unreachable!("removing the connection announces a change, got {other:?}"),
+    };
+    assert_eq!(upstream, "ci");
+    assert_eq!(notification.method, super::EVENTS_LIST_CHANGED);
+    assert_eq!(
+        notification
+            .meta
+            .get(super::super::extensions::UPSTREAM_META_KEY),
+        Some(&json!("ci")),
+        "the change names the upstream it came from"
+    );
+}
+
+#[tokio::test]
+async fn an_upstream_without_events_announces_no_events_list_change() {
+    let pool =
+        catalog_pool_with_server("ci", EventsServer::new(Vec::new()).without_extension()).await;
+    let mut events = pool.subscribe_notifications();
+
+    drop(pool.remove_connection_binding("ci").await);
+
+    assert!(next_bus_event(&mut events).await.is_none());
+}
+
+#[test]
+fn only_a_list_changed_declaration_asks_for_upstream_list_changes() {
+    let declared = |settings: Value| {
+        let mut capabilities = ServerCapabilities::builder().build();
+        let mut extensions = rmcp::model::ExtensionCapabilities::new();
+        extensions.insert(
+            EVENTS_EXTENSION_KEY.to_string(),
+            settings.as_object().cloned().unwrap_or_default(),
+        );
+        capabilities.extensions = Some(extensions);
+        super::server_announces_events_list_changed(&capabilities)
+    };
+    assert!(declared(json!({ "listChanged": true })));
+    assert!(!declared(json!({ "listChanged": false })));
+    assert!(!declared(json!({})));
+    assert!(!super::server_announces_events_list_changed(
+        &ServerCapabilities::builder().build()
+    ));
+}

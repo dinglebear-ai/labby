@@ -310,6 +310,10 @@ impl UpstreamPool {
                 .resource_subscriptions
                 .as_ref()
                 .is_none_or(Vec::is_empty)
+            && !filter
+                .extensions
+                .keys()
+                .any(|key| filter.extension_enabled(key))
     }
 
     /// Start or replace the long-lived subscriptions/listen consumer for one
@@ -354,13 +358,19 @@ impl UpstreamPool {
                 .map(|entry| entry.resource_uris.clone())
                 .unwrap_or_default()
         };
-        let requested = SubscriptionFilter::builder()
+        let mut requested = SubscriptionFilter::builder()
             .tools_list_changed()
             .prompts_list_changed()
             .resources_list_changed()
             .resource_subscriptions(resource_uris)
             .build()
             .supported_by(&server_info.capabilities);
+        if super::events::server_announces_events_list_changed(&server_info.capabilities) {
+            requested.extensions.insert(
+                super::events::EVENTS_LIST_CHANGED_FILTER.to_owned(),
+                serde_json::Value::Bool(true),
+            );
+        }
         if Self::subscription_filter_is_empty(&requested) {
             return;
         }

@@ -87,7 +87,7 @@ toml = "1.1"
 serde-saphyr = { version = "1.2.0", default-features = false, features = ["deserialize"] }
 
 # mcp
-rmcp = { version = "=3.16.0", git = "https://github.com/dinglebear-ai/rust-sdk.git", rev = "a1fa34301665c7886c695d5dbdd275a669a72bc3", features = [
+rmcp = { version = "=3.16.0", git = "https://github.com/dinglebear-ai/rust-sdk.git", rev = "46cf2df8302864d42edede56a37cdd76779bc53a", features = [
   "server",
   "transport-io",
   "transport-child-process",
