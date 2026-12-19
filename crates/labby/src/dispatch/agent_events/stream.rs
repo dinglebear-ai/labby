@@ -177,7 +177,14 @@ impl AgentEvents {
         if !sink.send(ACTIVE, active).await {
             return Ok(StreamEnd::ClientGone);
         }
-        if !self.push(&inbox, &mut request, first, sink).await? {
+        // Delivery can block on a backpressured client; cancellation still
+        // ends the stream and frees its slot.
+        let Some(pushed) =
+            until_cancelled(&cancel, self.push(&inbox, &mut request, first, sink)).await
+        else {
+            return Ok(StreamEnd::Cancelled);
+        };
+        if !pushed? {
             return Ok(StreamEnd::ClientGone);
         }
         // `maxAgeMs` bounds the backlog replayed at open. Everything after
@@ -189,14 +196,12 @@ impl AgentEvents {
         heartbeat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         let mut authority_misses = 0;
         loop {
+            // An overdue heartbeat (authority check) wins over publication
+            // wakeups, so sustained traffic cannot keep a revoked caller
+            // subscribed.
             let delivered = tokio::select! {
                 biased;
                 () = cancel.cancelled() => return Ok(StreamEnd::Cancelled),
-                () = &mut notified => {
-                    notified = Box::pin(Arc::clone(&signal).notified_owned());
-                    notified.as_mut().enable();
-                    self.catch_up(&inbox, &mut request, sink).await
-                }
                 _ = heartbeat.tick() => {
                     match require_current(check.as_ref()).await {
                         Ok(()) => authority_misses = 0,
@@ -212,13 +217,30 @@ impl AgentEvents {
                     }
                     // A heartbeat also sweeps for anything a wakeup missed,
                     // so its cursor never skips an undelivered event.
-                    match self.catch_up(&inbox, &mut request, sink).await {
-                        Ok(true) => {
-                            let cursor = request.cursor.clone();
-                            Ok(sink.send(HEARTBEAT, json!({"cursor": cursor})).await)
+                    let swept = until_cancelled(&cancel, async {
+                        match self.catch_up(&inbox, &mut request, sink).await {
+                            Ok(true) => {
+                                let cursor = request.cursor.clone();
+                                Ok(sink.send(HEARTBEAT, json!({"cursor": cursor})).await)
+                            }
+                            other => other,
                         }
-                        other => other,
-                    }
+                    })
+                    .await;
+                    let Some(swept) = swept else {
+                        return Ok(StreamEnd::Cancelled);
+                    };
+                    swept
+                }
+                () = &mut notified => {
+                    notified = Box::pin(Arc::clone(&signal).notified_owned());
+                    notified.as_mut().enable();
+                    let Some(caught_up) =
+                        until_cancelled(&cancel, self.catch_up(&inbox, &mut request, sink)).await
+                    else {
+                        return Ok(StreamEnd::Cancelled);
+                    };
+                    caught_up
                 }
             };
             match delivered {
@@ -279,6 +301,18 @@ impl AgentEvents {
         sink.send(TERMINATED, json!({"error": error.wire().to_json()}))
             .await;
         Ok(StreamEnd::Terminated)
+    }
+}
+
+/// `None` when `cancel` fires before `work` completes.
+async fn until_cancelled<T>(
+    cancel: &CancellationToken,
+    work: impl Future<Output = T>,
+) -> Option<T> {
+    tokio::select! {
+        biased;
+        () = cancel.cancelled() => None,
+        done = work => Some(done),
     }
 }
 

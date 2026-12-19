@@ -960,6 +960,9 @@ impl ServerHandler for LabMcpServer {
                     .route_extension_request(request.clone(), &context)
                     .await
                 {
+                    // A stateless HTTP request's relay connection cannot
+                    // serve another request; close it like call_tool does.
+                    self.finish_stateless_relay_session().await;
                     return routed;
                 }
                 return Err(ErrorData::new(

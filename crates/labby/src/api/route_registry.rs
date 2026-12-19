@@ -709,6 +709,10 @@ pub fn build_integrated_trusted_host_route_descriptors() -> Vec<RouteDescriptor>
                     | "server_logs_app_page"
                     | "local_session_create"
                     | "local_session_logout"
+                    // Public discovery documents for the MCP surface, which an
+                    // integrated trusted host does not serve.
+                    | "labby_server_card"
+                    | "ai_catalog"
             )
         })
         .collect()
