@@ -313,17 +313,20 @@ pub(super) fn content_from(fields: &[Field], answers: &Map<String, Value>) -> Fo
             .collect();
         if let Some(value) = answered.map(|answered| field(answered, "value")) {
             let picked = match field_spec.kind {
-                Kind::MultiSelect => value.as_array().and_then(|values| {
-                    let picked: Vec<Value> = values
-                        .iter()
-                        .filter(|entry| {
-                            entry.as_str().is_some_and(|entry| {
-                                field_spec.option_ids.iter().any(|id| id == entry)
+                Kind::MultiSelect => value.as_array().map(|values| {
+                    // An empty selection that was submitted is an answer;
+                    // `minItems` decides whether it is enough.
+                    Value::Array(
+                        values
+                            .iter()
+                            .filter(|entry| {
+                                entry.as_str().is_some_and(|entry| {
+                                    field_spec.option_ids.iter().any(|id| id == entry)
+                                })
                             })
-                        })
-                        .cloned()
-                        .collect();
-                    (!picked.is_empty()).then_some(Value::Array(picked))
+                            .cloned()
+                            .collect(),
+                    )
                 }),
                 Kind::SingleSelect => value
                     .as_str()

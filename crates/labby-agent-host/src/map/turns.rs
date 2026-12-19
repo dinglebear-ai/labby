@@ -105,6 +105,9 @@ struct TurnContext {
     waiting: Option<String>,
     /// The turn the agent is still running when a steer split this one off.
     origin: Option<String>,
+    /// Parts the turn already had when it was resumed, so new part ids do
+    /// not repeat theirs.
+    offset: usize,
 }
 
 impl TurnContext {
@@ -116,6 +119,7 @@ impl TurnContext {
             calls: HashMap::new(),
             waiting: None,
             origin: None,
+            offset: 0,
         }
     }
 }
@@ -143,6 +147,8 @@ pub(super) struct ChatMapper {
     pending_user: Option<(String, i64)>,
     /// Counter for ids of turns nobody announced.
     orphans: u64,
+    /// Form requests of the open turn still waiting for an answer.
+    open_forms: usize,
 }
 
 fn turn_started(id: &str, started_ms: i64, message: &Value, queued: Option<&str>) -> Value {
@@ -167,6 +173,7 @@ impl ChatMapper {
             replay,
             pending_user: None,
             orphans: 0,
+            open_forms: 0,
         }
     }
 
@@ -229,16 +236,34 @@ impl ChatMapper {
     }
 
     /// A turn a client started: its own `chat/turnStarted` announced it, so
-    /// only the context opens here.
-    pub(super) fn begin_local(&mut self, turn_id: &str, started_ms: i64) -> Vec<Value> {
+    /// only the context opens here. `existing_parts` counts the parts a
+    /// resumed turn already shows.
+    pub(super) fn begin_local(
+        &mut self,
+        turn_id: &str,
+        started_ms: i64,
+        existing_parts: usize,
+    ) -> Vec<Value> {
         let actions = if self.turn.is_some() {
             self.end("cancelled", started_ms, None)
         } else {
             Vec::new()
         };
-        self.turn = Some(TurnContext::open(turn_id.to_owned(), started_ms));
+        let mut turn = TurnContext::open(turn_id.to_owned(), started_ms);
+        turn.offset = existing_parts;
+        self.turn = Some(turn);
         self.silenced = false;
         actions
+    }
+
+    /// A form of the open turn was asked (`true`) or answered (`false`); a
+    /// steer split waits while one is open.
+    pub(super) fn note_form(&mut self, open: bool) {
+        if open {
+            self.open_forms += 1;
+        } else {
+            self.open_forms = self.open_forms.saturating_sub(1);
+        }
     }
 
     /// A client's `chat/turnCancelled` ended the turn; closes its plan and
@@ -358,7 +383,13 @@ impl ChatMapper {
             .as_ref()
             .map(|turn| turn.origin.clone().unwrap_or_else(|| turn.id.clone()));
         let mut actions = if self.turn.is_some() {
-            self.end("end_turn", at, None)
+            let mut ended = self.end("end_turn", at, None);
+            // The agent is still on its prompt, so the host must not start a
+            // queued turn now.
+            if let Some(complete) = ended.last_mut() {
+                complete["_meta"] = json!({"labby": {"steered": true}});
+            }
+            ended
         } else {
             Vec::new()
         };
@@ -375,9 +406,11 @@ impl ChatMapper {
 
     fn awaiting_answer(&self) -> bool {
         self.turn.as_ref().is_some_and(|turn| {
-            turn.calls
-                .values()
-                .any(|call| call.asked && !call.readied && !call.finished)
+            self.open_forms > 0
+                || turn
+                    .calls
+                    .values()
+                    .any(|call| call.asked && !call.readied && !call.finished)
         })
     }
 
@@ -461,7 +494,7 @@ impl ChatMapper {
         }
         let reuse = held.is_none() && last_kind == Some(kind);
         if !reuse {
-            let id = format!("{}:{}", turn.id, turn.parts.len());
+            let id = format!("{}:{}", turn.id, turn.offset + turn.parts.len());
             actions.push(json!({
                 "type": "chat/responsePart",
                 "turnId": turn.id,
@@ -592,6 +625,7 @@ impl ChatMapper {
         let Some(mut turn) = self.turn.take() else {
             return Vec::new();
         };
+        self.open_forms = 0;
         let mut actions = Vec::new();
         let plan = plan_id(&turn.id);
         if let Some(call) = turn.calls.get_mut(&plan)

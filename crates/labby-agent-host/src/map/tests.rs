@@ -155,12 +155,52 @@ struct Fixture {
 impl Fixture {
     /// A host with one ready Claude session whose chat the client watches.
     async fn new() -> Self {
+        let mut fixture = Self::build(Store::default()).await;
+        let created = fixture
+            .call(
+                "createSession",
+                json!({"channel": "ahp-session:/s1", "provider": "claude", "workingDirectories": ["file:///tmp/work"]}),
+            )
+            .await;
+        assert!(created.get("error").is_none(), "{created}");
+        fixture
+            .eventually(|f| f.adapter.calls("start").len() == 1)
+            .await;
+        fixture.watch().await;
+        fixture
+    }
+
+    /// A host that restored session `s1` from its index, with no adapter
+    /// running yet.
+    async fn restored() -> Self {
+        let store = Store::default();
+        let now = jiff::Timestamp::now();
+        store.0.lock().unwrap().insert(
+            SessionId::new("s1"),
+            SessionRecord {
+                id: SessionId::new("s1"),
+                owner: OwnerId::new("alice"),
+                provider: ProviderKind::Claude,
+                account: None,
+                provider_session_id: Some("acp-s1".into()),
+                working_directories: vec!["/tmp/work".into()],
+                title: None,
+                created_at: now,
+                updated_at: now,
+            },
+        );
+        let mut fixture = Self::build(store).await;
+        fixture.watch().await;
+        fixture
+    }
+
+    async fn build(store: Store) -> Self {
         let (tx, events) = mpsc::channel(64);
         let adapter = Adapter::default();
         let mapper = AcpMapper::new(tx);
         let host = Host::new(
             Limits::default(),
-            Store::default(),
+            store,
             adapter.clone(),
             Accounts,
             mapper.clone(),
@@ -183,26 +223,20 @@ impl Fixture {
                 json!({"channel": "ahp-root://", "protocolVersions": ["1.1.0"], "clientId": "c1"}),
             )
             .await;
-        let created = fixture
-            .call(
-                "createSession",
-                json!({"channel": "ahp-session:/s1", "provider": "claude", "workingDirectories": ["file:///tmp/work"]}),
-            )
-            .await;
-        assert!(created.get("error").is_none(), "{created}");
         fixture
-            .eventually(|f| f.adapter.calls("start").len() == 1)
-            .await;
-        let snapshot = fixture
+    }
+
+    /// Subscribe to the session and its default chat.
+    async fn watch(&mut self) {
+        let snapshot = self
             .call("subscribe", json!({"channel": "ahp-session:/s1"}))
             .await;
-        fixture.chat = snapshot["result"]["snapshot"]["state"]["defaultChat"]
+        self.chat = snapshot["result"]["snapshot"]["state"]["defaultChat"]
             .as_str()
             .unwrap()
             .to_owned();
-        let chat = fixture.chat.clone();
-        fixture.call("subscribe", json!({"channel": chat})).await;
-        fixture
+        let chat = self.chat.clone();
+        self.call("subscribe", json!({"channel": chat})).await;
     }
 
     async fn call(&mut self, method: &str, params: Value) -> Value {
@@ -551,6 +585,180 @@ async fn a_steer_ends_the_turn_and_opens_one_carrying_the_message() {
     let chat = f.chat_state();
     assert!(chat.active_turn.is_none());
     assert_eq!(chat.turns.len(), 2);
+}
+
+fn pending(kind: &str, id: &str, text: &str) -> Value {
+    json!({
+        "type": "chat/pendingMessageSet", "kind": kind, "id": id,
+        "message": {"text": text, "origin": {"kind": "user"}},
+    })
+}
+
+#[tokio::test]
+async fn a_steer_split_leaves_queued_messages_for_the_prompts_end() {
+    let mut f = Fixture::new().await;
+    f.adapter
+        .answer("_session/steering", json!({"outcome": "injected"}));
+    f.adapter.hold_prompts();
+    f.start_turn("t1").await;
+    f.dispatch(pending("queued", "q1", "after")).await;
+    f.dispatch(pending("steering", "p1", "stop at 3")).await;
+    f.feed_answer(STEER_RESULT_METHOD).await;
+    assert_eq!(f.adapter.calls("session/prompt").len(), 1);
+    let chat = f.chat_state();
+    assert_eq!(chat.active_turn.unwrap().message.text, "stop at 3");
+    assert_eq!(chat.queued_messages.unwrap()[0].id, "q1");
+    // The prompt's own end starts the queued message.
+    f.adapter.release_prompt();
+    f.feed_answer(PROMPT_RESULT_METHOD).await;
+    f.eventually(|f| f.adapter.calls("session/prompt").len() == 2)
+        .await;
+    assert_eq!(
+        f.adapter.calls("session/prompt")[1]["prompt"][0]["text"],
+        "after"
+    );
+}
+
+#[tokio::test]
+async fn steering_a_restored_idle_session_reattaches_and_starts_a_turn() {
+    let mut f = Fixture::restored().await;
+    f.dispatch(pending("steering", "p1", "pick this up")).await;
+    f.eventually(|f| f.adapter.calls("session/prompt").len() == 1)
+        .await;
+    assert_eq!(f.adapter.calls("start")[0], json!({"resume": "acp-s1"}));
+    let chat = f.chat_state();
+    assert_eq!(chat.active_turn.unwrap().message.text, "pick this up");
+}
+
+#[tokio::test]
+async fn a_turn_started_during_a_cancel_waits_for_the_old_prompt() {
+    let mut f = Fixture::new().await;
+    f.adapter
+        .answer("session/prompt", json!({"stopReason": "cancelled"}));
+    f.adapter.hold_prompts();
+    f.start_turn("t1").await;
+    f.dispatch(json!({"type": "chat/turnCancelled", "turnId": "t1", "duration": 1}))
+        .await;
+    f.dispatch(json!({
+        "type": "chat/turnStarted", "turnId": "t2", "startedAt": "2026-12-19T00:00:01Z",
+        "message": {"text": "again", "origin": {"kind": "user"}},
+    }))
+    .await;
+    f.eventually(|f| {
+        f.chat_state()
+            .active_turn
+            .is_some_and(|turn| turn.id == "t2")
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert_eq!(f.adapter.calls("session/prompt").len(), 1);
+    f.update(text_chunk("agent_message_chunk", "late")).await;
+    f.adapter.release_prompt();
+    f.feed_answer(PROMPT_RESULT_METHOD).await;
+    f.eventually(|f| f.adapter.calls("session/prompt").len() == 2)
+        .await;
+    f.update(text_chunk("agent_message_chunk", "fresh")).await;
+    let parts = serde_json::to_value(f.chat_state().active_turn.unwrap().response_parts).unwrap();
+    assert_eq!(parts.as_array().unwrap().len(), 1);
+    assert_eq!(parts[0]["content"], "fresh");
+}
+
+#[tokio::test]
+async fn an_open_form_holds_a_steer_split_until_it_is_answered() {
+    let mut f = Fixture::new().await;
+    f.adapter
+        .answer("_session/steering", json!({"outcome": "injected"}));
+    f.adapter.hold_prompts();
+    f.start_turn("t1").await;
+    f.ask(
+        4,
+        "elicitation/create",
+        json!({
+            "mode": "form", "message": "Name?",
+            "requestedSchema": {"type": "object", "properties": {"name": {"type": "string"}}},
+        }),
+    )
+    .await;
+    f.dispatch(pending("steering", "p1", "hurry")).await;
+    f.feed_answer(STEER_RESULT_METHOD).await;
+    assert_eq!(f.chat_state().active_turn.unwrap().id, "t1");
+    let id = f
+        .chat_state()
+        .active_turn
+        .unwrap()
+        .response_parts
+        .iter()
+        .find_map(|part| match part {
+            ResponsePart::InputRequest(input) => Some(input.request.id.clone()),
+            _ => None,
+        });
+    let name = json!({"state": "submitted", "value": {"kind": "text", "value": "Ada"}});
+    f.dispatch(json!({
+        "type": "chat/inputCompleted", "requestId": id, "response": "accept", "answers": {"name": name},
+    }))
+    .await;
+    f.eventually(|f| !f.adapter.calls("respond").is_empty())
+        .await;
+    f.update(text_chunk("agent_message_chunk", "thanks")).await;
+    let chat = f.chat_state();
+    assert_eq!(chat.turns[0].id, "t1");
+    assert_eq!(chat.active_turn.unwrap().message.text, "hurry");
+}
+
+#[tokio::test]
+async fn a_resumed_turn_prompts_again_and_keeps_its_parts() {
+    let mut f = Fixture::new().await;
+    f.start_turn("t1").await;
+    f.update(text_chunk("agent_message_chunk", "before")).await;
+    let failed = serde_json::from_value(json!({
+        "type": "chat/error", "turnId": "t1", "duration": 1,
+        "part": {"kind": "error", "error": {"errorType": "providerExited", "message": "gone"}, "resumable": true},
+    }))
+    .unwrap();
+    let chat = f.chat.clone();
+    f.host.dispatcher().dispatch(&chat, failed).unwrap();
+    f.feed(ProviderEvent::Exited {
+        session_id: f.session.clone(),
+        reason: "gone".into(),
+    })
+    .await;
+    f.dispatch(json!({"type": "chat/turnResume", "turnId": "t1"}))
+        .await;
+    f.eventually(|f| f.adapter.calls("session/prompt").len() == 2)
+        .await;
+    assert_eq!(
+        f.adapter.calls("session/prompt")[1]["prompt"][0]["text"],
+        "hi"
+    );
+    f.update(text_chunk("agent_message_chunk", "after")).await;
+    let parts = serde_json::to_value(f.chat_state().active_turn.unwrap().response_parts).unwrap();
+    let ids: Vec<&str> = parts
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|part| part["id"].as_str())
+        .collect();
+    assert_eq!(ids.len(), 2);
+    assert_ne!(ids[0], ids[1]);
+}
+
+#[test]
+fn a_submitted_empty_selection_is_an_answer() {
+    let params = json!({
+        "mode": "form",
+        "requestedSchema": {
+            "type": "object",
+            "properties": {"tags": {"type": "array", "items": {"enum": ["a", "b"]}}},
+            "required": ["tags"],
+        },
+    });
+    let plan = super::elicitation::plan_form(&params, "f1").unwrap();
+    let answers =
+        json!({"tags": {"state": "submitted", "value": {"kind": "selected-many", "value": []}}});
+    let folded = super::elicitation::content_from(&plan.fields, answers.as_object().unwrap());
+    let mut content = serde_json::Map::new();
+    content.insert("tags".to_owned(), json!([]));
+    assert_eq!(folded, super::elicitation::Folded::Content(content));
 }
 
 #[tokio::test]

@@ -70,6 +70,15 @@ struct Form {
     revision: u32,
 }
 
+/// A turn whose prompt waits for a cancelled prompt to settle.
+#[derive(Debug)]
+struct Deferred {
+    turn_id: String,
+    started_ms: i64,
+    existing_parts: usize,
+    blocks: Vec<Value>,
+}
+
 /// A `session/load` replay being folded into turns.
 struct History {
     mapper: ChatMapper,
@@ -83,6 +92,9 @@ struct Live {
     chat: Option<String>,
     /// A turn a client cancelled, until the agent answers its prompt.
     cancelled: Option<String>,
+    /// A turn started before that answer came: its prompt waits for it, so
+    /// the cancelled turn's last output cannot land in it.
+    deferred: Option<Deferred>,
     /// By tool call id.
     parked: HashMap<String, Parked>,
     /// By elicitation id.
@@ -182,28 +194,48 @@ impl AcpMapper {
         chat: &str,
         turn_id: &str,
         message: &Value,
+        existing_parts: usize,
     ) where
         P: ProviderRuntime + Clone + 'static,
     {
         let now = now_ms();
-        let ended = self.with(context.session, |live| {
+        let blocks = prompt::to_acp_prompt(message);
+        let (actions, send) = self.with(context.session, |live| {
             live.chat = Some(chat.to_owned());
-            live.cancelled = None;
-            live.mapper().begin_local(turn_id, now)
-        });
-        self.publish(context.dispatcher, context.session, ended);
-        let blocks = match prompt::to_acp_prompt(message) {
-            Ok(blocks) => blocks,
-            Err(reason) => {
-                let failed = self.with(context.session, |live| {
-                    live.mapper().close_active("error", now, Some(&reason))
-                });
-                self.publish(context.dispatcher, context.session, failed);
-                return;
+            match blocks {
+                Err(reason) => {
+                    let mut actions = live.mapper().begin_local(turn_id, now, existing_parts);
+                    actions.extend(live.mapper().close_active("error", now, Some(&reason)));
+                    (actions, None)
+                }
+                Ok(blocks) if live.cancelled.is_some() => {
+                    live.deferred = Some(Deferred {
+                        turn_id: turn_id.to_owned(),
+                        started_ms: now,
+                        existing_parts,
+                        blocks,
+                    });
+                    (Vec::new(), None)
+                }
+                Ok(blocks) => (
+                    live.mapper().begin_local(turn_id, now, existing_parts),
+                    Some(blocks),
+                ),
             }
-        };
+        });
+        self.publish(context.dispatcher, context.session, actions);
+        if let Some(blocks) = send {
+            self.send_prompt(context.provider, context.session, turn_id, blocks);
+        }
+    }
+
+    fn send_prompt<P>(&self, provider: &P, session: &SessionId, turn_id: &str, blocks: Vec<Value>)
+    where
+        P: ProviderRuntime + Clone + 'static,
+    {
         self.spawn_request(
-            context,
+            provider,
+            session,
             "session/prompt",
             json!({"prompt": blocks}),
             PROMPT_RESULT_METHOD,
@@ -215,7 +247,8 @@ impl AcpMapper {
     /// mapper as `answer_method`, with `tag`'s fields and `result` or `error`.
     fn spawn_request<P>(
         &self,
-        context: &MapContext<'_, P>,
+        provider: &P,
+        session: &SessionId,
         method: &'static str,
         params: Value,
         answer_method: &'static str,
@@ -223,8 +256,8 @@ impl AcpMapper {
     ) where
         P: ProviderRuntime + Clone + 'static,
     {
-        let provider = context.provider.clone();
-        let session = context.session.clone();
+        let provider = provider.clone();
+        let session = session.clone();
         let events = self.events.clone();
         tokio::spawn(async move {
             match provider.request(&session, method, params).await {
@@ -242,7 +275,15 @@ impl AcpMapper {
         });
     }
 
-    fn prompt_result(&self, dispatcher: &Dispatcher, session: &SessionId, params: &Value) {
+    fn prompt_result<P>(
+        &self,
+        provider: &P,
+        dispatcher: &Dispatcher,
+        session: &SessionId,
+        params: &Value,
+    ) where
+        P: ProviderRuntime + Clone + 'static,
+    {
         let Some(turn_id) = text(params, "turnId") else {
             return;
         };
@@ -257,7 +298,14 @@ impl AcpMapper {
             if live.cancelled.as_deref() == Some(turn_id) {
                 live.cancelled = None;
                 live.mapper().unsilence();
-                return None;
+                // The cancelled prompt settled, so a turn waiting on it starts.
+                let deferred = live.deferred.take()?;
+                let actions = live.mapper().begin_local(
+                    &deferred.turn_id,
+                    deferred.started_ms,
+                    deferred.existing_parts,
+                );
+                return Some((actions, Some(deferred)));
             }
             if live.mapper().active_origin_id() != Some(turn_id) {
                 return None;
@@ -277,12 +325,16 @@ impl AcpMapper {
             if let Some(active) = active {
                 live.drop_turn(&active);
             }
-            Some(actions)
+            Some((actions, None))
         });
-        let Some(actions) = actions else {
+        let Some((actions, deferred)) = actions else {
             return;
         };
         self.publish(dispatcher, session, actions);
+        if let Some(deferred) = deferred {
+            self.send_prompt(provider, session, &deferred.turn_id, deferred.blocks);
+            return;
+        }
         // The rest of the answer, such as its `_meta`, still reaches clients.
         let mut rest = result.as_object().cloned().unwrap_or_default();
         rest.remove("stopReason");
@@ -315,12 +367,13 @@ impl AcpMapper {
             });
             self.with(context.session, |live| live.chat = Some(chat.to_owned()));
             self.publish(context.dispatcher, context.session, vec![started]);
-            self.start_turn(context, chat, &turn_id, message).await;
+            self.start_turn(context, chat, &turn_id, message, 0).await;
             return;
         }
         match prompt::to_acp_prompt(message) {
             Ok(blocks) => self.spawn_request(
-                context,
+                context.provider,
+                context.session,
                 "_session/steering",
                 json!({"prompt": blocks}),
                 STEER_RESULT_METHOD,
@@ -489,6 +542,7 @@ impl AcpMapper {
             let turn_id = live.mapper().active_turn_id()?.to_owned();
             let plan = elicitation::plan_form(params, &id)?;
             let request = plan.request.clone();
+            live.mapper().note_form(true);
             live.forms.insert(
                 id.clone(),
                 Form {
@@ -531,6 +585,7 @@ impl AcpMapper {
             let key = key.clone();
             let action = elicitation::action_of(response);
             if action != "accept" {
+                live.mapper().note_form(false);
                 let form = live.forms.remove(&key)?;
                 return Some(Ok((form.request_id, json!({"action": action}))));
             }
@@ -538,6 +593,7 @@ impl AcpMapper {
             merged.extend(answers.unwrap_or_default());
             let problem = match elicitation::content_from(&form.plan.fields, &merged) {
                 Folded::Content(content) => {
+                    live.mapper().note_form(false);
                     let form = live.forms.remove(&key)?;
                     return Some(Ok((
                         form.request_id,
@@ -706,8 +762,23 @@ where
         match action {
             StateAction::ChatTurnStarted(start) => {
                 let message = serde_json::to_value(&start.message).unwrap_or_default();
-                self.start_turn(&context, channel, &start.turn_id, &message)
+                self.start_turn(&context, channel, &start.turn_id, &message, 0)
                     .await;
+            }
+            StateAction::ChatTurnResume(resume) => {
+                // The turn failed when its agent stopped; send its message again
+                // to the reattached agent, keeping what the turn already shows.
+                let active = context
+                    .dispatcher
+                    .chat_state(channel)
+                    .and_then(|state| state.active_turn)
+                    .filter(|turn| turn.id == resume.turn_id);
+                if let Some(turn) = active {
+                    let message = serde_json::to_value(&turn.message).unwrap_or_default();
+                    let parts = turn.response_parts.len();
+                    self.start_turn(&context, channel, &resume.turn_id, &message, parts)
+                        .await;
+                }
             }
             StateAction::ChatTurnCancelled(cancelled) => {
                 let actions = self.with(context.session, |live| {
@@ -770,7 +841,9 @@ where
                     });
                 }),
                 HISTORY_LOADED_METHOD => self.finish_history(dispatcher, session),
-                PROMPT_RESULT_METHOD => self.prompt_result(dispatcher, session, &params),
+                PROMPT_RESULT_METHOD => {
+                    self.prompt_result(context.provider, dispatcher, session, &params);
+                }
                 STEER_RESULT_METHOD => self.steer_result(dispatcher, session, &params),
                 "session/update" => self.session_update(dispatcher, session, &params),
                 _ => {
@@ -778,7 +851,11 @@ where
                         let settled = field(&params, "requestId").clone();
                         self.with(session, |live| {
                             live.parked.retain(|_, parked| parked.request_id != settled);
+                            let before = live.forms.len();
                             live.forms.retain(|_, form| form.request_id != settled);
+                            for _ in live.forms.len()..before {
+                                live.mapper().note_form(false);
+                            }
                         });
                     }
                     pass_through(

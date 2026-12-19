@@ -732,10 +732,15 @@ where
             Some(entry) if entry.attached => return true,
             // Only a turn needs an agent; local state changes such as a draft
             // or a read mark must not start one.
+            // A steering message with no turn running starts one.
             Some(_)
                 if !matches!(
                     action,
                     StateAction::ChatTurnStarted(_) | StateAction::ChatTurnResume(_)
+                ) && !matches!(
+                    action,
+                    StateAction::ChatPendingMessageSet(pending)
+                        if pending.kind == ahp_types::state::PendingMessageKind::Steering
                 ) =>
             {
                 return true;

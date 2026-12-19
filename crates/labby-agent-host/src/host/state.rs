@@ -1227,7 +1227,15 @@ impl Core {
                 self.publish_summary(channel);
             }
             Kind::Chat => {
-                let consume = matches!(action, StateAction::ChatTurnComplete(_))
+                // A mapper ends a turn early when steering splits it while the
+                // agent's prompt still runs; that completion marks itself.
+                let steered = |meta: Option<&Map<String, Value>>| {
+                    meta.and_then(|meta| meta.get("labby"))
+                        .and_then(|labby| labby.get("steered"))
+                        .and_then(Value::as_bool)
+                        == Some(true)
+                };
+                let consume = matches!(action, StateAction::ChatTurnComplete(done) if !steered(done.meta.as_ref()))
                     || (source == Source::Client
                         && matches!(action, StateAction::ChatPendingMessageSet(_)));
                 if consume {
