@@ -559,3 +559,34 @@ async fn commands_before_initialize_are_refused() {
         ahp_types::errors::ahp_error_codes::UNSUPPORTED_PROTOCOL_VERSION
     );
 }
+
+#[tokio::test]
+async fn accepted_title_changes_reach_the_index() {
+    let (host, store, _, _) = host(Limits::default());
+    let mut alice = Client::new(&host, "alice");
+    alice.initialize("c1").await;
+    ready_session(&mut alice, "ahp-session:/s1").await;
+    alice
+        .dispatch(
+            "ahp-session:/s1",
+            1,
+            json!({"type": "session/titleChanged", "title": "Fix the build"}),
+        )
+        .await;
+    alice.wait(|m| action_of(m, "session/titleChanged")).await;
+    let stored = || {
+        store
+            .0
+            .lock()
+            .unwrap()
+            .get(&SessionId::new("s1"))
+            .and_then(|r| r.title.clone())
+    };
+    for _ in 0..100 {
+        if stored().is_some() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(stored().as_deref(), Some("Fix the build"));
+}

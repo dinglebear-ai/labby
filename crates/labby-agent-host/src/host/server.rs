@@ -348,7 +348,7 @@ where
     let mut core = inner.dispatcher.lock();
     core.send(conn, reply(&id, outcome));
     if close {
-        drop(core.remove_conn(conn));
+        core.close(conn);
     }
 }
 
@@ -605,11 +605,25 @@ async fn run_session<S, P, A, M>(
                         "adapter close on dispose"
                     );
                 }
-                if let Err(error) = inner.store.delete_session(&session).await {
+                let deleted = inner.store.delete_session(&session).await;
+                inner.dispatcher.lock().finish_dispose(&uri);
+                if let Err(error) = deleted {
                     tracing::warn!(
                         surface = "agent_host",
                         kind = error.kind(),
                         "could not remove a session from the index"
+                    );
+                }
+            }
+            Job::Persist => {
+                let record = inner.dispatcher.lock().refreshed_record(&uri);
+                if let Some(record) = record
+                    && let Err(error) = inner.store.put_session(&record).await
+                {
+                    tracing::warn!(
+                        surface = "agent_host",
+                        kind = error.kind(),
+                        "could not update the session index"
                     );
                 }
             }
@@ -723,11 +737,16 @@ where
         )
     };
     let outcome = launch(inner, &id, &owner, provider, &directories, account, resume).await;
-    inner.starting.fetch_sub(1, Ordering::SeqCst);
-    let (account_id, provider_session_id) = outcome?;
+    let (account_id, provider_session_id) = match outcome {
+        Ok(started) => started,
+        Err(message) => {
+            inner.starting.fetch_sub(1, Ordering::SeqCst);
+            return Err(message);
+        }
+    };
     let now = jiff::Timestamp::now();
     let record = SessionRecord {
-        id,
+        id: id.clone(),
         owner,
         provider,
         account: Some(account_id),
@@ -737,15 +756,24 @@ where
         created_at: created_at.unwrap_or(now),
         updated_at: now,
     };
-    inner
-        .store
-        .put_session(&record)
-        .await
-        .map_err(|error| error.to_string())?;
-    inner
-        .dispatcher
-        .lock()
-        .set_attached(uri, Some(record.clone()));
+    if let Err(error) = inner.store.put_session(&record).await {
+        // An adapter the host does not track would run until someone noticed.
+        if let Err(close) = inner.provider.close(&id).await {
+            tracing::warn!(
+                surface = "agent_host",
+                kind = close.kind(),
+                "could not stop an unrecorded adapter"
+            );
+        }
+        inner.starting.fetch_sub(1, Ordering::SeqCst);
+        return Err(error.to_string());
+    }
+    // Hand the reserved slot over to the attached count under the same lock
+    // the cap check takes, so no other start sees it free in between.
+    let mut core = inner.dispatcher.lock();
+    core.set_attached(uri, Some(record.clone()));
+    inner.starting.fetch_sub(1, Ordering::SeqCst);
+    drop(core);
     Ok(record)
 }
 

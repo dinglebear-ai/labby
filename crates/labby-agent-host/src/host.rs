@@ -48,6 +48,8 @@ enum Job {
     },
     /// The idle reaper stopped the adapter; the next turn resumes it.
     Detach,
+    /// Write the session's title and working directories to the index.
+    Persist,
 }
 
 /// What a [`Mapper`] works with: the provider runtime, a handle that

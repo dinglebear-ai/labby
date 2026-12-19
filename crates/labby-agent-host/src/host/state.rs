@@ -64,7 +64,9 @@ struct ConnEntry {
     owner: OwnerId,
     client_id: Option<String>,
     subs: HashSet<String>,
-    tx: mpsc::Sender<String>,
+    /// `None` once the host stopped sending to it; the connection's task
+    /// then ends it with the usual cleanup.
+    tx: Option<mpsc::Sender<String>>,
 }
 
 pub(super) struct SessionEntry {
@@ -122,6 +124,8 @@ pub(super) struct Core {
     clients: HashMap<ClientKey, ClientRecord>,
     conns: HashMap<ConnId, ConnEntry>,
     next_conn: ConnId,
+    /// Sessions disposed whose index row is not deleted yet; restore skips them.
+    disposing: HashSet<String>,
 }
 
 pub(super) fn now() -> String {
@@ -160,6 +164,7 @@ impl Core {
             clients: HashMap::new(),
             conns: HashMap::new(),
             next_conn: 1,
+            disposing: HashSet::new(),
         }
     }
 
@@ -174,14 +179,25 @@ impl Core {
                 owner,
                 client_id: None,
                 subs: HashSet::new(),
-                tx,
+                tx: Some(tx),
             },
         );
         id
     }
 
     pub(super) fn is_open(&self, conn: ConnId) -> bool {
-        self.conns.contains_key(&conn)
+        self.conns.get(&conn).is_some_and(|c| c.tx.is_some())
+    }
+
+    /// Stop sending to a connection and drop its subscriptions. Its task
+    /// removes it, so the active-client grace timer still runs.
+    pub(super) fn close(&mut self, conn: ConnId) {
+        let Some(entry) = self.conns.get_mut(&conn) else {
+            return;
+        };
+        entry.tx = None;
+        let subs = std::mem::take(&mut entry.subs);
+        self.drop_subscriptions(conn, &subs);
     }
 
     pub(super) fn is_ready(&self, conn: ConnId) -> bool {
@@ -207,13 +223,16 @@ impl Core {
         let Some(entry) = self.conns.get(&conn) else {
             return;
         };
-        if entry.tx.try_send(message).is_err() {
+        let Some(tx) = &entry.tx else {
+            return;
+        };
+        if tx.try_send(message).is_err() {
             tracing::warn!(
                 surface = "agent_host",
                 action = "connection.overflow",
                 "dropping an AHP client that fell too far behind"
             );
-            drop(self.remove_conn(conn));
+            self.close(conn);
         }
     }
 
@@ -683,7 +702,10 @@ impl Core {
         let mut queues = Vec::new();
         for record in records {
             let uri = dispatchable::session_uri(record.id.as_str());
-            if self.sessions.contains_key(&uri) || kind_of(&uri) != Some(Kind::Session) {
+            if self.sessions.contains_key(&uri)
+                || self.disposing.contains(&uri)
+                || kind_of(&uri) != Some(Kind::Session)
+            {
                 continue;
             }
             let dirs = record
@@ -737,6 +759,7 @@ impl Core {
             return Err(not_found(uri));
         }
         self.enqueue(uri, Job::Dispose);
+        self.disposing.insert(uri.to_owned());
         self.remove_session(uri);
         Ok(())
     }
@@ -1122,7 +1145,11 @@ impl Core {
 
     fn after_commit(&mut self, channel: &str, kind: Kind, action: &StateAction, source: Source) {
         let notify_mapper = source == Source::Client
-            || (source == Source::Host && matches!(action, StateAction::ChatTurnStarted(_)));
+            || (source == Source::Host
+                && matches!(
+                    action,
+                    StateAction::ChatTurnStarted(_) | StateAction::ChatTurnCancelled(_)
+                ));
         if notify_mapper && let Some(session) = self.session_of(channel) {
             self.enqueue(
                 &session,
@@ -1145,6 +1172,16 @@ impl Core {
                     for chat in chats {
                         self.consume_queued(&chat);
                     }
+                }
+                let indexed = matches!(
+                    action,
+                    StateAction::SessionTitleChanged(_)
+                        | StateAction::SessionWorkingDirectorySet(_)
+                        | StateAction::SessionWorkingDirectoryRemoved(_)
+                        | StateAction::SessionWorkingDirectoryReplaced(_)
+                );
+                if indexed && self.sessions[channel].record.is_some() {
+                    self.enqueue(channel, Job::Persist);
                 }
                 self.publish_summary(channel);
             }
@@ -1446,6 +1483,28 @@ impl Core {
 
     pub(super) fn attached_count(&self) -> usize {
         self.sessions.values().filter(|s| s.attached).count()
+    }
+
+    /// The disposed session's index row is gone; restore may see the id again.
+    pub(super) fn finish_dispose(&mut self, uri: &str) {
+        self.disposing.remove(uri);
+    }
+
+    /// The session's index row with its title and working directories as the
+    /// session state has them now, or `None` when it has no row yet.
+    pub(super) fn refreshed_record(&mut self, uri: &str) -> Option<SessionRecord> {
+        let entry = self.sessions.get_mut(uri)?;
+        let record = entry.record.as_mut()?;
+        record.title = (!entry.state.title.is_empty()).then(|| entry.state.title.clone());
+        record.working_directories = entry
+            .state
+            .working_directories
+            .iter()
+            .flatten()
+            .map(|dir| std::path::PathBuf::from(dir.strip_prefix("file://").unwrap_or(dir)))
+            .collect();
+        record.updated_at = jiff::Timestamp::now();
+        Some(record.clone())
     }
 
     pub(super) fn set_attached(&mut self, uri: &str, record: Option<SessionRecord>) {
