@@ -65,6 +65,11 @@ pub use process::{
     REQUEST_SETTLED_METHOD, STDERR_METHOD, STRAY_RESPONSE_METHOD,
 };
 
+/// Notification method telling clients the session's instructions went at
+/// the start of its first prompt, because the agent takes no ACP
+/// `systemPrompt`.
+pub const INSTRUCTIONS_IN_PROMPT_METHOD: &str = "_labby/instructions_in_prompt";
+
 use process::{AdapterProcess, Lease};
 
 /// Shuts an adapter down unless initialisation finished, including when the
@@ -199,6 +204,9 @@ struct SessionEntry {
     /// Set while [`ProviderRuntime::close`] runs: the session takes no more
     /// calls, but its host and adapter ids stay reserved until it is gone.
     closing: bool,
+    /// Instructions for the start of the first prompt, for an agent that
+    /// takes no `systemPrompt`.
+    instructions: Option<String>,
 }
 
 /// Removes every route of a host session that start never published. The
@@ -655,9 +663,14 @@ impl ProviderRuntime for AcpProviderRuntime {
             session_id: &request.session_id,
             armed: true,
         };
-        let http_mcp = process.advertises("/mcpCapabilities/http");
-        let opened = match session_params(&request, &session_env, http_mcp) {
-            Ok(params) => self.open(&process, &request, params).await,
+        let mut instructions = None;
+        let opened = match session_params(&request, &session_env, |pointer| {
+            process.advertises(pointer)
+        }) {
+            Ok((params, pending)) => {
+                instructions = pending;
+                self.open(&process, &request, params).await
+            }
             Err(error) => Err(error),
         };
         let (provider_session_id, result) = match opened {
@@ -678,6 +691,7 @@ impl ProviderRuntime for AcpProviderRuntime {
                     process: Arc::clone(&process),
                     provider_session_id: provider_session_id.clone(),
                     closing: false,
+                    instructions,
                 };
                 sessions.insert(request.session_id.clone(), entry);
                 unpublished.publish();
@@ -698,16 +712,44 @@ impl ProviderRuntime for AcpProviderRuntime {
 
     async fn request(&self, session_id: &SessionId, method: &str, params: Value) -> Result<Value> {
         let (process, provider_session_id) = self.entry(session_id)?;
+        let mut params = params;
+        let mut instructions = None;
         if method == "session/prompt" {
             check_prompt_content(&process, &params)?;
+            instructions = lock(&self.sessions)
+                .get_mut(session_id)
+                .and_then(|entry| entry.instructions.take());
+            if let Some(text) = &instructions
+                && let Some(prompt) = params.get_mut("prompt").and_then(Value::as_array_mut)
+            {
+                prompt.insert(0, json!({ "type": "text", "text": text }));
+            }
         }
-        process
+        let answer = process
             .request(
                 method,
                 rpc::with_session_id(params, &provider_session_id),
                 None,
             )
-            .await
+            .await;
+        if let Some(text) = instructions {
+            if answer.is_err() {
+                // Not delivered: the next prompt carries them.
+                if let Some(entry) = lock(&self.sessions).get_mut(session_id) {
+                    entry.instructions.get_or_insert(text);
+                }
+            } else {
+                let notice = ProviderEvent::Notification {
+                    session_id: session_id.clone(),
+                    method: INSTRUCTIONS_IN_PROMPT_METHOD.to_owned(),
+                    params: json!({ "chars": text.chars().count() }),
+                };
+                if self.events.send(notice).await.is_err() {
+                    tracing::debug!("provider event sink closed");
+                }
+            }
+        }
+        answer
     }
 
     async fn notify(&self, session_id: &SessionId, method: &str, params: Value) -> Result<()> {
@@ -843,21 +885,25 @@ fn check_prompt_content(process: &AdapterProcess, params: &Value) -> Result<()> 
     Ok(())
 }
 
-/// `session/new`, `session/load` and `session/resume` params without the id.
+/// `session/new`, `session/load` and `session/resume` params without the id,
+/// and the instructions to put at the start of the first prompt when the
+/// agent takes no `systemPrompt`. `advertises` reads the agent's capabilities.
 ///
 /// Labby's MCP endpoints are Streamable HTTP, so they go only to an adapter
-/// that advertised `mcpCapabilities.http`, as ACP requires.
+/// that advertised `mcpCapabilities.http`, as ACP requires. A client's own
+/// servers and system prompt must suit the agent, or the start fails with the
+/// reason.
 fn session_params(
     request: &StartSession,
     session_env: &BTreeMap<String, String>,
-    http_mcp: bool,
-) -> Result<Map<String, Value>> {
+    advertises: impl Fn(&str) -> bool,
+) -> Result<(Map<String, Value>, Option<String>)> {
     let mut params = Map::new();
     params.insert(
         "cwd".to_owned(),
         Value::String(request.cwd.to_string_lossy().into_owned()),
     );
-    let servers: Vec<McpServer> = if http_mcp {
+    let servers: Vec<McpServer> = if advertises("/mcpCapabilities/http") {
         request.mcp_servers.iter().map(mcp_server).collect()
     } else {
         if !request.mcp_servers.is_empty() {
@@ -868,12 +914,90 @@ fn session_params(
         }
         Vec::new()
     };
-    params.insert("mcpServers".to_owned(), serde_json::to_value(servers)?);
+    let mut servers = serde_json::to_value(servers)?;
+    if let Some(list) = servers.as_array_mut() {
+        for server in &request.extras.mcp_servers {
+            check_client_mcp_server(request.provider, server, &advertises)?;
+            list.push(server.clone());
+        }
+    }
+    params.insert("mcpServers".to_owned(), servers);
     if !session_env.is_empty() {
         let meta = json!({ "claudeCode": { "options": { "env": session_env } } });
         params.insert("_meta".to_owned(), meta);
     }
-    Ok(params)
+    let mut instructions = None;
+    if let Some(prompt) = &request.extras.system_prompt {
+        let mode = prompt
+            .get("mode")
+            .and_then(Value::as_str)
+            .unwrap_or("append");
+        if advertises("/sessionCapabilities/systemPrompt")
+            && (mode == "append"
+                || advertises(&format!("/sessionCapabilities/systemPrompt/mode/{mode}")))
+        {
+            params.insert("systemPrompt".to_owned(), prompt.clone());
+        } else if mode != "append" {
+            return Err(AgentHostError::InvalidRequest(format!(
+                "the {} agent does not take a {mode} system prompt",
+                request.provider.as_str()
+            )));
+        } else if request.resume.is_none() {
+            // A resumed session's first prompt already carried them.
+            instructions = Some(prompt_text(prompt)?);
+        }
+    }
+    Ok((params, instructions))
+}
+
+/// ACP: stdio servers are always allowed; HTTP and SSE only when the agent
+/// advertises them.
+fn check_client_mcp_server(
+    provider: ProviderKind,
+    server: &Value,
+    advertises: impl Fn(&str) -> bool,
+) -> Result<()> {
+    let name = server
+        .get("name")
+        .and_then(Value::as_str)
+        .ok_or_else(|| AgentHostError::InvalidRequest("an MCP server has no name".into()))?;
+    let kind = server.get("type").and_then(Value::as_str);
+    let allowed = match kind {
+        None | Some("stdio") => server.get("command").is_some_and(Value::is_string),
+        Some(transport @ ("http" | "sse")) => {
+            server.get("url").is_some_and(Value::is_string)
+                && advertises(&format!("/mcpCapabilities/{transport}"))
+        }
+        Some(_) => false,
+    };
+    if allowed {
+        return Ok(());
+    }
+    Err(AgentHostError::InvalidRequest(format!(
+        "the {} agent cannot use MCP server {name:?} ({} transport, or its command or url is missing)",
+        provider.as_str(),
+        kind.unwrap_or("stdio")
+    )))
+}
+
+/// The text of an ACP `systemPrompt`'s blocks, joined by blank lines.
+fn prompt_text(prompt: &Value) -> Result<String> {
+    let blocks = prompt
+        .get("content")
+        .and_then(Value::as_array)
+        .filter(|blocks| !blocks.is_empty())
+        .ok_or_else(|| AgentHostError::InvalidRequest("systemPrompt has no content".into()))?;
+    let text: Option<Vec<&str>> = blocks
+        .iter()
+        .map(|block| {
+            (block.get("type").and_then(Value::as_str) == Some("text"))
+                .then(|| block.get("text").and_then(Value::as_str))
+                .flatten()
+        })
+        .collect();
+    text.map(|parts| parts.join("\n\n")).ok_or_else(|| {
+        AgentHostError::InvalidRequest("systemPrompt content must be text blocks".into())
+    })
 }
 
 fn mcp_server(endpoint: &McpEndpoint) -> McpServer {

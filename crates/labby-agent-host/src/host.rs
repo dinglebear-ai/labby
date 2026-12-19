@@ -39,8 +39,13 @@ use crate::{AccountId, ProviderEvent, ProviderRuntime, SessionId};
 /// Work for one session, run in order on that session's queue.
 #[derive(Debug)]
 enum Job {
-    /// Start the adapter for a new session.
-    Create { account: Option<AccountId> },
+    /// Start the adapter for a new session: resume `resume`, the agent's own
+    /// session id, when given, then apply the client's starting `config`.
+    Create {
+        account: Option<AccountId>,
+        resume: Option<String>,
+        config: serde_json::Map<String, serde_json::Value>,
+    },
     /// Stop the adapter and forget the session. `attached` says whether it
     /// held a running slot, which stays taken until the adapter has stopped.
     Dispose { attached: bool },

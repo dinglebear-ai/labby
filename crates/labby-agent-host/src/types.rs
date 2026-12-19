@@ -177,6 +177,32 @@ pub struct StartSession {
     pub mcp_servers: Vec<McpEndpoint>,
     /// Adapter session id to resume instead of creating a new one.
     pub resume: Option<String>,
+    /// What the client added to the session.
+    pub extras: SessionExtras,
+}
+
+/// What a client adds to an agent's ACP session at `createSession`, under
+/// `_meta.acp`: kept in memory and sent on every start and resume of the
+/// session, never written to the session index, since a server's headers or
+/// environment can hold secrets.
+#[derive(Clone, Default, PartialEq)]
+pub struct SessionExtras {
+    /// ACP `McpServer` objects, sent beside the host's own.
+    pub mcp_servers: Vec<Value>,
+    /// ACP `systemPrompt`. An agent that does not advertise
+    /// `sessionCapabilities.systemPrompt` gets an `append` prompt's text at
+    /// the start of the session's first prompt instead.
+    pub system_prompt: Option<Value>,
+}
+
+// Server headers and environment can hold secrets: show only the shape.
+impl fmt::Debug for SessionExtras {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SessionExtras")
+            .field("mcp_servers", &self.mcp_servers.len())
+            .field("system_prompt", &self.system_prompt.is_some())
+            .finish()
+    }
 }
 
 /// The adapter's answer to a start or resume.

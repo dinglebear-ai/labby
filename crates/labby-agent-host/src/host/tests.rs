@@ -62,6 +62,14 @@ impl ProviderRuntime for Provider {
             request.resume,
             request.account.account_id
         ));
+        if request.extras != crate::SessionExtras::default() {
+            self.0.lock().unwrap().push(format!(
+                "extras {} {} servers, prompt {}",
+                request.session_id,
+                request.extras.mcp_servers.len(),
+                request.extras.system_prompt.is_some()
+            ));
+        }
         Ok(StartedSession {
             provider_session_id: format!("acp-{}", request.session_id),
             result: Value::Null,
@@ -723,4 +731,65 @@ async fn a_stored_id_of_another_owner_cannot_be_taken() {
         store.0.lock().unwrap()[&SessionId::new("taken")].owner,
         OwnerId::new("bob")
     );
+}
+
+#[tokio::test]
+async fn create_session_resumes_adds_servers_and_reports_unknown_settings() {
+    let (host, _, provider, _) = host(Limits::default());
+    let mut alice = Client::new(&host, "alice");
+    alice.initialize("c1").await;
+    let created = alice
+        .call(
+            "createSession",
+            json!({
+                "channel": "ahp-session:/s2",
+                "provider": "claude",
+                "workingDirectories": ["file:///tmp/work"],
+                "config": {"effort": "high"},
+                "_meta": {"acp": {
+                    "sessionId": "old-9",
+                    "mcpServers": [{"name": "browser", "command": "agent-browser", "args": [], "env": []}],
+                    "systemPrompt": {"mode": "append", "content": [{"type": "text", "text": "Keep evidence."}]},
+                }},
+            }),
+        )
+        .await;
+    assert!(created.get("error").is_none(), "{created}");
+    // This agent offers no settings, so the starting value reaches clients
+    // as a refusal instead of being dropped. Poll, since it may land before
+    // or after the subscription.
+    let mut state = Value::Null;
+    for _ in 0..50 {
+        let snapshot = alice
+            .call("subscribe", json!({"channel": "ahp-session:/s2"}))
+            .await;
+        state = snapshot["result"]["snapshot"]["state"].clone();
+        if state["_meta"]["acp"]["configId"] == "effort" {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(state["_meta"]["acp"]["method"], "createSession", "{state}");
+    assert_eq!(state["_meta"]["acp"]["configId"], "effort", "{state}");
+    assert_eq!(
+        provider.calls()[..2],
+        [
+            "start s2 /tmp/work Some(\"old-9\") default".to_owned(),
+            "extras s2 1 servers, prompt true".to_owned(),
+        ]
+    );
+
+    for bad in [
+        json!({"sessionId": 5}),
+        json!({"mcpServers": {"name": "x"}}),
+        json!({"systemPrompt": "text"}),
+    ] {
+        let refused = alice
+            .call(
+                "createSession",
+                json!({"channel": "ahp-session:/s3", "provider": "claude", "workingDirectories": ["file:///tmp/work"], "_meta": {"acp": bad}}),
+            )
+            .await;
+        assert_eq!(refused["error"]["code"], -32602, "{refused}");
+    }
 }

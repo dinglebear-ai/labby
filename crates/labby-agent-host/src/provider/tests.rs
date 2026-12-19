@@ -38,6 +38,7 @@ fn start_request(session: &str, provider: ProviderKind, account: AccountLaunch) 
             bearer: SecretValue::new("not-a-real-token"),
         }],
         resume: None,
+        extras: crate::SessionExtras::default(),
     }
 }
 
@@ -66,9 +67,10 @@ fn claude_login_goes_per_session_and_codex_env_per_process() {
     let params = session_params(
         &start_request("h", ProviderKind::Claude, claude),
         &session_env,
-        true,
+        |_| true,
     )
-    .unwrap();
+    .unwrap()
+    .0;
     assert_eq!(
         params["_meta"]["claudeCode"]["options"]["env"]["CLAUDE_CODE_OAUTH_TOKEN"],
         "tok-a"
@@ -87,10 +89,86 @@ fn claude_login_goes_per_session_and_codex_env_per_process() {
     let params = session_params(
         &start_request("h", ProviderKind::Codex, codex),
         &session_env,
-        true,
+        |_| true,
     )
-    .unwrap();
+    .unwrap()
+    .0;
     assert!(params.get("_meta").is_none());
+}
+
+fn with_extras(extras: crate::SessionExtras) -> StartSession {
+    let mut request = start_request("h", ProviderKind::Codex, launch("x1", &[]));
+    request.extras = extras;
+    request
+}
+
+#[test]
+fn a_clients_mcp_servers_follow_the_agents_capabilities() {
+    let stdio = json!({"name": "browser", "command": "agent-browser", "args": ["mcp"], "env": []});
+    let http =
+        json!({"name": "gateway", "type": "http", "url": "http://127.0.0.1:1/mcp", "headers": []});
+    let request = with_extras(crate::SessionExtras {
+        mcp_servers: vec![stdio.clone(), http.clone()],
+        system_prompt: None,
+    });
+    let (params, _) = session_params(&request, &BTreeMap::new(), |_| true).unwrap();
+    assert_eq!(params["mcpServers"][0]["name"], "labby-session");
+    assert_eq!(params["mcpServers"][1], stdio);
+    assert_eq!(params["mcpServers"][2], http);
+
+    // An agent without HTTP MCP refuses the HTTP server, by name.
+    let refused = session_params(&request, &BTreeMap::new(), |_| false).unwrap_err();
+    assert!(refused.to_string().contains("\"gateway\""), "{refused}");
+    let nameless = with_extras(crate::SessionExtras {
+        mcp_servers: vec![json!({"command": "x"})],
+        system_prompt: None,
+    });
+    assert!(session_params(&nameless, &BTreeMap::new(), |_| true).is_err());
+}
+
+#[test]
+fn a_system_prompt_goes_to_the_agent_or_into_the_first_prompt() {
+    let prompt = json!({"mode": "append", "content": [{"type": "text", "text": "Use the lanes."}, {"type": "text", "text": "Keep evidence."}]});
+    let request = with_extras(crate::SessionExtras {
+        mcp_servers: Vec::new(),
+        system_prompt: Some(prompt.clone()),
+    });
+    let (params, pending) = session_params(&request, &BTreeMap::new(), |pointer| {
+        pointer == "/sessionCapabilities/systemPrompt"
+    })
+    .unwrap();
+    assert_eq!(params["systemPrompt"], prompt);
+    assert_eq!(pending, None);
+
+    let (params, pending) = session_params(&request, &BTreeMap::new(), |_| false).unwrap();
+    assert!(params.get("systemPrompt").is_none());
+    assert_eq!(pending.as_deref(), Some("Use the lanes.\n\nKeep evidence."));
+
+    // A resumed session already had them in its first prompt.
+    let mut resumed = request.clone();
+    resumed.resume = Some("old-1".into());
+    assert_eq!(
+        session_params(&resumed, &BTreeMap::new(), |_| false)
+            .unwrap()
+            .1,
+        None
+    );
+
+    // Override needs the agent's own support.
+    let mut replace = request;
+    replace.extras.system_prompt =
+        Some(json!({"mode": "override", "content": [{"type": "text", "text": "x"}]}));
+    assert!(
+        session_params(&replace, &BTreeMap::new(), |pointer| pointer
+            == "/sessionCapabilities/systemPrompt")
+        .is_err()
+    );
+    assert!(
+        session_params(&replace, &BTreeMap::new(), |_| true)
+            .unwrap()
+            .0
+            .contains_key("systemPrompt")
+    );
 }
 
 #[test]
@@ -173,6 +251,7 @@ while IFS= read -r line; do
       ok "$id" '{}' ;;
     session/prompt)
       sid=$(sid_of "$line"); turn=$id
+      case "$line" in *'Use the lanes.'*) printf '{"jsonrpc":"2.0","method":"_test/saw_instructions","params":{"sessionId":"%s"}}\n' "$sid" ;; esac
       printf '{"jsonrpc":"2.0","id":901,"method":"elicitation/create","params":{"sessionId":"%s","mode":"form","message":"Which branch?","requestedSchema":{"type":"object","properties":{}}}}\n' "$sid"
       while IFS= read -r inner; do
         iid=$(id_of "$inner"); im=$(method_of "$inner")
@@ -395,6 +474,53 @@ async fn cancel_settles_open_questions_as_acp_requires() {
     assert_eq!(prompt.await.unwrap().unwrap()["stopReason"], "cancelled");
     let late = h.runtime.respond(&session, request_id, Ok(json!({}))).await;
     assert!(matches!(late, Err(AgentHostError::NotFound(_))));
+    h.runtime.shutdown().await;
+}
+
+/// Run one prompt to its end, answering the adapter's question; whether the
+/// adapter saw the session's instructions in it.
+#[cfg(unix)]
+async fn prompt_saw_instructions(h: &mut Harness, session: &str) -> bool {
+    let prompt = spawn_prompt(&h.runtime, session);
+    let mut saw = false;
+    let request_id = loop {
+        match wait_for(&mut h.events, |_| true).await {
+            event if is_notification(&event, "_test/saw_instructions") => saw = true,
+            ProviderEvent::Request { request_id, .. } => break request_id,
+            _ => {}
+        }
+    };
+    let answer = json!({ "action": "accept", "content": {} });
+    h.runtime
+        .respond(&SessionId::new(session), request_id, Ok(answer))
+        .await
+        .unwrap();
+    prompt.await.unwrap().unwrap();
+    saw
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn instructions_lead_the_first_prompt_when_the_agent_takes_no_system_prompt() {
+    let mut h = harness();
+    let mut request = start_request("h1", ProviderKind::Codex, launch("x1", &[]));
+    request.extras.system_prompt = Some(json!({
+        "mode": "append",
+        "content": [{ "type": "text", "text": "Use the lanes." }],
+    }));
+    h.runtime.start(request).await.unwrap();
+    assert!(prompt_saw_instructions(&mut h, "h1").await);
+    let notice = wait_for(&mut h.events, |event| {
+        is_notification(event, INSTRUCTIONS_IN_PROMPT_METHOD)
+    })
+    .await;
+    assert!(
+        matches!(notice, ProviderEvent::Notification { session_id, .. } if session_id.as_str() == "h1")
+    );
+    assert!(
+        !prompt_saw_instructions(&mut h, "h1").await,
+        "only the first prompt carries them"
+    );
     h.runtime.shutdown().await;
 }
 

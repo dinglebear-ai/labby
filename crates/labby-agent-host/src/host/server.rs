@@ -20,8 +20,8 @@ use super::owners::{Limits, StormBreaker};
 use super::state::{ConnId, Core, RpcError, rpc_error};
 use super::{Job, MapContext, Mapper};
 use crate::{
-    AccountId, AccountResolver, OwnerId, ProviderEvent, ProviderKind, ProviderRuntime, SessionId,
-    SessionRecord, SessionStore, StartSession,
+    AccountId, AccountResolver, OwnerId, ProviderEvent, ProviderKind, ProviderRuntime,
+    SessionExtras, SessionId, SessionRecord, SessionStore, StartSession,
 };
 
 /// One client's socket, as the host sees it: send each text frame the client
@@ -529,12 +529,13 @@ where
             Some(serde_json::to_value(client).unwrap_or_default())
         }
     };
-    let account = p
-        .config
+    let mut config = p.config.clone().unwrap_or_default();
+    let account = config
+        .remove(crate::accounts::ACCOUNT_CONFIG_KEY)
         .as_ref()
-        .and_then(|config| config.get("account"))
         .and_then(Value::as_str)
         .map(AccountId::new);
+    let (resume, extras) = client_acp(p.meta.as_ref())?;
     inner
         .storm
         .admit(&inner.limits)
@@ -545,10 +546,114 @@ where
         provider,
         directories,
         active_client,
-        Job::Create { account },
+        extras,
+        Job::Create {
+            account,
+            resume,
+            config,
+        },
     )?;
     tokio::spawn(run_session(Arc::downgrade(inner), p.channel, jobs));
     Ok(())
+}
+
+/// What a client asks of the agent's ACP session under `createSession`'s
+/// `_meta.acp`: `sessionId` resumes that session instead of starting one, and
+/// `mcpServers` and `systemPrompt` go to the agent as ACP defines them.
+fn client_acp(
+    meta: Option<&serde_json::Map<String, Value>>,
+) -> Result<(Option<String>, SessionExtras), RpcError> {
+    let invalid = |message: &str| rpc_error(rpc_codes::INVALID_PARAMS, message);
+    let Some(acp) = meta.and_then(|meta| meta.get("acp")) else {
+        return Ok((None, SessionExtras::default()));
+    };
+    let acp = acp
+        .as_object()
+        .ok_or_else(|| invalid("_meta.acp must be an object"))?;
+    let resume = match acp.get("sessionId") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(id)) if !id.is_empty() => Some(id.clone()),
+        Some(_) => return Err(invalid("_meta.acp.sessionId must be a non-empty string")),
+    };
+    let mcp_servers = match acp.get("mcpServers") {
+        None | Some(Value::Null) => Vec::new(),
+        Some(Value::Array(servers)) if servers.iter().all(Value::is_object) => servers.clone(),
+        Some(_) => {
+            return Err(invalid(
+                "_meta.acp.mcpServers must be a list of ACP MCP servers",
+            ));
+        }
+    };
+    let system_prompt = match acp.get("systemPrompt") {
+        None | Some(Value::Null) => None,
+        Some(prompt @ Value::Object(_)) => Some(prompt.clone()),
+        Some(_) => {
+            return Err(invalid(
+                "_meta.acp.systemPrompt must be an ACP systemPrompt object",
+            ));
+        }
+    };
+    Ok((
+        resume,
+        SessionExtras {
+            mcp_servers,
+            system_prompt,
+        },
+    ))
+}
+
+/// Apply a client's starting config once the agent's session is ready: each
+/// value becomes a server `session/configChanged` and goes to the agent the
+/// way a client's change does. A key the session config does not have
+/// reaches clients under `_meta.acp`, never silently dropped.
+async fn apply_start_config<S, P, A, M>(
+    inner: &Arc<Inner<S, P, A, M>>,
+    uri: &str,
+    session: &SessionId,
+    config: serde_json::Map<String, Value>,
+) where
+    S: SessionStore + 'static,
+    P: ProviderRuntime + 'static,
+    A: AccountResolver + 'static,
+    M: Mapper<P>,
+{
+    let current = inner
+        .dispatcher
+        .lock()
+        .session_state(uri)
+        .and_then(|state| state.config)
+        .and_then(|config| serde_json::to_value(config).ok())
+        .unwrap_or(Value::Null);
+    let mut change = serde_json::Map::new();
+    for (key, value) in config {
+        if current
+            .pointer(&format!("/schema/properties/{key}"))
+            .is_none()
+        {
+            crate::map::pass_through(
+                &inner.dispatcher,
+                session,
+                json!({"method": "createSession", "configId": key, "error": "the agent has no such setting"}),
+            );
+        } else if current.pointer(&format!("/values/{key}")) != Some(&value) {
+            change.insert(key, value);
+        }
+    }
+    if change.is_empty() {
+        return;
+    }
+    let Ok(action) = serde_json::from_value::<StateAction>(
+        json!({"type": "session/configChanged", "config": change}),
+    ) else {
+        return;
+    };
+    drop(inner.dispatcher.lock().dispatch_server(uri, action.clone()));
+    let context = MapContext {
+        provider: &inner.provider,
+        dispatcher: &inner.dispatcher,
+        session,
+    };
+    inner.mapper.client_action(context, uri, &action).await;
 }
 
 /// Refuse a new session whose id the index already holds, whatever its
@@ -634,9 +739,17 @@ async fn run_session<S, P, A, M>(
             return;
         };
         match job {
-            Job::Create { account } => {
-                let outcome = attach(&inner, &uri, account, None).await;
+            Job::Create {
+                account,
+                resume,
+                config,
+            } => {
+                let outcome = attach(&inner, &uri, account, resume).await;
+                let ready = outcome.is_ok();
                 inner.dispatcher.lock().finish_create(&uri, outcome);
+                if ready && !config.is_empty() {
+                    apply_start_config(&inner, &uri, &session, config).await;
+                }
             }
             Job::Dispose { attached } => {
                 inner.mapper.session_disposed(&session);
@@ -790,7 +903,7 @@ where
     A: AccountResolver + 'static,
     M: Mapper<P>,
 {
-    let (id, owner, provider, directories, title, created_at, exits) = {
+    let (id, owner, provider, directories, title, created_at, exits, extras) = {
         let core = inner.dispatcher.lock();
         let entry = core.sessions.get(uri).ok_or("the session was removed")?;
         let exits = entry.exits;
@@ -822,9 +935,20 @@ where
             (!entry.state.title.is_empty()).then(|| entry.state.title.clone()),
             created_at,
             exits,
+            entry.extras.clone(),
         )
     };
-    let outcome = launch(inner, &id, &owner, provider, &directories, account, resume).await;
+    let outcome = launch(
+        inner,
+        &id,
+        &owner,
+        provider,
+        &directories,
+        account,
+        resume,
+        extras,
+    )
+    .await;
     let (account_id, started) = match outcome {
         Ok(started) => started,
         Err(message) => {
@@ -896,6 +1020,7 @@ async fn launch<S, P, A, M>(
     directories: &[PathBuf],
     account: Option<AccountId>,
     resume: Option<String>,
+    extras: SessionExtras,
 ) -> Result<(AccountId, crate::StartedSession), String>
 where
     S: SessionStore + 'static,
@@ -923,6 +1048,7 @@ where
             cwd,
             mcp_servers: Vec::new(),
             resume,
+            extras,
         })
         .await
         .map_err(|error| error.to_string())?;
