@@ -7,7 +7,7 @@ import { Button } from '@/components/ui/button'
 import { getBrowserSessionContextIdentity, useBrowserSession } from '@/lib/auth/session'
 import { getBrowserSessionEpoch, subscribeToBrowserSession } from '@/lib/auth/session-store'
 import { phoenixApi, phoenixSupports, type PhoenixAttachment, type PhoenixEvent, type PhoenixMessage, type PhoenixModel, type PhoenixSession, type PhoenixSessionSummary, type PhoenixStatus } from '@/lib/api/phoenix-client'
-import { resolvePhoenixBackend, type PhoenixAgentHost, type PhoenixBackend } from '@/lib/api/phoenix-agent-host'
+import { phoenixAgentHost, resolvePhoenixBackend, type PhoenixAgentHost, type PhoenixBackend } from '@/lib/api/phoenix-agent-host'
 import type { PhoenixPendingApproval, PhoenixPendingInput } from '@/lib/api/phoenix-agent-host-projection'
 import { Textarea } from '@/components/ui/textarea'
 import { PhoenixRuntimeSummary, phoenixContextWindow, phoenixTotalTokens } from './phoenix-event-timeline'
@@ -124,7 +124,7 @@ export function PhoenixAvailability() {
     if (!open || session.status !== 'authenticated') return
     const controller = new AbortController()
     setError(undefined)
-    void resolvePhoenixBackend(controller.signal).then(async (chosen) => {
+    void resolvePhoenixBackend(controller.signal, phoenixAgentHost(String(identity ?? ''))).then(async (chosen) => {
       if (controller.signal.aborted) return
       const nextStatus = chosen.status
       setBackend({ api: chosen.api, host: chosen.host })

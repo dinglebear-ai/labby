@@ -135,3 +135,17 @@ test('Phoenix starts a session, then steers and stops it, through AHP actions', 
   await phoenix.close(started.session_id)
   assert.equal(host.requests.at(-1)?.method, 'disposeSession')
 })
+
+test('a message over the agent host limit is refused before it is sent', async () => {
+  const { userMessage } = await import('./phoenix-agent-host.ts')
+  const big = 'data:image/png;base64,' + 'A'.repeat(4 << 20)
+  assert.throws(() => userMessage('look', [{ type: 'image', url: big, name: 'huge.png' }]), /4 MiB/)
+  assert.equal(userMessage('hi', []).text, 'hi')
+})
+
+test('another signed-in identity gets its own agent host connection', async () => {
+  const { phoenixAgentHost } = await import('./phoenix-agent-host.ts')
+  const first = phoenixAgentHost('operator-a')
+  assert.equal(phoenixAgentHost('operator-a'), first)
+  assert.notEqual(phoenixAgentHost('operator-b'), first)
+})

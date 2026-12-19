@@ -52,9 +52,19 @@ export function agentHostAttachments(attachments: PhoenixAttachment[]) {
   })
 }
 
-function userMessage(text: string, attachments: PhoenixAttachment[]) {
+/** `/v1/agent-host` refuses WebSocket messages over 4 MiB. */
+export const AGENT_HOST_MESSAGE_LIMIT = 4 << 20
+// Room for the JSON-RPC envelope around the message.
+const ENVELOPE_ALLOWANCE = 16 << 10
+
+export function userMessage(text: string, attachments: PhoenixAttachment[]) {
   const items = agentHostAttachments(attachments)
-  return { text, origin: { kind: 'user' }, ...(items.length ? { attachments: items } : {}) }
+  const message = { text, origin: { kind: 'user' }, ...(items.length ? { attachments: items } : {}) }
+  const size = new TextEncoder().encode(JSON.stringify(message)).length
+  if (size + ENVELOPE_ALLOWANCE > AGENT_HOST_MESSAGE_LIMIT) {
+    throw new Error('This message and its attachments are over the agent host limit of 4 MiB. Remove or shrink an attachment and send it again.')
+  }
+  return message
 }
 
 export class PhoenixAgentHost {
@@ -98,7 +108,7 @@ export class PhoenixAgentHost {
     for (const snapshot of result.snapshots ?? []) this.applySnapshot(snapshot)
     this.subscribed.add(ROOT)
     this.client = client
-    for (const uri of channels.slice(1)) await this.subscribe(uri).catch(() => undefined)
+    for (const uri of channels.slice(1)) await this.subscribeOn(client, uri).catch(() => undefined)
     return client
   }
 
@@ -133,9 +143,14 @@ export class PhoenixAgentHost {
     }
   }
 
+  // Always through connection(): a dropped socket is replaced, and its
+  // channels subscribed again, before a cached subscription is trusted.
   private async subscribe(uri: string) {
-    if (this.subscribed.has(uri)) return
     const client = await this.connection()
+    if (!this.subscribed.has(uri)) await this.subscribeOn(client, uri)
+  }
+
+  private async subscribeOn(client: AgentHostClient, uri: string) {
     const { result, subscription } = await client.subscribe(uri)
     this.subscribed.add(uri)
     if (result.snapshot) this.applySnapshot(result.snapshot)
@@ -229,6 +244,12 @@ export class PhoenixAgentHost {
     const client = await this.connection()
     const sessionId = `ahp-session:/${uuid()}`
     await client.request('createSession', { channel: sessionId, ...(model ? { provider: model } : {}) })
+    await this.subscribe(sessionId)
+    await this.waitFor(() => {
+      const state = this.mirror.getSession(sessionId)
+      if (String(state?.lifecycle) === 'failed') throw new Error(state?.creationError?.message ?? 'The agent host could not start the session')
+      return String(state?.lifecycle) === 'ready' ? true : undefined
+    })
     const chat = await this.chatOf(sessionId)
     return this.session(sessionId, chat)
   }
@@ -246,7 +267,10 @@ export class PhoenixAgentHost {
     await this.waitFor(() => {
       const reason = this.rejected.get(turnId)
       if (reason) { this.rejected.delete(turnId); throw new Error(`The agent host refused the turn: ${reason}`) }
-      return this.chats.get(chat)?.turns.some((turn) => turn.id === turnId) ? true : undefined
+      // Steering completes the turn and starts a successor that carries on,
+      // so the send ends only once no turn is running.
+      const state = this.chats.get(chat)
+      return state && !state.activeTurn && state.turns.some((turn) => turn.id === turnId) ? true : undefined
     })
     const view = this.view(chat)
     if (view.error) throw new Error(view.error)
@@ -317,6 +341,12 @@ export class PhoenixAgentHost {
     const client = this.client
     this.client = undefined
     this.subscribed.clear()
+    this.chats.clear()
+    this.rejected.clear()
+    this.mirror = new AhpStateMirror()
+    this.failure = new Error('Phoenix closed its agent host connection')
+    this.changed()
+    this.failure = undefined
     await client?.shutdown().catch(() => undefined)
   }
 }
@@ -324,12 +354,19 @@ export class PhoenixAgentHost {
 /** What Phoenix's panel calls; both the agent host and the Codex App Server answer it. */
 export type PhoenixBackend = typeof phoenixApi
 
-let shared: PhoenixAgentHost | undefined
+let shared: { identity: string; host: PhoenixAgentHost } | undefined
 
-/** The page's one agent host connection. */
-export function phoenixAgentHost(): PhoenixAgentHost {
-  shared ??= new PhoenixAgentHost()
-  return shared
+/**
+ * The page's agent host connection for the signed-in identity. Another
+ * identity gets a new connection, and the old one is closed with its state.
+ */
+export function phoenixAgentHost(identity = ''): PhoenixAgentHost {
+  if (shared && shared.identity !== identity) {
+    void shared.host.shutdown()
+    shared = undefined
+  }
+  shared ??= { identity, host: new PhoenixAgentHost() }
+  return shared.host
 }
 
 const AGENT_HOST_WAIT_MS = 4_000
