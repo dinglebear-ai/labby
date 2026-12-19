@@ -145,7 +145,7 @@ fn ok(reply: &Value) -> &Value {
 
 #[tokio::test]
 async fn message_tool_requires_exact_session_proof() {
-    let temp = tempfile::tempdir().unwrap();
+    let temp = crate::dispatch::codemode_notices::test_root();
     let token = "synthetic-message-token";
     let router = fixture(temp.path(), token, true);
     for keys in [&[][..], &["not hex"][..], &[FIRST_KEY, SECOND_KEY][..]] {
@@ -215,7 +215,7 @@ async fn message_tool_requires_exact_session_proof() {
 
 #[tokio::test]
 async fn verified_static_rotation_changes_the_owner_and_binding() {
-    let temp = tempfile::tempdir().unwrap();
+    let temp = crate::dispatch::codemode_notices::test_root();
     let first = fixture(temp.path(), "fixture-old", true);
     let old = call(
         &first,
@@ -283,7 +283,7 @@ async fn local_message_bridge_requires_authenticated_installation() {
         (status, serde_json::from_slice(&bytes).ok())
     }
 
-    let temp = tempfile::tempdir().unwrap();
+    let temp = crate::dispatch::codemode_notices::test_root();
     let token = "synthetic-proof-bearer";
     let key = MessageKey::from_test_bytes([8; 32]);
     let installation = "1".repeat(64);
@@ -362,7 +362,7 @@ async fn verified_oauth_owner_requires_current_consent_and_binds_client() {
         state::AuthState,
         types::{RefreshTokenRow, RegisteredClient},
     };
-    let temp = tempfile::tempdir().unwrap();
+    let temp = crate::dispatch::codemode_notices::test_root();
     let issuer = "https://lab.example.com";
     let resource = "https://lab.example.com/mcp";
     let now = crate::dispatch::codemode_notices::now_ms() / 1_000;

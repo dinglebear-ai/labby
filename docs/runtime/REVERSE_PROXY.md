@@ -1,7 +1,7 @@
 ---
 title: "Reverse Proxy Deployment"
 created: "2026-07-30"
-updated: "2026-09-16"
+updated: "2026-12-18"
 ---
 
 # Reverse Proxy Deployment
@@ -28,6 +28,8 @@ front of that listener and configure public MCP routes in Labby.
 - Disable compression on MCP paths.
 - Use read/write/idle timeouts suitable for long-lived Streamable HTTP and SSE.
 - Forward `/.well-known/oauth-protected-resource/<route>` to Labby.
+- Forward `/.well-known/ai-catalog.json` and `<route>/server-card` to Labby
+  without authentication (SEP-2127 Server Cards; see `docs/surfaces/MCP.md`).
 - Forward `/auth/oidc/callback` unchanged when Authelia is selected. Disable
   request-target/query logging on OAuth callbacks: authorization `code`,
   `state`, and provider error parameters must not enter proxy access logs,

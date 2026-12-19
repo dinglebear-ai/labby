@@ -196,7 +196,7 @@ async fn q4_real_resources_render_in_distinct_openai_and_anthropic_emulators() {
         .expect("tool metadata JSON");
     let mcp_uri = tool_meta["ui"]["resourceUri"]
         .as_str()
-        .expect("SEP-1724 UI binding");
+        .expect("SEP-1865 UI binding");
     let openai_uri = tool_meta["openai/outputTemplate"]
         .as_str()
         .expect("OpenAI output template binding");

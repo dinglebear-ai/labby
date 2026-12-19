@@ -56,6 +56,7 @@ mod connection;
 mod discover;
 mod ensure;
 pub mod entries;
+pub mod extensions;
 mod health;
 mod helpers;
 mod http_cancellation;
@@ -95,9 +96,22 @@ mod stdio_secret_env;
 #[cfg(all(test, unix))]
 mod stdio_secret_env_tests;
 pub use recovery::UpstreamRestart;
+mod events;
+#[cfg(test)]
+#[allow(clippy::panic)]
+mod legacy_pooled_events_tests;
+mod legacy_subscriptions;
 mod registration;
 mod relay;
+pub use events::{EVENTS_EXTENSION_KEY, UpstreamEventError, UpstreamEvents};
 mod relay_cache;
+mod relay_input;
+#[cfg(test)]
+#[allow(clippy::panic)]
+mod relay_input_testkit;
+#[cfg(test)]
+mod relay_input_tests;
+pub use relay::pooled_client_capabilities;
 pub use relay_cache::relay_client_capabilities;
 mod relay_cancellation;
 #[cfg(test)]
@@ -139,6 +153,8 @@ mod stdio_stderr;
 mod stdio_transport;
 mod subscription_schedule;
 mod task_route;
+mod task_route_error;
+pub use task_route_error::{TaskRouteError, task_route_protocol_error};
 mod task_route_record;
 mod task_route_schema;
 mod task_route_store;
@@ -147,6 +163,7 @@ pub use tasks::task_protocol_error;
 #[cfg(any(test, feature = "testkit"))]
 pub(crate) mod testsupport;
 mod tool_call_cancel;
+pub use tool_call_cancel::CancelUpstreamOnDrop;
 mod tools;
 mod tools_call;
 mod tools_call_exact;
@@ -401,6 +418,9 @@ pub struct UpstreamPool {
     /// semaphore so one slow or reconnecting peer cannot absorb unbounded
     /// concurrent retries.
     call_semaphores: Arc<RwLock<HashMap<String, Arc<tokio::sync::Semaphore>>>>,
+    /// Per-upstream count of live generations holding each legacy
+    /// `resources/subscribe` URI (see `legacy_subscriptions.rs`).
+    legacy_subscriptions: legacy_subscriptions::LegacySubscriptions,
     /// Permit count used when lazily creating a per-upstream bulkhead.
     call_concurrency: usize,
     /// Per-upstream lazy connection gates to prevent duplicate cold starts.
@@ -456,6 +476,10 @@ pub struct UpstreamPool {
     /// Single-flight locks for the relay-connection cache, mirroring
     /// `subject_connect_locks`. Keyed identically to `relay_connections`.
     relay_connect_locks: Arc<RwLock<HashMap<relay_cache::RelayCacheKey, Arc<Mutex<()>>>>>,
+    /// Relayed calls parked while an MRTR client answers a legacy upstream's
+    /// server-to-client request, keyed by the `requestState` Labby minted.
+    /// In-memory only: a retry must reach this Labby instance.
+    relay_inputs: Arc<relay_input::RelayInputStore>,
     /// Ephemeral live relay companions for tasks created by this pool generation.
     /// Durable routing/authorization metadata lives in task_route_store.
     task_routes: Arc<RwLock<HashMap<String, tasks::TaskRoute>>>,
@@ -563,15 +587,38 @@ where
     }
 }
 
+impl UpstreamClientService<()> {
+    /// Publish a pooled legacy connection's notifications on the pool's bus.
+    /// A 2026-07-28 connection delivers them on `subscriptions/listen`
+    /// instead, so this does nothing for it.
+    fn attach_pooled_events(
+        &self,
+        upstream: &str,
+        events: tokio::sync::broadcast::Sender<UpstreamNotificationEvent>,
+    ) {
+        if let Self::Versioned(service) = self {
+            service.service().pooled_events().attach(upstream, events);
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn pooled_events_attached(&self) -> bool {
+        matches!(self, Self::Versioned(service) if service.service().pooled_events().is_attached())
+    }
+}
+
 /// A live connection to an upstream MCP server.
 ///
 /// Generic over the client handler `H` (default `()`). Almost every connection
-/// uses the unit handler `()` — which declines server→client requests — and is
-/// stored in the pool maps as `UpstreamConnection<()>`. The relay path
-/// (`pool/relay.rs`) constructs an `UpstreamConnection<RelayClientHandler>` for
-/// a dedicated, ephemeral connection that forwards elicitation/sampling/roots to
-/// the downstream agent. Only the `serve()` handler differs; every field below
-/// (peer ops, process reaping, shutdown) is handler-agnostic.
+/// uses the unit handler `()` — which advertises no client input capability
+/// and, on a legacy connection, refuses server→client requests with
+/// `method_not_found` and publishes its notifications once installed (see
+/// `legacy_client::PooledLegacyEvents`) — and is stored in the pool maps as
+/// `UpstreamConnection<()>`. The relay path (`pool/relay.rs`) constructs an
+/// `UpstreamConnection<RelayClientHandler>` for a dedicated connection that
+/// answers elicitation/sampling/roots for the downstream agent. Only the
+/// `serve()` handler differs; every field below (peer ops, process reaping,
+/// shutdown) is handler-agnostic.
 pub struct UpstreamConnection<H = ()>
 where
     H: rmcp::ClientHandler,
@@ -586,6 +633,23 @@ where
     pub(crate) runtime: UpstreamRuntimeMetadata,
     header_refresh: Arc<Mutex<Option<Instant>>>,
     incarnation: Option<incarnation::ConnectionIncarnation>,
+}
+
+impl UpstreamConnection<()> {
+    /// Called when the connection becomes an upstream's shared pooled
+    /// connection; see [`legacy_client::PooledLegacyEvents`].
+    pub(super) fn attach_pooled_events(
+        &self,
+        upstream: &str,
+        events: tokio::sync::broadcast::Sender<UpstreamNotificationEvent>,
+    ) {
+        self._client_service.attach_pooled_events(upstream, events);
+    }
+
+    #[cfg(test)]
+    pub(super) fn pooled_events_attached(&self) -> bool {
+        self._client_service.pooled_events_attached()
+    }
 }
 
 impl<H> UpstreamConnection<H>
@@ -725,6 +789,7 @@ impl UpstreamPool {
                 upstream_discovery_concurrency(None),
             )),
             call_semaphores: Arc::new(RwLock::new(HashMap::new())),
+            legacy_subscriptions: legacy_subscriptions::LegacySubscriptions::default(),
             call_concurrency: helpers::upstream_call_concurrency(),
             lazy_connect_locks: Arc::new(RwLock::new(HashMap::new())),
             skills_cache: Arc::new(RwLock::new(HashMap::new())),
@@ -738,6 +803,7 @@ impl UpstreamPool {
             subject_connect_locks: Arc::new(RwLock::new(HashMap::new())),
             relay_connections: Arc::new(RwLock::new(HashMap::new())),
             relay_connect_locks: Arc::new(RwLock::new(HashMap::new())),
+            relay_inputs: Arc::new(relay_input::RelayInputStore::default()),
             task_routes: Arc::new(RwLock::new(HashMap::new())),
             task_connect_locks: std::array::from_fn(|_| Arc::new(Mutex::new(()))),
             task_route_store: None,

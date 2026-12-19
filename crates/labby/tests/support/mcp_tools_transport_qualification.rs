@@ -361,56 +361,11 @@ impl TransportQualification {
         }
     }
 
-    pub(crate) async fn answer_destructive_upstream(
-        &self,
-        action: ElicitationAction,
-        content: Option<Value>,
-    ) -> Result<CallToolResult, String> {
-        let params = CallToolRequestParams::new("forge.destructive").with_arguments(Map::new());
-        let params = self
-            .confirmation_response_params(params, action, content)
-            .await?;
-        self.complete_once(params).await
-    }
-
-    pub(crate) async fn answer_destructive_upstream_malformed(
-        &self,
-    ) -> Result<CallToolResult, String> {
-        let params = CallToolRequestParams::new("forge.destructive").with_arguments(Map::new());
-        let mut params = self
-            .confirmation_response_params(params, ElicitationAction::Accept, None)
-            .await?;
-        params.input_responses = Some(BTreeMap::from([(
-            "destructive_confirmation".to_owned(),
-            serde_json::json!({"action":"accept","content":{"confirm":"not-a-boolean"}}),
-        )]));
-        self.complete_once(params).await
-    }
-
-    pub(crate) async fn abandon_destructive_challenge(&self) -> Result<(), String> {
-        let params = CallToolRequestParams::new("forge.destructive").with_arguments(Map::new());
-        let response = tokio::time::timeout(
-            REQUEST_TIMEOUT,
-            self.service
-                .as_ref()
-                .expect("active service")
-                .call_tool_once(params),
-        )
-        .await
-        .map_err(|_| "abandoned challenge exceeded the request deadline".to_owned())?
-        .map_err(|error| error.to_string())?;
-        if matches!(response, CallToolResponse::InputRequired(_)) {
-            Ok(())
-        } else {
-            Err(format!(
-                "destructive call did not produce a challenge: {response:?}"
-            ))
-        }
-    }
-
-    pub(crate) async fn call_destructive_without_elicitation(
-        &self,
-    ) -> Result<CallToolResult, String> {
+    /// Call the destructive (annotated `destructiveHint: true`) upstream
+    /// Forge tool once. Labby does not confirm proxied upstream tools, so
+    /// this must complete in one round with no Labby challenge, whether or
+    /// not the client supports form elicitation.
+    pub(crate) async fn call_destructive_upstream(&self) -> Result<CallToolResult, String> {
         self.complete_once(
             CallToolRequestParams::new("forge.destructive").with_arguments(Map::new()),
         )
@@ -431,9 +386,9 @@ impl TransportQualification {
         match response {
             CallToolResponse::Complete(result) => Ok(result),
             CallToolResponse::InputRequired(challenge) => Err(format!(
-                "destructive response returned another challenge: {challenge:?}"
+                "destructive upstream call returned a challenge: {challenge:?}"
             )),
-            _ => Err("destructive response returned an unsupported variant".into()),
+            _ => Err("destructive upstream call returned an unsupported variant".into()),
         }
     }
 
@@ -442,14 +397,9 @@ impl TransportQualification {
         if active != 0 {
             return Err("effect ledger had an active call before cancellation probe".into());
         }
+        // `forge.delay` has no annotations. Labby forwards it without a
+        // confirmation round of its own.
         let params = CallToolRequestParams::new("forge.delay").with_arguments(Map::new());
-        let params = self
-            .confirmation_response_params(
-                params,
-                ElicitationAction::Accept,
-                Some(serde_json::json!({"confirm": true})),
-            )
-            .await?;
         let request = ClientRequest::CallToolRequest(CallToolRequest::new(params));
         let handle = self
             .service
@@ -489,7 +439,7 @@ impl TransportQualification {
         .map_err(|error| error.to_string())?;
         let CallToolResponse::InputRequired(challenge) = challenge else {
             return Err(format!(
-                "delayed upstream did not return a confirmation challenge: {challenge:?}"
+                "destructive built-in action did not return a confirmation challenge: {challenge:?}"
             ));
         };
         let requests = challenge

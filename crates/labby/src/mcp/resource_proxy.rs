@@ -38,11 +38,27 @@ use crate::mcp::resource_errors::{
 };
 use crate::mcp::server::LabMcpServer;
 
+/// The client-facing error for a failed upstream `resources/read`.
+///
+/// The upstream's own JSON-RPC error goes back with its code, message and
+/// data. A not-found from the upstream (`-32002`, or the 2026-07-28 `-32602`
+/// shape) is re-expressed as `-32002` with the upstream message and data, so
+/// rmcp answers each session with the code its protocol version expects.
+/// Labby's own failures (exposure denial, timeout, queue, size, cancellation,
+/// transport) keep Labby's envelopes.
 fn classified_resource_fetch_error(
     uri: &str,
     error: &CapabilityCallError,
 ) -> (LoggingLevel, &'static str, &'static str, ErrorData) {
     let (kind, summary) = classify_resource_fetch_failure(error);
+    if let Some(upstream) = crate::mcp::upstream::upstream_rpc_error(error) {
+        let upstream = if kind == "not_found" {
+            crate::mcp::resource_errors::as_resource_not_found(upstream)
+        } else {
+            upstream
+        };
+        return (LoggingLevel::Warning, kind, summary, upstream);
+    }
     if kind == "not_found" {
         return (
             LoggingLevel::Warning,
@@ -372,6 +388,7 @@ impl LabMcpServer {
                         context.ct.clone(),
                         self.relay_session_id,
                         capabilities,
+                        self.request_subject(context),
                     )
                     .await
                 }
@@ -700,6 +717,7 @@ impl LabMcpServer {
                     context.ct.clone(),
                     self.relay_session_id,
                     capabilities,
+                    self.request_subject(context),
                 )
                 .await
             {

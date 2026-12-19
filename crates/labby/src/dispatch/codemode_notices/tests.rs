@@ -63,7 +63,7 @@ fn conversation_quota_leaves_capacity_for_another_actor() {
 
 #[test]
 fn notice_production_lease_retry_ack_and_dedupe_are_durable() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = test_root();
     let store = NoticeStore::open_at(dir.path()).unwrap();
     let key = who("alice").key().unwrap();
     let id;
@@ -346,7 +346,7 @@ fn notice_production_global_capacity_and_future_schema_fail_closed() {
 #[test]
 fn notice_production_private_file_and_symlink_refusal() {
     use std::os::unix::fs::{MetadataExt as _, symlink};
-    let dir = tempfile::tempdir().unwrap();
+    let dir = test_root();
     let store = NoticeStore::open_at(dir.path()).unwrap();
     drop(store);
     let path = dir.path().join("agent-notifications/inbox.sqlite3");
@@ -488,7 +488,7 @@ fn notice_production_missing_schema_and_orphaned_rows_fail_closed() {
 
 #[test]
 fn notice_production_concurrent_first_open_is_supported() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = test_root();
     let barrier = Arc::new(std::sync::Barrier::new(8));
     std::thread::scope(|scope| {
         let mut handles = Vec::new();
@@ -565,7 +565,7 @@ async fn notice_production_combined_controls_roll_back_registration_on_ack_failu
 #[cfg(windows)]
 #[test]
 fn notice_production_windows_existing_file_acl_and_hardlinks_are_refused() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = test_root();
     drop(NoticeStore::open_at(dir.path()).unwrap());
     let path = dir.path().join("agent-notifications/inbox.sqlite3");
     std::fs::hard_link(&path, dir.path().join("alias.sqlite3")).unwrap();
@@ -605,7 +605,7 @@ fn notice_production_existing_schema_missing_constraints_is_refused() {
 #[cfg(windows)]
 #[test]
 fn notice_production_windows_verification_pins_file_and_ancestors() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = test_root();
     let root = dir.path().join("installation");
     crate::installation::secure_file::create_private_dir(&root).unwrap();
     drop(NoticeStore::open_at(&root).unwrap());
@@ -637,7 +637,7 @@ fn notice_production_windows_verification_pins_file_and_ancestors() {
 #[cfg(windows)]
 #[test]
 fn notice_production_windows_store_keeps_path_pinned_until_last_clone_drops() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = test_root();
     let root = dir.path().join("installation");
     crate::installation::secure_file::create_private_dir(&root).unwrap();
     let store = NoticeStore::open_at(&root).unwrap();
@@ -659,7 +659,7 @@ fn notice_production_windows_store_keeps_path_pinned_until_last_clone_drops() {
 #[cfg(windows)]
 #[test]
 fn notice_production_windows_second_open_while_first_connection_is_live() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = test_root();
     let first = NoticeStore::open_at(dir.path()).unwrap();
     let second = NoticeStore::open_at(dir.path()).unwrap();
     let key = who("alice").key().unwrap();
@@ -974,7 +974,7 @@ fn typed_message_reference_requires_internal_publish() {
 /// (same dedupe key, with backoff) must get through once the lock is released.
 #[tokio::test]
 async fn notice_production_contended_handle_retries_through_a_held_write_lock() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = test_root();
     let store = NoticeStore::open_at(dir.path()).unwrap();
     let inbox = store.register(who("alice")).await.unwrap();
     let path = dir.path().join("agent-notifications/inbox.sqlite3");
