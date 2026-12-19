@@ -108,6 +108,16 @@ remains explicitly enabled by the operator.
 
 `labby-browser` owns the surface-neutral browser bridge runtime and persistence. Product registration and HTTP/MCP adapters remain in `labby`.
 
+### `crates/labby-agent-host`
+
+`labby-agent-host` is the surface-neutral Agent Host Protocol (AHP) host. It
+speaks AHP 1.1 to clients and drives Claude and Codex over ACP v1 through
+their official adapters, under the owner's accounts, and gives each agent
+session a Labby MCP endpoint scoped to its owner. It owns the host core,
+provider runtime, session store, account resolution and the AHP/ACP mapping.
+The WebSocket upgrade route, admin actions and access-store bindings stay in
+`labby`. See [Agent host](./services/AGENT_HOST.md).
+
 ### `crates/labby-openapi`
 
 `labby-openapi` extracts allowlisted operation IDs, methods, and paths from JSON
@@ -312,7 +322,9 @@ runtime-conditional, not a separate Cargo feature, and unsupported platforms
 omit it from registration and routing.
 Retired ACP, Registry-browser, Marketplace, Fleet/device runtime, Deploy-product,
 and Agent Artifact Manager implementations are deleted rather than retained as
-sleeping aliases. File Stash must not restore their component, revision,
+sleeping aliases. The [agent host](./services/AGENT_HOST.md) is not a revival of
+the retired ACP service: it serves AHP clients, owns no Labby-specific chat
+events, and reuses only the ported ACP client runtime and store. File Stash must not restore their component, revision,
 workspace, provider, deploy-target, Marketplace-fork, or drift semantics.
 
 For a first-class service or capability, add only the surfaces it actually

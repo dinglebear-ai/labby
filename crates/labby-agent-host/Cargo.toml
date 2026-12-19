@@ -1,0 +1,36 @@
+[package]
+name = "labby-agent-host"
+description = "Agent Host Protocol (AHP) host that drives ACP coding agents for Labby."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+authors.workspace = true
+readme = "../../README.md"
+keywords = ["ahp", "acp", "agents", "mcp", "labby"]
+categories = ["development-tools"]
+publish = false
+
+# Every dependency of phase 1 (host core, provider runtime, store, accounts,
+# mapper, session MCP token) is declared here once, so those parts can land in
+# parallel without editing this manifest or Cargo.lock.
+[dependencies]
+agent-client-protocol.workspace = true
+ahp.workspace = true
+ahp-types.workspace = true
+jiff.workspace = true
+rusqlite.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["rt", "sync", "time", "process", "io-util", "macros"] }
+tracing.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true
