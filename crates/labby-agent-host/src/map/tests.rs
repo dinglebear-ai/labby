@@ -1,0 +1,1691 @@
+//! The mapper against a real host and a scripted adapter.
+
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use ahp_types::state::{ChatState, ResponsePart, ToolCallState, TurnState};
+use serde_json::{Value, json};
+use tokio::sync::mpsc;
+
+use super::{AcpMapper, PROMPT_RESULT_METHOD, STEER_RESULT_METHOD};
+use crate::host::{Connection, Host, Limits, MapContext, Mapper};
+use crate::provider::{HISTORY_LOADED_METHOD, HISTORY_STARTED_METHOD};
+use crate::{
+    AccountId, AccountLaunch, AccountResolver, OwnerId, ProviderEvent, ProviderKind,
+    ProviderRuntime, Result, SessionId, SessionRecord, SessionStore, StartSession, StartedSession,
+};
+
+#[derive(Default, Clone)]
+struct Store(Arc<Mutex<BTreeMap<SessionId, SessionRecord>>>);
+
+impl SessionStore for Store {
+    async fn put_session(&self, record: &SessionRecord) -> Result<()> {
+        self.0
+            .lock()
+            .unwrap()
+            .insert(record.id.clone(), record.clone());
+        Ok(())
+    }
+    async fn get_session(&self, id: &SessionId) -> Result<Option<SessionRecord>> {
+        Ok(self.0.lock().unwrap().get(id).cloned())
+    }
+    async fn list_sessions(&self, owner: &OwnerId) -> Result<Vec<SessionRecord>> {
+        let records = self.0.lock().unwrap();
+        Ok(records
+            .values()
+            .filter(|r| &r.owner == owner)
+            .cloned()
+            .collect())
+    }
+    async fn delete_session(&self, id: &SessionId) -> Result<()> {
+        self.0.lock().unwrap().remove(id);
+        Ok(())
+    }
+}
+
+/// Records every call; prompts and steering answer with what the test set.
+#[derive(Default, Clone)]
+struct Adapter {
+    calls: Arc<Mutex<Vec<(String, Value)>>>,
+    answers: Arc<Mutex<BTreeMap<String, Value>>>,
+    /// Holds prompts until released, as a running turn does.
+    held: Arc<tokio::sync::Notify>,
+    holding: Arc<std::sync::atomic::AtomicBool>,
+    /// Holds steering requests the same way.
+    held_steer: Arc<tokio::sync::Notify>,
+    holding_steer: Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl Adapter {
+    fn order(&self) -> Vec<String> {
+        self.calls
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(m, _)| m.clone())
+            .collect()
+    }
+
+    fn calls(&self, method: &str) -> Vec<Value> {
+        let calls = self.calls.lock().unwrap();
+        calls
+            .iter()
+            .filter(|(m, _)| m == method)
+            .map(|(_, p)| p.clone())
+            .collect()
+    }
+
+    fn answer(&self, method: &str, result: Value) {
+        self.answers
+            .lock()
+            .unwrap()
+            .insert(method.to_owned(), result);
+    }
+
+    fn hold_prompts(&self) {
+        self.holding
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    fn release_prompt(&self) {
+        self.held.notify_one();
+    }
+
+    fn hold_steering(&self) {
+        self.holding_steer
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    fn release_steering(&self) {
+        self.held_steer.notify_one();
+    }
+
+    fn record(&self, method: &str, params: Value) {
+        self.calls.lock().unwrap().push((method.to_owned(), params));
+    }
+}
+
+impl ProviderRuntime for Adapter {
+    async fn start(&self, request: StartSession) -> Result<StartedSession> {
+        self.record("start", json!({"resume": request.resume}));
+        Ok(StartedSession {
+            provider_session_id: format!("acp-{}", request.session_id),
+            result: Value::Null,
+        })
+    }
+    async fn request(&self, _: &SessionId, method: &str, params: Value) -> Result<Value> {
+        self.record(method, params);
+        if method == "session/prompt" && self.holding.load(std::sync::atomic::Ordering::SeqCst) {
+            self.held.notified().await;
+        }
+        if method == "_session/steering"
+            && self.holding_steer.load(std::sync::atomic::Ordering::SeqCst)
+        {
+            self.held_steer.notified().await;
+        }
+        let answer = self.answers.lock().unwrap().get(method).cloned();
+        Ok(answer.unwrap_or(json!({})))
+    }
+    async fn notify(&self, _: &SessionId, method: &str, params: Value) -> Result<()> {
+        self.record(method, params);
+        Ok(())
+    }
+    async fn respond(
+        &self,
+        _: &SessionId,
+        request_id: Value,
+        outcome: std::result::Result<Value, Value>,
+    ) -> Result<()> {
+        self.record(
+            "respond",
+            json!({"id": request_id, "outcome": outcome.unwrap_or_default()}),
+        );
+        Ok(())
+    }
+    async fn close(&self, _: &SessionId) -> Result<()> {
+        Ok(())
+    }
+}
+
+struct Accounts;
+
+impl AccountResolver for Accounts {
+    async fn resolve(
+        &self,
+        _: &OwnerId,
+        _: ProviderKind,
+        _: Option<&AccountId>,
+    ) -> Result<AccountLaunch> {
+        Ok(AccountLaunch {
+            account_id: AccountId::new("default"),
+            env: BTreeMap::default(),
+        })
+    }
+}
+
+type TestHost = Host<Store, Adapter, Accounts, AcpMapper>;
+
+struct Fixture {
+    host: TestHost,
+    adapter: Adapter,
+    mapper: AcpMapper,
+    events: mpsc::Receiver<ProviderEvent>,
+    conn: Connection,
+    next_id: i64,
+    seq: i64,
+    session: SessionId,
+    chat: String,
+}
+
+impl Fixture {
+    /// A host with one ready Claude session whose chat the client watches.
+    async fn new() -> Self {
+        let mut fixture = Self::build(Store::default()).await;
+        let created = fixture
+            .call(
+                "createSession",
+                json!({"channel": "ahp-session:/s1", "provider": "claude", "workingDirectories": ["file:///tmp/work"]}),
+            )
+            .await;
+        assert!(created.get("error").is_none(), "{created}");
+        fixture
+            .eventually(|f| f.adapter.calls("start").len() == 1)
+            .await;
+        fixture.watch().await;
+        fixture
+    }
+
+    /// A host that restored session `s1` from its index, with no adapter
+    /// running yet.
+    async fn restored() -> Self {
+        let store = Store::default();
+        let now = jiff::Timestamp::now();
+        store.0.lock().unwrap().insert(
+            SessionId::new("s1"),
+            SessionRecord {
+                id: SessionId::new("s1"),
+                owner: OwnerId::new("alice"),
+                provider: ProviderKind::Claude,
+                account: None,
+                provider_session_id: Some("acp-s1".into()),
+                working_directories: vec!["/tmp/work".into()],
+                title: None,
+                created_at: now,
+                updated_at: now,
+            },
+        );
+        let mut fixture = Self::build(store).await;
+        fixture.watch().await;
+        fixture
+    }
+
+    async fn build(store: Store) -> Self {
+        let (tx, events) = mpsc::channel(64);
+        let adapter = Adapter::default();
+        let mapper = AcpMapper::new(tx);
+        let host = Host::new(
+            Limits::default(),
+            store,
+            adapter.clone(),
+            Accounts,
+            mapper.clone(),
+        );
+        let conn = host.connect(OwnerId::new("alice"));
+        let mut fixture = Self {
+            host,
+            adapter,
+            mapper,
+            events,
+            conn,
+            next_id: 0,
+            seq: 0,
+            session: SessionId::new("s1"),
+            chat: String::new(),
+        };
+        fixture
+            .call(
+                "initialize",
+                json!({"channel": "ahp-root://", "protocolVersions": ["1.1.0"], "clientId": "c1"}),
+            )
+            .await;
+        fixture
+    }
+
+    /// Subscribe to the session and its default chat.
+    async fn watch(&mut self) {
+        let snapshot = self
+            .call("subscribe", json!({"channel": "ahp-session:/s1"}))
+            .await;
+        self.chat = snapshot["result"]["snapshot"]["state"]["defaultChat"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let chat = self.chat.clone();
+        self.call("subscribe", json!({"channel": chat})).await;
+    }
+
+    async fn call(&mut self, method: &str, params: Value) -> Value {
+        self.next_id += 1;
+        let id = self.next_id;
+        let message = json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params});
+        self.conn.inbound.send(message.to_string()).await.unwrap();
+        loop {
+            let text = tokio::time::timeout(Duration::from_secs(5), self.conn.outbound.recv())
+                .await
+                .expect("answer in time")
+                .expect("connection open");
+            let value: Value = serde_json::from_str(&text).unwrap();
+            if value["id"] == id {
+                return value;
+            }
+        }
+    }
+
+    async fn dispatch(&mut self, action: Value) {
+        let chat = self.chat.clone();
+        self.dispatch_on(&chat, action).await;
+    }
+
+    async fn dispatch_on(&mut self, channel: &str, action: Value) {
+        self.seq += 1;
+        let message = json!({
+            "jsonrpc": "2.0",
+            "method": "dispatchAction",
+            "params": {"channel": channel, "clientSeq": self.seq, "action": action},
+        });
+        self.conn.inbound.send(message.to_string()).await.unwrap();
+    }
+
+    /// Feed an adapter event to the mapper, as the host's event pump does.
+    async fn feed(&self, event: ProviderEvent) {
+        let dispatcher = self.host.dispatcher();
+        let context = MapContext {
+            provider: &self.adapter,
+            dispatcher: &dispatcher,
+            session: &self.session,
+        };
+        self.mapper.provider_event(context, event).await;
+    }
+
+    async fn update(&self, update: Value) {
+        self.notify(
+            "session/update",
+            json!({"sessionId": "acp-s1", "update": update}),
+        )
+        .await;
+    }
+
+    async fn notify(&self, method: &str, params: Value) {
+        self.feed(ProviderEvent::Notification {
+            session_id: self.session.clone(),
+            method: method.to_owned(),
+            params,
+        })
+        .await;
+    }
+
+    async fn ask(&self, id: i64, method: &str, params: Value) {
+        self.feed(ProviderEvent::Request {
+            session_id: self.session.clone(),
+            request_id: json!(id),
+            method: method.to_owned(),
+            params,
+        })
+        .await;
+    }
+
+    /// Feed the next answer the mapper sent itself.
+    async fn feed_answer(&mut self, method: &str) -> Value {
+        let event = tokio::time::timeout(Duration::from_secs(5), self.events.recv())
+            .await
+            .expect("answer in time")
+            .expect("events open");
+        let ProviderEvent::Notification {
+            method: got,
+            params,
+            ..
+        } = &event
+        else {
+            unreachable!("unexpected event {event:?}");
+        };
+        assert_eq!(got, method);
+        let params = params.clone();
+        self.feed(event).await;
+        params
+    }
+
+    fn chat_state(&self) -> ChatState {
+        self.host.dispatcher().chat_state(&self.chat).unwrap()
+    }
+
+    fn acp_meta(&self) -> Value {
+        let dispatcher = self.host.dispatcher();
+        let state = dispatcher.session_state("ahp-session:/s1").unwrap();
+        state
+            .meta
+            .and_then(|meta| meta.get("acp").cloned())
+            .unwrap_or_default()
+    }
+
+    async fn eventually(&self, check: impl Fn(&Self) -> bool) {
+        for _ in 0..200 {
+            if check(self) {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(check(self), "condition not met in time");
+    }
+
+    async fn start_turn(&mut self, id: &str) {
+        let prompts = self.adapter.calls("session/prompt").len();
+        self.dispatch(json!({
+            "type": "chat/turnStarted",
+            "turnId": id,
+            "startedAt": "2026-12-19T00:00:00Z",
+            "message": {"text": "hi", "origin": {"kind": "user"}},
+        }))
+        .await;
+        self.eventually(|f| f.adapter.calls("session/prompt").len() == prompts + 1)
+            .await;
+    }
+}
+
+fn text_chunk(kind: &str, body: &str) -> Value {
+    json!({"sessionUpdate": kind, "content": {"type": "text", "text": body}})
+}
+
+fn tool_states(turn_parts: &[ResponsePart]) -> Vec<&ToolCallState> {
+    turn_parts
+        .iter()
+        .filter_map(|part| match part {
+            ResponsePart::ToolCall(call) => Some(&call.tool_call),
+            _ => None,
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn a_turn_streams_text_reasoning_tools_and_usage() {
+    let mut f = Fixture::new().await;
+    f.adapter.answer(
+        "session/prompt",
+        json!({"stopReason": "end_turn", "usage": {"inputTokens": 12, "outputTokens": 5, "totalTokens": 17}}),
+    );
+    f.start_turn("t1").await;
+    assert_eq!(
+        f.adapter.calls("session/prompt")[0]["prompt"],
+        json!([{"type": "text", "text": "hi"}])
+    );
+    f.update(text_chunk("agent_thought_chunk", "thinking"))
+        .await;
+    f.update(text_chunk("agent_message_chunk", "Hello ")).await;
+    f.update(text_chunk("agent_message_chunk", "world")).await;
+    f.update(json!({
+        "sessionUpdate": "tool_call", "toolCallId": "call-1", "title": "Run ls", "kind": "execute",
+        "status": "in_progress", "rawInput": {"command": "ls", "description": "List files"},
+    }))
+    .await;
+    f.update(json!({
+        "sessionUpdate": "tool_call_update", "toolCallId": "call-1", "status": "completed",
+        "content": [{"type": "content", "content": {"type": "text", "text": "a.txt"}}],
+    }))
+    .await;
+    f.update(json!({"sessionUpdate": "usage_update", "used": 100, "size": 1000}))
+        .await;
+    f.feed_answer(PROMPT_RESULT_METHOD).await;
+
+    let chat = f.chat_state();
+    assert!(chat.active_turn.is_none());
+    let turn = &chat.turns[0];
+    assert_eq!(turn.id, "t1");
+    assert_eq!(turn.state, TurnState::Complete);
+    let parts = serde_json::to_value(&turn.response_parts).unwrap();
+    assert_eq!(parts[0]["kind"], "reasoning");
+    assert_eq!(parts[0]["content"], "thinking");
+    assert_eq!(parts[1]["kind"], "markdown");
+    assert_eq!(parts[1]["content"], "Hello world");
+    let tools = tool_states(&turn.response_parts);
+    assert!(
+        matches!(tools[0], ToolCallState::Completed(done) if done.success),
+        "tool call not completed: {:?}",
+        tools[0]
+    );
+    let usage = serde_json::to_value(turn.usage.as_ref().unwrap()).unwrap();
+    assert_eq!(usage["inputTokens"], 12);
+    assert_eq!(usage["_meta"]["context"]["used"], 100);
+}
+
+#[tokio::test]
+async fn a_permission_waits_for_the_client_and_answers_its_pick() {
+    let mut f = Fixture::new().await;
+    f.start_turn("t1").await;
+    f.ask(
+        7,
+        "session/request_permission",
+        json!({
+            "sessionId": "acp-s1",
+            "toolCall": {"toolCallId": "call-1", "title": "Write file", "rawInput": {"path": "a.txt"}},
+            "options": [
+                {"optionId": "yes", "name": "Allow", "kind": "allow_once"},
+                {"optionId": "always", "name": "Always allow", "kind": "allow_always"},
+                {"optionId": "no", "name": "Reject", "kind": "reject_once"},
+            ],
+        }),
+    )
+    .await;
+    let active = f.chat_state().active_turn.unwrap();
+    let tools = tool_states(&active.response_parts);
+    assert!(
+        matches!(tools[0], ToolCallState::PendingConfirmation(pending)
+            if pending.options.as_ref().is_some_and(|options| options.len() == 3)),
+        "not pending: {:?}",
+        tools[0]
+    );
+    assert!(
+        f.adapter.calls("respond").is_empty(),
+        "the host never approves by itself"
+    );
+    f.dispatch(json!({
+        "type": "chat/toolCallConfirmed", "turnId": "t1", "toolCallId": "call-1",
+        "approved": true, "selectedOptionId": "always",
+    }))
+    .await;
+    f.eventually(|f| !f.adapter.calls("respond").is_empty())
+        .await;
+    assert_eq!(
+        f.adapter.calls("respond")[0],
+        json!({"id": 7, "outcome": {"outcome": {"outcome": "selected", "optionId": "always"}}})
+    );
+}
+
+#[tokio::test]
+async fn a_form_question_is_asked_again_until_its_answers_fit() {
+    let mut f = Fixture::new().await;
+    f.start_turn("t1").await;
+    f.ask(
+        9,
+        "elicitation/create",
+        json!({
+            "sessionId": "acp-s1", "mode": "form", "message": "Pick a color",
+            "requestedSchema": {
+                "type": "object",
+                "properties": {
+                    "color": {"type": "string", "enum": ["red", "blue"]},
+                    "count": {"type": "integer", "minimum": 1},
+                },
+                "required": ["color", "count"],
+            },
+        }),
+    )
+    .await;
+    let request = |f: &Fixture| {
+        let active = f.chat_state().active_turn.unwrap();
+        active
+            .response_parts
+            .iter()
+            .rev()
+            .find_map(|part| match part {
+                ResponsePart::InputRequest(input) => {
+                    Some(serde_json::to_value(&input.request).unwrap())
+                }
+                _ => None,
+            })
+            .unwrap()
+    };
+    let first = request(&f);
+    assert_eq!(first["questions"][0]["kind"], "single-select");
+    assert_eq!(first["questions"][1]["kind"], "integer");
+    let id = first["id"].as_str().unwrap().to_owned();
+    let color = json!({"state": "submitted", "value": {"kind": "selected", "value": "blue"}});
+    f.dispatch(json!({
+        "type": "chat/inputCompleted", "requestId": id, "response": "accept",
+        "answers": {"color": color},
+    }))
+    .await;
+    f.eventually(|f| request(f)["id"] != id).await;
+    let again = request(&f);
+    assert_eq!(again["message"], "The question count needs an answer.");
+    assert_eq!(again["answers"]["color"]["state"], "draft");
+    let count = json!({"state": "submitted", "value": {"kind": "number", "value": 3}});
+    f.dispatch(json!({
+        "type": "chat/inputCompleted", "requestId": again["id"], "response": "accept",
+        "answers": {"color": color, "count": count},
+    }))
+    .await;
+    f.eventually(|f| !f.adapter.calls("respond").is_empty())
+        .await;
+    assert_eq!(
+        f.adapter.calls("respond")[0],
+        json!({"id": 9, "outcome": {"action": "accept", "content": {"color": "blue", "count": 3}}})
+    );
+}
+
+#[tokio::test]
+async fn a_cancelled_turn_ignores_what_the_agent_still_sends() {
+    let mut f = Fixture::new().await;
+    f.adapter
+        .answer("session/prompt", json!({"stopReason": "cancelled"}));
+    f.start_turn("t1").await;
+    f.dispatch(json!({"type": "chat/turnCancelled", "turnId": "t1", "duration": 1}))
+        .await;
+    f.eventually(|f| !f.adapter.calls("session/cancel").is_empty())
+        .await;
+    f.update(text_chunk("agent_message_chunk", "late")).await;
+    f.feed_answer(PROMPT_RESULT_METHOD).await;
+    let chat = f.chat_state();
+    assert_eq!(chat.turns.len(), 1);
+    assert_eq!(chat.turns[0].state, TurnState::Cancelled);
+    assert_eq!(chat.turns[0].response_parts.len(), 0);
+}
+
+#[tokio::test]
+async fn a_steer_ends_the_turn_and_opens_one_carrying_the_message() {
+    let mut f = Fixture::new().await;
+    f.adapter
+        .answer("_session/steering", json!({"outcome": "injected"}));
+    f.adapter.hold_prompts();
+    f.start_turn("t1").await;
+    f.update(text_chunk("agent_message_chunk", "counting"))
+        .await;
+    f.dispatch(json!({
+        "type": "chat/pendingMessageSet", "kind": "steering", "id": "p1",
+        "message": {"text": "stop at 3", "origin": {"kind": "user"}},
+    }))
+    .await;
+    f.feed_answer(STEER_RESULT_METHOD).await;
+    assert_eq!(
+        f.adapter.calls("_session/steering")[0]["prompt"],
+        json!([{"type": "text", "text": "stop at 3"}])
+    );
+    let chat = f.chat_state();
+    assert_eq!(chat.turns[0].id, "t1");
+    assert_eq!(chat.turns[0].state, TurnState::Complete);
+    let active = chat.active_turn.unwrap();
+    assert_eq!(active.message.text, "stop at 3");
+    assert!(chat.steering_message.is_none());
+    // The agent's answer to the first prompt ends the turn the steer opened.
+    f.adapter.release_prompt();
+    f.feed_answer(PROMPT_RESULT_METHOD).await;
+    let chat = f.chat_state();
+    assert!(chat.active_turn.is_none());
+    assert_eq!(chat.turns.len(), 2);
+}
+
+fn pending(kind: &str, id: &str, text: &str) -> Value {
+    json!({
+        "type": "chat/pendingMessageSet", "kind": kind, "id": id,
+        "message": {"text": text, "origin": {"kind": "user"}},
+    })
+}
+
+#[tokio::test]
+async fn a_steer_split_leaves_queued_messages_for_the_prompts_end() {
+    let mut f = Fixture::new().await;
+    f.adapter
+        .answer("_session/steering", json!({"outcome": "injected"}));
+    f.adapter.hold_prompts();
+    f.start_turn("t1").await;
+    f.dispatch(pending("queued", "q1", "after")).await;
+    f.dispatch(pending("steering", "p1", "stop at 3")).await;
+    f.feed_answer(STEER_RESULT_METHOD).await;
+    assert_eq!(f.adapter.calls("session/prompt").len(), 1);
+    let chat = f.chat_state();
+    assert_eq!(chat.active_turn.unwrap().message.text, "stop at 3");
+    assert_eq!(chat.queued_messages.unwrap()[0].id, "q1");
+    // The prompt's own end starts the queued message.
+    f.adapter.release_prompt();
+    f.feed_answer(PROMPT_RESULT_METHOD).await;
+    f.eventually(|f| f.adapter.calls("session/prompt").len() == 2)
+        .await;
+    assert_eq!(
+        f.adapter.calls("session/prompt")[1]["prompt"][0]["text"],
+        "after"
+    );
+}
+
+#[tokio::test]
+async fn steering_a_restored_idle_session_reattaches_and_starts_a_turn() {
+    let mut f = Fixture::restored().await;
+    f.dispatch(pending("steering", "p1", "pick this up")).await;
+    f.eventually(|f| f.adapter.calls("session/prompt").len() == 1)
+        .await;
+    assert_eq!(f.adapter.calls("start")[0], json!({"resume": "acp-s1"}));
+    let chat = f.chat_state();
+    assert_eq!(chat.active_turn.unwrap().message.text, "pick this up");
+}
+
+#[tokio::test]
+async fn a_turn_started_during_a_cancel_waits_for_the_old_prompt() {
+    let mut f = Fixture::new().await;
+    f.adapter
+        .answer("session/prompt", json!({"stopReason": "cancelled"}));
+    f.adapter.hold_prompts();
+    f.start_turn("t1").await;
+    f.dispatch(json!({"type": "chat/turnCancelled", "turnId": "t1", "duration": 1}))
+        .await;
+    f.dispatch(json!({
+        "type": "chat/turnStarted", "turnId": "t2", "startedAt": "2026-12-19T00:00:01Z",
+        "message": {"text": "again", "origin": {"kind": "user"}},
+    }))
+    .await;
+    f.eventually(|f| {
+        f.chat_state()
+            .active_turn
+            .is_some_and(|turn| turn.id == "t2")
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert_eq!(f.adapter.calls("session/prompt").len(), 1);
+    f.update(text_chunk("agent_message_chunk", "late")).await;
+    f.adapter.release_prompt();
+    f.feed_answer(PROMPT_RESULT_METHOD).await;
+    f.eventually(|f| f.adapter.calls("session/prompt").len() == 2)
+        .await;
+    f.update(text_chunk("agent_message_chunk", "fresh")).await;
+    let parts = serde_json::to_value(f.chat_state().active_turn.unwrap().response_parts).unwrap();
+    assert_eq!(parts.as_array().unwrap().len(), 1);
+    assert_eq!(parts[0]["content"], "fresh");
+}
+
+#[tokio::test]
+async fn an_open_form_holds_a_steer_split_until_it_is_answered() {
+    let mut f = Fixture::new().await;
+    f.adapter
+        .answer("_session/steering", json!({"outcome": "injected"}));
+    f.adapter.hold_prompts();
+    f.start_turn("t1").await;
+    f.ask(
+        4,
+        "elicitation/create",
+        json!({
+            "mode": "form", "message": "Name?",
+            "requestedSchema": {"type": "object", "properties": {"name": {"type": "string"}}},
+        }),
+    )
+    .await;
+    f.dispatch(pending("steering", "p1", "hurry")).await;
+    f.feed_answer(STEER_RESULT_METHOD).await;
+    assert_eq!(f.chat_state().active_turn.unwrap().id, "t1");
+    let id = f
+        .chat_state()
+        .active_turn
+        .unwrap()
+        .response_parts
+        .iter()
+        .find_map(|part| match part {
+            ResponsePart::InputRequest(input) => Some(input.request.id.clone()),
+            _ => None,
+        });
+    let name = json!({"state": "submitted", "value": {"kind": "text", "value": "Ada"}});
+    f.dispatch(json!({
+        "type": "chat/inputCompleted", "requestId": id, "response": "accept", "answers": {"name": name},
+    }))
+    .await;
+    f.eventually(|f| !f.adapter.calls("respond").is_empty())
+        .await;
+    // The answer itself lets the held split run.
+    f.eventually(|f| {
+        f.chat_state()
+            .turns
+            .first()
+            .is_some_and(|turn| turn.id == "t1")
+    })
+    .await;
+    assert_eq!(f.chat_state().active_turn.unwrap().message.text, "hurry");
+}
+
+#[tokio::test]
+async fn a_held_steer_still_splits_when_the_prompt_ends_first() {
+    let mut f = Fixture::new().await;
+    f.adapter
+        .answer("_session/steering", json!({"outcome": "injected"}));
+    f.adapter.hold_prompts();
+    f.start_turn("t1").await;
+    f.ask(
+        4,
+        "elicitation/create",
+        json!({
+            "mode": "form", "message": "Name?",
+            "requestedSchema": {"type": "object", "properties": {"name": {"type": "string"}}},
+        }),
+    )
+    .await;
+    f.dispatch(pending("steering", "p1", "hurry")).await;
+    f.feed_answer(STEER_RESULT_METHOD).await;
+    f.adapter.release_prompt();
+    f.feed_answer(PROMPT_RESULT_METHOD).await;
+    let chat = f.chat_state();
+    assert!(chat.active_turn.is_none());
+    assert_eq!(chat.turns.len(), 2);
+    assert_eq!(chat.turns[1].message.text, "hurry");
+}
+
+#[tokio::test]
+async fn cancelling_a_steered_turn_waits_for_the_original_prompt() {
+    let mut f = Fixture::new().await;
+    f.adapter
+        .answer("_session/steering", json!({"outcome": "injected"}));
+    f.adapter
+        .answer("session/prompt", json!({"stopReason": "cancelled"}));
+    f.adapter.hold_prompts();
+    f.start_turn("t1").await;
+    f.dispatch(pending("steering", "p1", "stop at 3")).await;
+    f.feed_answer(STEER_RESULT_METHOD).await;
+    let steered = f.chat_state().active_turn.unwrap().id;
+    f.dispatch(json!({"type": "chat/turnCancelled", "turnId": steered, "duration": 1}))
+        .await;
+    f.eventually(|f| !f.adapter.calls("session/cancel").is_empty())
+        .await;
+    f.dispatch(json!({
+        "type": "chat/turnStarted", "turnId": "t3", "startedAt": "2026-12-19T00:00:02Z",
+        "message": {"text": "next", "origin": {"kind": "user"}},
+    }))
+    .await;
+    f.eventually(|f| {
+        f.chat_state()
+            .active_turn
+            .is_some_and(|turn| turn.id == "t3")
+    })
+    .await;
+    f.adapter.release_prompt();
+    // The original prompt's answer carries t1 and frees the waiting turn.
+    f.feed_answer(PROMPT_RESULT_METHOD).await;
+    f.eventually(|f| f.adapter.calls("session/prompt").len() == 2)
+        .await;
+}
+
+#[tokio::test]
+async fn a_prompt_cut_by_an_exit_is_left_to_the_host() {
+    let mut f = Fixture::new().await;
+    f.start_turn("t1").await;
+    f.notify(
+        PROMPT_RESULT_METHOD,
+        json!({"turnId": "t1", "error": "adapter exited", "exited": true}),
+    )
+    .await;
+    assert_eq!(f.chat_state().active_turn.unwrap().id, "t1");
+}
+
+#[tokio::test]
+async fn a_resumed_turn_prompts_again_and_keeps_its_parts() {
+    let mut f = Fixture::new().await;
+    f.start_turn("t1").await;
+    f.update(text_chunk("agent_message_chunk", "before")).await;
+    let failed = serde_json::from_value(json!({
+        "type": "chat/error", "turnId": "t1", "duration": 1,
+        "part": {"kind": "error", "error": {"errorType": "providerExited", "message": "gone"}, "resumable": true},
+    }))
+    .unwrap();
+    let chat = f.chat.clone();
+    f.host.dispatcher().dispatch(&chat, failed).unwrap();
+    f.feed(ProviderEvent::Exited {
+        session_id: f.session.clone(),
+        reason: "gone".into(),
+    })
+    .await;
+    f.dispatch(json!({"type": "chat/turnResume", "turnId": "t1"}))
+        .await;
+    f.eventually(|f| f.adapter.calls("session/prompt").len() == 2)
+        .await;
+    assert_eq!(
+        f.adapter.calls("session/prompt")[1]["prompt"][0]["text"],
+        "hi"
+    );
+    f.update(text_chunk("agent_message_chunk", "after")).await;
+    let parts = serde_json::to_value(f.chat_state().active_turn.unwrap().response_parts).unwrap();
+    let ids: Vec<&str> = parts
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|part| part["id"].as_str())
+        .collect();
+    assert_eq!(ids.len(), 2);
+    assert_ne!(ids[0], ids[1]);
+}
+
+#[tokio::test]
+async fn a_cancel_sent_right_after_a_turn_reaches_the_agent_after_its_prompt() {
+    let mut f = Fixture::new().await;
+    f.adapter.hold_prompts();
+    f.dispatch(json!({
+        "type": "chat/turnStarted", "turnId": "t1", "startedAt": "2026-12-19T00:00:00Z",
+        "message": {"text": "hi", "origin": {"kind": "user"}},
+    }))
+    .await;
+    f.dispatch(json!({"type": "chat/turnCancelled", "turnId": "t1", "duration": 1}))
+        .await;
+    f.eventually(|f| !f.adapter.calls("session/cancel").is_empty())
+        .await;
+    let order = f.adapter.order();
+    let at = |m: &str| order.iter().position(|x| x == m).unwrap();
+    assert!(at("session/prompt") < at("session/cancel"), "{order:?}");
+}
+
+#[tokio::test]
+async fn cancelling_drops_a_steer_held_for_an_answer() {
+    let mut f = Fixture::new().await;
+    f.adapter
+        .answer("_session/steering", json!({"outcome": "injected"}));
+    f.adapter
+        .answer("session/prompt", json!({"stopReason": "cancelled"}));
+    f.adapter.hold_prompts();
+    f.start_turn("t1").await;
+    f.ask(
+        4,
+        "elicitation/create",
+        json!({
+            "mode": "form", "message": "Name?",
+            "requestedSchema": {"type": "object", "properties": {"name": {"type": "string"}}},
+        }),
+    )
+    .await;
+    f.dispatch(pending("steering", "p1", "hurry")).await;
+    f.feed_answer(STEER_RESULT_METHOD).await;
+    f.dispatch(json!({"type": "chat/turnCancelled", "turnId": "t1", "duration": 1}))
+        .await;
+    f.eventually(|f| !f.adapter.calls("session/cancel").is_empty())
+        .await;
+    f.adapter.release_prompt();
+    f.feed_answer(PROMPT_RESULT_METHOD).await;
+    f.start_turn("t2").await;
+    f.update(text_chunk("agent_message_chunk", "fresh")).await;
+    let chat = f.chat_state();
+    assert_eq!(chat.active_turn.unwrap().id, "t2");
+    assert_eq!(chat.turns.len(), 1);
+}
+
+#[test]
+fn a_required_custom_answer_is_asked_for_on_its_own() {
+    let params = json!({
+        "mode": "form",
+        "requestedSchema": {
+            "type": "object",
+            "properties": {
+                "color": {"type": "string", "enum": ["red", "blue"]},
+                "color_custom": {"type": "string"},
+            },
+            "required": ["color_custom"],
+        },
+    });
+    let plan = super::elicitation::plan_form(&params, "f1").unwrap();
+    let answers =
+        json!({"color": {"state": "submitted", "value": {"kind": "selected", "value": "red"}}});
+    let folded = super::elicitation::content_from(&plan.fields, answers.as_object().unwrap());
+    assert_eq!(
+        folded,
+        super::elicitation::Folded::Missing("color_custom".to_owned())
+    );
+}
+
+#[tokio::test]
+async fn a_late_steering_answer_does_not_split_the_next_turn() {
+    let mut f = Fixture::new().await;
+    f.start_turn("t1").await;
+    f.notify(
+        STEER_RESULT_METHOD,
+        json!({"pendingId": "p1", "message": {"text": "old", "origin": {"kind": "user"}},
+               "origin": "t0", "result": {"outcome": "injected"}}),
+    )
+    .await;
+    let chat = f.chat_state();
+    assert_eq!(chat.active_turn.unwrap().id, "t1");
+    assert_eq!(chat.turns.len(), 0);
+}
+
+#[tokio::test]
+async fn disposing_a_session_forgets_its_mapper_state() {
+    let mut f = Fixture::new().await;
+    f.start_turn("t1").await;
+    assert!(f.mapper.lock().contains_key(&f.session));
+    f.call("disposeSession", json!({"channel": "ahp-session:/s1"}))
+        .await;
+    f.eventually(|f| !f.mapper.lock().contains_key(&f.session))
+        .await;
+}
+
+#[test]
+fn a_folded_free_text_answer_keeps_its_length_limits() {
+    let params = json!({
+        "mode": "form",
+        "requestedSchema": {
+            "type": "object",
+            "properties": {
+                "color": {"type": "string", "enum": ["red", "blue"]},
+                "color_custom": {"type": "string", "minLength": 3},
+            },
+        },
+    });
+    let plan = super::elicitation::plan_form(&params, "f1").unwrap();
+    let answers = json!({"color": {"state": "submitted", "value": {"kind": "selected", "value": "red", "freeformValues": ["x"]}}});
+    let folded = super::elicitation::content_from(&plan.fields, answers.as_object().unwrap());
+    assert!(
+        matches!(folded, super::elicitation::Folded::Invalid(problem) if problem.starts_with("color_custom"))
+    );
+}
+
+#[test]
+fn a_submitted_empty_selection_is_an_answer() {
+    let params = json!({
+        "mode": "form",
+        "requestedSchema": {
+            "type": "object",
+            "properties": {"tags": {"type": "array", "items": {"enum": ["a", "b"]}}},
+            "required": ["tags"],
+        },
+    });
+    let plan = super::elicitation::plan_form(&params, "f1").unwrap();
+    let answers =
+        json!({"tags": {"state": "submitted", "value": {"kind": "selected-many", "value": []}}});
+    let folded = super::elicitation::content_from(&plan.fields, answers.as_object().unwrap());
+    let mut content = serde_json::Map::new();
+    content.insert("tags".to_owned(), json!([]));
+    assert_eq!(folded, super::elicitation::Folded::Content(content));
+}
+
+#[tokio::test]
+async fn a_load_replay_becomes_the_chats_past_turns() {
+    let f = Fixture::new().await;
+    f.notify(HISTORY_STARTED_METHOD, json!({})).await;
+    f.update(text_chunk("user_message_chunk", "first ")).await;
+    f.update(text_chunk("user_message_chunk", "question")).await;
+    f.update(text_chunk("agent_message_chunk", "first answer"))
+        .await;
+    f.update(json!({
+        "sessionUpdate": "tool_call", "toolCallId": "old-1", "title": "Read a.txt",
+        "kind": "read", "status": "completed",
+    }))
+    .await;
+    f.update(text_chunk("user_message_chunk", "second")).await;
+    f.update(text_chunk("agent_message_chunk", "second answer"))
+        .await;
+    assert!(f.chat_state().turns.is_empty(), "history lands at once");
+    f.notify(HISTORY_LOADED_METHOD, json!({})).await;
+    let chat = f.chat_state();
+    assert_eq!(chat.turns.len(), 2);
+    assert_eq!(chat.turns[0].message.text, "first question");
+    assert_eq!(chat.turns[0].state, TurnState::Complete);
+    assert_eq!(chat.turns[1].message.text, "second");
+    assert_eq!(tool_states(&chat.turns[0].response_parts).len(), 1);
+    let parts = serde_json::to_value(&chat.turns[1].response_parts).unwrap();
+    assert_eq!(parts[0]["content"], "second answer");
+    // A reattach replays again; the turns on screen stay as they are.
+    f.notify(HISTORY_STARTED_METHOD, json!({})).await;
+    f.update(text_chunk("user_message_chunk", "first question"))
+        .await;
+    f.notify(HISTORY_LOADED_METHOD, json!({})).await;
+    assert_eq!(f.chat_state().turns.len(), 2);
+}
+
+#[tokio::test]
+async fn titles_map_and_everything_else_passes_through() {
+    let f = Fixture::new().await;
+    f.update(json!({"sessionUpdate": "session_info_update", "title": "Fix the build"}))
+        .await;
+    let state = f
+        .host
+        .dispatcher()
+        .session_state("ahp-session:/s1")
+        .unwrap();
+    assert_eq!(state.title, "Fix the build");
+    f.update(json!({"sessionUpdate": "current_mode_update", "currentModeId": "plan"}))
+        .await;
+    assert_eq!(f.acp_meta()["params"]["update"]["currentModeId"], "plan");
+    f.ask(3, "fs/read_text_file", json!({"path": "/etc/hosts"}))
+        .await;
+    assert_eq!(f.acp_meta()["requestId"], 3);
+}
+
+#[test]
+fn options_pick_the_clients_choice_or_the_first_of_its_kind() {
+    let options = vec![
+        json!({"optionId": "a", "kind": "allow_always"}),
+        json!({"optionId": "o", "kind": "allow_once"}),
+        json!({"optionId": "r", "kind": "reject_once"}),
+    ];
+    assert_eq!(
+        super::prompt::choose_option(&options, true, Some("a")).as_deref(),
+        Some("a")
+    );
+    assert_eq!(
+        super::prompt::choose_option(&options, true, Some("r")).as_deref(),
+        Some("o")
+    );
+    assert_eq!(
+        super::prompt::choose_option(&options, false, None).as_deref(),
+        Some("r")
+    );
+    assert_eq!(
+        super::prompt::choose_option(&options[..2], false, None),
+        None
+    );
+}
+
+#[test]
+fn messages_become_prompts_with_their_attachments() {
+    let message = json!({
+        "text": "look",
+        "origin": {"kind": "user"},
+        "attachments": [
+            {"type": "resource", "label": "notes", "uri": "file:///tmp/notes.md"},
+            {"type": "embeddedResource", "label": "shot", "data": "aGk=", "contentType": "image/png"},
+        ],
+    });
+    let blocks = super::prompt::to_acp_prompt(&message).unwrap();
+    assert_eq!(
+        blocks[1],
+        json!({"type": "resource_link", "uri": "file:///tmp/notes.md", "name": "notes"})
+    );
+    assert_eq!(blocks[2]["type"], "image");
+    assert!(super::prompt::to_acp_prompt(&json!({"text": ""})).is_err());
+}
+
+#[tokio::test]
+async fn a_failed_load_shows_none_of_its_partial_history() {
+    let f = Fixture::new().await;
+    f.notify(HISTORY_STARTED_METHOD, json!({})).await;
+    f.update(text_chunk("user_message_chunk", "half")).await;
+    f.update(text_chunk("agent_message_chunk", "replayed"))
+        .await;
+    f.notify(HISTORY_LOADED_METHOD, json!({"failed": true}))
+        .await;
+    assert!(f.chat_state().turns.is_empty(), "no half-replayed turns");
+}
+
+#[tokio::test]
+async fn a_tool_asked_again_holds_a_steer_until_its_second_answer() {
+    let mut f = Fixture::new().await;
+    f.adapter
+        .answer("_session/steering", json!({"outcome": "injected"}));
+    f.adapter.hold_prompts();
+    f.start_turn("t1").await;
+    let ask = |id| async move {
+        (
+            id,
+            json!({
+                "sessionId": "acp-s1",
+                "toolCall": {"toolCallId": "call-1", "title": "Write file"},
+                "options": [
+                    {"optionId": "yes", "name": "Allow", "kind": "allow_once"},
+                    {"optionId": "no", "name": "Reject", "kind": "reject_once"},
+                ],
+            }),
+        )
+    };
+    let (id, params) = ask(7).await;
+    f.ask(id, "session/request_permission", params).await;
+    let confirm = json!({
+        "type": "chat/toolCallConfirmed", "turnId": "t1", "toolCallId": "call-1",
+        "approved": true,
+    });
+    f.dispatch(confirm.clone()).await;
+    f.eventually(|f| f.adapter.calls("respond").len() == 1)
+        .await;
+    let (id, params) = ask(8).await;
+    f.ask(id, "session/request_permission", params).await;
+    let active = f.chat_state().active_turn.unwrap();
+    assert!(
+        matches!(
+            tool_states(&active.response_parts)[0],
+            ToolCallState::PendingConfirmation(_)
+        ),
+        "the second ask waits on the client"
+    );
+    f.dispatch(json!({
+        "type": "chat/pendingMessageSet", "kind": "steering", "id": "p1",
+        "message": {"text": "stop at 3", "origin": {"kind": "user"}},
+    }))
+    .await;
+    f.feed_answer(STEER_RESULT_METHOD).await;
+    assert!(
+        f.chat_state().turns.is_empty(),
+        "the split waits for the answer"
+    );
+    f.dispatch(confirm).await;
+    f.eventually(|f| f.adapter.calls("respond").len() == 2)
+        .await;
+    assert_eq!(f.adapter.calls("respond")[1]["id"], 8);
+    // The approved call still runs, so the split waits for it to finish.
+    assert!(f.chat_state().turns.is_empty(), "the tool is still running");
+    f.update(
+        json!({"sessionUpdate": "tool_call_update", "toolCallId": "call-1", "status": "completed"}),
+    )
+    .await;
+    f.eventually(|f| f.chat_state().turns.len() == 1).await;
+}
+
+#[tokio::test]
+async fn a_steered_prompts_usage_keeps_the_new_turns_context() {
+    let mut f = Fixture::new().await;
+    f.adapter
+        .answer("_session/steering", json!({"outcome": "injected"}));
+    f.adapter.answer(
+        "session/prompt",
+        json!({"stopReason": "end_turn", "usage": {"inputTokens": 12, "outputTokens": 5, "totalTokens": 17}}),
+    );
+    f.adapter.hold_prompts();
+    f.start_turn("t1").await;
+    f.dispatch(json!({
+        "type": "chat/pendingMessageSet", "kind": "steering", "id": "p1",
+        "message": {"text": "stop at 3", "origin": {"kind": "user"}},
+    }))
+    .await;
+    f.feed_answer(STEER_RESULT_METHOD).await;
+    f.update(json!({"sessionUpdate": "usage_update", "used": 100, "size": 1000}))
+        .await;
+    f.adapter.release_prompt();
+    f.feed_answer(PROMPT_RESULT_METHOD).await;
+    let chat = f.chat_state();
+    let usage = serde_json::to_value(chat.turns[1].usage.as_ref().unwrap()).unwrap();
+    assert_eq!(usage["inputTokens"], 12);
+    assert_eq!(usage["_meta"]["context"]["used"], 100);
+}
+
+#[tokio::test]
+async fn a_rejected_message_during_a_cancel_still_drops_the_old_output() {
+    let mut f = Fixture::new().await;
+    f.adapter
+        .answer("session/prompt", json!({"stopReason": "cancelled"}));
+    f.adapter.hold_prompts();
+    f.start_turn("t1").await;
+    f.dispatch(json!({"type": "chat/turnCancelled", "turnId": "t1", "duration": 1}))
+        .await;
+    f.dispatch(json!({
+        "type": "chat/turnStarted", "turnId": "t2", "startedAt": "2026-12-19T00:00:01Z",
+        "message": {"text": "", "origin": {"kind": "user"}},
+    }))
+    .await;
+    f.eventually(|f| f.chat_state().turns.len() == 2).await;
+    f.update(text_chunk("agent_message_chunk", "late")).await;
+    assert!(
+        f.chat_state().active_turn.is_none(),
+        "late output opens no turn"
+    );
+    f.adapter.release_prompt();
+    f.feed_answer(PROMPT_RESULT_METHOD).await;
+    assert!(f.chat_state().active_turn.is_none());
+}
+
+#[tokio::test]
+async fn an_attachment_only_message_keeps_its_place_in_a_replay() {
+    let f = Fixture::new().await;
+    f.notify(HISTORY_STARTED_METHOD, json!({})).await;
+    f.update(text_chunk("user_message_chunk", "first")).await;
+    f.update(text_chunk("agent_message_chunk", "first answer"))
+        .await;
+    f.update(json!({
+        "sessionUpdate": "user_message_chunk",
+        "content": {"type": "image", "mimeType": "image/png", "data": "AAAA"},
+    }))
+    .await;
+    f.update(text_chunk("agent_message_chunk", "about the picture"))
+        .await;
+    f.notify(HISTORY_LOADED_METHOD, json!({})).await;
+    let chat = f.chat_state();
+    assert_eq!(chat.turns.len(), 2);
+    let parts = serde_json::to_value(&chat.turns[1].response_parts).unwrap();
+    assert_eq!(parts[0]["content"], "about the picture");
+}
+
+#[tokio::test]
+async fn an_idle_steer_beside_a_waiting_queued_message_starts_one_turn() {
+    let mut f = Fixture::new().await;
+    f.adapter
+        .answer("session/prompt", json!({"stopReason": "cancelled"}));
+    f.adapter.hold_prompts();
+    f.start_turn("t1").await;
+    f.dispatch(pending("queued", "q1", "later")).await;
+    f.dispatch(json!({"type": "chat/turnCancelled", "turnId": "t1", "duration": 1}))
+        .await;
+    f.adapter.release_prompt();
+    f.feed_answer(PROMPT_RESULT_METHOD).await;
+    assert_eq!(f.chat_state().queued_messages.unwrap()[0].id, "q1");
+    f.dispatch(pending("steering", "p1", "now")).await;
+    f.eventually(|f| f.adapter.calls("session/prompt").len() == 2)
+        .await;
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert_eq!(f.adapter.calls("session/prompt").len(), 2);
+    let chat = f.chat_state();
+    assert_eq!(chat.active_turn.unwrap().message.text, "now");
+    assert_eq!(chat.queued_messages.unwrap()[0].id, "q1");
+}
+
+#[test]
+fn a_tool_result_keeps_its_resources() {
+    let blocks = super::turns::content_blocks(&json!({"content": [
+        {"type": "content", "content": {"type": "resource_link", "uri": "file:///tmp/report.txt", "name": "report", "mimeType": "text/plain", "size": 12}},
+        {"type": "content", "content": {"type": "resource", "resource": {"uri": "file:///tmp/a.txt", "text": "inline"}}},
+        {"type": "content", "content": {"type": "resource", "resource": {"uri": "file:///tmp/b.bin", "blob": "AAAA"}}},
+    ]}));
+    assert_eq!(
+        blocks,
+        vec![
+            json!({"type": "resource", "uri": "file:///tmp/report.txt", "contentType": "text/plain", "sizeHint": 12}),
+            json!({"type": "text", "text": "inline"}),
+            json!({"type": "embeddedResource", "data": "AAAA", "contentType": "application/octet-stream"}),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_mapped_update_with_extension_metadata_also_passes_through() {
+    let mut f = Fixture::new().await;
+    f.adapter.hold_prompts();
+    f.start_turn("t1").await;
+    f.update(json!({
+        "sessionUpdate": "agent_message_chunk",
+        "content": {"type": "text", "text": "hello"},
+        "_meta": {"vendor": {"trace": "abc"}},
+    }))
+    .await;
+    let parts = serde_json::to_value(f.chat_state().active_turn.unwrap().response_parts).unwrap();
+    assert_eq!(parts[0]["content"], "hello");
+    assert_eq!(
+        f.acp_meta()["params"]["update"]["_meta"]["vendor"]["trace"],
+        "abc"
+    );
+}
+
+#[tokio::test]
+async fn a_steer_while_a_turn_waits_on_a_cancel_follows_its_prompt() {
+    let mut f = Fixture::new().await;
+    f.adapter
+        .answer("session/prompt", json!({"stopReason": "cancelled"}));
+    f.adapter
+        .answer("_session/steering", json!({"outcome": "injected"}));
+    f.adapter.hold_prompts();
+    f.start_turn("t1").await;
+    f.dispatch(json!({"type": "chat/turnCancelled", "turnId": "t1", "duration": 1}))
+        .await;
+    f.dispatch(json!({
+        "type": "chat/turnStarted", "turnId": "t2", "startedAt": "2026-12-19T00:00:01Z",
+        "message": {"text": "again", "origin": {"kind": "user"}},
+    }))
+    .await;
+    f.dispatch(pending("steering", "p1", "and this")).await;
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert!(
+        f.adapter.calls("_session/steering").is_empty(),
+        "the steer waits"
+    );
+    f.adapter.release_prompt();
+    f.feed_answer(PROMPT_RESULT_METHOD).await;
+    f.eventually(|f| !f.adapter.calls("_session/steering").is_empty())
+        .await;
+    let prompts = f.adapter.calls("session/prompt");
+    assert_eq!(prompts.len(), 2);
+    assert_eq!(prompts[1]["prompt"][0]["text"], "again");
+    assert_eq!(
+        f.adapter.calls("_session/steering")[0]["prompt"][0]["text"],
+        "and this"
+    );
+    assert_eq!(
+        f.adapter.order().last().map(String::as_str),
+        Some("_session/steering")
+    );
+}
+
+#[tokio::test]
+async fn every_steer_held_by_an_open_form_splits_once_it_is_answered() {
+    let mut f = Fixture::new().await;
+    f.adapter
+        .answer("_session/steering", json!({"outcome": "injected"}));
+    f.adapter.hold_prompts();
+    f.start_turn("t1").await;
+    f.ask(
+        4,
+        "elicitation/create",
+        json!({
+            "mode": "form", "message": "Name?",
+            "requestedSchema": {"type": "object", "properties": {"name": {"type": "string"}}},
+        }),
+    )
+    .await;
+    f.dispatch(pending("steering", "p1", "hurry")).await;
+    f.feed_answer(STEER_RESULT_METHOD).await;
+    f.dispatch(pending("steering", "p2", "faster")).await;
+    f.feed_answer(STEER_RESULT_METHOD).await;
+    let id = f
+        .chat_state()
+        .active_turn
+        .unwrap()
+        .response_parts
+        .iter()
+        .find_map(|part| match part {
+            ResponsePart::InputRequest(input) => Some(input.request.id.clone()),
+            _ => None,
+        });
+    let name = json!({"state": "submitted", "value": {"kind": "text", "value": "Ada"}});
+    f.dispatch(json!({
+        "type": "chat/inputCompleted", "requestId": id, "response": "accept", "answers": {"name": name},
+    }))
+    .await;
+    f.eventually(|f| f.chat_state().turns.len() == 2).await;
+    let chat = f.chat_state();
+    assert_eq!(chat.turns[0].id, "t1");
+    assert_eq!(chat.turns[1].message.text, "hurry");
+    assert_eq!(chat.active_turn.unwrap().message.text, "faster");
+}
+
+#[tokio::test]
+async fn a_permission_shows_the_arguments_it_asks_about() {
+    let mut f = Fixture::new().await;
+    f.start_turn("t1").await;
+    f.update(json!({
+        "sessionUpdate": "tool_call", "toolCallId": "call-1", "title": "Write file",
+        "kind": "edit", "status": "pending", "rawInput": {},
+    }))
+    .await;
+    f.ask(
+        7,
+        "session/request_permission",
+        json!({
+            "sessionId": "acp-s1",
+            "toolCall": {"toolCallId": "call-1", "rawInput": {"path": "a.txt"}},
+            "options": [{"optionId": "yes", "name": "Allow", "kind": "allow_once"}],
+        }),
+    )
+    .await;
+    let active = f.chat_state().active_turn.unwrap();
+    let ToolCallState::PendingConfirmation(pending) = tool_states(&active.response_parts)[0] else {
+        unreachable!("not waiting on the client")
+    };
+    let input = serde_json::to_value(pending).unwrap()["toolInput"].clone();
+    assert_eq!(input, json!("{\"path\":\"a.txt\"}"));
+}
+
+#[tokio::test]
+async fn a_replayed_answer_with_no_text_still_reaches_clients() {
+    let f = Fixture::new().await;
+    f.notify(HISTORY_STARTED_METHOD, json!({})).await;
+    f.update(text_chunk("user_message_chunk", "draw it")).await;
+    f.update(json!({
+        "sessionUpdate": "agent_message_chunk",
+        "content": {"type": "image", "mimeType": "image/png", "data": "AAAA"},
+    }))
+    .await;
+    assert_eq!(f.acp_meta()["params"]["update"]["content"]["data"], "AAAA");
+    f.notify(HISTORY_LOADED_METHOD, json!({})).await;
+    assert_eq!(f.chat_state().turns[0].message.text, "draw it");
+}
+
+#[tokio::test]
+async fn a_steer_waits_for_a_running_tool_to_finish() {
+    let mut f = Fixture::new().await;
+    f.adapter
+        .answer("_session/steering", json!({"outcome": "injected"}));
+    f.adapter.hold_prompts();
+    f.start_turn("t1").await;
+    f.update(json!({
+        "sessionUpdate": "tool_call", "toolCallId": "call-1", "title": "Run tests",
+        "kind": "execute", "status": "in_progress", "rawInput": {"command": "make test"},
+    }))
+    .await;
+    f.dispatch(pending("steering", "p1", "then stop")).await;
+    f.feed_answer(STEER_RESULT_METHOD).await;
+    assert_eq!(f.chat_state().active_turn.unwrap().id, "t1");
+    f.update(
+        json!({"sessionUpdate": "tool_call_update", "toolCallId": "call-1", "status": "completed"}),
+    )
+    .await;
+    let chat = f.chat_state();
+    assert_eq!(chat.turns[0].id, "t1");
+    let tools = tool_states(&chat.turns[0].response_parts);
+    assert_eq!(tools.len(), 1);
+    assert!(
+        matches!(tools[0], ToolCallState::Completed(_)),
+        "{:?}",
+        tools[0]
+    );
+    assert_eq!(chat.active_turn.unwrap().message.text, "then stop");
+}
+
+#[tokio::test]
+async fn a_steering_message_already_sent_is_not_sent_again() {
+    let mut f = Fixture::new().await;
+    f.adapter
+        .answer("_session/steering", json!({"outcome": "injected"}));
+    f.adapter.hold_prompts();
+    f.start_turn("t1").await;
+    f.dispatch(pending("steering", "p1", "stop at 3")).await;
+    f.dispatch(pending("steering", "p1", "stop at 3")).await;
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert_eq!(f.adapter.calls("_session/steering").len(), 1);
+}
+
+#[tokio::test]
+async fn a_structured_tool_output_becomes_its_result() {
+    let mut f = Fixture::new().await;
+    f.adapter.hold_prompts();
+    f.start_turn("t1").await;
+    f.update(json!({
+        "sessionUpdate": "tool_call", "toolCallId": "call-1", "title": "Search",
+        "kind": "search", "status": "in_progress",
+    }))
+    .await;
+    f.update(json!({
+        "sessionUpdate": "tool_call_update", "toolCallId": "call-1", "status": "completed",
+        "rawOutput": {"matches": ["a.txt", "b.txt"]},
+    }))
+    .await;
+    let active = f.chat_state().active_turn.unwrap();
+    let ToolCallState::Completed(done) = tool_states(&active.response_parts)[0] else {
+        unreachable!("not completed")
+    };
+    let done = serde_json::to_value(done).unwrap();
+    let shown = done["content"][0]["text"].as_str().unwrap_or_default();
+    assert!(shown.contains("b.txt"), "{done}");
+}
+
+#[tokio::test]
+async fn a_tool_keeps_output_sent_before_it_finished() {
+    let mut f = Fixture::new().await;
+    f.adapter.hold_prompts();
+    f.start_turn("t1").await;
+    f.update(json!({
+        "sessionUpdate": "tool_call", "toolCallId": "call-1", "title": "Build",
+        "kind": "execute", "status": "in_progress",
+    }))
+    .await;
+    f.update(json!({
+        "sessionUpdate": "tool_call_update", "toolCallId": "call-1",
+        "status": "in_progress", "rawOutput": "build ok",
+    }))
+    .await;
+    f.update(
+        json!({"sessionUpdate": "tool_call_update", "toolCallId": "call-1", "status": "completed"}),
+    )
+    .await;
+    let active = f.chat_state().active_turn.unwrap();
+    let ToolCallState::Completed(done) = tool_states(&active.response_parts)[0] else {
+        unreachable!("not completed")
+    };
+    let done = serde_json::to_value(done).unwrap();
+    assert_eq!(done["content"][0]["text"], "build ok");
+}
+
+#[tokio::test]
+async fn an_edited_steering_message_still_reaches_the_agent() {
+    let mut f = Fixture::new().await;
+    f.adapter
+        .answer("_session/steering", json!({"outcome": "injected"}));
+    f.adapter.hold_prompts();
+    f.start_turn("t1").await;
+    f.dispatch(pending("steering", "p1", "stop at 3")).await;
+    f.dispatch(pending("steering", "p1", "stop at 4")).await;
+    f.eventually(|f| f.adapter.calls("_session/steering").len() == 2)
+        .await;
+    f.feed_answer(STEER_RESULT_METHOD).await;
+    let chat = f.chat_state();
+    assert_eq!(chat.active_turn.unwrap().message.text, "stop at 3");
+    assert!(chat.steering_message.is_some(), "the edit stays pending");
+    f.feed_answer(STEER_RESULT_METHOD).await;
+    let chat = f.chat_state();
+    assert_eq!(chat.active_turn.unwrap().message.text, "stop at 4");
+    assert!(chat.steering_message.is_none());
+}
+
+#[tokio::test]
+async fn a_detached_adapter_leaves_no_cancel_waiting() {
+    let mut f = Fixture::new().await;
+    f.adapter.hold_prompts();
+    f.start_turn("t1").await;
+    f.dispatch(json!({"type": "chat/turnCancelled", "turnId": "t1", "duration": 1}))
+        .await;
+    // The idle adapter closes before the cancelled prompt ever answers.
+    Mapper::<Adapter>::session_detached(&f.mapper, &f.session);
+    f.start_turn("t2").await;
+    assert_eq!(f.adapter.calls("session/prompt").len(), 2);
+}
+
+#[tokio::test]
+async fn an_empty_content_list_clears_a_tools_output() {
+    let mut f = Fixture::new().await;
+    f.adapter.hold_prompts();
+    f.start_turn("t1").await;
+    f.update(json!({
+        "sessionUpdate": "tool_call", "toolCallId": "call-1", "title": "Build",
+        "kind": "execute", "status": "in_progress",
+        "content": [{"type": "content", "content": {"type": "text", "text": "partial"}}],
+    }))
+    .await;
+    f.update(json!({
+        "sessionUpdate": "tool_call_update", "toolCallId": "call-1", "status": "completed",
+        "content": [], "rawOutput": "final",
+    }))
+    .await;
+    let active = f.chat_state().active_turn.unwrap();
+    let ToolCallState::Completed(done) = tool_states(&active.response_parts)[0] else {
+        unreachable!("not completed")
+    };
+    let done = serde_json::to_value(done).unwrap();
+    assert_eq!(done["content"][0]["text"], "final");
+}
+
+#[tokio::test]
+async fn an_idle_steer_then_a_queued_message_send_one_prompt() {
+    let mut f = Fixture::new().await;
+    f.adapter.hold_prompts();
+    f.dispatch(pending("steering", "p1", "now")).await;
+    f.dispatch(pending("queued", "q1", "later")).await;
+    f.eventually(|f| !f.adapter.calls("session/prompt").is_empty())
+        .await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let prompts = f.adapter.calls("session/prompt");
+    assert_eq!(prompts.len(), 1, "{prompts:?}");
+    assert_eq!(prompts[0]["prompt"][0]["text"], "later");
+    // The steer goes to the turn that started, behind its prompt.
+    assert_eq!(
+        f.adapter.calls("_session/steering")[0]["prompt"][0]["text"],
+        "now"
+    );
+}
+
+#[tokio::test]
+async fn a_steer_still_reaches_the_prompt_that_replaced_its_own() {
+    let mut f = Fixture::new().await;
+    f.adapter
+        .answer("session/prompt", json!({"stopReason": "cancelled"}));
+    f.adapter
+        .answer("_session/steering", json!({"outcome": "injected"}));
+    f.adapter.hold_prompts();
+    f.adapter.hold_steering();
+    f.start_turn("t1").await;
+    f.dispatch(pending("steering", "p1", "and this")).await;
+    f.eventually(|f| f.adapter.calls("_session/steering").len() == 1)
+        .await;
+    f.dispatch(json!({"type": "chat/turnCancelled", "turnId": "t1", "duration": 1}))
+        .await;
+    f.dispatch(json!({
+        "type": "chat/turnStarted", "turnId": "t2", "startedAt": "2026-12-19T00:00:01Z",
+        "message": {"text": "again", "origin": {"kind": "user"}},
+    }))
+    .await;
+    f.adapter.release_prompt();
+    f.feed_answer(PROMPT_RESULT_METHOD).await;
+    // The replacement prompt gets the steer too, though the first is unanswered.
+    f.eventually(|f| f.adapter.calls("_session/steering").len() == 2)
+        .await;
+    f.adapter.release_steering();
+    f.feed_answer(STEER_RESULT_METHOD).await;
+    f.adapter.release_steering();
+    f.feed_answer(STEER_RESULT_METHOD).await;
+    let chat = f.chat_state();
+    assert_eq!(chat.active_turn.unwrap().message.text, "and this");
+    assert!(chat.steering_message.is_none());
+}
+
+#[tokio::test]
+async fn a_held_split_leaves_a_newer_edit_of_its_steer_pending() {
+    let mut f = Fixture::new().await;
+    f.adapter
+        .answer("_session/steering", json!({"outcome": "injected"}));
+    f.adapter.hold_prompts();
+    f.start_turn("t1").await;
+    f.ask(
+        4,
+        "elicitation/create",
+        json!({
+            "mode": "form", "message": "Name?",
+            "requestedSchema": {"type": "object", "properties": {"name": {"type": "string"}}},
+        }),
+    )
+    .await;
+    f.dispatch(pending("steering", "p1", "stop at 3")).await;
+    f.feed_answer(STEER_RESULT_METHOD).await;
+    f.adapter.hold_steering();
+    f.dispatch(pending("steering", "p1", "stop at 4")).await;
+    f.eventually(|f| f.adapter.calls("_session/steering").len() == 2)
+        .await;
+    let id = f
+        .chat_state()
+        .active_turn
+        .unwrap()
+        .response_parts
+        .iter()
+        .find_map(|part| match part {
+            ResponsePart::InputRequest(input) => Some(input.request.id.clone()),
+            _ => None,
+        });
+    let name = json!({"state": "submitted", "value": {"kind": "text", "value": "Ada"}});
+    f.dispatch(json!({
+        "type": "chat/inputCompleted", "requestId": id, "response": "accept", "answers": {"name": name},
+    }))
+    .await;
+    f.eventually(|f| f.chat_state().turns.len() == 1).await;
+    let chat = f.chat_state();
+    assert_eq!(chat.active_turn.unwrap().message.text, "stop at 3");
+    assert_eq!(chat.steering_message.unwrap().message.text, "stop at 4");
+}
+
+#[tokio::test]
+async fn a_resumed_turn_sends_the_steer_still_pending() {
+    let mut f = Fixture::new().await;
+    f.adapter.hold_prompts();
+    f.adapter.hold_steering();
+    f.start_turn("t1").await;
+    f.dispatch(pending("steering", "p1", "and this")).await;
+    f.eventually(|f| f.adapter.calls("_session/steering").len() == 1)
+        .await;
+    let failed = serde_json::from_value(json!({
+        "type": "chat/error", "turnId": "t1", "duration": 1,
+        "part": {"kind": "error", "error": {"errorType": "providerExited", "message": "gone"}, "resumable": true},
+    }))
+    .unwrap();
+    let chat = f.chat.clone();
+    f.host.dispatcher().dispatch(&chat, failed).unwrap();
+    f.feed(ProviderEvent::Exited {
+        session_id: f.session.clone(),
+        reason: "gone".into(),
+    })
+    .await;
+    f.dispatch(json!({"type": "chat/turnResume", "turnId": "t1"}))
+        .await;
+    f.eventually(|f| f.adapter.calls("_session/steering").len() == 2)
+        .await;
+    assert_eq!(
+        f.adapter.order().last().map(String::as_str),
+        Some("_session/steering")
+    );
+}

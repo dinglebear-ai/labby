@@ -38,6 +38,8 @@
 
 use std::{borrow::Cow, future::Future};
 
+mod events;
+
 use rmcp::model::{
     CallToolRequest, CallToolRequestParams, CallToolResponse, CancelTaskParams, CancelTaskRequest,
     ClientConfig, ClientNotification, ClientRequest, CompleteRequest, CompleteRequestParams,
@@ -71,13 +73,44 @@ use crate::mcp::agent_error::internal as internal_agent_error;
 #[derive(Clone)]
 pub struct BridgeClientHandler {
     progress: tokio::sync::broadcast::Sender<ProgressNotificationParam>,
+    /// `notifications/events/*` from the daemon, matched to the downstream
+    /// `events/stream` request by subscription id in `events.rs`.
+    events: tokio::sync::broadcast::Sender<CustomNotification>,
+    /// The persistent (stdio) downstream session and the client capabilities
+    /// it last presented, for upstream extension notifications the daemon
+    /// relays. Stateless HTTP proxy sessions are never recorded: their peers
+    /// are per request and may belong to different callers.
+    extension_downstream: std::sync::Arc<std::sync::RwLock<Option<ExtensionDownstream>>>,
+}
+
+#[derive(Clone)]
+struct ExtensionDownstream {
+    peer: Peer<RoleServer>,
+    capabilities: rmcp::model::ClientCapabilities,
 }
 
 impl BridgeClientHandler {
     pub fn new() -> Self {
         Self {
             progress: tokio::sync::broadcast::Sender::new(64),
+            events: tokio::sync::broadcast::Sender::new(256),
+            extension_downstream: std::sync::Arc::default(),
         }
+    }
+
+    fn record_extension_downstream(
+        &self,
+        peer: &Peer<RoleServer>,
+        capabilities: Option<rmcp::model::ClientCapabilities>,
+    ) {
+        let mut slot = self
+            .extension_downstream
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        *slot = Some(ExtensionDownstream {
+            peer: peer.clone(),
+            capabilities: capabilities.unwrap_or_default(),
+        });
     }
 }
 
@@ -94,6 +127,60 @@ impl ClientHandler for BridgeClientHandler {
         _context: NotificationContext<RoleClient>,
     ) {
         drop(self.progress.send(notification));
+    }
+
+    /// Relay an upstream extension notification (already attributed by the
+    /// daemon) to the bridge's persistent downstream session when that client
+    /// declared the extension. Labby-owned extensions are not passed here, except
+    /// `notifications/events/*`, which feed the bridge's own `events/stream` relay.
+    async fn on_custom_notification(
+        &self,
+        mut notification: CustomNotification,
+        context: NotificationContext<RoleClient>,
+    ) {
+        if events::is_event_notification(&notification) {
+            // A custom notification keeps its `_meta`, and so the subscription
+            // id the stream relay matches on, in its extensions. rmcp moves
+            // those into the context before calling us, so put them back.
+            *rmcp::model::GetExtensions::extensions_mut(&mut notification) = context.extensions;
+            drop(self.events.send(notification));
+            return;
+        }
+        let downstream = self
+            .extension_downstream
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        let Some(downstream) = downstream else {
+            return;
+        };
+        if !labby_gateway::upstream::pool::extensions::client_declares_notification(
+            &downstream.capabilities,
+            &notification.method,
+        ) || downstream.peer.is_transport_closed()
+        {
+            return;
+        }
+        // Keep the daemon's `_meta`, which names the upstream that sent it.
+        labby_gateway::upstream::pool::extensions::restore_notification_meta(
+            &mut notification,
+            context.meta,
+            &context.extensions,
+        );
+        if let Err(error) = downstream
+            .peer
+            .send_notification(ServerNotification::CustomNotification(notification))
+            .await
+        {
+            tracing::debug!(
+                surface = "mcp",
+                service = "labby",
+                action = "bridge.extension_notification",
+                subsystem = "mcp_bridge",
+                error = %error,
+                "failed to relay an upstream extension notification downstream"
+            );
+        }
     }
 
     /// The bridge itself claims no fixed client capabilities. Each forwarded
@@ -186,6 +273,21 @@ fn bridge_context(action: &str) -> AgentErrorContext {
     AgentErrorContext::for_service_action("labby", format!("bridge.{action}"))
 }
 
+/// Reshape a daemon `resources/read` error for this bridge's own client.
+///
+/// The daemon already answered with the not-found code for the bridge↔daemon
+/// session's protocol version. A recognised not-found goes back as `-32002`
+/// (message and data unchanged apart from Labby's marker) so rmcp gives the
+/// bridge's client the code for *its* version; every other error passes
+/// through untouched.
+fn bridged_resource_read_error(error: ErrorData) -> ErrorData {
+    if crate::mcp::resource_errors::is_resource_not_found(&error) {
+        crate::mcp::resource_errors::as_resource_not_found(error)
+    } else {
+        error
+    }
+}
+
 fn bridge_error(action: &str, error: ServiceError) -> ErrorData {
     if let ServiceError::McpError(error) = error {
         tracing::warn!(
@@ -267,6 +369,14 @@ impl BridgeServerHandler {
         if let Some(client_info) = context.client_info() {
             meta.set_client_info(client_info);
         }
+        // Likewise the input capabilities a legacy client declared once at
+        // initialize, so the daemon may ask for input the bridge can then
+        // downgrade into legacy requests on this session.
+        super::legacy_input::advertise_declared_capabilities(&mut meta, context);
+        if bridge_session_is_persistent(&context.extensions) {
+            self.client
+                .record_extension_downstream(&context.peer, meta.client_capabilities());
+        }
         let options = PeerRequestOptions::no_options().with_meta(meta);
         let downstream_token = context.meta.get_progress_token();
         let mut updates = self.client.progress.subscribe();
@@ -309,6 +419,118 @@ impl BridgeServerHandler {
     }
 }
 
+impl BridgeServerHandler {
+    /// Forward an MRTR-capable request and, for a legacy downstream session,
+    /// answer any `input_required` on that session and retry (see
+    /// `legacy_input`). The daemon's `requestState` is echoed verbatim.
+    async fn forward_with_legacy_input<P: Clone>(
+        &self,
+        params: P,
+        build: fn(P) -> ClientRequest,
+        set_input: fn(&mut P, rmcp::model::InputResponses, Option<String>),
+        context: &RequestContext<RoleServer>,
+        action: &str,
+    ) -> Result<ServerResult, ErrorData> {
+        let first = self
+            .forward_request(build(params.clone()), context, action)
+            .await?;
+        super::legacy_input::drive_legacy_input_rounds(
+            context,
+            super::legacy_input::DEFAULT_LEGACY_INPUT_TIMEOUT,
+            action,
+            first,
+            |responses, state| {
+                let mut retry = params.clone();
+                set_input(&mut retry, responses, state);
+                self.forward_request(build(retry), context, action)
+            },
+        )
+        .await
+    }
+
+    /// Relay the daemon's catalog notifications to a legacy downstream
+    /// session, which cannot open `subscriptions/listen` itself.
+    ///
+    /// The bridge opens one modern subscription to the daemon on the
+    /// session's behalf. The daemon filters it against the bridge
+    /// connection's own caller, route and subject, exactly as it filters any
+    /// subscription, so the session hears only about changes it can see.
+    fn spawn_legacy_change_relay(&self, downstream: Peer<RoleServer>) {
+        let advertised = self.get_info().capabilities;
+        let tools = advertised.tools.as_ref().and_then(|c| c.list_changed) == Some(true);
+        let prompts = advertised.prompts.as_ref().and_then(|c| c.list_changed) == Some(true);
+        let resources = advertised.resources.as_ref().and_then(|c| c.list_changed) == Some(true);
+        if !(tools || prompts || resources) {
+            return;
+        }
+        let mut filter = SubscriptionFilter::builder();
+        if tools {
+            filter = filter.tools_list_changed();
+        }
+        if prompts {
+            filter = filter.prompts_list_changed();
+        }
+        if resources {
+            filter = filter.resources_list_changed();
+        }
+        let filter = filter.build();
+        let upstream = self.peer.clone();
+        tokio::spawn(async move {
+            let mut stream = match upstream.listen(filter).await {
+                Ok(stream) => stream,
+                Err(error) => {
+                    tracing::warn!(
+                        surface = "mcp",
+                        service = "labby",
+                        action = "bridge.subscriptions.legacy_relay",
+                        subsystem = "mcp_bridge",
+                        error = %error,
+                        "could not subscribe to daemon catalog changes for a legacy session"
+                    );
+                    return;
+                }
+            };
+            // rmcp has no session-end hook; stop once the downstream closes.
+            let mut closed_poll = tokio::time::interval(std::time::Duration::from_secs(2));
+            loop {
+                tokio::select! {
+                    _ = closed_poll.tick() => {
+                        if downstream.is_transport_closed() {
+                            drop(stream.cancel().await);
+                            return;
+                        }
+                    }
+                    notification = stream.next() => {
+                        let delivered = match notification {
+                            Ok(Some(ServerNotification::ToolListChangedNotification(_))) => {
+                                downstream.notify_tool_list_changed().await
+                            }
+                            Ok(Some(ServerNotification::PromptListChangedNotification(_))) => {
+                                downstream.notify_prompt_list_changed().await
+                            }
+                            Ok(Some(ServerNotification::ResourceListChangedNotification(_))) => {
+                                downstream.notify_resource_list_changed().await
+                            }
+                            Ok(Some(_)) => Ok(()),
+                            Ok(None) | Err(_) => return,
+                        };
+                        if delivered.is_err() {
+                            drop(stream.cancel().await);
+                            return;
+                        }
+                    }
+                }
+            }
+        });
+    }
+}
+
+/// A bridge serves stdio (persistent) or the stateless HTTP proxy; only the
+/// latter puts HTTP request parts in the extensions.
+fn bridge_session_is_persistent(extensions: &rmcp::model::Extensions) -> bool {
+    extensions.get::<axum::http::request::Parts>().is_none()
+}
+
 impl ServerHandler for BridgeServerHandler {
     fn supported_protocol_versions(&self) -> Cow<'static, [ProtocolVersion]> {
         if self.stdio_channel.is_some() {
@@ -335,6 +557,17 @@ impl ServerHandler for BridgeServerHandler {
         context.peer.set_peer_info(request.clone());
         let mut info = self.get_info();
         info.protocol_version = request.protocol_version;
+        // A legacy session hears about changes only on the session itself.
+        // `on_initialized` relays list changes on a persistent (stdio) session;
+        // the bridge has no `resources/subscribe` relay, so that flag is
+        // always withheld from legacy sessions.
+        super::server::withhold_legacy_unusable_capabilities(
+            &mut info,
+            bridge_session_is_persistent(&context.extensions),
+        );
+        if let Some(resources) = info.capabilities.resources.as_mut() {
+            resources.subscribe = None;
+        }
         Ok(info)
     }
 
@@ -423,8 +656,9 @@ impl ServerHandler for BridgeServerHandler {
                 server_info
             })
             .unwrap_or_else(|| ServerConfig::new(Default::default()));
-        // Events webhook registration is a direct HTTP capability, not a
-        // delegated operation on a local or proxy bridge.
+        // The legacy `events` key promised webhook registration, which needs a
+        // direct HTTP caller. The SEP-3415 extension stays: the bridge relays
+        // list, poll and stream, and reports webhook delivery as unsupported.
         info.capabilities.extra.remove("events");
         if let Some(meta) = &mut info.meta {
             meta.remove(super::claude_channel::BRIDGE_BINDING_META);
@@ -444,6 +678,13 @@ impl ServerHandler for BridgeServerHandler {
             && let Some((channel, _)) = &self.stdio_channel
         {
             channel.initialized();
+        }
+        if bridge_session_is_persistent(&context.extensions)
+            && context.peer.peer_info().is_some_and(|info| {
+                info.protocol_version.as_str() < ProtocolVersion::V_2026_07_28.as_str()
+            })
+        {
+            self.spawn_legacy_change_relay(context.peer.clone());
         }
     }
 
@@ -542,8 +783,13 @@ impl ServerHandler for BridgeServerHandler {
             None
         };
         match self
-            .forward_request(
-                ClientRequest::CallToolRequest(CallToolRequest::new(request)),
+            .forward_with_legacy_input(
+                request,
+                |request| ClientRequest::CallToolRequest(CallToolRequest::new(request)),
+                |request, responses, state| {
+                    request.input_responses = Some(responses);
+                    request.request_state = state;
+                },
                 &context,
                 "call_tool",
             )
@@ -648,12 +894,18 @@ impl ServerHandler for BridgeServerHandler {
         context: RequestContext<RoleServer>,
     ) -> Result<ReadResourceResponse, ErrorData> {
         match self
-            .forward_request(
-                ClientRequest::ReadResourceRequest(ReadResourceRequest::new(request)),
+            .forward_with_legacy_input(
+                request,
+                |request| ClientRequest::ReadResourceRequest(ReadResourceRequest::new(request)),
+                |request, responses, state| {
+                    request.input_responses = Some(responses);
+                    request.request_state = state;
+                },
                 &context,
                 "read_resource",
             )
-            .await?
+            .await
+            .map_err(bridged_resource_read_error)?
         {
             ServerResult::ReadResourceResult(result) => Ok(ReadResourceResponse::Complete(result)),
             ServerResult::InputRequiredResult(result) => {
@@ -690,8 +942,13 @@ impl ServerHandler for BridgeServerHandler {
         context: RequestContext<RoleServer>,
     ) -> Result<GetPromptResponse, ErrorData> {
         match self
-            .forward_request(
-                ClientRequest::GetPromptRequest(GetPromptRequest::new(request)),
+            .forward_with_legacy_input(
+                request,
+                |request| ClientRequest::GetPromptRequest(GetPromptRequest::new(request)),
+                |request, responses, state| {
+                    request.input_responses = Some(responses);
+                    request.request_state = state;
+                },
                 &context,
                 "get_prompt",
             )
@@ -858,11 +1115,7 @@ impl ServerHandler for BridgeServerHandler {
         context: RequestContext<RoleServer>,
     ) -> Result<CustomResult, ErrorData> {
         if super::agent_events::is_method(&request.method) {
-            return Err(ErrorData::new(
-                rmcp::model::ErrorCode::METHOD_NOT_FOUND,
-                "MCP Events requires a direct HTTP connection",
-                None,
-            ));
+            return self.handle_event_request(request, context).await;
         }
         match self
             .forward_request(
@@ -939,8 +1192,8 @@ mod tests {
     //! second connection to exercise every forwarded request/response path.
     use rmcp::model::{
         CancelTaskParams, CancelTaskRequest, ClientCapabilities, CustomRequest, DetailedTask,
-        ErrorData as McpError, GetTaskParams, GetTaskRequest, ServerCapabilities, ServerConfig,
-        Task, TaskPayload, TaskStatus,
+        ErrorData as McpError, GetTaskParams, GetTaskRequest, RequestId, ServerCapabilities,
+        ServerConfig, Task, TaskPayload, TaskStatus,
     };
     use rmcp::service::{ClientLifecycleMode, ClientServiceExt, RequestContext, RunningService};
     use rmcp::{ClientHandler, RoleClient, RoleServer, ServerHandler, ServiceExt};
@@ -969,6 +1222,26 @@ mod tests {
         assert_eq!(bridged.code, daemon_error.code);
         assert_eq!(bridged.message, daemon_error.message);
         assert_eq!(bridged.data, daemon_error.data);
+    }
+
+    #[test]
+    fn bridged_resource_not_found_is_reshaped_for_the_bridge_client_version() {
+        // The daemon session is modern, so its not-found arrives as -32602.
+        let daemon = ErrorData::invalid_params(
+            "Resource not found",
+            Some(json!({"uri": "lab://upstream/alpha/missing"})),
+        );
+        let bridged = bridged_resource_read_error(daemon.clone());
+        assert_eq!(bridged.code, rmcp::model::ErrorCode::RESOURCE_NOT_FOUND);
+        assert_eq!(bridged.message, daemon.message);
+        assert_eq!(
+            bridged.data.as_ref().unwrap()["uri"],
+            "lab://upstream/alpha/missing"
+        );
+
+        // Any other daemon error passes through untouched.
+        let other = ErrorData::invalid_params("bad cursor", Some(json!({"cursor": "x"})));
+        assert_eq!(bridged_resource_read_error(other.clone()), other);
     }
 
     #[test]
@@ -1096,12 +1369,42 @@ mod tests {
             request: CustomRequest,
             context: RequestContext<RoleServer>,
         ) -> Result<CustomResult, McpError> {
+            if request.method == "events/stream" {
+                return Ok(stream_tagged_events(&context).await);
+            }
             Ok(CustomResult::new(serde_json::json!({
                 "echoed_method": request.method,
                 "echoed_params": request.params,
                 "client_info": context.client_info(),
             })))
         }
+    }
+
+    /// Answer `events/stream` the way the daemon does: one notification for
+    /// this stream, one for another stream, then the stream's own event.
+    async fn stream_tagged_events(context: &RequestContext<RoleServer>) -> CustomResult {
+        use rmcp::model::GetMeta as _;
+        let tagged = |method: &str, name: &str, id: RequestId| {
+            let mut notification = CustomNotification::new(method, Some(json!({ "name": name })));
+            notification.get_meta_mut().set_subscription_id(id);
+            ServerNotification::CustomNotification(notification)
+        };
+        let own = context.id.clone();
+        for notification in [
+            tagged("notifications/events/active", "", own.clone()),
+            tagged(
+                "notifications/events/event",
+                "other.subscription",
+                RequestId::Number(987_654),
+            ),
+            tagged("notifications/events/event", "build.finished", own.clone()),
+        ] {
+            context.peer.send_notification(notification).await.unwrap();
+        }
+        CustomResult::new(json!({
+            "resultType": "complete",
+            "_meta": { "io.modelcontextprotocol/subscriptionId": own.into_json_value() },
+        }))
     }
 
     /// Bare test-only `ClientHandler` for the downstream (bridge-facing)
@@ -1111,7 +1414,10 @@ mod tests {
     /// unit-level behavior and by `labby-gateway`'s `RelayClientHandler`
     /// tests for the analogous relay path.
     #[derive(Clone)]
-    struct TestDownstreamClient(tokio::sync::broadcast::Sender<ProgressNotificationParam>);
+    struct TestDownstreamClient(
+        tokio::sync::broadcast::Sender<ProgressNotificationParam>,
+        tokio::sync::broadcast::Sender<CustomNotification>,
+    );
 
     impl ClientHandler for TestDownstreamClient {
         async fn on_progress(
@@ -1120,6 +1426,14 @@ mod tests {
             _context: NotificationContext<RoleClient>,
         ) {
             drop(self.0.send(update));
+        }
+        async fn on_custom_notification(
+            &self,
+            mut notification: CustomNotification,
+            context: NotificationContext<RoleClient>,
+        ) {
+            *rmcp::model::GetExtensions::extensions_mut(&mut notification) = context.extensions;
+            drop(self.1.send(notification));
         }
         fn get_info(&self) -> ClientConfig {
             let mut info = ClientConfig::default();
@@ -1189,8 +1503,11 @@ mod tests {
         let client_service: RunningService<RoleClient, TestDownstreamClient> =
             tokio::time::timeout(
                 std::time::Duration::from_secs(5),
-                TestDownstreamClient(tokio::sync::broadcast::Sender::new(8))
-                    .serve_with_lifecycle(client_transport, mode),
+                TestDownstreamClient(
+                    tokio::sync::broadcast::Sender::new(8),
+                    tokio::sync::broadcast::Sender::new(8),
+                )
+                .serve_with_lifecycle(client_transport, mode),
             )
             .await
             .expect("test client handshake finishes within its deadline")
@@ -1392,5 +1709,66 @@ mod tests {
 
         assert_eq!(value["echoed_method"], "x-lab/probe");
         assert_eq!(value["echoed_params"]["hello"], "world");
+    }
+
+    #[tokio::test]
+    async fn event_stream_reaches_the_client_with_only_its_own_notifications() {
+        use rmcp::model::GetMeta as _;
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            let harness = wire_bridge().await;
+            let mut received = harness._client_service.service().1.subscribe();
+            let handle = harness
+                .peer
+                .send_cancellable_request(
+                    ClientRequest::CustomRequest(CustomRequest::new(
+                        "events/stream",
+                        Some(json!({ "name": "build.finished" })),
+                    )),
+                    PeerRequestOptions::no_options(),
+                )
+                .await
+                .unwrap();
+            let stream_id = handle.id.clone();
+            // rmcp decodes the bare final result as a task acknowledgement,
+            // so compare it as JSON.
+            let result = serde_json::to_value(handle.await_response().await.unwrap()).unwrap();
+            assert_eq!(result["resultType"], "complete");
+            assert_eq!(
+                result["_meta"]["io.modelcontextprotocol/subscriptionId"],
+                stream_id.clone().into_json_value()
+            );
+
+            let mut names = Vec::new();
+            while names.len() < 2 {
+                let notification = received.recv().await.unwrap();
+                assert_eq!(
+                    notification.get_meta().subscription_id(),
+                    Some(stream_id.clone())
+                );
+                names.push((
+                    notification.method.clone(),
+                    notification.params.unwrap()["name"].clone(),
+                ));
+            }
+            names.sort_by(|a, b| a.0.cmp(&b.0));
+            assert_eq!(
+                names,
+                [
+                    ("notifications/events/active".to_owned(), json!("")),
+                    (
+                        "notifications/events/event".to_owned(),
+                        json!("build.finished")
+                    ),
+                ]
+            );
+            assert!(
+                tokio::time::timeout(std::time::Duration::from_millis(100), received.recv())
+                    .await
+                    .is_err(),
+                "the other stream's notification must not reach this client"
+            );
+        })
+        .await
+        .expect("the event stream finishes across both hops");
     }
 }

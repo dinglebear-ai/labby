@@ -101,7 +101,7 @@ pub(crate) fn broker_for(
         .meta
         .client_capabilities()
         .and_then(|capabilities| capabilities.elicitation)
-        .filter(|elicitation| elicitation.form.is_some())?;
+        .filter(rmcp::model::ElicitationCapability::supports_form)?;
     if !modern {
         return None;
     }

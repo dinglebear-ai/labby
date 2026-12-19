@@ -341,11 +341,19 @@ impl Local {
             .unwrap();
     }
 
+    /// Next message, skipping the catalog change notices a persistent legacy
+    /// stdio session also receives; this test asserts only on channel events.
     async fn read(&mut self) -> Value {
-        let mut line = String::new();
-        let count = self.output.read_line(&mut line).await.unwrap();
-        assert!(count > 0, "unexpected stdio closure");
-        serde_json::from_str(&line).unwrap()
+        loop {
+            let mut line = String::new();
+            let count = self.output.read_line(&mut line).await.unwrap();
+            assert!(count > 0, "unexpected stdio closure");
+            let value: Value = serde_json::from_str(&line).unwrap();
+            let method = value["method"].as_str().unwrap_or_default();
+            if !(method.starts_with("notifications/") && method.ends_with("/list_changed")) {
+                return value;
+            }
+        }
     }
 
     async fn rpc(&mut self, method: &str, params: Value) -> Value {
@@ -498,7 +506,7 @@ async fn session_messages_live_http_and_stdio() {
             }),
         )
         .await;
-    assert_eq!(callback["error"]["code"], -32015, "{callback}");
+    assert_eq!(callback["error"]["code"], -32602, "{callback}");
     assert_eq!(callback["error"]["data"]["reason"], "destination_blocked");
 
     let inbox_path = daemon

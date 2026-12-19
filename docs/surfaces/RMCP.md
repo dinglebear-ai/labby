@@ -24,20 +24,37 @@ documented in [MCP_CONFORMANCE.md](./MCP_CONFORMANCE.md).
 
 ## Fork compatibility
 
-Labby and `labby-auth` pin the same fork revision: stock rmcp `3.12.1` plus a
-small patch set, on the fork's `main`. The 3.9.0 fork history stays reachable
-from `main` and on `backup/main-rmcp-3.9.0`. Skills use the SDK’s native methods. The dated stock conformance fixture
-has its own pin. See the [conformance matrix](./MCP_CONFORMANCE.md) for both revisions.
+Labby and `labby-auth` pin the same fork revision: stock rmcp `3.16.0` plus two
+patches. The 3.9.0 fork history stays reachable from `main` and on
+`backup/main-rmcp-3.9.0`. Skills use the SDK’s native methods. The dated stock
+conformance fixture has its own pin. See the [conformance matrix](./MCP_CONFORMANCE.md)
+for both revisions.
 
-The fork carries only what stock 3.12.1 still lacks:
+The fork carries only what stock 3.16.0 still lacks and Labby can't do from
+outside the SDK:
 
-| Patch | Why Labby needs it |
+| Patch | Why Labby needs it | Upstream |
+| --- | --- | --- |
+| `SseRetryPolicy::retry_with_server_hint` | `BoundedSseReconnect` declines an excessive server `retry:` hint instead of sleeping past its budget. | Drafted, not yet opened |
+| Repeated `WWW-Authenticate` fields on Unix sockets | `UnixSocketHttpClient` keeps a Bearer scope challenge that follows an earlier Basic challenge. Same helper as upstream PR [#1418](https://github.com/modelcontextprotocol/rust-sdk/pull/1418). | #1418 (draft) |
+
+Drop the fork once both land upstream.
+
+These used to be fork patches and now live in Labby on stock 3.16.0:
+
+| Former patch | Where it lives now |
 | --- | --- |
-| JWT client-credentials future is `Send` | `machine_grants.rs` awaits it on a multi-threaded runtime; stock fails with `E0277`. |
-| Strict `Origin` validation | Rejects duplicate/malformed Origin values and makes portless allowlist entries match only the default port. |
-| `SseRetryPolicy::retry_with_server_hint` | `BoundedSseReconnect` declines an excessive server `retry:` hint instead of sleeping past its budget. |
-| `enterprise::JwtBearerGrantRequest` | Workload identity federation grants in `machine_workload.rs`. |
-| Repeated `WWW-Authenticate` fields | Scope challenges after an earlier Basic challenge stay visible to the scope-upgrade handler. |
+| JWT client-credentials future is `Send` | `labby-auth/src/upstream/machine_grants.rs` runs the exchange on a blocking task with its own runtime handle. |
+| Strict `Origin` validation | `labby/src/mcp/origin_guard.rs` rejects repeated or malformed Origin values before rmcp's check, and allowlist entries carry an explicit port so a portless origin matches only the default port. |
+| `enterprise::JwtBearerGrantRequest` | `labby-auth/src/upstream/machine_jwt_bearer.rs` builds the RFC 7523 grant for `machine_workload.rs`. |
+| Repeated `WWW-Authenticate` fields over TCP | `labby-gateway/src/upstream/http_client.rs`, since Labby's own reqwest client handles TCP upstreams. |
+
+rmcp 3.16 discards stored tokens whose recorded issuer doesn't match the
+authorization server ([#1677](https://github.com/modelcontextprotocol/rust-sdk/pull/1677)).
+Rows saved before the bump have no issuer, so each upstream needs one fresh
+sign-in after upgrading. `SqliteCredentialStore::clear` fences that discard
+like any other credential removal. Google provider upstreams pin
+`https://accounts.google.com` with `set_expected_issuer`.
 
 Upstream now covers what the 3.9.0 fork used to patch: Unix-socket JSON budgets
 use `StreamableHttpResponseLimits` / `max_json_response_size`, and the

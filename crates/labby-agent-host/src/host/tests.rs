@@ -450,6 +450,47 @@ async fn stored_sessions_are_restored_and_resumed() {
 }
 
 #[tokio::test]
+async fn restored_sessions_sort_by_their_last_change() {
+    let (host, store, _, _) = host(Limits::default());
+    let created = "2026-12-01T00:00:00Z".parse::<jiff::Timestamp>().unwrap();
+    for (id, updated) in [
+        ("busy", "2026-12-18T00:00:00Z"),
+        ("quiet", "2026-12-05T00:00:00Z"),
+    ] {
+        // "quiet" was created later but changed earlier.
+        let created_at = if id == "quiet" {
+            "2026-12-04T00:00:00Z".parse().unwrap()
+        } else {
+            created
+        };
+        store.0.lock().unwrap().insert(
+            SessionId::new(id),
+            SessionRecord {
+                id: SessionId::new(id),
+                owner: OwnerId::new("alice"),
+                provider: ProviderKind::Claude,
+                account: None,
+                provider_session_id: Some(format!("acp-{id}")),
+                working_directories: vec!["/srv/repo".into()],
+                title: None,
+                created_at,
+                updated_at: updated.parse().unwrap(),
+            },
+        );
+    }
+    let mut alice = Client::new(&host, "alice");
+    alice.initialize("c1").await;
+    let list = alice
+        .call("listSessions", json!({"channel": "ahp-root://"}))
+        .await;
+    let items = list["result"]["items"].as_array().unwrap();
+    assert_eq!(items[0]["resource"], "ahp-session:/busy");
+    assert_eq!(items[0]["modifiedAt"], "2026-12-18T00:00:00Z");
+    assert_eq!(items[0]["createdAt"], "2026-12-01T00:00:00Z");
+    assert_eq!(items[1]["resource"], "ahp-session:/quiet");
+}
+
+#[tokio::test]
 async fn running_sessions_are_capped() {
     let limits = Limits {
         max_running_sessions: 1,

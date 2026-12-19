@@ -309,6 +309,8 @@ enum WidgetCallbackGate {
         /// candidates, which are already advertised in `list_tools`.
         requires_scope_check: bool,
     },
+    /// A destructive callback target. This is authorization only: the caller
+    /// needs an execute scope. Labby never confirms the call itself.
     Destructive {
         resolved: Box<PreResolvedUpstreamTool>,
     },
@@ -2810,11 +2812,13 @@ impl LabMcpServer {
 
 #[cfg(feature = "gateway")]
 impl LabMcpServer {
-    /// Resolve whether a tool call needs RC-native MRTR elicitation.
+    /// Resolve whether a call to one of Labby's OWN tools needs RC-native
+    /// MRTR elicitation.
     ///
     /// This is deliberately classification-only. The protocol handler returns
     /// `input_required`; the normal dispatcher never starts an in-flight
-    /// server-to-client elicitation RPC.
+    /// server-to-client elicitation RPC. Proxied upstream tools always answer
+    /// `false`: Labby never confirms them on the upstream's behalf.
     pub(crate) async fn tool_request_is_destructive(
         &self,
         request: &CallToolRequestParams,
@@ -2889,37 +2893,11 @@ impl LabMcpServer {
                         .is_some_and(|entry| destructive_and_permitted(entry, setup_action))
                 });
             }
-
-            if self.code_mode_visibility().await.hides_raw_tools()
-                && service != SERVER_LOGS_TOOL_NAME
-            {
-                return matches!(
-                    self.resolve_widget_callback_gate(service, context).await,
-                    Ok(Some(WidgetCallbackGate::Destructive { .. }))
-                );
-            }
-
-            let Some(manager) = &self.gateway_manager else {
-                return false;
-            };
-            let owner = self.request_runtime_owner(context);
-            let oauth_subject =
-                self.route_oauth_subject(crate::mcp::context::oauth_upstream_subject_for_request(
-                    auth_context_from_extensions(&context.extensions),
-                    self.request_subject(context),
-                ));
-            return manager
-                .resolve_raw_upstream_tool_scoped(
-                    service,
-                    self.route_scope.allowed_upstreams(),
-                    Some(&owner),
-                    oauth_subject.as_deref(),
-                )
-                .await
-                .is_ok_and(|(_, tool)| tool.destructive);
         }
 
-        #[cfg(not(feature = "gateway"))]
+        // Proxied upstream tools are never classified here: Labby does not
+        // confirm them. An upstream asks for its own confirmation through
+        // MRTR `input_required`, which the proxy passes through untouched.
         false
     }
 
@@ -3273,7 +3251,7 @@ fn classify_widget_callback_candidates(
     }
     .into();
     if resolved.tool.destructive
-        && !app_only_confirmation_exempt(
+        && !app_only_destructive_callback_exempt(
             &resolved.upstream_name,
             &resolved.tool.tool,
             sole_trusted_app_upstream,
@@ -3288,15 +3266,19 @@ fn classify_widget_callback_candidates(
     })
 }
 
-/// Whether a destructive app-only upstream tool may skip confirmation.
+/// Whether a destructive app-only upstream tool may skip the widget-callback
+/// execute-scope requirement that other destructive callbacks carry.
 ///
 /// Only when its upstream is the sole trusted MCP App source on the route
 /// (see `GatewayManager::sole_trusted_app_upstream`). Labby aggregates every
 /// widget under one connection, so with several trusted UI upstreams the
 /// "the human is the caller" argument below no longer identifies *which*
 /// upstream's widget the human is driving.
+///
+/// This is authorization only. Labby does not confirm proxied upstream tools
+/// on any path; an upstream that wants confirmation asks for it through MRTR.
 #[cfg(feature = "gateway")]
-pub(super) fn app_only_confirmation_exempt(
+fn app_only_destructive_callback_exempt(
     upstream: &str,
     tool: &rmcp::model::Tool,
     sole_trusted_app_upstream: Option<&str>,
@@ -3310,15 +3292,13 @@ pub(super) fn app_only_confirmation_exempt(
 /// Such tools are never advertised to the model — not in `list_tools`, not
 /// through Code Mode — so the only caller that can reach them is the app the
 /// user is driving, and the upstream already authorizes that caller with its
-/// own per-session credential. The destructive-confirmation gate exists to
-/// interpose a human between the model and a side-effecting call; on this
-/// path the human *is* the caller, and the widget callback has no elicitation
-/// channel with which to answer the prompt. Gating it does not add a control,
-/// it only turns the app's fallback transport into a dead end (see #207 and
-/// the connexin `write_connexin_input` case).
+/// own per-session credential. Classifying them as destructive callbacks would
+/// demand an execute scope from a caller that is the human driving the app,
+/// turning the app's fallback transport into a dead end (see #207 and the
+/// connexin `write_connexin_input` case).
 ///
-/// Tools that also list `model` keep the gate: those are reachable by the
-/// model and the confirmation is meaningful there.
+/// Tools that also list `model` keep the destructive classification: those
+/// are reachable by the model.
 pub(super) fn upstream_tool_is_app_only(tool: &rmcp::model::Tool) -> bool {
     let Some(meta) = tool.meta.as_ref() else {
         return false;

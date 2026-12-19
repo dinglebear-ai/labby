@@ -14,6 +14,7 @@ use super::capability_call::timed_task_call;
 use super::helpers::estimate_task_response_size;
 use super::logging::{UpstreamRequestLog, log_upstream_request_start};
 use super::task_route::{TaskCallContext, TaskRouteAuthorization};
+use super::task_route_error::TaskRouteError;
 use super::task_route_store::TaskRouteRecord;
 
 #[cfg(test)]
@@ -247,12 +248,27 @@ impl UpstreamPool {
 
     pub async fn get_task_routed_with_context(
         &self,
-        mut params: GetTaskParams,
+        params: GetTaskParams,
         caller_subject: Option<&str>,
         authorization: &TaskRouteAuthorization,
         downstream: Peer<RoleServer>,
         context: TaskCallContext,
     ) -> Result<GetTaskResult, String> {
+        self.get_task_routed_typed(params, caller_subject, authorization, downstream, context)
+            .await
+            .map_err(TaskRouteError::into_message)
+    }
+
+    /// [`Self::get_task_routed_with_context`] keeping an upstream
+    /// JSON-RPC error verbatim for the MCP proxy.
+    pub async fn get_task_routed_typed(
+        &self,
+        mut params: GetTaskParams,
+        caller_subject: Option<&str>,
+        authorization: &TaskRouteAuthorization,
+        downstream: Peer<RoleServer>,
+        context: TaskCallContext,
+    ) -> Result<GetTaskResult, TaskRouteError> {
         let start = Instant::now();
         let gateway_task_id = params.task_id.clone();
         let (peer, mut durable_route, relay_routes, _invocation) = self
@@ -305,7 +321,7 @@ impl UpstreamPool {
             &dispatched,
         )
         .await
-        .map_err(|error| error.to_string())?;
+        .map_err(TaskRouteError::from_capability)?;
         reconnect::finish_task_request(self.request_timeout, start, &context, async {
             let _publication = self.task_publication_guard(&durable_route).await?;
             self.check_task_companion(&durable_route, &relay_routes)
@@ -329,8 +345,8 @@ impl UpstreamPool {
             Ok(result)
         })
         .await
+        .map_err(TaskRouteError::from)
     }
-
     pub async fn update_task_routed(
         &self,
         params: UpdateTaskParams,
@@ -352,16 +368,39 @@ impl UpstreamPool {
 
     pub async fn update_task_routed_with_context(
         &self,
-        mut params: UpdateTaskParams,
+        params: UpdateTaskParams,
         caller_subject: Option<&str>,
         authorization: &TaskRouteAuthorization,
         gateway_task_id: &str,
         downstream: Peer<RoleServer>,
         context: TaskCallContext,
     ) -> Result<(), String> {
+        self.update_task_routed_typed(
+            params,
+            caller_subject,
+            authorization,
+            gateway_task_id,
+            downstream,
+            context,
+        )
+        .await
+        .map_err(TaskRouteError::into_message)
+    }
+
+    /// [`Self::update_task_routed_with_context`] keeping an upstream
+    /// JSON-RPC error verbatim for the MCP proxy.
+    pub async fn update_task_routed_typed(
+        &self,
+        mut params: UpdateTaskParams,
+        caller_subject: Option<&str>,
+        authorization: &TaskRouteAuthorization,
+        gateway_task_id: &str,
+        downstream: Peer<RoleServer>,
+        context: TaskCallContext,
+    ) -> Result<(), TaskRouteError> {
         let start = Instant::now();
         if params.task_id != gateway_task_id {
-            return Err(task_not_found());
+            return Err(task_not_found().into());
         }
         let (peer, durable_route, relay_routes, _invocation) = self
             .resolve_task_route(
@@ -418,7 +457,7 @@ impl UpstreamPool {
             &dispatched,
         )
         .await
-        .map_err(|error| error.to_string())?;
+        .map_err(TaskRouteError::from_capability)?;
         reconnect::finish_task_request(self.request_timeout, start, &context, async {
             let _publication = self.task_publication_guard(&durable_route).await?;
             self.check_task_companion(&durable_route, &relay_routes)
@@ -439,8 +478,8 @@ impl UpstreamPool {
             Ok(())
         })
         .await
+        .map_err(TaskRouteError::from)
     }
-
     pub async fn cancel_task_routed(
         &self,
         params: CancelTaskParams,
@@ -462,16 +501,39 @@ impl UpstreamPool {
 
     pub async fn cancel_task_routed_with_context(
         &self,
-        mut params: CancelTaskParams,
+        params: CancelTaskParams,
         caller_subject: Option<&str>,
         authorization: &TaskRouteAuthorization,
         gateway_task_id: &str,
         downstream: Peer<RoleServer>,
         context: TaskCallContext,
     ) -> Result<(), String> {
+        self.cancel_task_routed_typed(
+            params,
+            caller_subject,
+            authorization,
+            gateway_task_id,
+            downstream,
+            context,
+        )
+        .await
+        .map_err(TaskRouteError::into_message)
+    }
+
+    /// [`Self::cancel_task_routed_with_context`] keeping an upstream
+    /// JSON-RPC error verbatim for the MCP proxy.
+    pub async fn cancel_task_routed_typed(
+        &self,
+        mut params: CancelTaskParams,
+        caller_subject: Option<&str>,
+        authorization: &TaskRouteAuthorization,
+        gateway_task_id: &str,
+        downstream: Peer<RoleServer>,
+        context: TaskCallContext,
+    ) -> Result<(), TaskRouteError> {
         let start = Instant::now();
         if params.task_id != gateway_task_id {
-            return Err(task_not_found());
+            return Err(task_not_found().into());
         }
         let (peer, durable_route, relay_routes, _invocation) = self
             .resolve_task_route(
@@ -526,7 +588,7 @@ impl UpstreamPool {
             &dispatched,
         )
         .await
-        .map_err(|error| error.to_string())?;
+        .map_err(TaskRouteError::from_capability)?;
         reconnect::finish_task_request(self.request_timeout, start, &context, async {
             let _publication = self.task_publication_guard(&durable_route).await?;
             self.check_task_companion(&durable_route, &relay_routes)
@@ -547,6 +609,7 @@ impl UpstreamPool {
             Ok(())
         })
         .await
+        .map_err(TaskRouteError::from)
     }
 }
 
@@ -1249,6 +1312,63 @@ pub(in crate::upstream::pool) mod tests {
             "task RPCs must record usage telemetry through the bulkhead path"
         );
     }
+    /// (d) A JSON-RPC error the upstream returns for `tasks/get` reaches the
+    /// client with the same code, message and data; a gateway-side miss keeps
+    /// Labby's own task error.
+    #[tokio::test]
+    async fn routed_task_upstream_error_passes_through_unchanged() {
+        let (pool, server, downstream, relay_key) = task_pool().await;
+        let registered = pool
+            .register_task_response(
+                &relay_key,
+                "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                Some("alice"),
+                super::TaskRouteAuthorization::root(),
+                create_task_response(),
+            )
+            .await
+            .expect("task route registers");
+        let CallToolResponse::Task(created) = registered else {
+            panic!("expected task response");
+        };
+        let gateway_task_id = created.task.task_id.clone();
+        server
+            .fail_get_task
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+
+        let error = pool
+            .get_task_routed_typed(
+                GetTaskParams::new(&gateway_task_id),
+                Some("alice"),
+                &super::TaskRouteAuthorization::root(),
+                downstream.peer().clone(),
+                super::TaskCallContext::default(),
+            )
+            .await
+            .expect_err("failing upstream get_task surfaces an error");
+        assert_eq!(
+            super::super::task_route_protocol_error(error),
+            ErrorData::internal_error("task backend unavailable", None),
+            "upstream error must pass through verbatim"
+        );
+
+        let missing = pool
+            .get_task_routed_typed(
+                GetTaskParams::new("task-unknown"),
+                Some("alice"),
+                &super::TaskRouteAuthorization::root(),
+                downstream.peer().clone(),
+                super::TaskCallContext::default(),
+            )
+            .await
+            .expect_err("unknown handle is a gateway miss");
+        assert!(matches!(missing, super::TaskRouteError::Gateway(_)));
+        assert_eq!(
+            super::super::task_route_protocol_error(missing).code,
+            rmcp::model::ErrorCode::INVALID_PARAMS
+        );
+    }
+
     #[tokio::test]
     async fn routed_task_completion_cancels_while_post_rpc_publication_is_blocked() {
         for operation in ["get", "update", "cancel"] {

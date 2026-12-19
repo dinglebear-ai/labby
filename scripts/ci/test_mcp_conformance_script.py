@@ -120,7 +120,7 @@ work_dir="$(mktemp -d)"
         self.assertNotIn('$extension_baseline', section)
         baseline = (ROOT / "tools/verification/conformance/expected-failures-production.yaml").read_text()
         listed = [line.strip()[2:] for line in baseline.splitlines() if line.strip().startswith("- ")]
-        self.assertEqual(listed, ["auth/dpop", "auth/dpop-nonce"])
+        self.assertEqual(listed, ["auth/dpop", "auth/dpop-nonce", "auth/wif-jwt-bearer"])
         self.assertIn('--suite extensions', section)
         self.assertIn('CARGO_TARGET_DIR="$rmcp_target_dir" cargo build', section)
 

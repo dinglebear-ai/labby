@@ -404,10 +404,25 @@ async fn resume_loads_history_before_the_answer() {
     request.resume = Some("old-7".into());
     let started = h.runtime.start(request).await.unwrap();
     assert_eq!(started.provider_session_id, "old-7");
-    let replay = wait_for(&mut h.events, |event| {
-        is_notification(event, "session/update")
-    })
-    .await;
+    // The replay sits between the two markers, so a mapper can tell it from
+    // a live turn.
+    let mut seen = Vec::new();
+    while let Ok(Some(event)) = tokio::time::timeout(Duration::from_secs(10), h.events.recv()).await
+    {
+        let done = is_notification(&event, HISTORY_LOADED_METHOD);
+        seen.push(event);
+        if done {
+            break;
+        }
+    }
+    let at = |wanted: &str| {
+        seen.iter()
+            .position(|event| is_notification(event, wanted))
+            .unwrap()
+    };
+    assert!(at(HISTORY_STARTED_METHOD) < at("session/update"));
+    assert!(at("session/update") < at(HISTORY_LOADED_METHOD));
+    let replay = seen[at("session/update")].clone();
     let ProviderEvent::Notification {
         session_id, params, ..
     } = replay

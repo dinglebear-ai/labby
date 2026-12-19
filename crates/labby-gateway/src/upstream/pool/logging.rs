@@ -175,6 +175,18 @@ impl<'a> UpstreamRequestLog<'a> {
         }
     }
 
+    pub(super) fn extension(upstream: &'a str, method: &'a str, subject_scoped: bool) -> Self {
+        Self {
+            upstream,
+            capability: "extensions",
+            operation: "extension.request",
+            subject_scoped,
+            transport: None,
+            item_kind: Some("method"),
+            item: Some(method),
+        }
+    }
+
     pub(super) fn with_transport(mut self, transport: &'static str) -> Self {
         self.transport = Some(transport);
         self

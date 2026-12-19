@@ -289,16 +289,13 @@ pub(super) async fn proxy_protected_mcp_route(
     })
 }
 
-pub(super) async fn protected_route_upstream_target(
+/// The backend URL a protected route proxies to, and its upstream config,
+/// without acquiring credentials (a public Server Card needs none).
+pub(super) async fn protected_route_upstream_url(
     state: &AppState,
     route: &crate::config::ProtectedMcpRouteConfig,
 ) -> Result<
-    (
-        reqwest::Url,
-        Option<String>,
-        String,
-        Option<crate::config::UpstreamConfig>,
-    ),
+    (reqwest::Url, String, Option<crate::config::UpstreamConfig>),
     Box<axum::response::Response>,
 > {
     let upstream_name = match route.effective_target() {
@@ -316,7 +313,7 @@ pub(super) async fn protected_route_upstream_target(
                 })
                 .into_response()
             })?;
-            return Ok((url, None, "backend_url".to_string(), None));
+            return Ok((url, "backend_url".to_string(), None));
         }
         ProtectedMcpRouteEffectiveTarget::Upstream { name } => name,
         ProtectedMcpRouteEffectiveTarget::GatewaySubset(_) => {
@@ -398,6 +395,33 @@ pub(super) async fn protected_route_upstream_target(
         StatusCode::BAD_GATEWAY.into_response()
     })?;
 
+    Ok((
+        url,
+        format!("upstream:{upstream_name}"),
+        Some(upstream_config),
+    ))
+}
+
+pub(super) async fn protected_route_upstream_target(
+    state: &AppState,
+    route: &crate::config::ProtectedMcpRouteConfig,
+) -> Result<
+    (
+        reqwest::Url,
+        Option<String>,
+        String,
+        Option<crate::config::UpstreamConfig>,
+    ),
+    Box<axum::response::Response>,
+> {
+    let (url, label, upstream_config) = protected_route_upstream_url(state, route).await?;
+    let Some(upstream_config) = upstream_config else {
+        return Ok((url, None, label, None));
+    };
+    let upstream_name = upstream_config.name.clone();
+    let Some(manager) = state.gateway_manager.as_ref() else {
+        return Err(StatusCode::BAD_GATEWAY.into_response().into());
+    };
     let token = if upstream_config.oauth.is_some() {
         let Some(oauth_manager) = manager
             .upstream_oauth_manager_for_subject(&upstream_name, SHARED_GATEWAY_OAUTH_SUBJECT)
@@ -463,10 +487,5 @@ pub(super) async fn protected_route_upstream_target(
             .map_err(|error| ApiError::new(error).into_response())?
     };
 
-    Ok((
-        url,
-        token,
-        format!("upstream:{upstream_name}"),
-        Some(upstream_config),
-    ))
+    Ok((url, token, label, Some(upstream_config)))
 }

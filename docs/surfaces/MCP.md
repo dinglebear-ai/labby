@@ -1,7 +1,7 @@
 ---
 title: "MCP Surface"
 created: "2026-07-30"
-updated: "2026-11-13"
+updated: "2026-12-18"
 ---
 
 # MCP Surface
@@ -141,8 +141,11 @@ Scope and caveats:
   `{"kind": "mcp_app_control", …}`, not the envelope, and an inaccurate
   schema is a hard client-side error in strict SDKs.
 - Upstream tools relay their own `outputSchema` **shape** unchanged and preserve
-  successful result payloads. Completed error results gain diagnostic metadata
-  and retain original structured content under `upstream_structured_content`.
+  successful result payloads. Completed `isError: true` results keep
+  `content`, `structuredContent` and `_meta` unchanged and gain only Labby's
+  contract under `_meta["ai.dinglebear.labby/error"]`. An upstream JSON-RPC
+  error goes back as the same JSON-RPC error (see
+  [ERRORS.md](../dev/ERRORS.md#proxied-upstream-errors)).
   Documentation strings inside those
   schemas (`description`, `title`, `$comment`) are sanitized; schema-semantic
   keywords (`enum`, `const`, `default`, `examples`, `pattern`, `format`,
@@ -229,9 +232,10 @@ upstreams claim the same widget URI, the upstream named by the URI authority
 keeps it; otherwise the read fails closed.
 
 A destructive upstream tool that only its app can call (`visibility: ["app"]`)
-skips destructive confirmation only when its upstream is the sole trusted
-MCP App upstream on the route. With more than one, any of their widgets could
-issue the call, so ordinary destructive handling applies.
+skips the destructive-callback execute-scope requirement only when its upstream
+is the sole trusted MCP App upstream on the route. With more than one, any of
+their widgets could issue the call, so it needs `lab` or `lab:admin` like any
+other destructive callback.
 
 Synthetic Code Mode keeps ordinary raw upstream tools hidden, but valid upstream
 MCP Apps from trusted upstreams pass through automatically. An app owner must
@@ -243,7 +247,7 @@ an exposed owner. Duplicate tool names across global or subject-scoped OAuth
 upstreams fail closed and are omitted rather than binding an arbitrary owner.
 
 `lab:read` catalogs omit destructive upstream app tools/callbacks; invoking a
-known destructive app tool requires `lab` or `lab:admin` before any elicitation.
+known destructive app tool requires `lab` or `lab:admin`.
 When raw upstream tools are visible (Code Mode disabled, or a route whose
 loadout hides Code Mode), a caller without `lab` or `lab:admin` is listed and
 may call only tools whose own annotations declare `readOnlyHint: true` and not
@@ -275,6 +279,14 @@ credential.
 
 ## Destructive Actions
 
+This section covers Labby's **own** service actions only. Labby never confirms
+a proxied upstream tool: once authorization passes, the call is forwarded
+immediately, and an upstream that wants confirmation asks through its own MRTR
+`input_required` result, which reaches the client untouched. The client's
+retry (the upstream's `requestState` plus `inputResponses`) is forwarded to the
+upstream unchanged. See
+[Confirmation is the upstream's job](../services/UPSTREAM.md#confirmation-is-the-upstreams-job).
+
 When the client supports elicitation, destructive service actions use the shared
 2026-07-28 MRTR confirmation flow: the dispatcher returns `input_required` and
 validates the answer from the retried request's `inputResponses` together with
@@ -303,9 +315,11 @@ spec, clients must not make tool-use decisions based on annotations from untrust
 servers. Labby relays them for presentation; it does not vouch for them.
 
 Independently of what an upstream claims, Labby derives its own fail-closed
-`destructive` judgement for gating a proxied tool (`cached_upstream_tool`): a tool
-is treated as destructive unless its annotations explicitly say otherwise. That
-value never reaches the wire.
+`destructive` judgement for authorizing a proxied tool (`cached_upstream_tool`): a
+tool is treated as destructive unless its annotations explicitly say otherwise.
+It decides which callers may run the tool (the read/execute ceiling, Code Mode's
+`destructive_permitted`, the MCP App callback scope check); it never triggers a
+Labby-side confirmation. That value never reaches the wire.
 
 Annotations on Labby's **own** tools are implemented by the shared
 `PermanentToolRegistry` descriptor builders. Two properties of that
@@ -367,34 +381,157 @@ They are rejected before string coercion or rendering, not substituted with
 
 ## Resource Subscriptions
 
-Labby serves resource subscriptions through `subscriptions/listen` only. The
-deprecated `resources/subscribe` / `resources/unsubscribe` RPC pair is **not
-offered**, and the capability is not advertised to sessions that would have to
-use it.
+Modern (2026-07-28) sessions subscribe through `subscriptions/listen`. A legacy
+(`initialize`) session can only hear about changes on the session itself, so
+what it is offered depends on whether its transport keeps the session open:
 
-MCP advertises one `resources.subscribe` flag for both mechanisms, so the
-boundary is drawn per session rather than by clearing the flag outright:
+| Session | Transport | `listChanged` (tools, prompts, resources) | `resources.subscribe` | Mechanism |
+|---|---|---|---|---|
+| Modern (2026-07-28) | any | yes | yes | `subscriptions/listen` |
+| Legacy | standalone stdio (`labby mcp` with no live daemon) | yes | yes | `notifications/*/list_changed` and `resources/subscribe` / `resources/unsubscribe` / `notifications/resources/updated` on the session |
+| Legacy | stdio bridge (`labby mcp` with a live `labby serve` daemon) | yes, where the daemon advertises it | **no** | list changes relayed from the daemon's `subscriptions/listen` |
+| Legacy | stateless HTTP, and Labby's internal in-process peers | **no** | **no** | none |
 
-| Session | Lifecycle | `resources.subscribe` advertised | Usable mechanism |
-|---|---|---|---|
-| Modern (2026-07-28) | `discover` | yes | `subscriptions/listen` |
-| Legacy (pre-2026-07-28) | `initialize` | **no** | none |
+A persistent legacy session is registered for change delivery at
+`notifications/initialized` and removed when its transport closes. It shares the
+modern subscribers' fan-out: the same coalescing, the same per-caller tool
+contract comparison (a `tools/list_changed` is sent only when the caller's
+visible tool contract moved), and the same route isolation (an upstream-scoped
+resource or prompt change reaches only sessions whose route exposes that
+upstream). `resources/subscribe` accepts only a URI an upstream subscription
+covers; `notifications/resources/updated` is sent only for URIs the session
+subscribed to and only while subscribed.
 
-Clearing the flag globally would break modern subscriptions — rmcp intersects a
-client's requested `SubscriptionFilter` against the advertised capability — and
-would also break the gateway's own upstream subscription negotiation. The
-capability is therefore withheld in the legacy `initialize` adapter only.
-
-A legacy session could not use either mechanism regardless: Labby implements no
-`resources/subscribe` handler, and rmcp gates `subscriptions/listen` to modern
-sessions. Advertising the flag to those sessions promised something that could
-not work.
-
-Delivering subscriptions to legacy clients over HTTP would additionally require
-serving the 2025-06-18 transport era — the standalone `GET`/SSE stream and its
-session management — which the 2026-07-28 transport replaced with
-request-scoped streams. That is a transport-layer decision, not a subscription
+Hosted HTTP MCP is stateless (`NeverSessionManager`): there is no
+`Mcp-Session-Id`, no standalone `GET`/SSE stream, and rmcp ignores client
+notifications, so nothing can be pushed to a legacy HTTP client. Every push
+capability is therefore withheld from that `initialize` response instead of
+being promised. Delivering it would require serving the 2025-06-18 transport
+era's session management, which is a transport decision, not a subscription
 one.
+
+The stdio bridge withholds `resources.subscribe` because it has no legacy
+subscribe relay. Its list-change relay stops if the daemon's listen stream
+ends; the session then hears nothing further until it reconnects.
+
+## Legacy Sessions And Client Input
+
+A legacy session does not understand an MRTR `input_required` result. When
+`tools/call`, `prompts/get` or `resources/read` produces one for such a session
+(from a proxied upstream, or from one of Labby's own destructive-action
+confirmations), Labby plays the MRTR client role for it. Standalone stdio and
+the stdio bridge both do this; the bridge does it against the daemon's
+`input_required`.
+
+1. Each `inputRequests` entry becomes the matching legacy request on the
+   session: `elicitation/create`, `sampling/createMessage` or `roots/list`.
+   The client's answers are collected under the keys the server issued.
+2. The original request is retried with `inputResponses` and the server's
+   `requestState`, unchanged, for at most 10 rounds
+   (`DEFAULT_MRTR_MAX_ROUNDS`). Past that the call fails with
+   `confirmation_required`.
+
+Labby never answers any of these requests itself. The capabilities the session
+declared at `initialize` (elicitation, sampling, roots) are advertised on each
+of its requests as `_meta` `clientCapabilities`, so a relayed upstream and
+Labby's own confirmation gate see what the client can answer.
+
+A legacy request is sent only when the client declared the matching capability
+(`elicitation.form`, `elicitation.url`, `sampling`, `sampling.tools`, `roots`).
+Every request in a round is checked before any is sent, so the user never sees
+a prompt for a call that cannot complete. A missing capability fails the call
+with JSON-RPC `-32021` (`MissingRequiredClientCapability`), `kind =
+"input_required_unsupported"` and `required_capability` naming what the client
+must declare. Stateless HTTP cannot carry a server-to-client request at all,
+and rmcp gives its requests no declared capabilities, so a legacy HTTP call
+that needs input always takes this error path.
+
+Each legacy request is bounded by the pool's `relay_timeout`
+(`upstream_relay_timeout_ms`, default 5 minutes; the same default without a
+gateway) and fails with `input_timeout` when it expires. A client cancellation
+of the original call cancels the outstanding legacy request and fails the call
+with `cancelled`; the original request is not retried. A client that answers
+with a JSON-RPC error has that error returned unchanged.
+
+Not covered: Code Mode's nested upstream input (`codemode` runs) still requires
+a 2026-07-28 caller, and fails with `input_required_unsupported` for legacy
+sessions.
+
+### Legacy upstreams that ask the client
+
+The other direction is a legacy (`initialize`) upstream, which asks with a
+server-to-client `elicitation/create`, `sampling/createMessage` or
+`roots/list` while its relayed `tools/call`, `prompts/get` or `resources/read`
+is still running.
+
+- A 2026-07-28 client gets `input_required` for its request. `inputRequests`
+  hold the upstream's requests; `requestState` starts with
+  `labby.relay-input.v1.` and names the upstream call Labby is holding open.
+  The retry with that `requestState` and `inputResponses` answers the
+  upstream; the result is the upstream's final answer or the next round's
+  `input_required` (at most 10 rounds). Each `requestState` is single use and
+  only valid for the same caller, upstream and target. An unknown, used or
+  expired one (pending entries last `upstream_relay_timeout_ms`, default 5
+  minutes) fails with `-32602` and `data.reason =
+  "relay_input_state_unknown"`; `inputResponses` that do not answer every
+  pending key fail with `data.reason = "relay_input_responses_invalid"` and
+  leave the entry pending. Cancelling the retry cancels the upstream call.
+  The retry must reach the same Labby process.
+- A legacy client on a live session (standalone stdio, or the stdio bridge's
+  client through the daemon) receives the same legacy request and answers it
+  directly.
+- The relay connection's `initialize` advertises only the input capabilities
+  the session can serve: what a legacy session declared at its own
+  `initialize`, or what a 2026-07-28 request declared. Anything else is
+  refused with `method_not_found`; Labby never answers `roots/list` with an
+  empty list on the client's behalf. A legacy stateless HTTP session can
+  serve none of them.
+
+## Upstream Extensions
+
+Labby passes MCP extensions (SEP-2133 `capabilities.extensions`) and
+`experimental` keys through to and from upstreams without code for each
+extension. Labby's own extensions (Tasks, MCP Apps, Skills, Events) are not
+passed through: Labby answers them and its advertisement for them wins.
+
+- **Advertisement.** `server/discover` and legacy `initialize` add the union of
+  the extension and `experimental` keys declared by the connected upstreams the
+  caller's route may see. A Team route never sees another route's upstream
+  keys. When several upstreams declare one key, Labby keeps the settings
+  entries they all agree on and drops the rest (a single declarer's settings
+  pass unchanged), so the result does not depend on upstream order. An
+  upstream contributes once it has been connected; OAuth subject-scoped
+  upstreams do not contribute. A discover result that includes upstream keys
+  has `ttlMs: 0` and private cache scope.
+- **Client capabilities.** The client's own extension and `experimental` keys
+  (Labby-owned ones excepted) reach the upstream: per request in `_meta`
+  `clientCapabilities` on 2026-07-28 upstreams, and in the relay connection's
+  `initialize` for legacy upstreams. A legacy client's keys come from its
+  `initialize`. At most 32 keys per map, keys up to 256 bytes and settings up
+  to 4 KiB each are forwarded. The pooled path (`MCP_UPSTREAM_RELAY_MODE =
+  "pooled"`) forwards only extension and `experimental` keys, never Tasks.
+- **Methods.** A request whose method Labby does not own goes to the visible
+  upstream that declared the owning extension. A key `vendor/name` owns the
+  methods `name/...` and `vendor/name/...` (the convention Skills and Events
+  follow); core MCP namespaces are never claimed. With one declarer the request
+  goes there. With several, the client names one with
+  `_meta["ai.dinglebear.labby/upstream"]` or a `params.uri` of the form
+  `lab://upstream/{name}/{native}` (rewritten to the native URI); otherwise the
+  call fails with `-32602` and `data.candidates`. A hint naming an upstream that
+  does not serve the method fails the same way. A method no visible upstream
+  declared stays `-32601`. The upstream's own JSON-RPC errors come back
+  unchanged. The stdio bridge forwards these requests to the daemon, so it
+  routes the same way.
+- **Notifications.** An upstream notification in an extension namespace
+  (`notifications/name/...` or `notifications/vendor/name/...`) reaches a client
+  only if that client declared the extension, tagged with
+  `_meta["ai.dinglebear.labby/upstream"]` naming the upstream. Notifications
+  sent during a relayed request go to that request's client. Notifications on an
+  upstream's shared `subscriptions/listen` stream, or on a legacy upstream's
+  shared pooled connection, go to persistent legacy sessions whose route
+  exposes the upstream. `subscriptions/listen` streams
+  cannot carry extension notifications, so modern listeners do not receive
+  those. The stdio bridge relays them to its own client.
 
 ## Supported Product Boundary
 
@@ -441,6 +578,84 @@ production upstreams, or test browser OAuth, keyrings or desktop UI.
 Coco can return exit zero for a partial snapshot. Inspect `listFailures` in
 addition to the process exit code. A pre-setup Stash error must stay visible;
 this is not a complete resource catalog or evidence of successful onboarding.
+
+## Files extension (SEP-3635)
+
+Labby passes the MCP files extension (`io.modelcontextprotocol/files`, the
+working-group draft tracked as SEP-3635) through from upstream servers to
+callers. The extension moves file bytes outside JSON-RPC: a tool that takes a
+file answers its first `tools/call` with `resultType: "input_required"` and
+signed upload targets in `_meta["io.modelcontextprotocol/files"].uploads`, the
+client sends the bytes there, then retries with the echoed `requestState`. A
+tool that returns a file lists download targets in the completed result's
+`_meta`.
+
+Labby advertises `{"upload": {}}` with no `maxInlineBytes`, and forwards a
+caller's per-request `upload` and `download` declaration to the upstream
+(other settings are dropped, and so is a declaration for an unknown
+`revision`). Labby does not carry file bytes itself, so it is a pass-through
+gateway in the draft's terms, and it enforces these rules on every upstream
+tool call:
+
+| Rule | Behavior |
+|------|----------|
+| Presigned targets only | A `url` target with `credentials: "omit"` passes unchanged. A `path` target (relative to the upstream's own address, which callers cannot see behind Labby) or an `include` target (would need a credential the caller must never hold) ends the call with `isError: true` |
+| Target shape | Targets must follow the draft: exactly one of `url` and `path`, absolute `https` URLs without user info, no `Authorization`, `Cookie`, `User-Agent` or Fetch-forbidden headers, form uploads over `POST` only, unique `fileId` values |
+| Caller binding | Labby seals the upstream's `requestState` with the verified caller, the tool name and a digest of the arguments. A retry whose state was sealed for another caller, tool or argument set, or has expired (two hours), fails with `-32602` and never reaches the upstream |
+| One upload request | A retry that comes back with a second upload request ends with `isError: true` |
+| Declared directions | An upload request to a caller that did not declare `upload` ends with `isError: true`. Download targets are removed, with a text note, for a caller that did not declare `download` |
+
+An upstream's ordinary multi-round `requestState` that never touches the
+extension still passes through verbatim. Target URLs, headers and states are
+never logged.
+
+Current limits:
+
+- The sealing key is per process, so a pending upload does not survive a Labby
+  restart and does not move between replicas.
+- Code Mode does not carry `x-mcp-file` arguments yet; call file tools directly.
+- Claude only performs file transfers for connectors it trusts for them (for
+  example managed MCP servers in Claude Desktop with uploads and downloads
+  enabled), so a Labby URL added as a custom connector may see no transfers.
+
+## Server Cards (SEP-2127)
+
+Labby publishes [MCP Server Cards](https://modelcontextprotocol.io/seps/2127-mcp-server-cards)
+so clients can discover a server's identity and connection details before
+connecting. Every card endpoint is public, read-only, and served with
+`Content-Type: application/mcp-server-card+json`, `Access-Control-Allow-Origin: *`,
+an `ETag` that honours `If-None-Match`, and `Cache-Control: public`.
+
+| Endpoint | What it serves |
+| --- | --- |
+| `GET /mcp/server-card` | Labby's own card. Mounted only when the HTTP MCP transport is. |
+| `GET /.well-known/ai-catalog.json` | AI Catalog for the requesting host: Labby's card on its public host, plus the card of each enabled protected route on that host. |
+| `GET {public_path}/server-card` on a protected route's host | The route's card, served before route authentication. |
+
+Labby's card lists a `streamable-http` remote only when a public URL is
+configured, and that URL is the canonical MCP resource (`public_url` plus
+`resource_path`), never a value taken from `Host` or `X-Forwarded-Host`.
+Without a public URL the card has no remote and the catalog inlines it. With
+static bearer auth and no OAuth, the remote declares a secret `Authorization`
+header input; the token itself never appears.
+
+Protected routes follow their target:
+
+- `gateway_subset` routes serve Labby's identity with the route's public
+  resource as the remote.
+- `upstream` and `backend_url` routes proxy the backend's own card from
+  `<backend MCP URL>/server-card`. Labby keeps the validated identity fields
+  (`name`, `version`, `description`, `title`, HTTPS `websiteUrl` and
+  `repository`, HTTPS or `data:image/` icons) and the backend's protocol
+  versions, and replaces `remotes` with the route's public resource. Backend
+  URLs, headers, variables, `extensionsInfo`, and `_meta` are dropped, and the
+  upstream credential is not sent. Fetches time out after 5 seconds, are
+  capped at 64 KiB, and are cached for 5 minutes, including misses. A backend
+  without a valid card gives the route a 404 and keeps it out of the catalog.
+
+Behind a reverse proxy, forward `/.well-known/ai-catalog.json`,
+`/mcp/server-card`, and each route's `{public_path}/server-card` to Labby
+without authentication.
 
 ## Agent Skills (SEP-2640)
 

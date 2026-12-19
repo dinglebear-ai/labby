@@ -29,18 +29,26 @@ pub mod context;
 pub mod elicitation;
 pub mod envelope;
 pub mod error;
+#[cfg(feature = "gateway")]
+pub(crate) mod extension_proxy;
 pub(crate) mod file_stash;
+#[cfg(feature = "gateway")]
+pub(crate) mod files_extension;
 pub mod handlers_prompts;
 pub mod handlers_resources;
 pub mod handlers_tools;
 #[cfg(feature = "gateway")]
 pub mod in_process_peer;
+pub(crate) mod legacy_input;
+#[cfg(test)]
+mod legacy_input_tests;
 pub mod logging;
 pub mod meta;
 pub(crate) mod native_metadata;
 pub(crate) mod native_tasks;
 #[cfg(feature = "gateway")]
 mod notice_identity;
+pub(crate) mod origin_guard;
 pub(crate) mod pagination;
 pub(crate) mod peer_contract;
 pub mod peers;
@@ -75,6 +83,8 @@ pub(crate) mod tool_tasks;
 pub(crate) mod trace_context;
 #[cfg(feature = "gateway")]
 pub mod upstream;
+#[cfg(all(test, feature = "gateway"))]
+mod upstream_error_passthrough_tests;
 
 #[allow(unused_imports)]
 pub use envelope::{ToolEnvelope, ToolError};

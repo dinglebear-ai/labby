@@ -275,7 +275,7 @@ pub(crate) const SKILLS_EXTENSION_CONTRACT_URI: &str = "lab://contracts/skills-e
 const SKILLS_EXTENSION_CONTRACT: &str =
     include_str!("../../../../docs/contracts/skills-extension.md");
 
-/// MCP Apps (Claude / SEP-1724) MIME — bound via the tool's `_meta.ui.resourceUri`.
+/// MCP Apps (Claude / SEP-1865) MIME — bound via the tool's `_meta.ui.resourceUri`.
 pub(crate) const CODE_MODE_APP_MIME: &str = "text/html;profile=mcp-app";
 /// OpenAI Apps (ChatGPT / Codex) MIME — bound via the tool's `openai/outputTemplate`.
 /// Same HTML body; a distinct URI + MIME so the Claude resource stays untouched.
@@ -4718,10 +4718,17 @@ Object.assign(globalThis, {{ document, window, requestAnimationFrame, confirm }}
         };
         assert_eq!(uri, UPSTREAM_UI_URI);
         assert!(upstream_html.contains("quick shell widget"));
+        // rmcp's server dispatch backfills the discriminator for 2026-07-28 peers
+        // (and strips it for legacy ones); this test calls the handler directly.
+        let mut wire = rmcp::model::ServerResult::ReadResourceResult(upstream_read.clone());
+        wire.fill_missing_result_type();
+        let rmcp::model::ServerResult::ReadResourceResult(wire) = wire else {
+            unreachable!("still a read result");
+        };
         assert_eq!(
-            upstream_read.result_type,
+            wire.result_type,
             Some(rmcp::model::ResultType::COMPLETE),
-            "Labby must restore the current-protocol discriminator omitted by an older upstream"
+            "an older upstream's omitted discriminator must be restorable on the wire"
         );
     }
 

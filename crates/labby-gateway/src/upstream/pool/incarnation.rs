@@ -268,6 +268,7 @@ impl UpstreamPool {
             .get_mut(&upstream)
             .ok_or(ConnectionCatalogBindingError::MissingEntry)?;
         apply(entry);
+        connection.attach_pooled_events(&upstream, self.notification_tx.clone());
         let previous = connections.insert(upstream.clone(), connection);
         catalog.bind_incarnation(&upstream, incarnation);
         Ok(previous)
@@ -325,6 +326,7 @@ impl UpstreamPool {
         connection.incarnation = Some(incarnation);
         let mut connections = self.connections.write().await;
         let mut catalog = self.catalog_write().await;
+        connection.attach_pooled_events(&upstream, self.notification_tx.clone());
         let previous = connections.insert(upstream.clone(), connection);
         catalog.insert(upstream.clone(), entry);
         catalog.bind_incarnation(&upstream, incarnation);

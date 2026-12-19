@@ -2,9 +2,7 @@ use std::collections::{BTreeSet, VecDeque};
 use std::ops::Deref;
 use std::time::Duration;
 
-#[cfg(test)]
 use rmcp::RoleServer;
-#[cfg(test)]
 use rmcp::service::Peer;
 use rmcp::service::SubscriptionSink;
 #[cfg(feature = "gateway")]
@@ -57,6 +55,11 @@ pub struct RegisteredPeer {
     /// Last complete contract this peer actually received from `tools/list`,
     /// or `None` when it subscribed before completing a listing.
     pub(crate) last_contract: Option<crate::mcp::catalog::ToolCatalogSnapshot>,
+    /// The `LabMcpServer::relay_session_id` of a legacy (`initialize`) session
+    /// that owns this registration, so that session's later `tools/list` and
+    /// `resources/subscribe` requests can find it. `None` for modern
+    /// `subscriptions/listen` registrations.
+    pub(crate) legacy_session: Option<u64>,
 }
 
 static PEER_REGISTRATION_COUNTER: AtomicU64 = AtomicU64::new(1);
@@ -65,17 +68,62 @@ fn next_registration_id() -> u64 {
     PEER_REGISTRATION_COUNTER.fetch_add(1, Ordering::Relaxed)
 }
 
+/// A legacy (pre-2026-07-28) session that negotiated with `initialize` over
+/// a persistent bidirectional transport (stdio), so the server can push
+/// notifications on the session itself.
+///
+/// Legacy clients subscribe to resource updates with `resources/subscribe`,
+/// so the accepted URI set is mutable for the life of the session. It is
+/// shared by every clone of this target, including the one held by the
+/// registry, so a subscribe on the live session is seen by the next fanout.
+#[derive(Clone)]
+pub(crate) struct LegacyPeerTarget {
+    peer: Peer<RoleServer>,
+    resource_subscriptions: Arc<std::sync::RwLock<BTreeSet<String>>>,
+}
+
+impl LegacyPeerTarget {
+    pub(crate) fn new(peer: Peer<RoleServer>) -> Self {
+        Self {
+            peer,
+            resource_subscriptions: Arc::default(),
+        }
+    }
+
+    pub(crate) fn subscribe_resource(&self, uri: &str) {
+        self.resource_subscriptions
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(uri.to_owned());
+    }
+
+    pub(crate) fn unsubscribe_resource(&self, uri: &str) {
+        self.resource_subscriptions
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(uri);
+    }
+
+    fn is_subscribed(&self, uri: &str) -> bool {
+        self.resource_subscriptions
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .contains(uri)
+    }
+}
+
 #[derive(Clone)]
 pub(crate) enum NotificationTarget {
-    #[cfg(test)]
-    LegacyPeer(Peer<RoleServer>),
+    /// A legacy session's own peer. Every list-changed kind is wanted, because
+    /// the session was told `listChanged: true` at `initialize`; resource
+    /// updates only for URIs the session subscribed with `resources/subscribe`.
+    LegacyPeer(LegacyPeerTarget),
     Subscription(SubscriptionSink, tokio_util::sync::CancellationToken),
 }
 
 impl NotificationTarget {
     pub(crate) fn wants_tool_list_changed(&self) -> bool {
         match self {
-            #[cfg(test)]
             Self::LegacyPeer(_) => true,
             Self::Subscription(sink, _) => sink.accepted().tools_list_changed == Some(true),
         }
@@ -83,7 +131,6 @@ impl NotificationTarget {
 
     pub(crate) fn wants_resource_list_changed(&self) -> bool {
         match self {
-            #[cfg(test)]
             Self::LegacyPeer(_) => true,
             Self::Subscription(sink, _) => sink.accepted().resources_list_changed == Some(true),
         }
@@ -91,7 +138,6 @@ impl NotificationTarget {
 
     pub(crate) fn wants_prompt_list_changed(&self) -> bool {
         match self {
-            #[cfg(test)]
             Self::LegacyPeer(_) => true,
             Self::Subscription(sink, _) => sink.accepted().prompts_list_changed == Some(true),
         }
@@ -99,8 +145,7 @@ impl NotificationTarget {
 
     pub(crate) fn wants_resource_update(&self, uri: &str) -> bool {
         match self {
-            #[cfg(test)]
-            Self::LegacyPeer(_) => true,
+            Self::LegacyPeer(target) => target.is_subscribed(uri),
             Self::Subscription(sink, _) => sink
                 .accepted()
                 .resource_subscriptions
@@ -109,18 +154,19 @@ impl NotificationTarget {
         }
     }
 
+    /// Release the registration's delivery channel. A legacy session's channel
+    /// is the session itself, which Labby does not own and never closes here;
+    /// dropping the registry entry is the whole release.
     pub(crate) fn cancel_subscription(&self) {
         match self {
             Self::Subscription(_, cancellation) => cancellation.cancel(),
-            #[cfg(test)]
             Self::LegacyPeer(_) => {}
         }
     }
 
     pub(crate) fn is_closed(&self) -> bool {
         match self {
-            #[cfg(test)]
-            Self::LegacyPeer(peer) => peer.is_transport_closed(),
+            Self::LegacyPeer(target) => target.peer.is_transport_closed(),
             // Subscriptions are removed when `listen` returns. A failed send is
             // also pruned by the fanout path.
             Self::Subscription(_, cancelled) => cancelled.is_cancelled(),
@@ -129,16 +175,20 @@ impl NotificationTarget {
 
     pub(crate) async fn notify_tool_list_changed(&self) -> Result<(), ()> {
         match self {
-            #[cfg(test)]
-            Self::LegacyPeer(peer) => peer.notify_tool_list_changed().await.map_err(|_| ()),
+            Self::LegacyPeer(target) => {
+                target.peer.notify_tool_list_changed().await.map_err(|_| ())
+            }
             Self::Subscription(sink, _) => sink.notify_tool_list_changed().await.map_err(|_| ()),
         }
     }
 
     pub(crate) async fn notify_resource_list_changed(&self) -> Result<(), ()> {
         match self {
-            #[cfg(test)]
-            Self::LegacyPeer(peer) => peer.notify_resource_list_changed().await.map_err(|_| ()),
+            Self::LegacyPeer(target) => target
+                .peer
+                .notify_resource_list_changed()
+                .await
+                .map_err(|_| ()),
             Self::Subscription(sink, _) => {
                 sink.notify_resource_list_changed().await.map_err(|_| ())
             }
@@ -147,16 +197,51 @@ impl NotificationTarget {
 
     pub(crate) async fn notify_prompt_list_changed(&self) -> Result<(), ()> {
         match self {
-            #[cfg(test)]
-            Self::LegacyPeer(peer) => peer.notify_prompt_list_changed().await.map_err(|_| ()),
+            Self::LegacyPeer(target) => target
+                .peer
+                .notify_prompt_list_changed()
+                .await
+                .map_err(|_| ()),
             Self::Subscription(sink, _) => sink.notify_prompt_list_changed().await.map_err(|_| ()),
+        }
+    }
+
+    /// Capabilities the client declared at `initialize`, for legacy
+    /// persistent sessions only. Modern subscriptions cannot carry
+    /// extension notifications, so they have none here.
+    #[cfg(feature = "gateway")]
+    pub(crate) fn legacy_client_capabilities(&self) -> Option<rmcp::model::ClientCapabilities> {
+        match self {
+            Self::LegacyPeer(target) => target
+                .peer
+                .peer_info()
+                .map(|info| info.capabilities.clone()),
+            Self::Subscription(..) => None,
+        }
+    }
+
+    /// Deliver an upstream extension notification on a legacy session.
+    #[cfg(feature = "gateway")]
+    pub(crate) async fn notify_extension(
+        &self,
+        notification: rmcp::model::CustomNotification,
+    ) -> Result<(), ()> {
+        match self {
+            Self::LegacyPeer(target) => target
+                .peer
+                .send_notification(rmcp::model::ServerNotification::CustomNotification(
+                    notification,
+                ))
+                .await
+                .map_err(|_| ()),
+            Self::Subscription(..) => Err(()),
         }
     }
 
     pub(crate) async fn notify_resource_updated(&self, uri: &str) -> Result<(), ()> {
         match self {
-            #[cfg(test)]
-            Self::LegacyPeer(peer) => peer
+            Self::LegacyPeer(target) => target
+                .peer
                 .notify_resource_updated(rmcp::model::ResourceUpdatedNotificationParam::new(uri))
                 .await
                 .map_err(|_| ()),
@@ -179,6 +264,27 @@ impl RegisteredPeer {
             subscription_owner,
             contract,
             last_contract,
+            legacy_session: None,
+        }
+    }
+
+    /// Register a legacy session's own peer. `last_contract` starts empty: the
+    /// session has listed nothing yet, so the first relevant change is owed,
+    /// and `LabMcpServer::publish_listed_tool_contract` advances it each time
+    /// this session completes a `tools/list`.
+    pub(crate) fn from_legacy_peer(
+        target: LegacyPeerTarget,
+        subscription_owner: Option<String>,
+        contract: crate::mcp::peer_contract::PeerContract,
+        legacy_session: u64,
+    ) -> Self {
+        Self {
+            registration_id: next_registration_id(),
+            target: NotificationTarget::LegacyPeer(target),
+            subscription_owner,
+            contract,
+            last_contract: None,
+            legacy_session: Some(legacy_session),
         }
     }
 }
@@ -303,7 +409,7 @@ impl RegisteredPeer {
     ) -> Self {
         Self {
             registration_id: next_registration_id(),
-            target: NotificationTarget::LegacyPeer(peer),
+            target: NotificationTarget::LegacyPeer(LegacyPeerTarget::new(peer)),
             subscription_owner: None,
             contract: crate::mcp::peer_contract::PeerContract {
                 registry: Arc::new(crate::registry::ToolRegistry::default()),
@@ -325,6 +431,7 @@ impl RegisteredPeer {
                 },
             },
             last_contract: Some(last_contract),
+            legacy_session: None,
         }
     }
 
@@ -466,6 +573,17 @@ impl PeerNotifier {
                                 &self.peers,
                                 &upstream,
                                 &uri,
+                            )
+                            .await;
+                        }
+                        Ok(UpstreamNotificationEvent::Extension {
+                            upstream,
+                            notification,
+                        }) => {
+                            crate::mcp::extension_proxy::notify_extension_peers(
+                                &self.peers,
+                                &upstream,
+                                notification.into(),
                             )
                             .await;
                         }

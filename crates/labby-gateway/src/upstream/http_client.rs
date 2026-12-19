@@ -68,6 +68,37 @@ fn validate_custom_header(name: &HeaderName) -> Result<(), String> {
     Ok(())
 }
 
+/// Every `WWW-Authenticate` field, in order, joined with `", "`.
+///
+/// `HeaderMap::get` returns only the first field, so a proxy's `Basic`
+/// challenge ahead of the server's `Bearer` challenge would hide
+/// `resource_metadata` and `scope`. A field that is not visible ASCII fails
+/// the whole header rather than being skipped. Same contract as the helper in
+/// modelcontextprotocol/rust-sdk#1418.
+fn www_authenticate_header(
+    headers: &reqwest::header::HeaderMap,
+) -> Result<Option<String>, reqwest::header::ToStrError> {
+    let mut values = headers.get_all(WWW_AUTHENTICATE).iter();
+    let Some(first) = values.next() else {
+        return Ok(None);
+    };
+    let mut combined = first.to_str()?.to_owned();
+    for value in values {
+        combined.push_str(", ");
+        combined.push_str(value.to_str()?);
+    }
+    Ok(Some(combined))
+}
+
+/// The first `scope` of a `Bearer` challenge, across fields in order.
+fn required_scope_from_fields(headers: &reqwest::header::HeaderMap) -> Option<String> {
+    headers
+        .get_all(WWW_AUTHENTICATE)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .find_map(extract_scope_from_header)
+}
+
 fn extract_scope_from_header(header: &str) -> Option<String> {
     let (scheme, parameters) = header.trim().split_once(char::is_whitespace)?;
     if !scheme.eq_ignore_ascii_case("bearer") {
@@ -923,32 +954,22 @@ impl StreamableHttpClient for BodyCappedHttpClient {
             .await
             .map_err(StreamableHttpError::Client)?;
         self.observe_scope_challenge(&response);
-        if response.status() == reqwest::StatusCode::UNAUTHORIZED
-            && let Some(header) = response.headers().get(WWW_AUTHENTICATE)
-        {
-            let header = header
-                .to_str()
-                .map_err(|_| {
-                    StreamableHttpError::UnexpectedServerResponse(Cow::from(
-                        "invalid www-authenticate header value",
-                    ))
-                })?
-                .to_string();
-            return Err(StreamableHttpError::AuthRequired(AuthRequiredError::new(
-                header,
-            )));
-        }
-        if response.status() == reqwest::StatusCode::FORBIDDEN
-            && let Some(header) = response.headers().get(WWW_AUTHENTICATE)
-        {
-            let header_str = header.to_str().map_err(|_| {
-                StreamableHttpError::UnexpectedServerResponse(Cow::from(
-                    "invalid www-authenticate header value",
-                ))
-            })?;
-            let scope = extract_scope_from_header(header_str);
+        if matches!(
+            response.status(),
+            reqwest::StatusCode::UNAUTHORIZED | reqwest::StatusCode::FORBIDDEN
+        ) && let Some(header) = www_authenticate_header(response.headers()).map_err(|_| {
+            StreamableHttpError::UnexpectedServerResponse(Cow::from(
+                "invalid www-authenticate header value",
+            ))
+        })? {
+            if response.status() == reqwest::StatusCode::UNAUTHORIZED {
+                return Err(StreamableHttpError::AuthRequired(AuthRequiredError::new(
+                    header,
+                )));
+            }
+            let scope = required_scope_from_fields(response.headers());
             return Err(StreamableHttpError::InsufficientScope(
-                InsufficientScopeError::new(header_str.to_string(), scope),
+                InsufficientScopeError::new(header, scope),
             ));
         }
         let status = response.status();
@@ -1696,6 +1717,70 @@ mod tests {
             panic!("Skills responses must retain raw extension fields: {response:?}");
         };
         assert_eq!(serde_json::to_value(message).unwrap(), payload);
+    }
+
+    #[test]
+    fn www_authenticate_header_joins_repeated_fields_in_order() {
+        let mut headers = reqwest::header::HeaderMap::new();
+        assert_eq!(www_authenticate_header(&headers).unwrap(), None);
+        headers.append(
+            WWW_AUTHENTICATE,
+            HeaderValue::from_static(r#"Basic realm="proxy""#),
+        );
+        headers.append(
+            WWW_AUTHENTICATE,
+            HeaderValue::from_static(r#"Bearer error="insufficient_scope", scope="mcp:write""#),
+        );
+        assert_eq!(
+            www_authenticate_header(&headers).unwrap().as_deref(),
+            Some(r#"Basic realm="proxy", Bearer error="insufficient_scope", scope="mcp:write""#)
+        );
+        assert_eq!(
+            required_scope_from_fields(&headers).as_deref(),
+            Some("mcp:write")
+        );
+    }
+
+    #[test]
+    fn www_authenticate_header_rejects_a_malformed_later_field() {
+        let mut headers = reqwest::header::HeaderMap::new();
+        headers.append(WWW_AUTHENTICATE, HeaderValue::from_static("Bearer"));
+        headers.append(
+            WWW_AUTHENTICATE,
+            HeaderValue::from_bytes(b"Basic realm=\"\xff\"").unwrap(),
+        );
+        assert!(www_authenticate_header(&headers).is_err());
+    }
+
+    #[tokio::test]
+    async fn post_message_keeps_bearer_challenge_behind_a_proxy_challenge() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(
+                ResponseTemplate::new(401)
+                    .append_header("www-authenticate", r#"Basic realm="proxy""#)
+                    .append_header(
+                        "www-authenticate",
+                        r#"Bearer resource_metadata="https://lab.example/prm", scope="mcp:read""#,
+                    ),
+            )
+            .mount(&server)
+            .await;
+        let error = build(1024 * 1024)
+            .post_message(
+                format!("{}/mcp", server.uri()).into(),
+                jsonrpc_request(),
+                None,
+                None,
+                HashMap::new(),
+            )
+            .await
+            .unwrap_err();
+        let StreamableHttpError::AuthRequired(error) = error else {
+            panic!("expected AuthRequired, got {error:?}");
+        };
+        assert!(error.www_authenticate_header.contains("resource_metadata="));
+        assert!(error.www_authenticate_header.starts_with("Basic realm="));
     }
 
     #[test]

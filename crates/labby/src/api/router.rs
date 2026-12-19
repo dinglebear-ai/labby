@@ -7,6 +7,9 @@ mod domain_viewer;
 #[path = "platform_admin_elevation.rs"]
 mod platform_admin_elevation;
 
+#[path = "server_card.rs"]
+mod server_card;
+
 #[cfg(feature = "gateway")]
 #[path = "protected_mcp_route.rs"]
 mod protected_mcp_route;
@@ -269,11 +272,15 @@ fn protected_resource_metadata_response(
 }
 
 fn request_host(request: &Request<Body>, trust_forwarded_headers: bool) -> Option<String> {
+    request_host_from_headers(request.headers(), trust_forwarded_headers)
+}
+
+fn request_host_from_headers(headers: &HeaderMap, trust_forwarded_headers: bool) -> Option<String> {
     let forwarded = trust_forwarded_headers
-        .then(|| request.headers().get("x-forwarded-host"))
+        .then(|| headers.get("x-forwarded-host"))
         .flatten();
     forwarded
-        .or_else(|| request.headers().get(header::HOST))
+        .or_else(|| headers.get(header::HOST))
         .and_then(|value| value.to_str().ok())
         .and_then(|value| value.split(',').next())
         .map(str::trim)
@@ -508,7 +515,10 @@ fn build_v1_router(
     }
     if api_auth_configured && !integrated_trusted_host {
         v1 = v1.nest("/browser", services::browser::routes(state.clone()));
-        v1 = v1.nest("/agent-host", services::agent_host::routes(state.clone()));
+        #[cfg(feature = "gateway")]
+        {
+            v1 = v1.nest("/agent-host", services::agent_host::routes(state.clone()));
+        }
         v1 = v1.nest(
             "/oauth/relay",
             services::oauth_relay::admin_routes(state.clone()),
@@ -1039,6 +1049,7 @@ pub(crate) fn build_router_with_external_auth(
         let well_known_oauth = crate::api::upstream_oauth::well_known_routes(state.clone());
         route_group = route_group.merge(browser_oauth).merge(well_known_oauth);
     }
+    let labby_server_card_mounted = mcp_protected.is_some() && !integrated_trusted_host;
     if let Some(mcp) = mcp_protected.filter(|_| !integrated_trusted_host) {
         route_group = route_group.merge_runtime_router(
             mcp,
@@ -1048,6 +1059,18 @@ pub(crate) fn build_router_with_external_auth(
                 RouteDescriptor::new("POST", "/mcp", "mcp", "mcp", RouteAuth::BearerOnly)
                     .when("mounted only when an MCP HTTP router is configured"),
             ],
+        );
+        route_group = route_group.route(
+            crate::api::route_registry::labby_server_card_descriptor(),
+            get(server_card::labby_server_card_handler),
+        );
+    }
+    if !integrated_trusted_host {
+        route_group = route_group.route(
+            crate::api::route_registry::ai_catalog_descriptor(),
+            get(move |State(state): State<AppState>, headers: HeaderMap| {
+                server_card::ai_catalog(state, headers, labby_server_card_mounted)
+            }),
         );
     }
     // /auth/session and /auth/logout are registered unconditionally — unlike
@@ -1347,6 +1370,7 @@ pub(crate) fn build_router_with_external_auth(
     #[cfg(feature = "gateway")]
     let protected_proxy_state = state.clone();
     let request_timeout_state = state.clone();
+    let discovery_preflight_state = (state.clone(), labby_server_card_mounted);
     let router = router.with_state(state);
     // A verifier is installed only by the sealed integrated UDS profile. The
     // listener independently verifies SO_PEERCRED; this inner layer proves the
@@ -1374,6 +1398,12 @@ pub(crate) fn build_router_with_external_auth(
     ));
     router
         .layer(build_cors_layer(config_cors_origins))
+        // SEP-2127 discovery documents must be readable from any origin, so
+        // their preflights are answered before the allowlist CORS layer.
+        .layer(axum::middleware::from_fn_with_state(
+            discovery_preflight_state,
+            server_card::discovery_preflight,
+        ))
         .layer(CompressionLayer::new())
         .layer(axum::middleware::from_fn_with_state(
             request_timeout_state,

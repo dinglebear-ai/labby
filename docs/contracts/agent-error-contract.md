@@ -75,13 +75,13 @@ State-specific recovery keeps the original stable kind. OAuth state errors requi
 
 ### MCP tool results
 
-Labby returns the same envelope in both text content and `structuredContent`. Direct upstream `isError: true` results prepend a bounded Labby diagnostic block, preserve every original content block in order, preserve upstream structured content under `upstream_structured_content`, and attach the contract under `_meta["ai.dinglebear.labby/error"]`.
+Labby returns the same envelope in both text content and `structuredContent` for its own failures. Direct upstream `isError: true` results keep `content`, `structuredContent` and `_meta` exactly as the upstream sent them; Labby only attaches the contract under `_meta["ai.dinglebear.labby/error"]`. An upstream JSON-RPC error is returned as the same JSON-RPC error (code, message and data), not wrapped in an `isError` result; see `docs/dev/ERRORS.md` ("Proxied Upstream Errors").
 
 A completed `isError: true` result never poisons upstream connection health.
 
 ### MCP protocol errors
 
-Prompt, resource, and bridge errors keep the appropriate JSON-RPC error code and place this contract in `ErrorData.data`.
+Labby's own prompt, resource, and bridge errors keep the appropriate JSON-RPC error code and place this contract in `ErrorData.data`. An upstream's own JSON-RPC error passes through with its code, message and data; resource not-found uses `-32602` for 2026-07-28 sessions and `-32002` for legacy sessions.
 
 ### HTTP and OpenAPI
 

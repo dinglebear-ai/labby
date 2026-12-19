@@ -11,6 +11,32 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 pub const LABBY_ERROR_META_KEY: &str = "ai.dinglebear.labby/error";
+
+/// `ErrorData.data` key that marks a JSON-RPC error Labby itself produced
+/// inside the upstream pool (an exposure/policy denial), as opposed to one an
+/// upstream server returned. The MCP proxy returns upstream JSON-RPC errors to
+/// the client unchanged; errors carrying this marker are Labby's own and keep
+/// Labby's envelope instead.
+pub const LABBY_ORIGIN_DATA_KEY: &str = "ai.dinglebear.labby/origin";
+const LABBY_GATEWAY_ORIGIN: &str = "gateway";
+
+/// `ErrorData.data` for a JSON-RPC error that Labby's pool produces itself.
+#[must_use]
+pub fn labby_originated_error_data() -> Value {
+    json!({ LABBY_ORIGIN_DATA_KEY: LABBY_GATEWAY_ORIGIN })
+}
+
+/// Whether a JSON-RPC error was produced by Labby (see
+/// [`LABBY_ORIGIN_DATA_KEY`]) rather than returned by an upstream server.
+#[must_use]
+pub fn is_labby_originated_error(error: &rmcp::model::ErrorData) -> bool {
+    error
+        .data
+        .as_ref()
+        .and_then(|data| data.get(LABBY_ORIGIN_DATA_KEY))
+        .and_then(Value::as_str)
+        == Some(LABBY_GATEWAY_ORIGIN)
+}
 const MAX_ERROR_CONTENT_BLOCKS: usize = 16;
 const MAX_ERROR_TEXT_CHARS: usize = 8 * 1024;
 const MAX_ERROR_CONTENT_BYTES: usize = 4 * 1024;
@@ -141,9 +167,15 @@ pub fn agent_error_for_completed_tool_result(
     build_agent_error_value(&analysis.kind, &message, Some(&extra), &context)
 }
 
-/// Prepend one Labby diagnostic block while retaining every upstream block,
-/// wrap the upstream structured value, and attach the same contract in namespaced
-/// result metadata. Only call this for a completed `isError: true` result.
+/// Annotate a completed upstream `isError: true` result for the MCP proxy.
+///
+/// The result is returned faithfully: `content`, `structuredContent` and every
+/// upstream `_meta` key are left exactly as the upstream sent them, so the
+/// error still matches the tool's `outputSchema` and the client sees what the
+/// tool said. Labby adds only its own model-actionable contract under its own
+/// `_meta[LABBY_ERROR_META_KEY]` key (recovery, side-effect and safety
+/// guidance) and returns the stable kind for logs. Only call this for a
+/// completed `isError: true` result.
 #[must_use]
 pub fn enrich_completed_tool_error_result(
     service: &str,
@@ -160,22 +192,9 @@ pub fn enrich_completed_tool_error_result(
         .and_then(Value::as_str)
         .map(canonicalize_untrusted_upstream_kind)
         .unwrap_or("tool_error");
-    let original_content = std::mem::take(&mut result.content);
-    let mut content = Vec::with_capacity(original_content.len().saturating_add(1));
-    content.push(ContentBlock::text(contract.to_string()));
-    content.extend(original_content);
-    result.content = content;
-
-    let upstream_structured_content = result.structured_content.take();
-    result.structured_content = Some(json!({
-        "error": contract,
-        "upstream_structured_content": upstream_structured_content,
-    }));
     let mut meta = result.meta.take().unwrap_or_else(|| MetaObject(Map::new()));
-    meta.0
-        .insert(LABBY_ERROR_META_KEY.to_string(), contract.clone());
+    meta.0.insert(LABBY_ERROR_META_KEY.to_string(), contract);
     result.meta = Some(meta);
-    result.is_error = Some(true);
     (result, kind)
 }
 
@@ -439,9 +458,13 @@ mod tests {
     }
 
     #[test]
-    fn enrichment_preserves_original_blocks_and_wraps_structured_content() {
+    fn enrichment_leaves_upstream_channels_untouched_and_adds_only_labby_meta() {
         let mut result = CallToolResult::error(vec![ContentBlock::text("failed")]);
         result.structured_content = Some(json!({"partial":true}));
+        let mut meta = MetaObject::default();
+        meta.0.insert("vendor.trace".to_string(), json!("t-1"));
+        result.meta = Some(meta);
+        let original = result.clone();
         let (result, kind) = enrich_completed_tool_error_result(
             "demo",
             "call_tool",
@@ -451,19 +474,16 @@ mod tests {
             &McpToolSafetyHints::default(),
         );
         assert_eq!(kind, "tool_error");
-        assert_eq!(result.content.len(), 2);
+        assert_eq!(result.content, original.content);
+        assert_eq!(result.structured_content, original.structured_content);
+        assert_eq!(result.is_error, Some(true));
+        let meta = result.meta.unwrap();
+        assert_eq!(meta.0["vendor.trace"], "t-1");
+        assert_eq!(meta.0.len(), 2, "only Labby's namespaced key is added");
         assert!(
-            result.content[0]
-                .as_text()
-                .unwrap()
-                .text
-                .contains("recovery")
+            meta.0[LABBY_ERROR_META_KEY]["recovery"].is_object(),
+            "Labby's contract rides in its own _meta key"
         );
-        assert_eq!(
-            result.structured_content.as_ref().unwrap()["upstream_structured_content"]["partial"],
-            true
-        );
-        assert!(result.meta.unwrap().0.contains_key(LABBY_ERROR_META_KEY));
     }
 
     #[test]

@@ -116,6 +116,12 @@ impl RouteDescriptor {
     }
 
     #[must_use]
+    pub fn cache_posture(mut self, cache_posture: &'static str) -> Self {
+        self.cache_posture = cache_posture;
+        self
+    }
+
+    #[must_use]
     pub fn non_enumerating(mut self) -> Self {
         self.failure_disclosure = "uniform non-enumerating denial";
         self
@@ -313,8 +319,32 @@ fn join(prefix: &str, path: &str) -> String {
     }
 }
 
-/// Assemble the complete static route-pattern inventory from the same local
-/// descriptor functions used by runtime route groups.
+/// Labby's own SEP-2127 MCP Server Card, beside the `/mcp` transport.
+pub(crate) fn labby_server_card_descriptor() -> RouteDescriptor {
+    RouteDescriptor::new(
+        "GET",
+        "/mcp/server-card",
+        "labby_server_card",
+        "discovery",
+        RouteAuth::Public,
+    )
+    .cache_posture("public, max-age=3600")
+    .when("mounted only when an MCP HTTP router is configured")
+}
+
+/// Domain-level AI Catalog listing the Server Cards published on the
+/// requesting host.
+pub(crate) fn ai_catalog_descriptor() -> RouteDescriptor {
+    RouteDescriptor::new(
+        "GET",
+        "/.well-known/ai-catalog.json",
+        "ai_catalog",
+        "discovery",
+        RouteAuth::Public,
+    )
+    .cache_posture("public, max-age=3600")
+}
+
 /// Local capability minting and redemption share one declared/router contract.
 pub(crate) fn setup_handoff_descriptor(redeem: bool) -> RouteDescriptor {
     let (path, handler, auth, effect) = if redeem {
@@ -339,6 +369,8 @@ pub(crate) fn setup_handoff_descriptor(redeem: bool) -> RouteDescriptor {
         .side_effects(effect)
 }
 
+/// Assemble the complete static route-pattern inventory from the same local
+/// descriptor functions used by runtime route groups.
 pub fn build_route_descriptors() -> Vec<RouteDescriptor> {
     use crate::app_manifest::{
         APPS_LAUNCHER_ROUTE, APPS_MANIFEST_API_ROUTE, LABBY_APP_HOST_JS_ROUTE,
@@ -472,6 +504,8 @@ pub fn build_route_descriptors() -> Vec<RouteDescriptor> {
     routes.extend([
         setup_handoff_descriptor(false),
         setup_handoff_descriptor(true),
+        labby_server_card_descriptor(),
+        ai_catalog_descriptor(),
     ]);
     #[cfg(feature = "gateway")]
     routes.push(super::session_messages::descriptor());
@@ -481,6 +515,7 @@ pub fn build_route_descriptors() -> Vec<RouteDescriptor> {
         "/v1/browser",
         crate::api::services::browser::descriptors(),
     ));
+    #[cfg(feature = "gateway")]
     routes.extend(prefixed(
         "/v1/agent-host",
         crate::api::services::agent_host::descriptors(),
@@ -674,6 +709,10 @@ pub fn build_integrated_trusted_host_route_descriptors() -> Vec<RouteDescriptor>
                     | "server_logs_app_page"
                     | "local_session_create"
                     | "local_session_logout"
+                    // Public discovery documents for the MCP surface, which an
+                    // integrated trusted host does not serve.
+                    | "labby_server_card"
+                    | "ai_catalog"
             )
         })
         .collect()

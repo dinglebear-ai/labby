@@ -542,6 +542,69 @@ For each incoming MCP tool call:
 
 This internal precedence rule does not make upstream tools second-class. It is just how collisions are resolved.
 
+### Confirmation is the upstream's job
+
+Labby does not add its own confirmation step to proxied upstream tools, on any
+path (raw proxy, relay, pooled, OAuth subject-scoped, MCP App widget callbacks,
+or Code Mode). An upstream tool with `destructiveHint: true`, or with no
+annotations at all, is dispatched as soon as authorization passes. An upstream
+that wants a human to confirm asks for it itself through MRTR `input_required`
+(form elicitation): the relay passes the `input_required` result to the client
+unchanged, and the client's retry, carrying the upstream's own `requestState`
+and `inputResponses`, is forwarded to the upstream verbatim. Labby neither
+injects nor consumes those fields.
+
+### Legacy upstreams that ask the client
+
+A legacy upstream (one that negotiated with `initialize`, 2025-11-25 or
+earlier) has no `input_required`. It asks with a server-to-client request
+(`elicitation/create` in form or URL mode, `sampling/createMessage`,
+`roots/list`) while its `tools/call`, `prompts/get` or `resources/read` is
+still running. On the relay path Labby answers that request for the
+downstream session that made the call:
+
+- **2026-07-28 client.** Labby parks the running upstream call and returns
+  `input_required` for the client's request. `inputRequests` carry the
+  upstream's own requests under Labby keys (`labby-<round>-<n>`);
+  `requestState` is an opaque Labby token (`labby.relay-input.v1.` plus 256
+  random bits) naming an in-memory pending entry. The client's retry with
+  that `requestState` and `inputResponses` answers the upstream and waits for
+  its next event: the final result, or another question, which is another
+  round, up to 10 rounds. The token is single use and bound to the request
+  kind, upstream, OAuth subject, caller subject, target (tool, prompt or
+  resource) and, for tools, the route's task authorization. A pending entry
+  lives for `upstream_relay_timeout_ms` (default 5 minutes) and then cancels
+  the upstream call; cancelling the client's retry cancels the upstream call
+  and drops the entry. While parked, the relay connection moves to a private
+  cache key, so the end of a stateless HTTP request does not close it, while
+  upstream reconcile, OAuth invalidation and gateway drain still do.
+  Pending entries live in one Labby process: the retry must reach the same
+  instance, so a multi-instance deployment needs sticky routing for it.
+- **Legacy client with a live session** (stdio, and the stdio bridge's own
+  client): the request is forwarded to that session as the same legacy
+  request, and its answer goes back to the upstream.
+- **Client that cannot answer** (it did not declare the capability, or a
+  legacy stateless HTTP session, which has no channel back to the client):
+  the upstream is never told the capability exists. Labby advertises to a
+  legacy upstream only the elicitation, sampling and roots capabilities the
+  downstream session can serve, and answers an undeclared request with
+  `method_not_found`. `roots/list` is never answered with a made-up empty
+  list.
+
+Labby keeps one relayed request per relay connection able to receive these
+questions; when an upstream asks while two relayed requests share the
+connection, the question is refused rather than guessed.
+
+The pooled path's shared connection belongs to no session, so it refuses
+these requests with `method_not_found` and does not advertise them at
+`initialize`.
+
+Authorization is unchanged: route scopes, `expose_tools`, the read/execute
+ceiling (a caller without `lab` or `lab:admin` may only call tools whose own
+annotations declare `readOnlyHint: true` without `destructiveHint: true`), and
+Code Mode's `destructive_permitted` check still treat a tool without
+annotations as destructive.
+
 ## Tool Collision Handling
 
 When upstream tools are merged into the lab tool catalog:
@@ -710,6 +773,7 @@ lab://upstream/remote-lab/lab://gateway/actions
 ### Operations
 
 - `resources/list` serves the cached per-upstream snapshot for regular upstreams and returns namespaced URIs. Labby refreshes that snapshot with a live `resources/list` on connect, reconnect, gateway reload, an upstream `resources/list_changed`, and when discovery finds a connected upstream with no snapshot yet. A snapshot older than 60 seconds on an upstream without a live `subscriptions/listen` stream is re-listed in the background while its current rows are served. OAuth subject-scoped upstreams are listed over the per-subject connection and cached with it under the same 60-second bound; an upstream `resources/list_changed` clears every subject's cached catalog for it.
+- A legacy upstream that declares `resources.subscribe` gets a legacy `resources/subscribe` for every URI in its cached resource listing over its shared pooled connection, at most 8 at a time within the discovery deadline. The URIs it accepts become subscribable downstream exactly as an acknowledged `subscriptions/listen` filter would make them, and are unsubscribed when the subscription generation is replaced (reconnect, reload, re-list).
 - Upstream `tools/list_changed` and `resources/list_changed` refreshes run on a worker per upstream, off the notification consumer, with a 250 ms coalescing window so a burst from one upstream collapses into one re-list. The downstream `list_changed` for that upstream is forwarded only after its refresh completes, and one upstream's slow re-list never delays another upstream's notifications. `prompts/list_changed` travels through the same worker and re-lists that upstream's cached prompt source (which Code Mode reads) before it is forwarded, so one upstream's notifications stay ordered with each other. Events for the *same* upstream are serialized: one arriving while that upstream's re-list is in flight waits for that refresh plus the coalescing window, bounded by `catalog_listing_timeout`.
 - `read_resource()` strips the prefix, identifies the upstream by name, and forwards the read only when the caller's route allows that upstream, any route Team credential validates, and the upstream is enabled with `proxy_resources = true`. The relay and pooled paths share this check. A read outside the route or from a tools-only upstream is reported as an unknown resource; an unvalidated Team credential is reported as `forbidden`.
 - Code Mode prompt metadata comes from each upstream's cached prompt listing, not a live `prompts/list` per run. A connected upstream with no listing yet gets a single-flight warm-up that the run waits on for at most 250 ms; a failed warm-up is retried after one minute. Unlike the published prompt catalog, this projection degrades per upstream.
@@ -719,6 +783,42 @@ Failed resource listings from individual upstreams are logged as warnings. Other
 The same graceful-degradation rule applies to prompt/resource discovery and
 reads: one upstream failure must not prevent healthy upstreams from serving
 partial results.
+
+## Extension Passthrough
+
+Every MCP extension (SEP-2133) and `experimental` key an upstream declares,
+other than the ones Labby implements (Tasks, MCP Apps, Skills, Events), is
+passed through generically; see
+[MCP.md](../surfaces/MCP.md#upstream-extensions) for the client-facing
+contract. Pool side (`upstream/pool/extensions.rs`):
+
+- `upstream_extension_declarations()` reads the recorded handshake of shared
+  connections. In-process services and OAuth subject-scoped upstreams are left
+  out, so one caller's identity never shapes another caller's advertisement or
+  routing. Lazy upstreams appear once connected.
+- The relay keeps the caller's extension and `experimental` keys in its
+  capability projection. Relay connections are keyed by a SHA-256 fingerprint
+  of the canonical (sorted) projection, so the key is bounded and independent
+  of key order.
+- `custom_request_relayed` and `custom_request_pooled` forward an extension
+  request with the same timeout, cancellation, response-size cap, breaker and
+  error passthrough as other proxied requests.
+- A relay connection forwards an upstream's extension notification only when
+  the request's client declared the extension, adds
+  `_meta["ai.dinglebear.labby/upstream"]` and keeps the upstream's own `_meta`.
+  An extension notification on a shared `subscriptions/listen` stream is
+  published on the notification bus as `UpstreamNotificationEvent::Extension`.
+
+A legacy upstream sends its notifications on the shared pooled connection
+itself rather than on `subscriptions/listen`. Once that connection is
+installed, its `tools/list_changed`, `prompts/list_changed` and
+`resources/list_changed` go through the same refresh-then-forward workers,
+`resources/updated` reaches resource subscribers, and extension notifications
+are published as `UpstreamNotificationEvent::Extension`. A `list_changed`
+that arrives between the first listing and installation is replayed on
+install. Progress and log messages on that connection have no owning request
+and are dropped. A legacy upstream on the pooled path still sees only its
+connection's own `initialize` capabilities.
 
 ## Skills Aggregation
 

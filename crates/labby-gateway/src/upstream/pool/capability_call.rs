@@ -123,6 +123,11 @@ pub enum CapabilityCallError {
         /// Boxed: `ErrorData` dominates this enum's size, and clippy's
         /// `result_large_err` fires on every `Result<_, CapabilityCallError>`
         /// in the gateway when it is stored inline.
+        ///
+        /// The upstream's JSON-RPC error as received (code, message and data),
+        /// so the MCP proxy can return it unchanged; see
+        /// `passthrough_upstream_error_data`. `message` is the bounded text
+        /// for logs and `Display`.
         data: Box<rmcp::model::ErrorData>,
         message: String,
     },
@@ -268,9 +273,66 @@ fn bound_upstream_error_data(data: rmcp::model::ErrorData) -> rmcp::model::Error
     sanitized_upstream_error_data(&data)
 }
 
+/// Byte cap for an upstream JSON-RPC error retained *verbatim* on
+/// [`CapabilityCallError::Mcp`] so the MCP proxy can return it to the client
+/// unchanged (code, message and data). An error larger than this is a Labby
+/// limit: the retained copy falls back to the bounded, redacted form.
+pub(super) const UPSTREAM_ERROR_PASSTHROUGH_CAP_BYTES: usize = 256 * 1024;
+
+/// The upstream JSON-RPC error to retain on [`CapabilityCallError::Mcp`]:
+/// the upstream's own `ErrorData`, unchanged, when it fits
+/// [`UPSTREAM_ERROR_PASSTHROUGH_CAP_BYTES`]; otherwise the bounded copy used
+/// for logs and status.
+///
+/// Logs, breaker state, `gateway.status` and `CapabilityCallError`'s `Display`
+/// keep using the bounded text. Only the structured payload is kept whole, so
+/// a proxied `-32042` URL elicitation, `-32021` missing-capability or any
+/// other protocol error reaches the client exactly as the upstream sent it.
+pub(super) fn passthrough_upstream_error_data(
+    data: &rmcp::model::ErrorData,
+) -> rmcp::model::ErrorData {
+    if serializes_within(data, UPSTREAM_ERROR_PASSTHROUGH_CAP_BYTES) {
+        data.clone()
+    } else {
+        sanitized_upstream_error_data(data)
+    }
+}
+
+/// The verbatim JSON-RPC error of a raw upstream `ServiceError`, if it is one.
+/// Take it before [`bound_upstream_service_error`] consumes the error.
+pub(super) fn upstream_error_passthrough(
+    error: &rmcp::ServiceError,
+) -> Option<rmcp::model::ErrorData> {
+    match error {
+        rmcp::ServiceError::McpError(data) => Some(passthrough_upstream_error_data(data)),
+        _ => None,
+    }
+}
+
+/// A [`CapabilityCallError`] for an upstream failure whose JSON-RPC error, if
+/// any, is retained verbatim (see [`upstream_error_passthrough`]) while the
+/// bounded `error` supplies every other variant.
+pub(super) fn capability_error_with_passthrough(
+    passthrough: Option<rmcp::model::ErrorData>,
+    bounded: rmcp::ServiceError,
+    message: String,
+) -> CapabilityCallError {
+    match passthrough {
+        Some(data) => CapabilityCallError::Mcp {
+            data: Box::new(data),
+            message,
+        },
+        None => CapabilityCallError::from_service_error(bounded, message),
+    }
+}
+
 // Stop serialization at the byte budget without allocating a potentially large
 // upstream payload merely to measure it.
 fn error_data_fits_budget(value: &Value) -> bool {
+    serializes_within(value, UPSTREAM_ERROR_DATA_CAP_BYTES)
+}
+
+fn serializes_within<T: serde::Serialize + ?Sized>(value: &T, cap: usize) -> bool {
     struct Budget(usize);
     impl std::io::Write for Budget {
         fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
@@ -284,7 +346,7 @@ fn error_data_fits_budget(value: &Value) -> bool {
             Ok(())
         }
     }
-    serde_json::to_writer(&mut Budget(UPSTREAM_ERROR_DATA_CAP_BYTES), value).is_ok()
+    serde_json::to_writer(&mut Budget(cap), value).is_ok()
 }
 
 // Error diagnostics use only the byte budget; trace collection/string limits
@@ -792,6 +854,9 @@ where
             // before they reach `error_message_fn`, dispatch logs, or the
             // retained error enum — an upstream must not be able to push a
             // multi-MB error body through the gateway's error plumbing.
+            // Keep the upstream's own JSON-RPC error for faithful proxying;
+            // everything logged or stored below uses the bounded copy.
+            let passthrough = upstream_error_passthrough(&error);
             let error = bound_upstream_service_error(error);
             let message = labby_runtime::agent_error::sanitize_error_text(
                 &error_message_fn(&error),
@@ -836,7 +901,11 @@ where
                 "upstream_error",
                 start.elapsed().as_millis(),
             );
-            Err(CapabilityCallError::from_service_error(error, message))
+            Err(capability_error_with_passthrough(
+                passthrough,
+                error,
+                message,
+            ))
         }
         RawCallOutcome::Timeout => {
             if subject.is_none() {
