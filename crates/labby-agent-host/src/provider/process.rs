@@ -404,8 +404,13 @@ impl AdapterProcess {
 
     /// Close stdin, give the adapter `grace` to exit, then kill its process
     /// group (Unix) or the process itself.
+    ///
+    /// A writer stuck on a full pipe holds stdin's lock; shutdown waits for it
+    /// only `grace`, then kills, which fails that write and frees the lock.
     pub(super) async fn shutdown(&self, grace: Duration) {
-        drop(self.stdin.lock().await.take());
+        if let Ok(mut stdin) = tokio::time::timeout(grace, self.stdin.lock()).await {
+            drop(stdin.take());
+        }
         let mut guard = self.child.lock().await;
         let Some(child) = guard.as_mut() else {
             return;

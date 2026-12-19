@@ -64,6 +64,36 @@ pub use process::{
 
 use process::{AdapterProcess, Lease};
 
+/// Shuts an adapter down unless initialisation finished, including when the
+/// starting future is dropped mid-initialize.
+struct SpawnGuard {
+    process: Option<Arc<AdapterProcess>>,
+    grace: Duration,
+}
+
+impl SpawnGuard {
+    fn disarm(mut self) {
+        self.process = None;
+    }
+}
+
+impl Drop for SpawnGuard {
+    fn drop(&mut self) {
+        let Some(process) = self.process.take() else {
+            return;
+        };
+        match tokio::runtime::Handle::try_current() {
+            Ok(runtime) => {
+                let grace = self.grace;
+                drop(runtime.spawn(async move { process.shutdown(grace).await }));
+            }
+            Err(_) => {
+                tracing::debug!("no runtime to stop an abandoned adapter; kill_on_drop applies")
+            }
+        }
+    }
+}
+
 /// Removes a pre-registered route unless the open succeeds, including when the
 /// caller drops the start future mid-load.
 struct RouteGuard<'a> {
@@ -292,6 +322,11 @@ impl AcpProviderRuntime {
     async fn spawn(&self, key: &ProcessKey) -> Result<Arc<AdapterProcess>> {
         let spec = self.config.launch(key.provider);
         let process = AdapterProcess::spawn(key.provider, spec, &key.env, self.events.clone())?;
+        // Stops the adapter if this future is dropped before initialize answers.
+        let guard = SpawnGuard {
+            process: Some(Arc::clone(&process)),
+            grace: self.config.shutdown_grace,
+        };
         let initialize = serde_json::to_value(initialize_request())?;
         let timeout = self.config.initialize_timeout;
         let answer =
@@ -299,6 +334,7 @@ impl AcpProviderRuntime {
         let failure = match answer {
             Ok(Ok(result)) => {
                 process.set_initialize_result(result);
+                guard.disarm();
                 return Ok(process);
             }
             Ok(Err(error)) => error,
@@ -307,6 +343,7 @@ impl AcpProviderRuntime {
                 key.provider.as_str()
             )),
         };
+        guard.disarm();
         process.shutdown(self.config.shutdown_grace).await;
         Err(failure)
     }

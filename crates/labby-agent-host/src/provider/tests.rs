@@ -608,3 +608,54 @@ async fn an_exited_adapter_fails_waiting_requests_and_says_so() {
         .unwrap();
     h.runtime.shutdown().await;
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn an_adapter_abandoned_during_initialize_is_stopped() {
+    let dir = tempfile::tempdir().unwrap();
+    let pid_file = dir.path().join("pid");
+    let script = format!("echo $$ > '{}'; exec sleep 30", pid_file.display());
+    let spec = LaunchSpec {
+        command: "sh".into(),
+        args: vec!["-c".into(), script],
+        env: BTreeMap::new(),
+    };
+    let config = ProviderConfig {
+        codex: spec,
+        shutdown_grace: Duration::from_millis(200),
+        ..ProviderConfig::default()
+    };
+    let (sink, _events) = mpsc::channel(8);
+    let runtime = Arc::new(AcpProviderRuntime::new(config, sink));
+    let starting = {
+        let runtime = Arc::clone(&runtime);
+        tokio::spawn(async move {
+            runtime
+                .start(start_request("h1", ProviderKind::Codex, launch("x", &[])))
+                .await
+        })
+    };
+    let pid = loop {
+        if let Ok(text) = std::fs::read_to_string(&pid_file)
+            && let Ok(pid) = text.trim().parse::<u32>()
+        {
+            break pid;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    };
+    starting.abort();
+    let mut alive = true;
+    for _ in 0..100 {
+        let probe = tokio::process::Command::new("kill")
+            .args(["-0", &pid.to_string()])
+            .status()
+            .await
+            .unwrap();
+        alive = probe.success();
+        if !alive {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(!alive, "the abandoned adapter {pid} is still running");
+}

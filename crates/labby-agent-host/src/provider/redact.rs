@@ -56,7 +56,15 @@ pub(super) fn redact_value(value: &mut Value) {
     match value {
         Value::String(text) => *text = redact_text(text),
         Value::Array(items) => items.iter_mut().for_each(redact_value),
-        Value::Object(object) => object.values_mut().for_each(redact_value),
+        Value::Object(object) => {
+            for (key, field) in object.iter_mut() {
+                if is_secret_key(key) && matches!(field, Value::String(_) | Value::Number(_)) {
+                    *field = Value::String("[redacted]".to_owned());
+                } else {
+                    redact_value(field);
+                }
+            }
+        }
         _ => {}
     }
 }
@@ -173,5 +181,11 @@ mod tests {
         redact_value(&mut error);
         assert_eq!(error["message"], "bad key=[redacted]");
         assert_eq!(error["data"][0], "[path]");
+        let mut structured =
+            serde_json::json!({ "data": { "password": "hunter22", "apiKey": 42, "detail": "ok" } });
+        redact_value(&mut structured);
+        assert_eq!(structured["data"]["password"], "[redacted]");
+        assert_eq!(structured["data"]["apiKey"], "[redacted]");
+        assert_eq!(structured["data"]["detail"], "ok");
     }
 }
