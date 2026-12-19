@@ -1137,23 +1137,9 @@ async fn code_mode_hides_raw_service_tools_without_testing_code_mode_primitives(
         .intersection(&services)
         .cloned()
         .collect::<BTreeSet<_>>();
-    assert_eq!(
-        visible_services,
-        if cfg!(target_os = "linux") {
-            BTreeSet::from([
-                "gateway".to_string(),
-                "server_logs".to_string(),
-                "snippets".to_string(),
-                "stash".to_string(),
-            ])
-        } else {
-            BTreeSet::from([
-                "gateway".to_string(),
-                "server_logs".to_string(),
-                "snippets".to_string(),
-            ])
-        }
-    );
+    // Labby's own routers live in Code Mode's `labby` namespace; this client
+    // shows no MCP App UI, so not even `server_logs` stays top-level.
+    assert_eq!(visible_services, BTreeSet::new());
     assert!(advertised.contains("codemode"));
     let validated = runner
         .call(
@@ -1168,7 +1154,7 @@ async fn code_mode_hides_raw_service_tools_without_testing_code_mode_primitives(
             .clone(),
         )
         .await
-        .expect("native snippet validation over HTTP MCP");
+        .expect("a router moved into Code Mode stays callable directly over HTTP MCP");
     assert_ne!(
         validated.is_error,
         Some(true),
