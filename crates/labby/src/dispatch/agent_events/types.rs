@@ -30,6 +30,10 @@ pub(crate) enum EventError {
     Invalid,
     #[error("unknown event")]
     UnknownEvent,
+    /// The caller's message session is not registered or has expired. This is
+    /// not a missing subscription, so it keeps the store's `not_found` kind.
+    #[error("notification inbox unavailable or expired")]
+    UnknownSession,
     #[error("unsupported delivery mode")]
     Unsupported(&'static str),
     #[error("callback could not be verified")]
@@ -532,6 +536,7 @@ impl EventError {
         let (code, data) = match self {
             Self::Invalid => (INVALID_PARAMS, None),
             Self::UnknownEvent => (NOT_FOUND, Some(json!({"kind": "event"}))),
+            Self::UnknownSession => (NOT_FOUND, Some(json!({"kind": "not_found"}))),
             Self::Unsupported(value) => (
                 UNSUPPORTED,
                 Some(json!({"feature": "deliveryMode", "value": value})),

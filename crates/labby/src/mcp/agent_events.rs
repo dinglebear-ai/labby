@@ -231,7 +231,10 @@ impl LabMcpServer {
             .code_mode_notifications
             .registered_message_recipient(binding)
             .await
-            .map_err(|error| event_error(error.into()))?;
+            .map_err(|error| match error {
+                NoticeError::NotFound => event_error(EventError::UnknownSession),
+                other => event_error(other.into()),
+            })?;
         Ok((enrollment, authority))
     }
 
