@@ -101,8 +101,9 @@ struct Live {
     forms: HashMap<String, Form>,
     history: Option<History>,
     /// Steering messages sent to the agent and not yet answered, by pending
-    /// id with the text sent, so one is never sent twice and an edit still is.
-    steering: HashMap<String, Value>,
+    /// id with the text sent and the prompt it went beside, so one is never
+    /// sent twice to the same prompt and an edit still is.
+    steering: HashMap<String, (Value, Option<String>)>,
 }
 
 impl Live {
@@ -443,11 +444,9 @@ impl AcpMapper {
             self.start_turn(context, chat, &turn_id, message, 0).await;
             return;
         }
+        let claim = (message.clone(), origin.clone());
         let sent = self.with(context.session, |live| {
-            live.steering
-                .insert(id.to_owned(), message.clone())
-                .as_ref()
-                == Some(message)
+            live.steering.insert(id.to_owned(), claim.clone()) == Some(claim)
         });
         if sent {
             return;
@@ -498,7 +497,11 @@ impl AcpMapper {
         // pending, for its own answer to consume.
         let current = text(params, "pendingId").is_some_and(|pending| {
             self.with(session, |live| {
-                if live.steering.get(pending) == params.get("message") {
+                let answered = (
+                    field(params, "message").clone(),
+                    text(params, "origin").map(str::to_owned),
+                );
+                if live.steering.get(pending) == Some(&answered) {
                     live.steering.remove(pending);
                     true
                 } else {

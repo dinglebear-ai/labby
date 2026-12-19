@@ -52,6 +52,9 @@ struct Adapter {
     /// Holds prompts until released, as a running turn does.
     held: Arc<tokio::sync::Notify>,
     holding: Arc<std::sync::atomic::AtomicBool>,
+    /// Holds steering requests the same way.
+    held_steer: Arc<tokio::sync::Notify>,
+    holding_steer: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl Adapter {
@@ -89,6 +92,15 @@ impl Adapter {
         self.held.notify_one();
     }
 
+    fn hold_steering(&self) {
+        self.holding_steer
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    fn release_steering(&self) {
+        self.held_steer.notify_one();
+    }
+
     fn record(&self, method: &str, params: Value) {
         self.calls.lock().unwrap().push((method.to_owned(), params));
     }
@@ -106,6 +118,11 @@ impl ProviderRuntime for Adapter {
         self.record(method, params);
         if method == "session/prompt" && self.holding.load(std::sync::atomic::Ordering::SeqCst) {
             self.held.notified().await;
+        }
+        if method == "_session/steering"
+            && self.holding_steer.load(std::sync::atomic::Ordering::SeqCst)
+        {
+            self.held_steer.notified().await;
         }
         let answer = self.answers.lock().unwrap().get(method).cloned();
         Ok(answer.unwrap_or(json!({})))
@@ -1563,4 +1580,38 @@ async fn an_idle_steer_then_a_queued_message_send_one_prompt() {
         f.adapter.calls("_session/steering")[0]["prompt"][0]["text"],
         "now"
     );
+}
+
+#[tokio::test]
+async fn a_steer_still_reaches_the_prompt_that_replaced_its_own() {
+    let mut f = Fixture::new().await;
+    f.adapter
+        .answer("session/prompt", json!({"stopReason": "cancelled"}));
+    f.adapter
+        .answer("_session/steering", json!({"outcome": "injected"}));
+    f.adapter.hold_prompts();
+    f.adapter.hold_steering();
+    f.start_turn("t1").await;
+    f.dispatch(pending("steering", "p1", "and this")).await;
+    f.eventually(|f| f.adapter.calls("_session/steering").len() == 1)
+        .await;
+    f.dispatch(json!({"type": "chat/turnCancelled", "turnId": "t1", "duration": 1}))
+        .await;
+    f.dispatch(json!({
+        "type": "chat/turnStarted", "turnId": "t2", "startedAt": "2026-12-19T00:00:01Z",
+        "message": {"text": "again", "origin": {"kind": "user"}},
+    }))
+    .await;
+    f.adapter.release_prompt();
+    f.feed_answer(PROMPT_RESULT_METHOD).await;
+    // The replacement prompt gets the steer too, though the first is unanswered.
+    f.eventually(|f| f.adapter.calls("_session/steering").len() == 2)
+        .await;
+    f.adapter.release_steering();
+    f.feed_answer(STEER_RESULT_METHOD).await;
+    f.adapter.release_steering();
+    f.feed_answer(STEER_RESULT_METHOD).await;
+    let chat = f.chat_state();
+    assert_eq!(chat.active_turn.unwrap().message.text, "and this");
+    assert!(chat.steering_message.is_none());
 }
