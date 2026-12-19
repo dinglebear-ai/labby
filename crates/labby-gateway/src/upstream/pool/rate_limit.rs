@@ -135,21 +135,51 @@ impl RateLimitHolds {
 }
 
 impl super::UpstreamPool {
-    /// `hold_after_rate_limit` for a failed connect of CONFIG. Only an HTTP
-    /// upstream answers with a status: a stdio upstream's connect error quotes
-    /// its child's stderr, which may merely mention one.
+    /// Whether ERROR, a failed connect or probe of CONFIG, is a 429 that
+    /// should hold connects. Only an upstream spoken to over streamable HTTP
+    /// (by URL or over a Unix socket) answers with a status: a stdio
+    /// upstream's connect error quotes its child's stderr, which may merely
+    /// mention one.
+    pub(super) fn connect_rate_limit_applies(
+        config: &labby_runtime::gateway_config::UpstreamConfig,
+        error: &str,
+    ) -> bool {
+        use labby_runtime::gateway_config::UpstreamTransport;
+        matches!(
+            config.effective_transport(),
+            Some(UpstreamTransport::Http | UpstreamTransport::UnixSocket)
+        ) && is_rate_limited(error)
+    }
+
+    /// `hold_after_rate_limit` for a failed connect of CONFIG, when
+    /// `connect_rate_limit_applies`.
     pub(super) fn hold_after_connect_rate_limit(
         &self,
         config: &labby_runtime::gateway_config::UpstreamConfig,
         subject: &str,
         error: &str,
     ) -> Option<Duration> {
-        if config.effective_transport()
-            != Some(labby_runtime::gateway_config::UpstreamTransport::Http)
-        {
+        if !Self::connect_rate_limit_applies(config, error) {
             return None;
         }
         self.hold_after_rate_limit(&config.name, subject, error)
+    }
+
+    /// `hold_after_connect_rate_limit` for a 429 seen on OBSERVED, recorded
+    /// only while OBSERVED is still the live incarnation. The check runs under
+    /// the lock that replacement takes, so a late 429 from a replaced endpoint
+    /// never holds its replacement.
+    pub(super) async fn hold_observed_after_rate_limit(
+        &self,
+        observed: &super::incarnation::ObservedConnectionCatalogEntry,
+        config: &labby_runtime::gateway_config::UpstreamConfig,
+        error: &str,
+    ) -> Option<Duration> {
+        self.apply_to_observed_entry(observed, |_| {
+            self.hold_after_connect_rate_limit(config, "", error)
+        })
+        .await
+        .flatten()
     }
 
     /// When ERROR, a call's transport failure on a live UPSTREAM session, is
@@ -411,6 +441,71 @@ mod tests {
                 "",
                 "unexpected server response: HTTP 429 Too Many Requests"
             ),
+            Some(Duration::from_secs(15))
+        );
+
+        let socket = labby_runtime::gateway_config::UpstreamConfig {
+            transport: Some(labby_runtime::gateway_config::UpstreamTransport::UnixSocket),
+            socket_path: Some("/tmp/made-up-socket.sock".into()),
+            url: Some("http://local.internal/mcp".into()),
+            command: None,
+            ..super::super::testsupport::named_test_upstream_config("made-up-socket")
+        };
+        assert_eq!(
+            pool.hold_after_connect_rate_limit(
+                &socket,
+                "",
+                "unexpected server response: HTTP 429 Too Many Requests"
+            ),
+            Some(Duration::from_secs(15))
+        );
+    }
+
+    /// A 429 from a connection that has since been replaced holds nothing.
+    #[tokio::test]
+    async fn a_late_429_from_a_replaced_connection_holds_nothing() {
+        let pool = super::super::testsupport::static_catalog_pool("made-up-tracker").await;
+        let config = labby_runtime::gateway_config::UpstreamConfig {
+            url: Some("https://tracker.example.invalid/mcp".into()),
+            command: None,
+            ..super::super::testsupport::named_test_upstream_config("made-up-tracker")
+        };
+        let said = "unexpected server response: HTTP 429 Too Many Requests";
+        let observed = pool
+            .observe_connection_catalog_entry("made-up-tracker")
+            .await
+            .expect("the fixture is connected");
+
+        pool.remove_connection_catalog_entry("made-up-tracker")
+            .await;
+        assert_eq!(
+            pool.hold_observed_after_rate_limit(&observed, &config, said)
+                .await,
+            None
+        );
+        assert_eq!(pool.rate_limit_holds.remaining("made-up-tracker", ""), None);
+    }
+
+    /// A 429 from the live connection still holds.
+    #[tokio::test]
+    async fn a_429_from_the_live_connection_holds() {
+        let pool = super::super::testsupport::static_catalog_pool("made-up-tracker").await;
+        let config = labby_runtime::gateway_config::UpstreamConfig {
+            url: Some("https://tracker.example.invalid/mcp".into()),
+            command: None,
+            ..super::super::testsupport::named_test_upstream_config("made-up-tracker")
+        };
+        let observed = pool
+            .observe_connection_catalog_entry("made-up-tracker")
+            .await
+            .expect("the fixture is connected");
+        assert_eq!(
+            pool.hold_observed_after_rate_limit(
+                &observed,
+                &config,
+                "unexpected server response: HTTP 429 Too Many Requests"
+            )
+            .await,
             Some(Duration::from_secs(15))
         );
     }

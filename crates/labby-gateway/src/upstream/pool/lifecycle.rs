@@ -140,7 +140,6 @@ impl UpstreamPool {
                 .collect::<Vec<_>>()
         };
         for upstream_name in reconnect_names {
-            self.rate_limit_holds.clear_upstream(upstream_name);
             if let Some(config) = configs.iter().find(|config| config.name == *upstream_name) {
                 self.configured_upstreams
                     .insert(upstream_name.clone(), config.clone());
@@ -186,6 +185,12 @@ impl UpstreamPool {
             .remove_connection_catalog_entries(reconnect_names.iter())
             .await;
         regular.extend(generic);
+        // After the old entries are gone: a late 429 recorded against them
+        // (heartbeat or call) checks their incarnation under the same lock,
+        // so nothing can hold the replacement once this runs.
+        for upstream_name in reconnect_names {
+            self.rate_limit_holds.clear_upstream(upstream_name);
+        }
         self.seed_lazy_upstreams(configs).await;
         {
             let mut locks = self.lazy_connect_locks.write().await;

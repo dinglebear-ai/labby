@@ -349,11 +349,14 @@ impl UpstreamPool {
             }
             Err(error) => {
                 // The peer answered with a 429: it is alive, and a reconnect
-                // would be one more request against the same limit.
-                if self
-                    .hold_after_connect_rate_limit(config, "", &error.bounded_text())
-                    .is_some()
-                {
+                // would be one more request against the same limit. Hold only
+                // while OBSERVED is still the live incarnation, checked under
+                // the same lock that replacement takes, so a late 429 from a
+                // replaced endpoint never holds its replacement.
+                let text = error.bounded_text();
+                if Self::connect_rate_limit_applies(config, &text) {
+                    self.hold_observed_after_rate_limit(&observed, config, &text)
+                        .await;
                     return Heartbeat::Stale;
                 }
                 if self
