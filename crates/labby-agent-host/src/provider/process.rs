@@ -17,7 +17,7 @@ use std::time::Duration;
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin, Command};
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{Notify, mpsc, oneshot, watch};
 
 use super::redact::{redact_line, redact_value};
 use super::rpc::{self, Incoming};
@@ -134,7 +134,10 @@ pub(super) struct AdapterProcess {
     pid: Option<u32>,
     /// Whole frames for the writer task; `None` once stdin is being closed.
     stdin: Mutex<Option<mpsc::Sender<String>>>,
-    child: tokio::sync::Mutex<Option<Child>>,
+    /// The exit reason, once the watcher has seen the adapter exit.
+    exit: watch::Receiver<Option<String>>,
+    /// Asks the watcher, which owns the child, to kill it.
+    kill: Arc<Notify>,
     next_id: AtomicU64,
     pending: Arc<Mutex<Pending>>,
     routing: Arc<Mutex<Routing>>,
@@ -216,11 +219,14 @@ impl AdapterProcess {
             .stderr
             .take()
             .ok_or_else(|| AgentHostError::Provider("adapter stderr missing".into()))?;
+        let (exited, exit) = watch::channel(None);
+        let kill = Arc::new(Notify::new());
         let process = Arc::new(Self {
             provider,
             pid: child.id(),
             stdin: Mutex::new(stdin.map(spawn_writer)),
-            child: tokio::sync::Mutex::new(Some(child)),
+            exit,
+            kill: Arc::clone(&kill),
             next_id: AtomicU64::new(1),
             pending: Arc::default(),
             routing: Arc::default(),
@@ -233,7 +239,14 @@ impl AdapterProcess {
             Arc::clone(&process.routing),
             events.clone(),
         ));
-        tokio::spawn(read_stdout(stdout, Arc::clone(&process), events));
+        tokio::spawn(read_stdout(stdout, Arc::clone(&process), events.clone()));
+        tokio::spawn(watch_exit(
+            child,
+            kill,
+            exited,
+            Arc::clone(&process),
+            events.clone(),
+        ));
         Ok(process)
     }
 
@@ -448,46 +461,100 @@ impl AdapterProcess {
     pub(super) async fn shutdown(&self, grace: Duration) {
         // Closing the queue lets the writer flush what is queued, then EOF.
         drop(lock(&self.stdin).take());
-        let mut guard = self.child.lock().await;
-        let Some(child) = guard.as_mut() else {
-            return;
-        };
-        if tokio::time::timeout(grace, child.wait()).await.is_err() {
-            self.signal_group(child, "-TERM").await;
-            let _exited = tokio::time::timeout(grace, child.wait()).await;
+        if !self.wait_exit(grace).await {
+            self.signal_group("-TERM").await;
+            let _exited = self.wait_exit(grace).await;
         }
         // Whatever is left of the group, the leader included, goes now.
-        self.signal_group(child, "-KILL").await;
-        if let Err(error) = child.start_kill() {
-            tracing::debug!(%error, "adapter kill failed");
-        }
-        let _status = child.wait().await;
-        guard.take();
+        self.signal_group("-KILL").await;
+        self.kill.notify_one();
+        let _exited = self.wait_exit(grace).await;
+    }
+
+    /// Wait up to `limit` for the adapter to exit; `true` once it has.
+    async fn wait_exit(&self, limit: Duration) -> bool {
+        let mut exit = self.exit.clone();
+        tokio::time::timeout(limit, exit.wait_for(Option::is_some))
+            .await
+            .is_ok_and(|seen| seen.is_ok())
     }
 
     /// Signal the whole process group, so tools the agent started go too.
     /// Uses the system `kill` because this crate keeps no libc binding.
     #[cfg(unix)]
-    async fn signal_group(&self, _child: &mut Child, signal: &str) {
-        let Some(pid) = self.pid else { return };
-        let result = Command::new("kill")
-            .args([signal, "--", &format!("-{pid}")])
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .await;
-        if let Err(error) = result {
-            tracing::debug!(%error, signal, "adapter process group signal failed");
-        }
+    async fn signal_group(&self, signal: &str) {
+        signal_group(self.pid, signal).await;
     }
 
-    /// Without process groups, kill the adapter itself through the child the
-    /// caller already holds.
+    /// Without process groups, ask the watcher to kill the adapter itself.
     #[cfg(not(unix))]
-    async fn signal_group(&self, child: &mut Child, _signal: &str) {
-        if let Err(error) = child.start_kill() {
-            tracing::debug!(%error, "adapter kill failed");
+    async fn signal_group(&self, _signal: &str) {
+        self.kill.notify_one();
+    }
+}
+
+#[cfg(unix)]
+async fn signal_group(pid: Option<u32>, signal: &str) {
+    let Some(pid) = pid else { return };
+    let result = Command::new("kill")
+        .args([signal, "--", &format!("-{pid}")])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .await;
+    if let Err(error) = result {
+        tracing::debug!(%error, signal, "adapter process group signal failed");
+    }
+}
+
+/// Own the child and act when it exits, whether or not its stdout closed (a
+/// tool can keep it open): mark the process dead, fail what waits on it, kill
+/// what is left of its group, and tell its sessions.
+async fn watch_exit(
+    mut child: Child,
+    kill: Arc<Notify>,
+    exited: watch::Sender<Option<String>>,
+    process: Arc<AdapterProcess>,
+    events: ProviderEventSink,
+) {
+    let provider = process.provider.as_str();
+    let status = tokio::select! {
+        status = child.wait() => status,
+        () = kill.notified() => {
+            if let Err(error) = child.start_kill() {
+                tracing::debug!(%error, "adapter kill failed");
+            }
+            child.wait().await
         }
+    };
+    let reason = match status {
+        Ok(status) => format!("{provider} adapter exited: {status}"),
+        Err(error) => format!("{provider} adapter exit unknown: {error}"),
+    };
+    process.alive.store(false, Ordering::Release);
+    // Fail every waiting host request; dropping the senders does that.
+    lock(&process.pending).clear();
+    #[cfg(unix)]
+    signal_group(process.pid, "-KILL").await;
+    let sessions: Vec<SessionId> = {
+        let mut routing = lock(&process.routing);
+        routing.inbound.clear();
+        routing
+            .routes
+            .drain()
+            .map(|(_, route)| route.session_id)
+            .collect()
+    };
+    exited.send_replace(Some(reason.clone()));
+    for session_id in sessions {
+        send(
+            &events,
+            ProviderEvent::Exited {
+                session_id,
+                reason: reason.clone(),
+            },
+        )
+        .await;
     }
 }
 
@@ -678,44 +745,9 @@ async fn read_stdout(
             }
         }
     }
-    process.alive.store(false, Ordering::Release);
-    // Fail every waiting host request; dropping the senders does that.
-    lock(&process.pending).clear();
-    let reason = exit_reason(&process).await;
-    let sessions: Vec<SessionId> = {
-        let mut routing = lock(&process.routing);
-        routing.inbound.clear();
-        routing
-            .routes
-            .drain()
-            .map(|(_, route)| route.session_id)
-            .collect()
-    };
-    for session_id in sessions {
-        send(
-            &events,
-            ProviderEvent::Exited {
-                session_id,
-                reason: reason.clone(),
-            },
-        )
-        .await;
-    }
-}
-
-async fn exit_reason(process: &AdapterProcess) -> String {
-    let mut guard = process.child.lock().await;
-    let Some(child) = guard.as_mut() else {
-        return format!("{} adapter stopped", process.provider.as_str());
-    };
-    match tokio::time::timeout(Duration::from_secs(2), child.wait()).await {
-        Ok(Ok(status)) => format!("{} adapter exited: {status}", process.provider.as_str()),
-        Ok(Err(error)) => format!(
-            "{} adapter exit unknown: {error}",
-            process.provider.as_str()
-        ),
-        Err(_) => format!("{} adapter closed its output", process.provider.as_str()),
-    }
+    // An adapter without output can't answer anything: stop it, and the
+    // exit watcher does the rest.
+    process.kill.notify_one();
 }
 
 async fn read_stderr(

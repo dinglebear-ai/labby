@@ -189,6 +189,7 @@ while IFS= read -r line; do
       printf '{"jsonrpc":"2.0","method":"_vendor/thing","params":{"x":1}}\n'
       ok "$id" '{}' ;;
     test/die) exit 3 ;;
+    test/detach) sleep 300 & echo $! > "${LABBY_FAKE_PIDFILE:-/dev/null}.detached"; exit 0 ;;
     "") ;;
     *) printf '{"jsonrpc":"2.0","id":%s,"error":{"code":-32601,"message":"no %s at /Users/bob"}}\n' "$id" "$method" ;;
   esac
@@ -737,6 +738,52 @@ async fn concurrent_starts_of_one_host_id_open_one_session() {
         (first.is_ok() ^ second.is_ok(), conflicts),
         (true, 1),
         "{first:?} {second:?}"
+    );
+    h.runtime.shutdown().await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn an_adapter_exit_is_seen_while_a_tool_holds_its_output() {
+    let dir = tempfile::tempdir().unwrap();
+    let pid_file = dir.path().join("tool.pid");
+    let env = BTreeMap::from([(
+        "LABBY_FAKE_PIDFILE".to_owned(),
+        pid_file.to_string_lossy().into_owned(),
+    )]);
+    let mut h = harness_with_env(env);
+    h.runtime
+        .start(start_request("h1", ProviderKind::Codex, launch("x", &[])))
+        .await
+        .unwrap();
+    let session = SessionId::new("h1");
+    let failed = h.runtime.request(&session, "test/detach", json!({})).await;
+    assert!(
+        matches!(failed, Err(AgentHostError::ProviderExited(_))),
+        "{failed:?}"
+    );
+    let exited = wait_for(&mut h.events, |event| {
+        matches!(event, ProviderEvent::Exited { .. })
+    })
+    .await;
+    assert!(matches!(exited, ProviderEvent::Exited { .. }));
+    let detached = dir.path().join("tool.pid.detached");
+    let pid: u32 = std::fs::read_to_string(&detached)
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    let mut alive = true;
+    for _ in 0..100 {
+        alive = pid_alive(pid).await;
+        if !alive {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(
+        !alive,
+        "the tool {pid} that held the adapter's output is still running"
     );
     h.runtime.shutdown().await;
 }
