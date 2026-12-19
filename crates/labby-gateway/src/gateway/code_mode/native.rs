@@ -37,11 +37,16 @@ pub trait CodeModeNativeProvider: Send + Sync {
 
     /// Dispatch one native router call with the registered request's own
     /// authority. `input_required` results (destructive-action confirmation)
-    /// are returned unchanged for the caller to answer.
+    /// are returned unchanged for the caller to answer. `scope_restricted`
+    /// says the calling run is narrowed (namespaces, tools, read-only, or a
+    /// snippet's declared tools): the host must then refuse any native action
+    /// that starts a nested Code Mode execution, because that execution would
+    /// rebuild its scope from the route and escape the narrowing.
     fn call<'a>(
         &'a self,
         token: &'a str,
         request: CallToolRequestParams,
+        scope_restricted: bool,
     ) -> Pin<Box<dyn Future<Output = Result<CallToolResponse, ToolError>> + Send + 'a>>;
 }
 
@@ -64,20 +69,13 @@ pub fn shadows_native_namespace(upstream: &str) -> bool {
 }
 
 impl crate::gateway::manager::GatewayManager {
-    /// The request token that serves the native namespace to this run, when
-    /// the run may use it: an MCP run whose surface bound a native context,
-    /// with a host adapter wired, and no configured upstream that already owns
-    /// the `labby` namespace.
-    pub(crate) async fn code_mode_native_token<'a>(
-        &self,
-        scope: &'a ToolScope,
-        surface: CodeModeSurface,
-    ) -> Option<(&'a str, Arc<dyn CodeModeNativeProvider>)> {
-        if surface != CodeModeSurface::Mcp {
-            return None;
+    /// Whether this manager serves the native namespace at all: a host adapter
+    /// is wired and no configured upstream already owns the `labby` name. The
+    /// MCP surface hides the native routers only when this holds.
+    pub async fn code_mode_native_namespace_available(&self) -> bool {
+        if self.code_mode_native_provider.is_none() {
+            return false;
         }
-        let token = scope.request_native_context()?;
-        let provider = Arc::clone(self.code_mode_native_provider.as_ref()?);
         let shadowed = self
             .config
             .read()
@@ -93,9 +91,27 @@ impl crate::gateway::manager::GatewayManager {
                 kind = "namespace_shadowed",
                 "a configured upstream owns the `labby` Code Mode namespace; Labby's own services are not offered in Code Mode"
             );
+        }
+        !shadowed
+    }
+
+    /// The request token that serves the native namespace to this run, when
+    /// the run may use it: an MCP run whose surface bound a native context,
+    /// with a host adapter wired, and no configured upstream that already owns
+    /// the `labby` namespace.
+    pub(crate) async fn code_mode_native_token<'a>(
+        &self,
+        scope: &'a ToolScope,
+        surface: CodeModeSurface,
+    ) -> Option<(&'a str, Arc<dyn CodeModeNativeProvider>)> {
+        if surface != CodeModeSurface::Mcp {
             return None;
         }
-        Some((token, provider))
+        let token = scope.request_native_context()?;
+        let provider = Arc::clone(self.code_mode_native_provider.as_ref()?);
+        self.code_mode_native_namespace_available()
+            .await
+            .then_some((token, provider))
     }
 
     /// Labby's own router tools for this run's discovery catalog, under the
@@ -196,6 +212,7 @@ mod tests {
             &'a self,
             token: &'a str,
             request: CallToolRequestParams,
+            _scope_restricted: bool,
         ) -> Pin<Box<dyn Future<Output = Result<CallToolResponse, ToolError>> + Send + 'a>>
         {
             Box::pin(async move {
@@ -320,6 +337,95 @@ mod tests {
             provider.calls.lock().unwrap().len(),
             1,
             "only labby::fs ran"
+        );
+    }
+
+    #[tokio::test]
+    async fn native_errors_keep_labbys_own_error_contract() {
+        struct Failing;
+        impl CodeModeNativeProvider for Failing {
+            fn tools<'a>(
+                &'a self,
+                _: &'a str,
+            ) -> Pin<Box<dyn Future<Output = Result<Vec<Tool>, ToolError>> + Send + 'a>>
+            {
+                Box::pin(async { Ok(vec![router("snippets", false)]) })
+            }
+            fn call<'a>(
+                &'a self,
+                _: &'a str,
+                _: CallToolRequestParams,
+                _: bool,
+            ) -> Pin<Box<dyn Future<Output = Result<CallToolResponse, ToolError>> + Send + 'a>>
+            {
+                Box::pin(async {
+                    Ok(CallToolResponse::Complete(
+                        CallToolResult::structured_error(json!({
+                            "ok": false,
+                            "service": "snippets",
+                            "action": "snippets.replay",
+                            "error": {
+                                "contract_version": 1,
+                                "kind": "confirmation_required",
+                                "message": "replay needs confirmation",
+                                "origin": "policy",
+                                "side_effects": "none_expected",
+                                "recovery": {
+                                    "action": "confirm",
+                                    "same_arguments": "never",
+                                    "guidance": "Confirm, then retry."
+                                }
+                            }
+                        })),
+                    ))
+                })
+            }
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let manager = GatewayManager::new(
+            dir.path().join("config.toml"),
+            GatewayRuntimeHandle::default(),
+        )
+        .with_code_mode_native_provider(Arc::new(Failing));
+        let error = CodeModeHost::call_tool(
+            &manager,
+            "labby::snippets",
+            json!({"action": "snippets.replay"}),
+            &CodeModeCaller::TrustedLocal,
+            CodeModeSurface::Mcp,
+            &bound_scope(),
+            ExecCtx::none(),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error.kind, "confirmation_required");
+        assert_eq!(error.tool.as_deref(), Some("labby::snippets"));
+    }
+
+    #[tokio::test]
+    async fn a_configured_labby_upstream_keeps_the_namespace() {
+        let (dir, _, _) = manager(false);
+        std::fs::write(
+            dir.path().join("config.toml"),
+            "[[upstream]]\nname = \"Labby\"\nurl = \"http://127.0.0.1:9/mcp\"\n",
+        )
+        .unwrap();
+        let provider: Arc<dyn CodeModeNativeProvider> = Arc::new(StubProvider {
+            calls: Mutex::new(Vec::new()),
+            ask_first: false,
+        });
+        let manager = GatewayManager::new(
+            dir.path().join("config.toml"),
+            GatewayRuntimeHandle::default(),
+        )
+        .with_code_mode_native_provider(provider);
+        manager.reload_with_origin(None, None).await.unwrap();
+        assert!(!manager.code_mode_native_namespace_available().await);
+        assert!(
+            manager
+                .code_mode_native_tools(&bound_scope(), CodeModeSurface::Mcp)
+                .await
+                .is_empty()
         );
     }
 

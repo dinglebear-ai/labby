@@ -2670,6 +2670,7 @@ async fn code_mode_snippets_router_preserves_cli_discovery_and_contract() {
             &crate::mcp::codemode_native::CanonicalNativeProvider,
             guard.token(),
             request,
+            false,
         ),
     )
     .await
@@ -2777,6 +2778,29 @@ async fn code_mode_labby_namespace_replaces_native_routers_only_where_it_is_reac
             "{service} stays for lab:read: {listed:?}"
         );
     }
+
+    // A narrowed run cannot start a nested execution that would rebuild its
+    // scope from the route.
+    let guard = crate::mcp::codemode_native::register_native_request(running.service(), &admin);
+    let mut exec = CallToolRequestParams::new("snippets");
+    exec.arguments = Some(
+        serde_json::json!({"action": "snippets.exec", "params": {"name": "anything"}})
+            .as_object()
+            .unwrap()
+            .clone(),
+    );
+    let error = Box::pin(
+        labby_gateway::gateway::code_mode::native::CodeModeNativeProvider::call(
+            &crate::mcp::codemode_native::CanonicalNativeProvider,
+            guard.token(),
+            exec,
+            true,
+        ),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(error.kind(), "forbidden");
+    drop(guard);
 
     // A token outlives nothing: once the run's guard drops, the request is gone.
     let guard = crate::mcp::codemode_native::register_native_request(running.service(), &admin);

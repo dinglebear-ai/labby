@@ -104,7 +104,7 @@ impl LabMcpServer {
         context: &RequestContext<RoleServer>,
     ) -> Vec<Tool> {
         let peer_contract = self.peer_contract_for_request(context);
-        if !peer_contract.code_mode_native_reachable() {
+        if !peer_contract.code_mode_native_reachable().await {
             return Vec::new();
         }
         let mode = SkillLibraryDescriptorMode::Hidden;
@@ -125,6 +125,22 @@ impl LabMcpServer {
         }
         tools
     }
+}
+
+/// Native actions that start a nested Code Mode execution. Such an execution
+/// rebuilds its scope from the route, so a narrowed run must not reach it.
+fn starts_nested_execution(call: &CallToolRequestParams) -> bool {
+    let action = call
+        .arguments
+        .as_ref()
+        .and_then(|arguments| arguments.get("action"))
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or_default();
+    call.name == "snippets"
+        && matches!(
+            action,
+            "snippets.exec" | "snippets.test" | "snippets.replay" | "snippets.preview"
+        )
 }
 
 /// The product adapter wired into the gateway manager at startup.
@@ -148,9 +164,19 @@ impl CodeModeNativeProvider for CanonicalNativeProvider {
         &'a self,
         token: &'a str,
         mut call: CallToolRequestParams,
+        scope_restricted: bool,
     ) -> Pin<Box<dyn Future<Output = Result<CallToolResponse, ToolError>> + Send + 'a>> {
         Box::pin(async move {
             let native = request(token)?;
+            if scope_restricted && starts_nested_execution(&call) {
+                return Err(ToolError::Forbidden {
+                    message: format!(
+                        "`labby::{}` cannot start a nested Code Mode execution from a run narrowed by `upstreams`, `tools`, read-only mode, or a snippet's declared tools; call it from an unrestricted `codemode` run or call the router directly",
+                        call.name
+                    ),
+                    required_scopes: Vec::new(),
+                });
+            }
             if !native
                 .server
                 .code_mode_native_tool_descriptors(&native.context)

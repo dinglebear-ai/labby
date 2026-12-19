@@ -359,6 +359,7 @@ impl LabMcpServer {
         #[cfg(not(feature = "skills"))]
         let skill_library_mode = SkillLibraryDescriptorMode::Hidden;
         let tool_projection_mode = self.registry.tool_projection_mode();
+        let code_mode_native_reachable = peer_contract.code_mode_native_reachable().await;
         for svc in self.registry.services() {
             if !skill_library_mode.exposes_service(svc.name) {
                 continue;
@@ -382,7 +383,7 @@ impl LabMcpServer {
                         svc.name,
                         crate::mcp::peer_contract::NativeRouterAudience {
                             native_stash_caller: peer_contract.audience.native_stash_caller,
-                            code_mode_native_reachable: peer_contract.code_mode_native_reachable(),
+                            code_mode_native_reachable,
                             server_logs_app_visible,
                         },
                     ) {

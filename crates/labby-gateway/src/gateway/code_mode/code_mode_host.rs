@@ -1362,13 +1362,13 @@ impl GatewayManager {
         let mut state_only_rounds = 0_usize;
         for round in 0..crate::upstream::pool::MAX_CODE_MODE_INPUT_ROUNDS {
             let response = provider
-                .call(token, request.clone())
+                .call(token, request.clone(), scope.is_scoped())
                 .await
                 .map_err(|error| Box::new(CodeModeCallError::from(error).with_tool(id.clone())))?;
             let required = match response {
                 CallToolResponse::Complete(result) => {
                     if result.is_error == Some(true) {
-                        return Err(Box::new(completed_tool_error(&id, &result, safety)));
+                        return Err(Box::new(native_call_error(&id, &result, safety)));
                     }
                     let ui = extract_ui_link(&result);
                     return Ok(ToolCallOutcome {
@@ -2058,6 +2058,25 @@ upstream reconnects; if it stays down, ask the operator to check gateway status.
             .to_string(),
         retry_after_ms: None,
     })
+}
+
+/// A native failure already carries Labby's own agent-error contract in
+/// `structuredContent.error`; keep its kind, origin, recovery and side effects
+/// instead of re-deriving them with the analyzer for untrusted upstreams.
+fn native_call_error(
+    id: &str,
+    result: &CallToolResult,
+    safety: CodeModeToolSafetyHints,
+) -> CodeModeCallError {
+    result
+        .structured_content
+        .as_ref()
+        .and_then(|content| content.get("error"))
+        .and_then(|error| serde_json::from_value::<CodeModeCallError>(error.clone()).ok())
+        .map_or_else(
+            || completed_tool_error(id, result, safety),
+            |error| error.with_tool(id.to_string()),
+        )
 }
 
 fn contract_changed_call_error(id: &str) -> CodeModeCallError {

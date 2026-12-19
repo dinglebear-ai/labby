@@ -358,6 +358,14 @@ fn canonicalize_upstream_filter(
     }
     match labby_codemode::resolve_namespace_alias(requested, visible.iter().map(String::as_str)) {
         labby_codemode::NamespaceResolution::Resolved(name) => Ok(name.to_string()),
+        // Labby's own services answer to `labby` where no configured upstream
+        // owns that name; the run serves them only where its route allows.
+        labby_codemode::NamespaceResolution::Unknown
+            if route_allowed.is_none()
+                && labby_gateway::gateway::code_mode::native::is_native_namespace(requested) =>
+        {
+            Ok(labby_gateway::gateway::code_mode::native::NATIVE_NAMESPACE.to_string())
+        }
         labby_codemode::NamespaceResolution::Unknown => {
             Err(unavailable_upstream_error(requested, visible))
         }
@@ -544,6 +552,7 @@ impl LabMcpServer {
         let native_request = self
             .peer_contract_for_request(context)
             .code_mode_native_reachable()
+            .await
             .then(|| crate::mcp::codemode_native::register_native_request(self, context));
         let capability_filter = capability_filter
             .with_request_native_context(native_request.as_ref().map(|guard| guard.token()));

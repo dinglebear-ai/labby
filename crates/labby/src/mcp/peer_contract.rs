@@ -495,16 +495,22 @@ impl PeerContract {
 
     /// Whether this peer's full `codemode` serves the native `labby`
     /// namespace. It does on a route that exposes Tools, has no upstream
-    /// allowlist and no Project binding, for a caller with the execute scope. The Code Mode adapter
+    /// allowlist and no Project binding, for a caller with the execute scope,
+    /// when the gateway serves the namespace (adapter wired, no configured
+    /// upstream named `labby`). The Code Mode adapter
     /// registers the native context under exactly this predicate, so a native
     /// router leaves `tools/list` only when Code Mode can reach it.
-    pub(crate) fn code_mode_native_reachable(&self) -> bool {
+    pub(crate) async fn code_mode_native_reachable(&self) -> bool {
         #[cfg(feature = "gateway")]
         {
             self.audience.code_mode_execute_allowed
                 && self.route_scope.exposes_tools()
                 && self.route_scope.allowed_upstreams().is_none()
                 && matches!(self.audience.project_listing, ProjectPeerListing::Legacy)
+                && match self.gateway_manager.as_deref() {
+                    Some(manager) => manager.code_mode_native_namespace_available().await,
+                    None => false,
+                }
         }
         #[cfg(not(feature = "gateway"))]
         {
@@ -761,6 +767,7 @@ impl PeerContract {
         };
 
         let tool_projection_mode = self.registry.tool_projection_mode();
+        let code_mode_native_reachable = self.code_mode_native_reachable().await;
         for service in self.registry.services() {
             if !skill_library_mode.exposes_service(service.name) {
                 continue;
@@ -780,7 +787,7 @@ impl PeerContract {
                         service.name,
                         NativeRouterAudience {
                             native_stash_caller: self.audience.native_stash_caller,
-                            code_mode_native_reachable: self.code_mode_native_reachable(),
+                            code_mode_native_reachable,
                             server_logs_app_visible,
                         },
                     ) {
