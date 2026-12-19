@@ -179,7 +179,11 @@ impl UpstreamPool {
         config: &UpstreamConfig,
         subject: Option<&str>,
     ) -> Result<Vec<Value>, UpstreamEventError> {
-        let peer = self.event_peer(config, subject).await?;
+        // One discovery deadline covers connecting and every page.
+        let deadline = tokio::time::Instant::now() + self.request_timeout;
+        let peer = tokio::time::timeout_at(deadline, self.event_peer(config, subject))
+            .await
+            .map_err(|_| UpstreamEventError::Timeout)??;
         let mut events = Vec::new();
         let mut cursor: Option<String> = None;
         let mut seen_cursors = std::collections::HashSet::new();
@@ -189,7 +193,15 @@ impl UpstreamPool {
                 |c| serde_json::json!({"cursor": c}),
             );
             let page = self
-                .permitted_call(&config.name, &peer, "events/list", params, None, None)
+                .permitted_call(
+                    &config.name,
+                    &peer,
+                    "events/list",
+                    params,
+                    None,
+                    None,
+                    deadline,
+                )
                 .await?;
             if let Some(items) = page.get("events").and_then(Value::as_array) {
                 events.extend(
@@ -230,8 +242,9 @@ impl UpstreamPool {
         meta: Option<RequestMetaObject>,
         cancel: Option<&CancellationToken>,
     ) -> Result<Value, UpstreamEventError> {
+        let deadline = tokio::time::Instant::now() + self.request_timeout;
         let peer = self.event_peer(config, subject).await?;
-        self.permitted_call(&config.name, &peer, method, params, meta, cancel)
+        self.permitted_call(&config.name, &peer, method, params, meta, cancel, deadline)
             .await
     }
 
@@ -416,10 +429,10 @@ impl UpstreamPool {
         params: Value,
         meta: Option<RequestMetaObject>,
         cancel: Option<&CancellationToken>,
+        deadline: tokio::time::Instant,
     ) -> Result<Value, UpstreamEventError> {
         let never = CancellationToken::new();
         let cancel = cancel.unwrap_or(&never);
-        let deadline = tokio::time::Instant::now() + self.request_timeout;
         // A queued call is dropped, never dispatched, once its caller cancels.
         let _permit = tokio::select! {
             biased;

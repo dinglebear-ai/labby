@@ -191,6 +191,16 @@ impl BridgedCall {
     }
 }
 
+/// Whoever owns the call (the request awaiting it, or the parked store) owns
+/// its upstream request: dropping it cancels a spawned request instead of
+/// leaving it detached until the inner deadline. Moving the call into the
+/// parked store is not a drop.
+impl Drop for BridgedCall {
+    fn drop(&mut self) {
+        self.cancel.cancel();
+    }
+}
+
 /// Everything a parked call keeps alive besides the request itself.
 pub(super) struct RelayInputPark {
     pub(super) binding: RelayInputBinding,

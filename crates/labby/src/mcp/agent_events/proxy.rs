@@ -28,12 +28,21 @@ use rmcp::{
 use serde_json::{Value, json};
 
 use crate::config::UpstreamConfig;
-use crate::dispatch::agent_events::{EventError, check_proxied_callback};
+use crate::dispatch::agent_events::{
+    EventAuthorizer, EventError, check_proxied_callback, require_current,
+};
+use crate::dispatch::codemode_notices::NoticeError;
 use crate::dispatch::oauth_subject::oauth_upstream_subject_for_request;
 use crate::dispatch::upstream::pool::{UpstreamEventError, UpstreamPool};
 
 use super::super::{context, server::LabMcpServer};
 use super::{check_name_header, event_error};
+
+/// How often a proxied stream rechecks the caller's authority, matching the
+/// local stream's default heartbeat.
+const AUTHORITY_RECHECK: std::time::Duration = std::time::Duration::from_secs(30);
+/// Consecutive inconclusive checks before a proxied stream ends, as locally.
+const MAX_AUTHORITY_MISSES: u32 = 3;
 
 const SUBSCRIPTION_ID_META: &str = "io.modelcontextprotocol/subscriptionId";
 
@@ -239,6 +248,49 @@ impl LabMcpServer {
         if !context::upstream_uses_capability_relay(config) {
             return Err(event_error(EventError::Unsupported("push")));
         }
+        // The upstream stream runs on shared credentials, so the caller's own
+        // authority is rechecked for its whole life, as local streams do on
+        // each heartbeat; losing it cancels the upstream stream.
+        let identity = context::verified_identity_from_extensions(&context.extensions)
+            .ok_or_else(|| event_error(NoticeError::Identity.into()))?;
+        let authority: Arc<dyn EventAuthorizer> = Arc::new(
+            self.event_authority(identity, context)
+                .ok_or_else(|| event_error(NoticeError::Identity.into()))?,
+        );
+        require_current(authority.as_ref())
+            .await
+            .map_err(|error| event_error(error.into()))?;
+        let stream_cancel = context.ct.child_token();
+        let lapsed: Arc<std::sync::Mutex<Option<NoticeError>>> = Arc::default();
+        let watch = {
+            let authority = Arc::clone(&authority);
+            let stream_cancel = stream_cancel.clone();
+            let lapsed = Arc::clone(&lapsed);
+            async move {
+                let mut misses = 0;
+                loop {
+                    tokio::time::sleep(AUTHORITY_RECHECK).await;
+                    let lost = match require_current(authority.as_ref()).await {
+                        Ok(()) => {
+                            misses = 0;
+                            None
+                        }
+                        Err(NoticeError::Identity) => Some(NoticeError::Identity),
+                        Err(error) => {
+                            misses += 1;
+                            (misses >= MAX_AUTHORITY_MISSES).then_some(error)
+                        }
+                    };
+                    if let Some(error) = lost {
+                        *lapsed
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(error);
+                        stream_cancel.cancel();
+                        std::future::pending::<()>().await;
+                    }
+                }
+            }
+        };
         let opened = Arc::new(AtomicBool::new(false));
         let forward = {
             let peer = context.peer.clone();
@@ -264,19 +316,46 @@ impl LabMcpServer {
                 }
             }
         };
-        let outcome = pool
-            .stream_upstream_events(
-                config,
-                subject,
-                context.peer.clone(),
-                self.relay_session_id,
-                capabilities,
-                params,
-                RequestMetaObject::default(),
-                forward,
-                context.ct.clone(),
-            )
-            .await;
+        let stream = pool.stream_upstream_events(
+            config,
+            subject,
+            context.peer.clone(),
+            self.relay_session_id,
+            capabilities,
+            params,
+            RequestMetaObject::default(),
+            forward,
+            stream_cancel,
+        );
+        // The watch only cancels the stream; the stream itself always ends
+        // the select, after telling the upstream to stop.
+        let outcome = tokio::select! {
+            outcome = stream => outcome,
+            () = watch => unreachable!("the authority watch never completes"),
+        };
+        let lapsed = lapsed
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
+        if let Some(error) = lapsed {
+            let mut notification = CustomNotification::new(
+                "notifications/events/terminated",
+                Some(json!({"error": EventError::from(error).wire().to_json()})),
+            );
+            notification
+                .get_meta_mut()
+                .set_subscription_id(context.id.clone());
+            drop(
+                context
+                    .peer
+                    .send_notification(ServerNotification::CustomNotification(notification))
+                    .await,
+            );
+            return Ok(CustomResult::new(json!({
+                "resultType": "complete",
+                "_meta": { (SUBSCRIPTION_ID_META): context.id },
+            })));
+        }
         let complete = |mut value: Value| {
             if !value.is_object() {
                 value = json!({});
