@@ -247,7 +247,10 @@ impl fmt::Debug for RunInput {
 }
 
 impl RunInput {
-    pub(crate) fn new(broker: Arc<dyn CodeModeInputBroker>, clock: Arc<RunClock>) -> Self {
+    /// Handle that forwards through `broker` and pauses `clock` while it
+    /// waits. Hosts and their tests build one when a surface installs a broker.
+    #[must_use]
+    pub fn new(broker: Arc<dyn CodeModeInputBroker>, clock: Arc<RunClock>) -> Self {
         Self { broker, clock }
     }
 

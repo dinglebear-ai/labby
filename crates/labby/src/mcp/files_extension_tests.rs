@@ -317,3 +317,38 @@ fn invalid_downloads_are_left_out_without_failing_the_call() {
     assert!(text.contains("left it out"));
     assert!(!text.contains("sig=abc"));
 }
+
+#[test]
+fn advertisement_follows_the_visible_upstreams() {
+    let settings = |value: Value| value.as_object().cloned().expect("object");
+    let upload = settings(json!({"upload": {}}));
+
+    assert_eq!(
+        super::advertised_settings(std::iter::empty()),
+        None,
+        "no upstream, no files"
+    );
+    assert_eq!(
+        super::advertised_settings([&settings(json!({"maxInlineBytes": 10}))]),
+        Some(Map::new()),
+        "an inline-only upstream gives the extension without upload or a limit"
+    );
+    assert_eq!(
+        super::advertised_settings([
+            &settings(json!({})),
+            &settings(json!({"upload": {}, "maxInlineBytes": 10, "future": true})),
+        ]),
+        Some(upload.clone()),
+        "upload is offered when one visible upstream offers it; other settings are dropped"
+    );
+    assert_eq!(
+        super::advertised_settings([&settings(json!({"revision": "2099-01-01", "upload": {}}))]),
+        None,
+        "an unknown revision is no advertisement"
+    );
+    assert_eq!(
+        super::advertised_settings([&settings(json!({"upload": true}))]),
+        Some(Map::new()),
+        "a malformed upload setting is ignored"
+    );
+}

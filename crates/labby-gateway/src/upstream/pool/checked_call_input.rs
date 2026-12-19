@@ -54,7 +54,16 @@ pub(crate) enum InputCallError {
 /// (projected like the pooled proxy path, Tasks withheld). Sampling and roots
 /// are never offered on this path.
 fn request_meta(input: &RunInput) -> Option<RequestMetaObject> {
-    let declared = input.client_capabilities()?;
+    request_meta_from(&input.client_capabilities()?)
+}
+
+/// [`request_meta`] for a broker's declared capabilities.
+///
+/// The files extension is withheld: Code Mode cannot send file bytes, so an
+/// upstream that saw the caller's `upload` declaration could answer with an
+/// upload request that Code Mode would only retry, unanswered, until the round
+/// cap.
+fn request_meta_from(declared: &Value) -> Option<RequestMetaObject> {
     let elicitation = declared
         .get("elicitation")
         .cloned()
@@ -68,7 +77,11 @@ fn request_meta(input: &RunInput) -> Option<RequestMetaObject> {
         .get("experimental")
         .cloned()
         .and_then(|value| serde_json::from_value(value).ok());
-    let passthrough = super::pooled_client_capabilities(passthrough);
+    let mut passthrough = super::pooled_client_capabilities(passthrough);
+    passthrough.extensions = passthrough.extensions.and_then(|mut extensions| {
+        extensions.remove(super::extensions::FILES_EXTENSION_ID);
+        (!extensions.is_empty()).then_some(extensions)
+    });
     if elicitation.is_none()
         && passthrough.extensions.is_none()
         && passthrough.experimental.is_none()
@@ -160,6 +173,13 @@ fn call_once_with_header_recovery<'a>(
     })
 }
 
+/// Whether an `input_required` result carries files-extension upload targets.
+fn asks_for_file_upload(meta: Option<&rmcp::model::MetaObject>) -> bool {
+    meta.and_then(|meta| meta.0.get(super::extensions::FILES_EXTENSION_ID))
+        .and_then(|files| files.get("uploads"))
+        .is_some_and(|uploads| !uploads.is_null())
+}
+
 /// Drive one Code Mode tool call, forwarding `input_required` rounds through
 /// `input`, whose key prefix must be unique per call within the run. Without
 /// an input handle an `input_required` answer fails as unsupported.
@@ -212,6 +232,16 @@ pub(super) async fn call_tool_with_input(
                 }));
             }
         };
+        if asks_for_file_upload(required.meta.as_ref()) {
+            // Code Mode never declares the files extension, so this upstream
+            // broke the draft. Retrying cannot deliver the file; stop now.
+            return Err(InputCallError::Capability(CapabilityCallError::Protocol {
+                message: format!(
+                    "upstream `{upstream_name}` asked for a file upload, which Code Mode cannot \
+                     send; call the tool directly instead"
+                ),
+            }));
+        }
         let requests = required.input_requests.unwrap_or_default();
         if requests.is_empty() && required.request_state.is_none() {
             return Err(InputCallError::Capability(CapabilityCallError::Protocol {
@@ -279,6 +309,183 @@ mod tests {
                 requested_schema: schema,
             },
         ))
+    }
+
+    const FILES: &str = super::super::extensions::FILES_EXTENSION_ID;
+
+    #[test]
+    fn code_mode_never_declares_the_files_extension_upstream() {
+        let declared = serde_json::json!({
+            "elicitation": {"form": {}},
+            "extensions": {
+                FILES: {"upload": {}, "download": {}},
+                "com.example/other": {"flag": true},
+            },
+        });
+        let meta = request_meta_from(&declared).expect("elicitation and other extensions remain");
+        let capabilities = meta
+            .client_capabilities()
+            .expect("capabilities are declared");
+        let extensions = capabilities.extensions.expect("other extensions are kept");
+        assert!(!extensions.contains_key(FILES));
+        assert!(extensions.contains_key("com.example/other"));
+        assert!(capabilities.elicitation.is_some());
+
+        let files_only = serde_json::json!({ "extensions": { FILES: {"upload": {}} } });
+        assert!(
+            request_meta_from(&files_only).is_none(),
+            "a broker that only declared files must not declare anything upstream"
+        );
+    }
+
+    /// Mock files upstream: answers with an upload request (state only, no
+    /// `inputRequests`) whenever the request declares `upload`, or when
+    /// `always_upload` is set; otherwise it completes.
+    struct FilesUpstream {
+        always_upload: bool,
+        calls: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+        saw_files_declaration: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    }
+
+    impl rmcp::ServerHandler for FilesUpstream {
+        fn get_info(&self) -> rmcp::model::ServerConfig {
+            rmcp::model::ServerConfig::new(
+                rmcp::model::ServerCapabilities::builder()
+                    .enable_tools()
+                    .build(),
+            )
+        }
+
+        async fn call_tool(
+            &self,
+            _: CallToolRequestParams,
+            context: rmcp::service::RequestContext<rmcp::RoleServer>,
+        ) -> Result<CallToolResponse, rmcp::ErrorData> {
+            use std::sync::atomic::Ordering;
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            let declared_upload = context
+                .meta
+                .client_capabilities()
+                .and_then(|capabilities| capabilities.extensions)
+                .and_then(|extensions| extensions.get(FILES).cloned())
+                .is_some_and(|settings| settings.contains_key("upload"));
+            if declared_upload {
+                self.saw_files_declaration.store(true, Ordering::SeqCst);
+            }
+            if !(declared_upload || self.always_upload) {
+                return Ok(
+                    CallToolResult::success(vec![rmcp::model::ContentBlock::text("done")]).into(),
+                );
+            }
+            let required = rmcp::model::InputRequiredResult::from_request_state("upstream-state")
+                .with_meta(rmcp::model::MetaObject(serde_json::Map::from_iter([(
+                    FILES.to_owned(),
+                    serde_json::json!({"uploads": [{
+                        "fileId": "f1",
+                        "url": "https://storage.example/upload?sig=abc",
+                        "credentials": "omit",
+                    }]}),
+                )])));
+            Ok(CallToolResponse::InputRequired(required))
+        }
+    }
+
+    struct FilesDeclaringBroker;
+
+    impl labby_codemode::CodeModeInputBroker for FilesDeclaringBroker {
+        fn request_input(
+            &self,
+            _: CodeModeInputRequests,
+        ) -> futures::future::BoxFuture<
+            '_,
+            Result<labby_codemode::CodeModeInputResponses, CodeModeInputError>,
+        > {
+            Box::pin(async { Err(CodeModeInputError::Cancelled) })
+        }
+
+        fn client_capabilities(&self) -> Option<Value> {
+            Some(serde_json::json!({
+                "elicitation": {"form": {}},
+                "extensions": { FILES: {"upload": {}} },
+            }))
+        }
+    }
+
+    async fn call_files_upstream(
+        always_upload: bool,
+    ) -> (Result<CallToolResult, InputCallError>, usize, bool) {
+        use rmcp::ServiceExt as _;
+        use rmcp::service::ClientServiceExt as _;
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+        let calls = Arc::new(AtomicUsize::new(0));
+        let saw = Arc::new(AtomicBool::new(false));
+        let server = FilesUpstream {
+            always_upload,
+            calls: Arc::clone(&calls),
+            saw_files_declaration: Arc::clone(&saw),
+        };
+        let (server_transport, client_transport) =
+            tokio::io::duplex(super::super::helpers::IN_PROCESS_PEER_BUFFER_BYTES);
+        let server_task = tokio::spawn(async move {
+            let running = server.serve(server_transport).await.expect("server starts");
+            running.waiting().await.ok();
+        });
+        let client: rmcp::service::RunningService<RoleClient, ()> = ()
+            .serve_with_lifecycle(
+                client_transport,
+                rmcp::service::ClientLifecycleMode::Discover {
+                    preferred_versions: vec![rmcp::model::ProtocolVersion::V_2026_07_28],
+                },
+            )
+            .await
+            .expect("client starts");
+        let pool = UpstreamPool::new();
+        let input = RunInput::new(
+            Arc::new(FilesDeclaringBroker),
+            labby_codemode::RunClock::new(tokio::time::Instant::now() + Duration::from_secs(60)),
+        );
+        let result = call_tool_with_input(
+            &pool,
+            "files-upstream",
+            client.peer(),
+            CallToolRequestParams::new("upload.tool"),
+            None,
+            UpstreamRequestLog::tool("files-upstream", "upload.tool", false),
+            Some((&input, "cm1")),
+        )
+        .await;
+        drop(client);
+        server_task.abort();
+        (
+            result,
+            calls.load(Ordering::SeqCst),
+            saw.load(Ordering::SeqCst),
+        )
+    }
+
+    #[tokio::test]
+    async fn code_mode_call_to_a_files_upstream_runs_without_an_upload_round() {
+        let (result, calls, saw_files) = call_files_upstream(false).await;
+        assert!(!saw_files, "Code Mode must not declare files upstream");
+        assert_eq!(calls, 1);
+        let result = result.expect("the call completes");
+        assert_ne!(result.is_error, Some(true));
+    }
+
+    #[tokio::test]
+    async fn code_mode_stops_at_an_upload_request_instead_of_retrying() {
+        let (result, calls, _) = call_files_upstream(true).await;
+        assert_eq!(calls, 1, "an upload request must not be retried");
+        assert!(
+            matches!(
+                &result,
+                Err(InputCallError::Capability(CapabilityCallError::Protocol { message }))
+                    if message.contains("file upload")
+            ),
+            "expected a protocol error for the upload request, got {result:?}"
+        );
     }
 
     #[test]
