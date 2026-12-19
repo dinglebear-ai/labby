@@ -1,6 +1,12 @@
 {
   "_comment": "Strict check-level baseline for scripts/ci/mcp_extension_conformance.py. An unlisted FAILURE fails CI, and a listed check that stops failing fails CI as a stale entry. Every entry says why it fails and who owns the fix.",
   "scenarios": {
+    "events-discovery": [
+      {
+        "check": "sep-3415-list-changed-notification",
+        "reason": "Labby declares Events listChanged: true and announces when an events upstream connects, goes away or sends its own list_changed (PR 1109). The fixture adds a type through its catalog control without declaring listChanged, so it never says so, and Labby has no way to learn of the new type short of polling events/list."
+      }
+    ],
     "events-poll": [
       {
         "check": "sep-3415-mcp-name-missing-rejected",

@@ -500,7 +500,7 @@ they would for a real client. Every scenario runs against Labby's root `/mcp`.
 The comparison is per check, not per scenario, against
 `extensions/expected-failures.json`: an unlisted failure fails CI, a listed
 check that starts passing fails CI as a stale entry, and every entry states why
-it fails. The current entries fall into five groups:
+it fails. The current entries fall into six groups:
 
 | Group | Why the check cannot pass here |
 |---|---|
@@ -508,6 +508,7 @@ it fails. The current entries fall into five groups:
 | Gateway naming | Labby lists upstream types as `{upstream}/{name}`, while the fixture's controls speak the upstream's own names |
 | Missing `Mcp-Name` | Labby accepts a missing header on its own `events/*` requests on purpose, because current rmcp clients omit it |
 | Webhooks | Labby delivers only to `https` endpoints on public addresses, and the runner's receiver is loopback `http` |
+| Silent upstream changes | The fixture adds an event type without declaring `listChanged`, so Labby, which relays an upstream's own list changes, never hears of it |
 | File Uploads | Labby is not a files relay yet: it withholds `path` targets, and its cached upstream catalog declares no files capability, so the fixture hides its file-taking tools |
 
 Server Cards pass every check, including the card-versus-`server/discover`
