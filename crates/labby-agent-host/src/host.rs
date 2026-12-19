@@ -32,6 +32,8 @@ use serde_json::json;
 pub use owners::Limits;
 pub use server::{Connection, Connector, Dispatcher, Host, default_agents};
 
+pub(crate) use dispatchable::file_uri;
+
 use crate::{AccountId, ProviderEvent, ProviderRuntime, SessionId};
 
 /// Work for one session, run in order on that session's queue.
@@ -82,11 +84,19 @@ pub trait Mapper<P>: Send + Sync + 'static {
         context: MapContext<'_, P>,
         event: ProviderEvent,
     ) -> impl Future<Output = ()> + Send;
+
+    /// The session was disposed; forget anything kept for it.
+    fn session_disposed(&self, _session: &SessionId) {}
+
+    /// The session's idle adapter was closed; anything kept for the agent's
+    /// requests in flight is gone with it.
+    fn session_detached(&self, _session: &SessionId) {}
 }
 
-/// The mapper used until a typed one exists: client actions reach no agent,
-/// and every adapter message reaches clients verbatim under the session's
-/// `_meta.acp`, so nothing is dropped.
+/// A mapper that sends client actions nowhere and every adapter message to
+/// clients verbatim under the session's `_meta.acp`, so nothing is dropped.
+/// Useful where no agent should be driven; [`crate::map::AcpMapper`] is the
+/// typed one.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Passthrough;
 
@@ -112,24 +122,7 @@ impl<P: ProviderRuntime> Mapper<P> for Passthrough {
             } => json!({"method": method, "params": params, "requestId": request_id}),
             ProviderEvent::Exited { reason, .. } => json!({"exited": reason}),
         };
-        let uri = context.dispatcher.session_uri(context.session);
-        let mut meta = context
-            .dispatcher
-            .session_state(&uri)
-            .and_then(|state| state.meta)
-            .unwrap_or_default();
-        meta.insert("acp".to_owned(), acp);
-        let changed =
-            StateAction::SessionMetaChanged(ahp_types::actions::SessionMetaChangedAction {
-                meta: Some(meta),
-            });
-        if let Err(error) = context.dispatcher.dispatch(&uri, changed) {
-            tracing::debug!(
-                surface = "agent_host",
-                error,
-                "passthrough dispatch skipped"
-            );
-        }
+        crate::map::pass_through(context.dispatcher, context.session, acp);
     }
 }
 
