@@ -13,6 +13,7 @@ from scripts.ci.mcp_extension_conformance import (
     BASELINE,
     PINS,
     compare,
+    latest_checks,
     load_baseline,
     relay_handler,
 )
@@ -56,6 +57,17 @@ class CompareTests(unittest.TestCase):
     def test_matching_baseline_passes(self):
         results = {"s": [check("a", "FAILURE"), check("b", "SUCCESS")]}
         self.assertEqual(compare(results, {"s": {"a": "why"}}), [])
+
+
+class EvidenceTests(unittest.TestCase):
+    def test_a_report_from_an_earlier_run_does_not_count(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            report = Path(tmp) / "server-events-poll-old" / "checks.json"
+            report.parent.mkdir()
+            report.write_text("[]")
+            with self.assertRaisesRegex(RuntimeError, "from this run"):
+                latest_checks(Path(tmp), "events-poll", time.time_ns() + 10**9)
+            self.assertEqual(latest_checks(Path(tmp), "events-poll", 0), [])
 
 
 class BaselineTests(unittest.TestCase):

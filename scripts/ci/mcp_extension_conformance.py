@@ -158,8 +158,11 @@ def relay_handler(upstream_port: int, token: str):
                 response = conn.getresponse()
                 self.send_response(response.status)
                 for key, value in response.getheaders():
-                    if key.lower() not in {"transfer-encoding", "content-length", "connection"}:
-                        self.send_header(key, value)
+                    if key.lower() in {"transfer-encoding", "content-length", "connection"}:
+                        continue
+                    if any(ch in key + value for ch in "\r\n"):
+                        continue  # Never let a header value split the response.
+                    self.send_header(key, value)
                 self.send_header("Transfer-Encoding", "chunked")
                 self.send_header("Connection", "close")
                 self.end_headers()
@@ -189,10 +192,14 @@ def wait_ready(port: int, process: subprocess.Popen, log: Path) -> None:
     raise RuntimeError(f"Labby did not become ready; see {log}")
 
 
-def latest_checks(output: Path, scenario: str) -> list[dict]:
-    files = list(output.glob(f"server-{scenario}-*/checks.json"))
+def latest_checks(output: Path, scenario: str, since_ns: int) -> list[dict]:
+    """The report this run wrote; an older one in a reused --output never counts."""
+    files = [
+        path for path in output.glob(f"server-{scenario}-*/checks.json")
+        if path.stat().st_mtime_ns >= since_ns
+    ]
     if not files:
-        raise RuntimeError(f"no evidence for {scenario}")
+        raise RuntimeError(f"no evidence for {scenario} from this run")
     return json.loads(max(files, key=lambda path: path.stat().st_mtime_ns).read_text())
 
 
@@ -240,8 +247,11 @@ def main() -> int:
     scenarios = [s for s in pins["scenarios"] if not args.scenario or s["name"] in args.scenario]
     if args.scenario:
         baseline = {name: entries for name, entries in baseline.items() if name in args.scenario}
+    # Absolute, because fixtures run with a checkout as their working directory.
+    args.output = args.output.resolve()
+    args.labby = args.labby.resolve()
     args.output.mkdir(parents=True, exist_ok=True)
-    work = args.work_dir or Path(tempfile.mkdtemp(prefix="labby-mcp-ext-"))
+    work = (args.work_dir or Path(tempfile.mkdtemp(prefix="labby-mcp-ext-"))).resolve()
     work.mkdir(parents=True, exist_ok=True)
 
     runners = {
@@ -324,9 +334,10 @@ def main() -> int:
             ]
             if "timeout_ms" in scenario:
                 cmd += ["--timeout", str(scenario["timeout_ms"])]
+            started_ns = time.time_ns()
             with (args.output / f"{scenario['name']}.log").open("w") as handle:
                 subprocess.run(cmd, stdout=handle, stderr=subprocess.STDOUT, check=False)
-            results[scenario["name"]] = latest_checks(args.output, scenario["name"])
+            results[scenario["name"]] = latest_checks(args.output, scenario["name"], started_ns)
 
         summary = {
             name: {
