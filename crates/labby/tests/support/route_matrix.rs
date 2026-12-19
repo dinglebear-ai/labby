@@ -133,10 +133,11 @@ pub(crate) const SECURITY_INVARIANTS: &[SecurityInvariant] = &[
 // GET /v1/stash/folders listing, and
 // local setup handoff minting plus one-shot redemption and the opt-in
 // local messaging bridge proof plus the provider-selected Linear OAuth callback,
-// and the admin-only POST /v1/skill_sources dispatch for git skill sources.
-pub(crate) const PINNED_ROUTE_COUNT: usize = 143;
+// and the admin-only POST /v1/skill_sources dispatch for git skill sources,
+// and the admin-only GET /v1/agent-host AHP WebSocket upgrade.
+pub(crate) const PINNED_ROUTE_COUNT: usize = 144;
 pub(crate) const PINNED_METHOD_PATH_SHA256: &str =
-    "eb74cd20761c626fb53e7f71c43f3b1baa8d9bfbff376ccea4b838a1be0ae658";
+    "e9dee4e433c36137fa78b7d75a831c56778da24069a750b9d37714dac04230c8";
 
 const MESSAGE_BRIDGE_PROOF: &str = "/v1/notifications/agent/message-bridge-proof";
 
