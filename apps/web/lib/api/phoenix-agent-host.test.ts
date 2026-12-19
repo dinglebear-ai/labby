@@ -102,12 +102,14 @@ function fakeHost() {
       if (method === 'createSession') sessionUri.current = String(params.channel)
       return method === 'listSessions' ? { items: [] } : null
     },
+    unsubscribe: async () => undefined,
     shutdown: async () => undefined,
   }
   return { client: client as unknown as AgentHostClient, dispatched, requests, sessionUri, chatUri }
 }
 
 test('Phoenix starts a session, then steers and stops it, through AHP actions', async () => {
+  Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: { getItem: () => '/work/my repo', setItem: () => undefined, removeItem: () => undefined } })
   const host = fakeHost()
   const phoenix = new PhoenixAgentHost(async () => host.client)
   const status = await phoenix.status()
@@ -118,6 +120,7 @@ test('Phoenix starts a session, then steers and stops it, through AHP actions', 
   const started = await phoenix.start('claude')
   assert.equal(host.requests[0].method, 'createSession')
   assert.equal(host.requests[0].params.provider, 'claude')
+  assert.deepEqual(host.requests[0].params.workingDirectories, ['file:///work/my%20repo'])
   assert.equal(started.session_id, host.sessionUri.current)
 
   await phoenix.steer(started.session_id, 'also check logs')
@@ -148,4 +151,16 @@ test('another signed-in identity gets its own agent host connection', async () =
   const first = phoenixAgentHost('operator-a')
   assert.equal(phoenixAgentHost('operator-a'), first)
   assert.notEqual(phoenixAgentHost('operator-b'), first)
+})
+
+test('a tool that completes without success reads as failed, with its error', () => {
+  const view = projectAgentHostChat({
+    resource: 'ahp-chat:/c1',
+    turns: [{ id: 't4', startedAt, state: 'complete', message: { text: 'go' }, usage: undefined, responseParts: [
+      { kind: 'toolCall', toolCall: { toolCallId: 'call-3', toolName: 'shell', displayName: 'Run command', status: 'completed', success: false, error: { message: 'exit 1' } } },
+    ] }],
+  })
+  const item = (view.events[0].params as { item: { status: string } }).item
+  assert.equal(item.status, 'failed')
+  assert.deepEqual(view.events[1], { method: 'error', params: { turnId: 't4', message: 'exit 1' }, received_at_ms: Date.parse(startedAt) + 2, sequence: 1 })
 })

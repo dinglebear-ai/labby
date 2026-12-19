@@ -14,7 +14,7 @@ const ROOT = 'ahp-root://'
 const IN_PROGRESS = 8
 
 /** What the agent host connection needs from Microsoft's client; tests pass a stand-in. */
-export type AgentHostClient = Pick<AhpClient, 'initialize' | 'subscribe' | 'dispatch' | 'request' | 'shutdown' | 'connectionState'>
+export type AgentHostClient = Pick<AhpClient, 'initialize' | 'subscribe' | 'unsubscribe' | 'dispatch' | 'request' | 'shutdown' | 'connectionState'>
 export type AgentHostOpener = () => Promise<AgentHostClient>
 
 function socketUrl(): string {
@@ -50,6 +50,32 @@ export function agentHostAttachments(attachments: PhoenixAttachment[]) {
     const contentType = header.slice('data:'.length).split(';', 1)[0] || 'application/octet-stream'
     return { type: 'embeddedResource', label: attachment.name, data, contentType }
   })
+}
+
+const FOLDER_KEY = 'labby.phoenix.agentHostFolder'
+
+/** The host folder agent sessions start in, as the operator set it in Phoenix settings. */
+export function agentHostWorkingFolder(): string {
+  try {
+    return globalThis.localStorage?.getItem(FOLDER_KEY)?.trim() ?? ''
+  } catch {
+    return ''
+  }
+}
+
+export function setAgentHostWorkingFolder(folder: string): void {
+  try {
+    if (folder.trim()) globalThis.localStorage?.setItem(FOLDER_KEY, folder.trim())
+    else globalThis.localStorage?.removeItem(FOLDER_KEY)
+  } catch {
+    // Storage can be unavailable; the folder then lasts for this page only.
+  }
+}
+
+/** A host path as the file URI AHP takes; a URI is passed through. */
+export function folderUri(folder: string): string {
+  if (/^[a-z]+:\/\//i.test(folder)) return folder
+  return 'file://' + encodeURI(folder.startsWith('/') ? folder : '/' + folder)
 }
 
 /** `/v1/agent-host` refuses WebSocket messages over 4 MiB. */
@@ -121,7 +147,7 @@ export class PhoenixAgentHost {
   private applyAction(envelope: ActionEnvelope) {
     const action = envelope.action as StateAction & { turnId?: string }
     if (envelope.rejectionReason) {
-      if (action.turnId) this.rejected.set(action.turnId, envelope.rejectionReason)
+      if (action.type === 'chat/turnStarted' && action.turnId) this.rejected.set(action.turnId, envelope.rejectionReason)
       this.changed()
       return
     }
@@ -241,9 +267,11 @@ export class PhoenixAgentHost {
   }
 
   async start(model?: string): Promise<PhoenixSession> {
+    const folder = agentHostWorkingFolder()
+    if (!folder) throw new Error('Choose a working folder on the host in Phoenix settings, then send again.')
     const client = await this.connection()
     const sessionId = `ahp-session:/${uuid()}`
-    await client.request('createSession', { channel: sessionId, ...(model ? { provider: model } : {}) })
+    await client.request('createSession', { channel: sessionId, workingDirectories: [folderUri(folder)], ...(model ? { provider: model } : {}) })
     await this.subscribe(sessionId)
     await this.waitFor(() => {
       const state = this.mirror.getSession(sessionId)
@@ -307,6 +335,21 @@ export class PhoenixAgentHost {
     await client.request('disposeSession', { channel: sessionId })
     this.subscribed.delete(sessionId)
     return { session_id: sessionId, status: 'closed' }
+  }
+
+  /**
+   * Stops watching a session and its chat, so the host can stop an idle
+   * adapter. Its state is read again when the session is opened next.
+   */
+  async release(sessionId: string): Promise<void> {
+    const chat = this.mirror.getSession(sessionId)?.defaultChat
+    const client = this.client
+    for (const uri of [chat, sessionId]) {
+      if (!uri || !this.subscribed.has(uri)) continue
+      this.subscribed.delete(uri)
+      this.chats.delete(uri)
+      await client?.unsubscribe(uri).catch(() => undefined)
+    }
   }
 
   /** Answers a tool call's approval with the option the operator picked. */

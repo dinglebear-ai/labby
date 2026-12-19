@@ -109,15 +109,21 @@ function projectTurn(turn: TurnLike, index: number, finished: boolean, view: Pho
     } else if (part.kind === 'toolCall') {
       const call = part.toolCall as ToolCall
       const input = parseInput(call.toolInput)
+      // A failed tool still completes in AHP, with success false and an error.
+      const failed = call.status === 'completed' && call.success === false
       push(FINISHED.has(call.status) ? 'item/completed' : 'item/started', {
         item: {
           type: 'dynamicToolCall',
           id: call.toolCallId,
           tool: call.displayName || call.toolName,
-          status: call.status,
+          status: failed ? 'failed' : call.status,
           arguments: input,
         },
       })
+      if (failed) {
+        const error = call.error && typeof call.error === 'object' ? call.error as { message?: unknown } : {}
+        push('error', { message: text(error.message) ?? text(call.pastTenseMessage) ?? `${call.displayName || call.toolName} failed` })
+      }
       if (call.status === 'pending-confirmation' && !finished) {
         view.approvals.push({
           turnId: turn.id,

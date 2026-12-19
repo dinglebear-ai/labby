@@ -13,7 +13,10 @@ mirrors their state with the protocol's own reducers, and shows each tool
 approval and agent question for the operator to answer, since the host never
 approves by itself. The model picker then lists the host's agents; reviews,
 diagnostics and MCP App display stay with the Codex App Server provider, and a
-session's model is set when it starts. When the agent host is unreachable,
+session's model is set when it starts. Sessions start in the working folder
+on the host that the operator sets in Phoenix settings, and Phoenix stops
+watching a session when it leaves it, so the host can stop idle adapters. When
+the agent host is unreachable,
 Phoenix falls back to that provider.
 
 The rest of this document describes the Codex App Server provider, where App
