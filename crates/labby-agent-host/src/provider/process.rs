@@ -25,6 +25,9 @@ use crate::{
     AgentHostError, OwnerId, ProviderEvent, ProviderEventSink, ProviderKind, Result, SessionId,
 };
 
+/// How long an exited adapter's remaining output may take to read.
+const STDOUT_DRAIN: Duration = Duration::from_secs(2);
+
 /// Frames queued for an adapter before writers wait for it to read.
 const OUTBOUND_FRAMES: usize = 64;
 
@@ -239,11 +242,18 @@ impl AdapterProcess {
             Arc::clone(&process.routing),
             events.clone(),
         ));
-        tokio::spawn(read_stdout(stdout, Arc::clone(&process), events.clone()));
+        let (drained, stdout_done) = oneshot::channel();
+        tokio::spawn(read_stdout(
+            stdout,
+            Arc::clone(&process),
+            events.clone(),
+            drained,
+        ));
         tokio::spawn(watch_exit(
             child,
             kill,
             exited,
+            stdout_done,
             Arc::clone(&process),
             events.clone(),
         ));
@@ -514,6 +524,7 @@ async fn watch_exit(
     mut child: Child,
     kill: Arc<Notify>,
     exited: watch::Sender<Option<String>>,
+    stdout_done: oneshot::Receiver<()>,
     process: Arc<AdapterProcess>,
     events: ProviderEventSink,
 ) {
@@ -531,6 +542,9 @@ async fn watch_exit(
         Ok(status) => format!("{provider} adapter exited: {status}"),
         Err(error) => format!("{provider} adapter exit unknown: {error}"),
     };
+    // Let the reader deliver what the adapter wrote before it exited; a tool
+    // holding stdout open only delays this by the bound.
+    let _drained = tokio::time::timeout(STDOUT_DRAIN, stdout_done).await;
     process.alive.store(false, Ordering::Release);
     // Fail every waiting host request; dropping the senders does that.
     lock(&process.pending).clear();
@@ -616,6 +630,7 @@ async fn read_stdout(
     stdout: tokio::process::ChildStdout,
     process: Arc<AdapterProcess>,
     events: ProviderEventSink,
+    drained: oneshot::Sender<()>,
 ) {
     let provider = process.provider.as_str();
     let mut lines = BufReader::new(stdout).lines();
@@ -745,6 +760,7 @@ async fn read_stdout(
             }
         }
     }
+    let _watcher_gone = drained.send(());
     // An adapter without output can't answer anything: stop it, and the
     // exit watcher does the rest.
     process.kill.notify_one();

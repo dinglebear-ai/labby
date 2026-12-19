@@ -189,6 +189,7 @@ while IFS= read -r line; do
       printf '{"jsonrpc":"2.0","method":"_vendor/thing","params":{"x":1}}\n'
       ok "$id" '{}' ;;
     test/die) exit 3 ;;
+    test/last) ok "$id" '{"last":true}'; exit 0 ;;
     test/detach) sleep 300 & echo $! > "${LABBY_FAKE_PIDFILE:-/dev/null}.detached"; exit 0 ;;
     "") ;;
     *) printf '{"jsonrpc":"2.0","id":%s,"error":{"code":-32601,"message":"no %s at /Users/bob"}}\n' "$id" "$method" ;;
@@ -785,5 +786,21 @@ async fn an_adapter_exit_is_seen_while_a_tool_holds_its_output() {
         !alive,
         "the tool {pid} that held the adapter's output is still running"
     );
+    h.runtime.shutdown().await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn an_answer_written_just_before_exit_is_delivered() {
+    let h = harness();
+    h.runtime
+        .start(start_request("h1", ProviderKind::Codex, launch("x", &[])))
+        .await
+        .unwrap();
+    let answer = h
+        .runtime
+        .request(&SessionId::new("h1"), "test/last", json!({}))
+        .await;
+    assert_eq!(answer.unwrap(), json!({ "last": true }));
     h.runtime.shutdown().await;
 }
