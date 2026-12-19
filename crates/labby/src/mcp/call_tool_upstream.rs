@@ -48,6 +48,7 @@ use crate::mcp::context::{
 };
 use crate::mcp::envelope::{build_error, build_error_extra};
 use crate::mcp::error::canonical_kind;
+use crate::mcp::files_extension;
 use crate::mcp::handlers_tools::strip_resource_backed_ui_meta;
 use crate::mcp::logging::{DispatchLogOutcome, LoggingLevel};
 use crate::mcp::result_format::{
@@ -406,16 +407,36 @@ impl LabMcpServer {
         actor_key: Option<&'a str>,
         context: &'a RequestContext<RoleServer>,
     ) -> Pin<Box<dyn Future<Output = Result<CallToolResponse, ErrorData>> + Send + 'a>> {
-        Box::pin(self.call_tool_upstream_impl(
-            service,
-            action,
-            upstream_request,
-            resolved_upstream_tool,
-            start,
-            subject,
-            actor_key,
-            context,
-        ))
+        Box::pin(async move {
+            // MCP files extension: open Labby's own sealed requestState on a
+            // retry, then check upload and download targets on the way back.
+            // Calls that never touch the extension pass through unchanged.
+            let mut upstream_request = upstream_request;
+            let binding = files_extension::FilesCallBinding::new(
+                subject,
+                actor_key,
+                service,
+                upstream_request.arguments.as_ref(),
+            );
+            let declared =
+                files_extension::DeclaredFiles::from_meta(upstream_request.meta.as_ref());
+            let retry = files_extension::open_request_state(&mut upstream_request, &binding)?;
+            let response = self
+                .call_tool_upstream_impl(
+                    service,
+                    action,
+                    upstream_request,
+                    resolved_upstream_tool,
+                    start,
+                    subject,
+                    actor_key,
+                    context,
+                )
+                .await?;
+            Ok(files_extension::finish_response(
+                response, &binding, declared, retry,
+            ))
+        })
     }
 
     /// Deny a direct upstream tool call that exceeds a read-only caller's
@@ -2293,6 +2314,415 @@ mod tests {
                     .await
                     .expect("pool records the timeout as last error")
                     .contains("timed out")
+            );
+        }
+
+        // ---- MCP files extension through the gateway wrapper ----
+
+        const FILES: &str = "io.modelcontextprotocol/files";
+        const UPSTREAM_STATE: &str = "upstream-state-1";
+
+        #[derive(Clone, Copy)]
+        enum FilesMode {
+            /// First call asks for an upload; the retry completes with a download.
+            UploadThenDownload,
+            /// First call asks for an upload; the retry asks again.
+            UploadTwice,
+            /// First call completes with a download.
+            DownloadOnly,
+            /// First call is an ordinary MRTR state-only round.
+            PlainState,
+        }
+
+        struct FilesUpstream {
+            mode: FilesMode,
+            upload_target: Value,
+            seen_states: Arc<Mutex<Vec<Option<String>>>>,
+        }
+
+        fn files_meta(member: &str, targets: Value) -> rmcp::model::MetaObject {
+            rmcp::model::MetaObject(serde_json::Map::from_iter([(
+                FILES.to_owned(),
+                json!({ member: targets }),
+            )]))
+        }
+
+        fn download_target() -> Value {
+            json!({
+                "name": "report.pdf",
+                "mimeType": "application/pdf",
+                "size": 1024,
+                "url": "https://storage.example/report?sig=abc",
+                "credentials": "omit",
+                "expiresAt": "2027-01-01T00:00:00Z"
+            })
+        }
+
+        fn presigned_upload_target() -> Value {
+            json!({
+                "fileId": "file-1",
+                "url": "https://storage.example/upload?sig=abc",
+                "method": "PUT",
+                "headers": {"Content-Type": "application/pdf"},
+                "credentials": "omit",
+                "expiresAt": "2027-01-01T00:00:00Z"
+            })
+        }
+
+        impl ServerHandler for FilesUpstream {
+            fn get_info(&self) -> ServerConfig {
+                ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
+            }
+
+            async fn call_tool(
+                &self,
+                request: CallToolRequestParams,
+                _: rmcp::service::RequestContext<RoleServer>,
+            ) -> Result<CallToolResponse, ErrorData> {
+                self.seen_states
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .push(request.request_state.clone());
+                let upload = || {
+                    rmcp::model::InputRequiredResult::from_request_state(UPSTREAM_STATE)
+                        .with_meta(files_meta("uploads", json!([self.upload_target.clone()])))
+                        .into()
+                };
+                let download = || {
+                    let mut result = CallToolResult::success(vec![]);
+                    result.meta = Some(files_meta("downloads", json!([download_target()])));
+                    result.into()
+                };
+                Ok(match (self.mode, request.request_state.as_deref()) {
+                    (FilesMode::DownloadOnly, _) => download(),
+                    (FilesMode::PlainState, None) => {
+                        rmcp::model::InputRequiredResult::from_request_state(UPSTREAM_STATE).into()
+                    }
+                    (FilesMode::PlainState, Some(_)) => CallToolResult::success(vec![]).into(),
+                    (_, None) => upload(),
+                    (FilesMode::UploadTwice, Some(_)) => upload(),
+                    (FilesMode::UploadThenDownload, Some(_)) => download(),
+                })
+            }
+        }
+
+        struct FilesHarness {
+            pool: Arc<UpstreamPool>,
+            seen_states: Arc<Mutex<Vec<Option<String>>>>,
+        }
+
+        impl FilesHarness {
+            async fn new(mode: FilesMode, upload_target: Value) -> Self {
+                let seen_states = Arc::new(Mutex::new(Vec::new()));
+                let upstream = FilesUpstream {
+                    mode,
+                    upload_target,
+                    seen_states: Arc::clone(&seen_states),
+                };
+                let pool = pool_with_upstream(in_process_connection(upstream).await, None).await;
+                Self { pool, seen_states }
+            }
+
+            fn seen_states(&self) -> Vec<Option<String>> {
+                self.seen_states
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .clone()
+            }
+
+            /// Call through the same entry point `call_tool` uses, so the
+            /// files-extension wrapper runs around the proxy tail.
+            async fn call(
+                &self,
+                request: CallToolRequestParams,
+                subject: &str,
+            ) -> Result<CallToolResponse, ErrorData> {
+                let server = proxy_test_server(Arc::clone(&self.pool)).await;
+                let resolved = PreResolvedUpstreamTool {
+                    upstream_name: UPSTREAM_NAME.to_string(),
+                    tool: UpstreamTool {
+                        tool: Tool::new(TOOL_NAME, "Probe tool", Arc::new(serde_json::Map::new())),
+                        input_schema: None,
+                        output_schema: None,
+                        upstream_name: Arc::from(UPSTREAM_NAME),
+                        destructive: false,
+                    },
+                    route: "upstream",
+                };
+                let (transport, _client_half) = tokio::io::duplex(4 * 1024 * 1024);
+                let running = rmcp::service::serve_directly::<RoleServer, _, _, std::io::Error, _>(
+                    server, transport, None,
+                );
+                let context = rmcp::service::RequestContext::new(
+                    NumberOrString::String(Arc::from("files-extension-test")),
+                    running.peer().clone(),
+                );
+                running
+                    .service()
+                    .boxed_call_tool_upstream_impl(
+                        TOOL_NAME,
+                        "call_tool",
+                        request,
+                        Some(resolved),
+                        Instant::now(),
+                        subject,
+                        None,
+                        &context,
+                    )
+                    .await
+            }
+        }
+
+        fn files_request(files: Option<Value>, arguments: Value) -> CallToolRequestParams {
+            let capabilities = match files {
+                Some(files) => json!({ "extensions": { FILES: files } }),
+                None => json!({}),
+            };
+            let mut request = CallToolRequestParams::new(TOOL_NAME);
+            request.meta = Some(RequestMetaObject::with_client_context(
+                rmcp::model::ProtocolVersion::V_2026_07_28,
+                rmcp::model::Implementation::new("files-client", "1"),
+                serde_json::from_value(capabilities).expect("client capabilities"),
+            ));
+            request.arguments = arguments.as_object().cloned();
+            request
+        }
+
+        fn both_directions() -> Option<Value> {
+            Some(json!({"upload": {}, "download": {}}))
+        }
+
+        fn expect_tool_error(response: CallToolResponse, needle: &str) {
+            let CallToolResponse::Complete(result) = response else {
+                panic!("expected a completed isError result");
+            };
+            assert_eq!(result.is_error, Some(true));
+            let text = serde_json::to_string(&result.content).expect("content serializes");
+            assert!(text.contains(needle), "{needle:?} not in {text}");
+            assert!(
+                !text.contains("sig=abc"),
+                "a refused target's URL must not leak into the error"
+            );
+        }
+
+        fn files_member(meta: Option<&rmcp::model::MetaObject>, member: &str) -> Option<Value> {
+            meta.and_then(|meta| meta.0.get(FILES))
+                .and_then(|files| files.get(member))
+                .cloned()
+        }
+
+        #[tokio::test]
+        async fn files_upload_round_trip_binds_state_and_passes_targets() {
+            let harness =
+                FilesHarness::new(FilesMode::UploadThenDownload, presigned_upload_target()).await;
+            let args = json!({"report": {"id": "file-1"}, "note": "hi"});
+
+            let first = harness
+                .call(files_request(both_directions(), args.clone()), "alice")
+                .await
+                .expect("upload request passes through");
+            let CallToolResponse::InputRequired(input) = first else {
+                panic!("expected an upload input_required");
+            };
+            assert_eq!(
+                files_member(input.meta.as_ref(), "uploads"),
+                Some(json!([presigned_upload_target()])),
+                "a presigned omit target passes through unchanged"
+            );
+            let state = input.request_state.expect("Labby returns a request state");
+            assert!(state.starts_with("lbfiles1."));
+            assert!(
+                !state.contains(UPSTREAM_STATE),
+                "the upstream's own state is sealed, not exposed"
+            );
+
+            // Member order differs on the retry: the binding is over the JSON
+            // instance, not its spelling.
+            let mut retry = files_request(
+                both_directions(),
+                json!({"note": "hi", "report": {"id": "file-1"}}),
+            );
+            retry.request_state = Some(state);
+            let second = harness.call(retry, "alice").await.expect("retry completes");
+            let CallToolResponse::Complete(result) = second else {
+                panic!("expected the retry to complete");
+            };
+            assert_ne!(result.is_error, Some(true));
+            assert_eq!(
+                files_member(result.meta.as_ref(), "downloads"),
+                Some(json!([download_target()]))
+            );
+            assert_eq!(
+                harness.seen_states(),
+                vec![None, Some(UPSTREAM_STATE.to_owned())],
+                "the upstream gets its own state back on the retry"
+            );
+        }
+
+        #[tokio::test]
+        async fn files_retry_with_wrong_binding_is_invalid_params() {
+            let harness =
+                FilesHarness::new(FilesMode::UploadThenDownload, presigned_upload_target()).await;
+            let args = json!({"report": {"id": "file-1"}});
+            let CallToolResponse::InputRequired(input) = harness
+                .call(files_request(both_directions(), args.clone()), "alice")
+                .await
+                .expect("upload request passes through")
+            else {
+                panic!("expected an upload input_required");
+            };
+            let state = input.request_state.expect("state");
+
+            let mut tampered = state.clone();
+            tampered.push('x');
+            let cases = [
+                ("another caller", "mallory", args.clone(), state.clone()),
+                (
+                    "other arguments",
+                    "alice",
+                    json!({"report": {"id": "file-2"}}),
+                    state.clone(),
+                ),
+                ("tampered state", "alice", args.clone(), tampered),
+            ];
+            for (label, subject, arguments, request_state) in cases {
+                let mut retry = files_request(both_directions(), arguments);
+                retry.request_state = Some(request_state);
+                let error = harness.call(retry, subject).await.expect_err(label);
+                assert_eq!(
+                    error.code,
+                    rmcp::model::ErrorCode::INVALID_PARAMS,
+                    "{label}"
+                );
+            }
+            assert_eq!(
+                harness.seen_states(),
+                vec![None],
+                "a refused retry never reaches the upstream"
+            );
+        }
+
+        #[tokio::test]
+        async fn files_second_upload_request_ends_the_call() {
+            let harness =
+                FilesHarness::new(FilesMode::UploadTwice, presigned_upload_target()).await;
+            let args = json!({"report": {"id": "file-1"}});
+            let CallToolResponse::InputRequired(input) = harness
+                .call(files_request(both_directions(), args.clone()), "alice")
+                .await
+                .expect("first upload request passes through")
+            else {
+                panic!("expected an upload input_required");
+            };
+            let mut retry = files_request(both_directions(), args);
+            retry.request_state = input.request_state;
+            let response = harness
+                .call(retry, "alice")
+                .await
+                .expect("tool error, not RPC error");
+            expect_tool_error(response, "second time");
+        }
+
+        #[tokio::test]
+        async fn files_refuses_targets_a_pass_through_gateway_cannot_hand_out() {
+            let cases = [
+                (
+                    "path target",
+                    json!({"fileId": "f", "path": "/files/f", "credentials": "omit"}),
+                    "path target",
+                ),
+                (
+                    "credentialed target",
+                    json!({"fileId": "f", "url": "https://storage.example/u", "credentials": "include"}),
+                    "credential",
+                ),
+                (
+                    "authorization header",
+                    json!({
+                        "fileId": "f", "url": "https://storage.example/u?sig=abc",
+                        "credentials": "omit", "headers": {"Authorization": "Bearer x"}
+                    }),
+                    "header",
+                ),
+            ];
+            for (label, target, needle) in cases {
+                let harness = FilesHarness::new(FilesMode::UploadThenDownload, target).await;
+                let response = harness
+                    .call(files_request(both_directions(), json!({})), "alice")
+                    .await
+                    .expect(label);
+                expect_tool_error(response, needle);
+            }
+        }
+
+        #[tokio::test]
+        async fn files_upload_request_needs_the_callers_upload_declaration() {
+            let harness =
+                FilesHarness::new(FilesMode::UploadThenDownload, presigned_upload_target()).await;
+            for files in [None, Some(json!({"download": {}}))] {
+                let response = harness
+                    .call(files_request(files, json!({})), "alice")
+                    .await
+                    .expect("tool error, not RPC error");
+                expect_tool_error(response, "did not offer");
+            }
+        }
+
+        #[tokio::test]
+        async fn files_downloads_reach_only_callers_that_declared_download() {
+            let harness =
+                FilesHarness::new(FilesMode::DownloadOnly, presigned_upload_target()).await;
+
+            let CallToolResponse::Complete(kept) = harness
+                .call(
+                    files_request(Some(json!({"download": {}})), json!({})),
+                    "alice",
+                )
+                .await
+                .expect("download completes")
+            else {
+                panic!("expected a completed result");
+            };
+            assert_eq!(
+                files_member(kept.meta.as_ref(), "downloads"),
+                Some(json!([download_target()]))
+            );
+
+            let CallToolResponse::Complete(stripped) = harness
+                .call(
+                    files_request(Some(json!({"upload": {}})), json!({})),
+                    "alice",
+                )
+                .await
+                .expect("download completes")
+            else {
+                panic!("expected a completed result");
+            };
+            assert_ne!(stripped.is_error, Some(true));
+            assert_eq!(files_member(stripped.meta.as_ref(), "downloads"), None);
+            let text = serde_json::to_string(&stripped.content).expect("content serializes");
+            assert!(text.contains("can't download files"));
+            assert!(!text.contains("sig=abc"));
+        }
+
+        #[tokio::test]
+        async fn files_ordinary_mrtr_state_passes_through_verbatim() {
+            let harness = FilesHarness::new(FilesMode::PlainState, presigned_upload_target()).await;
+            let CallToolResponse::InputRequired(input) = harness
+                .call(files_request(both_directions(), json!({})), "alice")
+                .await
+                .expect("state-only round passes through")
+            else {
+                panic!("expected input_required");
+            };
+            assert_eq!(input.request_state.as_deref(), Some(UPSTREAM_STATE));
+
+            let mut retry = files_request(both_directions(), json!({}));
+            retry.request_state = input.request_state;
+            harness.call(retry, "alice").await.expect("retry completes");
+            assert_eq!(
+                harness.seen_states(),
+                vec![None, Some(UPSTREAM_STATE.to_owned())]
             );
         }
     }

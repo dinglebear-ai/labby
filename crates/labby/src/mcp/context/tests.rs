@@ -120,6 +120,39 @@ fn relay_capabilities_preserve_standard_negotiation_fields() {
     );
 }
 
+#[cfg(feature = "gateway")]
+#[test]
+fn relay_capabilities_forward_files_extension_directions_only() {
+    let forwarded = |files: Value| {
+        let raw = serde_json::json!({ "extensions": { "io.modelcontextprotocol/files": files } });
+        let meta = rmcp::model::RequestMetaObject::with_client_context(
+            rmcp::model::ProtocolVersion::V_2026_07_28,
+            rmcp::model::Implementation::new("fixture", "1"),
+            serde_json::from_value(raw).unwrap(),
+        );
+        serde_json::to_value(forwardable_client_capabilities(Some(&meta))).unwrap()
+    };
+
+    assert_eq!(
+        forwarded(serde_json::json!({
+            "upload": {"vendor": true}, "download": {}, "maxInlineBytes": 10, "extra": 1
+        })),
+        serde_json::json!({
+            "extensions": {"io.modelcontextprotocol/files": {"upload": {}, "download": {}}}
+        })
+    );
+    // An inline-only client still declares the extension.
+    assert_eq!(
+        forwarded(serde_json::json!({})),
+        serde_json::json!({ "extensions": {"io.modelcontextprotocol/files": {}} })
+    );
+    // A revision Labby does not implement is not claimed upstream.
+    assert_eq!(
+        forwarded(serde_json::json!({ "revision": "2099-01-01", "upload": {} })),
+        serde_json::json!({})
+    );
+}
+
 #[test]
 fn forwardable_capabilities_are_derived_from_current_request_metadata() {
     let capabilities = rmcp::model::ClientCapabilities::builder()

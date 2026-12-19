@@ -579,6 +579,45 @@ Coco can return exit zero for a partial snapshot. Inspect `listFailures` in
 addition to the process exit code. A pre-setup Stash error must stay visible;
 this is not a complete resource catalog or evidence of successful onboarding.
 
+## Files extension (SEP-3635)
+
+Labby passes the MCP files extension (`io.modelcontextprotocol/files`, the
+working-group draft tracked as SEP-3635) through from upstream servers to
+callers. The extension moves file bytes outside JSON-RPC: a tool that takes a
+file answers its first `tools/call` with `resultType: "input_required"` and
+signed upload targets in `_meta["io.modelcontextprotocol/files"].uploads`, the
+client sends the bytes there, then retries with the echoed `requestState`. A
+tool that returns a file lists download targets in the completed result's
+`_meta`.
+
+Labby advertises `{"upload": {}}` with no `maxInlineBytes`, and forwards a
+caller's per-request `upload` and `download` declaration to the upstream
+(other settings are dropped, and so is a declaration for an unknown
+`revision`). Labby does not carry file bytes itself, so it is a pass-through
+gateway in the draft's terms, and it enforces these rules on every upstream
+tool call:
+
+| Rule | Behavior |
+|------|----------|
+| Presigned targets only | A `url` target with `credentials: "omit"` passes unchanged. A `path` target (relative to the upstream's own address, which callers cannot see behind Labby) or an `include` target (would need a credential the caller must never hold) ends the call with `isError: true` |
+| Target shape | Targets must follow the draft: exactly one of `url` and `path`, absolute `https` URLs without user info, no `Authorization`, `Cookie`, `User-Agent` or Fetch-forbidden headers, form uploads over `POST` only, unique `fileId` values |
+| Caller binding | Labby seals the upstream's `requestState` with the verified caller, the tool name and a digest of the arguments. A retry whose state was sealed for another caller, tool or argument set, or has expired (two hours), fails with `-32602` and never reaches the upstream |
+| One upload request | A retry that comes back with a second upload request ends with `isError: true` |
+| Declared directions | An upload request to a caller that did not declare `upload` ends with `isError: true`. Download targets are removed, with a text note, for a caller that did not declare `download` |
+
+An upstream's ordinary multi-round `requestState` that never touches the
+extension still passes through verbatim. Target URLs, headers and states are
+never logged.
+
+Current limits:
+
+- The sealing key is per process, so a pending upload does not survive a Labby
+  restart and does not move between replicas.
+- Code Mode does not carry `x-mcp-file` arguments yet; call file tools directly.
+- Claude only performs file transfers for connectors it trusts for them (for
+  example managed MCP servers in Claude Desktop with uploads and downloads
+  enabled), so a Labby URL added as a custom connector may see no transfers.
+
 ## Agent Skills (SEP-2640)
 
 Labby implements the accepted MCP Skills extension behind the `skills` cargo
