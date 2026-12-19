@@ -1,0 +1,963 @@
+//! One chat's ACP `session/update` stream as AHP chat actions, for live and
+//! replayed updates alike.
+//!
+//! Ported from hydra-ahp's `src/bridge/mapping.ts` and `turns.ts` (MIT,
+//! Copyright (c) 2026 Sam Magnuson, <https://github.com/smagnuso/hydra-ahp>).
+//! Left out are its Hydra-only parts: Hydra's own turn and prompt events,
+//! link rewriting, the edit store, inline image files and opencode's
+//! `todowrite` plan. Actions are built as JSON in the wire shape, as the
+//! original does; [`super`] parses them into `StateAction`s.
+
+use std::collections::HashMap;
+
+use serde_json::{Map, Value, json};
+
+/// Longest tool output kept in a result, in characters.
+const MAX_OUTPUT_CHARS: usize = 20_000;
+
+const CONTENT_KINDS: &[&str] = &[
+    "agent_message_chunk",
+    "agent_thought_chunk",
+    "tool_call",
+    "tool_call_update",
+    "plan",
+    "usage_update",
+];
+
+/// A field of a JSON object, or null.
+pub(super) fn field<'a>(value: &'a Value, key: &str) -> &'a Value {
+    value.get(key).unwrap_or(&Value::Null)
+}
+
+/// A string field, if it is one.
+pub(super) fn text<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
+    value.get(key).and_then(Value::as_str)
+}
+
+/// Milliseconds as an ISO 8601 timestamp.
+pub(super) fn iso(ms: i64) -> String {
+    jiff::Timestamp::from_millisecond(ms)
+        .unwrap_or(jiff::Timestamp::UNIX_EPOCH)
+        .to_string()
+}
+
+/// The current time in milliseconds.
+pub(super) fn now_ms() -> i64 {
+    jiff::Timestamp::now().as_millisecond()
+}
+
+/// A message with `body` as its text and `kind` as its origin.
+pub(super) fn message_of(body: &str, kind: &str) -> Value {
+    json!({"text": body, "origin": {"kind": kind}})
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PartKind {
+    Markdown,
+    Reasoning,
+    ToolCall,
+}
+
+impl PartKind {
+    const fn wire(self) -> &'static str {
+        match self {
+            Self::Markdown => "markdown",
+            Self::Reasoning => "reasoning",
+            Self::ToolCall => "toolCall",
+        }
+    }
+}
+
+#[derive(Debug)]
+struct Part {
+    id: String,
+    kind: PartKind,
+}
+
+#[derive(Debug, Default)]
+struct Call {
+    id: String,
+    name: String,
+    display_name: String,
+    status: Option<String>,
+    /// ACP's tool kind (execute, read, edit, ...).
+    kind: Option<String>,
+    input: Option<String>,
+    readied: bool,
+    asked: bool,
+    finished: bool,
+    started_at: Option<i64>,
+    ended_at: Option<i64>,
+    content: Vec<Value>,
+    terminal_output: Option<String>,
+    terminal_id: Option<String>,
+}
+
+/// What the mapper knows about the turn it believes is open; the chat state
+/// itself lives in the host.
+#[derive(Debug)]
+struct TurnContext {
+    id: String,
+    started_ms: i64,
+    parts: Vec<Part>,
+    calls: HashMap<String, Call>,
+    /// Whitespace held back so a message of only whitespace opens no part.
+    waiting: Option<String>,
+    /// The turn the agent is still running when a steer split this one off.
+    origin: Option<String>,
+}
+
+impl TurnContext {
+    fn open(id: String, started_ms: i64) -> Self {
+        Self {
+            id,
+            started_ms,
+            parts: Vec::new(),
+            calls: HashMap::new(),
+            waiting: None,
+            origin: None,
+        }
+    }
+}
+
+#[derive(Debug)]
+struct DeferredSteer {
+    turn_id: String,
+    message: Value,
+    pending_id: Option<String>,
+}
+
+/// Translates one chat's ACP update stream into AHP chat actions.
+#[derive(Debug)]
+pub(super) struct ChatMapper {
+    turn: Option<TurnContext>,
+    /// Set once a turn was ended here ahead of the agent, so its trailing
+    /// updates do not open an orphan turn.
+    silenced: bool,
+    deferred_steer: Option<DeferredSteer>,
+    /// Replayed history: user message chunks open turns. Live, they only
+    /// echo the prompt a client already sent.
+    replay: bool,
+    /// User text of a replayed turn not yet opened, so a message sent as
+    /// several chunks stays one message.
+    pending_user: Option<(String, i64)>,
+    /// Counter for ids of turns nobody announced.
+    orphans: u64,
+}
+
+fn turn_started(id: &str, started_ms: i64, message: &Value, queued: Option<&str>) -> Value {
+    let mut action = json!({
+        "type": "chat/turnStarted",
+        "turnId": id,
+        "startedAt": iso(started_ms),
+        "message": message,
+    });
+    if let Some(queued) = queued {
+        action["queuedMessageId"] = json!(queued);
+    }
+    action
+}
+
+impl ChatMapper {
+    pub(super) fn new(replay: bool) -> Self {
+        Self {
+            turn: None,
+            silenced: false,
+            deferred_steer: None,
+            replay,
+            pending_user: None,
+            orphans: 0,
+        }
+    }
+
+    pub(super) fn active_turn_id(&self) -> Option<&str> {
+        self.turn.as_ref().map(|turn| turn.id.as_str())
+    }
+
+    /// The turn the agent knows the active one as, which a steer split
+    /// leaves behind.
+    pub(super) fn active_origin_id(&self) -> Option<&str> {
+        self.turn
+            .as_ref()
+            .map(|turn| turn.origin.as_deref().unwrap_or(&turn.id))
+    }
+
+    /// The actions for one update, or `None` when it has no AHP mapping and
+    /// should be passed through.
+    pub(super) fn map(&mut self, update: &Value, at: i64) -> Option<Vec<Value>> {
+        let mut actions = self.map_update(update, at)?;
+        if self.deferred_steer.is_some() && !(self.turn.is_some() && self.awaiting_answer()) {
+            if let Some(deferred) = self.deferred_steer.take() {
+                actions.extend(self.steer(
+                    &deferred.turn_id,
+                    at,
+                    &deferred.message,
+                    deferred.pending_id.as_deref(),
+                ));
+            }
+        }
+        Some(actions)
+    }
+
+    fn map_update(&mut self, update: &Value, at: i64) -> Option<Vec<Value>> {
+        let kind = text(update, "sessionUpdate")?;
+        if self.silenced && self.turn.is_none() && CONTENT_KINDS.contains(&kind) {
+            return Some(Vec::new());
+        }
+        let mut actions = Vec::new();
+        if kind != "user_message_chunk" {
+            actions.extend(self.open_pending_user());
+        }
+        let mapped = match kind {
+            "user_message_chunk" => self.user_chunk(update, at),
+            "agent_message_chunk" => self.agent_chunk(PartKind::Markdown, update, at),
+            "agent_thought_chunk" => self.agent_chunk(PartKind::Reasoning, update, at),
+            "tool_call" | "tool_call_update" => self.tool_call(update, at),
+            "plan" => self.plan(update, at),
+            "usage_update" => Some(self.usage(update)),
+            _ => None,
+        };
+        match mapped {
+            Some(more) => {
+                actions.extend(more);
+                Some(actions)
+            }
+            None if actions.is_empty() => None,
+            // A user turn opened just now still has to reach the client.
+            None => Some(actions),
+        }
+    }
+
+    /// A turn a client started: its own `chat/turnStarted` announced it, so
+    /// only the context opens here.
+    pub(super) fn begin_local(&mut self, turn_id: &str, started_ms: i64) -> Vec<Value> {
+        let actions = if self.turn.is_some() {
+            self.end("cancelled", started_ms, None)
+        } else {
+            Vec::new()
+        };
+        self.turn = Some(TurnContext::open(turn_id.to_owned(), started_ms));
+        self.silenced = false;
+        actions
+    }
+
+    /// A client's `chat/turnCancelled` ended the turn; closes its plan and
+    /// drops what the agent still sends for it.
+    pub(super) fn end_local(&mut self, turn_id: &str, at: i64) -> Vec<Value> {
+        if self.active_turn_id() != Some(turn_id) {
+            return Vec::new();
+        }
+        let actions = self
+            .end("cancelled", at, None)
+            .into_iter()
+            .filter(|action| action["type"] != "chat/turnCancelled")
+            .collect();
+        self.silenced = true;
+        actions
+    }
+
+    /// The agent settled the turn a client ended, so later updates belong to
+    /// whatever runs next.
+    pub(super) fn unsilence(&mut self) {
+        self.silenced = false;
+    }
+
+    /// Closes whatever the mapper believes is open, such as at the end of a
+    /// replay or when a prompt answers.
+    pub(super) fn close_active(&mut self, stop: &str, at: i64, error: Option<&str>) -> Vec<Value> {
+        let mut actions = self.open_pending_user();
+        if self.turn.is_some() {
+            actions.extend(self.end(stop, at, error));
+        }
+        actions
+    }
+
+    /// The confirmation was answered, so later content updates may flow into
+    /// the call again.
+    pub(super) fn note_confirmed(&mut self, tool_call_id: &str) {
+        if let Some(call) = self
+            .turn
+            .as_mut()
+            .and_then(|turn| turn.calls.get_mut(tool_call_id))
+        {
+            call.readied = true;
+        }
+    }
+
+    /// Puts the call in pending confirmation with the offered options,
+    /// starting it first if no update named it yet.
+    pub(super) fn confirmation_ready(
+        &mut self,
+        tool_call: &Value,
+        options: Vec<Value>,
+    ) -> Vec<Value> {
+        let Some(tool_call_id) = text(tool_call, "toolCallId") else {
+            return Vec::new();
+        };
+        let Some(turn) = self.turn.as_mut() else {
+            return Vec::new();
+        };
+        let mut actions = Vec::new();
+        let turn_id = turn.id.clone();
+        let known = turn.calls.contains_key(tool_call_id);
+        let call = call_of(turn, tool_call);
+        if !known {
+            call.status = Some("pending".to_owned());
+            call.started_at = Some(now_ms());
+            actions.push(tool_start(&turn_id, call));
+        }
+        if call.input.is_none()
+            && let Some(raw) = tool_call.get("rawInput")
+        {
+            call.input = Some(raw.to_string());
+        }
+        call.asked = true;
+        let mut ready = json!({
+            "type": "chat/toolCallReady",
+            "turnId": turn_id,
+            "toolCallId": tool_call_id,
+            "invocationMessage": call.display_name,
+        });
+        if let Some(title) = text(tool_call, "title") {
+            ready["confirmationTitle"] = json!(title);
+        }
+        if let Some(input) = &call.input {
+            ready["toolInput"] = json!(input);
+        }
+        extend(&mut ready, intention_of(call));
+        if !options.is_empty() {
+            ready["options"] = Value::Array(options);
+        }
+        extend(&mut ready, call_meta(call));
+        actions.push(ready);
+        actions
+    }
+
+    /// AHP has no place for a message inside a turn, so a steer completes the
+    /// running turn and opens one carrying it, as VS Code's own host does;
+    /// `pending_id` is the steering message the new turn consumes.
+    pub(super) fn steer(
+        &mut self,
+        turn_id: &str,
+        at: i64,
+        message: &Value,
+        pending_id: Option<&str>,
+    ) -> Vec<Value> {
+        // Ending the turn now would strand a confirmation in it, so the split
+        // waits for the answer.
+        if self.awaiting_answer() {
+            self.deferred_steer = Some(DeferredSteer {
+                turn_id: turn_id.to_owned(),
+                message: message.clone(),
+                pending_id: pending_id.map(str::to_owned),
+            });
+            return Vec::new();
+        }
+        let origin = self
+            .turn
+            .as_ref()
+            .map(|turn| turn.origin.clone().unwrap_or_else(|| turn.id.clone()));
+        let mut actions = if self.turn.is_some() {
+            self.end("end_turn", at, None)
+        } else {
+            Vec::new()
+        };
+        actions.extend(self.start(turn_id, at, message, pending_id));
+        if origin.is_some() {
+            if let Some(turn) = self.turn.as_mut() {
+                turn.origin = origin;
+            }
+            return actions;
+        }
+        actions.extend(self.end("end_turn", at, None));
+        actions
+    }
+
+    fn awaiting_answer(&self) -> bool {
+        self.turn.as_ref().is_some_and(|turn| {
+            turn.calls
+                .values()
+                .any(|call| call.asked && !call.readied && !call.finished)
+        })
+    }
+
+    fn start(
+        &mut self,
+        id: &str,
+        started_ms: i64,
+        message: &Value,
+        queued: Option<&str>,
+    ) -> Vec<Value> {
+        self.silenced = false;
+        let mut actions = if self.turn.is_some() {
+            self.end("cancelled", started_ms, None)
+        } else {
+            Vec::new()
+        };
+        if let Some(deferred) = self.deferred_steer.take() {
+            actions.extend(self.steer(
+                &deferred.turn_id,
+                started_ms,
+                &deferred.message,
+                deferred.pending_id.as_deref(),
+            ));
+        }
+        self.turn = Some(TurnContext::open(id.to_owned(), started_ms));
+        actions.push(turn_started(id, started_ms, message, queued));
+        actions
+    }
+
+    /// Content that arrives with no turn open belongs to a turn nobody
+    /// announced, such as a replay cut mid-turn.
+    fn ensure_turn(&mut self, actions: &mut Vec<Value>, at: i64) {
+        if self.turn.is_none() {
+            self.orphans += 1;
+            let id = format!("orphan-{at}-{}", self.orphans);
+            actions.extend(self.start(&id, at, &message_of("", "agent"), None));
+        }
+    }
+
+    /// Opens the replayed user turn whose text was held, if any.
+    fn open_pending_user(&mut self) -> Vec<Value> {
+        let Some((body, at)) = self.pending_user.take() else {
+            return Vec::new();
+        };
+        self.orphans += 1;
+        let id = format!("user-{at}-{}", self.orphans);
+        self.start(&id, at, &message_of(&body, "user"), None)
+    }
+
+    fn user_chunk(&mut self, update: &Value, at: i64) -> Option<Vec<Value>> {
+        if !self.replay {
+            // Live, the adapter echoes the prompt a client already sent.
+            return None;
+        }
+        let body = text(field(update, "content"), "text")?;
+        match &mut self.pending_user {
+            Some((held, _)) => held.push_str(body),
+            None => self.pending_user = Some((body.to_owned(), at)),
+        }
+        Some(Vec::new())
+    }
+
+    fn agent_chunk(&mut self, kind: PartKind, update: &Value, at: i64) -> Option<Vec<Value>> {
+        let content = field(update, "content");
+        if text(content, "type") != Some("text") {
+            return None;
+        }
+        let written = text(content, "text")?;
+        let mut actions = Vec::new();
+        self.ensure_turn(&mut actions, at);
+        let turn = self.turn.as_mut()?;
+        let held = turn.waiting.take();
+        let mut body = written.to_owned();
+        let last_kind = turn.parts.last().map(|part| part.kind);
+        if kind == PartKind::Markdown && last_kind != Some(PartKind::Markdown) {
+            body = format!("{}{written}", held.as_deref().unwrap_or_default());
+            if body.trim().is_empty() {
+                turn.waiting = Some(body);
+                return Some(actions);
+            }
+        }
+        let reuse = held.is_none() && last_kind == Some(kind);
+        if !reuse {
+            let id = format!("{}:{}", turn.id, turn.parts.len());
+            actions.push(json!({
+                "type": "chat/responsePart",
+                "turnId": turn.id,
+                "part": {"kind": kind.wire(), "id": id, "content": ""},
+            }));
+            turn.parts.push(Part { id, kind });
+        }
+        let part_id = turn.parts.last().map(|part| part.id.clone())?;
+        actions.push(json!({
+            "type": if kind == PartKind::Markdown { "chat/delta" } else { "chat/reasoning" },
+            "turnId": turn.id,
+            "partId": part_id,
+            "content": body,
+        }));
+        Some(actions)
+    }
+
+    fn tool_call(&mut self, update: &Value, at: i64) -> Option<Vec<Value>> {
+        let tool_call_id = text(update, "toolCallId")?.to_owned();
+        let mut actions = Vec::new();
+        self.ensure_turn(&mut actions, at);
+        let turn = self.turn.as_mut()?;
+        let known = turn.calls.contains_key(&tool_call_id);
+        let turn_id = turn.id.clone();
+        let call = call_of(turn, update);
+        if call.finished {
+            return Some(actions);
+        }
+        if let Some(status) = text(update, "status") {
+            call.status = Some(status.to_owned());
+        } else if !known {
+            call.status = Some("pending".to_owned());
+        }
+        call.started_at.get_or_insert(at);
+        if !known {
+            actions.push(tool_start(&turn_id, call));
+        }
+        let arrived = update.get("rawInput").map(Value::to_string);
+        if let Some(input) = &arrived {
+            call.input = Some(input.clone());
+        }
+        let blocks = content_blocks(update);
+        if !blocks.is_empty() {
+            call.content = blocks.clone();
+        }
+        let meta = field(update, "_meta");
+        let terminal_block = field(update, "content").as_array().and_then(|blocks| {
+            blocks
+                .iter()
+                .find(|block| text(block, "type") == Some("terminal"))
+        });
+        call.terminal_id = terminal_block
+            .and_then(|block| text(block, "terminalId"))
+            .or_else(|| text(field(meta, "terminal_info"), "terminal_id"))
+            .map(str::to_owned)
+            .or_else(|| call.terminal_id.clone());
+        let output = field(meta, "terminal_output");
+        let own_terminal = call.terminal_id.as_deref().unwrap_or(&call.id);
+        let chunk = (text(output, "terminal_id") == Some(own_terminal))
+            .then(|| text(output, "data"))
+            .flatten()
+            .filter(|chunk| !chunk.is_empty());
+        if let Some(chunk) = chunk {
+            let previous = call.terminal_output.take().unwrap_or_default();
+            let room = (MAX_OUTPUT_CHARS + 1).saturating_sub(previous.chars().count());
+            call.terminal_output = Some(previous + &chunk.chars().take(room).collect::<String>());
+        }
+        let terminal = matches!(call.status.as_deref(), Some("completed" | "failed"));
+        let readied = may_ready(call) && (!call.readied || arrived.is_some());
+        if readied {
+            actions.push(tool_ready(&turn_id, call));
+        }
+        if terminal {
+            call.ended_at = Some(at);
+            actions.push(tool_complete(&turn_id, call, update.get("rawOutput")));
+        } else if call.readied
+            && !call_content(call).is_empty()
+            && (!blocks.is_empty() || chunk.is_some() || readied)
+        {
+            actions.push(tool_content(&turn_id, call));
+        }
+        Some(actions)
+    }
+
+    /// One synthetic call holds the turn's plan, rewritten by every plan
+    /// update and completed when the turn ends.
+    fn plan(&mut self, update: &Value, at: i64) -> Option<Vec<Value>> {
+        let mut actions = Vec::new();
+        self.ensure_turn(&mut actions, at);
+        let turn = self.turn.as_mut()?;
+        let id = plan_id(&turn.id);
+        let first = !turn.calls.contains_key(&id);
+        let turn_id = turn.id.clone();
+        let call = call_of(
+            turn,
+            &json!({"toolCallId": id, "title": "Plan", "name": "plan"}),
+        );
+        let entries: Vec<Value> = field(update, "entries")
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
+        if first {
+            call.started_at = Some(at);
+            actions.push(tool_start(&turn_id, call));
+            call.status = Some("in_progress".to_owned());
+        }
+        let mut ready = tool_ready(&turn_id, call);
+        let mut lines = vec!["**Plan**".to_owned(), String::new()];
+        lines.extend(entries.iter().map(|entry| entry_line(entry, true)));
+        ready["invocationMessage"] = json!({"markdown": lines.join("\n")});
+        actions.push(ready);
+        call.content = entries
+            .iter()
+            .map(|entry| json!({"type": "text", "text": entry_line(entry, false)}))
+            .collect();
+        actions.push(tool_content(&turn_id, call));
+        Some(actions)
+    }
+
+    fn usage(&self, update: &Value) -> Vec<Value> {
+        self.turn
+            .as_ref()
+            .map(|turn| vec![usage_action(&turn.id, update)])
+            .unwrap_or_default()
+    }
+
+    fn end(&mut self, stop: &str, at: i64, error: Option<&str>) -> Vec<Value> {
+        let Some(mut turn) = self.turn.take() else {
+            return Vec::new();
+        };
+        let mut actions = Vec::new();
+        let plan = plan_id(&turn.id);
+        if let Some(call) = turn.calls.get_mut(&plan)
+            && !call.finished
+        {
+            call.status = Some("completed".to_owned());
+            call.ended_at = Some(at);
+            actions.push(tool_complete(&turn.id, call, None));
+        }
+        let duration = (at - turn.started_ms).max(0);
+        actions.push(match stop {
+            "cancelled" | "interrupted" => {
+                json!({"type": "chat/turnCancelled", "turnId": turn.id, "duration": duration})
+            }
+            "error" | "refusal" => {
+                let message = error.map_or_else(
+                    || format!("The agent ended the turn: {stop}"),
+                    str::to_owned,
+                );
+                json!({
+                    "type": "chat/error",
+                    "turnId": turn.id,
+                    "duration": duration,
+                    "part": {"kind": "error", "error": {"errorType": stop, "message": message}},
+                })
+            }
+            _ => json!({"type": "chat/turnComplete", "turnId": turn.id, "duration": duration}),
+        });
+        actions
+    }
+}
+
+/// `chat/usage` for ACP's context-window report.
+pub(super) fn usage_action(turn_id: &str, update: &Value) -> Value {
+    let mut meta =
+        json!({"context": {"used": field(update, "used"), "size": field(update, "size")}});
+    let cost = field(update, "cost");
+    if cost.get("amount").is_some_and(Value::is_number) {
+        meta["cost"] = json!({"amount": cost["amount"], "currency": field(cost, "currency")});
+    }
+    json!({"type": "chat/usage", "turnId": turn_id, "usage": {"_meta": meta}})
+}
+
+fn plan_id(turn_id: &str) -> String {
+    format!("{turn_id}:plan")
+}
+
+fn extend(target: &mut Value, extra: Map<String, Value>) {
+    if let Some(object) = target.as_object_mut() {
+        object.extend(extra);
+    }
+}
+
+fn turn_call<'a>(turn: &'a mut TurnContext, id: &str) -> &'a mut Call {
+    turn.calls.entry(id.to_owned()).or_default()
+}
+
+fn call_of<'a>(turn: &'a mut TurnContext, update: &Value) -> &'a mut Call {
+    let id = update
+        .get("toolCallId")
+        .map(|id| id.as_str().map_or_else(|| id.to_string(), str::to_owned))
+        .unwrap_or_default();
+    if turn.calls.contains_key(&id) {
+        let known = turn_call(turn, &id);
+        // Agents often open a call with a placeholder title and name it once
+        // the input is known.
+        if let Some(title) = text(update, "title") {
+            title.clone_into(&mut known.display_name);
+        }
+        if let Some(kind) = text(update, "kind") {
+            known.kind = Some(kind.to_owned());
+        }
+        return known;
+    }
+    let title = text(update, "title").unwrap_or(&id).to_owned();
+    let name = text(field(field(update, "_meta"), "claudeCode"), "toolName")
+        .or_else(|| text(update, "name"))
+        .unwrap_or(&title)
+        .to_owned();
+    turn.waiting = None;
+    turn.parts.push(Part {
+        id: id.clone(),
+        kind: PartKind::ToolCall,
+    });
+    let call = turn_call(turn, &id);
+    call.id.clone_from(&id);
+    call.name = name;
+    call.display_name = title;
+    call.kind = text(update, "kind").map(str::to_owned);
+    call
+}
+
+/// A call's `_meta` replaces the one it had, so every lifecycle action
+/// carries all of it.
+fn call_meta(call: &Call) -> Map<String, Value> {
+    let mut meta = Map::new();
+    if is_shell_command(call) {
+        meta.insert("toolKind".to_owned(), json!("terminal"));
+        meta.insert("language".to_owned(), json!("shellscript"));
+    }
+    if let Some(started) = call.started_at {
+        let mut times = json!({"startedAt": iso(started)});
+        if let Some(ended) = call.ended_at {
+            times["endedAt"] = json!(iso(ended));
+            times["durationMs"] = json!((ended - started).max(0));
+        }
+        meta.insert("labby".to_owned(), times);
+    }
+    let mut out = Map::new();
+    if !meta.is_empty() {
+        out.insert("_meta".to_owned(), Value::Object(meta));
+    }
+    out
+}
+
+fn tool_start(turn_id: &str, call: &Call) -> Value {
+    let mut action = json!({
+        "type": "chat/toolCallStart",
+        "turnId": turn_id,
+        "toolCallId": call.id,
+        "toolName": call.name,
+        "displayName": call.display_name,
+    });
+    extend(&mut action, call_meta(call));
+    action
+}
+
+fn tool_ready(turn_id: &str, call: &mut Call) -> Value {
+    call.readied = true;
+    let mut action = json!({
+        "type": "chat/toolCallReady",
+        "turnId": turn_id,
+        "toolCallId": call.id,
+        "invocationMessage": call.display_name,
+        "confirmed": "not-needed",
+    });
+    if let Some(input) = &call.input {
+        action["toolInput"] = json!(input);
+    }
+    extend(&mut action, intention_of(call));
+    extend(&mut action, call_meta(call));
+    action
+}
+
+fn tool_content(turn_id: &str, call: &Call) -> Value {
+    let mut action = json!({
+        "type": "chat/toolCallContentChanged",
+        "turnId": turn_id,
+        "toolCallId": call.id,
+        "content": call_content(call),
+    });
+    extend(&mut action, call_meta(call));
+    action
+}
+
+fn tool_complete(turn_id: &str, call: &mut Call, raw_output: Option<&Value>) -> Value {
+    let success = call.status.as_deref() == Some("completed");
+    let mut content = call_content(call);
+    if content.is_empty()
+        && let Some(output) = raw_output.and_then(output_text)
+    {
+        content = vec![json!({"type": "text", "text": output})];
+    }
+    let message = content_text(&content);
+    call.finished = true;
+    let mut result = json!({"success": success, "pastTenseMessage": call.display_name});
+    if !content.is_empty() {
+        result["content"] = Value::Array(content);
+    }
+    if !success {
+        let message = if message.is_empty() {
+            "The tool failed".to_owned()
+        } else {
+            message
+        };
+        result["error"] = json!({"message": message});
+    }
+    let mut action = json!({
+        "type": "chat/toolCallComplete",
+        "turnId": turn_id,
+        "toolCallId": call.id,
+        "result": result,
+    });
+    extend(&mut action, call_meta(call));
+    action
+}
+
+/// `pending` is the agent's word for a call it has not started, and a ready
+/// of not-needed claims nobody will be asked.
+fn may_ready(call: &Call) -> bool {
+    call.status
+        .as_deref()
+        .is_some_and(|status| status != "pending")
+        && !call.asked
+}
+
+fn diff_text(path: &str, old_text: &str, new_text: &str) -> String {
+    let mut lines = vec![format!("--- {path}"), format!("+++ {path}")];
+    if !old_text.is_empty() {
+        lines.extend(old_text.split('\n').map(|line| format!("-{line}")));
+    }
+    if !new_text.is_empty() {
+        lines.extend(new_text.split('\n').map(|line| format!("+{line}")));
+    }
+    lines.join("\n")
+}
+
+fn count_lines(value: &str) -> usize {
+    if value.is_empty() {
+        return 0;
+    }
+    value.split('\n').count() - usize::from(value.ends_with('\n'))
+}
+
+/// A local path as a `file://` URI.
+fn file_uri(path: &str) -> String {
+    if path.starts_with("file:") {
+        path.to_owned()
+    } else {
+        crate::host::file_uri(std::path::Path::new(path))
+    }
+}
+
+/// A diff with no before side is a creation pointing at the file; any other
+/// edit is unified-diff text.
+fn plain_edit(path: &str, before: Option<&str>, after: &str) -> Value {
+    match before {
+        None => {
+            let uri = file_uri(path);
+            json!({
+                "type": "fileEdit",
+                "after": {"uri": uri, "content": {"uri": uri}},
+                "diff": {"added": count_lines(after), "removed": 0},
+            })
+        }
+        Some(before) => json!({"type": "text", "text": diff_text(path, before, after)}),
+    }
+}
+
+/// An image a tool returned inline, as embedded content.
+fn image_block(inner: &Value) -> Option<Value> {
+    if text(inner, "type") != Some("image") {
+        return None;
+    }
+    let data = text(inner, "data")?;
+    let mime = text(inner, "mimeType").filter(|mime| mime.starts_with("image/"))?;
+    Some(json!({"type": "embeddedResource", "data": data, "contentType": mime}))
+}
+
+fn content_blocks(update: &Value) -> Vec<Value> {
+    let mut blocks = Vec::new();
+    for entry in field(update, "content").as_array().into_iter().flatten() {
+        match text(entry, "type") {
+            Some("content") => {
+                let inner = field(entry, "content");
+                if text(inner, "type") == Some("text")
+                    && let Some(body) = text(inner, "text")
+                {
+                    blocks.push(json!({"type": "text", "text": body}));
+                }
+                blocks.extend(image_block(inner));
+            }
+            Some("diff") => {
+                if let Some(path) = text(entry, "path") {
+                    let before = text(entry, "oldText");
+                    let after = text(entry, "newText").unwrap_or_default();
+                    blocks.push(plain_edit(path, before, after));
+                }
+            }
+            _ => {}
+        }
+    }
+    blocks
+}
+
+fn truncate(found: &str) -> String {
+    if found.chars().count() > MAX_OUTPUT_CHARS {
+        let kept: String = found.chars().take(MAX_OUTPUT_CHARS).collect();
+        format!("{kept}\n[truncated]")
+    } else {
+        found.to_owned()
+    }
+}
+
+fn output_text(raw_output: &Value) -> Option<String> {
+    let found = raw_output.as_str().or_else(|| text(raw_output, "output"))?;
+    (!found.trim().is_empty()).then(|| truncate(found))
+}
+
+fn content_text(blocks: &[Value]) -> String {
+    blocks
+        .iter()
+        .filter(|block| text(block, "type") == Some("text"))
+        .map(|block| text(block, "text").unwrap_or_default())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn call_content(call: &Call) -> Vec<Value> {
+    let output = call
+        .terminal_output
+        .as_deref()
+        .filter(|output| !output.trim().is_empty())
+        .map(truncate);
+    match output {
+        Some(output)
+            if !call
+                .content
+                .iter()
+                .any(|block| text(block, "type") == Some("text")) =>
+        {
+            let mut content = call.content.clone();
+            content.push(json!({"type": "text", "text": output}));
+            content
+        }
+        _ => call.content.clone(),
+    }
+}
+
+fn parsed_input(call: &Call) -> Option<Value> {
+    call.input
+        .as_deref()
+        .and_then(|input| serde_json::from_str(input).ok())
+}
+
+/// Agents that describe a call (Claude's shell and task tools) put it in the
+/// input.
+fn intention_of(call: &Call) -> Map<String, Value> {
+    let mut out = Map::new();
+    if let Some(description) = parsed_input(call)
+        .as_ref()
+        .and_then(|input| text(input, "description"))
+    {
+        out.insert("intention".to_owned(), json!(description));
+    }
+    out
+}
+
+/// A terminal call renders from its input's command, so one whose command
+/// is not a single string stays a plain tool.
+fn is_shell_command(call: &Call) -> bool {
+    if call.kind.as_deref() != Some("execute") {
+        return false;
+    }
+    if call.input.is_none() {
+        return true;
+    }
+    parsed_input(call).is_some_and(|input| input.get("command").is_none_or(Value::is_string))
+}
+
+fn entry_line(entry: &Value, markdown: bool) -> String {
+    let status = text(entry, "status").unwrap_or("pending");
+    let mark = match status {
+        "completed" => Some("✓"),
+        "in_progress" => Some("▶"),
+        "pending" => Some("○"),
+        _ => None,
+    };
+    let content = text(entry, "content").unwrap_or_default();
+    let line = match mark {
+        Some(mark) => format!("{mark} {content}"),
+        None => format!("○ {content} ({status})"),
+    };
+    match (markdown, status) {
+        (false, _) => line,
+        (true, "in_progress") => format!("- **{line}**"),
+        (true, _) => format!("- {line}"),
+    }
+}

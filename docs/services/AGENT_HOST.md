@@ -47,11 +47,35 @@ access-store bindings for accounts.
 | `provider` | adapter processes per account, ACP connections, agent-to-client requests | `ProviderRuntime` |
 | `store` | the session index in SQLite | `SessionStore` |
 | `accounts` | Claude and Codex logins, health, the per-adapter and per-session picker | `AccountResolver` |
-| `map` | AHP to ACP and back, steering, elicitation, verbatim passthrough | |
+| `map` | AHP to ACP and back, steering, elicitation, history replay, verbatim passthrough | `Mapper` (`AcpMapper`) |
 | `mcp_token` | the session-scoped MCP endpoint and its token | |
 
 The shared types and traits live in the crate root. Raw ACP payloads cross the
 seams as JSON so that the mapper decides what each one becomes.
+
+## Mapping
+
+`map::AcpMapper` is ported from [hydra-ahp](https://github.com/smagnuso/hydra-ahp)'s
+bridge (MIT). Every state change goes through the `ahp` crate's reducers.
+
+| AHP | ACP |
+| --- | --- |
+| `chat/turnStarted` | `session/prompt`; its answer ends the turn (`chat/turnComplete`, `chat/turnCancelled` or `chat/error`) and its token counts become `chat/usage` |
+| `chat/turnCancelled` | `session/cancel`; what the agent still sends for that turn is dropped |
+| `chat/pendingMessageSet`, kind `steering` | `_session/steering`; once injected, the running turn completes and a new one carries the message |
+| `chat/toolCallReady` with options, answered by `chat/toolCallConfirmed` | `session/request_permission`, answered with the option the client picked |
+| `chat/inputRequested`, answered by `chat/inputCompleted` | `elicitation/create` forms; an answer that misses a required field or a limit is asked again with the drafts kept |
+| `chat/responsePart`, `chat/delta`, `chat/reasoning` | `agent_message_chunk`, `agent_thought_chunk` |
+| `chat/toolCallStart`, `chat/toolCallReady`, `chat/toolCallContentChanged`, `chat/toolCallComplete` | `tool_call`, `tool_call_update` |
+| a synthetic `plan` tool call | `plan` |
+| `chat/usage` `_meta.context` | `usage_update` |
+| `session/titleChanged` | `session_info_update` title |
+| `chat/turnsLoaded` | the replay of `session/load`, between the provider's `_labby/history_started` and `_labby/history_loaded` |
+| `session/metaChanged` `_meta.acp` | everything else, including URL elicitations and any other agent request, which stays open for a client |
+
+A restored session's history loads when its next turn reattaches the agent,
+not when a client opens it. Session config (mode, model) has no AHP schema
+yet, so `session/configChanged` is refused until the host offers one.
 
 ## Contract
 

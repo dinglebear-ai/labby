@@ -102,7 +102,7 @@ pub(super) fn new_chat_uri() -> String {
 
 /// A local path as a `file://` URI, percent-encoding what a URI path cannot
 /// carry as is.
-pub(super) fn file_uri(path: &std::path::Path) -> String {
+pub(crate) fn file_uri(path: &std::path::Path) -> String {
     let mut uri = String::from("file://");
     for byte in path.to_string_lossy().bytes() {
         if byte.is_ascii_alphanumeric() || b"/-._~!$&'()*+,;=:@".contains(&byte) {

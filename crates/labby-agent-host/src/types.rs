@@ -263,6 +263,43 @@ pub trait ProviderRuntime: Send + Sync {
     fn close(&self, session_id: &SessionId) -> impl Future<Output = Result<()>> + Send;
 }
 
+impl<T: ProviderRuntime + ?Sized> ProviderRuntime for std::sync::Arc<T> {
+    fn start(&self, request: StartSession) -> impl Future<Output = Result<StartedSession>> + Send {
+        (**self).start(request)
+    }
+
+    fn request(
+        &self,
+        session_id: &SessionId,
+        method: &str,
+        params: Value,
+    ) -> impl Future<Output = Result<Value>> + Send {
+        (**self).request(session_id, method, params)
+    }
+
+    fn notify(
+        &self,
+        session_id: &SessionId,
+        method: &str,
+        params: Value,
+    ) -> impl Future<Output = Result<()>> + Send {
+        (**self).notify(session_id, method, params)
+    }
+
+    fn respond(
+        &self,
+        session_id: &SessionId,
+        request_id: Value,
+        outcome: std::result::Result<Value, Value>,
+    ) -> impl Future<Output = Result<()>> + Send {
+        (**self).respond(session_id, request_id, outcome)
+    }
+
+    fn close(&self, session_id: &SessionId) -> impl Future<Output = Result<()>> + Send {
+        (**self).close(session_id)
+    }
+}
+
 /// Persists the session index. Implemented by the store; the host calls it.
 pub trait SessionStore: Send + Sync {
     /// Insert or replace a session record.

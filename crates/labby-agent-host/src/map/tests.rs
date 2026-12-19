@@ -1,0 +1,650 @@
+//! The mapper against a real host and a scripted adapter.
+
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use ahp_types::state::{ChatState, ResponsePart, ToolCallState, TurnState};
+use serde_json::{Value, json};
+use tokio::sync::mpsc;
+
+use super::{AcpMapper, PROMPT_RESULT_METHOD, STEER_RESULT_METHOD};
+use crate::host::{Connection, Host, Limits, MapContext, Mapper};
+use crate::provider::{HISTORY_LOADED_METHOD, HISTORY_STARTED_METHOD};
+use crate::{
+    AccountId, AccountLaunch, AccountResolver, OwnerId, ProviderEvent, ProviderKind,
+    ProviderRuntime, Result, SessionId, SessionRecord, SessionStore, StartSession, StartedSession,
+};
+
+#[derive(Default, Clone)]
+struct Store(Arc<Mutex<BTreeMap<SessionId, SessionRecord>>>);
+
+impl SessionStore for Store {
+    async fn put_session(&self, record: &SessionRecord) -> Result<()> {
+        self.0
+            .lock()
+            .unwrap()
+            .insert(record.id.clone(), record.clone());
+        Ok(())
+    }
+    async fn get_session(&self, id: &SessionId) -> Result<Option<SessionRecord>> {
+        Ok(self.0.lock().unwrap().get(id).cloned())
+    }
+    async fn list_sessions(&self, owner: &OwnerId) -> Result<Vec<SessionRecord>> {
+        let records = self.0.lock().unwrap();
+        Ok(records
+            .values()
+            .filter(|r| &r.owner == owner)
+            .cloned()
+            .collect())
+    }
+    async fn delete_session(&self, id: &SessionId) -> Result<()> {
+        self.0.lock().unwrap().remove(id);
+        Ok(())
+    }
+}
+
+/// Records every call; prompts and steering answer with what the test set.
+#[derive(Default, Clone)]
+struct Adapter {
+    calls: Arc<Mutex<Vec<(String, Value)>>>,
+    answers: Arc<Mutex<BTreeMap<String, Value>>>,
+    /// Holds prompts until released, as a running turn does.
+    held: Arc<tokio::sync::Notify>,
+    holding: Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl Adapter {
+    fn calls(&self, method: &str) -> Vec<Value> {
+        let calls = self.calls.lock().unwrap();
+        calls
+            .iter()
+            .filter(|(m, _)| m == method)
+            .map(|(_, p)| p.clone())
+            .collect()
+    }
+
+    fn answer(&self, method: &str, result: Value) {
+        self.answers
+            .lock()
+            .unwrap()
+            .insert(method.to_owned(), result);
+    }
+
+    fn hold_prompts(&self) {
+        self.holding
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    fn release_prompt(&self) {
+        self.held.notify_one();
+    }
+
+    fn record(&self, method: &str, params: Value) {
+        self.calls.lock().unwrap().push((method.to_owned(), params));
+    }
+}
+
+impl ProviderRuntime for Adapter {
+    async fn start(&self, request: StartSession) -> Result<StartedSession> {
+        self.record("start", json!({"resume": request.resume}));
+        Ok(StartedSession {
+            provider_session_id: format!("acp-{}", request.session_id),
+            result: Value::Null,
+        })
+    }
+    async fn request(&self, _: &SessionId, method: &str, params: Value) -> Result<Value> {
+        self.record(method, params);
+        if method == "session/prompt" && self.holding.load(std::sync::atomic::Ordering::SeqCst) {
+            self.held.notified().await;
+        }
+        let answer = self.answers.lock().unwrap().get(method).cloned();
+        Ok(answer.unwrap_or(json!({})))
+    }
+    async fn notify(&self, _: &SessionId, method: &str, params: Value) -> Result<()> {
+        self.record(method, params);
+        Ok(())
+    }
+    async fn respond(
+        &self,
+        _: &SessionId,
+        request_id: Value,
+        outcome: std::result::Result<Value, Value>,
+    ) -> Result<()> {
+        self.record(
+            "respond",
+            json!({"id": request_id, "outcome": outcome.unwrap_or_default()}),
+        );
+        Ok(())
+    }
+    async fn close(&self, _: &SessionId) -> Result<()> {
+        Ok(())
+    }
+}
+
+struct Accounts;
+
+impl AccountResolver for Accounts {
+    async fn resolve(
+        &self,
+        _: &OwnerId,
+        _: ProviderKind,
+        _: Option<&AccountId>,
+    ) -> Result<AccountLaunch> {
+        Ok(AccountLaunch {
+            account_id: AccountId::new("default"),
+            env: BTreeMap::default(),
+        })
+    }
+}
+
+type TestHost = Host<Store, Adapter, Accounts, AcpMapper>;
+
+struct Fixture {
+    host: TestHost,
+    adapter: Adapter,
+    mapper: AcpMapper,
+    events: mpsc::Receiver<ProviderEvent>,
+    conn: Connection,
+    next_id: i64,
+    seq: i64,
+    session: SessionId,
+    chat: String,
+}
+
+impl Fixture {
+    /// A host with one ready Claude session whose chat the client watches.
+    async fn new() -> Self {
+        let (tx, events) = mpsc::channel(64);
+        let adapter = Adapter::default();
+        let mapper = AcpMapper::new(tx);
+        let host = Host::new(
+            Limits::default(),
+            Store::default(),
+            adapter.clone(),
+            Accounts,
+            mapper.clone(),
+        );
+        let conn = host.connect(OwnerId::new("alice"));
+        let mut fixture = Self {
+            host,
+            adapter,
+            mapper,
+            events,
+            conn,
+            next_id: 0,
+            seq: 0,
+            session: SessionId::new("s1"),
+            chat: String::new(),
+        };
+        fixture
+            .call(
+                "initialize",
+                json!({"channel": "ahp-root://", "protocolVersions": ["1.1.0"], "clientId": "c1"}),
+            )
+            .await;
+        let created = fixture
+            .call(
+                "createSession",
+                json!({"channel": "ahp-session:/s1", "provider": "claude", "workingDirectories": ["file:///tmp/work"]}),
+            )
+            .await;
+        assert!(created.get("error").is_none(), "{created}");
+        fixture
+            .eventually(|f| f.adapter.calls("start").len() == 1)
+            .await;
+        let snapshot = fixture
+            .call("subscribe", json!({"channel": "ahp-session:/s1"}))
+            .await;
+        fixture.chat = snapshot["result"]["snapshot"]["state"]["defaultChat"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let chat = fixture.chat.clone();
+        fixture.call("subscribe", json!({"channel": chat})).await;
+        fixture
+    }
+
+    async fn call(&mut self, method: &str, params: Value) -> Value {
+        self.next_id += 1;
+        let id = self.next_id;
+        let message = json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params});
+        self.conn.inbound.send(message.to_string()).await.unwrap();
+        loop {
+            let text = tokio::time::timeout(Duration::from_secs(5), self.conn.outbound.recv())
+                .await
+                .expect("answer in time")
+                .expect("connection open");
+            let value: Value = serde_json::from_str(&text).unwrap();
+            if value["id"] == id {
+                return value;
+            }
+        }
+    }
+
+    async fn dispatch(&mut self, action: Value) {
+        let chat = self.chat.clone();
+        self.dispatch_on(&chat, action).await;
+    }
+
+    async fn dispatch_on(&mut self, channel: &str, action: Value) {
+        self.seq += 1;
+        let message = json!({
+            "jsonrpc": "2.0",
+            "method": "dispatchAction",
+            "params": {"channel": channel, "clientSeq": self.seq, "action": action},
+        });
+        self.conn.inbound.send(message.to_string()).await.unwrap();
+    }
+
+    /// Feed an adapter event to the mapper, as the host's event pump does.
+    async fn feed(&self, event: ProviderEvent) {
+        let dispatcher = self.host.dispatcher();
+        let context = MapContext {
+            provider: &self.adapter,
+            dispatcher: &dispatcher,
+            session: &self.session,
+        };
+        self.mapper.provider_event(context, event).await;
+    }
+
+    async fn update(&self, update: Value) {
+        self.notify(
+            "session/update",
+            json!({"sessionId": "acp-s1", "update": update}),
+        )
+        .await;
+    }
+
+    async fn notify(&self, method: &str, params: Value) {
+        self.feed(ProviderEvent::Notification {
+            session_id: self.session.clone(),
+            method: method.to_owned(),
+            params,
+        })
+        .await;
+    }
+
+    async fn ask(&self, id: i64, method: &str, params: Value) {
+        self.feed(ProviderEvent::Request {
+            session_id: self.session.clone(),
+            request_id: json!(id),
+            method: method.to_owned(),
+            params,
+        })
+        .await;
+    }
+
+    /// Feed the next answer the mapper sent itself.
+    async fn feed_answer(&mut self, method: &str) -> Value {
+        let event = tokio::time::timeout(Duration::from_secs(5), self.events.recv())
+            .await
+            .expect("answer in time")
+            .expect("events open");
+        let ProviderEvent::Notification {
+            method: got,
+            params,
+            ..
+        } = &event
+        else {
+            unreachable!("unexpected event {event:?}");
+        };
+        assert_eq!(got, method);
+        let params = params.clone();
+        self.feed(event).await;
+        params
+    }
+
+    fn chat_state(&self) -> ChatState {
+        self.host.dispatcher().chat_state(&self.chat).unwrap()
+    }
+
+    fn acp_meta(&self) -> Value {
+        let dispatcher = self.host.dispatcher();
+        let state = dispatcher.session_state("ahp-session:/s1").unwrap();
+        state
+            .meta
+            .and_then(|meta| meta.get("acp").cloned())
+            .unwrap_or_default()
+    }
+
+    async fn eventually(&self, check: impl Fn(&Self) -> bool) {
+        for _ in 0..200 {
+            if check(self) {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(check(self), "condition not met in time");
+    }
+
+    async fn start_turn(&mut self, id: &str) {
+        let prompts = self.adapter.calls("session/prompt").len();
+        self.dispatch(json!({
+            "type": "chat/turnStarted",
+            "turnId": id,
+            "startedAt": "2026-12-19T00:00:00Z",
+            "message": {"text": "hi", "origin": {"kind": "user"}},
+        }))
+        .await;
+        self.eventually(|f| f.adapter.calls("session/prompt").len() == prompts + 1)
+            .await;
+    }
+}
+
+fn text_chunk(kind: &str, body: &str) -> Value {
+    json!({"sessionUpdate": kind, "content": {"type": "text", "text": body}})
+}
+
+fn tool_states(turn_parts: &[ResponsePart]) -> Vec<&ToolCallState> {
+    turn_parts
+        .iter()
+        .filter_map(|part| match part {
+            ResponsePart::ToolCall(call) => Some(&call.tool_call),
+            _ => None,
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn a_turn_streams_text_reasoning_tools_and_usage() {
+    let mut f = Fixture::new().await;
+    f.adapter.answer(
+        "session/prompt",
+        json!({"stopReason": "end_turn", "usage": {"inputTokens": 12, "outputTokens": 5, "totalTokens": 17}}),
+    );
+    f.start_turn("t1").await;
+    assert_eq!(
+        f.adapter.calls("session/prompt")[0]["prompt"],
+        json!([{"type": "text", "text": "hi"}])
+    );
+    f.update(text_chunk("agent_thought_chunk", "thinking"))
+        .await;
+    f.update(text_chunk("agent_message_chunk", "Hello ")).await;
+    f.update(text_chunk("agent_message_chunk", "world")).await;
+    f.update(json!({
+        "sessionUpdate": "tool_call", "toolCallId": "call-1", "title": "Run ls", "kind": "execute",
+        "status": "in_progress", "rawInput": {"command": "ls", "description": "List files"},
+    }))
+    .await;
+    f.update(json!({
+        "sessionUpdate": "tool_call_update", "toolCallId": "call-1", "status": "completed",
+        "content": [{"type": "content", "content": {"type": "text", "text": "a.txt"}}],
+    }))
+    .await;
+    f.update(json!({"sessionUpdate": "usage_update", "used": 100, "size": 1000}))
+        .await;
+    f.feed_answer(PROMPT_RESULT_METHOD).await;
+
+    let chat = f.chat_state();
+    assert!(chat.active_turn.is_none());
+    let turn = &chat.turns[0];
+    assert_eq!(turn.id, "t1");
+    assert_eq!(turn.state, TurnState::Complete);
+    let parts = serde_json::to_value(&turn.response_parts).unwrap();
+    assert_eq!(parts[0]["kind"], "reasoning");
+    assert_eq!(parts[0]["content"], "thinking");
+    assert_eq!(parts[1]["kind"], "markdown");
+    assert_eq!(parts[1]["content"], "Hello world");
+    let tools = tool_states(&turn.response_parts);
+    assert!(
+        matches!(tools[0], ToolCallState::Completed(done) if done.success),
+        "tool call not completed: {:?}",
+        tools[0]
+    );
+    let usage = serde_json::to_value(turn.usage.as_ref().unwrap()).unwrap();
+    assert_eq!(usage["inputTokens"], 12);
+    assert_eq!(usage["_meta"]["context"]["used"], 100);
+}
+
+#[tokio::test]
+async fn a_permission_waits_for_the_client_and_answers_its_pick() {
+    let mut f = Fixture::new().await;
+    f.start_turn("t1").await;
+    f.ask(
+        7,
+        "session/request_permission",
+        json!({
+            "sessionId": "acp-s1",
+            "toolCall": {"toolCallId": "call-1", "title": "Write file", "rawInput": {"path": "a.txt"}},
+            "options": [
+                {"optionId": "yes", "name": "Allow", "kind": "allow_once"},
+                {"optionId": "always", "name": "Always allow", "kind": "allow_always"},
+                {"optionId": "no", "name": "Reject", "kind": "reject_once"},
+            ],
+        }),
+    )
+    .await;
+    let active = f.chat_state().active_turn.unwrap();
+    let tools = tool_states(&active.response_parts);
+    assert!(
+        matches!(tools[0], ToolCallState::PendingConfirmation(pending)
+            if pending.options.as_ref().is_some_and(|options| options.len() == 3)),
+        "not pending: {:?}",
+        tools[0]
+    );
+    assert!(
+        f.adapter.calls("respond").is_empty(),
+        "the host never approves by itself"
+    );
+    f.dispatch(json!({
+        "type": "chat/toolCallConfirmed", "turnId": "t1", "toolCallId": "call-1",
+        "approved": true, "selectedOptionId": "always",
+    }))
+    .await;
+    f.eventually(|f| !f.adapter.calls("respond").is_empty())
+        .await;
+    assert_eq!(
+        f.adapter.calls("respond")[0],
+        json!({"id": 7, "outcome": {"outcome": {"outcome": "selected", "optionId": "always"}}})
+    );
+}
+
+#[tokio::test]
+async fn a_form_question_is_asked_again_until_its_answers_fit() {
+    let mut f = Fixture::new().await;
+    f.start_turn("t1").await;
+    f.ask(
+        9,
+        "elicitation/create",
+        json!({
+            "sessionId": "acp-s1", "mode": "form", "message": "Pick a color",
+            "requestedSchema": {
+                "type": "object",
+                "properties": {
+                    "color": {"type": "string", "enum": ["red", "blue"]},
+                    "count": {"type": "integer", "minimum": 1},
+                },
+                "required": ["color", "count"],
+            },
+        }),
+    )
+    .await;
+    let request = |f: &Fixture| {
+        let active = f.chat_state().active_turn.unwrap();
+        active
+            .response_parts
+            .iter()
+            .rev()
+            .find_map(|part| match part {
+                ResponsePart::InputRequest(input) => {
+                    Some(serde_json::to_value(&input.request).unwrap())
+                }
+                _ => None,
+            })
+            .unwrap()
+    };
+    let first = request(&f);
+    assert_eq!(first["questions"][0]["kind"], "single-select");
+    assert_eq!(first["questions"][1]["kind"], "integer");
+    let id = first["id"].as_str().unwrap().to_owned();
+    let color = json!({"state": "submitted", "value": {"kind": "selected", "value": "blue"}});
+    f.dispatch(json!({
+        "type": "chat/inputCompleted", "requestId": id, "response": "accept",
+        "answers": {"color": color},
+    }))
+    .await;
+    f.eventually(|f| request(f)["id"] != id).await;
+    let again = request(&f);
+    assert_eq!(again["message"], "The question count needs an answer.");
+    assert_eq!(again["answers"]["color"]["state"], "draft");
+    let count = json!({"state": "submitted", "value": {"kind": "number", "value": 3}});
+    f.dispatch(json!({
+        "type": "chat/inputCompleted", "requestId": again["id"], "response": "accept",
+        "answers": {"color": color, "count": count},
+    }))
+    .await;
+    f.eventually(|f| !f.adapter.calls("respond").is_empty())
+        .await;
+    assert_eq!(
+        f.adapter.calls("respond")[0],
+        json!({"id": 9, "outcome": {"action": "accept", "content": {"color": "blue", "count": 3}}})
+    );
+}
+
+#[tokio::test]
+async fn a_cancelled_turn_ignores_what_the_agent_still_sends() {
+    let mut f = Fixture::new().await;
+    f.adapter
+        .answer("session/prompt", json!({"stopReason": "cancelled"}));
+    f.start_turn("t1").await;
+    f.dispatch(json!({"type": "chat/turnCancelled", "turnId": "t1", "duration": 1}))
+        .await;
+    f.eventually(|f| !f.adapter.calls("session/cancel").is_empty())
+        .await;
+    f.update(text_chunk("agent_message_chunk", "late")).await;
+    f.feed_answer(PROMPT_RESULT_METHOD).await;
+    let chat = f.chat_state();
+    assert_eq!(chat.turns.len(), 1);
+    assert_eq!(chat.turns[0].state, TurnState::Cancelled);
+    assert_eq!(chat.turns[0].response_parts.len(), 0);
+}
+
+#[tokio::test]
+async fn a_steer_ends_the_turn_and_opens_one_carrying_the_message() {
+    let mut f = Fixture::new().await;
+    f.adapter
+        .answer("_session/steering", json!({"outcome": "injected"}));
+    f.adapter.hold_prompts();
+    f.start_turn("t1").await;
+    f.update(text_chunk("agent_message_chunk", "counting"))
+        .await;
+    f.dispatch(json!({
+        "type": "chat/pendingMessageSet", "kind": "steering", "id": "p1",
+        "message": {"text": "stop at 3", "origin": {"kind": "user"}},
+    }))
+    .await;
+    f.feed_answer(STEER_RESULT_METHOD).await;
+    assert_eq!(
+        f.adapter.calls("_session/steering")[0]["prompt"],
+        json!([{"type": "text", "text": "stop at 3"}])
+    );
+    let chat = f.chat_state();
+    assert_eq!(chat.turns[0].id, "t1");
+    assert_eq!(chat.turns[0].state, TurnState::Complete);
+    let active = chat.active_turn.unwrap();
+    assert_eq!(active.message.text, "stop at 3");
+    assert!(chat.steering_message.is_none());
+    // The agent's answer to the first prompt ends the turn the steer opened.
+    f.adapter.release_prompt();
+    f.feed_answer(PROMPT_RESULT_METHOD).await;
+    let chat = f.chat_state();
+    assert!(chat.active_turn.is_none());
+    assert_eq!(chat.turns.len(), 2);
+}
+
+#[tokio::test]
+async fn a_load_replay_becomes_the_chats_past_turns() {
+    let f = Fixture::new().await;
+    f.notify(HISTORY_STARTED_METHOD, json!({})).await;
+    f.update(text_chunk("user_message_chunk", "first ")).await;
+    f.update(text_chunk("user_message_chunk", "question")).await;
+    f.update(text_chunk("agent_message_chunk", "first answer"))
+        .await;
+    f.update(json!({
+        "sessionUpdate": "tool_call", "toolCallId": "old-1", "title": "Read a.txt",
+        "kind": "read", "status": "completed",
+    }))
+    .await;
+    f.update(text_chunk("user_message_chunk", "second")).await;
+    f.update(text_chunk("agent_message_chunk", "second answer"))
+        .await;
+    assert!(f.chat_state().turns.is_empty(), "history lands at once");
+    f.notify(HISTORY_LOADED_METHOD, json!({})).await;
+    let chat = f.chat_state();
+    assert_eq!(chat.turns.len(), 2);
+    assert_eq!(chat.turns[0].message.text, "first question");
+    assert_eq!(chat.turns[1].message.text, "second");
+    assert_eq!(tool_states(&chat.turns[0].response_parts).len(), 1);
+    let parts = serde_json::to_value(&chat.turns[1].response_parts).unwrap();
+    assert_eq!(parts[0]["content"], "second answer");
+    // A reattach replays again; the turns on screen stay as they are.
+    f.notify(HISTORY_STARTED_METHOD, json!({})).await;
+    f.update(text_chunk("user_message_chunk", "first question"))
+        .await;
+    f.notify(HISTORY_LOADED_METHOD, json!({})).await;
+    assert_eq!(f.chat_state().turns.len(), 2);
+}
+
+#[tokio::test]
+async fn titles_map_and_everything_else_passes_through() {
+    let f = Fixture::new().await;
+    f.update(json!({"sessionUpdate": "session_info_update", "title": "Fix the build"}))
+        .await;
+    let state = f
+        .host
+        .dispatcher()
+        .session_state("ahp-session:/s1")
+        .unwrap();
+    assert_eq!(state.title, "Fix the build");
+    f.update(json!({"sessionUpdate": "current_mode_update", "currentModeId": "plan"}))
+        .await;
+    assert_eq!(f.acp_meta()["params"]["update"]["currentModeId"], "plan");
+    f.ask(3, "fs/read_text_file", json!({"path": "/etc/hosts"}))
+        .await;
+    assert_eq!(f.acp_meta()["requestId"], 3);
+}
+
+#[test]
+fn options_pick_the_clients_choice_or_the_first_of_its_kind() {
+    let options = vec![
+        json!({"optionId": "a", "kind": "allow_always"}),
+        json!({"optionId": "o", "kind": "allow_once"}),
+        json!({"optionId": "r", "kind": "reject_once"}),
+    ];
+    assert_eq!(
+        super::prompt::choose_option(&options, true, Some("a")).as_deref(),
+        Some("a")
+    );
+    assert_eq!(
+        super::prompt::choose_option(&options, true, Some("r")).as_deref(),
+        Some("o")
+    );
+    assert_eq!(
+        super::prompt::choose_option(&options, false, None).as_deref(),
+        Some("r")
+    );
+    assert_eq!(
+        super::prompt::choose_option(&options[..2], false, None),
+        None
+    );
+}
+
+#[test]
+fn messages_become_prompts_with_their_attachments() {
+    let message = json!({
+        "text": "look",
+        "origin": {"kind": "user"},
+        "attachments": [
+            {"type": "resource", "label": "notes", "uri": "file:///tmp/notes.md"},
+            {"type": "embeddedResource", "label": "shot", "data": "aGk=", "contentType": "image/png"},
+        ],
+    });
+    let blocks = super::prompt::to_acp_prompt(&message).unwrap();
+    assert_eq!(
+        blocks[1],
+        json!({"type": "resource_link", "uri": "file:///tmp/notes.md", "name": "notes"})
+    );
+    assert_eq!(blocks[2]["type"], "image");
+    assert!(super::prompt::to_acp_prompt(&json!({"text": ""})).is_err());
+}

@@ -604,6 +604,7 @@ impl Core {
         provider: ProviderKind,
         state: SessionState,
         created_at: String,
+        modified_at: String,
         record: Option<SessionRecord>,
     ) -> mpsc::UnboundedReceiver<Job> {
         let (jobs, receiver) = mpsc::unbounded_channel();
@@ -614,7 +615,7 @@ impl Core {
             title: String::new(),
             status: STATUS_IDLE,
             activity: None,
-            modified_at: created_at.clone(),
+            modified_at,
             changes: None,
             origin: None,
             movable: None,
@@ -710,7 +711,9 @@ impl Core {
             chat_uri,
             &created_at,
         );
-        let receiver = self.insert_session(uri, owner, provider, state, created_at, None);
+        let modified_at = created_at.clone();
+        let receiver =
+            self.insert_session(uri, owner, provider, state, created_at, modified_at, None);
         self.enqueue(uri, job);
         Ok(receiver)
     }
@@ -736,18 +739,28 @@ impl Core {
                 .map(|path| dispatchable::file_uri(path))
                 .collect();
             let created_at = record.created_at.to_string();
+            // Restored sessions sort by their last change, not their creation.
+            let modified_at = record.updated_at.to_string();
             let mut state = session_state(
                 record.provider,
                 SessionLifecycle::Ready,
                 dirs,
                 Vec::new(),
                 dispatchable::new_chat_uri(),
-                &created_at,
+                &modified_at,
             );
             state.title = record.title.clone().unwrap_or_default();
             let owner = record.owner.clone();
             let provider = record.provider;
-            let jobs = self.insert_session(&uri, owner, provider, state, created_at, Some(record));
+            let jobs = self.insert_session(
+                &uri,
+                owner,
+                provider,
+                state,
+                created_at,
+                modified_at,
+                Some(record),
+            );
             queues.push((uri, jobs));
         }
         queues
