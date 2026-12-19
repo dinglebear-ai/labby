@@ -308,7 +308,8 @@ fn harness_with_env(env: BTreeMap<String, String>) -> Harness {
     };
     let config = ProviderConfig {
         claude: spec.clone(),
-        codex: spec,
+        codex: spec.clone(),
+        custom: [("mock".to_owned(), spec)].into(),
         initialize_timeout: Duration::from_secs(10),
         shutdown_grace: Duration::from_millis(500),
     };
@@ -686,6 +687,35 @@ async fn codex_gets_a_process_per_account_and_claude_shares_one() {
         .await;
     assert!(matches!(duplicate, Err(AgentHostError::Conflict(_))));
     rt.shutdown().await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_custom_agent_runs_from_its_own_launch_and_reports_health() {
+    let h = harness();
+    let mock = ProviderKind::from_name("mock").unwrap();
+    let started = h
+        .runtime
+        .start(start_request("c1", mock, launch("mock:own-login", &[])))
+        .await
+        .unwrap();
+    assert_eq!(started.provider_session_id, "s-1");
+    assert!(
+        h.runtime
+            .health()
+            .iter()
+            .any(|entry| entry.provider == mock && entry.available())
+    );
+    // A provider the config does not declare cannot start.
+    let unknown = ProviderKind::from_name("nobody").unwrap();
+    let refused = h
+        .runtime
+        .start(start_request("c2", unknown, launch("x", &[])))
+        .await;
+    assert!(
+        matches!(refused, Err(AgentHostError::NotFound(_))),
+        "{refused:?}"
+    );
 }
 
 #[cfg(unix)]

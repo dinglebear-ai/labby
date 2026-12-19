@@ -141,6 +141,8 @@ pub struct ProviderConfig {
     pub claude: LaunchSpec,
     /// `codex-acp` launch.
     pub codex: LaunchSpec,
+    /// Launches of the other ACP agents, by provider name.
+    pub custom: BTreeMap<String, LaunchSpec>,
     /// How long an adapter may take to answer `initialize`.
     pub initialize_timeout: Duration,
     /// How long a stopping adapter gets before its process group is killed.
@@ -152,6 +154,7 @@ impl Default for ProviderConfig {
         Self {
             claude: LaunchSpec::new("claude-agent-acp"),
             codex: LaunchSpec::new("codex-acp"),
+            custom: BTreeMap::new(),
             initialize_timeout: Duration::from_secs(60),
             shutdown_grace: Duration::from_secs(3),
         }
@@ -159,13 +162,25 @@ impl Default for ProviderConfig {
 }
 
 impl ProviderConfig {
-    /// The launch for one provider.
+    /// The launch for one provider, if it is configured.
     #[must_use]
-    pub const fn launch(&self, provider: ProviderKind) -> &LaunchSpec {
+    pub fn launch(&self, provider: ProviderKind) -> Option<&LaunchSpec> {
         match provider {
-            ProviderKind::Claude => &self.claude,
-            ProviderKind::Codex => &self.codex,
+            ProviderKind::Claude => Some(&self.claude),
+            ProviderKind::Codex => Some(&self.codex),
+            ProviderKind::Custom(_) => self.custom.get(provider.as_str()),
         }
+    }
+
+    /// Every configured provider: Claude, Codex, then the custom agents.
+    pub fn providers(&self) -> impl Iterator<Item = ProviderKind> + '_ {
+        [ProviderKind::Claude, ProviderKind::Codex]
+            .into_iter()
+            .chain(
+                self.custom
+                    .keys()
+                    .filter_map(|name| ProviderKind::from_name(name).ok()),
+            )
     }
 }
 
@@ -304,16 +319,16 @@ impl AcpProviderRuntime {
     /// Whether each provider's adapter command can be found.
     #[must_use]
     pub fn health(&self) -> Vec<ProviderHealth> {
-        [ProviderKind::Claude, ProviderKind::Codex]
-            .into_iter()
-            .map(|provider| {
-                let command = self.config.launch(provider).command.clone();
+        self.config
+            .providers()
+            .filter_map(|provider| {
+                let command = self.config.launch(provider)?.command.clone();
                 let resolved = process::find_command(&command);
-                ProviderHealth {
+                Some(ProviderHealth {
                     provider,
                     command,
                     resolved,
-                }
+                })
             })
             .collect()
     }
@@ -438,7 +453,12 @@ impl AcpProviderRuntime {
     }
 
     async fn spawn(&self, key: &ProcessKey) -> Result<Arc<AdapterProcess>> {
-        let spec = self.config.launch(key.provider);
+        let spec = self.config.launch(key.provider).ok_or_else(|| {
+            AgentHostError::NotFound(format!(
+                "provider {} is not configured",
+                key.provider.as_str()
+            ))
+        })?;
         let process = AdapterProcess::spawn(key.provider, spec, &key.env, self.events.clone())?;
         // Stops the adapter if this future is dropped before initialize answers.
         let guard = SpawnGuard {

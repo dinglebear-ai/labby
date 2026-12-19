@@ -202,6 +202,7 @@ pub async fn dispatch(
                         accounts.add_codex(owner, label).await.map_err(tool_error)?;
                     Ok(json!({ "account": account, "login": login }))
                 }
+                ProviderKind::Custom(_) => unreachable!("provider() takes only claude or codex"),
             }
         }
         "agent_host.accounts.remove" => to_json(
@@ -294,14 +295,28 @@ pub async fn installation_host(
         .await
         .map_err(|_| host_unavailable())??;
         let defaults = ProviderConfig::default();
+        let mut agents = labby_agent_host::host::default_agents();
+        let mut custom = std::collections::BTreeMap::new();
+        for (provider, agent) in &preferences.agents {
+            let name = provider.as_str();
+            let label = agent.label.as_deref().unwrap_or(name);
+            let description = agent.description.clone().unwrap_or_else(|| format!("{label} over ACP"));
+            agents.extend(labby_agent_host::host::agent_info(*provider, label, &description));
+            custom.insert(name.to_owned(), labby_agent_host::provider::LaunchSpec {
+                command: agent.command.clone(),
+                args: agent.args.clone(),
+                env: agent.env.clone(),
+            });
+        }
         let config = ProviderConfig {
             claude: preferences.claude.clone().unwrap_or(defaults.claude.clone()),
             codex: preferences.codex.clone().unwrap_or(defaults.codex.clone()),
+            custom,
             ..defaults
         };
         let (events, received) = tokio::sync::mpsc::channel(PROVIDER_EVENT_BUFFER);
         let runtime = Arc::new(AcpProviderRuntime::new(config, events.clone()));
-        let host = Host::new(Limits::default(), store, runtime, accounts, AcpMapper::new(events));
+        let host = Host::with_agents(Limits::default(), agents, store, runtime, accounts, AcpMapper::new(events));
         // Both tasks end when the host is dropped, which is never while Labby runs.
         // Agents get Labby's tools only where Labby signs its own tokens.
         let tokens = oauth.map(mcp_tokens::installation);

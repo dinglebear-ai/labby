@@ -20,7 +20,8 @@ for browsers). The first connection starts the installation's host: its
 session index in `<root>/agent-host/sessions.sqlite3`, the owner's accounts,
 and the adapters `[agent_host]` configures (see
 [Configuration](../runtime/CONFIG.md#supported-sections)). An adapter that
-speaks ACP can stand in for a provider's official one this way. The service
+speaks ACP can stand in for a provider's official one this way, and any other
+ACP agent can join as its own provider under its own name. The service
 is absent from the generated catalogs for now.
 
 ## Linked Labbys

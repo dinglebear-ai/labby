@@ -30,7 +30,7 @@ use ahp_types::actions::StateAction;
 use serde_json::json;
 
 pub use owners::Limits;
-pub use server::{Connection, Connector, Dispatcher, Host, default_agents};
+pub use server::{Connection, Connector, Dispatcher, Host, agent_info, default_agents};
 
 pub(crate) use dispatchable::file_uri;
 

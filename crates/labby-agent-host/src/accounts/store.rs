@@ -199,12 +199,11 @@ fn stored(row: &Row<'_>) -> rusqlite::Result<Result<StoredAccount>> {
     let provider: String = row.get(2)?;
     let created_at: String = row.get(5)?;
     let parsed = (|| {
-        let provider = match provider.as_str() {
-            "claude" => ProviderKind::Claude,
-            "codex" => ProviderKind::Codex,
-            other => {
+        let provider = match ProviderKind::from_name(&provider) {
+            Ok(provider) if provider.has_accounts() => provider,
+            _ => {
                 return Err(AgentHostError::Conflict(format!(
-                    "stored account has unknown provider `{other}`"
+                    "stored account has unknown provider `{provider}`"
                 )));
             }
         };

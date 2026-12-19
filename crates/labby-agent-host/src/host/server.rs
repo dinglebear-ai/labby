@@ -122,28 +122,32 @@ impl<S, P, A, M> Clone for Host<S, P, A, M> {
 #[must_use]
 pub fn default_agents() -> Vec<AgentInfo> {
     [
-        ("claude", "Claude", "Claude Code through claude-agent-acp"),
-        ("codex", "Codex", "Codex through codex-acp"),
+        agent_info(
+            ProviderKind::Claude,
+            "Claude",
+            "Claude Code through claude-agent-acp",
+        ),
+        agent_info(ProviderKind::Codex, "Codex", "Codex through codex-acp"),
     ]
     .into_iter()
-    .filter_map(|(provider, name, description)| {
-        serde_json::from_value(json!({
-            "provider": provider,
-            "displayName": name,
-            "description": description,
-            "models": [],
-        }))
-        .ok()
-    })
+    .flatten()
     .collect()
 }
 
-fn provider_kind(name: &str) -> Option<ProviderKind> {
-    match name {
-        "claude" => Some(ProviderKind::Claude),
-        "codex" => Some(ProviderKind::Codex),
-        _ => None,
-    }
+/// One agent as AHP advertises it, for adding agents beyond the defaults.
+#[must_use]
+pub fn agent_info(
+    provider: ProviderKind,
+    display_name: &str,
+    description: &str,
+) -> Option<AgentInfo> {
+    serde_json::from_value(json!({
+        "provider": provider.as_str(),
+        "displayName": display_name,
+        "description": description,
+        "models": [],
+    }))
+    .ok()
 }
 
 impl<S, P, A, M> Host<S, P, A, M>
@@ -160,8 +164,8 @@ where
         Self::with_agents(limits, default_agents(), store, provider, accounts, mapper)
     }
 
-    /// A host advertising `agents`; each agent's `provider` must be `claude`
-    /// or `codex`.
+    /// A host advertising `agents`; each agent's `provider` must be one the
+    /// provider runtime is configured to start.
     pub fn with_agents(
         limits: Limits,
         agents: Vec<AgentInfo>,
@@ -528,7 +532,7 @@ where
         .or_else(|| agents.first().map(|agent| agent.provider.clone()))
         .unwrap_or_default();
     let agent = agents.iter().find(|agent| agent.provider == name);
-    let (Some(agent), Some(provider)) = (agent, provider_kind(&name)) else {
+    let (Some(agent), Ok(provider)) = (agent, ProviderKind::from_name(&name)) else {
         return Err(rpc_error(
             ahp_codes::PROVIDER_NOT_FOUND,
             format!("unknown provider {name:?}"),
