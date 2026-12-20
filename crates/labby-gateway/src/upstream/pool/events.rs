@@ -477,15 +477,21 @@ impl UpstreamPool {
         let peer = if config.oauth.is_some()
             && let Some(subject) = subject
         {
+            // Listing uses the connection, so it keeps it alive like any other
+            // subject call: otherwise a client that only lists events would
+            // lose this upstream once the idle TTL passed.
             self.subject_connections
-                .read()
+                .write()
                 .await
-                .get(&(config.name.clone(), subject.to_owned()))
+                .get_mut(&(config.name.clone(), subject.to_owned()))
                 .filter(|entry| {
                     entry.last_used.elapsed() < super::helpers::SUBJECT_CONN_IDLE_TTL
                         && !entry.peer.is_transport_closed()
                 })
-                .map(|entry| entry.peer.clone())
+                .map(|entry| {
+                    entry.last_used = std::time::Instant::now();
+                    entry.peer.clone()
+                })
         } else {
             self.connections
                 .read()

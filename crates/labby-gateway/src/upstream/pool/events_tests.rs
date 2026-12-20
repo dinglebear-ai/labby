@@ -417,3 +417,54 @@ async fn a_timed_out_event_poll_returns_and_releases_its_permit() {
     }
     assert_eq!(permits.len(), pool.call_concurrency);
 }
+
+/// Listing events uses an OAuth subject's connection, so it keeps that
+/// connection alive: a client that only lists events must not lose the
+/// upstream once the idle TTL passes.
+#[tokio::test]
+async fn listing_events_keeps_the_subject_connection_alive() {
+    let pool = catalog_pool_with_server(
+        "ci",
+        EventsServer::new(vec![json!({ "events": [event("tick")] })]),
+    )
+    .await;
+    super::super::testsupport::move_connection_to_subject_cache_with_tools(
+        &pool,
+        "ci",
+        "alice",
+        Vec::new(),
+    )
+    .await;
+    let key = ("ci".to_owned(), "alice".to_owned());
+    let nearly_idle = super::super::helpers::SUBJECT_CONN_IDLE_TTL
+        .checked_sub(std::time::Duration::from_secs(1))
+        .expect("the idle TTL is over a second");
+    pool.subject_connections
+        .write()
+        .await
+        .get_mut(&key)
+        .expect("subject connection seeded")
+        .last_used = std::time::Instant::now()
+        .checked_sub(nearly_idle)
+        .expect("the clock is past the idle TTL");
+    let mut config = named_test_upstream_config("ci");
+    config.oauth = Some(labby_runtime::gateway_config::UpstreamOauthConfig {
+        mode: labby_runtime::gateway_config::UpstreamOauthMode::AuthorizationCodePkce,
+        registration: labby_runtime::gateway_config::UpstreamOauthRegistration::Dynamic,
+        scopes: None,
+        credential: Default::default(),
+        additional_endpoint_origins: vec![],
+        prefer_client_metadata_document: None,
+    });
+
+    let listed = pool.list_upstream_events(vec![config], Some("alice")).await;
+
+    assert_eq!(listed.len(), 1, "the subject's connection answers");
+    let idle = pool.subject_connections.read().await[&key]
+        .last_used
+        .elapsed();
+    assert!(
+        idle < std::time::Duration::from_secs(5),
+        "listing refreshed the idle clock: {idle:?}"
+    );
+}
