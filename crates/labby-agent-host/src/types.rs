@@ -353,6 +353,13 @@ pub trait SessionStore: Send + Sync {
 
     /// Remove a session from the index.
     fn delete_session(&self, session_id: &SessionId) -> impl Future<Output = Result<()>> + Send;
+
+    /// The host session, of any owner, that runs the agent session
+    /// `provider_session_id`, if the index holds one.
+    fn find_by_provider_session(
+        &self,
+        provider_session_id: &str,
+    ) -> impl Future<Output = Result<Option<SessionRecord>>> + Send;
 }
 
 /// Chooses the account a session runs under. Implemented by accounts; the

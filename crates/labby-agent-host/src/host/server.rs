@@ -401,6 +401,7 @@ where
             }
             if method == "createSession" {
                 id_is_free(inner, raw).await?;
+                resume_is_free(inner, conn, raw).await?;
             }
             ready_command(inner, conn, method, raw)
         }
@@ -654,6 +655,54 @@ async fn apply_start_config<S, P, A, M>(
         session,
     };
     inner.mapper.client_action(context, uri, &action).await;
+}
+
+/// Refuse to resume an agent session that a host session already runs. The
+/// index holds every owner's sessions, so another owner's is refused as not
+/// found, and the caller's own is to be opened, not copied. An agent session
+/// the index does not hold was started outside the host, and the route's
+/// admin scope already gives the caller that machine's agent sessions.
+async fn resume_is_free<S, P, A, M>(
+    inner: &Arc<Inner<S, P, A, M>>,
+    conn: ConnId,
+    raw: &Value,
+) -> Result<(), RpcError>
+where
+    S: SessionStore + 'static,
+    P: ProviderRuntime + 'static,
+    A: AccountResolver + 'static,
+    M: Mapper<P>,
+{
+    let Some(id) = raw.pointer("/_meta/acp/sessionId").and_then(Value::as_str) else {
+        return Ok(());
+    };
+    let held = inner
+        .store
+        .find_by_provider_session(id)
+        .await
+        .map_err(|error| {
+            rpc_error(
+                rpc_codes::INTERNAL_ERROR,
+                format!("could not read the session index: {}", error.kind()),
+            )
+        })?;
+    let Some(record) = held else {
+        return Ok(());
+    };
+    let caller = inner.dispatcher.lock().owner_of(conn);
+    if caller.as_ref() == Some(&record.owner) {
+        return Err(rpc_error(
+            ahp_codes::CONFLICT,
+            format!(
+                "agent session {id} already runs in {}; open that session instead",
+                dispatchable::session_uri(record.id.as_str())
+            ),
+        ));
+    }
+    Err(rpc_error(
+        ahp_codes::NOT_FOUND,
+        format!("agent session not found: {id}"),
+    ))
 }
 
 /// Refuse a new session whose id the index already holds, whatever its

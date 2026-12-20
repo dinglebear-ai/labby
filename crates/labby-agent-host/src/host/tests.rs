@@ -42,6 +42,15 @@ impl SessionStore for Store {
         self.0.lock().unwrap().remove(id);
         Ok(())
     }
+    async fn find_by_provider_session(&self, id: &str) -> Result<Option<SessionRecord>> {
+        Ok(self
+            .0
+            .lock()
+            .unwrap()
+            .values()
+            .find(|r| r.provider_session_id.as_deref() == Some(id))
+            .cloned())
+    }
 }
 
 #[derive(Default, Clone)]
@@ -796,4 +805,35 @@ async fn create_session_resumes_adds_servers_and_reports_unknown_settings() {
             .await;
         assert_eq!(refused["error"]["code"], -32602, "{refused}");
     }
+}
+
+#[tokio::test]
+async fn a_held_agent_session_is_never_resumed_into_another_host_session() {
+    let (host, _, provider, _) = host(Limits::default());
+    let mut alice = Client::new(&host, "alice");
+    alice.initialize("c1").await;
+    ready_session(&mut alice, "ahp-session:/s1").await;
+    let resume = |channel: &str| {
+        json!({
+            "channel": channel,
+            "provider": "claude",
+            "workingDirectories": ["file:///tmp/work"],
+            "_meta": {"acp": {"sessionId": "acp-s1"}},
+        })
+    };
+
+    // Another owner cannot load it, and is not told it exists.
+    let mut bob = Client::new(&host, "bob");
+    bob.initialize("c2").await;
+    let refused = bob.call("createSession", resume("ahp-session:/b1")).await;
+    assert_eq!(refused["error"]["code"], -32008, "{refused}");
+    // Its owner is pointed at the session that runs it.
+    let mine = alice.call("createSession", resume("ahp-session:/s9")).await;
+    assert_eq!(mine["error"]["code"], -32011, "{mine}");
+    assert!(
+        mine["error"]["message"]
+            .as_str()
+            .is_some_and(|m| m.contains("ahp-session:/s1"))
+    );
+    assert_eq!(provider.calls(), vec!["start s1 /tmp/work None default"]);
 }
