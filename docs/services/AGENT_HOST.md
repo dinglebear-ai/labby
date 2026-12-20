@@ -218,8 +218,8 @@ yet, so `session/configChanged` is refused until the host offers one.
 
 ## Contract
 
-- **Nothing the agent sends is dropped.** Any ACP notification, `_meta` field
-  or extension method without a typed AHP mapping goes to clients verbatim as
+- **Nothing is dropped from what the agent sends.** Any ACP notification,
+  `_meta` field or extension method without a typed AHP mapping goes to clients verbatim as
   `session/metaChanged` under `_meta.acp`. Provider events travel on a bounded
   channel that applies backpressure rather than discarding. Adapter stderr and
   other non-protocol lines are redacted and cut to 2,048 characters. Lines no
@@ -237,9 +237,9 @@ yet, so `session/configChanged` is refused until the host offers one.
   clients and wait for an answer. Full-access modes are something a client
   asks for.
 - **Admin only.** An agent session is a shell on a real machine. The route
-  requires Labby authentication with `lab:admin`, and it is never reachable
-  through Code Mode or an agent session's own MCP token, so agents cannot
-  start agents through Labby.
+  requires Labby authentication with `lab:admin`, and it is never
+  reachable through Code Mode or an agent session's own MCP token, so agents
+  cannot start agents through Labby.
 - **Owner-scoped protocol access, not a sandbox.** Sessions and accounts
   belong to one principal, and every AHP read and action checks the owner,
   not only listing. The agents themselves share one trust domain: every
