@@ -1332,7 +1332,7 @@
   },
   {
     "method": "GET",
-    "path": "/v1/agent-host/peers/{upstream}",
+    "path": "/v1/agent-host/peers/{name}",
     "aliases": [],
     "surface": "api",
     "handler_group": "agent_host",

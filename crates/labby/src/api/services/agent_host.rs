@@ -68,7 +68,7 @@ pub(crate) fn descriptors() -> Vec<RouteDescriptor> {
             .side_effects("adds, removes or checks the caller's Claude and Codex accounts"),
         RouteDescriptor::new(
             "GET",
-            "/peers/{upstream}",
+            "/peers/{name}",
             "agent_host_peer_socket",
             "agent_host",
             RouteAuth::V1,

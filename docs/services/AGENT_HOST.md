@@ -25,7 +25,7 @@ is absent from the generated catalogs for now.
 
 ## Linked Labbys
 
-Labbys link to each other as ordinary MCP upstreams. `GET /v1/agent-host/peers/{upstream}`
+Labbys link to each other as ordinary MCP upstreams. `GET /v1/agent-host/peers/{name}`
 (a WebSocket, `lab:admin`) reaches a linked Labby's agent host through this one: Labby
 opens that Labby's `/v1/agent-host` with the link's own bearer token and copies text
 frames both ways, unchanged. The peer checks its own scopes, owners and limits, so the

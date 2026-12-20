@@ -1,4 +1,4 @@
-//! `/v1/agent-host/peers/{upstream}`: a linked Labby's agent host, relayed.
+//! `/v1/agent-host/peers/{name}`: a linked Labby's agent host, relayed.
 //!
 //! Labbys link to each other as ordinary MCP upstreams. An AHP client of
 //! this Labby (VML, Phoenix) reaches another machine's agent host here
