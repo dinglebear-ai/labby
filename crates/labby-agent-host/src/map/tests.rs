@@ -1287,6 +1287,54 @@ async fn an_option_the_agent_adds_later_joins_the_session_config() {
 }
 
 #[tokio::test]
+async fn an_option_a_set_answer_adds_can_be_set_and_an_empty_list_clears_the_config() {
+    let mut f = Fixture::started_with(json!({
+        "sessionId": "acp-s1",
+        "configOptions": [{"id": "fast", "name": "Fast", "type": "boolean", "currentValue": false}],
+    }))
+    .await;
+    f.adapter.answer(
+        "session/set_config_option",
+        json!({"configOptions": [
+            {"id": "fast", "name": "Fast", "type": "boolean", "currentValue": true},
+            {"id": "effort", "name": "Effort", "type": "select", "currentValue": "low",
+             "options": [{"value": "low", "name": "Low"}, {"value": "high", "name": "High"}]},
+        ]}),
+    );
+    f.dispatch_on(
+        "ahp-session:/s1",
+        json!({"type": "session/configChanged", "config": {"fast": true}}),
+    )
+    .await;
+    let config = |f: &Fixture| {
+        f.host
+            .dispatcher()
+            .session_state("ahp-session:/s1")
+            .unwrap()
+            .config
+            .unwrap()
+    };
+    f.eventually(|f| config(f).schema.properties.contains_key("effort"))
+        .await;
+    f.dispatch_on(
+        "ahp-session:/s1",
+        json!({"type": "session/configChanged", "config": {"effort": "high"}}),
+    )
+    .await;
+    f.eventually(|f| f.adapter.calls("session/set_config_option").len() == 2)
+        .await;
+    assert_eq!(
+        f.adapter.calls("session/set_config_option")[1]["configId"],
+        "effort"
+    );
+
+    // The agent drops every option: the session has no settings left.
+    f.update(json!({"sessionUpdate": "config_option_update", "configOptions": []}))
+        .await;
+    assert!(config(&f).schema.properties.is_empty());
+}
+
+#[tokio::test]
 async fn plan_updates_and_compactions_show_in_the_turn() {
     let mut f = Fixture::new().await;
     f.adapter

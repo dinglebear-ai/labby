@@ -557,7 +557,7 @@ impl AcpMapper {
         }
         if let Some(values) = config::update_values(update) {
             if text(update, "sessionUpdate") == Some("config_option_update") {
-                refresh_config_options(dispatcher, session, update);
+                refresh_config_options(dispatcher, session, update, &[]);
             }
             self.config_confirmed(dispatcher, session, values);
             // The update's other fields (new choices, names) still reach clients.
@@ -647,11 +647,13 @@ impl AcpMapper {
                     // set_config_option answers with every option's value, and
                     // those of keys still to be sent are older than the
                     // client's change, so they wait for their own answer.
+                    let later = &keys[index + 1..];
+                    refresh_config_options(dispatcher, session, &answer, later);
                     let mut confirmed = config::values(&answer);
                     confirmed
                         .entry(key.clone())
                         .or_insert_with(|| value.clone());
-                    for later in &keys[index + 1..] {
+                    for later in later {
                         confirmed.remove(*later);
                     }
                     self.config_confirmed(dispatcher, session, confirmed);
@@ -1008,7 +1010,15 @@ fn as_drafts(answers: &Map<String, Value>) -> Map<String, Value> {
 /// A `config_option_update` lists every option the agent has now: it becomes
 /// the agent's result under `_meta.acpSession`, which later changes are sent
 /// by, and the session config schema, so new options and choices can be set.
-fn refresh_config_options(dispatcher: &Dispatcher, session: &SessionId, update: &Value) {
+/// A `session/set_config_option` answer lists them too. `pending` names keys a
+/// client changed that the agent has not answered yet: they keep the value the
+/// state has.
+fn refresh_config_options(
+    dispatcher: &Dispatcher,
+    session: &SessionId,
+    update: &Value,
+    pending: &[&String],
+) {
     let Some(options) = update
         .get("configOptions")
         .filter(|options| options.is_array())
@@ -1027,12 +1037,21 @@ fn refresh_config_options(dispatcher: &Dispatcher, session: &SessionId, update: 
     if let Some(fields) = result.as_object_mut() {
         fields.insert("configOptions".to_owned(), options.clone());
     }
-    if let Some(mut config) = config::session_config(&result) {
-        // The stored result holds the starting mode; a value the update does
-        // not list (the mode, once changed) stays as last confirmed.
+    // With no options and no modes left, the session has no settings.
+    let config = config::session_config(&result).or_else(|| {
+        serde_json::from_value(
+            json!({"schema": {"type": "object", "properties": {}}, "values": {}}),
+        )
+        .ok()
+    });
+    // The stored result holds the starting mode; a value the update does not
+    // list (the mode, once changed) stays as last confirmed, and so does one
+    // still waiting on the agent.
+    if let Some(mut config) = config {
         let listed = config::values(update);
         for (key, value) in current {
-            if config.schema.properties.contains_key(&key) && !listed.contains_key(&key) {
+            let keep = !listed.contains_key(&key) || pending.contains(&&key);
+            if keep && config.schema.properties.contains_key(&key) {
                 config.values.insert(key, value);
             }
         }
