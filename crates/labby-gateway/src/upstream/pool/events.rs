@@ -77,6 +77,9 @@ pub enum UpstreamEventError {
     /// The downstream caller cancelled; the upstream was told to stop.
     #[error("downstream request cancelled")]
     Cancelled,
+    /// The upstream's result exceeded Labby's response-size cap.
+    #[error("upstream event result exceeded the response size limit")]
+    ResponseTooLarge,
 }
 
 /// One upstream's advertised events, still under the upstream's own names.
@@ -159,8 +162,12 @@ impl UpstreamPool {
         );
     }
 
-    /// List the events of every given upstream that declares the extension.
-    /// Upstreams that fail or time out are left out; the result is sorted by
+    /// List the events of every given upstream whose live connection declared
+    /// the extension. Listing never connects an upstream: one that is not
+    /// connected yet (or, for OAuth, has no connection for SUBJECT) is left
+    /// out, like extension declarations. One request timeout and one
+    /// `max_response_bytes` budget cover the whole fan-out; upstreams that
+    /// fail, time out or overrun it are left out. The result is sorted by
     /// upstream name so it does not depend on which answered first.
     pub async fn list_upstream_events(
         &self,
@@ -168,13 +175,25 @@ impl UpstreamPool {
         subject: Option<&str>,
     ) -> Vec<UpstreamEvents> {
         let concurrency = super::helpers::upstream_discovery_concurrency(None);
+        let deadline = tokio::time::Instant::now() + self.request_timeout;
+        let budget = super::catalog_pagination::SharedCatalogBudget::new(
+            usize::MAX,
+            super::helpers::max_response_bytes(),
+        );
+        let budget = &budget;
         let mut listed: Vec<UpstreamEvents> = futures::stream::iter(configs)
             .map(|config| async move {
                 let subject = config.oauth.as_ref().and(subject);
                 if config.oauth.is_some() && subject.is_none() {
                     return None;
                 }
-                match self.list_one_upstream(&config, subject).await {
+                let listed = tokio::time::timeout_at(
+                    deadline,
+                    self.list_one_upstream(&config, subject, budget),
+                )
+                .await
+                .unwrap_or(Err(UpstreamEventError::Timeout));
+                match listed {
                     Ok(events) if !events.is_empty() => Some(UpstreamEvents {
                         upstream: config.name,
                         events,
@@ -192,14 +211,16 @@ impl UpstreamPool {
                         );
                         None
                     }
+                    // Not connected, or no Events: nothing to report.
+                    Err(UpstreamEventError::Unavailable) => None,
                     Err(error) => {
-                        tracing::debug!(
+                        tracing::warn!(
                             surface = "dispatch",
                             service = "upstream.pool",
                             action = "events.list",
                             upstream = %config.name,
                             error = %error,
-                            "upstream events/list skipped"
+                            "upstream events/list failed; its events are left out"
                         );
                         None
                     }
@@ -217,12 +238,11 @@ impl UpstreamPool {
         &self,
         config: &UpstreamConfig,
         subject: Option<&str>,
+        budget: &super::catalog_pagination::SharedCatalogBudget,
     ) -> Result<Vec<Value>, UpstreamEventError> {
-        // One discovery deadline covers connecting and every page.
-        let deadline = tokio::time::Instant::now() + self.request_timeout;
-        let peer = tokio::time::timeout_at(deadline, self.event_peer(config, subject))
-            .await
-            .map_err(|_| UpstreamEventError::Timeout)??;
+        // One request timeout covers every page.
+        let start = std::time::Instant::now();
+        let peer = self.connected_event_peer(config, subject).await?;
         let mut events = Vec::new();
         let mut cursor: Option<String> = None;
         let mut seen_cursors = std::collections::HashSet::new();
@@ -239,16 +259,20 @@ impl UpstreamPool {
                     params,
                     None,
                     None,
-                    deadline,
+                    start,
+                    subject,
                 )
                 .await?;
             if let Some(items) = page.get("events").and_then(Value::as_array) {
-                events.extend(
-                    items
-                        .iter()
-                        .filter(|event| event.get("name").and_then(Value::as_str).is_some())
-                        .cloned(),
-                );
+                for event in items
+                    .iter()
+                    .filter(|event| event.get("name").and_then(Value::as_str).is_some())
+                {
+                    budget
+                        .reserve(super::catalog_pagination::serialized_len(event))
+                        .map_err(|_| UpstreamEventError::ListTooLarge)?;
+                    events.push(event.clone());
+                }
             }
             if events.len() > MAX_LISTED_EVENTS {
                 return Err(UpstreamEventError::ListTooLarge);
@@ -281,10 +305,20 @@ impl UpstreamPool {
         meta: Option<RequestMetaObject>,
         cancel: Option<&CancellationToken>,
     ) -> Result<Value, UpstreamEventError> {
-        let deadline = tokio::time::Instant::now() + self.request_timeout;
+        let start = std::time::Instant::now();
         let peer = self.event_peer(config, subject).await?;
-        self.permitted_call(&config.name, &peer, method, params, meta, cancel, deadline)
-            .await
+        let subject = config.oauth.as_ref().and(subject);
+        self.permitted_call(
+            &config.name,
+            &peer,
+            method,
+            params,
+            meta,
+            cancel,
+            start,
+            subject,
+        )
+        .await
     }
 
     /// Relay one upstream `events/stream` until it ends, the caller cancels, or
@@ -357,7 +391,7 @@ impl UpstreamPool {
             tokio::select! {
                 biased;
                 () = cancel.cancelled() => {
-                    drop(handle.cancel(Some("downstream stream cancelled".to_owned())).await);
+                    cancel_upstream(handle, "downstream stream cancelled").await;
                     break Ok(None);
                 }
                 event = events.recv() => match event {
@@ -371,11 +405,11 @@ impl UpstreamPool {
                         };
                         match forwarded {
                             None => {
-                                drop(handle.cancel(Some("downstream stream cancelled".to_owned())).await);
+                                cancel_upstream(handle, "downstream stream cancelled").await;
                                 break Ok(None);
                             }
                             Some(false) => {
-                                drop(handle.cancel(Some("downstream client went away".to_owned())).await);
+                                cancel_upstream(handle, "downstream client went away").await;
                                 break Err(UpstreamEventError::ClientGone);
                             }
                             Some(true) => {}
@@ -383,11 +417,11 @@ impl UpstreamPool {
                     }
                     Ok(_) => {}
                     Err(broadcast::error::RecvError::Lagged(_)) => {
-                        drop(handle.cancel(Some("event relay fell behind".to_owned())).await);
+                        cancel_upstream(handle, "event relay fell behind").await;
                         break Err(UpstreamEventError::Lagged);
                     }
                     Err(broadcast::error::RecvError::Closed) => {
-                        drop(handle.cancel(Some("event relay closed".to_owned())).await);
+                        cancel_upstream(handle, "event relay closed").await;
                         break Err(UpstreamEventError::Transport);
                     }
                 },
@@ -429,6 +463,46 @@ impl UpstreamPool {
         outcome
     }
 
+    /// The live identity-scoped peer `event_peer` would use, without
+    /// connecting: the caller's own subject connection for an OAuth upstream,
+    /// the shared pooled connection otherwise.
+    async fn connected_event_peer(
+        &self,
+        config: &UpstreamConfig,
+        subject: Option<&str>,
+    ) -> Result<Peer<RoleClient>, UpstreamEventError> {
+        if !config.enabled {
+            return Err(UpstreamEventError::Unavailable);
+        }
+        let peer = if config.oauth.is_some()
+            && let Some(subject) = subject
+        {
+            // Listing uses the connection, so it keeps it alive like any other
+            // subject call: otherwise a client that only lists events would
+            // lose this upstream once the idle TTL passed.
+            self.subject_connections
+                .write()
+                .await
+                .get_mut(&(config.name.clone(), subject.to_owned()))
+                .filter(|entry| {
+                    entry.last_used.elapsed() < super::helpers::SUBJECT_CONN_IDLE_TTL
+                        && !entry.peer.is_transport_closed()
+                })
+                .map(|entry| {
+                    entry.last_used = std::time::Instant::now();
+                    entry.peer.clone()
+                })
+        } else {
+            self.connections
+                .read()
+                .await
+                .get(&config.name)
+                .map(|connection| connection.peer.clone())
+        };
+        peer.filter(peer_declares_events)
+            .ok_or(UpstreamEventError::Unavailable)
+    }
+
     /// The identity-scoped peer for an event call, mirroring Skills.
     async fn event_peer(
         &self,
@@ -460,6 +534,12 @@ impl UpstreamPool {
         }
     }
 
+    /// One request/response event call through the shared capability-call
+    /// skeleton: the upstream's bulkhead, one request timeout from START,
+    /// the response-size cap, 429 holds, breaker health and usage records.
+    /// Dropping the RPC (caller cancelled, deadline) tells the upstream to
+    /// stop, with the same bounded delivery as pooled tool calls.
+    #[allow(clippy::too_many_arguments)]
     async fn permitted_call(
         &self,
         upstream: &str,
@@ -468,58 +548,71 @@ impl UpstreamPool {
         params: Value,
         meta: Option<RequestMetaObject>,
         cancel: Option<&CancellationToken>,
-        deadline: tokio::time::Instant,
+        start: std::time::Instant,
+        subject: Option<&str>,
     ) -> Result<Value, UpstreamEventError> {
-        let never = CancellationToken::new();
-        let cancel = cancel.unwrap_or(&never);
-        // A queued call is dropped, never dispatched, once its caller cancels.
-        let _permit = tokio::select! {
-            biased;
-            () = cancel.cancelled() => return Err(UpstreamEventError::Cancelled),
-            permit = tokio::time::timeout_at(deadline, self.acquire_upstream_call_permit(upstream)) => permit
-                .map_err(|_| UpstreamEventError::Busy)?
-                .map_err(|_| UpstreamEventError::Busy)?,
-        };
-        if cancel.is_cancelled() {
-            return Err(UpstreamEventError::Cancelled);
-        }
+        let event =
+            super::logging::UpstreamRequestLog::extension(upstream, method, subject.is_some());
+        super::logging::log_upstream_request_start(event);
         let request = ClientRequest::CustomRequest(CustomRequest::new(method, Some(params)));
         let options = match meta {
             Some(meta) => PeerRequestOptions::no_options().with_meta(meta),
             None => PeerRequestOptions::no_options(),
         };
-        let mut handle = peer
-            .send_cancellable_request(request, options)
-            .await
-            .map_err(service_error)?;
-        // Dropping this future tells the upstream to stop, with the same
-        // bounded delivery as pooled tool calls.
-        let mut guard =
-            CancelUpstreamOnDrop::armed(handle.peer.clone(), upstream, handle.id.clone());
-        let response = tokio::select! {
-            biased;
-            () = cancel.cancelled() => None,
-            response = tokio::time::timeout_at(deadline, &mut handle.rx) => Some(response),
+        let rpc = async {
+            let handle = peer.send_cancellable_request(request, options).await?;
+            let mut guard =
+                CancelUpstreamOnDrop::armed(handle.peer.clone(), upstream, handle.id.clone());
+            let response = handle.await_response().await;
+            guard.disarm();
+            response
         };
-        guard.disarm();
-        match response {
-            None => {
-                drop(
-                    handle
-                        .cancel(Some("downstream request cancelled".to_owned()))
-                        .await,
-                );
-                Err(UpstreamEventError::Cancelled)
-            }
-            Some(Ok(Ok(Ok(result)))) => decode(result),
-            Some(Ok(Ok(Err(error)))) => Err(service_error(error)),
-            Some(Ok(Err(_))) => Err(UpstreamEventError::Transport),
-            Some(Err(_)) => {
-                drop(handle.cancel(Some("request timed out".to_owned())).await);
-                Err(UpstreamEventError::Timeout)
-            }
-        }
+        super::capability_call::timed_capability_call_with_timeout(
+            self,
+            self.request_timeout,
+            upstream,
+            UpstreamCapability::Tools,
+            event,
+            start,
+            rpc,
+            super::catalog_pagination::serialized_len,
+            subject,
+            |error| format!("upstream `{method}` failed: {error}"),
+            format!(
+                "upstream `{method}` timed out after {}ms",
+                self.request_timeout.as_millis()
+            ),
+            cancel,
+        )
+        .await
+        .map_err(capability_error)
+        .and_then(decode)
     }
+}
+
+/// The event-call reading of a capability-call failure.
+fn capability_error(error: super::CapabilityCallError) -> UpstreamEventError {
+    use super::CapabilityCallError as E;
+    match error {
+        E::Mcp { data, .. } => UpstreamEventError::Upstream(*data),
+        E::Timeout { .. } => UpstreamEventError::Timeout,
+        E::QueueSaturated { .. } => UpstreamEventError::Busy,
+        E::ResponseTooLarge { .. } => UpstreamEventError::ResponseTooLarge,
+        E::Cancelled { .. } => UpstreamEventError::Cancelled,
+        _ => UpstreamEventError::Transport,
+    }
+}
+
+/// Tell the upstream to stop HANDLE's request. Delivery waits for a transport
+/// flush, so it is bounded like every other cancellation.
+async fn cancel_upstream(handle: rmcp::service::RequestHandle<RoleClient>, reason: &str) {
+    drop(
+        tokio::time::timeout(
+            super::relay_cancellation::CANCELLATION_DELIVERY_TIMEOUT,
+            handle.cancel(Some(reason.to_owned())),
+        )
+        .await,
+    );
 }
 
 fn decode(result: ServerResult) -> Result<Value, UpstreamEventError> {

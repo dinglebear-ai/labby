@@ -30,8 +30,10 @@ const TERMINATED: &str = "notifications/events/terminated";
 const UNSUPPORTED: i32 = -32026;
 const INTERNAL_ERROR: i32 = -32603;
 /// Notifications reach the client handler on their own task, so a final
-/// result can overtake the last few. Wait this long for stragglers.
-const DRAIN_WINDOW: Duration = Duration::from_millis(50);
+/// result can overtake the last few, including the `terminated` the daemon
+/// sends before it ends a stream. After the result, forward until this
+/// stream's `terminated` has passed, waiting at most this long for it.
+const DRAIN_WINDOW: Duration = Duration::from_secs(1);
 
 /// Whether a daemon-to-bridge notification belongs to an event stream.
 pub(super) fn is_event_notification(notification: &CustomNotification) -> bool {
@@ -106,6 +108,7 @@ impl BridgeServerHandler {
             upstream: &upstream,
             downstream: &downstream,
         };
+        let mut terminated = false;
 
         loop {
             tokio::select! {
@@ -117,6 +120,7 @@ impl BridgeServerHandler {
                 }
                 event = events.recv() => match event {
                     Ok(notification) => {
+                        terminated |= relay.ends_stream(&notification);
                         // Delivery can block on a backpressured client;
                         // cancellation must still end the stream.
                         let forwarded = tokio::select! {
@@ -161,9 +165,10 @@ impl BridgeServerHandler {
                         .map_err(|_| bridge_error(ACTION, rmcp::service::ServiceError::TransportClosed))?
                         .map_err(|error| bridge_error(ACTION, error));
                     // One absolute window, so a busy bus cannot keep a
-                    // finished stream open; cancellation still ends it.
+                    // finished stream open; cancellation still ends it. An
+                    // error answer opened no stream, so it has nothing to drain.
                     let drain_until = tokio::time::Instant::now() + DRAIN_WINDOW;
-                    loop {
+                    while !terminated && response.is_ok() {
                         let notification = tokio::select! {
                             biased;
                             () = context.ct.cancelled() => break,
@@ -172,6 +177,7 @@ impl BridgeServerHandler {
                                 _ => break,
                             },
                         };
+                        terminated = relay.ends_stream(&notification);
                         let forwarded = tokio::select! {
                             biased;
                             () = context.ct.cancelled() => false,
@@ -197,6 +203,12 @@ struct Relay<'a> {
 }
 
 impl Relay<'_> {
+    /// Whether `notification` is this stream's `terminated`.
+    fn ends_stream(&self, notification: &CustomNotification) -> bool {
+        notification.method == TERMINATED
+            && notification.get_meta().subscription_id().as_ref() == Some(self.upstream)
+    }
+
     /// Forward one notification if it belongs to this stream. Returns false
     /// only when the downstream client can no longer be reached.
     async fn forward(&self, mut notification: CustomNotification) -> bool {

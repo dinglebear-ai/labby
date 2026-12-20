@@ -17,13 +17,11 @@ use super::super::{
 };
 use super::replay::{ReplayBatch, ReplayRequest, read};
 use super::types::EventError;
-use super::{AgentEvents, EventAuthorizer, require_current};
+use super::{AgentEvents, EventAuthorizer, recheck_authority};
 
 const MAX_STREAMS: usize = 256;
 const MAX_STREAMS_PER_RECIPIENT: usize = 8;
 const NEXT_POLL_MS: u64 = 10_000;
-/// Consecutive failed authority checks before a stream gives up.
-const MAX_AUTHORITY_MISSES: u32 = 3;
 
 pub(crate) const ACTIVE: &str = "notifications/events/active";
 pub(crate) const EVENT: &str = "notifications/events/event";
@@ -170,7 +168,7 @@ impl AgentEvents {
         cancel: CancellationToken,
     ) -> Result<StreamEnd, EventError> {
         let _slot = self.streams.acquire(owner)?;
-        let signal = self.store.publish_signal();
+        let signal = self.store.inbox_signal(&inbox);
         let mut notified = Box::pin(Arc::clone(&signal).notified_owned());
         notified.as_mut().enable();
         let first = self.read_batch(inbox.clone(), request.clone()).await?;
@@ -220,17 +218,10 @@ impl AgentEvents {
                 biased;
                 () = cancel.cancelled() => return Ok(StreamEnd::Cancelled),
                 _ = heartbeat.tick() => {
-                    match require_current(check.as_ref()).await {
-                        Ok(()) => authority_misses = 0,
-                        Err(NoticeError::Identity) => {
-                            return self.terminate(sink, NoticeError::Identity.into()).await;
-                        }
-                        Err(error) => {
-                            authority_misses += 1;
-                            if authority_misses >= MAX_AUTHORITY_MISSES {
-                                return self.terminate(sink, error.into()).await;
-                            }
-                        }
+                    if let Some(error) =
+                        recheck_authority(check.as_ref(), &mut authority_misses).await
+                    {
+                        return self.terminate(sink, error.into()).await;
                     }
                     // A heartbeat also sweeps for anything a wakeup missed,
                     // so its cursor never skips an undelivered event.

@@ -235,6 +235,28 @@ async fn fulfil_input_requests(
     action: &str,
     required: &InputRequiredResult,
 ) -> Result<InputResponses, ErrorData> {
+    // A files upload request asks the client to send bytes out of band, which
+    // only an MRTR client can do: nothing on a legacy session can answer it,
+    // so retrying would only resend the call without the files.
+    #[cfg(feature = "gateway")]
+    if required
+        .meta
+        .as_ref()
+        .and_then(|meta| meta.0.get(crate::mcp::files_extension::FILES_EXTENSION_ID))
+        .is_some_and(|files| files.get("uploads").is_some())
+    {
+        return Err(error(
+            ErrorCode::MISSING_REQUIRED_CLIENT_CAPABILITY,
+            "input_required_unsupported",
+            format!(
+                "`{action}` needs the client to upload files, which a session that negotiated with initialize cannot do. The tool did not run. Use a client that speaks MCP 2026-07-28."
+            ),
+            Some(json!({
+                "required_capability": crate::mcp::files_extension::FILES_EXTENSION_ID,
+            })),
+            action,
+        ));
+    }
     let capabilities = declared_input_capabilities(context).unwrap_or_default();
     let mut responses = InputResponses::new();
     let Some(requests) = required.input_requests.as_ref() else {

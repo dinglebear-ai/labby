@@ -36,6 +36,31 @@ pub(crate) async fn require_current(
     }
 }
 
+/// Consecutive inconclusive authority checks before a long-lived stream ends.
+pub(super) const MAX_AUTHORITY_MISSES: u32 = 3;
+
+/// One periodic authority re-check for a long-lived stream, local or proxied.
+/// `Some(error)` means the stream must end: at once for a revoked caller, and
+/// after [`MAX_AUTHORITY_MISSES`] inconclusive checks in a row otherwise. A
+/// current check resets `misses`.
+pub(crate) async fn recheck_authority(
+    check: &dyn EventAuthorizer,
+    misses: &mut u32,
+) -> Option<crate::dispatch::codemode_notices::NoticeError> {
+    use crate::dispatch::codemode_notices::NoticeError;
+    match require_current(check).await {
+        Ok(()) => {
+            *misses = 0;
+            None
+        }
+        Err(NoticeError::Identity) => Some(NoticeError::Identity),
+        Err(error) => {
+            *misses += 1;
+            (*misses >= MAX_AUTHORITY_MISSES).then_some(error)
+        }
+    }
+}
+
 impl EventAuthorizer for EventAuthority {
     fn check(&self) -> BoxFuture<'_, EventAuthorityDecision> {
         use EventAuthorityDecision::{Current, RefreshRequired, Revoked};

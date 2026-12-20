@@ -709,13 +709,11 @@ fn client_acp(
     ))
 }
 
-/// Apply a client's starting config once the agent's session is ready: each
-/// value becomes a server `session/configChanged` and goes to the agent the
-/// way a client's change does. A key the session config does not have
-/// reaches clients under `_meta.acp`, never silently dropped.
-async fn apply_start_config<S, P, A, M>(
+/// Report a client's starting config back once the agent's session is ready:
+/// the host offers no session-config schema yet, so no key can be applied,
+/// and each reaches clients under `_meta.acp`, never silently dropped.
+fn report_start_config<S, P, A, M>(
     inner: &Arc<Inner<S, P, A, M>>,
-    uri: &str,
     session: &SessionId,
     config: serde_json::Map<String, Value>,
 ) where
@@ -724,43 +722,13 @@ async fn apply_start_config<S, P, A, M>(
     A: AccountResolver + 'static,
     M: Mapper<P>,
 {
-    let current = inner
-        .dispatcher
-        .lock()
-        .session_state(uri)
-        .and_then(|state| state.config)
-        .and_then(|config| serde_json::to_value(config).ok())
-        .unwrap_or(Value::Null);
-    let mut change = serde_json::Map::new();
-    for (key, value) in config {
-        if current
-            .pointer(&format!("/schema/properties/{key}"))
-            .is_none()
-        {
-            crate::map::pass_through(
-                &inner.dispatcher,
-                session,
-                json!({"method": "createSession", "configId": key, "error": "the agent has no such setting"}),
-            );
-        } else if current.pointer(&format!("/values/{key}")) != Some(&value) {
-            change.insert(key, value);
-        }
+    for key in config.keys() {
+        crate::map::pass_through(
+            &inner.dispatcher,
+            session,
+            json!({"method": "createSession", "configId": key, "error": "the agent has no such setting"}),
+        );
     }
-    if change.is_empty() {
-        return;
-    }
-    let Ok(action) = serde_json::from_value::<StateAction>(
-        json!({"type": "session/configChanged", "config": change}),
-    ) else {
-        return;
-    };
-    drop(inner.dispatcher.lock().dispatch_server(uri, action.clone()));
-    let context = MapContext {
-        provider: &inner.provider,
-        dispatcher: &inner.dispatcher,
-        session,
-    };
-    inner.mapper.client_action(context, uri, &action).await;
 }
 
 /// How long a resume waits for a session disposed just before it to go.
@@ -1021,8 +989,8 @@ async fn run_session<S, P, A, M>(
                 let outcome = attach(&inner, &uri, account, resume).await;
                 let ready = outcome.is_ok();
                 inner.dispatcher.lock().finish_create(&uri, outcome);
-                if ready && !config.is_empty() {
-                    apply_start_config(&inner, &uri, &session, config).await;
+                if ready {
+                    report_start_config(&inner, &session, config);
                 }
             }
             Job::Dispose { attached } => {

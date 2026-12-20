@@ -192,35 +192,41 @@ impl UpstreamPool {
         progress_token: Option<ProgressToken>,
         downstream_cancel: &CancellationToken,
     ) -> Result<BridgedOutcome, CapabilityCallError> {
-        let Some(mut entry) = self.relay_inputs.take(token) else {
-            return Err(unknown_state_error());
-        };
-        if entry.park.binding != *binding {
-            self.relay_inputs.put(token.to_string(), entry);
-            return Err(unknown_state_error());
-        }
         let responses = responses.unwrap_or_default();
-        let mut problems = Vec::new();
-        for ask in &entry.outstanding {
-            match responses.get(&ask.key) {
-                None => problems.push(format!("`{}` has no inputResponses entry", ask.key)),
-                Some(value) => {
-                    if let Err(error) = validate_answer(&ask.request, value) {
-                        problems.push(format!("`{}`: {error}", ask.key));
+        // Checked in place: a refused retry leaves the entry parked, where
+        // its expiry can still find it.
+        let checked = self.relay_inputs.take_if(token, |entry| {
+            if entry.park.binding != *binding {
+                return Err(unknown_state_error());
+            }
+            let mut problems = Vec::new();
+            for ask in &entry.outstanding {
+                match responses.get(&ask.key) {
+                    None => problems.push(format!("`{}` has no inputResponses entry", ask.key)),
+                    Some(value) => {
+                        if let Err(error) = validate_answer(&ask.request, value) {
+                            problems.push(format!("`{}`: {error}", ask.key));
+                        }
                     }
                 }
             }
-        }
-        if !problems.is_empty() {
-            self.relay_inputs.put(token.to_string(), entry);
-            return Err(relay_input_error(
-                format!(
-                    "inputResponses do not answer the pending requests: {}",
-                    problems.join("; ")
-                ),
-                "relay_input_responses_invalid",
-            ));
-        }
+            if problems.is_empty() {
+                Ok(())
+            } else {
+                Err(relay_input_error(
+                    format!(
+                        "inputResponses do not answer the pending requests: {}",
+                        problems.join("; ")
+                    ),
+                    "relay_input_responses_invalid",
+                ))
+            }
+        });
+        let mut entry = match checked {
+            None => return Err(unknown_state_error()),
+            Some(Err(error)) => return Err(error),
+            Some(Ok(entry)) => entry,
+        };
         if let Some(handler) = &entry.park.handler {
             handler
                 .retarget_downstream(downstream, downstream_request_id, progress_token)
@@ -243,13 +249,11 @@ impl UpstreamPool {
         token: &str,
         binding: &RelayInputBinding,
     ) {
-        let Some(entry) = self.relay_inputs.take(token) else {
+        let Some(Ok(entry)) = self.relay_inputs.take_if(token, |entry| {
+            (entry.park.binding == *binding).then_some(()).ok_or(())
+        }) else {
             return;
         };
-        if entry.park.binding != *binding {
-            self.relay_inputs.put(token.to_string(), entry);
-            return;
-        }
         self.abandon_bridged_call(entry.call, entry.park).await;
     }
 

@@ -323,13 +323,13 @@ impl UpstreamPool {
     pub(super) async fn refresh_upstream_subscription(&self, upstream: &str) {
         let generation = self.begin_subscription_generation(upstream).await;
 
-        let peer = {
+        let connection = {
             let connections = self.connections.read().await;
             connections
                 .get(upstream)
-                .map(|connection| connection.peer.clone())
+                .map(|connection| (connection.peer.clone(), connection.incarnation))
         };
-        let Some(peer) = peer else {
+        let Some((peer, incarnation)) = connection else {
             return;
         };
         let Some(server_info) = peer.peer_info() else {
@@ -345,8 +345,14 @@ impl UpstreamPool {
                 "using legacy resources/subscribe instead of subscriptions/listen"
             );
             let capabilities = server_info.capabilities.clone();
-            self.refresh_legacy_resource_subscriptions(upstream, generation, peer, &capabilities)
-                .await;
+            self.refresh_legacy_resource_subscriptions(
+                upstream,
+                incarnation,
+                generation,
+                peer,
+                &capabilities,
+            )
+            .await;
             return;
         }
 
