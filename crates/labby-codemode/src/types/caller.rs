@@ -30,6 +30,10 @@ pub struct CodeModeHostContext {
     pub upstream_private_token: Option<String>,
     pub skill_context_token: Option<String>,
     pub provider: Option<CodeModeProviderContext>,
+    /// The subject is shared by several people (a Team-bound route's
+    /// credential subject), so it identifies no one caller: such a caller
+    /// owns no retrievable artifacts.
+    pub shared_subject: bool,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -59,6 +63,7 @@ impl fmt::Debug for CodeModeHostContext {
                 &self.skill_context_token.as_ref().map(|_| "[REDACTED]"),
             )
             .field("provider", &self.provider)
+            .field("shared_subject", &self.shared_subject)
             .finish()
     }
 }

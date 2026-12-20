@@ -202,8 +202,10 @@ Read these with `codemode.readResource(uri)` and parse `contents[].text` inside
 the sandbox. Namespace/tool-scoped runs cannot access these operator views.
 
 `writeArtifact(relativePath, stringContent, { contentType })` writes on the gateway
-host under `$LABBY_HOME/code-mode-artifacts/<run>/<relativePath>`. Eligible
-unscoped admin/trusted-local writes return an opaque `artifact_id` in the receipt.
+host under `$LABBY_HOME/code-mode-artifacts/<run>/<relativePath>`. Writes by
+trusted-local or authenticated callers return an opaque `artifact_id` in the
+receipt; a scoped credential owns its artifacts apart from the same subject's
+other scopes. Write binary content as base64 with `{ encoding: "base64" }`.
 Keep this ID, rather than relying on its host path. The same authenticated owner
 can retrieve it in a later execution with `codemode.readArtifact(id, options)`,
 inspect metadata with `codemode.artifactInfo(id)`, or list their outputs with
@@ -215,8 +217,20 @@ and length count UTF-8 bytes; a read returns up to 1 MiB, ending at a character
 boundary. Follow `next_offset` until `done`, and join chunks inside the sandbox
 before parsing a large JSON artifact. Integrity is checked against the write
 receipt on every read. Retrieval works on `codemode_read` for eligible owners,
-but writes do not. Old files without ownership metadata and restricted writes
-are not available through these helpers.
+but writes do not. Old files without ownership metadata and anonymous writes
+are not available through these helpers. Binary artifacts, or a read with
+`{ encoding: "base64" }`, return `content` as base64 with `encoding: "base64"`;
+offsets and lengths then count file bytes.
+
+Files for tools (MCP files extension): where a tool's TypeScript signature shows
+`{ artifact: string } | string`, pass an artifact id, as `{ artifact: id }` or the
+bare id. The host checks the file against the tool's accepted types and size,
+and uploads it; the script never sees upload targets. When a tool returns a file,
+the host saves it as a new artifact and the call returns
+`{ result, files: [{ artifactId, name, mimeType, size, sha256 }] }`; pass
+`files[0].artifactId` straight to the next tool that takes a file. Files that
+could not be saved are listed in `failedFiles` with a reason. A failed
+transfer means the tool did not run.
 
 Artifacts are retained outputs, not permanent storage. Source defaults are
 8 MiB per file, 200 run directories, and 4 GiB total storage, with configuration

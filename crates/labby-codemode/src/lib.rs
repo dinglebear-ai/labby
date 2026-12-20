@@ -36,6 +36,7 @@ mod config;
 mod discovery;
 mod error_contract;
 mod execute;
+pub mod file_handles;
 mod git;
 pub mod host;
 pub mod input;

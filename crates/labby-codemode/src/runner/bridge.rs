@@ -43,9 +43,13 @@ globalThis.writeArtifact = (path, content, options = {{}}) => {{
   if (options.contentType !== undefined && typeof options.contentType !== "string") {{
     throw new TypeError("writeArtifact options.contentType must be a string");
   }}
+  if (options.encoding !== undefined && options.encoding !== "utf8" && options.encoding !== "base64") {{
+    throw new TypeError("writeArtifact options.encoding must be \"utf8\" or \"base64\"");
+  }}
   const contentType = options.contentType ?? null;
+  const encoding = options.encoding === "base64" ? "base64" : null;
   return new Promise((resolve, reject) => {{
-    const seq = globalThis.__labEmitArtifactWrite(path, content, contentType);
+    const seq = globalThis.__labEmitArtifactWrite(path, content, contentType, encoding);
     globalThis.__labPendingToolCalls.set(seq, {{ kind: "artifact", resolve, reject }});
   }});
 }};
@@ -273,6 +277,14 @@ pub(super) fn javy_emit_artifact_write(args: javy::Args<'_>) -> javy::quickjs::R
         .transpose()
         .map_err(|err| javy::to_js_error(cx.clone(), err))?;
 
+    let encoding = args
+        .0
+        .get(3)
+        .filter(|value| !value.is_null() && !value.is_undefined())
+        .map(|value| javy::val_to_string(&cx, value.clone()))
+        .transpose()
+        .map_err(|err| javy::to_js_error(cx.clone(), err))?;
+
     let seq = next_runner_seq(&cx)?;
 
     runner_emit(CodeModeRunnerOutput::ArtifactWrite {
@@ -280,6 +292,7 @@ pub(super) fn javy_emit_artifact_write(args: javy::Args<'_>) -> javy::quickjs::R
         path,
         content,
         content_type,
+        encoding,
     })
     .map_err(|err| javy_type_error(cx, err))?;
     Ok(seq)

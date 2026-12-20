@@ -74,7 +74,7 @@ pub(crate) async fn protected_mcp_route_entry(
         tracing::info!(
             route = %route.name,
             resource = %route.public_resource(),
-            path = %request.uri().path(),
+            path = %crate::api::route_observability::loggable_request_path(request.uri().path()),
             "oauth protected resource compatibility metadata served"
         );
         return protected_route_metadata_response(&state, route).await;
@@ -86,15 +86,23 @@ pub(crate) async fn protected_mcp_route_entry(
     {
         return server_card::protected_route_card_response(&state, &route, request.headers()).await;
     }
-    if !matches!(
-        *request.method(),
-        Method::GET | Method::POST | Method::DELETE
-    ) {
+    // PUT only reaches a files relay transfer under the route's address.
+    let relay_put = *request.method() == Method::PUT
+        && request.uri().path().contains(&format!(
+            "/{}/",
+            crate::api::route_observability::FILES_RELAY_SEGMENT
+        ));
+    if !relay_put
+        && !matches!(
+            *request.method(),
+            Method::GET | Method::POST | Method::DELETE
+        )
+    {
         tracing::warn!(
             route = %route.name,
             resource = %route.public_resource(),
             method = %request.method(),
-            path = %request.uri().path(),
+            path = %crate::api::route_observability::loggable_request_path(request.uri().path()),
             "protected MCP route rejected unsupported method"
         );
         return StatusCode::METHOD_NOT_ALLOWED.into_response();
@@ -734,7 +742,7 @@ pub(super) async fn protected_mcp_intercept(
             route = %route.name,
             resource = %route.public_resource(),
             method = %request.method(),
-            path = %request.uri().path(),
+            path = %crate::api::route_observability::loggable_request_path(request.uri().path()),
             "protected MCP route matched"
         );
         let mut response = protected_mcp_route_entry(state, request, route).await;

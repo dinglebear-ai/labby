@@ -7,6 +7,7 @@ pub(super) async fn handle_artifact_write_event(
     path: String,
     content: String,
     content_type: Option<String>,
+    encoding: Option<String>,
     stdin: &RunnerReplies,
     child: &mut tokio::process::Child,
     child_pid: Option<u32>,
@@ -30,6 +31,7 @@ pub(super) async fn handle_artifact_write_event(
                 path,
                 content,
                 content_type,
+                encoding,
             },
             trace_params,
             artifact_max_bytes,
@@ -263,7 +265,11 @@ async fn handle_artifact_write(
 
 fn artifact_trace_params(request: &CodeModeArtifactWrite, trace_params: bool) -> Option<Value> {
     super::super::trace::redact_trace_params(
-        &json!({ "path": request.path.as_str(), "content_type": request.content_type.as_deref() }),
+        &json!({
+            "path": request.path.as_str(),
+            "content_type": request.content_type.as_deref(),
+            "encoding": request.encoding.as_deref(),
+        }),
         trace_params,
     )
 }

@@ -42,8 +42,10 @@ mod catalog_pagination;
 mod catalog_publication;
 mod checked_call;
 mod checked_call_input;
+mod code_mode_files;
 mod completion;
 mod connect;
+pub(crate) use connect::configured_custom_headers;
 mod connect_stdio;
 pub(crate) use connect_stdio::STDIO_ENV_ALLOWLIST;
 #[cfg(all(test, unix))]

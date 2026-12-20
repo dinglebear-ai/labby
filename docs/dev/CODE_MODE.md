@@ -486,16 +486,24 @@ limits, not an assertion that saved source must fit in the invoking LLM context.
 When provided, it must be a simple ASCII `type/subtype` media type, up to 256
 bytes after trimming surrounding ASCII spaces.
 
-Unscoped admin/trusted-local writes are enrolled with an opaque `artifact_id` in
-the receipt. Use `codemode.readArtifact(id, { offset, length })` in later runs,
+Writes by trusted-local or authenticated callers are enrolled with an opaque
+`artifact_id` in the receipt. A namespace- or tool-scoped (or non-admin) caller owns
+its artifacts apart from the same subject's other scopes, so a narrower credential
+never reads what a wider one wrote. A caller on a Team-bound route shares the
+team's credential subject with every member, so its writes are not enrolled and it
+cannot list or read artifacts. Use `codemode.readArtifact(id, { offset, length })` in later runs,
 `codemode.artifactInfo(id)` for metadata/retention, and
 `codemode.listArtifacts({ limit, cursor })` for owner-filtered pagination.
 Read offsets are UTF-8 byte offsets. Reads return at most 1 MiB in `content`,
 with `next_offset` and `done`; aggregate chunks in the sandbox before parsing
 large JSON. Each read verifies the entire file against its persisted size and
 SHA-256. Metadata is stored separately in a reserved per-run directory and
-pruned with the run. Legacy/restricted writes have no retrieval enrollment.
-Subjectless remote callers and namespace/tool-scoped callers fail closed.
+pruned with the run. Subjectless remote callers have no retrieval enrollment and
+fail closed. Binary content can be written with `writeArtifact(path, base64,
+{ encoding: "base64" })`; `readArtifact` returns a base64 page (`encoding:
+"base64"`, byte offsets) for non-UTF-8 content or when asked with
+`{ encoding: "base64" }`. Artifact ids are also how a script passes files to tools
+that take them (see [MCP files extension](../surfaces/MCP.md#files-in-code-mode)).
 
 The same unscoped operator audience can use `codemode.listResources("labby")`
 and `codemode.readResource(uri)` for `lab://gateway/servers`,
