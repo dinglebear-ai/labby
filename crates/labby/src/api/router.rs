@@ -3548,7 +3548,7 @@ mod tests {
             "browser-user",
         )
         .unwrap();
-        let state = state_with_test_authority(identity).await;
+        let (_access_dir, state) = state_with_test_authority(identity).await;
         let session = seed_browser_session(&auth_state).await;
         let app = build_router(state, None, Some(auth_state), None, &[]);
         let response = app
@@ -3615,7 +3615,7 @@ mod tests {
             "static-bearer:primary",
         )
         .unwrap();
-        let state = state_with_test_authority(identity).await;
+        let (_access_dir, state) = state_with_test_authority(identity).await;
         let app = build_router(state, Some("secret-token".to_string()), None, None, &[]);
         let response = app
             .oneshot(
@@ -3759,7 +3759,7 @@ mod tests {
         )
         .unwrap();
         let session = seed_browser_session(&auth_state).await;
-        let state = state_with_test_authority(identity).await;
+        let (_access_dir, state) = state_with_test_authority(identity).await;
         let app = build_router(state, None, Some(auth_state), None, &[]);
 
         let response = app
@@ -5942,19 +5942,14 @@ mod tests {
         assert!(snapshot.auth.principal_cache_scope.is_none());
     }
 
-    async fn state_with_test_authority(identity: labby_auth::VerifiedIdentity) -> AppState {
-        let directory = tempfile::Builder::new()
-            .prefix("labby-router-access-test-")
-            .tempdir_in(std::env::current_dir().expect("test working directory"))
-            .expect("access tempdir");
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt as _;
-            fs::set_permissions(directory.path(), fs::Permissions::from_mode(0o700))
-                .expect("secure access tempdir");
-        }
+    /// Returns the store's directory with the state: keep it alive for the
+    /// test, because dropping it deletes the store.
+    async fn state_with_test_authority(
+        identity: labby_auth::VerifiedIdentity,
+    ) -> (tempfile::TempDir, AppState) {
+        let directory = crate::access::test_support::secure_tempdir();
         let runtime = Arc::new(
-            crate::access::AccessRuntime::initialize(directory.keep().join("access.db")).await,
+            crate::access::AccessRuntime::initialize(directory.path().join("access.db")).await,
         );
         runtime
             .bootstrap_owner(
@@ -5963,7 +5958,7 @@ mod tests {
             )
             .await
             .expect("bootstrap access authority");
-        AppState::new().with_access_runtime(runtime)
+        (directory, AppState::new().with_access_runtime(runtime))
     }
 
     async fn test_lab_auth_state() -> labby_auth::state::AuthState {

@@ -347,13 +347,19 @@ impl UpstreamPool {
                     connected
                 }
                 Ok(Err(error)) => {
-                    self.hold_after_connect_rate_limit(config, "", &error.to_string(), hold_epoch);
-                    self.record_failure_for(
-                        &config.name,
-                        UpstreamCapability::Tools,
-                        format!("lazy upstream connect failed: {error}"),
-                    )
-                    .await;
+                    let error_text = error.to_string();
+                    // A 429 is the upstream asking for fewer requests, not a
+                    // circuit-breaker failure.
+                    if Self::connect_rate_limit_applies(config, &error_text) {
+                        self.hold_after_connect_rate_limit(config, "", &error_text, hold_epoch);
+                    } else {
+                        self.record_failure_for(
+                            &config.name,
+                            UpstreamCapability::Tools,
+                            format!("lazy upstream connect failed: {error_text}"),
+                        )
+                        .await;
+                    }
                     return Err(error);
                 }
                 Err(_) => {
@@ -1301,6 +1307,37 @@ mod tests {
             last_error.contains("lazy upstream connect"),
             "unexpected lazy connect error: {last_error}"
         );
+    }
+
+    /// A lazy connect answered 429 holds the upstream; it is the upstream
+    /// asking for fewer requests, not a circuit-breaker failure.
+    #[tokio::test]
+    async fn a_lazy_connect_429_holds_without_a_breaker_failure() {
+        use wiremock::matchers::method;
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(429).insert_header("retry-after", "40"))
+            .mount(&server)
+            .await;
+        let pool = UpstreamPool::new();
+        let config = UpstreamConfig {
+            display_name: None,
+            lifecycle: None,
+            url: Some(format!("{}/mcp", server.uri())),
+            command: None,
+            ..named_test_upstream_config("limited")
+        };
+        pool.seed_lazy_upstreams(std::slice::from_ref(&config))
+            .await;
+
+        pool.ensure_tools_for_upstream(&config, None, None)
+            .await
+            .expect_err("the upstream answers 429");
+
+        assert!(pool.rate_limit_holds.remaining("limited", "").is_some());
+        assert_eq!(pool.upstream_tool_last_error("limited").await, None);
     }
 
     #[tokio::test]

@@ -33,8 +33,11 @@ fn invalid(message: String) -> ToolError {
     }
 }
 
-/// The peer's agent host address for an upstream's MCP address: same
-/// origin, `/v1/agent-host`, `ws` or `wss` by the upstream's scheme.
+/// The peer's agent host address for an upstream's MCP address, `ws` or
+/// `wss` by the upstream's scheme. A path ending in `/mcp` keeps what comes
+/// before it, a reverse-proxy prefix (`/labby-a/mcp` → `/labby-a/v1/agent-host`).
+/// Any other path is a protected route (`/mcp/team-skills`), and the peer's
+/// agent host is at its origin root.
 pub fn agent_host_url(mcp_url: &str) -> Result<url::Url, ToolError> {
     let mut url = url::Url::parse(mcp_url).map_err(|error| {
         invalid(format!(
@@ -52,7 +55,9 @@ pub fn agent_host_url(mcp_url: &str) -> Result<url::Url, ToolError> {
     };
     url.set_scheme(scheme)
         .map_err(|()| invalid("the linked Labby's address cannot carry a WebSocket".to_string()))?;
-    url.set_path("/v1/agent-host");
+    let path = url.path().trim_end_matches('/');
+    let prefix = path.strip_suffix("/mcp").unwrap_or_default();
+    url.set_path(&format!("{prefix}/v1/agent-host"));
     url.set_query(None);
     url.set_fragment(None);
     Ok(url)
@@ -121,15 +126,17 @@ fn peer_request_with(
 }
 
 /// Open the peer's agent host, refusing with what the peer said.
-pub async fn open_peer(
-    name: &str,
-    request: PeerRequest,
-    max_bytes: usize,
-) -> Result<PeerSocket, ToolError> {
-    let config = tungstenite::protocol::WebSocketConfig::default()
-        .max_message_size(Some(max_bytes))
-        .max_frame_size(Some(max_bytes));
-    let connecting = tokio_tungstenite::connect_async_with_config(request, Some(config), false);
+///
+/// The peer side keeps tungstenite's default limits (64 MiB a message, 16
+/// MiB a frame), not the relay route's client limit: the peer's own socket
+/// sends snapshots larger than that (a chat carries its turns' attachments),
+/// and a direct client of the peer receives them.
+pub async fn open_peer(name: &str, request: PeerRequest) -> Result<PeerSocket, ToolError> {
+    let connecting = tokio_tungstenite::connect_async_with_config(
+        request,
+        Some(tungstenite::protocol::WebSocketConfig::default()),
+        false,
+    );
     match tokio::time::timeout(OPEN_TIMEOUT, connecting).await {
         Ok(Ok((socket, _))) => Ok(socket),
         Ok(Err(tungstenite::Error::Http(response))) => Err(ToolError::Sdk {
@@ -170,6 +177,22 @@ mod tests {
         assert_eq!(
             agent_host_url("http://10.0.0.5:8765/mcp").unwrap().as_str(),
             "ws://10.0.0.5:8765/v1/agent-host"
+        );
+        // Behind a reverse proxy the agent host sits beside `/mcp`, under the
+        // same prefix, not at the proxy's own root.
+        assert_eq!(
+            agent_host_url("https://proxy.example/labby-a/mcp/")
+                .unwrap()
+                .as_str(),
+            "wss://proxy.example/labby-a/v1/agent-host"
+        );
+        // A protected route is not a prefix: the peer mounts its agent host
+        // at the root, whatever route the link was made through.
+        assert_eq!(
+            agent_host_url("https://labby.example/mcp/team-skills")
+                .unwrap()
+                .as_str(),
+            "wss://labby.example/v1/agent-host"
         );
         assert!(agent_host_url("file:///tmp/labby.sock").is_err());
         assert!(agent_host_url("not a url").is_err());
@@ -238,5 +261,34 @@ mod tests {
         let error = peer_request_with(&tokenless, |_| Ok(String::new()), |_| Ok(HashMap::new()))
             .unwrap_err();
         assert!(error.to_string().contains("no bearer token"), "{error}");
+    }
+
+    /// The peer's own socket sends snapshots over the relay route's 4 MiB
+    /// client limit, so the relay must read them as a direct client would.
+    #[tokio::test]
+    async fn open_peer_reads_messages_over_the_route_limit() {
+        use futures::{SinkExt as _, StreamExt as _};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let big = "x".repeat(4 * 1024 * 1024 + 1024);
+        let sent = big.clone();
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut socket = tokio_tungstenite::accept_async(stream).await.unwrap();
+            socket
+                .send(tungstenite::Message::Text(sent.into()))
+                .await
+                .unwrap();
+            drop(socket.next().await);
+        });
+        let request = format!("ws://{address}/v1/agent-host")
+            .into_client_request()
+            .unwrap();
+        let mut peer = open_peer("peer", request).await.unwrap();
+        let message = peer.next().await.expect("a message").expect("read in full");
+        assert_eq!(message.into_text().unwrap().len(), big.len());
+        drop(peer.close(None).await);
+        server.await.unwrap();
     }
 }

@@ -96,7 +96,7 @@ work_dir="$(mktemp -d)"
 
     def test_latest_runner_keeps_frozen_and_expanded_coverage_separate(self):
         script = (ROOT / "scripts/ci/mcp-conformance.sh").read_text()
-        self.assertIn("0.2.0", script)
+        self.assertIn('MCP_CONFORMANCE_VERSION:-0.2.0}"', script)
         self.assertEqual(script.count('--requirements "$MCP_SPEC_VERSION"'), 2)
         self.assertIn('server-latest', script)
         self.assertIn('client-latest', script)

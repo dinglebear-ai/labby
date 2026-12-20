@@ -714,8 +714,10 @@ Protected routes follow their target:
   `repository`, HTTPS or `data:image/` icons) and the backend's protocol
   versions, and replaces `remotes` with the route's public resource. Backend
   URLs, headers, variables, `extensionsInfo`, and `_meta` are dropped, and the
-  upstream credential is not sent. Fetches time out after 5 seconds, are
-  capped at 64 KiB, and are cached for 5 minutes, including misses. A backend
+  upstream credential is not sent. Fetches do not follow redirects (a
+  redirect counts as no card), time out after 5 seconds, are capped at 64 KiB,
+  and are cached for 5 minutes, including misses; requests that arrive
+  together share one fetch. A backend
   without a valid card gives the route a 404 and keeps it out of the catalog.
 
 Behind a reverse proxy, forward `/.well-known/ai-catalog.json`,

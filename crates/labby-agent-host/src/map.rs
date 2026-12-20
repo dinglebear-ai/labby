@@ -1102,7 +1102,35 @@ where
                     }
                     _ => false,
                 };
-                if !shown {
+                let late = !shown
+                    && matches!(
+                        method.as_str(),
+                        "session/request_permission" | "elicitation/create"
+                    )
+                    && self.with(session, |live| live.cancelled.is_some());
+                if late {
+                    // Sent before the agent saw the cancel, after the runtime
+                    // settled what was open: ACP has the client answer it as
+                    // cancelled, or the cancelled prompt never ends.
+                    let answer = crate::provider::cancelled_answer(&method);
+                    let settled = crate::provider::settled_params(&request_id, &method, &answer);
+                    match context.provider.respond(session, request_id, answer).await {
+                        Ok(()) => pass_through(
+                            dispatcher,
+                            session,
+                            json!({"method": REQUEST_SETTLED_METHOD, "params": settled}),
+                        ),
+                        // NotFound: the runtime settled it already. Anything else
+                        // leaves the cancelled prompt waiting on the agent.
+                        Err(error) => tracing::warn!(
+                            surface = "agent_host",
+                            session = %session,
+                            method = %method,
+                            kind = error.kind(),
+                            "could not answer a request that reached a cancelled turn"
+                        ),
+                    }
+                } else if !shown {
                     pass_through(
                         dispatcher,
                         session,

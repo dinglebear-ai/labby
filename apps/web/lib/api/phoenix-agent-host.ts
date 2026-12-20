@@ -116,6 +116,9 @@ export class PhoenixAgentHost {
   private mirror = new AhpStateMirror()
   private readonly chats = new Map<string, ChatState>()
   private readonly subscribed = new Set<string>()
+  private readonly subscribing = new Map<string, Promise<void>>()
+  /** Bumped by every connect, so a replaced socket's late events are ignored. */
+  private generation = 0
   private readonly listeners = new Set<() => void>()
   private readonly rejected = new Map<string, string>()
   private failure?: Error
@@ -151,16 +154,20 @@ export class PhoenixAgentHost {
   // had open is subscribed again; the fresh snapshots replace the old state.
   private async connect(): Promise<AgentHostClient> {
     const client = await this.open()
+    this.generation += 1
     this.mirror = new AhpStateMirror()
     this.chats.clear()
     const channels = [ROOT, ...[...this.subscribed].filter((uri) => uri !== ROOT)]
     this.subscribed.clear()
+    // A subscribe still pending on the replaced socket must not stand in for this one's.
+    this.subscribing.clear()
     this.failure = undefined
     const result = await client.initialize({ clientId: uuid(), protocolVersions: SUPPORTED_PROTOCOL_VERSIONS, initialSubscriptions: [ROOT] })
     for (const snapshot of result.snapshots ?? []) this.applySnapshot(snapshot)
     this.subscribed.add(ROOT)
     this.client = client
-    for (const uri of channels.slice(1)) await this.subscribeOn(client, uri).catch(() => undefined)
+    // A channel that fails here stays unsubscribed, so the next read of it subscribes again.
+    for (const uri of channels.slice(1)) await this.subscribeOnce(client, uri).catch(() => undefined)
     return client
   }
 
@@ -186,27 +193,47 @@ export class PhoenixAgentHost {
     this.changed()
   }
 
-  private async pump(events: AsyncIterable<SubscriptionEvent>) {
+  private async pump(client: AgentHostClient, generation: number, events: AsyncIterable<SubscriptionEvent>) {
+    let failure: unknown
     try {
-      for await (const event of events) if (event.type === 'action') this.applyAction(event.params)
+      for await (const event of events) if (event.type === 'action' && generation === this.generation) this.applyAction(event.params)
     } catch (error) {
-      this.failure = error instanceof Error ? error : new Error('The agent host connection closed')
-      this.changed()
+      failure = error
     }
+    if (generation !== this.generation) return
+    // A dropped socket ends its subscriptions without an error; an unsubscribe ends one too, on a live socket.
+    if (failure === undefined && client.connectionState.status === 'connected') return
+    this.failure = failure instanceof Error ? failure : new Error('The agent host connection closed')
+    this.changed()
   }
 
   // Always through connection(): a dropped socket is replaced, and its
   // channels subscribed again, before a cached subscription is trusted.
   private async subscribe(uri: string) {
-    const client = await this.connection()
-    if (!this.subscribed.has(uri)) await this.subscribeOn(client, uri)
+    await this.subscribeOnce(await this.connection(), uri)
+  }
+
+  private async subscribeOnce(client: AgentHostClient, uri: string) {
+    if (this.subscribed.has(uri)) return
+    // One subscribe per channel: a second reader of the channel would apply every action twice.
+    let pending = this.subscribing.get(uri)
+    if (!pending) {
+      const flight: Promise<void> = this.subscribeOn(client, uri).finally(() => {
+        if (this.subscribing.get(uri) === flight) this.subscribing.delete(uri)
+      })
+      this.subscribing.set(uri, (pending = flight))
+    }
+    await pending
   }
 
   private async subscribeOn(client: AgentHostClient, uri: string) {
+    const generation = this.generation
     const { result, subscription } = await client.subscribe(uri)
+    // Answered on a socket replaced meanwhile: the new one subscribes for itself.
+    if (generation !== this.generation) return
     this.subscribed.add(uri)
     if (result.snapshot) this.applySnapshot(result.snapshot)
-    void this.pump(subscription)
+    void this.pump(client, generation, subscription)
   }
 
   /** Resolves once `ready` holds, or rejects when the connection drops. */

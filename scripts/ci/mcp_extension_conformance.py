@@ -210,9 +210,12 @@ def wait_ready(port: int, process: subprocess.Popen, log: Path) -> None:
 
 def latest_checks(output: Path, scenario: str, since_ns: int) -> list[dict]:
     """The report this run wrote; an older one in a reused --output never counts."""
+    # The runner names it `server-<scenario>-<ISO time, ":" and "." as "-">`;
+    # matching the stamp keeps `events-webhook` off `events-webhook-delivery`.
+    stamp = re.compile(rf"server-{re.escape(scenario)}-\d{{4}}-\d{{2}}-\d{{2}}T[\d-]+Z")
     files = [
         path for path in output.glob(f"server-{scenario}-*/checks.json")
-        if path.stat().st_mtime_ns >= since_ns
+        if stamp.fullmatch(path.parent.name) and path.stat().st_mtime_ns >= since_ns
     ]
     if not files:
         raise RuntimeError(f"no evidence for {scenario} from this run")
@@ -223,6 +226,9 @@ def compare(results: dict[str, list[dict]], baseline: dict[str, dict[str, str]])
     """Strict check-level comparison; returns human-readable problems."""
     problems = []
     for scenario, checks in results.items():
+        if not checks:
+            problems.append(f"{scenario}: reported no checks; the runner did not grade it")
+            continue
         expected = baseline.get(scenario, {})
         failing = {check["id"] for check in checks if check.get("status") == "FAILURE"}
         for check_id in sorted(failing - expected.keys()):
@@ -251,16 +257,24 @@ def load_baseline(path: Path) -> dict[str, dict[str, str]]:
     return baseline
 
 
-def main() -> int:
+def argument_parser(pins: dict) -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--labby", required=True, type=Path, help="labby binary under test")
     parser.add_argument("--output", required=True, type=Path)
     parser.add_argument("--work-dir", type=Path)
     parser.add_argument("--baseline", type=Path, default=BASELINE)
-    parser.add_argument("--scenario", action="append", help="run only these scenarios")
-    args = parser.parse_args()
+    parser.add_argument(
+        "--scenario",
+        action="append",
+        choices=[s["name"] for s in pins["scenarios"]],
+        help="run only these scenarios",
+    )
+    return parser
 
+
+def main() -> int:
     pins = json.loads(PINS.read_text())
+    args = argument_parser(pins).parse_args()
     baseline = load_baseline(args.baseline)
     scenarios = [s for s in pins["scenarios"] if not args.scenario or s["name"] in args.scenario]
     if args.scenario:

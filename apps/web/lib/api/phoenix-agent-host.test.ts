@@ -192,3 +192,95 @@ test('a session the host fails to start reports its error and is released', asyn
   await assert.rejects(phoenix.start('claude'), /adapter exited/)
   assert.ok(host.unsubscribed.includes(host.sessionUri.current))
 })
+
+/**
+ * Microsoft's real client over an in-memory socket, against a scripted host
+ * that answers the handshake and subscriptions for one ready session.
+ */
+async function scriptedHost() {
+  const { AhpClient, InMemoryTransport } = await import('@microsoft/agent-host-protocol/client')
+  const [near, far] = InMemoryTransport.pair()
+  const session = 'ahp-session:/s1'
+  const chat = 'ahp-chat:/s1'
+  const subscribes: string[] = []
+  const dispatched: Array<Record<string, unknown>> = []
+  let seq = 0
+  const snapshot = (uri: string) => uri === session
+    ? { resource: uri, fromSeq: seq, state: { provider: 'claude', title: '', status: 1, createdAt: startedAt, modifiedAt: startedAt, lifecycle: 'ready', chats: [], defaultChat: chat } }
+    : { resource: uri, fromSeq: seq, state: { resource: uri, title: '', status: 1, modifiedAt: startedAt, turns: [] } }
+  void (async () => {
+    for (let frame = await far.recv(); frame; frame = await far.recv()) {
+      if (frame.kind !== 'text') continue
+      const message = JSON.parse(frame.text)
+      if (message.method === 'dispatchAction') { dispatched.push(message.params.action); continue }
+      if (message.id === undefined) continue
+      let result: unknown = null
+      if (message.method === 'initialize') result = { protocolVersion: '1.1.0', serverSeq: seq, snapshots: [] }
+      if (message.method === 'subscribe') {
+        subscribes.push(message.params.channel)
+        // Answer on a later tick, as a real socket does.
+        await new Promise((resolve) => setTimeout(resolve, 5))
+        result = { snapshot: snapshot(message.params.channel) }
+      }
+      far.send(JSON.stringify({ jsonrpc: '2.0', id: message.id, result }))
+    }
+  })()
+  const action = (channel: string, value: Record<string, unknown>) => {
+    seq += 1
+    far.send(JSON.stringify({ jsonrpc: '2.0', method: 'action', params: { channel, serverSeq: seq, action: value } }))
+  }
+  const open = async () => {
+    const client = new AhpClient(near)
+    client.connect()
+    return client as unknown as AgentHostClient
+  }
+  return { open, session, chat, subscribes, dispatched, action, close: () => far.close() }
+}
+
+const settle = () => new Promise((resolve) => setTimeout(resolve, 30))
+
+test('two reads of one session at once subscribe once and apply each action once', async () => {
+  const host = await scriptedHost()
+  const phoenix = new PhoenixAgentHost(host.open, async () => ['claude'])
+  await Promise.all([phoenix.read(host.session), phoenix.read(host.session)])
+  host.action(host.chat, { type: 'chat/turnStarted', turnId: 't1', startedAt, message: { text: 'hi', origin: { kind: 'user' } } })
+  host.action(host.chat, { type: 'chat/responsePart', turnId: 't1', part: { kind: 'markdown', id: 'm1', content: 'Hello' } })
+  host.action(host.chat, { type: 'chat/delta', turnId: 't1', partId: 'm1', content: ' world' })
+  host.action(host.chat, { type: 'chat/turnComplete', turnId: 't1', duration: 1 })
+  await settle()
+  const read = await phoenix.read(host.session)
+  assert.deepEqual(read.messages.map((message) => message.text), ['hi', 'Hello world'])
+  assert.deepEqual(host.subscribes.filter((uri) => uri === host.chat), [host.chat])
+})
+
+test('a send in flight fails when the agent host connection drops', async () => {
+  const host = await scriptedHost()
+  const phoenix = new PhoenixAgentHost(host.open, async () => ['claude'])
+  await phoenix.read(host.session)
+  const sending = phoenix.send(host.session, 'hi')
+  await settle()
+  assert.equal(host.dispatched[0]?.type, 'chat/turnStarted')
+  host.close()
+  const outcome = await Promise.race([
+    sending.then(() => 'resolved', () => 'rejected'),
+    new Promise((resolve) => setTimeout(() => resolve('still waiting'), 1_000)),
+  ])
+  assert.equal(outcome, 'rejected')
+})
+
+test('after the socket is replaced, the session is subscribed again on the new one and its actions apply', async () => {
+  const first = await scriptedHost()
+  const second = await scriptedHost()
+  const hosts = [first, second]
+  const phoenix = new PhoenixAgentHost(async () => (hosts.shift() ?? second).open(), async () => ['claude'])
+  await phoenix.read(first.session)
+  first.close()
+  await settle()
+  await phoenix.read(second.session)
+  assert.ok(second.subscribes.includes(second.chat), `${second.subscribes}`)
+  second.action(second.chat, { type: 'chat/turnStarted', turnId: 't1', startedAt, message: { text: 'hi', origin: { kind: 'user' } } })
+  second.action(second.chat, { type: 'chat/turnComplete', turnId: 't1', duration: 1 })
+  await settle()
+  const read = await phoenix.read(second.session)
+  assert.deepEqual(read.messages.map((message) => message.text), ['hi'])
+})

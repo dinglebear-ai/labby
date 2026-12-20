@@ -395,6 +395,121 @@ mod protected_routes {
     }
 
     #[tokio::test]
+    async fn proxied_route_card_fetch_does_not_follow_backend_redirects() {
+        let backend = MockServer::start().await;
+        let internal = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/mcp/server-card"))
+            .respond_with(
+                ResponseTemplate::new(302)
+                    .insert_header("location", format!("{}/internal-admin", internal.uri())),
+            )
+            .mount(&backend)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/internal-admin"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(backend_card("https://x")))
+            .mount(&internal)
+            .await;
+        let app = app_with_routes(vec![route(
+            "telemetry-redirect",
+            "mcp.example.com",
+            "/telemetry-redirect",
+            &format!("{}/mcp", backend.uri()),
+        )])
+        .await;
+        // An unauthenticated card request must not make Labby fetch, or
+        // republish, whatever the backend redirects it to.
+        let (status, _, _) = send(
+            &app,
+            get("/telemetry-redirect/server-card", "mcp.example.com"),
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        assert_eq!(backend.received_requests().await.unwrap().len(), 1);
+        assert!(internal.received_requests().await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn concurrent_card_requests_share_one_failed_backend_fetch() {
+        let backend = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/mcp/server-card"))
+            .respond_with(
+                ResponseTemplate::new(500).set_delay(std::time::Duration::from_millis(300)),
+            )
+            .mount(&backend)
+            .await;
+        let app = app_with_routes(vec![route(
+            "telemetry-failing",
+            "mcp.example.com",
+            "/telemetry-failing",
+            &format!("{}/mcp", backend.uri()),
+        )])
+        .await;
+        // A failing backend is no reason for every waiting caller to retry it.
+        let requests = (0..20).map(|_| {
+            let app = app.clone();
+            async move {
+                send(
+                    &app,
+                    get("/telemetry-failing/server-card", "mcp.example.com"),
+                )
+                .await
+                .0
+            }
+        });
+        let statuses = futures::future::join_all(requests).await;
+        assert!(
+            statuses
+                .iter()
+                .all(|status| *status == StatusCode::NOT_FOUND),
+            "{statuses:?}"
+        );
+        assert_eq!(backend.received_requests().await.unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn concurrent_card_requests_share_one_backend_fetch() {
+        let backend = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/mcp/server-card"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(backend_card(&backend.uri()))
+                    .set_delay(std::time::Duration::from_millis(300)),
+            )
+            .mount(&backend)
+            .await;
+        let app = app_with_routes(vec![route(
+            "telemetry-together",
+            "mcp.example.com",
+            "/telemetry-together",
+            &format!("{}/mcp", backend.uri()),
+        )])
+        .await;
+        // Unauthenticated discovery traffic must not drive one backend
+        // request per caller, including callers that arrive together.
+        let requests = (0..20).map(|_| {
+            let app = app.clone();
+            async move {
+                send(
+                    &app,
+                    get("/telemetry-together/server-card", "mcp.example.com"),
+                )
+                .await
+                .0
+            }
+        });
+        let statuses = futures::future::join_all(requests).await;
+        assert!(
+            statuses.iter().all(|status| *status == StatusCode::OK),
+            "{statuses:?}"
+        );
+        assert_eq!(backend.received_requests().await.unwrap().len(), 1);
+    }
+
+    #[tokio::test]
     async fn proxied_route_without_backend_card_is_not_found_and_not_listed() {
         let backend = MockServer::start().await;
         Mock::given(method("GET"))

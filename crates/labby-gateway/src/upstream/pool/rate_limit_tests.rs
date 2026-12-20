@@ -10,6 +10,18 @@ fn recognizes_429_text_from_the_transport() {
     ));
     assert!(!is_rate_limited("HTTP 503 Service Unavailable"));
     assert!(!is_rate_limited("issue U8-429 not found"));
+    assert!(is_rate_limited(&held_message(
+        "made-up-tracker",
+        Duration::from_secs(9)
+    )));
+    // A Unix-socket error quotes the body after the status; an upstream's
+    // JSON-RPC error message is its own text.
+    assert!(!is_rate_limited(
+        "unexpected server response: HTTP 500 Internal Server Error: upstream API said HTTP 429"
+    ));
+    assert!(!is_rate_limited(
+        "JSON-RPC error: -32603: backend said HTTP 429 Too Many Requests"
+    ));
 }
 
 #[test]
@@ -374,5 +386,54 @@ fn a_superseded_connect_does_not_clear_the_replacements_hold() {
         pool.rate_limit_holds
             .remaining("made-up-tracker", "subject-a"),
         None
+    );
+}
+
+/// An upstream's own JSON-RPC error that quotes a 429 (say, from the API
+/// behind it) is not the transport's HTTP 429: it must not hold connects,
+/// and its text must not pick the wait.
+#[tokio::test]
+async fn a_connect_mcp_error_that_mentions_429_holds_nothing() {
+    use serde_json::json;
+    use wiremock::matchers::method;
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(|request: &wiremock::Request| {
+            let body: serde_json::Value =
+                serde_json::from_slice(&request.body).expect("JSON-RPC body");
+            ResponseTemplate::new(200).set_body_json(json!({
+                "jsonrpc": "2.0", "id": body["id"],
+                "error": {
+                    "code": -32603,
+                    "message": "backend said HTTP 429 Too Many Requests; retry after 900 s"
+                }
+            }))
+        })
+        .mount(&server)
+        .await;
+    let config = labby_runtime::gateway_config::UpstreamConfig {
+        name: "made-up-tracker".into(),
+        url: Some(format!("{}/mcp", server.uri())),
+        command: None,
+        ..super::super::testsupport::test_upstream_config()
+    };
+    let pool = super::super::UpstreamPool::new();
+    pool.upstream_config_fingerprints.insert(
+        config.name.clone(),
+        crate::gateway::code_mode::catalog_cache::fingerprint(&config),
+    );
+
+    let error = pool
+        .acquire_or_connect_subject(&config, "made-up-subject")
+        .await
+        .expect_err("the upstream answers with an error")
+        .to_string();
+    assert_eq!(
+        pool.rate_limit_holds
+            .remaining("made-up-tracker", "made-up-subject"),
+        None,
+        "an upstream-written MCP error held connects: {error}"
     );
 }

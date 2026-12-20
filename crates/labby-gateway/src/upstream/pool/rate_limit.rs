@@ -21,10 +21,16 @@ const LONGEST_NAMED_HOLD: Duration = Duration::from_mins(15);
 const MOST_HOLDS: usize = 1024;
 
 /// Whether ERROR text is an upstream rate limit: the `HTTP 429` status the
-/// HTTP transport writes. Callers only pass errors from HTTP upstreams (see
-/// `hold_after_connect_rate_limit`), so a stdio child's stderr is never read as one.
+/// HTTP transport writes, or a hold's own `held_message`. Callers only pass
+/// errors from HTTP upstreams (see `hold_after_connect_rate_limit`), so a
+/// stdio child's stderr is never read as one. The status must follow the
+/// transport's `unexpected server response:` prefix: a Unix-socket error
+/// quotes the response body after it, and an upstream's JSON-RPC error
+/// message is free text, so "HTTP 429" elsewhere in either is not a 429.
 pub(crate) fn is_rate_limited(error: &str) -> bool {
-    error.to_ascii_lowercase().contains("http 429")
+    let lower = error.to_ascii_lowercase();
+    lower.contains("unexpected server response: http 429")
+        || lower.contains(&HELD_PHRASE.to_ascii_lowercase())
 }
 
 /// The wait an upstream named in ERROR text (`retry after N s`), if any.
@@ -35,11 +41,15 @@ pub(super) fn named_wait(error: &str) -> Option<Duration> {
     digits.parse::<u64>().ok().map(Duration::from_secs)
 }
 
+/// What `held_message` says after the upstream's name, and what
+/// `is_rate_limited` recognizes it by.
+const HELD_PHRASE: &str = "is rate limiting this gateway (HTTP 429";
+
 /// The message a held caller gets: names the upstream, the 429 and the wait,
 /// in the `retry after N s` form callers (and `named_wait`) read.
 pub(super) fn held_message(upstream: &str, wait: Duration) -> String {
     format!(
-        "{upstream} is rate limiting this gateway (HTTP 429 Too Many Requests); retry after {} s",
+        "{upstream} {HELD_PHRASE} Too Many Requests); retry after {} s",
         wait.as_secs().max(1)
     )
 }

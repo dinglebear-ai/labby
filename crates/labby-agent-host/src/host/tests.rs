@@ -72,12 +72,33 @@ impl SessionStore for Store {
 }
 
 #[derive(Default, Clone)]
-struct Provider(Arc<Mutex<Vec<String>>>);
+struct Provider(Arc<Mutex<Vec<String>>>, Arc<StartControl>);
 
 impl Provider {
     fn calls(&self) -> Vec<String> {
         self.0.lock().unwrap().clone()
     }
+
+    /// Hold every start until the returned semaphore gets permits.
+    fn hold_starts(&self) -> Arc<tokio::sync::Semaphore> {
+        let gate = Arc::new(tokio::sync::Semaphore::new(0));
+        *self.1.gate.lock().unwrap() = Some(Arc::clone(&gate));
+        gate
+    }
+
+    /// Fail the next start that resumes agent session ID.
+    fn fail_next_resume(&self, id: &str) {
+        self.1.fail_once.lock().unwrap().insert(id.to_owned());
+    }
+}
+
+/// Lets a test hold starts open, or fail one resume once.
+#[derive(Default)]
+struct StartControl {
+    /// While set, each start waits for a permit.
+    gate: Mutex<Option<Arc<tokio::sync::Semaphore>>>,
+    /// Resumed agent sessions whose next start fails.
+    fail_once: Mutex<std::collections::HashSet<String>>,
 }
 
 impl ProviderRuntime for Provider {
@@ -103,8 +124,21 @@ impl ProviderRuntime for Provider {
                 request.extras.system_prompt.is_some()
             ));
         }
+        let gate = self.1.gate.lock().unwrap().clone();
+        if let Some(gate) = gate {
+            gate.acquire().await.expect("gate open").forget();
+        }
+        if let Some(resume) = &request.resume
+            && self.1.fail_once.lock().unwrap().remove(resume)
+        {
+            return Err(crate::AgentHostError::Provider("adapter refused".into()));
+        }
+        // A resumed agent session keeps its id, as the adapters do.
         Ok(StartedSession {
-            provider_session_id: format!("acp-{}", request.session_id),
+            provider_session_id: request
+                .resume
+                .clone()
+                .unwrap_or_else(|| format!("acp-{}", request.session_id)),
             result: Value::Null,
         })
     }
@@ -914,6 +948,99 @@ async fn a_held_agent_session_is_never_resumed_into_another_host_session() {
             .is_some_and(|m| m.contains("ahp-session:/s1"))
     );
     assert_eq!(provider.calls(), vec!["start s1 /tmp/work None default"]);
+}
+
+#[tokio::test]
+async fn an_agent_session_being_resumed_is_not_resumed_again_meanwhile() {
+    let (host, _, provider, _) = host(Limits::default());
+    let gate = provider.hold_starts();
+    let mut alice = Client::new(&host, "alice");
+    alice.initialize("c1").await;
+    let mut bob = Client::new(&host, "bob");
+    bob.initialize("c2").await;
+    // Alice's start is held open, so the index does not hold the agent
+    // session yet: only the in-flight resume can refuse the others.
+    let first = resume_outside(&mut alice, "ahp-session:/a1").await;
+    assert!(first.get("error").is_none(), "{first}");
+    let other_owner = resume_outside(&mut bob, "ahp-session:/b1").await;
+    assert_eq!(other_owner["error"]["code"], -32008, "{other_owner}");
+    let same_owner = resume_outside(&mut alice, "ahp-session:/a2").await;
+    assert_eq!(same_owner["error"]["code"], -32011, "{same_owner}");
+    // After the start ends the resume stays taken, however late another
+    // caller's index read was.
+    gate.add_permits(1);
+    assert!(wait_ready(&mut alice, "ahp-session:/a1").await);
+    let after = resume_outside(&mut bob, "ahp-session:/b2").await;
+    assert_eq!(after["error"]["code"], -32008, "{after}");
+    assert_eq!(resume_starts(&provider), 1);
+}
+
+async fn resume_outside(client: &mut Client, channel: &str) -> Value {
+    client
+        .call(
+            "createSession",
+            json!({
+                "channel": channel,
+                "provider": "claude",
+                "workingDirectories": ["file:///tmp/work"],
+                "_meta": {"acp": {"sessionId": "acp-outside"}},
+            }),
+        )
+        .await
+}
+
+/// Subscribes to URI and waits for its start to end; whether it is ready.
+async fn wait_ready(client: &mut Client, uri: &str) -> bool {
+    let snapshot = client.call("subscribe", json!({"channel": uri})).await;
+    match snapshot["result"]["snapshot"]["state"]["lifecycle"].as_str() {
+        Some("ready") => return true,
+        Some("failed") => return false,
+        _ => {}
+    }
+    let ended = client
+        .wait(|m| action_of(m, "session/ready") || action_of(m, "session/creationFailed"))
+        .await;
+    action_of(&ended, "session/ready")
+}
+
+fn resume_starts(provider: &Provider) -> usize {
+    provider
+        .calls()
+        .iter()
+        .filter(|call| call.starts_with("start ") && call.contains("acp-outside"))
+        .count()
+}
+
+#[tokio::test]
+async fn a_failed_resume_can_be_tried_again() {
+    let (host, _, provider, _) = host(Limits::default());
+    provider.fail_next_resume("acp-outside");
+    let mut alice = Client::new(&host, "alice");
+    alice.initialize("c1").await;
+    resume_outside(&mut alice, "ahp-session:/a1").await;
+    assert!(!wait_ready(&mut alice, "ahp-session:/a1").await);
+    let retried = resume_outside(&mut alice, "ahp-session:/a2").await;
+    assert!(retried.get("error").is_none(), "{retried}");
+    assert!(wait_ready(&mut alice, "ahp-session:/a2").await);
+    assert_eq!(resume_starts(&provider), 2);
+}
+
+#[tokio::test]
+async fn a_resume_disposed_while_starting_is_not_resumed_until_its_adapter_closes() {
+    let (host, _, provider, _) = host(Limits::default());
+    let gate = provider.hold_starts();
+    let mut alice = Client::new(&host, "alice");
+    alice.initialize("c1").await;
+    resume_outside(&mut alice, "ahp-session:/a1").await;
+    let disposed = alice
+        .call("disposeSession", json!({"channel": "ahp-session:/a1"}))
+        .await;
+    assert!(disposed.get("error").is_none(), "{disposed}");
+    // The first adapter is still loading the agent session.
+    let refused = resume_outside(&mut alice, "ahp-session:/a2").await;
+    assert_eq!(refused["error"]["code"], -32011, "{refused}");
+    assert_eq!(resume_starts(&provider), 1);
+    gate.add_permits(1);
 }
 
 #[tokio::test]

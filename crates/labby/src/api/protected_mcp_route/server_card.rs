@@ -14,13 +14,14 @@
 //!   `initialize` response would contradict.
 
 use std::collections::HashMap;
-use std::sync::{LazyLock, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
 use axum::{
     http::{HeaderMap, StatusCode, header},
     response::{IntoResponse, Response},
 };
+use dashmap::DashMap;
 use futures::StreamExt;
 use serde_json::{Map, Value, json};
 
@@ -52,6 +53,11 @@ struct CachedUpstreamCard {
 /// unauthenticated discovery traffic cannot drive repeated backend requests.
 static UPSTREAM_CARD_CACHE: LazyLock<Mutex<HashMap<String, CachedUpstreamCard>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
+
+/// One fetch at a time per cache key, so callers that arrive together share
+/// one backend request. Keys come from configuration, not from requests.
+static UPSTREAM_CARD_FETCHES: LazyLock<DashMap<String, Arc<tokio::sync::Mutex<()>>>> =
+    LazyLock::new(DashMap::new);
 
 /// Whether `path` is this route's card path.
 pub(super) fn is_card_request(route: &ProtectedMcpRouteConfig, path: &str) -> bool {
@@ -187,10 +193,39 @@ async fn upstream_card(state: &AppState, route: &ProtectedMcpRouteConfig) -> Opt
     if let Some(cached) = cached_upstream_card(&key) {
         return cached;
     }
-    let card = fetch_upstream_card(&state.protected_mcp_http_client, card_url, &route.name).await;
+    // Edited routes leave their old keys behind: drop locks nobody holds,
+    // as the CIMD fetch locks do.
+    if UPSTREAM_CARD_FETCHES.len() >= UPSTREAM_CARD_CACHE_MAX_ENTRIES {
+        UPSTREAM_CARD_FETCHES.retain(|_, lock| Arc::strong_count(lock) > 1);
+    }
+    let fetch = Arc::clone(
+        UPSTREAM_CARD_FETCHES
+            .entry(key.clone())
+            .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))
+            .value(),
+    );
+    let _fetching = fetch.lock().await;
+    // Another caller may have fetched it while this one waited.
+    if let Some(cached) = cached_upstream_card(&key) {
+        return cached;
+    }
+    let card = fetch_upstream_card(&CARD_HTTP_CLIENT, card_url, &route.name).await;
     store_upstream_card(key, card.clone());
     card
 }
+
+/// Card fetches are triggered by unauthenticated requests, so they never
+/// follow a backend redirect to another destination. The shared protected
+/// MCP client follows redirects for proxied MCP traffic.
+static CARD_HTTP_CLIENT: LazyLock<reqwest::Client> = LazyLock::new(|| {
+    // See api/state.rs::build_protected_mcp_http_client for why this call is
+    // needed under "rustls-no-provider" -- idempotent, safe to ignore Err.
+    drop(rustls::crypto::ring::default_provider().install_default());
+    reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .expect("server card HTTP client configuration is valid")
+});
 
 /// `<backend MCP URL>/server-card`, the location SEP-2127 recommends.
 fn upstream_card_url(mut target: reqwest::Url) -> reqwest::Url {
@@ -255,6 +290,14 @@ async fn fetch_upstream_card(
         }
     };
     let status = response.status();
+    if status.is_redirection() {
+        tracing::warn!(
+            route,
+            status = status.as_u16(),
+            "protected MCP route server card redirect not followed"
+        );
+        return None;
+    }
     if !status.is_success() {
         tracing::info!(
             route,
