@@ -828,6 +828,41 @@ async fn a_session_with_no_working_directory_runs_in_its_own_folder() {
     }
 }
 
+/// A disposed session's folder goes with it, so a later session that reuses
+/// the id, for any owner, starts empty.
+#[tokio::test]
+async fn disposing_a_session_removes_its_own_folder() {
+    let root = tempfile::tempdir().unwrap();
+    let (host, _, provider, _) = host(Limits::default());
+    host.set_session_workspaces(root.path().to_path_buf());
+    let mut alice = Client::new(&host, "alice");
+    alice.initialize("c1").await;
+    alice
+        .call("subscribe", json!({"channel": "ahp-session:/s1"}))
+        .await;
+    alice
+        .call(
+            "createSession",
+            json!({"channel": "ahp-session:/s1", "provider": "claude"}),
+        )
+        .await;
+    first_start(&provider).await;
+    let folder = root.path().join("s1");
+    std::fs::write(folder.join("notes.txt"), "alice's").unwrap();
+    let disposed = alice
+        .call("disposeSession", json!({"channel": "ahp-session:/s1"}))
+        .await;
+    assert!(disposed.get("error").is_none());
+    alice.wait(|m| m["method"] == "root/sessionRemoved").await;
+    for _ in 0..100 {
+        if !folder.exists() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(!folder.exists());
+}
+
 #[tokio::test]
 async fn a_session_with_no_working_directory_is_refused_without_workspaces() {
     let (host, _, provider, _) = host(Limits::default());

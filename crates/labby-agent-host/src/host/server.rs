@@ -1035,6 +1035,18 @@ async fn run_session<S, P, A, M>(
                 if attached {
                     inner.dispatcher.lock().stopped();
                 }
+                // A later session with this id must not inherit the disposed
+                // session's files, so its own folder goes before the id is free.
+                if let Some(root) = inner.workspaces.get()
+                    && let Err(error) = remove_session_workspace(root, &session).await
+                {
+                    tracing::warn!(
+                        surface = "agent_host",
+                        kind = ?error.kind(),
+                        "could not remove a disposed session's folder; its id stays taken"
+                    );
+                    continue;
+                }
                 // Keep the tombstone until the row is really gone, so restore
                 // never brings back a session whose disposal was answered.
                 let mut delay = std::time::Duration::from_millis(100);
@@ -1363,18 +1375,34 @@ where
     Ok((account_id, started))
 }
 
-/// The folder a session with no working directory runs in: `root/<id>`,
-/// private, the same for every start of the session. Only plain ids
-/// (letters, digits, `.`, `_`, `-`, not starting with `.`) name a folder.
-async fn session_workspace(root: &Path, id: &SessionId) -> Result<PathBuf, String> {
-    let name = id.as_str();
-    let plain = !name.is_empty()
+/// Whether a session id names a folder: letters, digits, `.`, `_`, `-`, not
+/// starting with `.`, so it cannot reach outside the workspaces.
+fn plain_id(name: &str) -> bool {
+    !name.is_empty()
         && name.len() <= 128
         && !name.starts_with('.')
         && name
             .chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'));
-    if !plain {
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+}
+
+/// Remove a disposed session's own folder, if it had one.
+async fn remove_session_workspace(root: &Path, id: &SessionId) -> std::io::Result<()> {
+    if !plain_id(id.as_str()) {
+        return Ok(());
+    }
+    match tokio::fs::remove_dir_all(root.join(id.as_str())).await {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        other => other,
+    }
+}
+
+/// The folder a session with no working directory runs in: `root/<id>`,
+/// private, the same for every start of the session; removed when the
+/// session is disposed. Only a [`plain_id`] names a folder.
+async fn session_workspace(root: &Path, id: &SessionId) -> Result<PathBuf, String> {
+    let name = id.as_str();
+    if !plain_id(name) {
         return Err("a working directory is required for this session id".to_owned());
     }
     let folder = root.join(name);
