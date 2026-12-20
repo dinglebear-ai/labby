@@ -587,7 +587,7 @@ fn relay_targets(
     Ok(Value::Array(out))
 }
 
-/// [`validate_targets`], except that a target Labby relays under `mode` may
+/// Check targets under the client rules, except that a target Labby relays under `mode` may
 /// be a `path` target or use `credentials: "include"`: Labby, not the
 /// caller, sends those, and the transfer applies the client rules again.
 pub(crate) fn validate_targets_for(
