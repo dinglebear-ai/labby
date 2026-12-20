@@ -91,7 +91,7 @@ pub(super) async fn authenticate_protected_route_request(
             route = %route.name,
             resource = %resource,
             method = %request.method(),
-            path = %request.uri().path(),
+            path = %crate::api::route_observability::loggable_request_path(request.uri().path()),
             "protected MCP route auth failed: missing bearer token"
         );
         return Err(auth_error_response_with_challenge(
@@ -288,7 +288,7 @@ pub(super) async fn authenticate_protected_route_request(
                 route = %route.name,
                 resource = %resource,
                 method = %request.method(),
-                path = %request.uri().path(),
+                path = %crate::api::route_observability::loggable_request_path(request.uri().path()),
                 "protected MCP route auth failed: JWT validation failed"
             );
             auth_error_response_with_challenge(

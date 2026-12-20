@@ -71,6 +71,7 @@ async fn artifact_writes_reject_metadata_aliases_before_publication() {
                 path: path.into(),
                 content: "payload".into(),
                 content_type: None,
+                encoding: None,
             },
             1024,
             "fixture-owner",
@@ -91,6 +92,7 @@ async fn artifact_receipts_use_the_published_normalized_path_without_clobber() {
         path: r".\./nested//./.labby-artifact-metadata\payload.txt".into(),
         content: "first".into(),
         content_type: None,
+        encoding: None,
     };
     let receipt = write_code_mode_artifact(&root, &request, 1024, "fixture-owner")
         .await

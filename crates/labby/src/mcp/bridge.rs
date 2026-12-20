@@ -891,11 +891,13 @@ impl ServerHandler for BridgeServerHandler {
                         }
                     }
                 }
-                Ok(CallToolResponse::Complete(result))
+                Ok(super::files_extension::for_stdio_client(
+                    CallToolResponse::Complete(result),
+                ))
             }
-            ServerResult::InputRequiredResult(result) => {
-                Ok(CallToolResponse::InputRequired(result))
-            }
+            ServerResult::InputRequiredResult(result) => Ok(
+                super::files_extension::for_stdio_client(CallToolResponse::InputRequired(result)),
+            ),
             ServerResult::CreateTaskResult(result) => Ok(CallToolResponse::Task(result)),
             _ => Err(unexpected_response("call_tool")),
         }

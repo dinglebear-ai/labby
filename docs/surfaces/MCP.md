@@ -604,30 +604,81 @@ offers `upload`, and never with `maxInlineBytes` or other settings. An
 upstream advertising an unknown `revision` counts as not advertising it, and
 the answer is never cached across routes. Labby forwards a caller's
 per-request `upload` and `download` declaration to the upstream (other
-settings are dropped, and so is a declaration for an unknown `revision`). Labby does not carry file bytes itself, so it is a pass-through
-gateway in the draft's terms, and it enforces these rules on every upstream
-tool call:
+settings are dropped, and so is a declaration for an unknown `revision`), and
+declares `upload` and `download` on its own `tools/list` requests so upstreams
+list their file tools. Upload requests in the older shape
+(`resultType: "upload_required"` with a top-level `uploads` list) are accepted
+and handed to callers in the current `input_required` shape.
+
+Labby is a gateway in the draft's terms. Targets it can pass on unchanged (a
+presigned `url` target with `credentials: "omit"`) go straight to the caller.
+Targets the caller cannot use (a `path` target, relative to the upstream's
+address that callers never see, or an `include` target, which needs Labby's
+upstream credential) are relayed: Labby replaces the target with its own at
+`{route}/labby-files/<ticket>`, with `credentials: "include"`, the original
+`method`, no `form`, and an `expiresAt` no later than the original's. The caller
+sends the bytes there with its own Labby credential; Labby streams them to the
+original target with the upstream's credential (its bearer or OAuth token and its
+configured `headers`/`headers_env`, for `include` targets only), and answers `2xx` only after the
+original target did. Downloads relay the same way, including `Range` requests.
+Bytes are streamed, never staged on disk.
+
+A client on stdio (Labby's own stdio server or the stdio bridge to a running
+Labby) has no HTTP address to reach a relay at, so it gets only presigned `url`
+targets with `credentials: "omit"`, as the draft requires of stdio servers;
+anything else ends an upload with `isError: true` and leaves a download out with a
+note.
 
 | Rule | Behavior |
 |------|----------|
-| Presigned targets only | A `url` target with `credentials: "omit"` passes unchanged. A `path` target (relative to the upstream's own address, which callers cannot see behind Labby) or an `include` target (would need a credential the caller must never hold) ends the call with `isError: true` |
-| Target shape | Targets must follow the draft: exactly one of `url` and `path`, absolute `https` URLs without user info, no `Authorization`, `Cookie`, `User-Agent` or Fetch-forbidden headers, form uploads over `POST` only, unique `fileId` values |
+| Relay mode | `[mcp.files] relay`: `"path_include_only"` (default) relays only targets the caller cannot use, `"all"` relays every target, `"off"` relays nothing and ends a call that issues a `path` or `include` target with `isError: true` |
+| Tickets | A relay ticket is encrypted (XChaCha20-Poly1305) with the installation key, bound to the verified caller, and expires after two hours or at the target's own `expiresAt`. Another caller's ticket, an expired one or a tampered one gets `404`. Ticket values are replaced with `<ticket>` in logs and traces |
+| Size limits | `max_file_bytes` (default 256 MiB) per file and `max_call_bytes` (default 1 GiB) per call. A relayed upload needs `Content-Length`, which may not exceed the file's declared `size` or the limit (`411`/`413`). Downloads are checked against their declared `size` and `digest` |
+| Target shape | Targets must follow the draft: exactly one of `url` and `path`, absolute `https` URLs without user info, no `Authorization`, `Cookie`, `User-Agent` or Fetch-forbidden headers, form uploads over `POST` only, unique `fileId` values. Relayed `url` targets must not resolve to private addresses unless `allow_private_url_targets` is set |
 | Caller binding | Labby seals the upstream's `requestState` with the verified caller, the tool name and a digest of the arguments. A retry whose state was sealed for another caller, tool or argument set, or has expired (two hours), fails with `-32602` and never reaches the upstream |
 | One upload request | A retry that comes back with a second upload request ends with `isError: true` |
-| Unknown outcomes | When the retry that answers an upload request, or a later retry, gets no usable answer (timeout, lost transport, cancellation) or a `-32602` from the upstream, Labby returns `isError: true` saying the outcome is unknown and does not resend it |
+| Unknown outcomes | When the retry that answers an upload request gets no usable answer (timeout, lost transport, cancellation), Labby returns `isError: true` saying the outcome is unknown and does not resend it. A `-32602` from the upstream (a consumed or rejected `requestState`) passes through to the caller as the upstream sent it |
 | Declared directions | An upload request to a caller that did not declare `upload` ends with `isError: true`. Download targets are removed, with a text note, for a caller that did not declare `download` |
+
+The sealing and ticket key is kept in `files-state.key` (32 random bytes,
+mode `0600`) beside Labby's auth key, so pending uploads and relay tickets
+survive a restart. A replica that shares the state directory shares the key.
+If the file exists but cannot be read, or cannot be created, Labby logs an
+error and refuses file uploads and relays rather than fall back to a key that
+would not survive a restart.
+
+```toml
+[mcp.files]
+# relay = "path_include_only"        # off | path_include_only | all
+# max_file_bytes = 268435456         # 256 MiB
+# max_call_bytes = 1073741824        # 1 GiB
+# allow_private_url_targets = false  # let relayed url targets reach private addresses
+```
 
 An upstream's ordinary multi-round `requestState` that never touches the
 extension still passes through verbatim. Target URLs, headers and states are
 never logged.
 
+### Files in Code Mode
+
+Code Mode is a client of the extension itself. Where a tool's input schema marks
+a parameter with `x-mcp-file`, its TypeScript signature shows
+`{ artifact: string } | string`: a script passes the id of an artifact it owns,
+and the host checks the file against the parameter's `accept` and `maxSize`,
+sends a `FileInput` in its place, and uploads the bytes itself when the upstream
+asks. A file a tool returns is fetched, checked against its `size` and `digest`,
+and saved as a new artifact; the call's value is then
+`{ result, files: [{ artifactId, name, mimeType, size, sha256 }] }`, so one call's
+output can be the next call's input; files that could not be saved are listed in
+`failedFiles` with a reason. Binary artifacts can be written with
+`writeArtifact(path, base64, { encoding: "base64" })` and read back with
+`codemode.readArtifact(id, { encoding: "base64" })`. The run never sees targets,
+credentials or the upstream's files `_meta`. A failed transfer means the tool did
+not run; after the files were sent, a retry without a usable answer leaves the
+outcome unknown and is not repeated.
+
 Current limits:
 
-- The sealing key is per process, so a pending upload does not survive a Labby
-  restart and does not move between replicas.
-- Code Mode does not carry `x-mcp-file` arguments yet and never declares the
-  extension to upstreams; an upstream that still asks Code Mode for an upload
-  ends that call with an error. Call file tools directly.
 - Claude only performs file transfers for connectors it trusts for them (for
   example managed MCP servers in Claude Desktop with uploads and downloads
   enabled), so a Labby URL added as a custom connector may see no transfers.

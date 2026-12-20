@@ -137,9 +137,9 @@ pub(crate) const SECURITY_INVARIANTS: &[SecurityInvariant] = &[
 // and the admin-only GET /v1/agent-host AHP WebSocket upgrade, its relay to a
 // linked Labby (GET /v1/agent-host/peers/{name}), and its
 // POST account-action dispatch.
-pub(crate) const PINNED_ROUTE_COUNT: usize = 148;
+pub(crate) const PINNED_ROUTE_COUNT: usize = 151;
 pub(crate) const PINNED_METHOD_PATH_SHA256: &str =
-    "36bf957fef46d078dff45b448fa513102e8b74d88f0059196e5bdaa318aa780a";
+    "30af5c683f2c6ba9115cebdd1826db9267d212fb64c53ab255f3b7f64819d8e2";
 
 const MESSAGE_BRIDGE_PROOF: &str = "/v1/notifications/agent/message-bridge-proof";
 
@@ -345,6 +345,7 @@ fn sample_path(template: &str) -> Result<String, String> {
         ("{provider_id}", "missing-provider"),
         ("{file_id}", "01ARZ3NDEKTSV4RRFFQ69G5FAV"),
         ("{grant_id}", "01ARZ3NDEKTSV4RRFFQ69G5FAW"),
+        ("{ticket}", "unissued-route-matrix-ticket"),
         ("{id}", "missing-upload"),
         ("{name}", "missing"),
         ("{service}", "doctor"),

@@ -371,6 +371,27 @@ pub(crate) fn setup_handoff_descriptor(redeem: bool) -> RouteDescriptor {
 
 /// Assemble the complete static route-pattern inventory from the same local
 /// descriptor functions used by runtime route groups.
+/// Files-extension relay transfers under `/mcp` (`crate::mcp::files_relay`):
+/// the methods a relay target can use. Gateway builds only.
+pub(crate) fn files_relay_descriptors() -> Vec<RouteDescriptor> {
+    if !cfg!(feature = "gateway") {
+        return Vec::new();
+    }
+    ["GET", "PUT", "POST"]
+        .into_iter()
+        .map(|method| {
+            RouteDescriptor::new(
+                method,
+                "/mcp/labby-files/{ticket}",
+                "mcp_files_relay",
+                "mcp",
+                RouteAuth::BearerOnly,
+            )
+            .when("files extension relay transfer; mounted with the MCP HTTP router")
+        })
+        .collect()
+}
+
 pub fn build_route_descriptors() -> Vec<RouteDescriptor> {
     use crate::app_manifest::{
         APPS_LAUNCHER_ROUTE, APPS_MANIFEST_API_ROUTE, LABBY_APP_HOST_JS_ROUTE,
@@ -500,6 +521,7 @@ pub fn build_route_descriptors() -> Vec<RouteDescriptor> {
         RouteDescriptor::new("GET", "/mcp", "mcp", "mcp", RouteAuth::BearerOnly)
             .when("mounted only when an MCP HTTP router is configured"),
     ];
+    routes.extend(files_relay_descriptors());
 
     routes.extend([
         setup_handoff_descriptor(false),

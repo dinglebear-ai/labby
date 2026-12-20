@@ -1658,6 +1658,15 @@ impl UpstreamPool {
                         CallToolResponse::InputRequired(result)
                     }
                     ServerResult::CreateTaskResult(result) => CallToolResponse::Task(result),
+                    // The files extension's older upload request shape.
+                    ServerResult::CustomResult(custom)
+                        if let Some(result) =
+                            super::tool_call_cancel::upload_required_as_input_required(
+                                custom.0.clone(),
+                            ) =>
+                    {
+                        CallToolResponse::InputRequired(result)
+                    }
                     _ => {
                         let error = ServiceError::UnexpectedResponse;
                         let message =
