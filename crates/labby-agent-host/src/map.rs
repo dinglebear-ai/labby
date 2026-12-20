@@ -1016,15 +1016,26 @@ fn refresh_config_options(dispatcher: &Dispatcher, session: &SessionId, update: 
         return;
     };
     let uri = dispatcher.session_uri(session);
-    let mut meta = dispatcher
-        .session_state(&uri)
-        .and_then(|state| state.meta)
+    let state = dispatcher.session_state(&uri);
+    let current = state
+        .as_ref()
+        .and_then(|state| state.config.as_ref())
+        .map(|config| config.values.clone())
         .unwrap_or_default();
+    let mut meta = state.and_then(|state| state.meta).unwrap_or_default();
     let mut result = meta.remove("acpSession").unwrap_or_else(|| json!({}));
     if let Some(fields) = result.as_object_mut() {
         fields.insert("configOptions".to_owned(), options.clone());
     }
-    if let Some(config) = config::session_config(&result) {
+    if let Some(mut config) = config::session_config(&result) {
+        // The stored result holds the starting mode; a value the update does
+        // not list (the mode, once changed) stays as last confirmed.
+        let listed = config::values(update);
+        for (key, value) in current {
+            if config.schema.properties.contains_key(&key) && !listed.contains_key(&key) {
+                config.values.insert(key, value);
+            }
+        }
         dispatcher.set_session_config(&uri, config);
     }
     meta.insert("acpSession".to_owned(), result);

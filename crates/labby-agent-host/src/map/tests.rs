@@ -1228,6 +1228,7 @@ async fn a_change_of_several_options_keeps_each_confirmed_value() {
 async fn an_option_the_agent_adds_later_joins_the_session_config() {
     let mut f = Fixture::started_with(json!({
         "sessionId": "acp-s1",
+        "modes": {"currentModeId": "default", "availableModes": [{"id": "default", "name": "Default"}, {"id": "plan", "name": "Plan"}]},
         "configOptions": [{"id": "fast", "name": "Fast", "type": "boolean", "currentValue": false}],
     }))
     .await;
@@ -1250,6 +1251,27 @@ async fn an_option_the_agent_adds_later_joins_the_session_config() {
         json!(["opus", "sonnet"])
     );
     assert_eq!(state.config.unwrap().values["model"], json!("opus"));
+    // A mode changed since the start survives the next options update.
+    f.update(json!({"sessionUpdate": "current_mode_update", "currentModeId": "plan"}))
+        .await;
+    f.update(
+        json!({"sessionUpdate": "config_option_update", "configOptions": [
+            {"id": "fast", "name": "Fast", "type": "boolean", "currentValue": true},
+            {"id": "model", "name": "Model", "type": "select", "currentValue": "opus",
+             "options": [{"value": "opus", "name": "Opus"}, {"value": "sonnet", "name": "Sonnet"}]},
+        ]}),
+    )
+    .await;
+    let values = f
+        .host
+        .dispatcher()
+        .session_state("ahp-session:/s1")
+        .unwrap()
+        .config
+        .unwrap()
+        .values;
+    assert_eq!(values["mode"], json!("plan"), "{values:?}");
+    assert_eq!(values["fast"], json!(true));
     // The new option can be changed, and goes to the agent as a select.
     f.dispatch_on(
         "ahp-session:/s1",
