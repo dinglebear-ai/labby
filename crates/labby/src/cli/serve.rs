@@ -1917,6 +1917,8 @@ async fn run_http(
     if let Some(manager) = code_mode_shutdown {
         manager.shutdown_code_mode_runner_pool().await;
     }
+    #[cfg(feature = "gateway")]
+    crate::dispatch::agent_host::shutdown_installation_host().await;
     hosted_result?;
     Ok(ExitCode::SUCCESS)
 }
@@ -4461,6 +4463,45 @@ mod tests {
         assert_ne!(response.status(), StatusCode::NOT_FOUND);
     }
 
+    /// The production router refuses the Origin forms only the ambiguous-Origin
+    /// guard catches: an allowed origin sent twice, and one that carries a path.
+    async fn assert_origin_guard_installed(
+        app: &axum::Router,
+        path: &str,
+        host: &str,
+        allowed_origin: &str,
+    ) {
+        let with_path = format!("{allowed_origin}{path}");
+        for (origins, reason) in [
+            (
+                vec![allowed_origin, allowed_origin],
+                "Multiple Origin headers",
+            ),
+            (vec![with_path.as_str()], "Invalid Origin header"),
+        ] {
+            let mut request = Request::builder()
+                .method("POST")
+                .uri(path)
+                .header("host", host);
+            for origin in &origins {
+                request = request.header("origin", *origin);
+            }
+            let response = app
+                .clone()
+                .oneshot(request.body(Body::empty()).expect("request"))
+                .await
+                .expect("response");
+            assert_eq!(response.status(), StatusCode::FORBIDDEN, "{origins:?}");
+            let body = axum::body::to_bytes(response.into_body(), 1024 * 1024)
+                .await
+                .expect("response body");
+            assert!(
+                String::from_utf8_lossy(&body).contains(reason),
+                "{origins:?}: the guard, not the allowlist, refused it: {body:?}"
+            );
+        }
+    }
+
     #[tokio::test]
     async fn http_mcp_validates_present_origin_and_allows_absence() {
         let app = build_http_router(
@@ -4489,6 +4530,8 @@ mod tests {
             .await
             .expect("response");
         assert_eq!(invalid.status(), StatusCode::FORBIDDEN);
+        assert_origin_guard_installed(&app, "/mcp", "127.0.0.1:8765", "http://127.0.0.1:8765")
+            .await;
 
         for origin in [Some("http://127.0.0.1:8765"), None] {
             let mut request = Request::builder()
@@ -5004,6 +5047,13 @@ mod tests {
         .expect("protected mcp router")
         .expect("gateway subset router");
         let router = routers.get("ops").expect("ops scoped router").clone();
+        assert_origin_guard_installed(
+            &router,
+            "/ops",
+            "mcp.example.com",
+            "https://mcp.example.com",
+        )
+        .await;
 
         let response = router
             .oneshot(

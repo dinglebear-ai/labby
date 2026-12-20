@@ -15,7 +15,10 @@ use rmcp::service::RequestContext;
 use rmcp::{RoleServer, ServerHandler};
 use serde_json::{Value, json};
 
-use super::super::testsupport::{catalog_pool_with_server, named_test_upstream_config};
+use super::super::testsupport::{
+    catalog_pool_with_server, catalog_pool_with_server_and_timeout, named_test_upstream_config,
+    test_upstream_config,
+};
 use super::{EVENTS_EXTENSION_KEY, UpstreamEventError};
 
 #[derive(Clone)]
@@ -71,6 +74,9 @@ impl ServerHandler for EventsServer {
             }
             "events/poll" => {
                 let params = request.params.unwrap_or(Value::Null);
+                if params.get("name").and_then(Value::as_str) == Some("hang") {
+                    std::future::pending::<()>().await;
+                }
                 if params.get("name").and_then(Value::as_str) == Some("missing") {
                     return Err(ErrorData::new(
                         ErrorCode(-32023),
@@ -336,4 +342,129 @@ fn only_a_list_changed_declaration_asks_for_upstream_list_changes() {
     assert!(!super::server_announces_events_list_changed(
         &ServerCapabilities::builder().build()
     ));
+}
+
+/// Listing reads live connections only: an upstream that was never connected
+/// is not connected (or spawned) just to ask for its events.
+#[tokio::test]
+async fn list_does_not_connect_an_unconnected_upstream() {
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    let server = MockServer::start().await;
+    Mock::given(wiremock::matchers::any())
+        .respond_with(ResponseTemplate::new(500))
+        .mount(&server)
+        .await;
+    let config = labby_runtime::gateway_config::UpstreamConfig {
+        name: "lazy".into(),
+        url: Some(format!("{}/mcp", server.uri())),
+        command: None,
+        ..test_upstream_config()
+    };
+    let pool = super::super::UpstreamPool::new();
+    pool.seed_lazy_upstreams(std::slice::from_ref(&config))
+        .await;
+
+    assert!(
+        pool.list_upstream_events(vec![config], None)
+            .await
+            .is_empty()
+    );
+    assert!(
+        server
+            .received_requests()
+            .await
+            .unwrap_or_default()
+            .is_empty(),
+        "events/list must not connect the upstream"
+    );
+}
+
+/// A timed-out poll returns and gives its bulkhead permit back.
+#[tokio::test]
+async fn a_timed_out_event_poll_returns_and_releases_its_permit() {
+    let pool = catalog_pool_with_server_and_timeout(
+        "ci",
+        EventsServer::new(Vec::new()),
+        Some(std::time::Duration::from_millis(100)),
+    )
+    .await;
+    let polled = pool
+        .upstream_event_call(
+            &named_test_upstream_config("ci"),
+            None,
+            "events/poll",
+            json!({ "name": "hang" }),
+            None,
+            None,
+        )
+        .await;
+    assert!(
+        matches!(polled, Err(UpstreamEventError::Timeout)),
+        "{polled:?}"
+    );
+    let mut permits = Vec::new();
+    for _ in 0..pool.call_concurrency {
+        permits.push(
+            tokio::time::timeout(
+                std::time::Duration::from_secs(1),
+                pool.acquire_upstream_call_permit("ci"),
+            )
+            .await
+            .expect("a free permit")
+            .expect("the bulkhead is open"),
+        );
+    }
+    assert_eq!(permits.len(), pool.call_concurrency);
+}
+
+/// Listing events uses an OAuth subject's connection, so it keeps that
+/// connection alive: a client that only lists events must not lose the
+/// upstream once the idle TTL passes.
+#[tokio::test]
+async fn listing_events_keeps_the_subject_connection_alive() {
+    let pool = catalog_pool_with_server(
+        "ci",
+        EventsServer::new(vec![json!({ "events": [event("tick")] })]),
+    )
+    .await;
+    super::super::testsupport::move_connection_to_subject_cache_with_tools(
+        &pool,
+        "ci",
+        "alice",
+        Vec::new(),
+    )
+    .await;
+    let key = ("ci".to_owned(), "alice".to_owned());
+    let nearly_idle = super::super::helpers::SUBJECT_CONN_IDLE_TTL
+        .checked_sub(std::time::Duration::from_secs(1))
+        .expect("the idle TTL is over a second");
+    pool.subject_connections
+        .write()
+        .await
+        .get_mut(&key)
+        .expect("subject connection seeded")
+        .last_used = std::time::Instant::now()
+        .checked_sub(nearly_idle)
+        .expect("the clock is past the idle TTL");
+    let mut config = named_test_upstream_config("ci");
+    config.oauth = Some(labby_runtime::gateway_config::UpstreamOauthConfig {
+        mode: labby_runtime::gateway_config::UpstreamOauthMode::AuthorizationCodePkce,
+        registration: labby_runtime::gateway_config::UpstreamOauthRegistration::Dynamic,
+        scopes: None,
+        credential: Default::default(),
+        additional_endpoint_origins: vec![],
+        prefer_client_metadata_document: None,
+    });
+
+    let listed = pool.list_upstream_events(vec![config], Some("alice")).await;
+
+    assert_eq!(listed.len(), 1, "the subject's connection answers");
+    let idle = pool.subject_connections.read().await[&key]
+        .last_used
+        .elapsed();
+    assert!(
+        idle < std::time::Duration::from_secs(5),
+        "listing refreshed the idle clock: {idle:?}"
+    );
 }

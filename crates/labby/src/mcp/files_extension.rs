@@ -20,9 +20,11 @@
 //!   refused, as are targets that break the draft's shape and header rules.
 //! - **Bind the caller to the state it hands out.** The upstream sees Labby's
 //!   credential, not the caller's, so its own `requestState` binding cannot
-//!   tell callers apart. Labby seals the upstream state together with the
-//!   caller, tool name and arguments, and refuses a retry whose binding
-//!   differs with `-32602`.
+//!   tell callers apart. Labby encrypts the upstream state and seals it
+//!   together with the caller, tool name and arguments, and refuses a retry
+//!   whose binding differs with `-32602`. The encryption matters: rmcp's codec
+//!   only signs, so a caller who could read the upstream's inner state could
+//!   resend it bare and skip both the binding and the one-upload rule.
 //! - **Allow one upload request per logical call.** A retry that comes back
 //!   with a second upload request ends with `isError: true`.
 //! - **Only hand out downloads to clients that declared `download`.**
@@ -32,6 +34,9 @@
 
 use std::sync::OnceLock;
 use std::time::Duration;
+
+use chacha20poly1305::aead::{Aead, KeyInit};
+use chacha20poly1305::{ChaCha20Poly1305, Nonce};
 
 use rmcp::model::{
     CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, ErrorData, MetaObject,
@@ -229,6 +234,10 @@ pub(crate) fn settings() -> FilesSettings {
 /// The installation's key, and what Labby derives from it.
 pub(crate) struct StateKey {
     codec: RequestStateCodec,
+    /// Encrypts the upstream's inner state before `codec` seals it: the codec
+    /// only signs, so without this a caller could read the inner state and
+    /// resend it bare, skipping the binding and the one-upload rule.
+    state_cipher: ChaCha20Poly1305,
     /// Encrypts relay tickets, which carry upstream targets the caller must
     /// not read. Derived from the installation key, so every process on the
     /// installation can open every other's tickets.
@@ -264,19 +273,27 @@ pub(crate) fn state_key() -> Option<&'static StateKey> {
             }
         };
         let codec = RequestStateCodec::new_with_keyring("i1", [("i1", key)]).ok()?;
+        let mut derive_state = Sha256::new();
+        derive_state.update(b"labby files request state v1");
+        derive_state.update(key);
+        let state_key: [u8; 32] = derive_state.finalize().into();
+        let state_cipher = ChaCha20Poly1305::new_from_slice(&state_key).ok()?;
         let mut derive = Sha256::new();
         derive.update(b"labby files relay ticket v1");
         derive.update(key);
         Some(StateKey {
             codec,
+            state_cipher,
             ticket_key: derive.finalize().into(),
         })
     })
     .as_ref()
 }
 
-fn state_codec() -> Option<&'static RequestStateCodec> {
-    state_key().map(|key| &key.codec)
+/// The codec, which binds and expires a state, and the cipher, which keeps
+/// the upstream's inner state unreadable to the caller.
+fn state_codec() -> Option<(&'static RequestStateCodec, &'static ChaCha20Poly1305)> {
+    state_key().map(|key| (&key.codec, &key.state_cipher))
 }
 
 /// Read the 32-byte key at `path`, creating it (owner-only) when missing.
@@ -346,9 +363,13 @@ pub(crate) fn open_request_state(
     let Some(sealed) = state.strip_prefix(STATE_PREFIX) else {
         return Ok(FilesRetry::None);
     };
-    let codec = state_codec().ok_or_else(invalid_state)?;
-    let payload = codec
+    let (codec, cipher) = state_codec().ok_or_else(invalid_state)?;
+    let encrypted = codec
         .open_with(sealed, &binding.associated_data)
+        .map_err(|_| invalid_state())?;
+    let (nonce, ciphertext) = encrypted.split_at_checked(12).ok_or_else(invalid_state)?;
+    let payload = cipher
+        .decrypt(Nonce::from_slice(nonce), ciphertext)
         .map_err(|_| invalid_state())?;
     let opened: SealedState = serde_json::from_slice(&payload).map_err(|_| invalid_state())?;
     request.request_state = opened.upstream;
@@ -362,14 +383,22 @@ fn seal_state(
     upstream: Option<String>,
     upload_issued: bool,
 ) -> Option<String> {
-    let codec = state_codec()?;
+    let (codec, cipher) = state_codec()?;
     let payload = serde_json::to_vec(&SealedState {
         upstream,
         upload_issued,
     })
     .ok()?;
+    let mut nonce = [0_u8; 12];
+    getrandom::fill(&mut nonce).ok()?;
+    let mut encrypted = nonce.to_vec();
+    encrypted.extend(
+        cipher
+            .encrypt(Nonce::from_slice(&nonce), payload.as_slice())
+            .ok()?,
+    );
     let sealed = codec.seal_with(
-        &payload,
+        &encrypted,
         &SealOptions::new()
             .associated_data(&binding.associated_data)
             .ttl(STATE_TTL),

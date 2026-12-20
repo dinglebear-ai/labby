@@ -32,7 +32,7 @@ use serde_json::{Value, json};
 
 use crate::config::UpstreamConfig;
 use crate::dispatch::agent_events::{
-    EventAuthorizer, EventError, check_proxied_callback, require_current,
+    EventAuthorizer, EventError, check_proxied_callback, recheck_authority, require_current,
 };
 use crate::dispatch::codemode_notices::NoticeError;
 use crate::dispatch::oauth_subject::oauth_upstream_subject_for_request;
@@ -44,8 +44,6 @@ use super::{check_name_header, event_error};
 /// How often a proxied stream rechecks the caller's authority, matching the
 /// local stream's default heartbeat.
 const AUTHORITY_RECHECK: std::time::Duration = std::time::Duration::from_secs(30);
-/// Consecutive inconclusive checks before a proxied stream ends, as locally.
-const MAX_AUTHORITY_MISSES: u32 = 3;
 
 const SUBSCRIPTION_ID_META: &str = "io.modelcontextprotocol/subscriptionId";
 
@@ -276,18 +274,7 @@ impl LabMcpServer {
                 let mut misses = 0;
                 loop {
                     tokio::time::sleep(AUTHORITY_RECHECK).await;
-                    let lost = match require_current(authority.as_ref()).await {
-                        Ok(()) => {
-                            misses = 0;
-                            None
-                        }
-                        Err(NoticeError::Identity) => Some(NoticeError::Identity),
-                        Err(error) => {
-                            misses += 1;
-                            (misses >= MAX_AUTHORITY_MISSES).then_some(error)
-                        }
-                    };
-                    if let Some(error) = lost {
+                    if let Some(error) = recheck_authority(authority.as_ref(), &mut misses).await {
                         *lapsed
                             .lock()
                             .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(error);
@@ -434,6 +421,7 @@ fn upstream_error(error: UpstreamEventError) -> ErrorData {
         UpstreamEventError::Transport => unavailable("upstream_unavailable"),
         UpstreamEventError::Cancelled => unavailable("cancelled"),
         UpstreamEventError::ListTooLarge => unavailable("list_too_large"),
+        UpstreamEventError::ResponseTooLarge => unavailable("response_too_large"),
     }
 }
 

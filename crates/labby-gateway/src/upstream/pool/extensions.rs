@@ -253,8 +253,11 @@ pub fn declaration_from_capabilities(
         map
     }))
     .unwrap_or_default();
-    let experimental =
-        bounded_passthrough_map(capabilities.experimental.clone()).unwrap_or_default();
+    let experimental = bounded_passthrough_map(capabilities.experimental.clone().map(|mut map| {
+        map.retain(|key, _| !is_labby_owned_extension(key));
+        map
+    }))
+    .unwrap_or_default();
     (!extensions.is_empty() || !experimental.is_empty()).then(|| UpstreamExtensionDeclaration {
         upstream: upstream.to_owned(),
         extensions,

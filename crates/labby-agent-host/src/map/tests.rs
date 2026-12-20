@@ -2125,3 +2125,42 @@ async fn a_request_that_reaches_a_cancelled_turn_is_answered_as_cancelled() {
         ]
     );
 }
+
+#[tokio::test]
+async fn a_turn_started_after_cancelling_an_open_permission_runs_once_the_prompt_settles() {
+    let mut f = Fixture::new().await;
+    f.adapter
+        .answer("session/prompt", json!({"stopReason": "cancelled"}));
+    f.adapter.hold_prompts();
+    f.start_turn("t1").await;
+    f.ask(
+        0,
+        "session/request_permission",
+        json!({
+            "sessionId": "acp-s1",
+            "toolCall": {"toolCallId": "call-1", "title": "Bash", "rawInput": {"command": "sleep 60"}},
+            "options": [
+                {"optionId": "yes", "name": "Allow", "kind": "allow_once"},
+                {"optionId": "no", "name": "Reject", "kind": "reject_once"},
+            ],
+        }),
+    )
+    .await;
+    f.dispatch(json!({"type": "chat/turnCancelled", "turnId": "t1", "duration": 1}))
+        .await;
+    f.dispatch(json!({
+        "type": "chat/turnStarted", "turnId": "t2", "startedAt": "2026-12-19T00:00:01Z",
+        "message": {"text": "again", "origin": {"kind": "user"}},
+    }))
+    .await;
+    f.eventually(|f| {
+        f.chat_state()
+            .active_turn
+            .is_some_and(|turn| turn.id == "t2")
+    })
+    .await;
+    f.adapter.release_prompt();
+    f.feed_answer(PROMPT_RESULT_METHOD).await;
+    f.eventually(|f| f.adapter.calls("session/prompt").len() == 2)
+        .await;
+}

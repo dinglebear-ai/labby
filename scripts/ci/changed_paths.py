@@ -156,9 +156,11 @@ def is_codemode_input(path: str) -> bool:
 
 def is_mcp_conformance_input(path: str) -> bool:
     """Pinned evidence, denominators, and harness scripts of the dated MCP and
-    auth conformance lanes. Product surfaces (MCP handlers, auth, transport,
-    upstream) run both lanes on main pushes and nightly (`extended`); their
-    unit and integration tests already run in the `test` shards."""
+    auth conformance lanes, plus the product modules the extension scenarios
+    (Events, Server Cards, File Uploads) grade. Other product surfaces (MCP
+    handlers, auth, transport, upstream) run both lanes on main pushes and
+    nightly (`extended`); their unit and integration tests already run in the
+    `test` shards."""
     return (
         is_auth_conformance_input(path)
         or is_skills_conformance_input(path)
@@ -168,6 +170,14 @@ def is_mcp_conformance_input(path: str) -> bool:
             "scripts/ci/mcp",
             "scripts/ci/test_mcp_",
             "scripts/ci/openai-auth",
+            "crates/labby/src/dispatch/agent_events",
+            "crates/labby/src/mcp/agent_events",
+            "crates/labby/src/mcp/extension_proxy",
+            "crates/labby/src/mcp/files_extension",
+            "crates/labby/src/api/server_card",
+            "crates/labby/src/api/protected_mcp_route/server_card.rs",
+            "crates/labby-gateway/src/upstream/pool/events",
+            "crates/labby-gateway/src/upstream/pool/extensions",
         )
     )
 
@@ -319,6 +329,10 @@ def classify(event: str, paths: list[str]) -> dict[str, bool]:
             "scripts/check-product-docs.py",
             "scripts/ci/changed_paths.py",
             "Justfile",
+            # The ACP client dispositions and their checker; the host tests
+            # they cite already route here as Rust library sources.
+            "scripts/ci/test_acp_client_conformance.py",
+            "tools/verification/conformance/acp/client-requirements.json",
         },
     )
     native_plugins = any_match(

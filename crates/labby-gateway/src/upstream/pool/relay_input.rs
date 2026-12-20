@@ -269,6 +269,22 @@ impl RelayInputStore {
         self.lock().remove(token)
     }
 
+    /// Take TOKEN's entry only if CHECK passes, under one lock: an entry a
+    /// check refuses never leaves the store, so its expiry still finds it.
+    fn take_if<E>(
+        &self,
+        token: &str,
+        check: impl FnOnce(&ParkedRelayInput) -> Result<(), E>,
+    ) -> Option<Result<ParkedRelayInput, E>> {
+        let mut entries = self.lock();
+        let checked = check(entries.get(token)?);
+        Some(checked.map(|()| {
+            entries
+                .remove(token)
+                .expect("entry checked under this lock")
+        }))
+    }
+
     fn put(&self, token: String, entry: ParkedRelayInput) {
         self.lock().insert(token, entry);
     }

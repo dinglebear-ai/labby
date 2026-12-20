@@ -22,7 +22,7 @@ fn resource_upstream_is_selected(
     allowed.is_none_or(|allowed| allowed.contains(name)) && is_resource_upstream(name)
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) struct ConnectionIncarnation(NonZeroU64);
 
 #[derive(Clone, Copy, Debug, Error, PartialEq, Eq)]

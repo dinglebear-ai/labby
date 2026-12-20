@@ -158,6 +158,10 @@ impl ProviderRuntime for Provider {
     }
     async fn close(&self, session_id: &SessionId) -> Result<()> {
         self.0.lock().unwrap().push(format!("close {session_id}"));
+        // An adapter that takes a while to stop, as a real one can.
+        if session_id.as_str().starts_with("slow") {
+            tokio::time::sleep(Duration::from_millis(300)).await;
+        }
         Ok(())
     }
     fn forget(&self, session_id: &SessionId) {
@@ -1052,6 +1056,30 @@ async fn create_session_resumes_adds_servers_and_reports_unknown_settings() {
             .await;
         assert_eq!(refused["error"]["code"], -32602, "{refused}");
     }
+}
+
+#[tokio::test]
+async fn an_agent_session_resumes_right_after_its_host_session_is_disposed() {
+    let (host, _, _, _) = host(Limits::default());
+    let mut alice = Client::new(&host, "alice");
+    alice.initialize("c1").await;
+    ready_session(&mut alice, "ahp-session:/slow1").await;
+    let disposed = alice
+        .call("disposeSession", json!({"channel": "ahp-session:/slow1"}))
+        .await;
+    assert!(disposed.get("error").is_none(), "{disposed}");
+    let resumed = alice
+        .call(
+            "createSession",
+            json!({
+                "channel": "ahp-session:/s2",
+                "provider": "claude",
+                "workingDirectories": ["file:///tmp/work"],
+                "_meta": {"acp": {"sessionId": "acp-slow1"}},
+            }),
+        )
+        .await;
+    assert!(resumed.get("error").is_none(), "{resumed}");
 }
 
 #[tokio::test]

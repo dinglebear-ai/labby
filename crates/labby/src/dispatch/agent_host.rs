@@ -253,12 +253,12 @@ pub async fn installation_accounts() -> Result<Arc<Accounts>, ToolError> {
         .get_or_try_init(|| async {
             tokio::task::spawn_blocking(|| {
                 let paths =
-                    crate::installation::InstallationPaths::resolve().map_err(|_| unavailable())?;
-                paths.prepare_root().map_err(|_| unavailable())?;
+                    crate::installation::InstallationPaths::resolve().map_err(open_failed)?;
+                paths.prepare_root().map_err(open_failed)?;
                 open_accounts(&paths.root().join("agent-host"))
             })
             .await
-            .map_err(|_| unavailable())?
+            .map_err(open_failed)?
         })
         .await
         .cloned()
@@ -267,6 +267,15 @@ pub async fn installation_accounts() -> Result<Arc<Accounts>, ToolError> {
 /// Provider events the host has not read yet; adapters wait when it is full.
 const PROVIDER_EVENT_BUFFER: usize = 256;
 
+/// The installation's agent host, its agents' Labby MCP tokens, and the
+/// runtime that owns its adapters.
+type InstallationHost = (
+    Connector,
+    Option<Arc<mcp_tokens::AgentMcpTokens>>,
+    Arc<AcpProviderRuntime>,
+);
+static HOST: OnceCell<InstallationHost> = OnceCell::const_new();
+
 /// The installation's agent host, started on first use under
 /// `<root>/agent-host/` with the adapters `preferences` names. Later calls
 /// return the same host, so a configuration change needs a restart.
@@ -274,8 +283,6 @@ pub async fn installation_host(
     preferences: &AgentHostPreferences,
     oauth: Option<&Arc<labby_auth::state::AuthState>>,
 ) -> Result<(Connector, Option<Arc<mcp_tokens::AgentMcpTokens>>), ToolError> {
-    static HOST: OnceCell<(Connector, Option<Arc<mcp_tokens::AgentMcpTokens>>)> =
-        OnceCell::const_new();
     HOST.get_or_try_init(|| async {
         let accounts = installation_accounts().await?;
         let sealer = installation_sealer().await?;
@@ -316,7 +323,14 @@ pub async fn installation_host(
         };
         let (events, received) = tokio::sync::mpsc::channel(PROVIDER_EVENT_BUFFER);
         let runtime = Arc::new(AcpProviderRuntime::new(config, events.clone()));
-        let host = Host::with_agents(Limits::default(), agents, store, runtime, accounts, AcpMapper::new(events));
+        let host = Host::with_agents(
+            Limits::default(),
+            agents,
+            store,
+            Arc::clone(&runtime),
+            accounts,
+            AcpMapper::new(events),
+        );
         // Both tasks end when the host is dropped, which is never while Labby runs.
         // Agents get Labby's tools only where Labby signs its own tokens.
         let tokens = oauth.map(mcp_tokens::installation);
@@ -325,10 +339,20 @@ pub async fn installation_host(
         }
         drop(host.run_provider_events(received));
         drop(host.run_reaper());
-        Ok((host.connector(), tokens))
+        Ok((host.connector(), tokens, runtime))
     })
     .await
-    .cloned()
+    .map(|(connector, tokens, _)| (connector.clone(), tokens.clone()))
+}
+
+/// Stop the installation host's adapters and the tools they started, if the
+/// host was started. Serve calls this on shutdown: each adapter runs in its
+/// own process group, so the signal that stops Labby does not reach it. Each
+/// adapter gets the runtime's shutdown grace to exit before it is killed.
+pub async fn shutdown_installation_host() {
+    if let Some((_, _, runtime)) = HOST.get() {
+        runtime.shutdown().await;
+    }
 }
 
 fn host_unavailable() -> ToolError {
@@ -342,23 +366,22 @@ fn host_unavailable() -> ToolError {
 /// which also seals what clients add to sessions (with its own AAD).
 async fn installation_sealer() -> Result<Arc<InstallationSealer>, ToolError> {
     tokio::task::spawn_blocking(|| {
-        let paths = crate::installation::InstallationPaths::resolve().map_err(|_| unavailable())?;
+        let paths = crate::installation::InstallationPaths::resolve().map_err(open_failed)?;
         let directory = paths.root().join("agent-host");
-        crate::installation::secure_file::create_private_dir(&directory)
-            .map_err(|_| unavailable())?;
+        crate::installation::secure_file::create_private_dir(&directory).map_err(open_failed)?;
         open_key(&directory).map(|key| Arc::new(InstallationSealer(key)))
     })
     .await
-    .map_err(|_| unavailable())?
+    .map_err(open_failed)?
 }
 
 fn open_key(directory: &Path) -> Result<EncryptionKey, ToolError> {
     crate::dispatch::agent_events::load_or_create_key(&directory.join("account-encryption.key"))
-        .map_err(|_| unavailable())
+        .map_err(open_failed)
 }
 
 fn open_accounts(directory: &Path) -> Result<Arc<Accounts>, ToolError> {
-    crate::installation::secure_file::create_private_dir(directory).map_err(|_| unavailable())?;
+    crate::installation::secure_file::create_private_dir(directory).map_err(open_failed)?;
     let key = open_key(directory)?;
     let database = directory.join("accounts.sqlite3");
     #[cfg(unix)]
@@ -471,6 +494,16 @@ fn unavailable() -> ToolError {
         sdk_kind: "service_unavailable".into(),
         message: "agent host accounts are unavailable".into(),
     }
+}
+
+/// [`unavailable`], logging why the account store could not open.
+fn open_failed(error: impl std::fmt::Display) -> ToolError {
+    tracing::warn!(
+        service = SERVICE,
+        error = %error,
+        "agent host account store could not open"
+    );
+    unavailable()
 }
 
 fn unknown_action(action: &str) -> ToolError {
@@ -692,5 +725,38 @@ mod tests {
                 assert_eq!(mode & 0o077, 0, "{path}");
             }
         }
+    }
+
+    #[test]
+    fn an_account_store_that_cannot_open_logs_why() {
+        use tracing_subscriber::layer::SubscriberExt as _;
+
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("not-a-directory");
+        std::fs::write(&file, b"").unwrap();
+
+        let _lock = crate::test_support::TRACING_TEST_LOCK.lock().unwrap();
+        let logs = crate::test_support::SharedBuf::default();
+        let subscriber = tracing_subscriber::registry().with(
+            tracing_subscriber::fmt::layer()
+                .with_ansi(false)
+                .without_time()
+                .with_writer(logs.clone()),
+        );
+        let _subscriber = tracing::subscriber::set_default(subscriber);
+        crate::test_support::rebuild_tracing_interest_cache();
+
+        let opened = open_accounts(&file.join("agent-host"));
+        assert!(
+            matches!(&opened, Err(ToolError::Sdk { sdk_kind, .. }) if sdk_kind == "service_unavailable"),
+            "{:?}",
+            opened.err()
+        );
+        let output = crate::test_support::captured_logs(&logs);
+        assert!(
+            output.contains("agent host account store could not open"),
+            "{output}"
+        );
+        assert!(output.contains("error="), "{output}");
     }
 }

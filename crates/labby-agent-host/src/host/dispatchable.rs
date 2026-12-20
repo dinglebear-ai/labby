@@ -370,11 +370,11 @@ fn validate_chat(env: &Env<'_>, chat: &ChatState, action: &StateAction) -> Optio
             .then(|| format!("no open input request {}", change.request_id)),
         StateAction::ChatInputCompleted(complete) => (!open_input(chat, &complete.request_id))
             .then(|| format!("no open input request {}", complete.request_id)),
-        StateAction::ChatTruncated(truncate) => truncate
-            .turn_id
-            .as_deref()
-            .filter(|id| !chat.turns.iter().any(|turn| turn.id == *id))
-            .map(|id| format!("turn {id} not found")),
+        // ACP v1 cannot remove turns from an agent session: the agent would
+        // go on answering with history the chat no longer shows.
+        StateAction::ChatTruncated(_) => {
+            Some("this host cannot truncate an agent's history; start a new chat".to_owned())
+        }
         _ => None,
     }
 }
@@ -521,5 +521,41 @@ mod tests {
                 .unwrap()
                 .contains("does not apply")
         );
+    }
+
+    #[test]
+    fn truncation_the_agent_cannot_follow_is_rejected() {
+        let root = RootState {
+            agents: vec![],
+            active_sessions: None,
+            terminals: None,
+            config: None,
+            meta: None,
+        };
+        let chat: ChatState = serde_json::from_value(serde_json::json!({
+            "resource": "ahp-chat:/c",
+            "title": "",
+            "status": 0,
+            "modifiedAt": "",
+            "turns": [],
+        }))
+        .unwrap();
+        let env = Env {
+            client_id: "c",
+            root: &root,
+            session: None,
+            chat: Some(&chat),
+        };
+        for truncate in [
+            serde_json::json!({"type": "chat/truncated"}),
+            serde_json::json!({"type": "chat/truncated", "turnId": "t1"}),
+        ] {
+            let action: StateAction = serde_json::from_value(truncate).unwrap();
+            assert!(
+                validate(Kind::Chat, &env, &action)
+                    .is_some_and(|reason| reason.contains("cannot truncate")),
+                "{action:?}"
+            );
+        }
     }
 }
