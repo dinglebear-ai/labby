@@ -167,15 +167,159 @@ struct SealedState {
     upload_issued: bool,
 }
 
-fn state_codec() -> Option<&'static RequestStateCodec> {
-    static CODEC: OnceLock<Option<RequestStateCodec>> = OnceLock::new();
-    CODEC
-        .get_or_init(|| {
-            let mut key = [0_u8; 32];
-            getrandom::fill(&mut key).ok()?;
-            RequestStateCodec::new_with_keyring("process", [("process", key)]).ok()
+/// File name of the installation's files-extension key, kept next to the
+/// OAuth signing key in the auth state directory.
+pub(crate) const STATE_KEY_FILE: &str = "files-state.key";
+
+/// Default relay size limits.
+const DEFAULT_MAX_FILE_BYTES: u64 = 256 * 1024 * 1024;
+const DEFAULT_MAX_CALL_BYTES: u64 = 1024 * 1024 * 1024;
+
+/// Resolved `[mcp.files]` settings.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct FilesSettings {
+    pub(crate) relay: crate::config::FilesRelayMode,
+    pub(crate) max_file_bytes: u64,
+    pub(crate) max_call_bytes: u64,
+    pub(crate) target_policy: labby_gateway::files_transfer::TargetPolicy,
+}
+
+impl Default for FilesSettings {
+    fn default() -> Self {
+        Self::from_preferences(None)
+    }
+}
+
+impl FilesSettings {
+    pub(crate) fn from_preferences(prefs: Option<&crate::config::McpFilesPreferences>) -> Self {
+        let prefs = prefs.cloned().unwrap_or_default();
+        Self {
+            relay: prefs.relay.unwrap_or_default(),
+            max_file_bytes: prefs.max_file_bytes.unwrap_or(DEFAULT_MAX_FILE_BYTES),
+            max_call_bytes: prefs.max_call_bytes.unwrap_or(DEFAULT_MAX_CALL_BYTES),
+            target_policy: labby_gateway::files_transfer::TargetPolicy {
+                allow_private_url_targets: prefs.allow_private_url_targets.unwrap_or(false),
+            },
+        }
+    }
+}
+
+static SETTINGS: OnceLock<FilesSettings> = OnceLock::new();
+static STATE_KEY_PATH: OnceLock<std::path::PathBuf> = OnceLock::new();
+
+/// Install this process's files settings and the directory that holds the
+/// installation's key. Called once at startup, before any MCP request; later
+/// calls change nothing. A process that never calls it (tests, embedders)
+/// gets the defaults and a key that lives only as long as the process.
+pub(crate) fn configure(
+    prefs: Option<&crate::config::McpFilesPreferences>,
+    state_dir: Option<&std::path::Path>,
+) {
+    SETTINGS.set(FilesSettings::from_preferences(prefs)).ok();
+    if let Some(dir) = state_dir {
+        STATE_KEY_PATH.set(dir.join(STATE_KEY_FILE)).ok();
+    }
+}
+
+/// The settings [`configure`] installed, or the defaults.
+pub(crate) fn settings() -> FilesSettings {
+    SETTINGS.get().copied().unwrap_or_default()
+}
+
+/// The installation's key, and what Labby derives from it.
+pub(crate) struct StateKey {
+    codec: RequestStateCodec,
+    /// Encrypts relay tickets, which carry upstream targets the caller must
+    /// not read. Derived from the installation key, so every process on the
+    /// installation can open every other's tickets.
+    pub(crate) ticket_key: [u8; 32],
+}
+
+/// The files-extension key: loaded from the installation's key file, so a
+/// state or relay ticket survives a restart and works across every process of
+/// the installation. Fails closed (`None`) when the file cannot be read or
+/// created, or does not hold exactly 32 bytes; callers then refuse the call
+/// rather than fall back to a key another process would not share. Nothing
+/// about the key is logged.
+pub(crate) fn state_key() -> Option<&'static StateKey> {
+    static KEY: OnceLock<Option<StateKey>> = OnceLock::new();
+    KEY.get_or_init(|| {
+        let key = match STATE_KEY_PATH.get() {
+            Some(path) => {
+                let Some(key) = load_or_create_key(path) else {
+                    tracing::error!(
+                        surface = "mcp",
+                        service = "files",
+                        action = "files.state_key",
+                        "files extension key file could not be read or created; file uploads and relays are refused until it is fixed"
+                    );
+                    return None;
+                };
+                key
+            }
+            None => {
+                let mut key = [0_u8; 32];
+                getrandom::fill(&mut key).ok()?;
+                key
+            }
+        };
+        let codec = RequestStateCodec::new_with_keyring("i1", [("i1", key)]).ok()?;
+        let mut derive = Sha256::new();
+        derive.update(b"labby files relay ticket v1");
+        derive.update(key);
+        Some(StateKey {
+            codec,
+            ticket_key: derive.finalize().into(),
         })
-        .as_ref()
+    })
+    .as_ref()
+}
+
+fn state_codec() -> Option<&'static RequestStateCodec> {
+    state_key().map(|key| &key.codec)
+}
+
+/// Read the 32-byte key at `path`, creating it (owner-only) when missing.
+/// Creation is race-free across processes: the key is written to a private
+/// temporary file and linked into place, and a process that loses the race
+/// reads the winner's key.
+pub(crate) fn load_or_create_key(path: &std::path::Path) -> Option<[u8; 32]> {
+    match std::fs::read(path) {
+        Ok(bytes) => return <[u8; 32]>::try_from(bytes.as_slice()).ok(),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(_) => return None,
+    }
+    let dir = path.parent()?;
+    std::fs::create_dir_all(dir).ok()?;
+    let mut key = [0_u8; 32];
+    getrandom::fill(&mut key).ok()?;
+    let temp = dir.join(format!(
+        ".{STATE_KEY_FILE}.{}.tmp",
+        uuid::Uuid::new_v4().simple()
+    ));
+    let written = (|| {
+        use std::io::Write as _;
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt as _;
+            options.mode(0o600);
+        }
+        let mut file = options.open(&temp)?;
+        file.write_all(&key)?;
+        file.sync_all()
+    })();
+    let linked = written.and_then(|()| std::fs::hard_link(&temp, path));
+    drop(std::fs::remove_file(&temp));
+    match linked {
+        Ok(()) => Some(key),
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+            let bytes = std::fs::read(path).ok()?;
+            <[u8; 32]>::try_from(bytes.as_slice()).ok()
+        }
+        Err(_) => None,
+    }
 }
 
 fn invalid_state() -> ErrorData {
@@ -244,6 +388,16 @@ pub(crate) enum UpstreamOutcome {
     Unknown,
 }
 
+/// What the upstream proxy tail learned about one call, for the files
+/// extension: whether the tool may have run, and which upstream (and OAuth
+/// subject) served it, so relay targets can name them.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct UpstreamTrace {
+    pub(crate) outcome: UpstreamOutcome,
+    pub(crate) upstream: Option<String>,
+    pub(crate) oauth_subject: Option<String>,
+}
+
 /// The result for a files retry whose outcome is unknown. The draft requires
 /// `isError: true` saying so; Labby does not resend the retry, and the text
 /// claims nothing about whether the tool ran or the bytes were kept.
@@ -263,13 +417,58 @@ fn tool_did_not_run(reason: &str) -> CallToolResponse {
     .into()
 }
 
+/// Make a response safe for a client on stdio, which has no HTTP address to
+/// resolve a `path` target against and holds no Labby credential to send:
+/// the draft lets a stdio server issue only presigned `url` targets with
+/// `credentials: "omit"`. An upload request with any other target becomes
+/// "the tool did not run"; such download targets are removed with a note.
+/// Used where a stdio connection relays answers from an HTTP Labby (the
+/// stdio bridge), whose relay targets name the daemon's own address.
+pub(crate) fn for_stdio_client(response: CallToolResponse) -> CallToolResponse {
+    use crate::config::FilesRelayMode;
+    match response {
+        CallToolResponse::InputRequired(mut result) => {
+            let Some(uploads) = take_files_member(result.meta.as_mut(), "uploads") else {
+                return CallToolResponse::InputRequired(result);
+            };
+            if let Err(reason) =
+                validate_targets_for(&uploads, TargetKind::Upload, FilesRelayMode::Off)
+            {
+                return tool_did_not_run(&format!(
+                    "this stdio connection can't use the upload target because {reason}."
+                ));
+            }
+            put_files_member(&mut result.meta, "uploads", uploads);
+            CallToolResponse::InputRequired(result)
+        }
+        CallToolResponse::Complete(mut result) => {
+            let Some(downloads) = take_files_member(result.meta.as_mut(), "downloads") else {
+                return CallToolResponse::Complete(result);
+            };
+            match validate_targets_for(&downloads, TargetKind::Download, FilesRelayMode::Off) {
+                Ok(()) => put_files_member(&mut result.meta, "downloads", downloads),
+                Err(reason) => result.content.push(ContentBlock::text(format!(
+                    "The tool offered a file, but this stdio connection can't download it \
+                     because {reason}."
+                ))),
+            }
+            CallToolResponse::Complete(result)
+        }
+        other => other,
+    }
+}
+
 /// Apply the gateway's files-extension duties to an upstream's response.
 pub(crate) fn finish_response(
     response: CallToolResponse,
     binding: &FilesCallBinding,
     declared: DeclaredFiles,
     retry: FilesRetry,
+    relay: Option<&crate::mcp::files_relay::RelayIssuer<'_>>,
 ) -> CallToolResponse {
+    let mode = relay.map_or(crate::config::FilesRelayMode::Off, |relay| {
+        relay.settings.relay
+    });
     match response {
         CallToolResponse::InputRequired(mut result) => {
             let uploads = take_files_member(result.meta.as_mut(), "uploads");
@@ -316,11 +515,19 @@ pub(crate) fn finish_response(
                     "the upstream server's upload request had no requestState.",
                 );
             }
-            if let Err(reason) = validate_targets(&uploads, TargetKind::Upload) {
+            if let Err(reason) = validate_targets_for(&uploads, TargetKind::Upload, mode) {
                 return tool_did_not_run(&format!(
                     "Labby can't pass this upload on to the client because {reason}."
                 ));
             }
+            let uploads = match relay_targets(uploads, TargetKind::Upload, mode, relay) {
+                Ok(uploads) => uploads,
+                Err(reason) => {
+                    return tool_did_not_run(&format!(
+                        "Labby can't relay this upload because {reason}."
+                    ));
+                }
+            };
             let Some(state) = seal_state(binding, result.request_state.take(), true) else {
                 return tool_did_not_run("Labby could not secure the request state.");
             };
@@ -339,12 +546,18 @@ pub(crate) fn finish_response(
                 ));
                 return CallToolResponse::Complete(result);
             }
-            if let Err(reason) = validate_targets(&downloads, TargetKind::Download) {
-                result.content.push(ContentBlock::text(format!(
-                    "The upstream server offered a file, but Labby left it out because {reason}."
-                )));
-                return CallToolResponse::Complete(result);
-            }
+            let downloads = match validate_targets_for(&downloads, TargetKind::Download, mode)
+                .and_then(|()| relay_targets(downloads, TargetKind::Download, mode, relay))
+            {
+                Ok(downloads) => downloads,
+                Err(reason) => {
+                    result.content.push(ContentBlock::text(format!(
+                        "The upstream server offered a file, but Labby left it out because \
+                         {reason}."
+                    )));
+                    return CallToolResponse::Complete(result);
+                }
+            };
             put_files_member(&mut result.meta, "downloads", downloads);
             CallToolResponse::Complete(result)
         }
@@ -386,13 +599,64 @@ pub(crate) enum TargetKind {
 
 const MAX_TARGETS: usize = 64;
 
+/// Replace each target Labby relays under `mode` with its own.
+fn relay_targets(
+    targets: Value,
+    kind: TargetKind,
+    mode: crate::config::FilesRelayMode,
+    relay: Option<&crate::mcp::files_relay::RelayIssuer<'_>>,
+) -> Result<Value, &'static str> {
+    let Value::Array(targets) = targets else {
+        return Err("its target list is not an array");
+    };
+    let mut relayed_bytes = 0_u64;
+    let mut out = Vec::with_capacity(targets.len());
+    for target in targets {
+        let Value::Object(object) = &target else {
+            return Err("a target is not an object");
+        };
+        if !crate::mcp::files_relay::should_relay(object, mode) {
+            out.push(target);
+            continue;
+        }
+        let relay = relay.ok_or("Labby has no relay for this upstream")?;
+        out.push(match kind {
+            TargetKind::Upload => relay.relay_upload(object, &mut relayed_bytes)?,
+            TargetKind::Download => relay.relay_download(object, &mut relayed_bytes)?,
+        });
+    }
+    Ok(Value::Array(out))
+}
+
+/// Check targets under the client rules, except that a target Labby relays under `mode` may
+/// be a `path` target or use `credentials: "include"`: Labby, not the
+/// caller, sends those, and the transfer applies the client rules again.
+pub(crate) fn validate_targets_for(
+    targets: &Value,
+    kind: TargetKind,
+    mode: crate::config::FilesRelayMode,
+) -> Result<(), &'static str> {
+    validate_target_list(targets, kind, |target| {
+        crate::mcp::files_relay::should_relay(target, mode)
+    })
+}
+
 /// Validate a list of upload or download targets against the draft's target
 /// rules, plus the gateway rules that apply to a pass-through gateway.
 ///
 /// # Errors
 ///
 /// Returns a short, secret-free reason for the first target Labby refuses.
+#[cfg(test)]
 pub(crate) fn validate_targets(targets: &Value, kind: TargetKind) -> Result<(), &'static str> {
+    validate_target_list(targets, kind, |_| false)
+}
+
+fn validate_target_list(
+    targets: &Value,
+    kind: TargetKind,
+    relayed: impl Fn(&Map<String, Value>) -> bool,
+) -> Result<(), &'static str> {
     let targets = targets
         .as_array()
         .ok_or("its target list is not an array")?;
@@ -405,7 +669,7 @@ pub(crate) fn validate_targets(targets: &Value, kind: TargetKind) -> Result<(), 
     let mut file_ids = std::collections::HashSet::new();
     for target in targets {
         let target = target.as_object().ok_or("a target is not an object")?;
-        validate_target(target, kind)?;
+        validate_target(target, kind, relayed(target))?;
         if kind == TargetKind::Upload {
             let file_id = present(target, "fileId")
                 .and_then(Value::as_str)
@@ -423,7 +687,11 @@ fn present<'a>(target: &'a Map<String, Value>, key: &str) -> Option<&'a Value> {
     target.get(key).filter(|value| !value.is_null())
 }
 
-fn validate_target(target: &Map<String, Value>, kind: TargetKind) -> Result<(), &'static str> {
+fn validate_target(
+    target: &Map<String, Value>,
+    kind: TargetKind,
+    relayed: bool,
+) -> Result<(), &'static str> {
     let allowed: &[&str] = match kind {
         TargetKind::Upload => &[
             "fileId",
@@ -460,17 +728,29 @@ fn validate_target(target: &Map<String, Value>, kind: TargetKind) -> Result<(), 
         (Some(_), Some(_)) | (None, None) => {
             return Err("a target must give exactly one of url and path");
         }
+        (None, Some(path)) if relayed => {
+            if !path
+                .as_str()
+                .is_some_and(labby_gateway::files_transfer::is_valid_target_path)
+            {
+                return Err("a target's path is not valid");
+            }
+        }
         (None, Some(_)) => {
             return Err(
                 "it uses a path target, which points at the upstream's own address and needs a \
                  gateway that carries the bytes itself",
             );
         }
+        // Labby sends a relayed url itself and checks its scheme and address
+        // then, under the operator's target policy.
+        (Some(url), None) if relayed => validate_relayed_url(url)?,
         (Some(url), None) => validate_url(url)?,
     }
 
     match present(target, "credentials").and_then(Value::as_str) {
         Some("omit") => {}
+        Some("include") if relayed => {}
         Some("include") => {
             return Err("it asks the client to send its credential to the upstream's storage");
         }
@@ -508,6 +788,25 @@ fn validate_url(url: &Value) -> Result<(), &'static str> {
     }
     let parsed = url::Url::parse(url).map_err(|_| "a target's url is not an absolute URL")?;
     if parsed.scheme() != "https" {
+        return Err("a target's url is not https");
+    }
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err("a target's url carries a user name or password");
+    }
+    if parsed.host_str().is_none_or(str::is_empty) {
+        return Err("a target's url has no host");
+    }
+    Ok(())
+}
+
+fn validate_relayed_url(url: &Value) -> Result<(), &'static str> {
+    let url = url.as_str().ok_or("a target's url is not a string")?;
+    if url.len() > 8192 {
+        return Err("a target's url is too long");
+    }
+    let parsed = url::Url::parse(url).map_err(|_| "a target's url is not an absolute URL")?;
+    let allow_http = settings().target_policy.allow_private_url_targets;
+    if !(parsed.scheme() == "https" || (allow_http && parsed.scheme() == "http")) {
         return Err("a target's url is not https");
     }
     if !parsed.username().is_empty() || parsed.password().is_some() {

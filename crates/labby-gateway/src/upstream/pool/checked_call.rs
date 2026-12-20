@@ -52,7 +52,7 @@ impl UpstreamPool {
         params: CallToolRequestParams,
         check: impl FnOnce(&UpstreamTool) -> Result<T, Box<CodeModeCallError>>,
     ) -> Result<CheckedToolCall<T>, CheckedToolCallError> {
-        self.checked_call_tool_with_input(config, oauth_subject, params, check, None)
+        self.checked_call_tool_with_input(config, oauth_subject, params, check, None, None)
             .await
     }
 
@@ -66,6 +66,7 @@ impl UpstreamPool {
         params: CallToolRequestParams,
         check: impl FnOnce(&UpstreamTool) -> Result<T, Box<CodeModeCallError>>,
         input: Option<(&labby_codemode::RunInput, &str)>,
+        files: Option<&crate::gateway::code_mode::files::CodeModeFiles>,
     ) -> Result<CheckedToolCall<T>, CheckedToolCallError> {
         let _pool_generation = self.invocation_barrier.read().await;
         let tool_name = params.name.to_string();
@@ -160,6 +161,12 @@ impl UpstreamPool {
 
         let event = UpstreamRequestLog::tool(&config.name, &tool_name, config.oauth.is_some());
         log_upstream_request_start(event);
+        let files_call = files.map(|files| super::checked_call_input::FilesCall {
+            files,
+            config,
+            oauth_subject: subject,
+            oauth_cache: self.oauth_client_cache.as_ref(),
+        });
         let result = super::checked_call_input::call_tool_with_input(
             self,
             &config.name,
@@ -168,6 +175,7 @@ impl UpstreamPool {
             subject,
             event,
             input,
+            files_call.as_ref(),
         )
         .await
         .map_err(|error| match error {

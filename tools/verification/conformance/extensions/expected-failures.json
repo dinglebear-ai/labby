@@ -322,33 +322,27 @@
     "file-uploads-server-upload": [
       {
         "check": "files-s06-upload-retry",
-        "reason": "Labby caches each upstream's tool catalog from its own connection, which declares no files capability, and the fixture lists its file-taking tools only to clients that declare upload. Owned by the full MCP files support work, which adds the relay modes Labby needs before it can declare upload to upstreams."
+        "reason": "The pinned runner reads an upload request only in the draft's older shape (resultType \"upload_required\" with top-level uploads). Labby answers in the current draft's shape (resultType \"input_required\" with the targets under _meta[\"io.modelcontextprotocol/files\"].uploads), as THE-13 decided until SEP-3635 settles it. With a runner that reads both shapes, every upload check passes through Labby's relay. Owned upstream: the conformance File Uploads scenarios need the current draft's shape."
       },
       {
         "check": "files-s06-upload-targets",
-        "reason": "Labby caches each upstream's tool catalog from its own connection, which declares no files capability, and the fixture lists its file-taking tools only to clients that declare upload. Owned by the full MCP files support work, which adds the relay modes Labby needs before it can declare upload to upstreams."
+        "reason": "The pinned runner reads an upload request only in the draft's older shape (resultType \"upload_required\" with top-level uploads). Labby answers in the current draft's shape (resultType \"input_required\" with the targets under _meta[\"io.modelcontextprotocol/files\"].uploads), as THE-13 decided until SEP-3635 settles it. With a runner that reads both shapes, every upload check passes through Labby's relay. Owned upstream: the conformance File Uploads scenarios need the current draft's shape."
       },
       {
         "check": "files-s12-short-write-no-tool-run",
-        "reason": "Labby caches each upstream's tool catalog from its own connection, which declares no files capability, and the fixture lists its file-taking tools only to clients that declare upload. Owned by the full MCP files support work, which adds the relay modes Labby needs before it can declare upload to upstreams."
+        "reason": "The pinned runner reads an upload request only in the draft's older shape (resultType \"upload_required\" with top-level uploads). Labby answers in the current draft's shape (resultType \"input_required\" with the targets under _meta[\"io.modelcontextprotocol/files\"].uploads), as THE-13 decided until SEP-3635 settles it. With a runner that reads both shapes, every upload check passes through Labby's relay. Owned upstream: the conformance File Uploads scenarios need the current draft's shape."
       },
       {
         "check": "files-s12-short-write-rejected",
-        "reason": "Labby caches each upstream's tool catalog from its own connection, which declares no files capability, and the fixture lists its file-taking tools only to clients that declare upload. Owned by the full MCP files support work, which adds the relay modes Labby needs before it can declare upload to upstreams."
+        "reason": "The pinned runner reads an upload request only in the draft's older shape (resultType \"upload_required\" with top-level uploads). Labby answers in the current draft's shape (resultType \"input_required\" with the targets under _meta[\"io.modelcontextprotocol/files\"].uploads), as THE-13 decided until SEP-3635 settles it. With a runner that reads both shapes, every upload check passes through Labby's relay. Owned upstream: the conformance File Uploads scenarios need the current draft's shape."
       },
       {
         "check": "files-s15-consumed-state-rejected",
-        "reason": "Labby caches each upstream's tool catalog from its own connection, which declares no files capability, and the fixture lists its file-taking tools only to clients that declare upload. Owned by the full MCP files support work, which adds the relay modes Labby needs before it can declare upload to upstreams."
+        "reason": "The pinned runner reads an upload request only in the draft's older shape (resultType \"upload_required\" with top-level uploads). Labby answers in the current draft's shape (resultType \"input_required\" with the targets under _meta[\"io.modelcontextprotocol/files\"].uploads), as THE-13 decided until SEP-3635 settles it. With a runner that reads both shapes, every upload check passes through Labby's relay. Owned upstream: the conformance File Uploads scenarios need the current draft's shape."
       },
       {
         "check": "files-s15-tool-runs-once",
-        "reason": "Labby caches each upstream's tool catalog from its own connection, which declares no files capability, and the fixture lists its file-taking tools only to clients that declare upload. Owned by the full MCP files support work, which adds the relay modes Labby needs before it can declare upload to upstreams."
-      }
-    ],
-    "file-uploads-server-download": [
-      {
-        "check": "files-s20-fetchable-download",
-        "reason": "The fixture offers its download as a path target. Labby is not yet a files relay, so it withholds path targets and says why in the result. Owned by the full MCP files support work (relay modes)."
+        "reason": "The pinned runner reads an upload request only in the draft's older shape (resultType \"upload_required\" with top-level uploads). Labby answers in the current draft's shape (resultType \"input_required\" with the targets under _meta[\"io.modelcontextprotocol/files\"].uploads), as THE-13 decided until SEP-3635 settles it. With a runner that reads both shapes, every upload check passes through Labby's relay. Owned upstream: the conformance File Uploads scenarios need the current draft's shape."
       }
     ]
   }

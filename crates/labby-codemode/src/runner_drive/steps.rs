@@ -112,6 +112,7 @@ pub(super) async fn handle_step_begin_event<H: CodeModeHost>(
         trace_context: None,
         step_ordinal: Some(step_ordinal),
         input: None,
+        artifacts: None,
     };
     let decision = match broker.host {
         Some(host) => tokio::time::timeout_at(deadline, host.decide_step(ctx, &name))
@@ -163,6 +164,7 @@ pub(super) async fn handle_step_result_event<H: CodeModeHost>(
                 trace_context: None,
                 step_ordinal: Some(step_ordinal),
                 input: None,
+                artifacts: None,
             };
             match broker.host {
                 Some(host) => {

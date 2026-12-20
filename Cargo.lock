@@ -3441,6 +3441,7 @@ name = "labby-codemode"
 version = "2.11.0"
 dependencies = [
  "anyhow",
+ "base64 0.23.0",
  "futures",
  "hex",
  "javy",

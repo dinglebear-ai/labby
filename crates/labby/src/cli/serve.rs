@@ -799,6 +799,13 @@ async fn run_server(
         resolve_auth_for_config(&config).context("invalid HTTP auth configuration")?;
     let resource_registry = matches!(auth_config.mode, AuthMode::OAuth)
         .then(labby_auth::resource_registry::ResourceRegistry::new);
+    // The files extension keeps its sealing key beside the auth key, so
+    // pending uploads and relay tickets survive a restart.
+    #[cfg(feature = "gateway")]
+    crate::mcp::files_extension::configure(
+        config.mcp.files.as_ref(),
+        auth_config.key_path.parent(),
+    );
     // SECURITY: Only log metadata — never resolved secret values.
     // Safe fields: enum names, booleans, counts. Forbidden: URL strings, token values, key material.
     tracing::info!(
@@ -2490,7 +2497,9 @@ async fn log_mcp_request(
     // non-secret protocol/correlation evidence, fingerprints session ids, and
     // records header names so client behavior is debuggable without logging
     // bearer tokens, cookies, API keys, or arbitrary request bodies.
-    let path = req.uri().path().to_string();
+    // Relay tickets are bearer-like; never log one.
+    let path =
+        crate::api::route_observability::loggable_request_path(req.uri().path()).into_owned();
     let query_present = req.uri().query().is_some();
     let headers = req.headers();
     let mcp_session = bounded_header(headers, "mcp-session-id", 512);
@@ -2553,6 +2562,39 @@ async fn log_mcp_request(
     next.run(req).await
 }
 
+/// Mount the MCP files-extension relay (`{base}/labby-files/{ticket}`) beside
+/// an MCP route, so relayed targets resolve under the address its callers use.
+/// The route's own authentication layers apply to it.
+fn with_files_relay_route<S: Clone + Send + Sync + 'static>(
+    router: axum::Router<S>,
+    base: &str,
+    state: &AppState,
+) -> axum::Router<S> {
+    #[cfg(feature = "gateway")]
+    {
+        let manager = state.gateway_manager.clone();
+        let path = format!(
+            "{}/{}/{{ticket}}",
+            base.trim_end_matches('/'),
+            crate::mcp::files_relay::RELAY_SEGMENT
+        );
+        router.route(
+            &path,
+            axum::routing::any(move |request: axum::extract::Request| {
+                let runtime = crate::mcp::files_relay::RelayRuntime {
+                    manager: manager.clone(),
+                };
+                crate::mcp::files_relay::serve(runtime, request)
+            }),
+        )
+    }
+    #[cfg(not(feature = "gateway"))]
+    {
+        let _ = (base, state);
+        router
+    }
+}
+
 pub(crate) fn build_http_router(
     state: AppState,
     bearer_token: Option<String>,
@@ -2568,7 +2610,7 @@ pub(crate) fn build_http_router(
         // router module) to avoid an api->mcp dependency.
         let mcp_service = build_mcp_service(&state, mcp_config, notifier.clone())?;
         Some(
-            axum::Router::new()
+            with_files_relay_route(axum::Router::new(), "/mcp", &state)
                 .nest_service("/mcp", mcp_service)
                 .layer(axum::middleware::from_fn(
                     crate::mcp::origin_guard::reject_ambiguous_origin,
@@ -3564,7 +3606,7 @@ fn build_protected_mcp_routers(
             scope,
             std::slice::from_ref(&route.public_host),
         )?;
-        let router = axum::Router::new()
+        let router = with_files_relay_route(axum::Router::new(), &route.public_path, state)
             .nest_service(&route.public_path, service)
             .layer(axum::middleware::from_fn(
                 crate::mcp::origin_guard::reject_ambiguous_origin,

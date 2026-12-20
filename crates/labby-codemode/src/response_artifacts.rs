@@ -44,6 +44,7 @@ pub(crate) async fn preserve(
                 path,
                 content,
                 content_type: Some("application/json".into()),
+                encoding: None,
             },
             artifact_max_bytes(),
             &crate::artifact_access::retention_owner(caller, scope, root),

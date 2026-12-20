@@ -10,6 +10,20 @@ use axum::{
 
 use super::route_registry::RouteDescriptor;
 
+/// The path segment, under each MCP address, that serves files-extension
+/// relay transfers (`crate::mcp::files_relay`).
+pub(crate) const FILES_RELAY_SEGMENT: &str = "labby-files";
+
+/// `path` with a files relay ticket replaced, for logs and spans. A relay
+/// ticket names an upstream target and must never be logged.
+pub(crate) fn loggable_request_path(path: &str) -> std::borrow::Cow<'_, str> {
+    let marker = format!("/{FILES_RELAY_SEGMENT}/");
+    match path.find(&marker) {
+        Some(index) => std::borrow::Cow::Owned(format!("{}{marker}<ticket>", &path[..index])),
+        None => std::borrow::Cow::Borrowed(path),
+    }
+}
+
 #[derive(Clone)]
 pub(crate) struct RouteObservability {
     descriptors: Arc<[RouteDescriptor]>,
