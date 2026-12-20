@@ -1337,13 +1337,20 @@ jobs:
           scripts/ci/mcp-conformance.sh
       # Events, Server Cards and File Uploads scenarios from pinned open
       # conformance pull requests, against Labby proxying the official
-      # reference upstreams. Strict check-level baseline. Reuses the Labby
-      # binary the dated suites just built, so it adds no second build.
+      # reference upstreams. Strict check-level baseline. The build below
+      # must use exactly the flags scripts/ci/mcp-conformance.sh uses,
+      # `--bins --example` included: the example pulls in dev-dependency
+      # features such as tokio `test-util`, so a plain `--bin labby` resolves
+      # a different feature set and recompiles the whole tree (about 4.5
+      # minutes). With identical flags it is a no-op that reuses the binary
+      # the dated suites just built, and still builds it if they did not run.
       - name: Run MCP extension conformance (Events, Server Cards, File Uploads)
         if: ${{ !cancelled() && matrix.lane == 'protocol' }}
         run: |
           python3 -m unittest scripts/ci/test_mcp_extension_conformance.py
-          cargo build -p labby --all-features --features proxy-testkit --locked --bin labby
+          cargo build -p labby --all-features --features proxy-testkit --locked \
+            --bins \
+            --example mcp_multihop_conformance
           python3 scripts/ci/mcp_extension_conformance.py --labby target/debug/labby --output target/mcp-extension-conformance
       - name: Upload extension conformance reports
         if: ${{ always() && matrix.lane == 'protocol' }}

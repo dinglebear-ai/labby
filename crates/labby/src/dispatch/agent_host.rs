@@ -105,7 +105,7 @@ pub const ACTIONS: &[ActionSpec] = &[
                 name: "token",
                 ty: "string",
                 required: false,
-                description: "Claude only: the token `claude setup-token` prints; sealed before it is stored and never returned",
+                description: "Claude only: the token `claude setup-token` prints, or an op://vault/item/field reference read once with the 1Password CLI; sealed before it is stored and never returned",
             },
         ],
         returns: "{ account, login? }",
@@ -184,8 +184,9 @@ pub async fn dispatch(
                             .into(),
                         param: "token".into(),
                     })?;
+                    let token = claude_token(token).await?;
                     let account = accounts
-                        .add_claude(owner, label, SecretValue::new(token))
+                        .add_claude(owner, label, token)
                         .await
                         .map_err(tool_error)?;
                     Ok(json!({ "account": account }))
@@ -420,6 +421,36 @@ fn tool_error(error: AgentHostError) -> ToolError {
     }
 }
 
+/// The pasted token, or the value of its 1Password reference.
+async fn claude_token(token: &str) -> Result<SecretValue, ToolError> {
+    if !crate::config::onepassword::is_reference(token) {
+        return Ok(SecretValue::new(token));
+    }
+    let reference = token.to_owned();
+    let read = tokio::task::spawn_blocking(move || crate::config::onepassword::read(&reference))
+        .await
+        .map_err(|_| unavailable())?;
+    read.map(SecretValue::new).map_err(onepassword_error)
+}
+
+fn onepassword_error(error: crate::config::onepassword::OnePasswordError) -> ToolError {
+    use crate::config::onepassword::OnePasswordError;
+    match error {
+        OnePasswordError::InvalidReference => ToolError::InvalidParam {
+            message: error.to_string(),
+            param: "token".into(),
+        },
+        OnePasswordError::Unavailable { .. } | OnePasswordError::TimedOut => ToolError::Sdk {
+            sdk_kind: "source_unavailable".into(),
+            message: error.to_string(),
+        },
+        OnePasswordError::Failed { .. } | OnePasswordError::InvalidValue => ToolError::Sdk {
+            sdk_kind: "invalid_param".into(),
+            message: error.to_string(),
+        },
+    }
+}
+
 fn unavailable() -> ToolError {
     ToolError::Sdk {
         sdk_kind: "service_unavailable".into(),
@@ -533,6 +564,7 @@ mod tests {
             json!({ "provider": "claude", "label": "x" }),
             json!({ "provider": "codex", "label": "x", "token": NOT_A_REAL_TOKEN }),
             json!({ "provider": "claude", "label": "x", "token": "has a space" }),
+            json!({ "provider": "claude", "label": "x", "token": "op://Vault/item" }),
         ] {
             let error = dispatch(&context, "agent_host.accounts.add", params)
                 .await
