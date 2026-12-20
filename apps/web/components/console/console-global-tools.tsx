@@ -212,7 +212,10 @@ export function PhoenixAvailability() {
       let activeSessionId = forceNewThread || newThreadOnSend ? undefined : sessionId
       if (!activeSessionId) {
         const started = await api.start(model || undefined, effort || undefined)
-        if (requestGeneration !== requestGenerationRef.current) return
+        if (requestGeneration !== requestGenerationRef.current) {
+          void agentHost?.release(started.session_id)
+          return
+        }
         activeSessionId = started.session_id
         setSessionId(activeSessionId)
         setThreadHistory((current) => current.some((thread) => thread.session_id === started.session_id) ? current : [{ session_id: started.session_id, title: displayText.slice(0, 54), preview: displayText, model: model || null, effort: effort || null, message_count: 1, turn_status: 'in_progress' }, ...current])

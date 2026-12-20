@@ -302,14 +302,19 @@ export class PhoenixAgentHost {
     const client = await this.connection()
     const sessionId = `ahp-session:/${uuid()}`
     await client.request('createSession', { channel: sessionId, workingDirectories: [folderUri(folder)], ...(model ? { provider: model } : {}) })
-    await this.subscribe(sessionId)
-    await this.waitFor(() => {
-      const state = this.mirror.getSession(sessionId)
-      if (String(state?.lifecycle) === 'failed') throw new Error(state?.creationError?.message ?? 'The agent host could not start the session')
-      return String(state?.lifecycle) === 'ready' ? true : undefined
-    })
-    const chat = await this.chatOf(sessionId)
-    return this.session(sessionId, chat)
+    try {
+      await this.subscribe(sessionId)
+      await this.waitFor(() => {
+        const state = this.mirror.getSession(sessionId)
+        if (String(state?.lifecycle) === 'failed') throw new Error(state?.creationError?.message ?? 'The agent host could not start the session')
+        return String(state?.lifecycle) === 'ready' ? true : undefined
+      })
+      const chat = await this.chatOf(sessionId)
+      return this.session(sessionId, chat)
+    } catch (reason) {
+      await this.release(sessionId)
+      throw reason
+    }
   }
 
   async read(sessionId: string): Promise<PhoenixSession> {

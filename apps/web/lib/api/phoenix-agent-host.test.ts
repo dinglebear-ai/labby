@@ -79,7 +79,8 @@ test('text attachments travel as text and images as embedded data', () => {
 })
 
 /** A stand-in host: it answers the handshake and session calls and records dispatches. */
-function fakeHost() {
+function fakeHost(lifecycle: 'ready' | 'failed' = 'ready') {
+  const unsubscribed: string[] = []
   const dispatched: Array<{ channel: string; action: Record<string, unknown> }> = []
   const requests: Array<{ method: string; params: Record<string, unknown> }> = []
   const sessionUri = { current: '' }
@@ -92,7 +93,7 @@ function fakeHost() {
       result: {
         snapshot: uri.startsWith('ahp-chat:')
           ? { resource: uri, fromSeq: 0, state: { resource: uri, title: '', status: 1, modifiedAt: startedAt, turns: [] } }
-          : { resource: uri, fromSeq: 0, state: { provider: 'claude', title: '', status: 1, createdAt: startedAt, modifiedAt: startedAt, lifecycle: 'ready', chats: [], defaultChat: chatUri } },
+          : { resource: uri, fromSeq: 0, state: { provider: 'claude', title: '', status: 1, createdAt: startedAt, modifiedAt: startedAt, lifecycle, ...(lifecycle === 'failed' ? { creationError: { message: 'adapter exited' } } : {}), chats: [], defaultChat: chatUri } },
       },
       subscription: empty,
     }),
@@ -102,10 +103,10 @@ function fakeHost() {
       if (method === 'createSession') sessionUri.current = String(params.channel)
       return method === 'listSessions' ? { items: [] } : null
     },
-    unsubscribe: async () => undefined,
+    unsubscribe: async (uri: string) => { unsubscribed.push(uri) },
     shutdown: async () => undefined,
   }
-  return { client: client as unknown as AgentHostClient, dispatched, requests, sessionUri, chatUri }
+  return { client: client as unknown as AgentHostClient, dispatched, requests, sessionUri, chatUri, unsubscribed }
 }
 
 test('Phoenix starts a session, then steers and stops it, through AHP actions', async () => {
@@ -182,4 +183,12 @@ test('the context report from the host feeds the context meter', async () => {
   })
   assert.equal(phoenixTotalTokens(view.events), 42000)
   assert.equal(phoenixContextWindow(view.events), 200000)
+})
+
+test('a session the host fails to start reports its error and is released', async () => {
+  Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: { getItem: () => '/work', setItem: () => undefined, removeItem: () => undefined } })
+  const host = fakeHost('failed')
+  const phoenix = new PhoenixAgentHost(async () => host.client, async () => ['claude'])
+  await assert.rejects(phoenix.start('claude'), /adapter exited/)
+  assert.ok(host.unsubscribed.includes(host.sessionUri.current))
 })
