@@ -616,7 +616,8 @@ where
         .provider
         .or_else(|| agents.first().map(|agent| agent.provider.clone()))
         .unwrap_or_default();
-    let provider = provider_kind(&name)
+    let provider = ProviderKind::from_name(&name)
+        .ok()
         .filter(|_| agents.iter().any(|agent| agent.provider == name))
         .ok_or_else(|| {
             rpc_error(

@@ -280,7 +280,7 @@ fn a_version_1_index_is_brought_forward() {
     let version: i64 = db
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .unwrap();
-    assert_eq!(version, 2);
+    assert_eq!(version, 3);
     let tables: i64 = db
         .query_row(
             "SELECT count(*) FROM sqlite_schema WHERE name = 'agent_session_extras'",
@@ -289,4 +289,64 @@ fn a_version_1_index_is_brought_forward() {
         )
         .unwrap();
     assert_eq!(tables, 1);
+}
+
+#[tokio::test]
+async fn sessions_of_a_configured_agent_round_trip() {
+    let store = SqliteSessionStore::memory().unwrap();
+    let mut session = record("s1", "owner-a", 0);
+    session.provider = ProviderKind::from_name("happier").unwrap();
+    session.account = None;
+    store.put_session(&session).await.unwrap();
+    assert_eq!(store.get_session(&session.id).await.unwrap(), Some(session));
+}
+
+/// An index from before custom agents, with one Codex session in it.
+fn old_index(path: &Path, version: i64) {
+    let db = Connection::open(path).unwrap();
+    db.execute_batch(&format!(
+        "CREATE TABLE agent_sessions (
+            id TEXT PRIMARY KEY NOT NULL,
+            owner TEXT NOT NULL,
+            provider TEXT NOT NULL CHECK(provider IN ('claude','codex')),
+            account TEXT,
+            provider_session_id TEXT,
+            working_directories TEXT NOT NULL,
+            title TEXT,
+            created_at INTEGER NOT NULL,
+            updated_at INTEGER NOT NULL);
+         CREATE INDEX agent_sessions_owner ON agent_sessions(owner, updated_at DESC, id);
+         INSERT INTO agent_sessions VALUES
+            ('old', 'owner-a', 'codex', 'acct-test', 'adapter-1', '[\"/tmp/example\"]', 'Old', 1700000000000000000, 1700000000000000000);
+         {extras}
+         PRAGMA application_id = 1279346771;
+         PRAGMA user_version = {version};",
+        extras = if version >= 2 {
+            "CREATE TABLE agent_session_extras (id TEXT PRIMARY KEY NOT NULL, sealed BLOB NOT NULL);"
+        } else {
+            ""
+        },
+    ))
+    .unwrap();
+}
+
+#[tokio::test]
+async fn an_older_index_keeps_its_sessions_and_takes_any_configured_agent() {
+    for version in [1, 2] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sessions.sqlite3");
+        old_index(&path, version);
+        let store = SqliteSessionStore::open_at(&path).unwrap();
+        let old = store
+            .get_session(&SessionId::new("old"))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(old.provider, ProviderKind::Codex, "version {version}");
+        assert_eq!(old.title.as_deref(), Some("Old"));
+        let mut session = record("new", "owner-a", 0);
+        session.provider = ProviderKind::from_name("happier").unwrap();
+        store.put_session(&session).await.unwrap();
+        assert_eq!(store.get_session(&session.id).await.unwrap(), Some(session));
+    }
 }
