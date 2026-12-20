@@ -82,6 +82,13 @@ impl Dispatcher {
     pub fn chat_state(&self, uri: &str) -> Option<ChatState> {
         self.lock().chat_state(uri)
     }
+
+    /// Replace a session's config: its schema and values. AHP has no action
+    /// for a schema, so subscribers see it on their next subscribe; the values
+    /// go out as `session/configChanged` from the caller.
+    pub fn set_session_config(&self, uri: &str, config: ahp_types::state::SessionConfigState) {
+        self.lock().set_session_config(uri, config);
+    }
 }
 
 struct Inner<S, P, A, M> {
@@ -1155,6 +1162,18 @@ where
                 if let Ok(failed) = failed {
                     drop(inner.dispatcher.dispatch(channel, failed));
                 }
+            }
+            // A config change was already applied to the state. Say why the
+            // agent did not start, then let the mapper send it on: with no
+            // agent the change is refused and goes back to the agent's value.
+            if matches!(action, StateAction::SessionConfigChanged(_)) {
+                let session = SessionId::new(session_id_of(uri).unwrap_or(uri));
+                crate::map::pass_through(
+                    &inner.dispatcher,
+                    &session,
+                    json!({"method": "session/configChanged", "error": message}),
+                );
+                return true;
             }
             false
         }

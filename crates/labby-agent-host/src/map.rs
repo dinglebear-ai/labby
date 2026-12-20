@@ -556,6 +556,9 @@ impl AcpMapper {
             return;
         }
         if let Some(values) = config::update_values(update) {
+            if text(update, "sessionUpdate") == Some("config_option_update") {
+                refresh_config_options(dispatcher, session, update);
+            }
             self.config_confirmed(dispatcher, session, values);
             // The update's other fields (new choices, names) still reach clients.
             pass_through(
@@ -1000,6 +1003,41 @@ fn as_drafts(answers: &Map<String, Value>) -> Map<String, Value> {
             Some((key.clone(), json!({"state": "draft", "value": value})))
         })
         .collect()
+}
+
+/// A `config_option_update` lists every option the agent has now: it becomes
+/// the agent's result under `_meta.acpSession`, which later changes are sent
+/// by, and the session config schema, so new options and choices can be set.
+fn refresh_config_options(dispatcher: &Dispatcher, session: &SessionId, update: &Value) {
+    let Some(options) = update
+        .get("configOptions")
+        .filter(|options| options.is_array())
+    else {
+        return;
+    };
+    let uri = dispatcher.session_uri(session);
+    let mut meta = dispatcher
+        .session_state(&uri)
+        .and_then(|state| state.meta)
+        .unwrap_or_default();
+    let mut result = meta.remove("acpSession").unwrap_or_else(|| json!({}));
+    if let Some(fields) = result.as_object_mut() {
+        fields.insert("configOptions".to_owned(), options.clone());
+    }
+    if let Some(config) = config::session_config(&result) {
+        dispatcher.set_session_config(&uri, config);
+    }
+    meta.insert("acpSession".to_owned(), result);
+    let changed = StateAction::SessionMetaChanged(ahp_types::actions::SessionMetaChangedAction {
+        meta: Some(meta),
+    });
+    if let Err(error) = dispatcher.dispatch(&uri, changed) {
+        tracing::debug!(
+            surface = "agent_host",
+            error,
+            "config options refresh skipped"
+        );
+    }
 }
 
 /// Send an adapter message to clients verbatim, as the session's

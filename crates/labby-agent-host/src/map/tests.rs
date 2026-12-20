@@ -1225,6 +1225,46 @@ async fn a_change_of_several_options_keeps_each_confirmed_value() {
 }
 
 #[tokio::test]
+async fn an_option_the_agent_adds_later_joins_the_session_config() {
+    let mut f = Fixture::started_with(json!({
+        "sessionId": "acp-s1",
+        "configOptions": [{"id": "fast", "name": "Fast", "type": "boolean", "currentValue": false}],
+    }))
+    .await;
+    f.update(
+        json!({"sessionUpdate": "config_option_update", "configOptions": [
+            {"id": "fast", "name": "Fast", "type": "boolean", "currentValue": false},
+            {"id": "model", "name": "Model", "type": "select", "currentValue": "opus",
+             "options": [{"value": "opus", "name": "Opus"}, {"value": "sonnet", "name": "Sonnet"}]},
+        ]}),
+    )
+    .await;
+    let state = f
+        .host
+        .dispatcher()
+        .session_state("ahp-session:/s1")
+        .unwrap();
+    let schema = serde_json::to_value(&state.config.as_ref().unwrap().schema).unwrap();
+    assert_eq!(
+        schema["properties"]["model"]["enum"],
+        json!(["opus", "sonnet"])
+    );
+    assert_eq!(state.config.unwrap().values["model"], json!("opus"));
+    // The new option can be changed, and goes to the agent as a select.
+    f.dispatch_on(
+        "ahp-session:/s1",
+        json!({"type": "session/configChanged", "config": {"model": "sonnet"}}),
+    )
+    .await;
+    f.eventually(|f| !f.adapter.calls("session/set_config_option").is_empty())
+        .await;
+    assert_eq!(
+        f.adapter.calls("session/set_config_option")[0],
+        json!({"configId": "model", "value": "sonnet"})
+    );
+}
+
+#[tokio::test]
 async fn plan_updates_and_compactions_show_in_the_turn() {
     let mut f = Fixture::new().await;
     f.adapter

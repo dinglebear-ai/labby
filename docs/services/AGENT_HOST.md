@@ -96,7 +96,7 @@ bridge (MIT). Every state change goes through the `ahp` crate's reducers.
 | `session/titleChanged` | `session_info_update` title |
 | the session config: `mode`, and each config option under its id, all `sessionMutable` | the `modes` and `configOptions` of the agent's session result |
 | `session/configChanged` from a client | `session/set_mode` or `session/set_config_option`; a refused change goes back to the agent's value and the refusal reaches `_meta.acp` |
-| `session/configChanged` from the host | `current_mode_update`, `config_option_update` |
+| `session/configChanged` from the host | `current_mode_update`, `config_option_update`; the latter lists every option, so it also replaces the config schema and `_meta.acpSession.configOptions` |
 | `chat/responsePart` `systemNotification`, severity under `_meta.acp.notice` | `notice` during a turn (the host advertises `session.notices`) |
 | `chat/turnsLoaded` | the replay of `session/load`, between the provider's `_labby/history_started` and `_labby/history_loaded` |
 | `session/metaChanged` `_meta.acp` | everything else, including URL elicitations and any other agent request, which stays open for a client |
@@ -158,7 +158,8 @@ clients in their snapshot. A client that subscribed before `session/ready` (or,
 for a restored session, before its first turn reattached the agent) gets the
 schema by subscribing again; the agent's modes and options also reach it at once
 under `_meta.acpSession`. A config change on a session whose agent was stopped
-starts the agent again to apply it.
+starts the agent again to apply it; if the agent cannot start, the reason
+reaches `_meta.acp` and the change goes back to the agent's value.
 
 ## Contract
 
