@@ -64,7 +64,7 @@ access-store bindings for accounts.
 | `store` | the session index in SQLite | `SessionStore` |
 | `accounts` | Claude and Codex logins, health, the per-adapter and per-session picker | `AccountResolver` |
 | `map` | AHP to ACP and back, steering, elicitation, history replay, verbatim passthrough | `Mapper` (`AcpMapper`) |
-| `mcp_token` | the session-scoped MCP endpoint and its token | |
+| `mcp_token` | when a session's MCP endpoint is minted and revoked; the product crate's `dispatch/agent_host/mcp_tokens.rs` mints and checks it | `McpTokens` |
 
 The shared types and traits live in the crate root. Raw ACP payloads cross the
 seams as JSON so that the mapper decides what each one becomes.
@@ -102,10 +102,43 @@ bridge (MIT). Every state change goes through the `ahp` crate's reducers.
 | `_meta.acp.mcpServers` | ACP `McpServer` objects sent after the host's own; stdio always, HTTP and SSE only when the agent advertises them, otherwise the start fails naming the server |
 | `_meta.acp.systemPrompt` | ACP `systemPrompt` when the agent advertises `sessionCapabilities.systemPrompt`; otherwise an `append` prompt's text leads the first prompt the host sends in that session, resumed or not and across an idle stop, and the provider's `_labby/instructions_in_prompt` notice says so |
 
-The servers and the system prompt are kept in memory and sent on every
-reattach. They are not written to the session index, because a server's
-headers or environment can hold secrets, so a session restored after Labby
-restarts runs without them.
+The servers and the system prompt are sent on every reattach. A server's
+headers or environment can hold secrets, so they are never in the session
+index in the clear: they are kept beside it in `agent_session_extras`, sealed
+with the accounts' at-rest key and bound to the session, so a session restored
+after Labby restarts gets them again. Whether a prompt has already carried the
+instructions is kept with them, so a restored session is not given them twice.
+Extras that cannot be read back reach clients under `_meta.acp`
+(`{"method": "restore", "error"}`), and the session starts without them.
+
+`resolveSessionConfig` answers before a session starts. Only the account is
+known then: `schema.properties.account` lists the owner's accounts for the
+provider, and `values.account` is the client's pick when it is one of them,
+else the default. The agent's own modes, models and options appear in the
+session's config once it is ready; starting values for them go in
+`createSession`'s `config` unchanged, so `resolveSessionConfig` echoes them.
+
+## Labby's MCP endpoint for agents
+
+Each start or resume of a session's adapter gives the agent Labby's MCP server
+as `labby`, an HTTP MCP server at Labby's MCP URL with a bearer token Labby
+signs for the session's owner:
+
+- **Owner's tools, never the agent host.** The token carries the owner's
+  scopes without `lab:admin`, which `/v1/agent-host` requires, so an agent
+  cannot start agents through Labby, and admin-only actions refuse it.
+- **Live only while the adapter runs.** Its client id is `labby-agent-host`,
+  and Labby's auth layer accepts such a token only while its session's adapter
+  runs. Disposing, an idle stop, an adapter exit or a Labby restart ends it,
+  and the next start mints a new one.
+- **OAuth sign-ins only.** It is minted only for an owner who reached the
+  agent host with a Labby OAuth access token, since it stands in for that
+  token. A project credential, static bearer or browser session gets none,
+  and the reason reaches clients under `_meta.acp`
+  (`{"method": "createSession", "mcpServer": "labby", "error"}`), as it does
+  on a Labby without OAuth.
+- **No verified identity.** The token names no identity provider, so routes
+  that need a verified identity refuse it.
 
 A restored session's history loads when its next turn reattaches the agent,
 not when a client opens it. Session config (mode, model) has no AHP schema

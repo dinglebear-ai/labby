@@ -8,6 +8,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use ahp_types::actions::StateAction;
 use ahp_types::commands::{
     CreateChatParams, CreateSessionParams, InitializeParams, ReconnectParams,
+    ResolveSessionConfigParams, ResolveSessionConfigResult,
 };
 use ahp_types::errors::{ahp_error_codes as ahp_codes, json_rpc_error_codes as rpc_codes};
 use ahp_types::state::{AgentInfo, ChatState, SessionState};
@@ -19,6 +20,7 @@ use super::dispatchable::{self, session_id_of};
 use super::owners::{Limits, StormBreaker};
 use super::state::{ConnId, Core, RpcError, rpc_error};
 use super::{Job, MapContext, Mapper};
+use crate::mcp_token::McpTokens;
 use crate::{
     AccountId, AccountResolver, OwnerId, ProviderEvent, ProviderKind, ProviderRuntime,
     SessionExtras, SessionId, SessionRecord, SessionStore, StartSession,
@@ -91,6 +93,16 @@ struct Inner<S, P, A, M> {
     mapper: M,
     storm: StormBreaker,
     starting: AtomicUsize,
+    mcp_tokens: std::sync::OnceLock<Arc<dyn McpTokens>>,
+}
+
+impl<S, P, A, M> Inner<S, P, A, M> {
+    /// The session's adapter stopped: its Labby MCP token stops working.
+    fn revoke_mcp(&self, session: &SessionId) {
+        if let Some(tokens) = self.mcp_tokens.get() {
+            tokens.revoke(session);
+        }
+    }
 }
 
 /// The AHP host. Cheap to clone; every clone serves the same state.
@@ -169,8 +181,15 @@ where
                 mapper,
                 storm: StormBreaker::default(),
                 starting: AtomicUsize::new(0),
+                mcp_tokens: std::sync::OnceLock::new(),
             }),
         }
+    }
+
+    /// Give every agent session a Labby MCP endpoint from `tokens`. Set once,
+    /// before the first connection; a later call is ignored.
+    pub fn set_mcp_tokens(&self, tokens: Arc<dyn McpTokens>) {
+        drop(self.inner.mcp_tokens.set(tokens));
     }
 
     /// Dispatches server actions on this host.
@@ -213,6 +232,12 @@ where
                 let uri = dispatchable::session_uri(session.as_str());
                 if let ProviderEvent::Exited { reason, .. } = &event {
                     inner.dispatcher.lock().exited(&uri, reason);
+                    inner.revoke_mcp(&session);
+                }
+                if matches!(&event, ProviderEvent::Notification { method, .. }
+                    if method == crate::provider::INSTRUCTIONS_IN_PROMPT_METHOD)
+                {
+                    instructions_delivered(&inner, &uri, &session).await;
                 }
                 let context = MapContext {
                     provider: &inner.provider,
@@ -399,6 +424,9 @@ where
                     "initialize or reconnect first",
                 ));
             }
+            if method == "resolveSessionConfig" {
+                return resolve_session_config(inner, conn, raw).await;
+            }
             if method == "createSession" {
                 id_is_free(inner, raw).await?;
                 resume_is_free(inner, conn, raw).await?;
@@ -558,6 +586,83 @@ where
     Ok(())
 }
 
+/// AHP `resolveSessionConfig`: what a new session can be configured with
+/// before it starts. Only the account is known then; the agent's own modes,
+/// models and options arrive in the session's config once it is ready, and a
+/// starting value for them goes in `createSession`'s `config` as is, so the
+/// client's other values come back unchanged.
+async fn resolve_session_config<S, P, A, M>(
+    inner: &Arc<Inner<S, P, A, M>>,
+    conn: ConnId,
+    raw: &Value,
+) -> Result<Value, RpcError>
+where
+    S: SessionStore + 'static,
+    P: ProviderRuntime + 'static,
+    A: AccountResolver + 'static,
+    M: Mapper<P>,
+{
+    let p: ResolveSessionConfigParams = params(raw)?;
+    let (agents, owner) = {
+        let core = inner.dispatcher.lock();
+        (core.agents(), core.owner_of(conn))
+    };
+    let owner = owner.ok_or_else(|| rpc_error(rpc_codes::INTERNAL_ERROR, "connection closed"))?;
+    let name = p
+        .provider
+        .or_else(|| agents.first().map(|agent| agent.provider.clone()))
+        .unwrap_or_default();
+    let provider = provider_kind(&name)
+        .filter(|_| agents.iter().any(|agent| agent.provider == name))
+        .ok_or_else(|| {
+            rpc_error(
+                ahp_codes::PROVIDER_NOT_FOUND,
+                format!("unknown provider {name:?}"),
+            )
+        })?;
+    let account = inner
+        .accounts
+        .session_config(&owner, provider)
+        .await
+        .map_err(|error| {
+            rpc_error(
+                rpc_codes::INTERNAL_ERROR,
+                format!("could not read the accounts: {}", error.kind()),
+            )
+        })?;
+    let mut values = p.config.unwrap_or_default();
+    let mut properties = std::collections::HashMap::new();
+    let key = crate::accounts::ACCOUNT_CONFIG_KEY;
+    if let Some(account) = account {
+        let allowed = |value: &Value| {
+            account
+                .r#enum
+                .as_ref()
+                .is_some_and(|choices| choices.iter().any(|choice| choice == value))
+        };
+        if !values.get(key).is_some_and(allowed) {
+            match &account.default {
+                Some(default) => values.insert(key.to_owned(), default.clone()),
+                None => values.remove(key),
+            };
+        }
+        properties.insert(key.to_owned(), account);
+    } else {
+        // No account to pick: one named anyway would only fail at start.
+        values.remove(key);
+    }
+    let result = ResolveSessionConfigResult {
+        schema: ahp_types::state::SessionConfigSchema {
+            r#type: "object".into(),
+            properties,
+            required: None,
+        },
+        values,
+    };
+    serde_json::to_value(result)
+        .map_err(|error| rpc_error(rpc_codes::INTERNAL_ERROR, error.to_string()))
+}
+
 /// What a client asks of the agent's ACP session under `createSession`'s
 /// `_meta.acp`: `sessionId` resumes that session instead of starting one, and
 /// `mcpServers` and `systemPrompt` go to the agent as ACP defines them.
@@ -599,6 +704,7 @@ fn client_acp(
         SessionExtras {
             mcp_servers,
             system_prompt,
+            instructions_delivered: false,
         },
     ))
 }
@@ -731,6 +837,58 @@ where
     }
 }
 
+/// A prompt carried a session's instructions: keep that, so a restarted host
+/// does not send them again.
+async fn instructions_delivered<S, P, A, M>(
+    inner: &Arc<Inner<S, P, A, M>>,
+    uri: &str,
+    session: &SessionId,
+) where
+    S: SessionStore + 'static,
+    P: ProviderRuntime + 'static,
+    A: AccountResolver + 'static,
+    M: Mapper<P>,
+{
+    let extras = {
+        let mut core = inner.dispatcher.lock();
+        let Some(entry) = core.sessions.get_mut(uri) else {
+            return;
+        };
+        if entry.extras.instructions_delivered {
+            return;
+        }
+        entry.extras.instructions_delivered = true;
+        entry.extras.clone()
+    };
+    keep_extras(inner, session, &extras).await;
+}
+
+/// Write a session's extras beside the index. A failure costs only a
+/// restart's copy, so it is logged and reaches clients, never fatal.
+async fn keep_extras<S, P, A, M>(
+    inner: &Arc<Inner<S, P, A, M>>,
+    session: &SessionId,
+    extras: &SessionExtras,
+) where
+    S: SessionStore + 'static,
+    P: ProviderRuntime + 'static,
+    A: AccountResolver + 'static,
+    M: Mapper<P>,
+{
+    if let Err(error) = inner.store.put_extras(session, extras).await {
+        tracing::warn!(
+            surface = "agent_host",
+            kind = error.kind(),
+            "could not keep a session's MCP servers and instructions"
+        );
+        crate::map::pass_through(
+            &inner.dispatcher,
+            session,
+            json!({"method": "createSession", "error": "this session's MCP servers and instructions could not be saved, so a Labby restart loses them"}),
+        );
+    }
+}
+
 /// Add the owner's stored sessions that this process does not hold yet.
 async fn restore<S, P, A, M>(inner: &Arc<Inner<S, P, A, M>>, conn: ConnId)
 where
@@ -744,6 +902,7 @@ where
     };
     // A disposal during the read makes the listing stale: read it again.
     let mut queues = Vec::new();
+    let mut unreadable = Vec::new();
     for _ in 0..3 {
         let before = inner.dispatcher.lock().disposals;
         let records = match inner.store.list_sessions(&owner).await {
@@ -758,10 +917,55 @@ where
                 return;
             }
         };
+        let held: Vec<bool> = {
+            let core = inner.dispatcher.lock();
+            records
+                .iter()
+                .map(|record| {
+                    core.sessions
+                        .contains_key(&dispatchable::session_uri(record.id.as_str()))
+                })
+                .collect()
+        };
+        let mut restored = Vec::with_capacity(records.len());
+        unreadable.clear();
+        for (record, held) in records.into_iter().zip(held) {
+            let extras = if held {
+                SessionExtras::default()
+            } else {
+                match inner.store.get_extras(&record.id).await {
+                    Ok(extras) => extras,
+                    Err(error) => {
+                        tracing::warn!(
+                            surface = "agent_host",
+                            action = "restore",
+                            kind = error.kind(),
+                            "could not read a session's MCP servers and instructions"
+                        );
+                        unreadable.push(record.id.clone());
+                        SessionExtras::default()
+                    }
+                }
+            };
+            restored.push((record, extras));
+        }
         let mut core = inner.dispatcher.lock();
         if core.disposals == before {
-            queues = core.hydrate(records);
+            queues = core.hydrate(restored);
             break;
+        }
+    }
+    // Never silently drop what a client added: say so on the session.
+    for session in &unreadable {
+        if queues
+            .iter()
+            .any(|(uri, _)| uri == &dispatchable::session_uri(session.as_str()))
+        {
+            crate::map::pass_through(
+                &inner.dispatcher,
+                session,
+                json!({"method": "restore", "error": "this session's MCP servers and instructions could not be read back, so it starts without them"}),
+            );
         }
     }
     for (uri, jobs) in queues {
@@ -803,6 +1007,7 @@ async fn run_session<S, P, A, M>(
             Job::Dispose { attached } => {
                 inner.mapper.session_disposed(&session);
                 inner.provider.forget(&session);
+                inner.revoke_mcp(&session);
                 if let Err(error) = inner.provider.close(&session).await {
                     tracing::debug!(
                         surface = "agent_host",
@@ -859,6 +1064,7 @@ async fn run_session<S, P, A, M>(
                     );
                 }
                 inner.mapper.session_detached(&session);
+                inner.revoke_mcp(&session);
                 inner.dispatcher.lock().stopped();
             }
             Job::Action { channel, action } => {
@@ -988,6 +1194,7 @@ where
             entry.extras.clone(),
         )
     };
+    let kept = (!extras.is_empty()).then(|| extras.clone());
     let outcome = launch(
         inner,
         &id,
@@ -1018,8 +1225,15 @@ where
         created_at: created_at.unwrap_or(now),
         updated_at: now,
     };
-    if let Err(error) = inner.store.put_session(&record).await {
+    let stored = inner.store.put_session(&record).await;
+    if stored.is_ok()
+        && let Some(extras) = &kept
+    {
+        keep_extras(inner, &id, extras).await;
+    }
+    if let Err(error) = stored {
         // An adapter the host does not track would run until someone noticed.
+        inner.revoke_mcp(&id);
         if let Err(close) = inner.provider.close(&id).await {
             tracing::warn!(
                 surface = "agent_host",
@@ -1088,6 +1302,18 @@ where
         .await
         .map_err(|error| error.to_string())?;
     let account_id = launch.account_id.clone();
+    let mcp_servers = match inner.mcp_tokens.get().map(|tokens| tokens.issue(owner, id)) {
+        Some(Ok(endpoint)) => vec![endpoint],
+        Some(Err(reason)) => {
+            crate::map::pass_through(
+                &inner.dispatcher,
+                id,
+                json!({"method": "createSession", "mcpServer": crate::mcp_token::LABBY_MCP_SERVER, "error": reason}),
+            );
+            Vec::new()
+        }
+        None => Vec::new(),
+    };
     let started = inner
         .provider
         .start(StartSession {
@@ -1096,11 +1322,14 @@ where
             provider,
             account: launch,
             cwd,
-            mcp_servers: Vec::new(),
+            mcp_servers,
             resume,
             extras,
         })
         .await
-        .map_err(|error| error.to_string())?;
+        .map_err(|error| {
+            inner.revoke_mcp(id);
+            error.to_string()
+        })?;
     Ok((account_id, started))
 }

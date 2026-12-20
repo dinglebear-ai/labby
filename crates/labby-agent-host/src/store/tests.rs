@@ -162,3 +162,131 @@ async fn finds_the_host_session_running_an_agent_session_of_any_owner() {
         None
     );
 }
+
+/// Seals by tagging the AAD, so a row opened under another session fails.
+struct TagSealer;
+
+impl SecretSealer for TagSealer {
+    fn seal(&self, aad: &[u8], secret: &[u8]) -> Result<Vec<u8>> {
+        let mut out = aad.to_vec();
+        out.push(0);
+        out.extend(secret.iter().map(|byte| byte ^ 0x5a));
+        Ok(out)
+    }
+
+    fn open(&self, aad: &[u8], sealed: &[u8]) -> Result<crate::SecretValue> {
+        let body = sealed
+            .strip_prefix(aad)
+            .and_then(|rest| rest.strip_prefix(&[0]))
+            .ok_or(AgentHostError::Forbidden)?;
+        let plain: Vec<u8> = body.iter().map(|byte| byte ^ 0x5a).collect();
+        Ok(crate::SecretValue::new(String::from_utf8(plain).unwrap()))
+    }
+}
+
+fn extras() -> SessionExtras {
+    SessionExtras {
+        mcp_servers: vec![
+            serde_json::json!({"name": "browser", "command": "agent-browser", "args": [], "env": [{"name": "TOKEN", "value": "made-up-secret"}]}),
+        ],
+        system_prompt: Some(
+            serde_json::json!({"mode": "append", "content": [{"type": "text", "text": "Keep evidence."}]}),
+        ),
+        instructions_delivered: true,
+    }
+}
+
+#[tokio::test]
+async fn extras_are_kept_sealed_and_removed_with_their_session() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("sessions.sqlite3");
+    let store = SqliteSessionStore::open_at(&path)
+        .unwrap()
+        .with_sealer(Arc::new(TagSealer));
+    let session = record("s1", "a", 0);
+    store.put_session(&session).await.unwrap();
+    store.put_extras(&session.id, &extras()).await.unwrap();
+
+    // Never in the clear on disk.
+    let raw: Vec<u8> = Connection::open(&path)
+        .unwrap()
+        .query_row("SELECT sealed FROM agent_session_extras", [], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    assert!(!String::from_utf8_lossy(&raw).contains("made-up-secret"));
+
+    let reopened = SqliteSessionStore::open_at(&path)
+        .unwrap()
+        .with_sealer(Arc::new(TagSealer));
+    assert_eq!(reopened.get_extras(&session.id).await.unwrap(), extras());
+
+    // A row moved onto another session does not open.
+    Connection::open(&path)
+        .unwrap()
+        .execute("UPDATE agent_session_extras SET id = 's2'", [])
+        .unwrap();
+    assert!(reopened.get_extras(&SessionId::new("s2")).await.is_err());
+    Connection::open(&path)
+        .unwrap()
+        .execute("UPDATE agent_session_extras SET id = 's1'", [])
+        .unwrap();
+
+    // Empty extras clear the row; deleting the session clears it too.
+    reopened
+        .put_extras(&session.id, &SessionExtras::default())
+        .await
+        .unwrap();
+    assert_eq!(
+        reopened.get_extras(&session.id).await.unwrap(),
+        SessionExtras::default()
+    );
+    reopened.put_extras(&session.id, &extras()).await.unwrap();
+    reopened.delete_session(&session.id).await.unwrap();
+    assert_eq!(
+        reopened.get_extras(&session.id).await.unwrap(),
+        SessionExtras::default()
+    );
+}
+
+#[tokio::test]
+async fn a_store_without_a_sealer_keeps_no_extras() {
+    let store = SqliteSessionStore::memory().unwrap();
+    let id = SessionId::new("s1");
+    store.put_extras(&id, &extras()).await.unwrap();
+    assert_eq!(
+        store.get_extras(&id).await.unwrap(),
+        SessionExtras::default()
+    );
+}
+
+#[test]
+fn a_version_1_index_is_brought_forward() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("sessions.sqlite3");
+    {
+        let db = Connection::open(&path).unwrap();
+        db.execute_batch(
+            "CREATE TABLE agent_sessions (id TEXT PRIMARY KEY NOT NULL, owner TEXT NOT NULL, \
+             provider TEXT NOT NULL, account TEXT, provider_session_id TEXT, \
+             working_directories TEXT NOT NULL, title TEXT, created_at INTEGER NOT NULL, \
+             updated_at INTEGER NOT NULL);
+             PRAGMA application_id = 1279346771; PRAGMA user_version = 1;",
+        )
+        .unwrap();
+    }
+    SqliteSessionStore::open_at(&path).unwrap();
+    let db = Connection::open(&path).unwrap();
+    let version: i64 = db
+        .pragma_query_value(None, "user_version", |row| row.get(0))
+        .unwrap();
+    assert_eq!(version, 2);
+    let tables: i64 = db
+        .query_row(
+            "SELECT count(*) FROM sqlite_schema WHERE name = 'agent_session_extras'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(tables, 1);
+}

@@ -11,6 +11,7 @@ use std::fmt;
 use std::future::Future;
 use std::path::PathBuf;
 
+use ahp_types::state::SessionConfigPropertySchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -182,10 +183,12 @@ pub struct StartSession {
 }
 
 /// What a client adds to an agent's ACP session at `createSession`, under
-/// `_meta.acp`: kept in memory and sent on every start and resume of the
-/// session, never written to the session index, since a server's headers or
-/// environment can hold secrets.
-#[derive(Clone, Default, PartialEq)]
+/// `_meta.acp`: sent on every start and resume of the session. A server's
+/// headers or environment can hold secrets, so the session index never holds
+/// them in the clear: a store keeps them sealed ([`SessionStore::put_extras`])
+/// so that they survive a restart.
+#[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct SessionExtras {
     /// ACP `McpServer` objects, sent beside the host's own.
     pub mcp_servers: Vec<Value>,
@@ -193,6 +196,17 @@ pub struct SessionExtras {
     /// `sessionCapabilities.systemPrompt` gets an `append` prompt's text at
     /// the start of the session's first prompt instead.
     pub system_prompt: Option<Value>,
+    /// A prompt has carried the `systemPrompt`'s text to an agent that takes
+    /// none, so a restarted host does not send it again.
+    pub instructions_delivered: bool,
+}
+
+impl SessionExtras {
+    /// Whether the client added anything a restart must keep.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.mcp_servers.is_empty() && self.system_prompt.is_none()
+    }
 }
 
 // Server headers and environment can hold secrets: show only the shape.
@@ -201,6 +215,7 @@ impl fmt::Debug for SessionExtras {
         f.debug_struct("SessionExtras")
             .field("mcp_servers", &self.mcp_servers.len())
             .field("system_prompt", &self.system_prompt.is_some())
+            .field("instructions_delivered", &self.instructions_delivered)
             .finish()
     }
 }
@@ -360,6 +375,25 @@ pub trait SessionStore: Send + Sync {
         &self,
         provider_session_id: &str,
     ) -> impl Future<Output = Result<Option<SessionRecord>>> + Send;
+
+    /// Keep what a client added to a session, so a restarted host starts the
+    /// agent with it again. A store that cannot keep it sealed keeps nothing.
+    fn put_extras(
+        &self,
+        _session_id: &SessionId,
+        _extras: &SessionExtras,
+    ) -> impl Future<Output = Result<()>> + Send {
+        async { Ok(()) }
+    }
+
+    /// What [`SessionStore::put_extras`] kept for a session; empty when it
+    /// kept nothing.
+    fn get_extras(
+        &self,
+        _session_id: &SessionId,
+    ) -> impl Future<Output = Result<SessionExtras>> + Send {
+        async { Ok(SessionExtras::default()) }
+    }
 }
 
 /// Chooses the account a session runs under. Implemented by accounts; the
@@ -373,6 +407,16 @@ pub trait AccountResolver: Send + Sync {
         provider: ProviderKind,
         requested: Option<&AccountId>,
     ) -> impl Future<Output = Result<AccountLaunch>> + Send;
+
+    /// The account pick AHP `resolveSessionConfig` offers for a new session
+    /// of `provider`, or `None` when there is nothing to pick from.
+    fn session_config(
+        &self,
+        _owner: &OwnerId,
+        _provider: ProviderKind,
+    ) -> impl Future<Output = Result<Option<SessionConfigPropertySchema>>> + Send {
+        async { Ok(None) }
+    }
 }
 
 impl<T: AccountResolver + ?Sized> AccountResolver for std::sync::Arc<T> {
@@ -383,6 +427,14 @@ impl<T: AccountResolver + ?Sized> AccountResolver for std::sync::Arc<T> {
         requested: Option<&AccountId>,
     ) -> impl Future<Output = Result<AccountLaunch>> + Send {
         (**self).resolve(owner, provider, requested)
+    }
+
+    fn session_config(
+        &self,
+        owner: &OwnerId,
+        provider: ProviderKind,
+    ) -> impl Future<Output = Result<Option<SessionConfigPropertySchema>>> + Send {
+        (**self).session_config(owner, provider)
     }
 }
 
