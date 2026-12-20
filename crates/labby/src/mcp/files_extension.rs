@@ -417,6 +417,47 @@ fn tool_did_not_run(reason: &str) -> CallToolResponse {
     .into()
 }
 
+/// Make a response safe for a client on stdio, which has no HTTP address to
+/// resolve a `path` target against and holds no Labby credential to send:
+/// the draft lets a stdio server issue only presigned `url` targets with
+/// `credentials: "omit"`. An upload request with any other target becomes
+/// "the tool did not run"; such download targets are removed with a note.
+/// Used where a stdio connection relays answers from an HTTP Labby (the
+/// stdio bridge), whose relay targets name the daemon's own address.
+pub(crate) fn for_stdio_client(response: CallToolResponse) -> CallToolResponse {
+    use crate::config::FilesRelayMode;
+    match response {
+        CallToolResponse::InputRequired(mut result) => {
+            let Some(uploads) = take_files_member(result.meta.as_mut(), "uploads") else {
+                return CallToolResponse::InputRequired(result);
+            };
+            if let Err(reason) =
+                validate_targets_for(&uploads, TargetKind::Upload, FilesRelayMode::Off)
+            {
+                return tool_did_not_run(&format!(
+                    "this stdio connection can't use the upload target because {reason}."
+                ));
+            }
+            put_files_member(&mut result.meta, "uploads", uploads);
+            CallToolResponse::InputRequired(result)
+        }
+        CallToolResponse::Complete(mut result) => {
+            let Some(downloads) = take_files_member(result.meta.as_mut(), "downloads") else {
+                return CallToolResponse::Complete(result);
+            };
+            match validate_targets_for(&downloads, TargetKind::Download, FilesRelayMode::Off) {
+                Ok(()) => put_files_member(&mut result.meta, "downloads", downloads),
+                Err(reason) => result.content.push(ContentBlock::text(format!(
+                    "The tool offered a file, but this stdio connection can't download it \
+                     because {reason}."
+                ))),
+            }
+            CallToolResponse::Complete(result)
+        }
+        other => other,
+    }
+}
+
 /// Apply the gateway's files-extension duties to an upstream's response.
 pub(crate) fn finish_response(
     response: CallToolResponse,

@@ -469,8 +469,14 @@ impl LabMcpServer {
                 return Ok(files_extension::unknown_outcome());
             }
             let response = response?;
-            let relay = files_trace.upstream.as_deref().map(|upstream| {
-                crate::mcp::files_relay::RelayIssuer {
+            // A stdio client has no HTTP address to reach a relay target at,
+            // so a stdio server relays nothing (the draft allows it only
+            // presigned url targets).
+            let relay = files_trace
+                .upstream
+                .as_deref()
+                .filter(|_| self.transport_label != "stdio")
+                .map(|upstream| crate::mcp::files_relay::RelayIssuer {
                     upstream,
                     oauth_subject: files_trace.oauth_subject.as_deref(),
                     caller: crate::mcp::files_relay::RelayCaller::from_auth(
@@ -478,8 +484,7 @@ impl LabMcpServer {
                     ),
                     arguments: arguments.as_ref(),
                     settings: files_extension::settings(),
-                }
-            });
+                });
             Ok(files_extension::finish_response(
                 response,
                 &binding,

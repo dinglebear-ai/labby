@@ -623,6 +623,12 @@ configured `headers`/`headers_env`, for `include` targets only), and answers `2x
 original target did. Downloads relay the same way, including `Range` requests.
 Bytes are streamed, never staged on disk.
 
+A client on stdio (Labby's own stdio server or the stdio bridge to a running
+Labby) has no HTTP address to reach a relay at, so it gets only presigned `url`
+targets with `credentials: "omit"`, as the draft requires of stdio servers;
+anything else ends an upload with `isError: true` and leaves a download out with a
+note.
+
 | Rule | Behavior |
 |------|----------|
 | Relay mode | `[mcp.files] relay`: `"path_include_only"` (default) relays only targets the caller cannot use, `"all"` relays every target, `"off"` relays nothing and ends a call that issues a `path` or `include` target with `isError: true` |

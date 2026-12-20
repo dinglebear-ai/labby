@@ -508,3 +508,51 @@ fn concurrent_first_starts_agree_on_one_key() {
     let first = keys[0].expect("a key");
     assert!(keys.iter().all(|key| *key == Some(first)));
 }
+
+#[test]
+#[allow(clippy::panic)]
+fn a_stdio_client_gets_only_presigned_targets() {
+    use crate::mcp::files_extension::for_stdio_client;
+    use rmcp::model::{CallToolResponse, InputRequiredResult, MetaObject};
+    let meta = |member: &str, target: Value| {
+        MetaObject(Map::from_iter([(
+            FILES_EXTENSION_ID.to_owned(),
+            json!({ member: [target] }),
+        )]))
+    };
+    let relayed = json!({"fileId": "f", "path": "/labby-files/t", "credentials": "include"});
+    let presigned =
+        json!({"fileId": "f", "url": "https://storage.example/u?sig=1", "credentials": "omit"});
+
+    let upload = |target| {
+        CallToolResponse::InputRequired(
+            InputRequiredResult::from_request_state("s").with_meta(meta("uploads", target)),
+        )
+    };
+    let CallToolResponse::Complete(refused) = for_stdio_client(upload(relayed.clone())) else {
+        panic!("a relay target must not reach a stdio client");
+    };
+    assert_eq!(refused.is_error, Some(true));
+    assert!(matches!(
+        for_stdio_client(upload(presigned.clone())),
+        CallToolResponse::InputRequired(_)
+    ));
+
+    let mut result = CallToolResult::success(vec![]);
+    let mut download = relayed;
+    download["size"] = json!(1);
+    download["mimeType"] = json!("text/plain");
+    result.meta = Some(meta("downloads", download));
+    let CallToolResponse::Complete(stripped) = for_stdio_client(CallToolResponse::Complete(result))
+    else {
+        panic!("complete stays complete");
+    };
+    assert!(
+        stripped
+            .meta
+            .as_ref()
+            .and_then(|m| m.0.get(FILES_EXTENSION_ID))
+            .is_none()
+    );
+    assert_eq!(stripped.content.len(), 1);
+}
