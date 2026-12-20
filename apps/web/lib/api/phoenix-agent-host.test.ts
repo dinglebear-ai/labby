@@ -267,3 +267,20 @@ test('a send in flight fails when the agent host connection drops', async () => 
   ])
   assert.equal(outcome, 'rejected')
 })
+
+test('after the socket is replaced, the session is subscribed again on the new one and its actions apply', async () => {
+  const first = await scriptedHost()
+  const second = await scriptedHost()
+  const hosts = [first, second]
+  const phoenix = new PhoenixAgentHost(async () => (hosts.shift() ?? second).open(), async () => ['claude'])
+  await phoenix.read(first.session)
+  first.close()
+  await settle()
+  await phoenix.read(second.session)
+  assert.ok(second.subscribes.includes(second.chat), `${second.subscribes}`)
+  second.action(second.chat, { type: 'chat/turnStarted', turnId: 't1', startedAt, message: { text: 'hi', origin: { kind: 'user' } } })
+  second.action(second.chat, { type: 'chat/turnComplete', turnId: 't1', duration: 1 })
+  await settle()
+  const read = await phoenix.read(second.session)
+  assert.deepEqual(read.messages.map((message) => message.text), ['hi'])
+})
