@@ -20,10 +20,15 @@ use crate::{
 struct Store(
     Arc<Mutex<HashMap<SessionId, SessionRecord>>>,
     Arc<Mutex<HashMap<SessionId, SessionExtras>>>,
+    /// Refuse writes to the index.
+    Arc<std::sync::atomic::AtomicBool>,
 );
 
 impl SessionStore for Store {
     async fn put_session(&self, record: &SessionRecord) -> Result<()> {
+        if self.2.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err(std::io::Error::other("index unwritable").into());
+        }
         self.0
             .lock()
             .unwrap()
@@ -1144,5 +1149,31 @@ async fn a_session_without_a_labby_token_says_why() {
     assert_eq!(
         state["_meta"]["acp"]["error"], "no OAuth sign-in",
         "{state}"
+    );
+}
+
+#[tokio::test]
+async fn a_start_the_index_cannot_record_revokes_its_token() {
+    let (host, store, _, _) = host(Limits::default());
+    store.2.store(true, std::sync::atomic::Ordering::SeqCst);
+    let tokens = Arc::new(Tokens::default());
+    host.set_mcp_tokens(tokens.clone());
+    let mut alice = Client::new(&host, "alice");
+    alice.initialize("c1").await;
+    alice
+        .call(
+            "createSession",
+            json!({"channel": "ahp-session:/s1", "provider": "claude", "workingDirectories": ["file:///tmp/work"]}),
+        )
+        .await;
+    for _ in 0..100 {
+        if tokens.calls.lock().unwrap().len() == 2 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(
+        *tokens.calls.lock().unwrap(),
+        vec!["issue alice s1".to_owned(), "revoke s1".to_owned()]
     );
 }

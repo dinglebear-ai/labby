@@ -51,6 +51,16 @@ impl std::fmt::Debug for AgentMcpTokens {
     }
 }
 
+/// The process's tokens, installed as `auth`'s check on first use. The router
+/// calls this when it builds the auth layers, so a token from before a restart
+/// is refused from the first request, not only once the agent host starts.
+pub fn installation(auth: &Arc<AuthState>) -> Arc<AgentMcpTokens> {
+    static TOKENS: std::sync::OnceLock<Arc<AgentMcpTokens>> = std::sync::OnceLock::new();
+    TOKENS
+        .get_or_init(|| AgentMcpTokens::install(Arc::clone(auth)))
+        .clone()
+}
+
 impl AgentMcpTokens {
     /// Tokens signed with `auth`'s keys. Registers itself as the access token
     /// check, so revoked agent tokens are refused everywhere Labby

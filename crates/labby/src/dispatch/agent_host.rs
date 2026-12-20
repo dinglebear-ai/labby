@@ -303,7 +303,7 @@ pub async fn installation_host(
         let host = Host::new(Limits::default(), store, runtime, accounts, AcpMapper::new(events));
         // Both tasks end when the host is dropped, which is never while Labby runs.
         // Agents get Labby's tools only where Labby signs its own tokens.
-        let tokens = oauth.map(|auth| mcp_tokens::AgentMcpTokens::install(Arc::clone(auth)));
+        let tokens = oauth.map(mcp_tokens::installation);
         if let Some(tokens) = &tokens {
             host.set_mcp_tokens(tokens.clone());
         }

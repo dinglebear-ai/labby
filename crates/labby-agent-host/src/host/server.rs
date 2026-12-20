@@ -1233,6 +1233,7 @@ where
     }
     if let Err(error) = stored {
         // An adapter the host does not track would run until someone noticed.
+        inner.revoke_mcp(&id);
         if let Err(close) = inner.provider.close(&id).await {
             tracing::warn!(
                 surface = "agent_host",

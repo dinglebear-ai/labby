@@ -903,6 +903,11 @@ pub(crate) fn build_router_with_external_auth(
         );
     }
     let auth_state = auth_state.map(Arc::new);
+    if let Some(auth) = &auth_state {
+        // Refuse agent session tokens from an earlier process from the first
+        // request on; only a running agent host makes new ones live.
+        drop(crate::dispatch::agent_host::mcp_tokens::installation(auth));
+    }
     let credential_auth_configured = static_token.is_some() || auth_state.is_some();
     let protected_route_auth_configured = credential_auth_configured || external_auth_configured;
     if !protected_route_auth_configured {
