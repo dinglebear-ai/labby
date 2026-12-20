@@ -20,7 +20,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use labby_primitives::trace::{LabbyTraceCorrelation, TraceContext};
-use rmcp::model::{CallToolRequestParams, CallToolResult};
+use rmcp::model::{CallToolRequestParams, CallToolResponse, CallToolResult};
 use serde_json::{Map, Value};
 
 use crate::gateway::SHARED_GATEWAY_OAUTH_SUBJECT;
@@ -460,6 +460,24 @@ impl CodeModeHost for GatewayManager {
             return self
                 .call_personal_oauth_from_code_mode(
                     id, upstream, tool, params, caller, surface, scope,
+                )
+                .await
+                .map_err(|error| *error);
+        }
+
+        if crate::gateway::code_mode::native::is_native_namespace(upstream)
+            && let Some((token, provider)) = self.code_mode_native_token(scope, surface).await
+        {
+            return self
+                .call_native_from_code_mode(
+                    token,
+                    provider.as_ref(),
+                    tool,
+                    params,
+                    caller,
+                    surface,
+                    scope,
+                    &ctx,
                 )
                 .await
                 .map_err(|error| *error);
@@ -1258,6 +1276,178 @@ impl GatewayManager {
         })
     }
 
+    /// Dispatch one of Labby's own services through the host adapter, with the
+    /// registered request's own authority. The adapter runs the same
+    /// `tools/call` path a direct call would, so this applies only Code Mode's
+    /// own run policy (namespace scope, read-only runs, the destructive gate)
+    /// and forwards a destructive-action confirmation to the person through the
+    /// run's input broker, exactly as for an upstream's `input_required`.
+    #[allow(clippy::too_many_arguments)]
+    async fn call_native_from_code_mode(
+        &self,
+        token: &str,
+        provider: &dyn crate::gateway::code_mode::native::CodeModeNativeProvider,
+        tool: &str,
+        params: Value,
+        caller: &CodeModeCaller,
+        surface: CodeModeSurface,
+        scope: &ToolScope,
+        ctx: &labby_codemode::ExecCtx,
+    ) -> Result<ToolCallOutcome, Box<CodeModeCallError>> {
+        use crate::gateway::code_mode::native::NATIVE_NAMESPACE;
+        let id = format!("{NATIVE_NAMESPACE}::{tool}");
+        let not_found = || {
+            Box::new(
+                CodeModeCallError::new(
+                    "not_found",
+                    format!("Labby service `{id}` was not found for this caller"),
+                )
+                .with_tool(id.clone())
+                .with_origin(CodeModeErrorOrigin::Discovery)
+                .with_side_effects(CodeModeSideEffectRisk::NoneExpected),
+            )
+        };
+        if !scope.allows(NATIVE_NAMESPACE, tool) {
+            return Err(not_found());
+        }
+        let listed = provider
+            .tools(token)
+            .await
+            .map_err(|error| Box::new(CodeModeCallError::from(error).with_tool(id.clone())))?;
+        let namespace: Arc<str> = Arc::from(NATIVE_NAMESPACE);
+        let native_tool = listed
+            .into_iter()
+            .find(|candidate| candidate.name.as_ref() == tool)
+            .map(|candidate| crate::upstream::pool::cached_upstream_tool(candidate, &namespace).1)
+            .ok_or_else(not_found)?;
+        if scope.is_read_only() && !tool_is_explicitly_read_only(&native_tool) {
+            return Err(Box::new(
+                CodeModeCallError::new(
+                    "forbidden",
+                    format!(
+                        "Tool `{id}` is not available in a read-only Code Mode run (`codemode_read`): it is not annotated `readOnlyHint: true`. Use the `codemode` tool to call it (requires the `lab` or `lab:admin` scope)."
+                    ),
+                )
+                .with_tool(id.clone())
+                .with_origin(CodeModeErrorOrigin::Policy)
+                .with_side_effects(CodeModeSideEffectRisk::NoneExpected),
+            ));
+        }
+        if native_tool.destructive && !destructive_permitted(surface, caller) {
+            return Err(Box::new(
+                CodeModeCallError::new(
+                    "forbidden",
+                    format!("Tool `{id}` requires Code Mode execute permission."),
+                )
+                .with_tool(id.clone())
+                .with_origin(CodeModeErrorOrigin::Policy)
+                .with_side_effects(CodeModeSideEffectRisk::NoneExpected),
+            ));
+        }
+        validate_code_mode_params_against_schema(&params, native_tool.input_schema.as_deref())?;
+        let safety = upstream_tool_safety(&native_tool);
+        let Value::Object(arguments) = params else {
+            return Err(Box::new(
+                CodeModeCallError::new(
+                    "invalid_param",
+                    "Labby service arguments must be an object",
+                )
+                .with_tool(id.clone())
+                .with_side_effects(CodeModeSideEffectRisk::NoneExpected),
+            ));
+        };
+        let mut request = CallToolRequestParams::new(tool.to_string());
+        request.arguments = Some(arguments);
+        let input_prefix = format!("cm{}", ctx.seq);
+        let mut state_only_rounds = 0_usize;
+        for round in 0..crate::upstream::pool::MAX_CODE_MODE_INPUT_ROUNDS {
+            let response = provider
+                .call(token, request.clone(), scope.is_scoped())
+                .await
+                .map_err(|error| Box::new(CodeModeCallError::from(error).with_tool(id.clone())))?;
+            let required = match response {
+                CallToolResponse::Complete(result) => {
+                    if result.is_error == Some(true) {
+                        return Err(Box::new(native_call_error(&id, &result, safety)));
+                    }
+                    let ui = extract_ui_link(&result);
+                    return Ok(ToolCallOutcome {
+                        full_result: Some(serde_json::json!(&result)),
+                        value: unwrap_code_mode_upstream_result(result),
+                        ui,
+                    });
+                }
+                CallToolResponse::InputRequired(required) => required,
+                _ => {
+                    return Err(Box::new(
+                        CodeModeCallError::new(
+                            "protocol_error",
+                            format!("Labby service `{id}` returned an unexpected result type"),
+                        )
+                        .with_tool(id.clone()),
+                    ));
+                }
+            };
+            let Some(input) = ctx.input.as_ref() else {
+                return Err(Box::new(map_checked_call_error(
+                    CheckedToolCallError::InputUnsupported,
+                    &id,
+                )));
+            };
+            let requests = required.input_requests.unwrap_or_default();
+            if requests.is_empty() && required.request_state.is_none() {
+                return Err(Box::new(
+                    CodeModeCallError::new(
+                        "protocol_error",
+                        format!(
+                            "Labby service `{id}` asked for input without inputRequests or requestState"
+                        ),
+                    )
+                    .with_tool(id.clone()),
+                ));
+            }
+            let answers = if requests.is_empty() {
+                let backoff = crate::upstream::pool::STATE_ONLY_BACKOFF
+                    [state_only_rounds.min(crate::upstream::pool::STATE_ONLY_BACKOFF.len() - 1)];
+                state_only_rounds += 1;
+                tokio::time::sleep(backoff).await;
+                rmcp::model::InputResponses::new()
+            } else {
+                state_only_rounds = 0;
+                let (forwarded, keys) = crate::upstream::pool::namespaced_input_requests(
+                    &input_prefix,
+                    round,
+                    &requests,
+                )
+                .map_err(|error| {
+                    Box::new(map_checked_call_error(
+                        CheckedToolCallError::Capability(error),
+                        &id,
+                    ))
+                })?;
+                let answers = input.request(forwarded).await.map_err(|error| {
+                    Box::new(map_checked_call_error(
+                        CheckedToolCallError::Input(error),
+                        &id,
+                    ))
+                })?;
+                crate::upstream::pool::restore_input_keys(&keys, answers)
+            };
+            request.input_responses = (!answers.is_empty()).then_some(answers);
+            request.request_state = required.request_state;
+        }
+        Err(Box::new(
+            CodeModeCallError::new(
+                "confirmation_required",
+                format!(
+                    "Labby service `{id}` still required input after {} rounds",
+                    crate::upstream::pool::MAX_CODE_MODE_INPUT_ROUNDS
+                ),
+            )
+            .with_tool(id),
+        ))
+    }
+
     async fn call_core_provider(
         &self,
         tool: &str,
@@ -1868,6 +2058,25 @@ upstream reconnects; if it stays down, ask the operator to check gateway status.
             .to_string(),
         retry_after_ms: None,
     })
+}
+
+/// A native failure already carries Labby's own agent-error contract in
+/// `structuredContent.error`; keep its kind, origin, recovery and side effects
+/// instead of re-deriving them with the analyzer for untrusted upstreams.
+fn native_call_error(
+    id: &str,
+    result: &CallToolResult,
+    safety: CodeModeToolSafetyHints,
+) -> CodeModeCallError {
+    result
+        .structured_content
+        .as_ref()
+        .and_then(|content| content.get("error"))
+        .and_then(|error| serde_json::from_value::<CodeModeCallError>(error.clone()).ok())
+        .map_or_else(
+            || completed_tool_error(id, result, safety),
+            |error| error.with_tool(id.to_string()),
+        )
 }
 
 fn contract_changed_call_error(id: &str) -> CodeModeCallError {

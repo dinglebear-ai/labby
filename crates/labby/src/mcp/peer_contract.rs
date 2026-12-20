@@ -77,10 +77,14 @@ pub(crate) fn route_allows_mcp_service(route_scope: &McpRouteScope, service: &st
     route_scope.allows_service(service) && (service != "skills" || route_scope.exposes_skills())
 }
 
-/// Native router tools that retain their own caller context in Code Mode.
-/// Stash must never be advertised by a context-free broker or synthetic peer.
-/// Atomic tools and upstream tools keep their separate visibility gates.
-pub(crate) fn native_router_visible(
+/// Native router tools a direct `tools/call` may still reach while Code Mode
+/// hides raw tools. Stash must never be reached by a context-free broker or
+/// synthetic peer. Atomic tools and upstream tools keep their separate gates.
+///
+/// This is wider than [`native_router_visible`] on purpose: a client that
+/// cached an older catalog, or hard-codes `gateway`, keeps working after the
+/// router leaves `tools/list` for the Code Mode `labby` namespace.
+pub(crate) fn native_router_callable(
     visibility: CodeModeVisibility,
     service: &str,
     native_stash_caller: bool,
@@ -88,6 +92,51 @@ pub(crate) fn native_router_visible(
     !visibility.hides_raw_tools()
         || matches!(service, "gateway" | "snippets" | SERVER_LOGS_TOOL_NAME)
         || (service == "stash" && native_stash_caller)
+}
+
+/// Caller facts that decide whether a native router is listed beside Code Mode.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct NativeRouterAudience {
+    /// The caller holds a verified identity and read scope on a native transport.
+    pub(crate) native_stash_caller: bool,
+    /// The caller may run the full `codemode` tool on a route whose Code Mode
+    /// serves the native `labby` namespace (no upstream allowlist, no Project
+    /// binding), so every native router is reachable there with this request's
+    /// own authority.
+    pub(crate) code_mode_native_reachable: bool,
+    /// The Server Logs MCP App UI is attached for this caller. A host renders
+    /// an app only from a top-level tool, so `server_logs` stays listed then.
+    pub(crate) server_logs_app_visible: bool,
+}
+
+/// Native router tools advertised on `tools/list` beside Code Mode.
+///
+/// Under the root Code Mode broker every native router is reached through the
+/// Code Mode `labby` namespace instead, so none is listed for a caller that may
+/// run `codemode`. Two exceptions remain:
+/// - a caller that cannot reach the namespace keeps the routers it could call
+///   before: without the execute scope `codemode_read` only runs explicitly
+///   read-only tools, and an upstream-allowlisted or Project-bound route does
+///   not serve the namespace;
+/// - `server_logs` while its MCP App UI is attached.
+///
+/// The in-process peer mode has no gateway manager, so its Code Mode cannot
+/// reach the `labby` namespace and it keeps the routers it could call.
+pub(crate) fn native_router_visible(
+    visibility: CodeModeVisibility,
+    service: &str,
+    audience: NativeRouterAudience,
+) -> bool {
+    if !native_router_callable(visibility, service, audience.native_stash_caller) {
+        return false;
+    }
+    if !visibility.hides_raw_tools()
+        || visibility == CodeModeVisibility::InProcessPeer
+        || !audience.code_mode_native_reachable
+    {
+        return true;
+    }
+    service == SERVER_LOGS_TOOL_NAME && audience.server_logs_app_visible
 }
 
 /// Whether `service` is exposed on the MCP surface for this route scope.
@@ -444,6 +493,31 @@ impl PeerContract {
         Some(hex::encode(hash.finalize()))
     }
 
+    /// Whether this peer's full `codemode` serves the native `labby`
+    /// namespace. It does on a route that exposes Tools, has no upstream
+    /// allowlist and no Project binding, for a caller with the execute scope,
+    /// when the gateway serves the namespace (adapter wired, no configured
+    /// upstream named `labby`). The Code Mode adapter
+    /// registers the native context under exactly this predicate, so a native
+    /// router leaves `tools/list` only when Code Mode can reach it.
+    pub(crate) async fn code_mode_native_reachable(&self) -> bool {
+        #[cfg(feature = "gateway")]
+        {
+            self.audience.code_mode_execute_allowed
+                && self.route_scope.exposes_tools()
+                && self.route_scope.allowed_upstreams().is_none()
+                && matches!(self.audience.project_listing, ProjectPeerListing::Legacy)
+                && match self.gateway_manager.as_deref() {
+                    Some(manager) => manager.code_mode_native_namespace_available().await,
+                    None => false,
+                }
+        }
+        #[cfg(not(feature = "gateway"))]
+        {
+            false
+        }
+    }
+
     /// Which Code Mode regime applies to this peer.
     pub(crate) async fn code_mode_visibility(&self) -> CodeModeVisibility {
         #[cfg(feature = "gateway")]
@@ -693,6 +767,7 @@ impl PeerContract {
         };
 
         let tool_projection_mode = self.registry.tool_projection_mode();
+        let code_mode_native_reachable = self.code_mode_native_reachable().await;
         for service in self.registry.services() {
             if !skill_library_mode.exposes_service(service.name) {
                 continue;
@@ -710,7 +785,11 @@ impl PeerContract {
                     if native_router_visible(
                         visibility,
                         service.name,
-                        self.audience.native_stash_caller,
+                        NativeRouterAudience {
+                            native_stash_caller: self.audience.native_stash_caller,
+                            code_mode_native_reachable,
+                            server_logs_app_visible,
+                        },
                     ) {
                         advertised_names.insert(service.name.to_string());
                         descriptors.push(self.registry.permanent_tools().builtin_service_tool(
@@ -1014,30 +1093,83 @@ mod tests {
     use std::sync::Arc;
 
     #[test]
-    fn native_router_visibility_preserves_caller_bound_stash_boundary() {
-        use super::{CodeModeVisibility, native_router_visible};
+    fn native_router_callability_preserves_caller_bound_stash_boundary() {
+        use super::{CodeModeVisibility, native_router_callable};
         for visibility in [
             CodeModeVisibility::Raw,
             CodeModeVisibility::RootSynthetic,
             CodeModeVisibility::InProcessPeer,
         ] {
-            assert!(native_router_visible(visibility, "gateway", false));
-            assert!(native_router_visible(visibility, "server_logs", false));
-            assert!(native_router_visible(visibility, "stash", true));
+            assert!(native_router_callable(visibility, "gateway", false));
+            assert!(native_router_callable(visibility, "server_logs", false));
+            assert!(native_router_callable(visibility, "stash", true));
             assert_eq!(
-                native_router_visible(visibility, "stash", false),
+                native_router_callable(visibility, "stash", false),
                 visibility == CodeModeVisibility::Raw
             );
             assert_eq!(
-                native_router_visible(visibility, "doctor", true),
+                native_router_callable(visibility, "doctor", true),
                 visibility == CodeModeVisibility::Raw
             );
             assert_eq!(
-                native_router_visible(visibility, "stash.save_text", true),
+                native_router_callable(visibility, "stash.save_text", true),
                 visibility == CodeModeVisibility::Raw,
                 "atomic tools retain their own gate"
             );
         }
+    }
+
+    #[test]
+    fn root_code_mode_lists_no_native_router_for_an_execute_caller() {
+        use super::{CodeModeVisibility, NativeRouterAudience, native_router_visible};
+        let execute = NativeRouterAudience {
+            native_stash_caller: true,
+            code_mode_native_reachable: true,
+            server_logs_app_visible: false,
+        };
+        for service in ["gateway", "snippets", "server_logs", "stash", "doctor"] {
+            assert!(
+                !native_router_visible(CodeModeVisibility::RootSynthetic, service, execute),
+                "{service} is reached through the Code Mode labby namespace"
+            );
+            assert!(
+                native_router_visible(CodeModeVisibility::Raw, service, execute),
+                "raw mode lists every router"
+            );
+        }
+        // An attached MCP App renders only from its own top-level tool.
+        assert!(native_router_visible(
+            CodeModeVisibility::RootSynthetic,
+            "server_logs",
+            NativeRouterAudience {
+                server_logs_app_visible: true,
+                ..execute
+            },
+        ));
+        // A read-only caller cannot reach the namespace through codemode_read,
+        // so it keeps the routers it could call before.
+        let read_only = NativeRouterAudience {
+            code_mode_native_reachable: false,
+            ..execute
+        };
+        for service in ["gateway", "snippets", "server_logs", "stash"] {
+            assert!(native_router_visible(
+                CodeModeVisibility::RootSynthetic,
+                service,
+                read_only
+            ));
+        }
+        assert!(!native_router_visible(
+            CodeModeVisibility::RootSynthetic,
+            "doctor",
+            read_only
+        ));
+        // The in-process peer has no gateway manager to serve the namespace.
+        assert!(native_router_visible(
+            CodeModeVisibility::InProcessPeer,
+            "gateway",
+            execute
+        ));
     }
 
     fn contract(route_scope: McpRouteScope) -> PeerContract {

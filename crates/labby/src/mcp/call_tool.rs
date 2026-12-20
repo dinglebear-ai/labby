@@ -1997,11 +1997,11 @@ impl LabMcpServer {
         #[cfg(feature = "gateway")]
         if raw_tool_visibility.hides_raw_tools()
             && !(svc.is_some()
-                && crate::mcp::peer_contract::native_router_visible(
+                && (crate::mcp::peer_contract::native_router_callable(
                     raw_tool_visibility,
                     &service,
                     self.native_stash_caller(&context),
-                ))
+                ) || crate::mcp::codemode_native::is_native_code_mode_dispatch(&context)))
         {
             let widget_callback = if svc.is_none() {
                 match self.resolve_widget_callback_gate(&service, &context).await {
@@ -2368,9 +2368,12 @@ impl LabMcpServer {
             } else if self.registry.dispatch_capability(&service)
                 == Some(crate::registry::DispatchCapability::CallerBound)
             {
+                // A call Code Mode dispatched answers its run, not the client,
+                // so it never negotiates a task handle of its own.
                 let seed = if service == "tasks"
                     && action == "tasks.queue"
                     && crate::mcp::native_tasks::native_tasks_negotiated(&context)
+                    && !native_code_mode_dispatch(&context)
                 {
                     Box::pin(self.native_task_seed(&params, &context))
                         .await
@@ -2761,6 +2764,19 @@ impl LabMcpServer {
                 None,
             )),
         }
+    }
+}
+
+/// Whether Code Mode dispatched this call on behalf of its run.
+fn native_code_mode_dispatch(context: &RequestContext<RoleServer>) -> bool {
+    #[cfg(feature = "gateway")]
+    {
+        crate::mcp::codemode_native::is_native_code_mode_dispatch(context)
+    }
+    #[cfg(not(feature = "gateway"))]
+    {
+        let _ = context;
+        false
     }
 }
 

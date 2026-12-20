@@ -323,7 +323,11 @@ pub(crate) fn test_gateway_manager(
         config,
         path.clone(),
     )));
+    // Mirror production wiring so the Code Mode `labby` namespace is served.
     labby_gateway::gateway::manager::GatewayManager::with_store(path, runtime, store)
+        .with_code_mode_native_provider(Arc::new(
+            crate::mcp::codemode_native::CanonicalNativeProvider,
+        ))
 }
 
 /// Host-owned `config.toml` render path: serialize the full [`LabConfig`] and

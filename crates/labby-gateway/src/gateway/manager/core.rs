@@ -265,6 +265,7 @@ impl GatewayManager {
             code_mode_skill_provider: None,
             code_mode_artifact_search_provider: None,
             code_mode_personal_oauth_provider: None,
+            code_mode_native_provider: None,
             personal_oauth_return_origins: Arc::new(Vec::new()),
             agent_executions: Arc::new(agent_executions),
             agent_execution_cancellations: Arc::new(dashmap::DashMap::new()),
@@ -386,6 +387,17 @@ impl GatewayManager {
         provider: Arc<dyn crate::gateway::code_mode::oauth::CodeModePersonalOauthProvider>,
     ) -> Self {
         self.code_mode_personal_oauth_provider = Some(provider);
+        self
+    }
+
+    /// Attach the product adapter that serves Labby's own services to Code
+    /// Mode under the `labby` namespace with each request's own authority.
+    #[must_use]
+    pub fn with_code_mode_native_provider(
+        mut self,
+        provider: Arc<dyn crate::gateway::code_mode::native::CodeModeNativeProvider>,
+    ) -> Self {
+        self.code_mode_native_provider = Some(provider);
         self
     }
 
