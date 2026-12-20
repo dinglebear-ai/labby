@@ -93,6 +93,9 @@ impl ProviderRuntime for Provider {
         self.0.lock().unwrap().push(format!("close {session_id}"));
         Ok(())
     }
+    fn forget(&self, session_id: &SessionId) {
+        self.0.lock().unwrap().push(format!("forget {session_id}"));
+    }
 }
 
 struct Accounts;
@@ -324,6 +327,7 @@ async fn session_lifecycle_reaches_the_mapper() {
     alice.wait(|m| m["method"] == "root/sessionRemoved").await;
     tokio::time::sleep(Duration::from_millis(50)).await;
     assert!(provider.calls().contains(&"close s1".to_owned()));
+    assert!(provider.calls().contains(&"forget s1".to_owned()));
     assert!(store.0.lock().unwrap().is_empty());
 }
 

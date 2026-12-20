@@ -287,6 +287,10 @@ pub trait ProviderRuntime: Send + Sync {
 
     /// Stop a session; the adapter exits when it has no sessions left.
     fn close(&self, session_id: &SessionId) -> impl Future<Output = Result<()>> + Send;
+
+    /// The session was disposed, not only closed while idle: forget anything
+    /// kept for its next start.
+    fn forget(&self, _session_id: &SessionId) {}
 }
 
 impl<T: ProviderRuntime + ?Sized> ProviderRuntime for std::sync::Arc<T> {
@@ -323,6 +327,10 @@ impl<T: ProviderRuntime + ?Sized> ProviderRuntime for std::sync::Arc<T> {
 
     fn close(&self, session_id: &SessionId) -> impl Future<Output = Result<()>> + Send {
         (**self).close(session_id)
+    }
+
+    fn forget(&self, session_id: &SessionId) {
+        (**self).forget(session_id);
     }
 }
 

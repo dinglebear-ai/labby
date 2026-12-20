@@ -527,7 +527,7 @@ async fn instructions_lead_the_first_prompt_when_the_agent_takes_no_system_promp
 
 #[cfg(unix)]
 #[tokio::test]
-async fn instructions_wait_across_an_idle_close_and_reach_a_resumed_session() {
+async fn instructions_wait_across_an_idle_close_end_on_dispose_and_reach_a_resumed_session() {
     let mut h = harness();
     let prompt = json!({
         "mode": "append",
@@ -541,6 +541,13 @@ async fn instructions_wait_across_an_idle_close_and_reach_a_resumed_session() {
     request.resume = Some(started.provider_session_id);
     h.runtime.start(request).await.unwrap();
     assert!(prompt_saw_instructions(&mut h, "h1").await);
+
+    // A disposed session leaves nothing for a later one under its id.
+    h.runtime.close(&SessionId::new("h1")).await.unwrap();
+    h.runtime.forget(&SessionId::new("h1"));
+    let reused = start_request("h1", ProviderKind::Codex, launch("x1", &[]));
+    h.runtime.start(reused).await.unwrap();
+    assert!(!prompt_saw_instructions(&mut h, "h1").await);
 
     // An agent session resumed from outside the host gets them too.
     let mut outside = start_request("h2", ProviderKind::Codex, launch("x1", &[]));

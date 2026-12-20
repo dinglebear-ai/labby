@@ -826,6 +826,11 @@ impl ProviderRuntime for AcpProviderRuntime {
         self.stop_if_idle(&process).await;
         Ok(())
     }
+
+    fn forget(&self, session_id: &SessionId) {
+        lock(&self.instructions).remove(session_id);
+        lock(&self.instructed).remove(session_id);
+    }
 }
 
 /// The host's `initialize`: ACP v1, questions by form and URL, no file system

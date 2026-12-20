@@ -753,6 +753,7 @@ async fn run_session<S, P, A, M>(
             }
             Job::Dispose { attached } => {
                 inner.mapper.session_disposed(&session);
+                inner.provider.forget(&session);
                 if let Err(error) = inner.provider.close(&session).await {
                     tracing::debug!(
                         surface = "agent_host",
