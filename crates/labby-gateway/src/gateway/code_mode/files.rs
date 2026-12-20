@@ -105,32 +105,22 @@ pub(crate) async fn prepare_file_arguments(
     artifacts: Option<&RunArtifacts>,
 ) -> Result<(Value, Option<CodeModeFiles>), ToolError> {
     let root = Value::Object(input_schema.clone());
-    let properties = input_schema.get("properties").and_then(Value::as_object);
     let mut files = CodeModeFiles {
         uploads: Vec::new(),
         artifacts: artifacts.cloned(),
     };
-    let Some(arguments) = params.as_object() else {
+    if !params.is_object() {
         return Ok((params, None));
-    };
+    }
     // Every file argument gets its own id, empty ones included, so no two
     // arguments share one.
     let mut next_id = 0_usize;
     let mut locations = Vec::new();
-    if let Some(properties) = properties {
-        for (name, schema) in properties {
-            if let Some(value) = arguments.get(name) {
-                file_locations(
-                    schema,
-                    &root,
-                    value,
-                    &format!("/{}", escape_pointer(name)),
-                    0,
-                    &mut locations,
-                );
-            }
-        }
-    }
+    // Start at the root so a root `$ref` or composition is followed too, as
+    // the TypeScript signatures do. The arguments object itself is never a
+    // file.
+    file_locations(&root, &root, &params, "", 0, &mut locations);
+    locations.retain(|(pointer, _)| !pointer.is_empty());
     let has_file_parameter = !locations.is_empty();
     for (pointer, descriptor) in locations {
         let param = pointer
@@ -470,5 +460,37 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(params["maybe"], Value::Null);
+    }
+
+    #[tokio::test]
+    async fn file_arguments_behind_a_root_ref_or_all_of_are_converted() {
+        let store = tempfile::tempdir().unwrap();
+        let artifacts = RunArtifacts::new(
+            store.path().join("01ARZ3NDEKTSV4RRFFQ69G5FAV"),
+            labby_codemode::CodeModeCaller::TrustedLocal,
+            labby_codemode::ToolScope::default(),
+        );
+        let saved = artifacts
+            .save(Some("a.txt"), "text/plain", b"abc")
+            .await
+            .unwrap();
+        let id = saved.artifact_id.unwrap();
+        for schema in [
+            json!({"$ref": "#/$defs/input", "$defs": {
+                "input": {"type": "object", "properties": {"doc": {"$ref": "#/$defs/file"}}},
+                "file": {"type": "object", "x-mcp-file": {}}}}),
+            json!({"allOf": [{"type": "object", "properties": {"doc": {"$ref": "#/$defs/file"}}}],
+                "$defs": {"file": {"type": "object", "x-mcp-file": {}}}}),
+        ] {
+            let (params, files) = prepare_file_arguments(
+                json!({"doc": id.clone()}),
+                schema.as_object().unwrap(),
+                Some(&artifacts),
+            )
+            .await
+            .unwrap();
+            assert_eq!(params["doc"]["size"], 3, "{schema}");
+            assert_eq!(files.expect("declared").uploads.len(), 1);
+        }
     }
 }
