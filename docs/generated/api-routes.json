@@ -1331,6 +1331,27 @@
     "notes": "agent host call"
   },
   {
+    "method": "GET",
+    "path": "/v1/agent-host/peers/{name}",
+    "aliases": [],
+    "surface": "api",
+    "handler_group": "agent_host",
+    "handler_identity": "agent_host_peer_socket",
+    "feature": null,
+    "runtime_condition": "mounted only when API authentication is configured on a standalone host",
+    "auth_required": true,
+    "bearer_only": false,
+    "bootstrap_proof": false,
+    "session_cookie_allowed": true,
+    "csrf_required": false,
+    "host_validation": false,
+    "master_only": true,
+    "cache_posture": "private, no-store",
+    "failure_disclosure": "standard",
+    "side_effects": "AHP WebSocket relayed to a linked Labby's agent host with the link's token",
+    "notes": "agent host peer socket"
+  },
+  {
     "method": "POST",
     "path": "/v1/agents",
     "aliases": [],

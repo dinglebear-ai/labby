@@ -23,6 +23,17 @@ and the adapters `[agent_host]` configures (see
 speaks ACP can stand in for a provider's official one this way. The service
 is absent from the generated catalogs for now.
 
+## Linked Labbys
+
+Labbys link to each other as ordinary MCP upstreams. `GET /v1/agent-host/peers/{name}`
+(a WebSocket, `lab:admin`) reaches a linked Labby's agent host through this one: Labby
+opens that Labby's `/v1/agent-host` with the link's own bearer token and copies text
+frames both ways, unchanged. The peer checks its own scopes, owners and limits, so the
+link token needs `lab:admin` there. Only an upstream that named itself `labby` when the
+gateway connected, reached over HTTP with `bearer_token_env`, is relayed; an OAuth
+link's token is never handed out this way. Clients find linked Labbys in
+`gateway.status`, whose `server_name` is `labby` for each.
+
 ## Why this is not the retired ACP service
 
 Labby retired its standalone ACP service in July 2026 because of scope. Two
