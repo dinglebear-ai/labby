@@ -761,10 +761,22 @@ mod lab_server {
                 && client.prompts.load(Ordering::SeqCst) == 1
         })
         .await;
-        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert_eq!(alpha.tools.load(Ordering::SeqCst), 0);
+        // A gateway-wide change reaches alpha after anything sent to it
+        // before, so once it has arrived nothing else is still on its way.
+        notify_catalog_peers(
+            &peers,
+            CatalogNotificationChanges::new(true, false, false),
+            labby_runtime::catalog_notify::SOURCE_MCP_CALL_UPSTREAM,
+        )
+        .await;
+        alpha
+            .wait_until("alpha's gateway-wide tools list_changed", |client| {
+                client.tools.load(Ordering::SeqCst) == 1
+            })
+            .await;
         assert_eq!(alpha.resources.load(Ordering::SeqCst), 0);
         assert_eq!(alpha.prompts.load(Ordering::SeqCst), 0);
-        assert_eq!(alpha.tools.load(Ordering::SeqCst), 0);
     }
 
     /// `notifications/resources/updated` reaches a legacy session only for a
@@ -779,6 +791,7 @@ mod lab_server {
         wait_for_registrations(&peers, 1).await;
         const WATCHED: &str = "lab://upstream/beta/watched";
         const OTHER: &str = "lab://upstream/beta/other";
+        const SENTINEL: &str = "lab://upstream/beta/sentinel";
         let target = peers
             .read()
             .await
@@ -790,6 +803,8 @@ mod lab_server {
             .expect("legacy target");
         target.subscribe_resource(WATCHED);
 
+        // The filtered updates go out before the watched one, so once it has
+        // arrived any of them that got through would have arrived too.
         notify_resource_update_peers(&peers, "beta", OTHER).await;
         notify_resource_update_peers(&peers, "alpha", WATCHED).await;
         notify_resource_update_peers(&peers, "beta", WATCHED).await;
@@ -802,7 +817,6 @@ mod lab_server {
                     .is_empty()
             })
             .await;
-        tokio::time::sleep(Duration::from_millis(100)).await;
         assert_eq!(
             client
                 .updated
@@ -814,15 +828,26 @@ mod lab_server {
         );
 
         target.unsubscribe_resource(WATCHED);
+        target.subscribe_resource(SENTINEL);
         notify_resource_update_peers(&peers, "beta", WATCHED).await;
-        tokio::time::sleep(Duration::from_millis(100)).await;
+        notify_resource_update_peers(&peers, "beta", SENTINEL).await;
+        client
+            .wait_until("the sentinel resource update", |client| {
+                client
+                    .updated
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .len()
+                    >= 2
+            })
+            .await;
         assert_eq!(
             client
                 .updated
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .len(),
-            1,
+                .as_slice(),
+            [WATCHED, SENTINEL],
             "no update after unsubscribe"
         );
     }

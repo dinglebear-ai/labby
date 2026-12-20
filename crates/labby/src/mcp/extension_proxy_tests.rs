@@ -717,7 +717,19 @@ async fn pooled_extension_notifications_follow_route_and_client_capability() {
         .expect("root session hears ext-b")
         .unwrap();
     assert_eq!(upstream_of(&received), Some(json!(B)));
-    expect_none(&mut team_seen).await;
+    // An ext-a notification the team session may see follows ext-b's, so it
+    // is the first thing that session hears only if ext-b's was filtered.
+    let mut foo = CustomNotification::new("notifications/foo/ping", Some(json!({"n": 3})));
+    crate::dispatch::upstream::pool::extensions::attribute_notification(&mut foo, A);
+    crate::mcp::extension_proxy::notify_extension_peers(&fixture.peers, A, foo).await;
+    let first = tokio::time::timeout(Duration::from_secs(5), team_seen.recv())
+        .await
+        .expect("team session hears ext-a")
+        .unwrap();
+    assert_eq!(first.method, "notifications/foo/ping");
+    assert_eq!(upstream_of(&first), Some(json!(A)));
+    // The bare session declared no extension, so nothing can mark the end
+    // of its delivery; wait instead.
     expect_none(&mut bare_seen).await;
 }
 
