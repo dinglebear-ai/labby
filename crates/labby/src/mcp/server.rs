@@ -770,7 +770,12 @@ impl ServerHandler for LabMcpServer {
             super::claude_channel::ChannelSession::advertise(&mut capabilities);
         }
         let mut info = ServerConfig::new(capabilities);
+        // Title, description and website match Labby's Server Card, so a client
+        // comparing the card with `server/discover` finds no contradiction.
         info.server_info = rmcp::model::Implementation::new("labby", env!("CARGO_PKG_VERSION"))
+            .with_title(super::native_metadata::LABBY_TITLE)
+            .with_description(super::native_metadata::LABBY_DESCRIPTION)
+            .with_website_url(super::native_metadata::LABBY_REPOSITORY_URL)
             .with_icons(vec![super::native_metadata::server_icon()]);
         // A pointer, not skill content. It reaches clients that never parse the
         // capability map, which is the population most likely to miss an
@@ -2555,6 +2560,15 @@ mod tests {
         let info = server.get_info();
         assert_eq!(info.server_info.name, "labby");
         assert_eq!(info.server_info.version, env!("CARGO_PKG_VERSION"));
+        // SEP-2127: the live identity agrees with Labby's Server Card.
+        assert_eq!(
+            info.server_info.title.as_deref(),
+            Some(crate::mcp::native_metadata::LABBY_TITLE)
+        );
+        assert_eq!(
+            info.server_info.description.as_deref(),
+            Some(crate::mcp::native_metadata::LABBY_DESCRIPTION)
+        );
         assert_eq!(
             info.capabilities.tools.and_then(|c| c.list_changed),
             Some(true)

@@ -5,6 +5,13 @@ use std::sync::LazyLock;
 use base64::Engine as _;
 use rmcp::model::{Icon, Prompt, Resource, ResourceTemplate, Tool};
 
+/// Labby's display title, shared by `serverInfo` and its Server Card.
+pub(crate) const LABBY_TITLE: &str = "Labby";
+/// Labby's description, shared by `serverInfo` and its Server Card.
+pub(crate) const LABBY_DESCRIPTION: &str = "Rust MCP gateway with Code Mode, authentication, setup, logs, CLI, HTTP API, and operator web UI.";
+/// Labby's source repository, shared by `serverInfo` and its Server Card.
+pub(crate) const LABBY_REPOSITORY_URL: &str = "https://github.com/dinglebear-ai/labby";
+
 pub(crate) fn server_icon() -> Icon {
     static ICON: LazyLock<Icon> = LazyLock::new(|| {
         let bytes = include_bytes!("../../../../apps/web/public/icon-dark-32x32.png");

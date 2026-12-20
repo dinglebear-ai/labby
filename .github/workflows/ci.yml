@@ -1335,6 +1335,23 @@ jobs:
         run: |
           python3 -m unittest scripts/ci/test_mcp_conformance_script.py scripts/ci/test_mcp_conformance_labby.py
           scripts/ci/mcp-conformance.sh
+      # Events, Server Cards and File Uploads scenarios from pinned open
+      # conformance pull requests, against Labby proxying the official
+      # reference upstreams. Strict check-level baseline. Reuses the Labby
+      # binary the dated suites just built, so it adds no second build.
+      - name: Run MCP extension conformance (Events, Server Cards, File Uploads)
+        if: ${{ !cancelled() && matrix.lane == 'protocol' }}
+        run: |
+          python3 -m unittest scripts/ci/test_mcp_extension_conformance.py
+          cargo build -p labby --all-features --features proxy-testkit --locked --bin labby
+          python3 scripts/ci/mcp_extension_conformance.py --labby target/debug/labby --output target/mcp-extension-conformance
+      - name: Upload extension conformance reports
+        if: ${{ always() && matrix.lane == 'protocol' }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: mcp-extension-conformance
+          path: target/mcp-extension-conformance
+          if-no-files-found: warn
       - name: Preserve specification coverage gaps and execution receipts
         if: ${{ always() && matrix.lane == 'protocol' }}
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a

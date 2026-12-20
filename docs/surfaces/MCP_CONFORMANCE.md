@@ -468,6 +468,55 @@ The hosted Labby endpoint is intentionally stateless. It uses
 cleanup contract. Event-store examples remain validated by the pinned rmcp SDK
 harness; a durable event-store deployment would be a separate mode.
 
+## Extension Scenarios: Events, Server Cards, File Uploads
+
+The released conformance package does not ship scenarios for MCP Events
+(SEP-3415), Server Cards (SEP-2127) or File Uploads (SEP-3635) yet. The
+official scenarios live in open `modelcontextprotocol/conformance` pull
+requests, and `tools/verification/conformance/extensions/pins.json` pins each
+runner to a commit: Events from #541 (which carries #521's server suites),
+Server Cards from #605, and File Uploads from #635.
+
+Run the gate locally after building Labby with all features:
+
+```bash
+python3 scripts/ci/mcp_extension_conformance.py --labby target/debug/labby \
+  --output target/mcp-extension-conformance
+```
+
+The driver builds each runner at its commit and starts the official reference
+upstreams:
+
+- the MCP TypeScript SDK's own Events conformance fixture, vendored unchanged
+  in `extensions/events-fixture/events.ts` (its `SOURCE` file records the
+  commit), with its `events_conformance_*` control tools;
+- the File Uploads fixture that ships with the files runner.
+
+A production `labby serve --mcp-events` proxies both, with `LABBY_PUBLIC_URL`
+on a loopback relay that adds the bearer credential and streams responses as
+Labby writes them, so push streams and the Server Card's `remotes` behave as
+they would for a real client. Every scenario runs against Labby's root `/mcp`.
+
+The comparison is per check, not per scenario, against
+`extensions/expected-failures.json`: an unlisted failure fails CI, a listed
+check that starts passing fails CI as a stale entry, and every entry states why
+it fails. The current entries fall into six groups:
+
+| Group | Why the check cannot pass here |
+|---|---|
+| Labby's own event type | The scenarios grade the first type offering a mode, `labby.notification.created`, which the fixture's controls cannot drive |
+| Gateway naming | Labby lists upstream types as `{upstream}/{name}`, while the fixture's controls speak the upstream's own names |
+| Missing `Mcp-Name` | Labby accepts a missing header on its own `events/*` requests on purpose, because current rmcp clients omit it |
+| Webhooks | Labby delivers only to `https` endpoints on public addresses, and the runner's receiver is loopback `http` |
+| Silent upstream changes | The fixture adds an event type without declaring `listChanged`, so Labby, which relays an upstream's own list changes, never hears of it |
+| File Uploads | Labby is not a files relay yet: it withholds `path` targets, and its cached upstream catalog declares no files capability, so the fixture hides its file-taking tools |
+
+Server Cards pass every check, including the card-versus-`server/discover`
+consistency checks, which is why Labby's `serverInfo` carries the same title,
+description and website as its card.
+
+Move a runner to the released package once its scenarios ship there.
+
 ## CI and Maintenance
 
 The `MCP 2026-07-28 conformance` job is part of `ci-gate`. It runs as two
