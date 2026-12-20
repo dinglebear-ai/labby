@@ -49,7 +49,8 @@ Any `labby serve` daemon with authenticated HTTP MCP (bearer or OAuth) and
 the durable inbox offers Events. Its root HTTP MCP route advertises the
 SEP-3415 extension under
 `capabilities.extensions["io.modelcontextprotocol/events"]` as
-`{"listChanged": true}`, on legacy initialization and `server/discover`. The
+`{"listChanged": true}` on `server/discover`, and without `listChanged` on
+legacy initialization, which cannot open `subscriptions/listen`. The
 bare `capabilities.events` key stays for older clients. Poll and push work on
 every such daemon. Webhooks, the only mode that makes Labby call out to a
 caller-chosen URL, need `labby serve --mcp-events`; without it `events/list`

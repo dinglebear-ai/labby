@@ -645,6 +645,17 @@ pub(crate) fn withhold_legacy_unusable_capabilities(
     if let Some(prompts) = info.capabilities.prompts.as_mut() {
         prompts.list_changed = None;
     }
+    // `notifications/events/list_changed` arrives only on `subscriptions/listen`,
+    // which rmcp refuses from legacy sessions.
+    #[cfg(feature = "gateway")]
+    if let Some(events) = info
+        .capabilities
+        .extensions
+        .as_mut()
+        .and_then(|extensions| extensions.get_mut(super::agent_events::EVENTS_EXTENSION))
+    {
+        events.remove("listChanged");
+    }
 }
 
 impl ServerHandler for LabMcpServer {
@@ -2454,6 +2465,48 @@ mod tests {
         assert!(
             info.capabilities.tools.is_some() && info.capabilities.prompts.is_some(),
             "withholding push flags must not drop the primitives themselves"
+        );
+    }
+
+    /// rmcp refuses `subscriptions/listen` from a legacy session, the only way
+    /// `notifications/events/list_changed` reaches a client, so a stateless
+    /// legacy session must not be told Events `listChanged` either.
+    #[cfg(feature = "gateway")]
+    #[test]
+    fn stateless_legacy_initialize_withholds_events_list_changed() {
+        let events = || {
+            let mut info = fully_advertised_info();
+            info.capabilities
+                .extensions
+                .get_or_insert_with(Default::default)
+                .insert(
+                    crate::mcp::agent_events::EVENTS_EXTENSION.to_owned(),
+                    serde_json::Map::from_iter([(
+                        "listChanged".to_owned(),
+                        serde_json::Value::Bool(true),
+                    )]),
+                );
+            info
+        };
+        let list_changed = |info: &ServerConfig| {
+            info.capabilities
+                .extensions
+                .as_ref()
+                .and_then(|extensions| extensions.get(crate::mcp::agent_events::EVENTS_EXTENSION))
+                .expect("Events stays advertised")
+                .get("listChanged")
+                .cloned()
+        };
+
+        let mut stateless = events();
+        withhold_legacy_unusable_capabilities(&mut stateless, false);
+        assert_eq!(list_changed(&stateless), None);
+
+        let mut persistent = events();
+        withhold_legacy_unusable_capabilities(&mut persistent, true);
+        assert_eq!(
+            list_changed(&persistent),
+            Some(serde_json::Value::Bool(true))
         );
     }
 
