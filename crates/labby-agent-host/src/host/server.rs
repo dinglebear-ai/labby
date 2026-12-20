@@ -1116,8 +1116,10 @@ where
             Some(entry) if entry.attached => return true,
             // Only a turn needs an agent; local state changes such as a draft
             // or a read mark must not start one.
-            // A steering message with no turn running starts one.
-            Some(_)
+            // A steering message with no turn running starts one, and so does a
+            // config change on a session whose agent was stopped, since only the
+            // agent can apply it. A session still being created has no record.
+            Some(entry)
                 if !matches!(
                     action,
                     StateAction::ChatTurnStarted(_) | StateAction::ChatTurnResume(_)
@@ -1125,7 +1127,8 @@ where
                     action,
                     StateAction::ChatPendingMessageSet(pending)
                         if pending.kind == ahp_types::state::PendingMessageKind::Steering
-                ) =>
+                ) && !(matches!(action, StateAction::SessionConfigChanged(_))
+                    && entry.record.is_some()) =>
             {
                 return true;
             }

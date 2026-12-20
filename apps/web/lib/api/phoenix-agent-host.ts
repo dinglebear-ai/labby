@@ -17,6 +17,9 @@ const IN_PROGRESS = 8
 /** What the agent host connection needs from Microsoft's client; tests pass a stand-in. */
 export type AgentHostClient = Pick<AhpClient, 'initialize' | 'subscribe' | 'unsubscribe' | 'dispatch' | 'request' | 'shutdown' | 'connectionState'>
 export type AgentHostOpener = () => Promise<AgentHostClient>
+/** Labby's own providers, which run under the caller's Labby accounts (labby-agent-host `ProviderKind::has_accounts`). */
+const ACCOUNT_PROVIDERS = new Set(['claude', 'codex'])
+
 /** The providers the caller has an agent host account for. */
 export type AgentHostAccounts = () => Promise<string[]>
 
@@ -127,11 +130,15 @@ export class PhoenixAgentHost {
 
   constructor(private readonly open: AgentHostOpener = openBrowserClient, private readonly accounts: AgentHostAccounts = listAccountProviders) {}
 
-  /** The host's agents this caller has an account for, in the host's order. */
+  /**
+   * The host's agents this caller can run, in the host's order: Claude and
+   * Codex with one of the caller's accounts, and any other configured agent,
+   * which brings its own login.
+   */
   private async usableAgents() {
     this.providers ??= this.accounts().catch(() => [])
     const providers = await this.providers
-    return this.mirror.root.agents.filter((agent) => providers.includes(agent.provider))
+    return this.mirror.root.agents.filter((agent) => !ACCOUNT_PROVIDERS.has(agent.provider) || providers.includes(agent.provider))
   }
 
   /** Notified after every applied snapshot or action. */

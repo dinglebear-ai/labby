@@ -636,17 +636,21 @@ impl AcpMapper {
             .and_then(|state| state.meta)
             .and_then(|mut meta| meta.remove("acpSession"))
             .unwrap_or(Value::Null);
-        for (key, value) in change {
+        let keys: Vec<&String> = change.keys().collect();
+        for (index, (key, value)) in change.iter().enumerate() {
             let (method, params) = config::set_request(&result, key, value);
             match context.provider.request(session, method, params).await {
                 Ok(answer) => {
+                    // set_config_option answers with every option's value, and
+                    // those of keys still to be sent are older than the
+                    // client's change, so they wait for their own answer.
                     let mut confirmed = config::values(&answer);
                     confirmed
                         .entry(key.clone())
                         .or_insert_with(|| value.clone());
-                    self.with(session, |live| live.config.extend(confirmed.clone()));
-                    // set_config_option answers with every option's value.
-                    confirmed.remove(key);
+                    for later in &keys[index + 1..] {
+                        confirmed.remove(*later);
+                    }
                     self.config_confirmed(dispatcher, session, confirmed);
                 }
                 Err(error) => {

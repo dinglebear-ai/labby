@@ -154,7 +154,11 @@ signs for the session's owner:
 A restored session's history loads when its next turn reattaches the agent,
 not when a client opens it. AHP has no action that sets a config schema, so
 the session config lands in the session's state before it is ready and reaches
-clients in their snapshot.
+clients in their snapshot. A client that subscribed before `session/ready` (or,
+for a restored session, before its first turn reattached the agent) gets the
+schema by subscribing again; the agent's modes and options also reach it at once
+under `_meta.acpSession`. A config change on a session whose agent was stopped
+starts the agent again to apply it.
 
 ## Contract
 

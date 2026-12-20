@@ -21,6 +21,8 @@ const CONTENT_KINDS: &[&str] = &[
     "tool_call",
     "tool_call_update",
     "plan",
+    "plan_update",
+    "plan_removed",
     "usage_update",
 ];
 

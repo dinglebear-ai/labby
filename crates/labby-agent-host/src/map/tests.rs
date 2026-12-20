@@ -125,7 +125,7 @@ impl ProviderRuntime for Adapter {
         })
     }
     async fn request(&self, _: &SessionId, method: &str, params: Value) -> Result<Value> {
-        self.record(method, params);
+        self.record(method, params.clone());
         if method == "session/prompt" && self.holding.load(std::sync::atomic::Ordering::SeqCst) {
             self.held.notified().await;
         }
@@ -134,7 +134,26 @@ impl ProviderRuntime for Adapter {
         {
             self.held_steer.notified().await;
         }
-        let answer = self.answers.lock().unwrap().get(method).cloned();
+        let answer = {
+            let mut answers = self.answers.lock().unwrap();
+            // An "options" answer is an agent that keeps its options: each set
+            // changes one and answers with all of them.
+            if let Some(options) = answers
+                .get_mut(method)
+                .and_then(|answer| answer.get_mut("options"))
+                .and_then(Value::as_array_mut)
+            {
+                for option in options.iter_mut() {
+                    if option["id"] == params["configId"] {
+                        option["currentValue"] = params["value"].clone();
+                    }
+                }
+                let options = Value::Array(options.clone());
+                Some(json!({"configOptions": options}))
+            } else {
+                answers.get(method).cloned()
+            }
+        };
         if let Some(message) = answer
             .as_ref()
             .and_then(|answer| answer.get("refuse"))
@@ -600,6 +619,31 @@ async fn a_cancelled_turn_ignores_what_the_agent_still_sends() {
     let chat = f.chat_state();
     assert_eq!(chat.turns.len(), 1);
     assert_eq!(chat.turns[0].state, TurnState::Cancelled);
+    assert_eq!(chat.turns[0].response_parts.len(), 0);
+}
+
+#[tokio::test]
+async fn a_late_plan_update_after_a_cancel_opens_no_turn() {
+    let mut f = Fixture::new().await;
+    f.adapter
+        .answer("session/prompt", json!({"stopReason": "cancelled"}));
+    f.start_turn("t1").await;
+    f.dispatch(json!({"type": "chat/turnCancelled", "turnId": "t1", "duration": 1}))
+        .await;
+    f.eventually(|f| !f.adapter.calls("session/cancel").is_empty())
+        .await;
+    f.update(
+        json!({"sessionUpdate": "plan_update", "plan": {"type": "items", "entries": [
+            {"content": "late step", "priority": "medium", "status": "pending"},
+        ]}}),
+    )
+    .await;
+    f.update(json!({"sessionUpdate": "plan_removed"})).await;
+    f.update(text_chunk("agent_message_chunk", "late")).await;
+    f.feed_answer(PROMPT_RESULT_METHOD).await;
+    let chat = f.chat_state();
+    assert_eq!(chat.turns.len(), 1);
+    assert!(chat.active_turn.is_none());
     assert_eq!(chat.turns[0].response_parts.len(), 0);
 }
 
@@ -1146,6 +1190,38 @@ async fn modes_and_config_options_become_the_session_config_both_ways() {
     f.update(json!({"sessionUpdate": "config_option_update", "configOptions": [{"id": "model", "type": "select", "currentValue": "sonnet", "options": []}]})).await;
     assert_eq!(config(&f).values["mode"], json!("default"));
     assert_eq!(config(&f).values["model"], json!("sonnet"));
+}
+
+#[tokio::test]
+async fn a_change_of_several_options_keeps_each_confirmed_value() {
+    let options = json!([
+        {"id": "model", "name": "Model", "type": "select", "currentValue": "opus",
+         "options": [{"value": "opus", "name": "Opus"}, {"value": "sonnet", "name": "Sonnet"}]},
+        {"id": "fast", "name": "Fast", "type": "boolean", "currentValue": false},
+    ]);
+    let mut f =
+        Fixture::started_with(json!({"sessionId": "acp-s1", "configOptions": options})).await;
+    f.adapter
+        .answer("session/set_config_option", json!({"options": options}));
+    f.dispatch_on(
+        "ahp-session:/s1",
+        json!({"type": "session/configChanged", "config": {"fast": true, "model": "sonnet"}}),
+    )
+    .await;
+    f.eventually(|f| f.adapter.calls("session/set_config_option").len() == 2)
+        .await;
+    // Both answers are in once the agent has seen both sets.
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let values = f
+        .host
+        .dispatcher()
+        .session_state("ahp-session:/s1")
+        .unwrap()
+        .config
+        .unwrap()
+        .values;
+    assert_eq!(values.get("model"), Some(&json!("sonnet")), "{values:?}");
+    assert_eq!(values.get("fast"), Some(&json!(true)), "{values:?}");
 }
 
 #[tokio::test]
