@@ -1509,8 +1509,9 @@ impl UpstreamPool {
             // excluded just like a pooled one. This matters most for the
             // subject-scoped branch, whose MCP arm records nothing itself — without
             // this, a failing OAuth upstream reached over the relay would never trip
-            // the breaker. (`acquire_or_connect_relay` already records connect
-            // failures, so the raw MCP `None` arm skips its record when relaying.)
+            // the breaker. (`acquire_or_connect_relay` records its own connect
+            // failures and deliberately not a 429 or a held connect, so the raw
+            // MCP `None` arm skips its record when relaying.)
             let _stdio_inflight = super::stdio_transport::register_inflight(event, generation);
 
             // Relayed calls block on a human answering the forwarded elicitation,
@@ -2857,11 +2858,13 @@ impl UpstreamPool {
         // Relay and pooled connects share the hold: after a 429, opening
         // another session is one more request against the same limit.
         let hold_subject = subject.unwrap_or("");
-        if self
-            .rate_limit_holds
-            .remaining(&config.name, hold_subject)
-            .is_some()
-        {
+        if let Some(wait) = self.rate_limit_holds.remaining(&config.name, hold_subject) {
+            tracing::warn!(
+                upstream = %config.name,
+                kind = "rate_limited",
+                retry_after_ms = u64::try_from(wait.as_millis()).unwrap_or(u64::MAX),
+                "relay connect held after the upstream's HTTP 429"
+            );
             return None;
         }
         let hold_epoch = self.rate_limit_holds.epoch(&config.name);
@@ -2897,21 +2900,22 @@ impl UpstreamPool {
             Ok(pair) => pair,
             Err(error) => {
                 // A 429 is the upstream asking for fewer requests, not a
-                // circuit-breaker failure.
-                if self
-                    .hold_after_connect_rate_limit(
+                // circuit-breaker failure, even when a replaced endpoint's
+                // 429 records no hold.
+                let error_text = error.to_string();
+                if Self::connect_rate_limit_applies(config, &error_text) {
+                    self.hold_after_connect_rate_limit(
                         config,
                         hold_subject,
-                        &error.to_string(),
+                        &error_text,
                         hold_epoch,
-                    )
-                    .is_none()
-                {
+                    );
+                } else {
                     self.record_relay_failure_for(
                         &config.name,
                         UpstreamCapability::Tools,
                         subject,
-                        format!("relayed upstream connect failed: {error}"),
+                        format!("relayed upstream connect failed: {error_text}"),
                     )
                     .await;
                 }
@@ -4705,22 +4709,27 @@ mod tests {
         );
     }
 
-    /// A relay connect answered 429 holds new connects like the pooled path:
-    /// it is not a circuit-breaker failure, and the next relay connect sends
-    /// nothing until the hold ends.
-    #[tokio::test]
-    async fn a_relay_connect_429_holds_the_next_relay_connect() {
+    /// A relay pool whose one HTTP upstream answers every POST with STATUS,
+    /// with a health entry so circuit-breaker failures are visible.
+    async fn relay_pool_answering(
+        status: u16,
+    ) -> (
+        wiremock::MockServer,
+        UpstreamPool,
+        UpstreamConfig,
+        RunningService<RoleServer, TrivialServer>,
+    ) {
         use wiremock::matchers::method;
         use wiremock::{Mock, MockServer, ResponseTemplate};
 
         let server = MockServer::start().await;
         Mock::given(method("POST"))
-            .respond_with(ResponseTemplate::new(429).insert_header("retry-after", "40"))
+            .respond_with(ResponseTemplate::new(status).insert_header("retry-after", "40"))
             .mount(&server)
             .await;
         let (gw_server_transport, agent_transport) =
             tokio::io::duplex(IN_PROCESS_PEER_BUFFER_BYTES);
-        let _agent_task = tokio::spawn(async move {
+        tokio::spawn(async move {
             let running = ().serve(agent_transport).await.expect("agent connects");
             running.waiting().await.expect("agent runs");
         });
@@ -4744,6 +4753,15 @@ mod tests {
             super::super::entries::lazy_upstream_entry(&config, Arc::from(config.name.as_str())),
         )
         .await;
+        (server, pool, config, gw_server)
+    }
+
+    /// A relay connect answered 429 holds new connects like the pooled path:
+    /// it is not a circuit-breaker failure, and the next relay connect sends
+    /// nothing until the hold ends.
+    #[tokio::test]
+    async fn a_relay_connect_429_holds_the_next_relay_connect() {
+        let (server, pool, config, gw_server) = relay_pool_answering(429).await;
 
         let first = pool
             .acquire_or_connect_relay(
@@ -4780,6 +4798,49 @@ mod tests {
             sent,
             "a held relay connect sends nothing"
         );
+    }
+
+    /// Any other failed relay connect still counts toward the breaker and
+    /// holds nothing.
+    #[tokio::test]
+    async fn a_relay_connect_500_counts_toward_the_breaker_and_holds_nothing() {
+        let (_server, pool, config, gw_server) = relay_pool_answering(500).await;
+
+        let connected = pool
+            .acquire_or_connect_relay(
+                &config,
+                None,
+                gw_server.peer().clone(),
+                1,
+                relay_test_capabilities(),
+            )
+            .await;
+        assert!(connected.is_none());
+        assert!(pool.upstream_tool_last_error(&config.name).await.is_some());
+        assert_eq!(pool.rate_limit_holds.remaining(&config.name, ""), None);
+    }
+
+    /// A subject's relay 429 holds that subject only, as on the pooled path.
+    #[tokio::test]
+    async fn a_subject_relay_connect_429_holds_only_that_subject() {
+        let (_server, pool, config, gw_server) = relay_pool_answering(429).await;
+
+        let connected = pool
+            .acquire_or_connect_relay(
+                &config,
+                Some("alice"),
+                gw_server.peer().clone(),
+                1,
+                relay_test_capabilities(),
+            )
+            .await;
+        assert!(connected.is_none());
+        assert!(
+            pool.rate_limit_holds
+                .remaining(&config.name, "alice")
+                .is_some()
+        );
+        assert_eq!(pool.rate_limit_holds.remaining(&config.name, ""), None);
     }
 
     /// Build a live `RelayCachedConnection` over in-memory duplex transports for

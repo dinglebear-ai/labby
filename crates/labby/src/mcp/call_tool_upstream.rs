@@ -936,12 +936,13 @@ impl LabMcpServer {
                     return Ok(error_result_from_envelope(envelope).into());
                 }
                 None => {
-                    // Connection is gone — record failure so the circuit
-                    // breaker can eventually exclude this upstream. Skip when the
-                    // relay path was used: `acquire_or_connect_relay` already
-                    // recorded the connect failure, so recording again here would
-                    // double-count it (the pooled `call_tool` path does not record
-                    // connect failures itself, so it still needs this).
+                    // No connection: record failure so the circuit breaker can
+                    // eventually exclude this upstream. Skip when the relay path
+                    // was used: `acquire_or_connect_relay` records its own connect
+                    // failures and deliberately not a 429 hold, so recording here
+                    // would double-count one or count the other (the pooled
+                    // `call_tool` path does not record connect failures itself,
+                    // so it still needs this).
                     if !used_relay {
                         pool.record_failure(
                             &upstream_name,
