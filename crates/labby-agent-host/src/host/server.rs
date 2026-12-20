@@ -763,6 +763,9 @@ async fn apply_start_config<S, P, A, M>(
     inner.mapper.client_action(context, uri, &action).await;
 }
 
+/// How long a resume waits for a session disposed just before it to go.
+const DISPOSE_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
+
 /// Refuse to resume an agent session that a host session already runs. The
 /// index holds every owner's sessions, so another owner's is refused as not
 /// found, and the caller's own is to be opened, not copied. An agent session
@@ -782,18 +785,28 @@ where
     let Some(id) = raw.pointer("/_meta/acp/sessionId").and_then(Value::as_str) else {
         return Ok(());
     };
-    let held = inner
-        .store
-        .find_by_provider_session(id)
-        .await
-        .map_err(|error| {
-            rpc_error(
-                rpc_codes::INTERNAL_ERROR,
-                format!("could not read the session index: {}", error.kind()),
-            )
-        })?;
-    let Some(record) = held else {
-        return Ok(());
+    // A session disposed just before keeps its row until its adapter stops,
+    // so a resume right after a dispose waits for that.
+    let deadline = tokio::time::Instant::now() + DISPOSE_WAIT;
+    let record = loop {
+        let held = inner
+            .store
+            .find_by_provider_session(id)
+            .await
+            .map_err(|error| {
+                rpc_error(
+                    rpc_codes::INTERNAL_ERROR,
+                    format!("could not read the session index: {}", error.kind()),
+                )
+            })?;
+        let Some(record) = held else {
+            return Ok(());
+        };
+        let uri = dispatchable::session_uri(record.id.as_str());
+        if !inner.dispatcher.lock().is_disposing(&uri) || tokio::time::Instant::now() >= deadline {
+            break record;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
     };
     let caller = inner.dispatcher.lock().owner_of(conn);
     Err(resume_refused(
