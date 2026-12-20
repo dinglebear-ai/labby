@@ -785,6 +785,84 @@ async fn escaped_working_directories_reach_the_adapter_decoded() {
     assert_eq!(provider.calls(), vec!["start s1 /tmp/my work None default"]);
 }
 
+async fn first_start(provider: &Provider) -> Vec<String> {
+    for _ in 0..100 {
+        if !provider.calls().is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    provider.calls()
+}
+
+/// A client on another machine has no folder of the host's to send, so a
+/// session that names none runs in its own private folder under the host's
+/// workspaces, and the client is told which.
+#[tokio::test]
+async fn a_session_with_no_working_directory_runs_in_its_own_folder() {
+    let root = tempfile::tempdir().unwrap();
+    let (host, _, provider, _) = host(Limits::default());
+    host.set_session_workspaces(root.path().to_path_buf());
+    let mut alice = Client::new(&host, "alice");
+    alice.initialize("c1").await;
+    alice
+        .call("subscribe", json!({"channel": "ahp-session:/s1"}))
+        .await;
+    alice
+        .call(
+            "createSession",
+            json!({"channel": "ahp-session:/s1", "provider": "claude"}),
+        )
+        .await;
+    let folder = root.path().join("s1");
+    assert_eq!(
+        first_start(&provider).await,
+        vec![format!("start s1 {} None default", folder.display())]
+    );
+    assert!(folder.is_dir());
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let mode = std::fs::metadata(&folder).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o700);
+    }
+}
+
+#[tokio::test]
+async fn a_session_with_no_working_directory_is_refused_without_workspaces() {
+    let (host, _, provider, _) = host(Limits::default());
+    let mut alice = Client::new(&host, "alice");
+    alice.initialize("c1").await;
+    alice
+        .call(
+            "createSession",
+            json!({"channel": "ahp-session:/s1", "provider": "claude"}),
+        )
+        .await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(provider.calls().is_empty(), "{:?}", provider.calls());
+}
+
+/// A session id that is not a plain folder name never names a folder, so it
+/// cannot reach outside the workspaces.
+#[tokio::test]
+async fn an_id_that_is_not_a_plain_name_gets_no_folder() {
+    let root = tempfile::tempdir().unwrap();
+    let (host, _, provider, _) = host(Limits::default());
+    host.set_session_workspaces(root.path().join("ws"));
+    let mut alice = Client::new(&host, "alice");
+    alice.initialize("c1").await;
+    alice
+        .call(
+            "createSession",
+            json!({"channel": "ahp-session:/..", "provider": "claude"}),
+        )
+        .await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(provider.calls().is_empty(), "{:?}", provider.calls());
+    assert!(!root.path().join("ws").exists());
+}
+
 #[tokio::test]
 async fn a_stored_id_of_another_owner_cannot_be_taken() {
     let (host, store, _, _) = host(Limits::default());

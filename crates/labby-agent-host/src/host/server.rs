@@ -1,7 +1,7 @@
 //! The host's connections, JSON-RPC commands, per-session queues, the
 //! provider event pump and the idle reaper.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 
@@ -94,6 +94,7 @@ struct Inner<S, P, A, M> {
     storm: StormBreaker,
     starting: AtomicUsize,
     mcp_tokens: std::sync::OnceLock<Arc<dyn McpTokens>>,
+    workspaces: std::sync::OnceLock<PathBuf>,
 }
 
 impl<S, P, A, M> Inner<S, P, A, M> {
@@ -182,6 +183,7 @@ where
                 storm: StormBreaker::default(),
                 starting: AtomicUsize::new(0),
                 mcp_tokens: std::sync::OnceLock::new(),
+                workspaces: std::sync::OnceLock::new(),
             }),
         }
     }
@@ -190,6 +192,13 @@ where
     /// before the first connection; a later call is ignored.
     pub fn set_mcp_tokens(&self, tokens: Arc<dyn McpTokens>) {
         drop(self.inner.mcp_tokens.set(tokens));
+    }
+
+    /// Start a session that names no working directory in its own folder
+    /// under `root`, made on first use and kept for its restarts. Without it
+    /// such a session is refused. Set once; a later call is ignored.
+    pub fn set_session_workspaces(&self, root: PathBuf) {
+        drop(self.inner.workspaces.set(root));
     }
 
     /// Dispatches server actions on this host.
@@ -1300,10 +1309,22 @@ where
     A: AccountResolver + 'static,
     M: Mapper<P>,
 {
-    let cwd = directories
-        .first()
-        .cloned()
-        .ok_or("a working directory is required")?;
+    let cwd = match directories.first() {
+        Some(cwd) => cwd.clone(),
+        None => {
+            let root = inner
+                .workspaces
+                .get()
+                .ok_or("a working directory is required")?;
+            let cwd = session_workspace(root, id).await?;
+            crate::map::pass_through(
+                &inner.dispatcher,
+                id,
+                json!({"method": "createSession", "workingDirectory": cwd.to_string_lossy(), "note": "no working directory was sent, so the session runs in its own folder on the host"}),
+            );
+            cwd
+        }
+    };
     let launch = inner
         .accounts
         .resolve(owner, provider, account.as_ref())
@@ -1340,4 +1361,33 @@ where
             error.to_string()
         })?;
     Ok((account_id, started))
+}
+
+/// The folder a session with no working directory runs in: `root/<id>`,
+/// private, the same for every start of the session. Only plain ids
+/// (letters, digits, `.`, `_`, `-`, not starting with `.`) name a folder.
+async fn session_workspace(root: &Path, id: &SessionId) -> Result<PathBuf, String> {
+    let name = id.as_str();
+    let plain = !name.is_empty()
+        && name.len() <= 128
+        && !name.starts_with('.')
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'));
+    if !plain {
+        return Err("a working directory is required for this session id".to_owned());
+    }
+    let folder = root.join(name);
+    let made = folder.clone();
+    tokio::task::spawn_blocking(move || {
+        let mut builder = std::fs::DirBuilder::new();
+        builder.recursive(true);
+        #[cfg(unix)]
+        std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+        builder.create(&made)
+    })
+    .await
+    .map_err(|_| "could not make the session's folder".to_owned())?
+    .map_err(|error| format!("could not make the session's folder: {}", error.kind()))?;
+    Ok(folder)
 }
