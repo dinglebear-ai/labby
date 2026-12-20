@@ -110,40 +110,116 @@ pub(crate) async fn prepare_file_arguments(
         uploads: Vec::new(),
         artifacts: artifacts.cloned(),
     };
-    let Some(arguments) = params.as_object_mut() else {
+    let Some(arguments) = params.as_object() else {
         return Ok((params, None));
     };
-    let mut has_file_parameter = false;
     // Every file argument gets its own id, empty ones included, so no two
     // arguments share one.
     let mut next_id = 0_usize;
+    let mut locations = Vec::new();
     if let Some(properties) = properties {
         for (name, schema) in properties {
-            let Some(value) = arguments.get_mut(name) else {
-                continue;
-            };
-            if let Some(descriptor) = file_descriptor(schema, &root) {
-                has_file_parameter = true;
-                replace_handle(name, value, descriptor, artifacts, &mut files, &mut next_id)
-                    .await?;
-            } else if let (Some(descriptor), Some(items)) = (
-                schema
-                    .get("items")
-                    .and_then(|items| file_descriptor(items, &root)),
-                value.as_array_mut(),
-            ) {
-                has_file_parameter = true;
-                for item in items {
-                    replace_handle(name, item, descriptor, artifacts, &mut files, &mut next_id)
-                        .await?;
-                }
+            if let Some(value) = arguments.get(name) {
+                file_locations(
+                    schema,
+                    &root,
+                    value,
+                    &format!("/{}", escape_pointer(name)),
+                    0,
+                    &mut locations,
+                );
             }
+        }
+    }
+    let has_file_parameter = !locations.is_empty();
+    for (pointer, descriptor) in locations {
+        let param = pointer
+            .split('/')
+            .nth(1)
+            .unwrap_or_default()
+            .replace("~1", "/")
+            .replace("~0", "~");
+        if let Some(value) = params.pointer_mut(&pointer) {
+            replace_handle(
+                &param,
+                value,
+                &descriptor,
+                artifacts,
+                &mut files,
+                &mut next_id,
+            )
+            .await?;
         }
     }
     if !has_file_parameter && !files.declares_download() {
         return Ok((params, None));
     }
     Ok((params, Some(files)))
+}
+
+/// Deepest a file argument may sit inside the arguments.
+const MAX_FILE_DEPTH: usize = 16;
+
+fn escape_pointer(key: &str) -> String {
+    key.replace('~', "~0").replace('/', "~1")
+}
+
+/// Follow local `$ref`s (bounded) to the schema they name.
+fn resolve<'a>(mut schema: &'a Value, root: &'a Value) -> &'a Value {
+    for _ in 0..8 {
+        let Some(reference) = schema.get("$ref").and_then(Value::as_str) else {
+            break;
+        };
+        let Some(target) = reference
+            .strip_prefix('#')
+            .and_then(|pointer| root.pointer(pointer))
+        else {
+            break;
+        };
+        schema = target;
+    }
+    schema
+}
+
+/// Where the arguments hold a file, at any depth the schema's `properties`
+/// and `items` reach, as the TypeScript signatures render it.
+fn file_locations(
+    schema: &Value,
+    root: &Value,
+    value: &Value,
+    pointer: &str,
+    depth: usize,
+    out: &mut Vec<(String, Map<String, Value>)>,
+) {
+    if depth > MAX_FILE_DEPTH {
+        return;
+    }
+    if let Some(descriptor) = file_descriptor(schema, root) {
+        out.push((pointer.to_owned(), descriptor.clone()));
+        return;
+    }
+    let schema = resolve(schema, root);
+    match value {
+        Value::Object(object) => {
+            if let Some(properties) = schema.get("properties").and_then(Value::as_object) {
+                for (key, property) in properties {
+                    if let Some(child) = object.get(key) {
+                        let child_pointer = format!("{pointer}/{}", escape_pointer(key));
+                        file_locations(property, root, child, &child_pointer, depth + 1, out);
+                    }
+                }
+            }
+        }
+        Value::Array(items) => {
+            if let Some(item_schema) = schema.get("items").filter(|items| items.is_object()) {
+                for (index, item) in items.iter().enumerate() {
+                    let child_pointer = format!("{pointer}/{index}");
+                    file_locations(item_schema, root, item, &child_pointer, depth + 1, out);
+                }
+            }
+        }
+        _ => {}
+    }
 }
 
 async fn replace_handle(
@@ -300,5 +376,41 @@ mod tests {
         let files = files.expect("files declared");
         assert_eq!(files.uploads.len(), 2, "only non-empty files are uploaded");
         assert_eq!(params["a"]["size"], 0);
+    }
+
+    #[tokio::test]
+    async fn nested_file_arguments_are_converted_too() {
+        let store = tempfile::tempdir().unwrap();
+        let artifacts = RunArtifacts::new(
+            store.path().join("01ARZ3NDEKTSV4RRFFQ69G5FAV"),
+            labby_codemode::CodeModeCaller::TrustedLocal,
+            labby_codemode::ToolScope::default(),
+        );
+        let saved = artifacts
+            .save(Some("a.txt"), "text/plain", b"abc")
+            .await
+            .unwrap();
+        let id = saved.artifact_id.unwrap();
+        let schema = json!({
+            "properties": {
+                "job": {"type": "object", "properties": {
+                    "input": {"$ref": "#/$defs/file"},
+                    "extras": {"type": "array", "items": {"type": "object", "properties": {
+                        "attachment": {"$ref": "#/$defs/file"}
+                    }}}
+                }}
+            },
+            "$defs": {"file": {"type": "object", "x-mcp-file": {}}}
+        });
+        let (params, files) = prepare_file_arguments(
+            json!({"job": {"input": id.clone(), "extras": [{"attachment": {"artifact": id}}]}}),
+            schema.as_object().unwrap(),
+            Some(&artifacts),
+        )
+        .await
+        .unwrap();
+        assert_eq!(params["job"]["input"]["mimeType"], "text/plain");
+        assert_eq!(params["job"]["extras"][0]["attachment"]["size"], 3);
+        assert_eq!(files.expect("declared").uploads.len(), 2);
     }
 }

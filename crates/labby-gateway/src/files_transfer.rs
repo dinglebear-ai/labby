@@ -269,6 +269,12 @@ pub async fn upstream_credential(
 pub fn upstream_mcp_url(
     config: &labby_runtime::gateway_config::UpstreamConfig,
 ) -> Option<url::Url> {
+    // Only a TCP/TLS HTTP upstream: a Unix-socket upstream's `url` is a
+    // request target, and the transfer client cannot reach its socket.
+    if config.effective_transport() != Some(labby_runtime::gateway_config::UpstreamTransport::Http)
+    {
+        return None;
+    }
     let url = url::Url::parse(config.url.as_deref()?).ok()?;
     matches!(url.scheme(), "http" | "https").then_some(url)
 }
@@ -691,7 +697,9 @@ pub async fn upload(
             reqwest::Body::wrap_stream(body),
         ),
     };
-    let mut headers = HeaderMap::new();
+    // The upstream's configured headers go first, so the target's own
+    // headers and the transfer's framing (type, length) always win.
+    let mut headers = configured_headers(target);
     for (name, value) in &target.headers {
         if *name != CONTENT_TYPE {
             headers.insert(name.clone(), value.clone());
@@ -701,9 +709,6 @@ pub async fn upload(
         headers.insert(CONTENT_TYPE, content_type);
     }
     headers.insert(CONTENT_LENGTH, HeaderValue::from(total));
-    for (name, value) in &target.upstream_headers {
-        headers.insert(name.clone(), value.clone());
-    }
     if let Some(token) = target.bearer.as_deref() {
         let mut value = HeaderValue::from_str(&format!("Bearer {token}")).map_err(|_| {
             TransferError::Refused("Labby's upstream credential is not a valid header")
@@ -775,16 +780,13 @@ pub async fn open_download(
     policy: TargetPolicy,
 ) -> Result<OpenDownload, TransferError> {
     let client = client_for(target, policy)?;
-    let mut headers = HeaderMap::new();
+    let mut headers = configured_headers(target);
     for (name, value) in &target.headers {
         headers.insert(name.clone(), value.clone());
     }
     headers.insert(ACCEPT_ENCODING, HeaderValue::from_static("identity"));
     if let Some(range) = range {
         headers.insert(RANGE, range.clone());
-    }
-    for (name, value) in &target.upstream_headers {
-        headers.insert(name.clone(), value.clone());
     }
     if let Some(token) = target.bearer.as_deref() {
         let mut value = HeaderValue::from_str(&format!("Bearer {token}")).map_err(|_| {
@@ -953,6 +955,26 @@ impl Stream for CheckedBody {
             }
         }
     }
+}
+
+/// An `include` target's configured upstream headers, minus the ones a
+/// transfer sets itself.
+fn configured_headers(target: &ResolvedTarget) -> HeaderMap {
+    const TRANSFER_OWNED: &[HeaderName] = &[
+        CONTENT_TYPE,
+        CONTENT_LENGTH,
+        ACCEPT_ENCODING,
+        RANGE,
+        reqwest::header::TRANSFER_ENCODING,
+        CONTENT_ENCODING,
+    ];
+    let mut headers = HeaderMap::new();
+    for (name, value) in &target.upstream_headers {
+        if !TRANSFER_OWNED.contains(name) {
+            headers.insert(name.clone(), value.clone());
+        }
+    }
+    headers
 }
 
 /// SHA-256 of `bytes`, base64url without padding, as the draft spells digests.

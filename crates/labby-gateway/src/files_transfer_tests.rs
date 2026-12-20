@@ -428,6 +428,7 @@ async fn include_targets_carry_the_upstreams_configured_headers_and_omit_targets
     Mock::given(method("PUT"))
         .and(path("/mcp/inc"))
         .and(header("cf-access-client-id", "svc"))
+        .and(header("content-type", "text/plain"))
         .respond_with(ResponseTemplate::new(204))
         .expect(1)
         .mount(&server)
@@ -446,14 +447,15 @@ async fn include_targets_carry_the_upstreams_configured_headers_and_omit_targets
     let config: labby_runtime::gateway_config::UpstreamConfig = serde_json::from_value(json!({
         "name": "files",
         "url": mcp_url(&server).to_string(),
-        "headers": {"CF-Access-Client-Id": "svc"},
+        "headers": {"CF-Access-Client-Id": "svc", "Content-Type": "application/json"},
     }))
     .expect("config");
     let credential = upstream_credential(&config, None, None).await;
     assert!(!credential.is_empty());
     for (target_path, credentials) in [("/inc", "include"), ("/omit", "omit")] {
         let target = resolve_target(
-            &json!({"fileId": "f", "path": target_path, "credentials": credentials}),
+            &json!({"fileId": "f", "path": target_path, "credentials": credentials,
+                "headers": {"Content-Type": "text/plain"}}),
             Direction::Upload,
             &mcp_url(&server),
             &credential,
@@ -464,4 +466,19 @@ async fn include_targets_carry_the_upstreams_configured_headers_and_omit_targets
             .await
             .expect("uploaded");
     }
+}
+
+#[test]
+fn a_unix_socket_upstream_has_no_transfer_address() {
+    let config: labby_runtime::gateway_config::UpstreamConfig = serde_json::from_value(json!({
+        "name": "sock",
+        "url": "http://localhost/mcp",
+        "transport": "unix_socket",
+        "socket_path": "/run/x.sock",
+    }))
+    .expect("config");
+    assert!(upstream_mcp_url(&config).is_none());
+    let http: labby_runtime::gateway_config::UpstreamConfig =
+        serde_json::from_value(json!({"name": "h", "url": "https://u.example/mcp"})).unwrap();
+    assert!(upstream_mcp_url(&http).is_some());
 }
