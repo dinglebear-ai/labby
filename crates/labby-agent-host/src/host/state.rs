@@ -1680,6 +1680,74 @@ impl Core {
     }
 }
 
+/// Hooks for the shared AHP reducer fixtures (`ahp_fixtures.rs`).
+#[cfg(test)]
+impl Core {
+    /// Put a fixture's state on CHANNEL as the host's own: the root, a
+    /// session, or the default chat of a ready session.
+    pub(super) fn seed_for_test(&mut self, channel: &str, state: Value) -> Result<(), String> {
+        let owner = OwnerId::new("fixture");
+        let at = now();
+        match kind_of(channel).ok_or("unknown channel")? {
+            Kind::Root => self.root = from_fixture(state)?,
+            Kind::Session => drop(self.insert_session(
+                channel,
+                owner,
+                ProviderKind::Claude,
+                from_fixture(state)?,
+                at.clone(),
+                at,
+                None,
+            )),
+            Kind::Chat => {
+                let parent = session_state(
+                    ProviderKind::Claude,
+                    SessionLifecycle::Ready,
+                    Vec::new(),
+                    Vec::new(),
+                    channel.to_owned(),
+                    &at,
+                );
+                drop(self.insert_session(
+                    "ahp-session:/fixture",
+                    owner,
+                    ProviderKind::Claude,
+                    parent,
+                    at.clone(),
+                    at,
+                    None,
+                ));
+                self.chats.get_mut(channel).ok_or("no default chat")?.state = from_fixture(state)?;
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn root_state(&self) -> RootState {
+        self.root.clone()
+    }
+
+    /// The serverSeq of the last accepted action.
+    pub(super) const fn seq_for_test(&self) -> u64 {
+        self.seq
+    }
+
+    /// The envelopes accepted on CHANNEL after serverSeq SEQ, in order.
+    pub(super) fn committed_since(&self, channel: &str, seq: u64) -> Vec<Value> {
+        let floors = HashMap::from([(channel.to_owned(), seq)]);
+        self.ring
+            .since(&floors)
+            .iter()
+            .filter_map(|text| serde_json::from_str(text).ok())
+            .collect()
+    }
+}
+
+#[cfg(test)]
+fn from_fixture<T: serde::de::DeserializeOwned>(state: Value) -> Result<T, String> {
+    serde_json::from_value(state).map_err(|error| error.to_string())
+}
+
 /// The record key of a client, opaque outside this module.
 #[derive(Debug, Clone)]
 pub(super) struct ClientKeyRef(ClientKey);
