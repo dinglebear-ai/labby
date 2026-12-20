@@ -253,14 +253,23 @@ fn find_file_input(value: &Map<String, Value>, file_id: &str, depth: usize) -> O
     {
         return serde_json::from_value(Value::Object(value.clone())).ok();
     }
-    value.values().find_map(|child| match child {
-        Value::Object(object) => find_file_input(object, file_id, depth + 1),
-        Value::Array(items) => items.iter().find_map(|item| {
-            item.as_object()
-                .and_then(|object| find_file_input(object, file_id, depth + 1))
-        }),
+    value
+        .values()
+        .find_map(|child| find_file_input_in(child, file_id, depth + 1))
+}
+
+/// Look through any object or array, at any nesting, within the depth bound.
+fn find_file_input_in(value: &Value, file_id: &str, depth: usize) -> Option<FileMeta> {
+    if depth > 16 {
+        return None;
+    }
+    match value {
+        Value::Object(object) => find_file_input(object, file_id, depth),
+        Value::Array(items) => items
+            .iter()
+            .find_map(|item| find_file_input_in(item, file_id, depth + 1)),
         _ => None,
-    })
+    }
 }
 
 fn ticket_cipher() -> Option<XChaCha20Poly1305> {

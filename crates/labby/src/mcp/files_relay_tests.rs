@@ -248,6 +248,9 @@ fn file_inputs_are_found_by_id_anywhere_in_the_arguments() {
         find_file_input(&arguments, "not-a-file", 0).is_none(),
         "needs a size"
     );
+    let nested = json!({"groups": [[{"id": "f1", "mimeType": "text/plain", "size": 3}]]});
+    let file = find_file_input(nested.as_object().unwrap(), "f1", 0).expect("in an inner array");
+    assert_eq!(file.mime_type, "text/plain");
 }
 
 #[test]
