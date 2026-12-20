@@ -21,10 +21,16 @@ const LONGEST_NAMED_HOLD: Duration = Duration::from_mins(15);
 const MOST_HOLDS: usize = 1024;
 
 /// Whether ERROR text is an upstream rate limit: the `HTTP 429` status the
-/// HTTP transport writes. Callers only pass errors from HTTP upstreams (see
-/// `hold_after_connect_rate_limit`), so a stdio child's stderr is never read as one.
+/// HTTP transport writes, or a hold's own `held_message`. Callers only pass
+/// errors from HTTP upstreams (see `hold_after_connect_rate_limit`), so a
+/// stdio child's stderr is never read as one. The status must lead the
+/// transport's text: a Unix-socket error quotes the response body after it,
+/// and an upstream's JSON-RPC error message is free text, so "HTTP 429"
+/// elsewhere in either is not a 429.
 pub(crate) fn is_rate_limited(error: &str) -> bool {
-    error.to_ascii_lowercase().contains("http 429")
+    let lower = error.to_ascii_lowercase();
+    lower.contains("unexpected server response: http 429")
+        || lower.contains("is rate limiting this gateway (http 429")
 }
 
 /// The wait an upstream named in ERROR text (`retry after N s`), if any.

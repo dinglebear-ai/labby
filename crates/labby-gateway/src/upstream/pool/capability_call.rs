@@ -1033,6 +1033,14 @@ mod tests {
         assert!(!service_error_is_rate_limit(&down));
         assert!(service_error_affects_connection_health(&down));
 
+        // A Unix-socket transport error quotes the response body; a 500 whose
+        // body mentions a 429 is still a broken upstream.
+        let quoted = transport_error(
+            "unexpected server response: HTTP 500 Internal Server Error: backend said HTTP 429",
+        );
+        assert!(!service_error_is_rate_limit(&quoted));
+        assert!(service_error_affects_connection_health(&quoted));
+
         // An upstream's own MCP error that mentions 429 is not the transport's 429.
         let written = rmcp::ServiceError::McpError(ErrorData::new(
             ErrorCode::INTERNAL_ERROR,
