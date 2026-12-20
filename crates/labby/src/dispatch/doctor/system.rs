@@ -1489,19 +1489,22 @@ pub fn run_auth_checks_with_config(
         },
     );
     let is_oauth = mode == "oauth";
-    // The provider as configured: None when neither the resolved config nor the environment names one.
-    let provider_setting = config
-        .and_then(|config| config.inbound_provider)
-        .map(|provider| match provider {
-            labby_auth::config::InboundProviderKind::Google => "google".to_string(),
-            labby_auth::config::InboundProviderKind::Authelia => "authelia".to_string(),
-            labby_auth::config::InboundProviderKind::Linear => "linear".to_string(),
-        })
-        .or_else(|| {
-            std::env::var("LABBY_AUTH_PROVIDER")
-                .ok()
-                .map(|value| value.to_lowercase())
-        });
+    // The provider the server would use: the resolved config's explicit or inferred selection,
+    // else the environment's. Like the config loader, a blank value means unset.
+    let provider_setting = match config {
+        Some(config) => config
+            .inbound_provider
+            .or_else(|| config.resolved_inbound_provider().ok())
+            .map(|provider| match provider {
+                labby_auth::config::InboundProviderKind::Google => "google".to_string(),
+                labby_auth::config::InboundProviderKind::Authelia => "authelia".to_string(),
+                labby_auth::config::InboundProviderKind::Linear => "linear".to_string(),
+            }),
+        None => std::env::var("LABBY_AUTH_PROVIDER")
+            .ok()
+            .map(|value| value.trim().to_lowercase())
+            .filter(|value| !value.is_empty()),
+    };
     let provider = provider_setting.clone().unwrap_or_else(|| "google".into());
     let uses_google = provider == "google";
 
@@ -2323,6 +2326,40 @@ mod auth_tests {
             findings
                 .iter()
                 .any(|finding| finding.check == "auth:authelia-client-id")
+        );
+    }
+
+    /// OAuth with no `LABBY_AUTH_PROVIDER` uses the one configured provider, so
+    /// doctor reports and checks that provider rather than assuming Google.
+    #[test]
+    fn oauth_without_a_provider_setting_checks_the_inferred_provider() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut config = authelia_test_config(dir.path());
+        config.inbound_provider = None;
+        assert_eq!(
+            config.resolved_inbound_provider().unwrap(),
+            labby_auth::config::InboundProviderKind::Authelia
+        );
+
+        let findings = run_auth_checks_with_config(Some(&config));
+        let provider = findings
+            .iter()
+            .find(|finding| finding.check == "auth:provider")
+            .unwrap();
+        assert!(matches!(provider.severity, Severity::Ok), "{provider:?}");
+        assert_eq!(provider.message, "selected inbound provider: authelia");
+        assert!(
+            findings
+                .iter()
+                .all(|finding| !matches!(finding.severity, Severity::Fail)
+                    || !finding.check.starts_with("auth:google")),
+            "{findings:?}"
+        );
+        assert!(
+            findings
+                .iter()
+                .any(|finding| finding.check == "auth:authelia-client-id"
+                    && matches!(finding.severity, Severity::Ok))
         );
     }
 
