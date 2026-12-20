@@ -20,7 +20,7 @@ pub mod router;
 pub mod route_registry;
 
 /// Safe matched-route observability shared by the production HTTP stack.
-mod route_observability;
+pub(crate) mod route_observability;
 
 /// Focused authentication helpers used by the top-level router middleware.
 mod router_middleware;

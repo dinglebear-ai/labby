@@ -362,6 +362,14 @@ impl Accounts {
 }
 
 impl AccountResolver for Accounts {
+    async fn session_config(
+        &self,
+        owner: &OwnerId,
+        provider: ProviderKind,
+    ) -> Result<Option<SessionConfigPropertySchema>> {
+        self.session_config_property(owner, provider).await
+    }
+
     async fn resolve(
         &self,
         owner: &OwnerId,

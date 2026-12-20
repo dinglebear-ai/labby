@@ -748,10 +748,10 @@ impl Core {
     /// and without an adapter; the first turn resumes them.
     pub(super) fn hydrate(
         &mut self,
-        records: Vec<SessionRecord>,
+        records: Vec<(SessionRecord, SessionExtras)>,
     ) -> Vec<(String, mpsc::UnboundedReceiver<Job>)> {
         let mut queues = Vec::new();
-        for record in records {
+        for (record, extras) in records {
             let uri = dispatchable::session_uri(record.id.as_str());
             if self.sessions.contains_key(&uri)
                 || self.disposing.contains(&uri)
@@ -787,6 +787,9 @@ impl Core {
                 modified_at,
                 Some(record),
             );
+            if let Some(entry) = self.sessions.get_mut(&uri) {
+                entry.extras = extras;
+            }
             queues.push((uri, jobs));
         }
         queues

@@ -110,6 +110,7 @@ fn a_clients_mcp_servers_follow_the_agents_capabilities() {
     let request = with_extras(crate::SessionExtras {
         mcp_servers: vec![stdio.clone(), http.clone()],
         system_prompt: None,
+        ..Default::default()
     });
     let (params, _) = session_params(&request, &BTreeMap::new(), |_| true).unwrap();
     assert_eq!(params["mcpServers"][0]["name"], "labby-session");
@@ -122,6 +123,7 @@ fn a_clients_mcp_servers_follow_the_agents_capabilities() {
     let nameless = with_extras(crate::SessionExtras {
         mcp_servers: vec![json!({"command": "x"})],
         system_prompt: None,
+        ..Default::default()
     });
     assert!(session_params(&nameless, &BTreeMap::new(), |_| true).is_err());
 }
@@ -132,6 +134,7 @@ fn a_system_prompt_goes_to_the_agent_or_into_the_first_prompt() {
     let request = with_extras(crate::SessionExtras {
         mcp_servers: Vec::new(),
         system_prompt: Some(prompt.clone()),
+        ..Default::default()
     });
     let (params, pending) = session_params(&request, &BTreeMap::new(), |pointer| {
         pointer == "/sessionCapabilities/systemPrompt"
@@ -551,10 +554,18 @@ async fn instructions_wait_across_an_idle_close_end_on_dispose_and_reach_a_resum
 
     // An agent session resumed from outside the host gets them too.
     let mut outside = start_request("h2", ProviderKind::Codex, launch("x1", &[]));
-    outside.extras.system_prompt = Some(prompt);
+    outside.extras.system_prompt = Some(prompt.clone());
     outside.resume = Some("from-a-terminal".into());
     h.runtime.start(outside).await.unwrap();
     assert!(prompt_saw_instructions(&mut h, "h2").await);
+
+    // A session a restarted host restores had them already.
+    let mut restored = start_request("h3", ProviderKind::Codex, launch("x1", &[]));
+    restored.extras.system_prompt = Some(prompt);
+    restored.extras.instructions_delivered = true;
+    restored.resume = Some("acp-h3".into());
+    h.runtime.start(restored).await.unwrap();
+    assert!(!prompt_saw_instructions(&mut h, "h3").await);
     h.runtime.shutdown().await;
 }
 

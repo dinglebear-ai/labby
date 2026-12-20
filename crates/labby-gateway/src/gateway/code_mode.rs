@@ -11,6 +11,7 @@
 pub(crate) mod catalog_cache;
 pub(crate) mod code_mode_host;
 pub(crate) mod embeddings;
+pub(crate) mod files;
 pub mod native;
 pub mod oauth;
 #[cfg(test)]

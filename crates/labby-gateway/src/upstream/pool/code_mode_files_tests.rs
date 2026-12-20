@@ -1,0 +1,249 @@
+use super::*;
+use labby_codemode::file_handles::RunArtifacts;
+use labby_codemode::{CodeModeCaller, ToolScope};
+use wiremock::matchers::{body_bytes, header, method, path};
+use wiremock::{Mock, MockServer, ResponseTemplate};
+
+fn config(server: &MockServer) -> UpstreamConfig {
+    UpstreamConfig {
+        url: Some(format!("{}/mcp", server.uri())),
+        ..super::super::testsupport::named_test_upstream_config("files-upstream")
+    }
+}
+
+fn artifacts(store: &tempfile::TempDir) -> RunArtifacts {
+    RunArtifacts::new(
+        store.path().join("01ARZ3NDEKTSV4RRFFQ69G5FAV"),
+        CodeModeCaller::TrustedLocal,
+        ToolScope::default(),
+    )
+}
+
+async fn one_upload(artifacts: &RunArtifacts, bytes: &[u8]) -> CodeModeFiles {
+    let saved = artifacts
+        .save(Some("report.txt"), "text/plain", bytes)
+        .await
+        .expect("saved");
+    let file = artifacts
+        .open(&saved.artifact_id.expect("an id"))
+        .await
+        .expect("opens");
+    CodeModeFiles {
+        uploads: vec![("f1".into(), file)],
+        artifacts: Some(artifacts.clone()),
+    }
+}
+
+#[tokio::test]
+async fn an_artifact_is_streamed_to_a_path_target_once() {
+    let server = MockServer::start().await;
+    Mock::given(method("PUT"))
+        .and(path("/mcp/storage/k1"))
+        .and(header("content-length", "5"))
+        .and(body_bytes(b"hello".to_vec()))
+        .respond_with(ResponseTemplate::new(204))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let store = tempfile::tempdir().unwrap();
+    let artifacts = artifacts(&store);
+    let files = one_upload(&artifacts, b"hello").await;
+    let config = config(&server);
+    let call = FilesCall {
+        files: &files,
+        config: &config,
+        oauth_subject: None,
+        oauth_cache: None,
+    };
+    call.send(
+        &json!([{"fileId": "f1", "path": "/storage/k1", "method": "PUT", "credentials": "omit"}]),
+    )
+    .await
+    .expect("sent");
+}
+
+#[tokio::test]
+async fn an_upload_request_must_name_exactly_the_files_sent() {
+    let server = MockServer::start().await;
+    let store = tempfile::tempdir().unwrap();
+    let artifacts = artifacts(&store);
+    let files = one_upload(&artifacts, b"hello").await;
+    let config = config(&server);
+    let call = FilesCall {
+        files: &files,
+        config: &config,
+        oauth_subject: None,
+        oauth_cache: None,
+    };
+    for uploads in [
+        json!([]),
+        json!([{"fileId": "f2", "path": "/s"}]),
+        json!([{"fileId": "f1", "path": "/s"}, {"fileId": "f1", "path": "/t"}]),
+        json!({"fileId": "f1"}),
+    ] {
+        assert!(call.send(&uploads).await.is_err(), "{uploads} must fail");
+    }
+    assert!(server.received_requests().await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_refused_upload_fails_the_call() {
+    let server = MockServer::start().await;
+    Mock::given(method("PUT"))
+        .respond_with(ResponseTemplate::new(403))
+        .mount(&server)
+        .await;
+    let store = tempfile::tempdir().unwrap();
+    let artifacts = artifacts(&store);
+    let files = one_upload(&artifacts, b"hello").await;
+    let config = config(&server);
+    let call = FilesCall {
+        files: &files,
+        config: &config,
+        oauth_subject: None,
+        oauth_cache: None,
+    };
+    let error = call
+        .send(&json!([{"fileId": "f1", "path": "/storage/k1", "credentials": "omit"}]))
+        .await
+        .unwrap_err();
+    assert_eq!(error, "the target did not accept the transfer");
+}
+
+#[tokio::test]
+async fn a_partial_download_is_not_saved() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .respond_with(
+            ResponseTemplate::new(206)
+                .insert_header("content-range", "bytes 0-1/3")
+                .set_body_bytes(b"ab".to_vec()),
+        )
+        .mount(&server)
+        .await;
+    let store = tempfile::tempdir().unwrap();
+    let artifacts = artifacts(&store);
+    let files = CodeModeFiles {
+        uploads: Vec::new(),
+        artifacts: Some(artifacts.clone()),
+    };
+    let config = config(&server);
+    let call = FilesCall {
+        files: &files,
+        config: &config,
+        oauth_subject: None,
+        oauth_cache: None,
+    };
+    let mut result = CallToolResult::success(vec![ContentBlock::text("done")]);
+    result.meta = Some(rmcp::model::MetaObject(serde_json::Map::from_iter([(
+        FILES.to_owned(),
+        json!({"downloads": [{"path": "/out/1", "credentials": "omit",
+            "headers": {"Range": "bytes=0-1"}, "mimeType": "text/plain", "size": 3}]}),
+    )])));
+    call.save_downloads(&mut result).await;
+    let meta = serde_json::to_value(result.meta.as_ref().unwrap()).unwrap();
+    assert_eq!(meta[FILES]["saved"], json!([]));
+    assert_eq!(meta[FILES]["failed"].as_array().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn files_past_the_per_result_cap_are_reported_not_dropped() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(200).set_body_bytes(b"x".to_vec()))
+        .mount(&server)
+        .await;
+    let store = tempfile::tempdir().unwrap();
+    let artifacts = artifacts(&store);
+    let files = CodeModeFiles {
+        uploads: Vec::new(),
+        artifacts: Some(artifacts.clone()),
+    };
+    let config = config(&server);
+    let call = FilesCall {
+        files: &files,
+        config: &config,
+        oauth_subject: None,
+        oauth_cache: None,
+    };
+    let downloads: Vec<Value> = (0..MAX_DOWNLOADS + 2)
+        .map(|i| {
+            json!({"path": format!("/out/{i}"), "credentials": "omit",
+                "name": format!("f{i}.txt"), "mimeType": "text/plain", "size": 1})
+        })
+        .collect();
+    let mut result = CallToolResult::success(vec![ContentBlock::text("done")]);
+    result.meta = Some(rmcp::model::MetaObject(serde_json::Map::from_iter([(
+        FILES.to_owned(),
+        json!({ "downloads": downloads }),
+    )])));
+    call.save_downloads(&mut result).await;
+    let meta = serde_json::to_value(result.meta.as_ref().unwrap()).unwrap();
+    assert_eq!(
+        meta[FILES]["saved"].as_array().unwrap().len(),
+        MAX_DOWNLOADS
+    );
+    assert_eq!(meta[FILES]["failed"].as_array().unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn a_returned_file_is_saved_as_an_artifact_and_its_target_removed() {
+    use base64::Engine as _;
+    use sha2::Digest as _;
+    let server = MockServer::start().await;
+    let bytes = b"\x00\x9f binary".to_vec();
+    Mock::given(method("GET"))
+        .and(path("/mcp/out/1"))
+        .respond_with(ResponseTemplate::new(200).set_body_bytes(bytes.clone()))
+        .mount(&server)
+        .await;
+    let store = tempfile::tempdir().unwrap();
+    let artifacts = artifacts(&store);
+    let files = CodeModeFiles {
+        uploads: Vec::new(),
+        artifacts: Some(artifacts.clone()),
+    };
+    let config = config(&server);
+    let call = FilesCall {
+        files: &files,
+        config: &config,
+        oauth_subject: None,
+        oauth_cache: None,
+    };
+    let digest =
+        base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(sha2::Sha256::digest(&bytes));
+    let mut result = CallToolResult::success(vec![ContentBlock::text("done")]);
+    result.meta = Some(rmcp::model::MetaObject(serde_json::Map::from_iter([(
+        FILES.to_owned(),
+        json!({"downloads": [{
+            "path": "/out/1",
+            "credentials": "omit",
+            "name": "../out.bin",
+            "mimeType": "application/octet-stream",
+            "size": bytes.len(),
+            "digest": {"algorithm": "sha-256", "value": digest},
+        }, {
+            "path": "/out/missing",
+            "credentials": "omit",
+            "mimeType": "text/plain",
+            "size": 3,
+        }]}),
+    )])));
+    call.save_downloads(&mut result).await;
+    let meta = serde_json::to_value(result.meta.as_ref().unwrap()).unwrap();
+    let saved = &meta[FILES]["saved"];
+    assert!(
+        meta[FILES].get("downloads").is_none(),
+        "no target reaches the run"
+    );
+    assert_eq!(saved.as_array().unwrap().len(), 1);
+    assert_eq!(saved[0]["name"], "out.bin");
+    let id = saved[0]["artifactId"].as_str().expect("an id");
+    let opened = artifacts.open(id).await.expect("the saved file opens");
+    assert_eq!(tokio::fs::read(&opened.path).await.unwrap(), bytes);
+    assert_eq!(result.content.len(), 2, "the failed download is reported");
+    assert_eq!(
+        meta[FILES]["failed"][0]["reason"],
+        "the target did not accept the transfer"
+    );
+}

@@ -121,7 +121,7 @@ pub async fn host_validation_layer(
         tracing::warn!(
             surface = "api",
             kind = "host_validation_bypassed",
-            path = %req.uri().path(),
+            path = %crate::api::route_observability::loggable_request_path(req.uri().path()),
             "LABBY_HOST_VALIDATION_DISABLED=1 — DNS-rebinding mitigation skipped"
         );
         return Ok(next.run(req).await);
@@ -139,7 +139,7 @@ pub async fn host_validation_layer(
             surface = "api",
             kind = "host_validation_failed",
             host = %host,
-            path = %req.uri().path(),
+            path = %crate::api::route_observability::loggable_request_path(req.uri().path()),
             "rejecting non-loopback Host header"
         );
         return Err(StatusCode::MISDIRECTED_REQUEST);

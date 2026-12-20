@@ -3,6 +3,10 @@
 //!
 //! Only the index is kept. Chat history stays with the agent and is read back
 //! through ACP `session/load`, so there is no action log or sequence table.
+//! What a client added to a session (its MCP servers and instructions) is
+//! kept beside the index sealed with a [`SecretSealer`], since a server's
+//! headers or environment can hold secrets; a store opened without a sealer
+//! keeps none of it.
 //!
 //! Follows the product crate's notice store (`dispatch/codemode_notices.rs`):
 //! one connection behind a mutex, each operation on a blocking worker, a
@@ -20,10 +24,14 @@ use std::time::Duration;
 
 use rusqlite::{Connection, OpenFlags, OptionalExtension, Row, params};
 
+use crate::accounts::SecretSealer;
 use crate::{
-    AccountId, AgentHostError, OwnerId, ProviderKind, Result, SessionId, SessionRecord,
-    SessionStore,
+    AccountId, AgentHostError, OwnerId, ProviderKind, Result, SessionExtras, SessionId,
+    SessionRecord, SessionStore,
 };
+
+/// Binds a sealed row to its session, so one copied onto another fails to open.
+const EXTRAS_AAD: &str = "labby-agent-host/session-extras/v1:";
 
 const COLUMNS: &str = "id, owner, provider, account, provider_session_id, \
                        working_directories, title, created_at, updated_at";
@@ -32,6 +40,7 @@ const COLUMNS: &str = "id, owner, provider, account, provider_session_id, \
 #[derive(Clone)]
 pub struct SqliteSessionStore {
     db: Arc<Mutex<Connection>>,
+    sealer: Option<Arc<dyn SecretSealer>>,
 }
 
 impl SqliteSessionStore {
@@ -58,7 +67,15 @@ impl SqliteSessionStore {
         connection.busy_timeout(Duration::from_millis(250))?;
         Ok(Self {
             db: Arc::new(Mutex::new(connection)),
+            sealer: None,
         })
+    }
+
+    /// Keep what clients add to sessions, sealed with `sealer`.
+    #[must_use]
+    pub fn with_sealer(mut self, sealer: Arc<dyn SecretSealer>) -> Self {
+        self.sealer = Some(sealer);
+        self
     }
 
     async fn run<T: Send + 'static>(
@@ -156,10 +173,58 @@ impl SessionStore for SqliteSessionStore {
     async fn delete_session(&self, session_id: &SessionId) -> Result<()> {
         let id = session_id.as_str().to_owned();
         self.run(move |db| {
-            db.execute("DELETE FROM agent_sessions WHERE id = ?1", [id])?;
+            db.execute("DELETE FROM agent_session_extras WHERE id = ?1", [&id])?;
+            db.execute("DELETE FROM agent_sessions WHERE id = ?1", [&id])?;
             Ok(())
         })
         .await
+    }
+
+    async fn put_extras(&self, session_id: &SessionId, extras: &SessionExtras) -> Result<()> {
+        let id = session_id.as_str().to_owned();
+        let sealed = match &self.sealer {
+            Some(sealer) if !extras.is_empty() => Some(sealer.seal(
+                format!("{EXTRAS_AAD}{id}").as_bytes(),
+                &serde_json::to_vec(extras)?,
+            )?),
+            // Nothing to keep, or no key to keep it with.
+            _ => None,
+        };
+        self.run(move |db| {
+            match sealed {
+                Some(sealed) => db.execute(
+                    "INSERT OR REPLACE INTO agent_session_extras (id, sealed) VALUES (?1, ?2)",
+                    params![id, sealed],
+                )?,
+                None => db.execute("DELETE FROM agent_session_extras WHERE id = ?1", [id])?,
+            };
+            Ok(())
+        })
+        .await
+    }
+
+    async fn get_extras(&self, session_id: &SessionId) -> Result<SessionExtras> {
+        let Some(sealer) = self.sealer.clone() else {
+            return Ok(SessionExtras::default());
+        };
+        let id = session_id.as_str().to_owned();
+        let aad = format!("{EXTRAS_AAD}{id}");
+        let sealed: Option<Vec<u8>> = self
+            .run(move |db| {
+                Ok(db
+                    .query_row(
+                        "SELECT sealed FROM agent_session_extras WHERE id = ?1",
+                        [id],
+                        |row| row.get(0),
+                    )
+                    .optional()?)
+            })
+            .await?;
+        let Some(sealed) = sealed else {
+            return Ok(SessionExtras::default());
+        };
+        let plain = sealer.open(aad.as_bytes(), &sealed)?;
+        Ok(serde_json::from_str(plain.expose())?)
     }
 }
 

@@ -9,16 +9,26 @@ use serde_json::{Value, json};
 use tokio::sync::mpsc;
 
 use super::{Connection, Host, Limits, MapContext, Mapper};
+use crate::mcp_token::McpTokens;
 use crate::{
-    AccountId, AccountLaunch, AccountResolver, OwnerId, ProviderEvent, ProviderKind,
-    ProviderRuntime, Result, SessionId, SessionRecord, SessionStore, StartSession, StartedSession,
+    AccountId, AccountLaunch, AccountResolver, McpEndpoint, OwnerId, ProviderEvent, ProviderKind,
+    ProviderRuntime, Result, SecretValue, SessionExtras, SessionId, SessionRecord, SessionStore,
+    StartSession, StartedSession,
 };
 
 #[derive(Default, Clone)]
-struct Store(Arc<Mutex<HashMap<SessionId, SessionRecord>>>);
+struct Store(
+    Arc<Mutex<HashMap<SessionId, SessionRecord>>>,
+    Arc<Mutex<HashMap<SessionId, SessionExtras>>>,
+    /// Refuse writes to the index.
+    Arc<std::sync::atomic::AtomicBool>,
+);
 
 impl SessionStore for Store {
     async fn put_session(&self, record: &SessionRecord) -> Result<()> {
+        if self.2.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err(std::io::Error::other("index unwritable").into());
+        }
         self.0
             .lock()
             .unwrap()
@@ -40,7 +50,15 @@ impl SessionStore for Store {
     }
     async fn delete_session(&self, id: &SessionId) -> Result<()> {
         self.0.lock().unwrap().remove(id);
+        self.1.lock().unwrap().remove(id);
         Ok(())
+    }
+    async fn put_extras(&self, id: &SessionId, extras: &SessionExtras) -> Result<()> {
+        self.1.lock().unwrap().insert(id.clone(), extras.clone());
+        Ok(())
+    }
+    async fn get_extras(&self, id: &SessionId) -> Result<SessionExtras> {
+        Ok(self.1.lock().unwrap().get(id).cloned().unwrap_or_default())
     }
     async fn find_by_provider_session(&self, id: &str) -> Result<Option<SessionRecord>> {
         Ok(self
@@ -92,7 +110,13 @@ impl ProviderRuntime for Provider {
             request.resume,
             request.account.account_id
         ));
-        if request.extras != crate::SessionExtras::default() {
+        for server in &request.mcp_servers {
+            self.0.lock().unwrap().push(format!(
+                "mcp {} {} {}",
+                request.session_id, server.name, server.url
+            ));
+        }
+        if !request.extras.is_empty() {
             self.0.lock().unwrap().push(format!(
                 "extras {} {} servers, prompt {}",
                 request.session_id,
@@ -144,6 +168,23 @@ impl ProviderRuntime for Provider {
 struct Accounts;
 
 impl AccountResolver for Accounts {
+    async fn session_config(
+        &self,
+        _: &OwnerId,
+        provider: ProviderKind,
+    ) -> Result<Option<ahp_types::state::SessionConfigPropertySchema>> {
+        if provider == ProviderKind::Codex {
+            return Ok(None);
+        }
+        Ok(Some(
+            serde_json::from_value(json!({
+                "type": "string", "title": "Account", "default": "personal",
+                "enum": ["personal", "work"], "sessionMutable": false,
+            }))
+            .unwrap(),
+        ))
+    }
+
     async fn resolve(
         &self,
         _: &OwnerId,
@@ -1000,4 +1041,266 @@ async fn a_resume_disposed_while_starting_is_not_resumed_until_its_adapter_close
     assert_eq!(refused["error"]["code"], -32011, "{refused}");
     assert_eq!(resume_starts(&provider), 1);
     gate.add_permits(1);
+}
+
+#[tokio::test]
+async fn resolve_session_config_offers_the_account_pick() {
+    let (host, _, _, _) = host(Limits::default());
+    let mut alice = Client::new(&host, "alice");
+    alice.initialize("c1").await;
+    let resolved = alice
+        .call(
+            "resolveSessionConfig",
+            json!({"channel": "ahp-root://", "provider": "claude", "config": {"effort": "high"}}),
+        )
+        .await;
+    let result = &resolved["result"];
+    assert_eq!(result["schema"]["type"], "object", "{resolved}");
+    assert_eq!(
+        result["schema"]["properties"]["account"]["enum"],
+        json!(["personal", "work"])
+    );
+    assert_eq!(
+        result["values"],
+        json!({"effort": "high", "account": "personal"})
+    );
+
+    // A valid pick is kept, an unknown one falls back to the default.
+    for (asked, kept) in [("work", "work"), ("gone", "personal")] {
+        let resolved = alice
+            .call(
+                "resolveSessionConfig",
+                json!({"channel": "ahp-root://", "provider": "claude", "config": {"account": asked}}),
+            )
+            .await;
+        assert_eq!(resolved["result"]["values"]["account"], kept, "{resolved}");
+    }
+
+    // Nothing to pick: no property, and no account value.
+    let codex = alice
+        .call(
+            "resolveSessionConfig",
+            json!({"channel": "ahp-root://", "provider": "codex", "config": {"account": "work"}}),
+        )
+        .await;
+    assert_eq!(
+        codex["result"]["schema"]["properties"],
+        json!({}),
+        "{codex}"
+    );
+    assert_eq!(codex["result"]["values"], json!({}));
+
+    let unknown = alice
+        .call(
+            "resolveSessionConfig",
+            json!({"channel": "ahp-root://", "provider": "nope"}),
+        )
+        .await;
+    assert!(unknown.get("error").is_some(), "{unknown}");
+}
+
+#[tokio::test]
+async fn session_extras_survive_a_restart_and_instructions_are_not_resent() {
+    let (host, store, provider, _) = host(Limits::default());
+    let (events, receiver) = mpsc::channel(8);
+    let _pump = host.run_provider_events(receiver);
+    let mut alice = Client::new(&host, "alice");
+    alice.initialize("c1").await;
+    let created = alice
+        .call(
+            "createSession",
+            json!({
+                "channel": "ahp-session:/s1",
+                "provider": "claude",
+                "workingDirectories": ["file:///tmp/work"],
+                "_meta": {"acp": {
+                    "mcpServers": [{"name": "browser", "command": "agent-browser", "args": [], "env": []}],
+                    "systemPrompt": {"mode": "append", "content": [{"type": "text", "text": "Keep evidence."}]},
+                }},
+            }),
+        )
+        .await;
+    assert!(created.get("error").is_none(), "{created}");
+    alice.wait(|m| m["method"] == "root/sessionAdded").await;
+    let kept = |store: &Store| store.1.lock().unwrap().get(&SessionId::new("s1")).cloned();
+    for _ in 0..100 {
+        if kept(&store).is_some() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let extras = kept(&store).expect("extras kept beside the index");
+    assert_eq!(extras.mcp_servers.len(), 1);
+    assert!(!extras.instructions_delivered);
+
+    // A prompt carried the instructions: that is kept too.
+    events
+        .send(ProviderEvent::Notification {
+            session_id: SessionId::new("s1"),
+            method: crate::provider::INSTRUCTIONS_IN_PROMPT_METHOD.into(),
+            params: json!({"chars": 14}),
+        })
+        .await
+        .unwrap();
+    for _ in 0..100 {
+        if kept(&store).is_some_and(|extras| extras.instructions_delivered) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(kept(&store).unwrap().instructions_delivered);
+
+    // A new host over the same store starts the agent with them again.
+    let restarted = Host::new(
+        Limits::default(),
+        store.clone(),
+        provider.clone(),
+        Accounts,
+        Recorder::default(),
+    );
+    let mut again = Client::new(&restarted, "alice");
+    again.initialize("c2").await;
+    let snapshot = again
+        .call("subscribe", json!({"channel": "ahp-session:/s1"}))
+        .await;
+    let chat = snapshot["result"]["snapshot"]["state"]["defaultChat"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    again.call("subscribe", json!({"channel": chat})).await;
+    again.dispatch(&chat, 1, turn("t1")).await;
+    again.wait(|m| action_of(m, "chat/turnComplete")).await;
+    let calls = provider.calls();
+    assert_eq!(
+        calls
+            .iter()
+            .filter(|c| *c == "extras s1 1 servers, prompt true")
+            .count(),
+        2,
+        "{calls:?}"
+    );
+
+    // Disposal removes them.
+    again
+        .call("disposeSession", json!({"channel": "ahp-session:/s1"}))
+        .await;
+    for _ in 0..100 {
+        if kept(&store).is_none() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(kept(&store).is_none());
+}
+
+#[derive(Default)]
+struct Tokens {
+    calls: Mutex<Vec<String>>,
+    refuse: bool,
+}
+
+impl McpTokens for Tokens {
+    fn issue(
+        &self,
+        owner: &OwnerId,
+        session: &SessionId,
+    ) -> std::result::Result<McpEndpoint, String> {
+        self.calls
+            .lock()
+            .unwrap()
+            .push(format!("issue {owner} {session}"));
+        if self.refuse {
+            return Err("no OAuth sign-in".into());
+        }
+        Ok(McpEndpoint {
+            name: "labby".into(),
+            url: "https://labby.example/mcp".into(),
+            bearer: SecretValue::new("made-up"),
+        })
+    }
+    fn revoke(&self, session: &SessionId) {
+        self.calls.lock().unwrap().push(format!("revoke {session}"));
+    }
+}
+
+#[tokio::test]
+async fn each_start_gets_a_labby_mcp_endpoint_revoked_when_the_session_ends() {
+    let (host, _, provider, _) = host(Limits::default());
+    let tokens = Arc::new(Tokens::default());
+    host.set_mcp_tokens(tokens.clone());
+    let mut alice = Client::new(&host, "alice");
+    alice.initialize("c1").await;
+    ready_session(&mut alice, "ahp-session:/s1").await;
+    assert!(
+        provider
+            .calls()
+            .contains(&"mcp s1 labby https://labby.example/mcp".to_owned())
+    );
+    alice
+        .call("disposeSession", json!({"channel": "ahp-session:/s1"}))
+        .await;
+    for _ in 0..100 {
+        if tokens.calls.lock().unwrap().len() == 2 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(
+        *tokens.calls.lock().unwrap(),
+        vec!["issue alice s1".to_owned(), "revoke s1".to_owned()]
+    );
+}
+
+#[tokio::test]
+async fn a_session_without_a_labby_token_says_why() {
+    let (host, _, provider, _) = host(Limits::default());
+    host.set_mcp_tokens(Arc::new(Tokens {
+        refuse: true,
+        ..Tokens::default()
+    }));
+    let mut alice = Client::new(&host, "alice");
+    alice.initialize("c1").await;
+    ready_session(&mut alice, "ahp-session:/s1").await;
+    assert!(!provider.calls().iter().any(|c| c.starts_with("mcp ")));
+    let mut state = Value::Null;
+    for _ in 0..50 {
+        let snapshot = alice
+            .call("subscribe", json!({"channel": "ahp-session:/s1"}))
+            .await;
+        state = snapshot["result"]["snapshot"]["state"].clone();
+        if state["_meta"]["acp"]["mcpServer"] == "labby" {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(
+        state["_meta"]["acp"]["error"], "no OAuth sign-in",
+        "{state}"
+    );
+}
+
+#[tokio::test]
+async fn a_start_the_index_cannot_record_revokes_its_token() {
+    let (host, store, _, _) = host(Limits::default());
+    store.2.store(true, std::sync::atomic::Ordering::SeqCst);
+    let tokens = Arc::new(Tokens::default());
+    host.set_mcp_tokens(tokens.clone());
+    let mut alice = Client::new(&host, "alice");
+    alice.initialize("c1").await;
+    alice
+        .call(
+            "createSession",
+            json!({"channel": "ahp-session:/s1", "provider": "claude", "workingDirectories": ["file:///tmp/work"]}),
+        )
+        .await;
+    for _ in 0..100 {
+        if tokens.calls.lock().unwrap().len() == 2 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(
+        *tokens.calls.lock().unwrap(),
+        vec!["issue alice s1".to_owned(), "revoke s1".to_owned()]
+    );
 }

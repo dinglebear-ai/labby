@@ -60,7 +60,7 @@ RELAYED_HEADERS = {
         "WWW-Authenticate", "Mcp-Session-Id", "MCP-Protocol-Version",
         "Access-Control-Allow-Origin", "Access-Control-Allow-Methods",
         "Access-Control-Allow-Headers", "Access-Control-Expose-Headers",
-        "Access-Control-Max-Age", "Retry-After",
+        "Access-Control-Max-Age", "Retry-After", "Content-Range", "Accept-Ranges",
     )
 }
 URL_PATTERN = re.compile(r"(http://127\.0\.0\.1:\d+/mcp)")
@@ -162,7 +162,11 @@ def relay_handler(upstream_port: int, token: str):
                 key: value for key, value in self.headers.items()
                 if key.lower() not in {"host", "connection", "authorization", "content-length"}
             }
-            if self.path.split("?", 1)[0] == "/mcp":
+            # The MCP address, and Labby's files relay transfers under it,
+            # whose targets say credentials: include (the runner's fetch sends
+            # none). Public paths such as the server card stay unauthenticated.
+            path = self.path.split("?", 1)[0]
+            if path == "/mcp" or path.startswith("/mcp/labby-files/"):
                 headers["Authorization"] = "Bearer " + token
             conn = http.client.HTTPConnection("127.0.0.1", upstream_port, timeout=120)
             try:
@@ -187,7 +191,7 @@ def relay_handler(upstream_port: int, token: str):
             finally:
                 conn.close()
 
-        do_GET = do_POST = do_DELETE = do_OPTIONS = forward
+        do_GET = do_POST = do_PUT = do_DELETE = do_OPTIONS = forward
 
     return Relay
 

@@ -92,7 +92,9 @@ async fn request_timeout(
     request: Request<Body>,
     next: Next,
 ) -> axum::response::Response {
-    let path = request.uri().path().to_string();
+    // Relay tickets in the path are bearer-like; never log one.
+    let path =
+        crate::api::route_observability::loggable_request_path(request.uri().path()).into_owned();
     let timeout = http_request_timeout(&state.config);
     match tokio::time::timeout(timeout, next.run(request)).await {
         Ok(response) => response,
@@ -903,6 +905,11 @@ pub(crate) fn build_router_with_external_auth(
         );
     }
     let auth_state = auth_state.map(Arc::new);
+    if let Some(auth) = &auth_state {
+        // Refuse agent session tokens from an earlier process from the first
+        // request on; only a running agent host makes new ones live.
+        drop(crate::dispatch::agent_host::mcp_tokens::installation(auth));
+    }
     let credential_auth_configured = static_token.is_some() || auth_state.is_some();
     let protected_route_auth_configured = credential_auth_configured || external_auth_configured;
     if !protected_route_auth_configured {
@@ -1051,15 +1058,14 @@ pub(crate) fn build_router_with_external_auth(
     }
     let labby_server_card_mounted = mcp_protected.is_some() && !integrated_trusted_host;
     if let Some(mcp) = mcp_protected.filter(|_| !integrated_trusted_host) {
-        route_group = route_group.merge_runtime_router(
-            mcp,
-            [
-                RouteDescriptor::new("GET", "/mcp", "mcp", "mcp", RouteAuth::BearerOnly)
-                    .when("mounted only when an MCP HTTP router is configured"),
-                RouteDescriptor::new("POST", "/mcp", "mcp", "mcp", RouteAuth::BearerOnly)
-                    .when("mounted only when an MCP HTTP router is configured"),
-            ],
-        );
+        let mut descriptors = vec![
+            RouteDescriptor::new("GET", "/mcp", "mcp", "mcp", RouteAuth::BearerOnly)
+                .when("mounted only when an MCP HTTP router is configured"),
+            RouteDescriptor::new("POST", "/mcp", "mcp", "mcp", RouteAuth::BearerOnly)
+                .when("mounted only when an MCP HTTP router is configured"),
+        ];
+        descriptors.extend(crate::api::route_registry::files_relay_descriptors());
+        route_group = route_group.merge_runtime_router(mcp, descriptors);
         route_group = route_group.route(
             crate::api::route_registry::labby_server_card_descriptor(),
             get(server_card::labby_server_card_handler),
@@ -1427,7 +1433,7 @@ pub(crate) fn build_router_with_external_auth(
                     Level::INFO,
                     "request",
                     method = %req.method(),
-                    path = %req.uri().path(),
+                    path = %crate::api::route_observability::loggable_request_path(req.uri().path()),
                     request_id,
                     status = tracing::field::Empty,
                 )
@@ -1524,7 +1530,10 @@ fn build_cors_layer(config_origins: &[String]) -> CorsLayer {
     // allowed origins reaching destructive endpoints (lab-3qn.7).
     CorsLayer::new()
         .allow_origin(AllowOrigin::list(origins))
-        .allow_methods([Method::GET, Method::POST, Method::OPTIONS])
+        // PUT is for files-extension relay uploads (`{mcp}/labby-files/...`),
+        // whose default method is PUT; every other route still answers only
+        // the methods it mounts, behind the same authentication.
+        .allow_methods([Method::GET, Method::POST, Method::PUT, Method::OPTIONS])
         .allow_headers([
             AUTHORIZATION,
             CONTENT_TYPE,

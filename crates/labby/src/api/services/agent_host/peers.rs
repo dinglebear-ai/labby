@@ -14,7 +14,7 @@
 
 use axum::extract::ws::{Message, WebSocket};
 use futures::{SinkExt as _, StreamExt as _};
-use tokio_tungstenite::tungstenite::{self, client::IntoClientRequest as _};
+use tokio_tungstenite::tungstenite;
 
 use crate::dispatch::error::ToolError;
 use crate::dispatch::gateway::manager::GatewayManager;
@@ -22,47 +22,15 @@ use crate::dispatch::gateway::manager::GatewayManager;
 /// The name a Labby gives itself in its MCP `serverInfo` (`mcp/server.rs`).
 const LABBY_SERVER_NAME: &str = "labby";
 
-/// The WebSocket the relay opens to the peer.
-pub(super) type PeerSocket =
-    tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
+pub(super) use labby_gateway::upstream::agent_host_peer::{PeerSocket, open_peer};
 
-/// The peer's agent host address for an upstream's MCP address: the
-/// linked Labby's base address (`live_gateway::normalize_base_url`, which
-/// drops a trailing `/mcp` and keeps any proxy prefix) plus `v1/agent-host`,
-/// `ws` or `wss` by the upstream's scheme.
-pub(super) fn agent_host_url(mcp_url: &str) -> Result<url::Url, ToolError> {
-    let invalid = |message: String| ToolError::InvalidParam {
-        message,
-        param: "upstream".to_string(),
-    };
-    let base = crate::live_gateway::normalize_base_url(mcp_url).map_err(|error| {
-        invalid(format!(
-            "the linked Labby's address `{mcp_url}` is not a URL: {error}"
-        ))
-    })?;
-    let scheme = match base.scheme() {
-        "https" => "wss",
-        "http" => "ws",
-        other => {
-            return Err(invalid(format!(
-                "the linked Labby is reached over `{other}`, not HTTP"
-            )));
-        }
-    };
-    let mut url = base
-        .join("v1/agent-host")
-        .map_err(|error| invalid(format!("the linked Labby's address `{mcp_url}`: {error}")))?;
-    url.set_scheme(scheme)
-        .map_err(|()| invalid("the linked Labby's address cannot carry a WebSocket".to_string()))?;
-    Ok(url)
-}
-
-/// The upgrade request for upstream NAME's agent host, with the link's
-/// bearer token, after checking that NAME is a linked Labby.
+/// The upgrade request for upstream NAME's agent host, after checking that
+/// NAME is a linked Labby. The gateway builds it from the upstream's config:
+/// the link's bearer token plus its configured custom headers.
 pub(super) async fn peer_request(
     manager: &GatewayManager,
     name: &str,
-) -> Result<tungstenite::handshake::client::Request, ToolError> {
+) -> Result<labby_gateway::upstream::agent_host_peer::PeerRequest, ToolError> {
     let unknown = || ToolError::UnknownInstance {
         message: format!("no upstream named `{name}` on this Labby"),
         valid: Vec::new(),
@@ -81,83 +49,7 @@ pub(super) async fn peer_request(
             param: "upstream".to_string(),
         });
     }
-    let mcp_url = config
-        .url
-        .as_deref()
-        .filter(|_| {
-            !matches!(
-                config.transport,
-                Some(
-                    labby_runtime::gateway_config::UpstreamTransport::Stdio
-                        | labby_runtime::gateway_config::UpstreamTransport::UnixSocket
-                )
-            )
-        })
-        .ok_or_else(|| ToolError::InvalidParam {
-            message: format!(
-                "upstream `{name}` is not reached over HTTP, so its agent host cannot be relayed"
-            ),
-            param: "upstream".to_string(),
-        })?;
-    let Some(env_name) = config.bearer_token_env.as_deref() else {
-        return Err(ToolError::InvalidParam {
-            message: format!(
-                "upstream `{name}` has no bearer token: the relay needs a link token with lab:admin on that Labby"
-            ),
-            param: "upstream".to_string(),
-        });
-    };
-    let token = labby_gateway::upstream::auth::required_bearer_token(env_name)?;
-    let mut request = agent_host_url(mcp_url)?
-        .as_str()
-        .into_client_request()
-        .map_err(|error| ToolError::Sdk {
-            sdk_kind: "agent_host_peer_request".to_string(),
-            message: format!("the relay request to `{name}` could not be built: {error}"),
-        })?;
-    let mut value =
-        axum::http::HeaderValue::from_str(&format!("Bearer {token}")).map_err(|_| {
-            ToolError::Sdk {
-                sdk_kind: "upstream_credential_invalid".to_string(),
-                message: format!("upstream `{name}`'s bearer token is not a valid header value"),
-            }
-        })?;
-    value.set_sensitive(true);
-    request
-        .headers_mut()
-        .insert(axum::http::header::AUTHORIZATION, value);
-    Ok(request)
-}
-
-/// Open the peer's agent host, refusing with what the peer said. What the
-/// peer sends keeps tungstenite's default limits, not the route's: its own
-/// socket sends snapshots larger than the route's limit to a direct client,
-/// and the relay passes them on unchanged. The client's side keeps the
-/// route's limit.
-pub(super) async fn open_peer(
-    name: &str,
-    request: tungstenite::handshake::client::Request,
-) -> Result<PeerSocket, ToolError> {
-    let config = tungstenite::protocol::WebSocketConfig::default();
-    let connecting = tokio_tungstenite::connect_async_with_config(request, Some(config), false);
-    match tokio::time::timeout(std::time::Duration::from_secs(10), connecting).await {
-        Ok(Ok((socket, _))) => Ok(socket),
-        Ok(Err(tungstenite::Error::Http(response))) => Err(ToolError::Sdk {
-            sdk_kind: "agent_host_peer_refused".to_string(),
-            message: format!(
-                "the linked Labby `{name}` refused its agent host (HTTP {}): check that it has the agent host and that the link token has lab:admin there",
-                response.status().as_u16()
-            ),
-        }),
-        Ok(Err(error)) => Err(ToolError::Sdk {
-            sdk_kind: "agent_host_peer_unreachable".to_string(),
-            message: format!("the linked Labby `{name}` did not open its agent host: {error}"),
-        }),
-        Err(_) => Err(ToolError::Sdk {
-            sdk_kind: "agent_host_peer_unreachable".to_string(),
-            message: format!("the linked Labby `{name}` did not answer within 10 seconds"),
-        }),
-    }
+    labby_gateway::upstream::agent_host_peer::peer_request(&config)
 }
 
 /// Copy text frames both ways until either side closes; a close on one
@@ -204,62 +96,5 @@ pub(super) async fn relay(client: WebSocket, peer: PeerSocket) {
     tokio::select! {
         () = up => {}
         () = down => {}
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn agent_host_url_keeps_the_origin_and_swaps_the_scheme() {
-        assert_eq!(
-            agent_host_url("https://labby.example/mcp?x=1#y")
-                .unwrap()
-                .as_str(),
-            "wss://labby.example/v1/agent-host"
-        );
-        assert_eq!(
-            agent_host_url("http://10.0.0.5:8765/mcp").unwrap().as_str(),
-            "ws://10.0.0.5:8765/v1/agent-host"
-        );
-        // Behind a reverse proxy the agent host sits beside `/mcp`, under the
-        // same prefix, not at the proxy's own root.
-        assert_eq!(
-            agent_host_url("https://proxy.example/labby-a/mcp/")
-                .unwrap()
-                .as_str(),
-            "wss://proxy.example/labby-a/v1/agent-host"
-        );
-        assert!(agent_host_url("file:///tmp/labby.sock").is_err());
-        assert!(agent_host_url("not a url").is_err());
-    }
-
-    /// The peer's own socket sends snapshots over the route's limit (a chat
-    /// carries its turns' attachments), so the relay must pass them as a
-    /// direct client would receive them.
-    #[tokio::test]
-    async fn the_relay_reads_peer_messages_over_the_client_limit() {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let address = listener.local_addr().unwrap();
-        let big = "x".repeat(super::super::MAX_MESSAGE_BYTES + 1024);
-        let sent = big.clone();
-        let server = tokio::spawn(async move {
-            let (stream, _) = listener.accept().await.unwrap();
-            let mut socket = tokio_tungstenite::accept_async(stream).await.unwrap();
-            socket
-                .send(tungstenite::Message::Text(sent.into()))
-                .await
-                .unwrap();
-            drop(socket.next().await);
-        });
-        let request = format!("ws://{address}/v1/agent-host")
-            .into_client_request()
-            .unwrap();
-        let mut peer = open_peer("peer", request).await.unwrap();
-        let message = peer.next().await.expect("a message").expect("read in full");
-        assert_eq!(message.into_text().unwrap().len(), big.len());
-        drop(peer.close(None).await);
-        server.await.unwrap();
     }
 }

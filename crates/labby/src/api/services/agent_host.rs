@@ -139,6 +139,7 @@ async fn upgrade(
     State(state): State<AppState>,
     headers: HeaderMap,
     auth: Option<Extension<AuthContext>>,
+    client: Option<Extension<labby_auth::auth_context::AuthorizedClientId>>,
     upgrade: WebSocketUpgrade,
 ) -> Result<Response, ApiError> {
     let auth = require_admin(auth)?;
@@ -149,10 +150,17 @@ async fn upgrade(
             required_scopes: Vec::new(),
         }));
     }
-    let connector = accounts::installation_host(&state.config.agent_host)
-        .await
-        .map_err(ApiError::new)?;
-    let connection = connector(OwnerId::new(auth.sub));
+    let (connector, tokens) =
+        accounts::installation_host(&state.config.agent_host, state.oauth_state.as_ref())
+            .await
+            .map_err(ApiError::new)?;
+    let owner = OwnerId::new(auth.sub);
+    if let Some(tokens) = tokens {
+        // A Labby OAuth token is the one sign-in an agent's token can stand in
+        // for; the agent's own token never gets here, having no `lab:admin`.
+        tokens.connected(&owner, client.is_some(), &auth.scopes);
+    }
+    let connection = connector(owner);
     Ok(upgrade
         .max_message_size(MAX_MESSAGE_BYTES)
         .max_frame_size(MAX_MESSAGE_BYTES)

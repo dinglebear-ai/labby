@@ -265,18 +265,20 @@ impl UpstreamCallFailure {
 
 /// Whether a failed upstream call leaves open whether the tool ran: no usable
 /// answer came back (timeout, lost transport, cancellation, oversized
-/// response), or the upstream answered `-32602`, which the files extension
-/// also counts as an unknown outcome on a retry. A call Labby never sent
-/// (queue full, tool not exposed) and any other JSON-RPC answer are known.
+/// response). A call Labby never sent (queue full, tool not exposed) and any
+/// JSON-RPC answer, `-32602` included, are passed on as they are.
 fn failure_leaves_outcome_unknown(failure: &UpstreamCallFailure) -> bool {
     let UpstreamCallFailure::Classified(error) = failure;
     match error.as_ref() {
         CapabilityCallError::QueueSaturated { .. } | CapabilityCallError::NotExposed { .. } => {
             false
         }
-        CapabilityCallError::Mcp { data, .. } => {
-            data.code == rmcp::model::ErrorCode::INVALID_PARAMS
-        }
+        // The upstream answered. Its `-32602` on a files retry is an unknown
+        // outcome too, but only a gateway that sent the bytes from its own
+        // store must turn it into `isError`; Labby relays or hands targets
+        // through, so the caller made the transfer and gets the upstream's
+        // answer unchanged (SEP-3635 "Repeated Retries").
+        CapabilityCallError::Mcp { .. } => false,
         _ => true,
     }
 }
@@ -439,7 +441,8 @@ impl LabMcpServer {
             let declared =
                 files_extension::DeclaredFiles::from_meta(upstream_request.meta.as_ref());
             let retry = files_extension::open_request_state(&mut upstream_request, &binding)?;
-            let mut outcome = files_extension::UpstreamOutcome::default();
+            let arguments = upstream_request.arguments.clone();
+            let mut files_trace = files_extension::UpstreamTrace::default();
             let response = self
                 .call_tool_upstream_impl(
                     service,
@@ -450,14 +453,14 @@ impl LabMcpServer {
                     subject,
                     actor_key,
                     context,
-                    &mut outcome,
+                    &mut files_trace,
                 )
                 .await;
             // A retry that answered an upload request, or came later in the
             // logical call, may have run the tool even when no usable answer
             // came back. Report that instead of an error a client could take
             // as "nothing happened" and resend.
-            if outcome == files_extension::UpstreamOutcome::Unknown
+            if files_trace.outcome == files_extension::UpstreamOutcome::Unknown
                 && retry
                     == (files_extension::FilesRetry::Retry {
                         upload_issued: true,
@@ -465,8 +468,29 @@ impl LabMcpServer {
             {
                 return Ok(files_extension::unknown_outcome());
             }
+            let response = response?;
+            // A stdio client has no HTTP address to reach a relay target at,
+            // so a stdio server relays nothing (the draft allows it only
+            // presigned url targets).
+            let relay = files_trace
+                .upstream
+                .as_deref()
+                .filter(|_| self.transport_label != "stdio")
+                .map(|upstream| crate::mcp::files_relay::RelayIssuer {
+                    upstream,
+                    oauth_subject: files_trace.oauth_subject.as_deref(),
+                    caller: crate::mcp::files_relay::RelayCaller::from_auth(
+                        auth_context_from_extensions(&context.extensions),
+                    ),
+                    arguments: arguments.as_ref(),
+                    settings: files_extension::settings(),
+                });
             Ok(files_extension::finish_response(
-                response?, &binding, declared, retry,
+                response,
+                &binding,
+                declared,
+                retry,
+                relay.as_ref(),
             ))
         })
     }
@@ -563,7 +587,7 @@ impl LabMcpServer {
         subject: &str,
         actor_key: Option<&str>,
         context: &RequestContext<RoleServer>,
-        outcome: &mut files_extension::UpstreamOutcome,
+        files_trace: &mut files_extension::UpstreamTrace,
     ) -> Result<CallToolResponse, ErrorData> {
         if !self.route_scope.exposes_tools() {
             tracing::warn!(
@@ -705,6 +729,8 @@ impl LabMcpServer {
             && pre_resolved_oauth_config.is_none()
         {
             let safety = safety_hints_from_annotations(resolved_tool.tool.annotations.as_ref());
+            files_trace.upstream = Some(upstream_name.clone());
+            files_trace.oauth_subject = None;
 
             tracing::debug!(
                 surface = "mcp",
@@ -882,7 +908,7 @@ impl LabMcpServer {
                 }
                 Some(Err(failure)) => {
                     if failure_leaves_outcome_unknown(&failure) {
-                        *outcome = files_extension::UpstreamOutcome::Unknown;
+                        files_trace.outcome = files_extension::UpstreamOutcome::Unknown;
                     }
                     if let Some(error) = upstream_protocol_error_passthrough(&failure) {
                         return Err(self.passthrough_upstream_tool_error(
@@ -1018,6 +1044,8 @@ impl LabMcpServer {
             }
             if let Some(config) = owner_config {
                 let upstream_name = config.name.clone();
+                files_trace.upstream = Some(upstream_name.clone());
+                files_trace.oauth_subject = Some(oauth_subject.to_string());
                 tracing::debug!(
                     surface = "mcp",
                     service,
@@ -1190,7 +1218,7 @@ impl LabMcpServer {
                     }
                     Err(failure) => {
                         if failure_leaves_outcome_unknown(&failure) {
-                            *outcome = files_extension::UpstreamOutcome::Unknown;
+                            files_trace.outcome = files_extension::UpstreamOutcome::Unknown;
                         }
                         if let Some(error) = upstream_protocol_error_passthrough(&failure) {
                             return Err(self.passthrough_upstream_tool_error(
@@ -1899,7 +1927,7 @@ mod tests {
                     "test-subject",
                     None,
                     &context,
-                    &mut crate::mcp::files_extension::UpstreamOutcome::default(),
+                    &mut crate::mcp::files_extension::UpstreamTrace::default(),
                 )
                 .await
         }
@@ -2617,7 +2645,10 @@ mod tests {
         }
 
         #[tokio::test]
-        async fn files_retry_rejected_upstream_reports_an_unknown_outcome() {
+        async fn files_retry_rejected_upstream_passes_its_invalid_params_through() {
+            // The caller (or Labby's relay on its behalf) made the transfer,
+            // so the upstream's -32602 reaches it unchanged; only a gateway
+            // that sent the bytes from its own store must turn it into isError.
             let harness =
                 FilesHarness::new(FilesMode::UploadThenRejectRetry, presigned_upload_target())
                     .await;
@@ -2631,21 +2662,11 @@ mod tests {
             };
             let mut retry = files_request(both_directions(), args);
             retry.request_state = input.request_state;
-            let response = harness
+            let error = harness
                 .call(retry, "alice")
                 .await
-                .expect("an unknown outcome is a tool result, not a JSON-RPC error");
-            let CallToolResponse::Complete(result) = response else {
-                panic!("expected a completed isError result");
-            };
-            assert_eq!(result.is_error, Some(true));
-            let text = serde_json::to_string(&result.content).expect("content serializes");
-            assert!(text.contains("outcome is unknown"), "{text}");
-            assert!(text.contains("may have run"), "{text}");
-            assert!(
-                !text.contains("did not run"),
-                "the message must not claim the tool did not run: {text}"
-            );
+                .expect_err("the upstream's -32602 passes through");
+            assert_eq!(error.code, rmcp::model::ErrorCode::INVALID_PARAMS);
             assert_eq!(
                 harness.seen_states().len(),
                 2,
@@ -2753,35 +2774,62 @@ mod tests {
         }
 
         #[tokio::test]
-        async fn files_refuses_targets_a_pass_through_gateway_cannot_hand_out() {
-            let cases = [
-                (
-                    "path target",
-                    json!({"fileId": "f", "path": "/files/f", "credentials": "omit"}),
-                    "path target",
-                ),
-                (
-                    "credentialed target",
-                    json!({"fileId": "f", "url": "https://storage.example/u", "credentials": "include"}),
-                    "credential",
-                ),
-                (
-                    "authorization header",
-                    json!({
-                        "fileId": "f", "url": "https://storage.example/u?sig=abc",
-                        "credentials": "omit", "headers": {"Authorization": "Bearer x"}
-                    }),
-                    "header",
-                ),
-            ];
-            for (label, target, needle) in cases {
-                let harness = FilesHarness::new(FilesMode::UploadThenDownload, target).await;
-                let response = harness
-                    .call(files_request(both_directions(), json!({})), "alice")
+        async fn files_refuses_a_target_that_sets_the_callers_headers() {
+            let target = json!({
+                "fileId": "f", "url": "https://storage.example/u?sig=abc",
+                "credentials": "omit", "headers": {"Authorization": "Bearer x"}
+            });
+            let harness = FilesHarness::new(FilesMode::UploadThenDownload, target).await;
+            let response = harness
+                .call(files_request(both_directions(), json!({})), "alice")
+                .await
+                .expect("tool error, not RPC error");
+            expect_tool_error(response, "header");
+        }
+
+        #[tokio::test]
+        async fn files_relays_path_and_include_targets_under_labbys_own_address() {
+            let args = json!({"report": {"id": "f", "mimeType": "text/plain", "size": 3}});
+            for target in [
+                json!({"fileId": "f", "path": "/files/f", "credentials": "omit"}),
+                json!({"fileId": "f", "url": "https://storage.example/u", "credentials": "include"}),
+            ] {
+                let harness =
+                    FilesHarness::new(FilesMode::UploadThenDownload, target.clone()).await;
+                let CallToolResponse::InputRequired(input) = harness
+                    .call(files_request(both_directions(), args.clone()), "alice")
                     .await
-                    .expect(label);
-                expect_tool_error(response, needle);
+                    .expect("relayed upload request")
+                else {
+                    panic!("expected an upload input_required for {target}");
+                };
+                let uploads = files_member(input.meta.as_ref(), "uploads").expect("uploads");
+                let relayed = &uploads[0];
+                assert_eq!(relayed["fileId"], "f");
+                assert_eq!(relayed["credentials"], "include");
+                assert!(relayed.get("url").is_none());
+                let path = relayed["path"].as_str().expect("path target");
+                assert!(path.starts_with("/labby-files/"), "{path}");
+                let text = uploads.to_string();
+                assert!(
+                    !text.contains("storage.example") && !text.contains("/files/f"),
+                    "the upstream's own target stays hidden: {text}"
+                );
             }
+        }
+
+        #[tokio::test]
+        async fn files_relay_needs_the_file_declared_in_the_arguments() {
+            let harness = FilesHarness::new(
+                FilesMode::UploadThenDownload,
+                json!({"fileId": "f", "path": "/files/f", "credentials": "omit"}),
+            )
+            .await;
+            let response = harness
+                .call(files_request(both_directions(), json!({})), "alice")
+                .await
+                .expect("tool error, not RPC error");
+            expect_tool_error(response, "does not declare");
         }
 
         #[tokio::test]

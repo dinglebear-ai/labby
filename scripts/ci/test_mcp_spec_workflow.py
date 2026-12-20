@@ -56,6 +56,23 @@ class McpSpecWorkflowTests(unittest.TestCase):
         self.assertEqual(upload["with"]["path"], "target/mcp-spec-compliance")
         self.assertEqual(upload["with"]["if-no-files-found"], "warn")
 
+    def test_extension_suite_reuses_the_dated_suite_labby_build(self) -> None:
+        # Different cargo flags resolve a different feature set and rebuild
+        # the whole tree, so the extension step must repeat the dated suite's
+        # Labby build exactly for that build to be a no-op.
+        def labby_builds(text: str) -> list[str]:
+            joined = re.sub(r"\\\n\s*", " ", text)
+            return [
+                " ".join(line.split())
+                for line in joined.splitlines()
+                if line.strip().startswith("cargo build -p labby ")
+            ]
+
+        script_builds = set(labby_builds((ROOT / "scripts/ci/mcp-conformance.sh").read_text()))
+        self.assertEqual(len(script_builds), 1, script_builds)
+        step_builds = labby_builds(self.step("Run MCP extension conformance")["run"])
+        self.assertEqual(step_builds, sorted(script_builds))
+
     def test_workflow_policy_job_runs_this_contract(self) -> None:
         policy = self.workflow["jobs"]["fleet-policy"]["steps"]
         command = "\n".join(step.get("run", "") for step in policy)

@@ -167,8 +167,14 @@ class RelayTests(unittest.TestCase):
                 conn.request("GET", "/mcp/server-card", headers={"Authorization": "Bearer client"})
                 conn.getresponse().read()
                 conn.close()
+
+                conn = http.client.HTTPConnection("127.0.0.1", relay_port, timeout=5)
+                conn.request("GET", "/mcp/labby-files/ticket", headers={"Authorization": "Bearer client"})
+                conn.getresponse().read()
+                conn.close()
         self.assertEqual(seen["/mcp"], "Bearer secret")
         self.assertIsNone(seen["/mcp/server-card"])
+        self.assertEqual(seen["/mcp/labby-files/ticket"], "Bearer secret")
 
 
 if __name__ == "__main__":

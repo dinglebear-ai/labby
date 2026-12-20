@@ -9,6 +9,7 @@
 // Some public gateway primitives are exercised only by specific surfaces or tests.
 // Keep the scoped dead-code allows on those modules rather than inventing product
 // dependencies solely to satisfy the compiler.
+pub mod agent_host_peer;
 #[allow(dead_code)]
 pub mod auth;
 pub mod direct_stdio;
