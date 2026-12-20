@@ -30,7 +30,9 @@ things are different now:
 
 - **AHP clients exist.** Clients render AHP session state themselves (VML's
   Domino page, phone clients, CLIs), so Labby no longer carries its own chat
-  events, SSE stream or browser chat UI.
+  events or SSE stream. Labby's own chat, Phoenix, is one of these clients: it
+  talks AHP to this host from the browser, through Microsoft's
+  `@microsoft/agent-host-protocol` client, and adds no server code.
 - **The host is generic.** It knows AHP, ACP and Labby's own accounts and
   access model, nothing product-specific. Products sit on top as AHP clients.
 
