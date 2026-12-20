@@ -90,8 +90,6 @@ pub(super) struct SessionEntry {
     pub(super) record: Option<SessionRecord>,
     /// What the client added at `createSession`; memory only.
     pub(super) extras: SessionExtras,
-    /// The agent session a start in flight resumes, until the index holds it.
-    resuming: Option<String>,
     jobs: mpsc::UnboundedSender<Job>,
 }
 
@@ -137,6 +135,11 @@ pub(super) struct Core {
     next_conn: ConnId,
     /// Sessions disposed whose index row is not deleted yet; restore skips them.
     disposing: HashSet<String>,
+    /// Agent sessions resumed here, with the session and owner that resumed
+    /// each. `resume_is_free` reads the index outside this lock, and a
+    /// disposed session's adapter runs until its dispose job ends, so each
+    /// stays until its start fails or its dispose finishes.
+    resumed: HashMap<String, (String, OwnerId)>,
     /// Adapters being stopped; they keep their running slot until stopped.
     stopping: usize,
     /// Bumped on every disposal, so a restore can tell its listing is stale.
@@ -182,6 +185,7 @@ impl Core {
             conns: HashMap::new(),
             next_conn: 1,
             disposing: HashSet::new(),
+            resumed: HashMap::new(),
             stopping: 0,
             disposals: 0,
         }
@@ -666,7 +670,6 @@ impl Core {
                 last_activity: Instant::now(),
                 record,
                 extras: SessionExtras::default(),
-                resuming: None,
                 jobs,
             },
         );
@@ -708,29 +711,15 @@ impl Core {
         let owner = self
             .owner_of(conn)
             .ok_or_else(|| rpc_error(rpc_codes::INTERNAL_ERROR, "connection closed"))?;
-        // The index only learns a resumed agent session once its start ends,
-        // so a start in flight is checked here, as `resume_is_free` does.
+        // Checked under this lock, as `resume_is_free` checks the index.
         let resuming = match &job {
             Job::Create { resume, .. } => resume.clone(),
             _ => None,
         };
         if let Some(id) = resuming.as_deref()
-            && let Some((held, entry)) = self
-                .sessions
-                .iter()
-                .find(|(_, s)| s.resuming.as_deref() == Some(id))
+            && let Some((held, holder)) = self.resumed.get(id)
         {
-            return Err(if entry.owner == owner {
-                rpc_error(
-                    ahp_codes::CONFLICT,
-                    format!("agent session {id} already runs in {held}; open that session instead"),
-                )
-            } else {
-                rpc_error(
-                    ahp_codes::NOT_FOUND,
-                    format!("agent session not found: {id}"),
-                )
-            });
+            return Err(super::server::resume_refused(id, held, *holder == owner));
         }
         let created_at = now();
         let chat_uri = dispatchable::new_chat_uri();
@@ -743,11 +732,13 @@ impl Core {
             &created_at,
         );
         let modified_at = created_at.clone();
+        if let Some(id) = resuming {
+            self.resumed.insert(id, (uri.to_owned(), owner.clone()));
+        }
         let receiver =
             self.insert_session(uri, owner, provider, state, created_at, modified_at, None);
         if let Some(entry) = self.sessions.get_mut(uri) {
             entry.extras = extras;
-            entry.resuming = resuming;
         }
         self.enqueue(uri, job);
         Ok(receiver)
@@ -802,11 +793,13 @@ impl Core {
     }
 
     pub(super) fn finish_create(&mut self, uri: &str, outcome: Result<SessionRecord, String>) {
-        let Some(entry) = self.sessions.get_mut(uri) else {
+        if outcome.is_err() {
+            // Nothing runs it, so it may be resumed again.
+            self.resumed.retain(|_, (held, _)| held != uri);
+        }
+        if !self.sessions.contains_key(uri) {
             return;
-        };
-        // Started, the index holds it; failed, nothing runs it.
-        entry.resuming = None;
+        }
         match outcome {
             Ok(record) => {
                 if let Some(entry) = self.sessions.get_mut(uri) {
@@ -1600,6 +1593,7 @@ impl Core {
     /// The disposed session's index row is gone; restore may see the id again.
     pub(super) fn finish_dispose(&mut self, uri: &str) {
         self.disposing.remove(uri);
+        self.resumed.retain(|_, (held, _)| held != uri);
     }
 
     /// The session's index row with its title and working directories as the

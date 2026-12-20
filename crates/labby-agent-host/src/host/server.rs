@@ -690,19 +690,27 @@ where
         return Ok(());
     };
     let caller = inner.dispatcher.lock().owner_of(conn);
-    if caller.as_ref() == Some(&record.owner) {
-        return Err(rpc_error(
-            ahp_codes::CONFLICT,
-            format!(
-                "agent session {id} already runs in {}; open that session instead",
-                dispatchable::session_uri(record.id.as_str())
-            ),
-        ));
-    }
-    Err(rpc_error(
-        ahp_codes::NOT_FOUND,
-        format!("agent session not found: {id}"),
+    Err(resume_refused(
+        id,
+        &dispatchable::session_uri(record.id.as_str()),
+        caller.as_ref() == Some(&record.owner),
     ))
+}
+
+/// Refuse resuming agent session ID, which HELD already has. Another owner
+/// is told it does not exist, so ids of theirs are not disclosed.
+pub(super) fn resume_refused(id: &str, held: &str, same_owner: bool) -> RpcError {
+    if same_owner {
+        rpc_error(
+            ahp_codes::CONFLICT,
+            format!("agent session {id} is already in {held}; open that session instead"),
+        )
+    } else {
+        rpc_error(
+            ahp_codes::NOT_FOUND,
+            format!("agent session not found: {id}"),
+        )
+    }
 }
 
 /// Refuse a new session whose id the index already holds, whatever its

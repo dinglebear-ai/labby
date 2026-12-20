@@ -508,11 +508,7 @@ impl AcpProviderRuntime {
             let notice = ProviderEvent::Notification {
                 session_id: session_id.clone(),
                 method: REQUEST_SETTLED_METHOD.to_owned(),
-                params: json!({
-                    "requestId": open.id,
-                    "method": open.method,
-                    "answer": outcome_json(&answer),
-                }),
+                params: settled_params(&open.id, &open.method, &answer),
             };
             if self.events.send(notice).await.is_err() {
                 tracing::debug!("provider event sink closed");
@@ -1022,6 +1018,15 @@ fn mcp_server(endpoint: &McpEndpoint) -> McpServer {
 }
 
 /// ACP's answer for an agent request the host settles on cancel or close.
+/// The `REQUEST_SETTLED_METHOD` params telling clients the host answered a request.
+pub(crate) fn settled_params(
+    request_id: &Value,
+    method: &str,
+    answer: &std::result::Result<Value, Value>,
+) -> Value {
+    json!({ "requestId": request_id, "method": method, "answer": outcome_json(answer) })
+}
+
 pub(crate) fn cancelled_answer(method: &str) -> std::result::Result<Value, Value> {
     match method {
         "session/request_permission" => Ok(json!({ "outcome": { "outcome": "cancelled" } })),
@@ -1030,7 +1035,7 @@ pub(crate) fn cancelled_answer(method: &str) -> std::result::Result<Value, Value
     }
 }
 
-pub(crate) fn outcome_json(outcome: &std::result::Result<Value, Value>) -> Value {
+fn outcome_json(outcome: &std::result::Result<Value, Value>) -> Value {
     match outcome {
         Ok(result) => json!({ "result": result }),
         Err(error) => json!({ "error": error }),

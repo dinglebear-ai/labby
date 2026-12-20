@@ -1113,21 +1113,21 @@ where
                     // settled what was open: ACP has the client answer it as
                     // cancelled, or the cancelled prompt never ends.
                     let answer = crate::provider::cancelled_answer(&method);
-                    let settled = json!({
-                        "requestId": request_id,
-                        "method": method,
-                        "answer": crate::provider::outcome_json(&answer),
-                    });
+                    let settled = crate::provider::settled_params(&request_id, &method, &answer);
                     match context.provider.respond(session, request_id, answer).await {
                         Ok(()) => pass_through(
                             dispatcher,
                             session,
                             json!({"method": REQUEST_SETTLED_METHOD, "params": settled}),
                         ),
-                        Err(error) => tracing::debug!(
+                        // NotFound: the runtime settled it already. Anything else
+                        // leaves the cancelled prompt waiting on the agent.
+                        Err(error) => tracing::warn!(
                             surface = "agent_host",
+                            session = %session,
+                            method = %method,
                             kind = error.kind(),
-                            "late request not settled"
+                            "could not answer a request that reached a cancelled turn"
                         ),
                     }
                 } else if !shown {
