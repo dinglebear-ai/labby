@@ -27,7 +27,8 @@ pub(super) type PeerSocket =
     tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
 
 /// The peer's agent host address for an upstream's MCP address: same
-/// origin, `/v1/agent-host`, `ws` or `wss` by the upstream's scheme.
+/// origin, `/v1/agent-host` under any prefix before a trailing `/mcp`, `ws`
+/// or `wss` by the upstream's scheme.
 pub(super) fn agent_host_url(mcp_url: &str) -> Result<url::Url, ToolError> {
     let mut url = url::Url::parse(mcp_url).map_err(|error| ToolError::InvalidParam {
         message: format!("the linked Labby's address `{mcp_url}` is not a URL: {error}"),
@@ -48,7 +49,15 @@ pub(super) fn agent_host_url(mcp_url: &str) -> Result<url::Url, ToolError> {
             message: "the linked Labby's address cannot carry a WebSocket".to_string(),
             param: "upstream".to_string(),
         })?;
-    url.set_path("/v1/agent-host");
+    // Labby serves its agent host beside its root `/mcp`: behind a reverse
+    // proxy that is under the same path prefix.
+    let prefix = url
+        .path()
+        .trim_end_matches('/')
+        .strip_suffix("/mcp")
+        .unwrap_or("")
+        .to_owned();
+    url.set_path(&format!("{prefix}/v1/agent-host"));
     url.set_query(None);
     url.set_fragment(None);
     Ok(url)
@@ -219,6 +228,14 @@ mod tests {
         assert_eq!(
             agent_host_url("http://10.0.0.5:8765/mcp").unwrap().as_str(),
             "ws://10.0.0.5:8765/v1/agent-host"
+        );
+        // Behind a reverse proxy the agent host sits beside `/mcp`, under the
+        // same prefix, not at the proxy's own root.
+        assert_eq!(
+            agent_host_url("https://proxy.example/labby-a/mcp/")
+                .unwrap()
+                .as_str(),
+            "wss://proxy.example/labby-a/v1/agent-host"
         );
         assert!(agent_host_url("file:///tmp/labby.sock").is_err());
         assert!(agent_host_url("not a url").is_err());

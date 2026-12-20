@@ -206,9 +206,12 @@ def wait_ready(port: int, process: subprocess.Popen, log: Path) -> None:
 
 def latest_checks(output: Path, scenario: str, since_ns: int) -> list[dict]:
     """The report this run wrote; an older one in a reused --output never counts."""
+    # The runner names it `server-<scenario>-<ISO time, ":" and "." as "-">`;
+    # matching the stamp keeps `events-webhook` off `events-webhook-delivery`.
+    stamp = re.compile(rf"server-{re.escape(scenario)}-\d{{4}}-\d{{2}}-\d{{2}}T[\d-]+Z")
     files = [
         path for path in output.glob(f"server-{scenario}-*/checks.json")
-        if path.stat().st_mtime_ns >= since_ns
+        if stamp.fullmatch(path.parent.name) and path.stat().st_mtime_ns >= since_ns
     ]
     if not files:
         raise RuntimeError(f"no evidence for {scenario} from this run")

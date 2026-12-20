@@ -36,6 +36,10 @@ def check(check_id, status):
     return {"id": check_id, "status": status}
 
 
+# How the conformance runner stamps a result directory (src/runner/utils.ts).
+STAMP = "2026-12-20T10-11-12-345Z"
+
+
 class CompareTests(unittest.TestCase):
     def test_unlisted_failure_fails(self):
         problems = compare({"events-poll": [check("a", "FAILURE")]}, {})
@@ -78,12 +82,25 @@ class ScenarioSelectionTests(unittest.TestCase):
 class EvidenceTests(unittest.TestCase):
     def test_a_report_from_an_earlier_run_does_not_count(self):
         with tempfile.TemporaryDirectory() as tmp:
-            report = Path(tmp) / "server-events-poll-old" / "checks.json"
+            report = Path(tmp) / f"server-events-poll-{STAMP}" / "checks.json"
             report.parent.mkdir()
             report.write_text("[]")
             with self.assertRaisesRegex(RuntimeError, "from this run"):
                 latest_checks(Path(tmp), "events-poll", time.time_ns() + 10**9)
             self.assertEqual(latest_checks(Path(tmp), "events-poll", 0), [])
+
+
+    def test_a_scenario_never_reads_a_longer_named_scenarios_report(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            report = Path(tmp) / f"server-events-webhook-delivery-{STAMP}" / "checks.json"
+            report.parent.mkdir()
+            report.write_text(json.dumps([check("delivery", "SUCCESS")]))
+            with self.assertRaisesRegex(RuntimeError, "no evidence for events-webhook"):
+                latest_checks(Path(tmp), "events-webhook", 0)
+            self.assertEqual(
+                latest_checks(Path(tmp), "events-webhook-delivery", 0),
+                [check("delivery", "SUCCESS")],
+            )
 
 
 class BaselineTests(unittest.TestCase):
