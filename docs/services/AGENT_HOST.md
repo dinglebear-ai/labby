@@ -133,10 +133,11 @@ a test that does not cite it.
 ## AHP shared test cases
 
 The AHP project's own test cases, `types/test-cases` in
-`microsoft/agent-host-protocol`, are copied unchanged into
-`crates/labby-agent-host/testdata/ahp-test-cases` from the release commit of
-the `ahp` crates the host uses (`SOURCE` names it). Two tests run them on the
-host rather than on the SDK:
+`microsoft/agent-host-protocol`, are fetched with git on first use, pinned to
+the release commit of the `ahp` crates the host uses (`AHP_RELEASE` in
+`host/ahp_fixtures.rs`; bump it with them), and kept in the temp dir. The
+tests fail if the download fails. Two tests run them on the host rather than
+on the SDK:
 
 - `host::ahp_fixtures` puts each root, session and chat reducer fixture's
   initial state on a channel, applies its actions through the host's commit

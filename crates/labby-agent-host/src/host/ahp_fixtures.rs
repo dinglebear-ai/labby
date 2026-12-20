@@ -8,9 +8,10 @@
 //! (or find it has no effect, or refuse an action type it does not know) and
 //! end in the fixture's expected state, with no action of its own on the
 //! channel, so a client mirroring the channel holds the same state.
-//! The fixtures are vendored in `testdata/ahp-test-cases` (see its SOURCE).
+//! The cases are downloaded on first use (see `ahp_test_cases`).
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::process::Command;
 
 use ahp_types::actions::StateAction;
 use serde_json::Value;
@@ -18,8 +19,75 @@ use serde_json::Value;
 use super::Limits;
 use super::state::{Core, NO_EFFECT};
 
+/// The AHP 1.1.0 release commit, the release of the `ahp` crates the host
+/// uses. Bump it with them.
+const AHP_RELEASE: &str = "a501ea480fde1adc2675243039cb6195085f4b96";
+const AHP_REPO: &str = "https://github.com/microsoft/agent-host-protocol.git";
+
+fn git(dir: &Path, args: &[&str]) -> Result<(), String> {
+    let status = Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(args)
+        .status()
+        .map_err(|e| format!("git {args:?}: {e}"))?;
+    status
+        .success()
+        .then_some(())
+        .ok_or_else(|| format!("git {args:?} failed: {status}"))
+}
+
+/// `types/test-cases` of the AHP repository at `AHP_RELEASE`, fetched with
+/// git into the temp dir on first use and kept there.
+pub(super) fn ahp_test_cases() -> PathBuf {
+    static CASES: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    CASES.get_or_init(download).clone()
+}
+
+fn download() -> PathBuf {
+    let cache = std::env::temp_dir().join(format!("ahp-test-cases-{AHP_RELEASE}"));
+    let cases = cache.join("types/test-cases");
+    if cases.is_dir() {
+        return cases;
+    }
+    let partial = cache.with_extension(format!("part-{}", std::process::id()));
+    let fetched = std::fs::create_dir_all(&partial)
+        .map_err(|e| e.to_string())
+        .and_then(|()| git(&partial, &["init", "-q"]))
+        .and_then(|()| {
+            git(
+                &partial,
+                &["sparse-checkout", "set", "--no-cone", "types/test-cases"],
+            )
+        })
+        .and_then(|()| {
+            git(
+                &partial,
+                &[
+                    "fetch",
+                    "-q",
+                    "--depth",
+                    "1",
+                    "--filter=blob:none",
+                    AHP_REPO,
+                    AHP_RELEASE,
+                ],
+            )
+        })
+        .and_then(|()| git(&partial, &["checkout", "-q", "FETCH_HEAD"]));
+    if let Err(error) = fetched {
+        drop(std::fs::remove_dir_all(&partial));
+        panic!("could not download AHP's test cases from {AHP_REPO}: {error}");
+    }
+    // Another test process may have finished first; either copy will do.
+    if std::fs::rename(&partial, &cache).is_err() {
+        drop(std::fs::remove_dir_all(&partial));
+    }
+    cases
+}
+
 fn fixture_dir() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("testdata/ahp-test-cases/reducers")
+    ahp_test_cases().join("reducers")
 }
 
 /// The fixtures compare with null members removed, as the AHP runners do.
@@ -91,30 +159,41 @@ fn run(fixture: &Value) -> Result<(), String> {
 
 #[test]
 fn shared_reducer_fixtures_hold_on_the_host() {
-    let mut paths: Vec<PathBuf> = std::fs::read_dir(fixture_dir())
+    let mut fixtures: Vec<(PathBuf, Value)> = std::fs::read_dir(fixture_dir())
         .expect("fixture dir")
         .filter_map(|entry| entry.ok().map(|e| e.path()))
         .filter(|path| path.extension().is_some_and(|ext| ext == "json"))
+        .map(|path| {
+            let text = std::fs::read_to_string(&path).expect("fixture reads");
+            (
+                path,
+                serde_json::from_str::<Value>(&text).expect("fixture parses"),
+            )
+        })
+        // The channel kinds the host serves.
+        .filter(|(_, fixture)| {
+            matches!(
+                fixture["reducer"].as_str(),
+                Some("root" | "session" | "chat")
+            )
+        })
         .collect();
-    paths.sort();
-    assert!(paths.len() > 200, "fixtures missing: {}", paths.len());
+    fixtures.sort_by(|a, b| a.0.cmp(&b.0));
+    assert!(fixtures.len() > 200, "fixtures missing: {}", fixtures.len());
     let mut failures = Vec::new();
-    for path in &paths {
-        let text = std::fs::read_to_string(path).expect("fixture reads");
-        let fixture: Value = serde_json::from_str(&text).expect("fixture parses");
-        match run(&fixture) {
-            Ok(()) => {}
-            Err(why) => failures.push(format!(
+    for (path, fixture) in &fixtures {
+        if let Err(why) = run(fixture) {
+            failures.push(format!(
                 "{} ({}): {why}",
                 path.file_name().unwrap_or_default().to_string_lossy(),
                 fixture["description"].as_str().unwrap_or_default()
-            )),
+            ));
         }
     }
     eprintln!(
         "{} AHP reducer fixtures: {} pass, {} fail",
-        paths.len(),
-        paths.len() - failures.len(),
+        fixtures.len(),
+        fixtures.len() - failures.len(),
         failures.len()
     );
     assert!(failures.is_empty(), "{}", failures.join("\n\n"));

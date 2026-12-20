@@ -725,14 +725,12 @@ async fn a_stored_id_of_another_owner_cannot_be_taken() {
     );
 }
 
-/// The AHP project's shared version-negotiation cases (vendored in
-/// `testdata/ahp-test-cases`), sent to the host as `initialize`.
+/// The AHP project's shared version-negotiation cases (downloaded by
+/// `ahp_fixtures::ahp_test_cases`), sent to the host as `initialize`.
 #[tokio::test]
 async fn initialize_follows_the_shared_version_negotiation_cases() {
-    let cases: Vec<Value> = serde_json::from_str(include_str!(
-        "../../testdata/ahp-test-cases/version-negotiation.json"
-    ))
-    .unwrap();
+    let path = super::ahp_fixtures::ahp_test_cases().join("version-negotiation.json");
+    let cases: Vec<Value> = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
     let (host, _, _, _) = host(Limits::default());
     for case in cases {
         let mut client = Client::new(&host, "alice");
