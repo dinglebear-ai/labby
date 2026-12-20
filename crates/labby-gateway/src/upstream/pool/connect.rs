@@ -866,7 +866,7 @@ pub(crate) fn configured_custom_headers(
     configured_custom_headers_with_env(config, crate::upstream::auth::configured_header_value)
 }
 
-fn configured_custom_headers_with_env(
+pub(crate) fn configured_custom_headers_with_env(
     config: &UpstreamConfig,
     env: impl Fn(&str) -> Option<String>,
 ) -> anyhow::Result<HashMap<HeaderName, HeaderValue>> {
