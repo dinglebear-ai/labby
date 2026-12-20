@@ -134,11 +134,12 @@ pub(crate) const SECURITY_INVARIANTS: &[SecurityInvariant] = &[
 // local setup handoff minting plus one-shot redemption and the opt-in
 // local messaging bridge proof plus the provider-selected Linear OAuth callback,
 // and the admin-only POST /v1/skill_sources dispatch for git skill sources,
-// and the admin-only GET /v1/agent-host AHP WebSocket upgrade and its
+// and the admin-only GET /v1/agent-host AHP WebSocket upgrade, its relay to a
+// linked Labby (GET /v1/agent-host/peers/{name}), and its
 // POST account-action dispatch.
-pub(crate) const PINNED_ROUTE_COUNT: usize = 147;
+pub(crate) const PINNED_ROUTE_COUNT: usize = 148;
 pub(crate) const PINNED_METHOD_PATH_SHA256: &str =
-    "740d955301a7933864d004527a39bfcbaf58d931cab1c8b5efc350fa9ab66369";
+    "36bf957fef46d078dff45b448fa513102e8b74d88f0059196e5bdaa318aa780a";
 
 const MESSAGE_BRIDGE_PROOF: &str = "/v1/notifications/agent/message-bridge-proof";
 
