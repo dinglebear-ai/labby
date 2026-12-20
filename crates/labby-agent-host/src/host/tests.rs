@@ -746,6 +746,43 @@ async fn a_stored_id_of_another_owner_cannot_be_taken() {
     );
 }
 
+/// The AHP project's shared version-negotiation cases (downloaded by
+/// `ahp_fixtures::ahp_test_cases`), sent to the host as `initialize`.
+#[tokio::test]
+async fn initialize_follows_the_shared_version_negotiation_cases() {
+    let path = super::ahp_fixtures::ahp_test_cases().join("version-negotiation.json");
+    let cases: Vec<Value> = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+    let (host, _, _, _) = host(Limits::default());
+    for case in cases {
+        let mut client = Client::new(&host, "alice");
+        let reply = client
+            .call(
+                "initialize",
+                json!({"channel": "ahp-root://", "protocolVersions": case["offered"], "clientId": "c"}),
+            )
+            .await;
+        let offered = &case["offered"];
+        if case["invalid"] == true {
+            assert_eq!(
+                reply["error"]["code"],
+                ahp_types::errors::json_rpc_error_codes::INVALID_PARAMS,
+                "{offered}: {reply}"
+            );
+        } else if case["expected"].is_null() {
+            assert_eq!(
+                reply["error"]["code"],
+                ahp_types::errors::ahp_error_codes::UNSUPPORTED_PROTOCOL_VERSION,
+                "{offered}: {reply}"
+            );
+        } else {
+            assert_eq!(
+                reply["result"]["protocolVersion"], case["expected"],
+                "{offered}: {reply}"
+            );
+        }
+    }
+}
+
 #[tokio::test]
 async fn create_session_resumes_adds_servers_and_reports_unknown_settings() {
     let (host, _, provider, _) = host(Limits::default());

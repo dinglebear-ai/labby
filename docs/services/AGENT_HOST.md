@@ -160,5 +160,28 @@ verify) or `untested`. `scripts/ci/test_acp_client_conformance.py` fails when a
 test cites a requirement that is not marked `tested`, or a `tested` entry names
 a test that does not cite it.
 
+## AHP shared test cases
+
+The AHP project's own test cases, `types/test-cases` in
+`microsoft/agent-host-protocol`, are fetched with git on first use, pinned to
+the release commit of the `ahp` crates the host uses (`AHP_RELEASE` in
+`host/ahp_fixtures.rs`; bump it with them), and kept in the temp dir. The
+tests fail if the download fails. Two tests run them on the host rather than
+on the SDK:
+
+- `host::ahp_fixtures` puts each root, session and chat reducer fixture's
+  initial state on a channel, applies its actions through the host's commit
+  path, and checks that the host accepts each one (an unknown action type is
+  refused, which leaves the state alone), adds no action of its own, and ends
+  in the expected state.
+- `initialize_follows_the_shared_version_negotiation_cases` sends each
+  version-negotiation case as `initialize` and checks the chosen version, the
+  unsupported-version error or the invalid-params error.
+
+The round-trip cases test the SDK's encoders, which the host uses unchanged,
+so the `ahp-types` crate's own tests cover them. Fixtures for the channel
+kinds the host does not serve (terminals, changesets, canvases, annotations,
+automations) are left out.
+
 Pools of lent logins, sharing with linked Labbys, and agents in Dev Containers
 are later phases and are not part of this contract yet.
