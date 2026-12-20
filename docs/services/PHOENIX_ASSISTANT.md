@@ -1,7 +1,7 @@
 ---
 title: Phoenix Assistant UI and App Server Event Contract
 created: "2026-09-16"
-updated: 2026-12-19
+updated: 2026-12-20
 ---
 
 # Phoenix Assistant UI and App Server Event Contract
@@ -15,9 +15,13 @@ approves by itself. The model picker then lists the host's agents; reviews,
 diagnostics and MCP App display stay with the Codex App Server provider, and a
 session's model is set when it starts. Sessions start in the working folder
 on the host that the operator sets in Phoenix settings, and Phoenix stops
-watching a session when it leaves it, so the host can stop idle adapters. When
-the agent host is unreachable,
-Phoenix falls back to that provider.
+watching a session when it leaves it, so the host can stop idle adapters.
+Phoenix uses the agent host only when it answers within 4 seconds and the
+caller has an account for at least one of its agents. Otherwise (unreachable,
+refused, slow, or no account) Phoenix falls back to that provider without
+showing the reason. A dropped connection is reopened with a new client id and
+fresh snapshots, not AHP reconnect replay, and a turn being sent when it drops
+fails.
 
 The rest of this document describes the Codex App Server provider, where App
 Server is the event authority.

@@ -1,7 +1,7 @@
 ---
 title: "Agent Host"
 created: "2026-12-19"
-updated: "2026-12-19"
+updated: "2026-12-20"
 ---
 
 # Agent host
@@ -11,8 +11,9 @@ Labby. It speaks the [Agent Host Protocol](https://github.com/microsoft/agent-ho
 (AHP) 1.1 to any number of clients over one WebSocket, and drives Claude and
 Codex over ACP v1 through their official adapters (`claude-agent-acp`,
 `codex-acp`), each under one of the owner's accounts. Every client subscribed
-to a session sees the same ordered action stream, and every agent session gets
-a Labby MCP endpoint scoped to its owner, so agents get the owner's tools.
+to a session sees the same ordered action stream. Agents do not yet receive a
+Labby MCP endpoint of their own; a client can give an agent MCP servers with
+`_meta.acp.mcpServers` (see [Starting a session](#starting-a-session)).
 
 Status: in development. The runtime lives in `crates/labby-agent-host`. The
 host core serves `GET /v1/agent-host` (a WebSocket, `lab:admin`, same-origin
@@ -22,6 +23,73 @@ and the adapters `[agent_host]` configures (see
 [Configuration](../runtime/CONFIG.md#supported-sections)). An adapter that
 speaks ACP can stand in for a provider's official one this way. The service
 is absent from the generated catalogs for now.
+
+## Availability
+
+Labby mounts `/v1/agent-host` only when the binary has the `gateway` feature,
+API authentication is configured, and Labby is not the integrated trusted
+host. Otherwise the route answers 404 and Phoenix falls back to its Codex App
+Server provider (see [Phoenix](PHOENIX_ASSISTANT.md)). The host starts once
+per process, so a change to `[agent_host]` needs a Labby restart.
+
+`claude-agent-acp` and `codex-acp` must be on the `PATH` of the user that runs
+Labby. Every adapter runs as that OS user. When Labby shuts down, it stops each
+adapter's process group, so the tools and shells an agent started stop with
+it.
+
+## Accounts
+
+`POST /v1/agent-host` takes the usual `{"action", "params"}` body, needs
+`lab:admin`, and acts only on the caller's own accounts:
+
+| Action | Params | Does |
+| --- | --- | --- |
+| `agent_host.accounts.list` | `provider` (optional: `claude` or `codex`) | lists the caller's accounts, defaults first |
+| `agent_host.accounts.add` | `provider`, `label`, `token` (Claude only) | adds an account; a Claude `token` is what `claude setup-token` prints, or an `op://vault/item/field` reference; a Codex account returns the login command |
+| `agent_host.accounts.remove` | `account_id` | removes the account, its sealed token and its Codex home (destructive) |
+| `agent_host.accounts.set_default` | `account_id` | makes it the default for sessions that name no account |
+| `agent_host.accounts.check` | `account_id` | checks whether a session can start under it |
+| `agent_host.accounts.login` | `account_id` | returns the `codex login --device-auth` command that signs a Codex account in again, in that account's `CODEX_HOME` |
+
+`help` and `schema` describe these actions. A token is never returned.
+
+## Files and limits
+
+Everything lives under `<root>/agent-host/`:
+
+| Path | Holds |
+| --- | --- |
+| `sessions.sqlite3` | the session index |
+| `accounts.sqlite3` | accounts and the sealed Claude tokens |
+| `account-encryption.key` | the key that seals those tokens |
+| `codex/<account id>/` | each Codex account's `CODEX_HOME`, including the `auth.json` Codex writes itself |
+
+The limits are fixed in code:
+
+| Limit | Value | When it is reached |
+| --- | --- | --- |
+| Running agents | 20 | `N agents are running, the limit; close a session before starting another` |
+| New sessions | 10 a minute | `N sessions were created in the last 60s; wait before creating more` |
+| Idle stop | 30 minutes, checked every 5 | an adapter with no running turn and no subscribed client is stopped; its next turn reattaches it |
+| `listSessions` page | 100 sessions | the default and largest page |
+| WebSocket message | 4 MiB | the largest message or frame the route accepts |
+| Client queue | 4,096 messages | a client that falls this far behind is disconnected and must reconnect |
+| Active-client grace | 30 seconds | a disconnected client stays among a session's active clients this long |
+| Adapter stdout line | 16 MiB | the adapter is stopped, as if it had exited, with a `_labby/provider_output` notice |
+| Adapter stderr line | 64 KiB | the rest of the line is dropped |
+
+### Troubleshooting
+
+- **404 on `/v1/agent-host`**: the route is not mounted; see
+  [Availability](#availability).
+- **`the agent host accepts browser connections only from this host's origin`**:
+  a browser's `Origin` host and port must equal the request's `Host` header
+  (the scheme is not compared). A reverse proxy that rewrites `Host` must pass
+  the original one through.
+- **`agent_host_peer_refused` (HTTP 401, 403 or 404)**: the linked Labby has no
+  agent host, or the link token lacks `lab:admin` there. The relay sends only
+  the bearer token from `bearer_token_env`: the link's `headers` and
+  `headers_env` are not sent, and its `enabled` setting is not checked.
 
 ## Linked Labbys
 
@@ -60,7 +128,7 @@ retired service names, routes and feature flags stay retired and stay in
 
 `crates/labby-agent-host` is surface-neutral. The `labby` product crate owns
 the WebSocket upgrade route, the admin actions and their ActionSpecs, and the
-access-store bindings for accounts.
+installation's account file and its sealer.
 
 | Module | Owns | Implements |
 | --- | --- | --- |
@@ -102,9 +170,9 @@ bridge (MIT). Every state change goes through the `ahp` crate's reducers.
 | Field | Becomes |
 | --- | --- |
 | `config.account` | the Labby account the adapter runs under, fixed for the session |
-| any other `config` key | the starting value of that session-config property, applied once the agent's session is ready, the same way as a client's `session/configChanged`; a key the agent does not offer reaches `_meta.acp` (`{"method": "createSession", "configId", "error"}`) |
+| any other `config` key | never applied: the host offers no session-config schema yet, so once the agent's session is ready each key reaches clients under `_meta.acp` as `{"method": "createSession", "configId", "error": "the agent has no such setting"}` |
 | `_meta.acp.sessionId` | `session/load` (or `session/resume`) of that agent session instead of `session/new`, so a session started outside the host continues in it. One that a host session already runs is refused: as not found for another owner, and as a conflict naming that session for its own owner |
-| `_meta.acp.mcpServers` | ACP `McpServer` objects sent after the host's own; stdio always, HTTP and SSE only when the agent advertises them, otherwise the start fails naming the server |
+| `_meta.acp.mcpServers` | ACP `McpServer` objects sent to the agent; stdio always, HTTP and SSE only when the agent advertises them, otherwise the start fails naming the server |
 | `_meta.acp.systemPrompt` | ACP `systemPrompt` when the agent advertises `sessionCapabilities.systemPrompt`; otherwise an `append` prompt's text leads the first prompt the host sends in that session, resumed or not and across an idle stop, and the provider's `_labby/instructions_in_prompt` notice says so |
 
 The servers and the system prompt are sent on every reattach. A server's
@@ -151,32 +219,56 @@ yet, so `session/configChanged` is refused until the host offers one.
 
 ## Contract
 
-- **Nothing is dropped.** Any ACP notification, `_meta` field or extension
-  method without a typed AHP mapping goes to clients verbatim as
+- **Nothing the agent sends is dropped.** Any ACP notification, `_meta` field
+  or extension method without a typed AHP mapping goes to clients verbatim as
   `session/metaChanged` under `_meta.acp`. Provider events travel on a bounded
-  channel that applies backpressure rather than discarding.
+  channel that applies backpressure rather than discarding. Adapter stderr and
+  other non-protocol lines are redacted and cut to 2,048 characters. Lines no
+  single owner's session may see (written before a session exists, or by a
+  Claude adapter that several owners share) are logged, not forwarded. A
+  stdout frame over 16 MiB stops the adapter (see
+  [Files and limits](#files-and-limits)).
+- **Client actions the agent cannot follow.** `chat/truncated` is refused
+  (`this host cannot truncate an agent's history; start a new chat`), because
+  ACP v1 cannot remove turns from an agent session. The host offers no
+  customizations or MCP servers in AHP state, so `session/customizationToggled`
+  and `session/mcpServer*Requested` have no effect. Working-directory actions
+  change AHP state only; a running agent is not told.
 - **The host never auto-approves.** Permission requests and elicitations go to
   clients and wait for an answer. Full-access modes are something a client
   asks for.
 - **Admin only.** An agent session is a shell on a real machine. The route
-  requires Labby authentication with an admin-level scope, and it is never
-  reachable through Code Mode or an agent session's own MCP token, so agents
-  cannot start agents through Labby.
-- **Owner-scoped.** Sessions and accounts belong to one principal and are
-  checked on every read and action, not only on listing.
-- **Secrets stay sealed.** Account credentials live in Labby's sealed
-  credential store, reach the adapter only as process environment, and never
-  appear in configuration, logs, the action log or errors. A Claude account's
-  `token` may be an `op://vault/item/field` reference instead of the token;
-  Labby reads it once with the 1Password CLI (`op read`) and seals the value.
-- **Protocol pins.** AHP is pinned to 1.1.0 and uses only its stable root,
-  session, chat and terminal channels. ACP stays on protocol v1, and the host
+  requires Labby authentication with `lab:admin`, and it is not exposed
+  through Code Mode, so agents cannot start agents through Labby.
+- **Owner-scoped protocol access, not a sandbox.** Sessions and accounts
+  belong to one principal, and every AHP read and action checks the owner,
+  not only listing. The agents themselves share one trust domain: every
+  owner's adapters run as Labby's OS user, Claude sessions with the same
+  config folder share one `claude-agent-acp` process, and an agent can read
+  any file that user can, including other owners' Codex logins and session
+  transcripts. Through the linked-Labby relay, every caller acts on the peer
+  as the link token's one identity there. Give `lab:admin` only to principals
+  you would trust with a shell as Labby's OS user.
+- **Credentials.** A Claude token is sealed in
+  `<root>/agent-host/accounts.sqlite3` with `account-encryption.key` from the
+  same directory. It is opened only to
+  start a session and is sent to the adapter in that session's `session/new`
+  request (`_meta.claudeCode.options.env`). A Claude account's `token` may be
+  an `op://vault/item/field` reference instead of the token; Labby reads it
+  once with the 1Password CLI (`op read`) and seals the value. Codex keeps its
+  own `auth.json` in each account's `CODEX_HOME`, so Labby holds no Codex
+  token. Tokens never appear in configuration, the action log or errors, and
+  Labby redacts known secret shapes in adapter output before forwarding or
+  logging it.
+- **Protocol pins.** AHP is pinned to 1.1.0 and serves only its stable root,
+  session and chat channels; terminal, changeset, canvas, annotation and
+  automation channels are not served. ACP stays on protocol v1, and the host
   stops an adapter that picks any other version.
 - **Capabilities first.** The host calls `session/load`, `session/resume`,
   `session/close` and `session/list` only when the adapter advertised them,
-  gives Labby's HTTP MCP endpoint only to an adapter that accepts HTTP MCP
-  servers, and sends images, audio or embedded files in a prompt only when
-  `promptCapabilities` allow them. It answers `fs/*` and `terminal/*` requests
+  sends a client's HTTP and SSE MCP servers only to an adapter that
+  advertises them, and sends images, audio or embedded files in a prompt only
+  when `promptCapabilities` allow them. It answers `fs/*` and `terminal/*` requests
   (which it never offers) with Method not found, and an elicitation in a mode
   it did not advertise with Invalid params.
 
@@ -196,7 +288,8 @@ one status: `tested`, `not_applicable` (a feature the host never uses, such as
 consent that belong to the AHP client), `permission` (a MAY with nothing to
 verify) or `untested`. `scripts/ci/test_acp_client_conformance.py` fails when a
 test cites a requirement that is not marked `tested`, or a `tested` entry names
-a test that does not cite it.
+a test that does not cite it. CI runs it in the `docs-check` job whenever the
+checker, `client-requirements.json` or the host's Rust sources change.
 
 ## AHP shared test cases
 
