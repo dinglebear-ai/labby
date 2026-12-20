@@ -127,4 +127,6 @@ impl<P: ProviderRuntime> Mapper<P> for Passthrough {
 }
 
 #[cfg(test)]
+mod ahp_fixtures;
+#[cfg(test)]
 mod tests;

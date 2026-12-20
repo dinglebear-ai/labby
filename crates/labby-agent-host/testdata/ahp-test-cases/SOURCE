@@ -1,0 +1,11 @@
+Copied unchanged from github.com/microsoft/agent-host-protocol (MIT License, see LICENSE),
+Copyright (c) Microsoft Corporation, at commit
+a501ea480fde1adc2675243039cb6195085f4b96 ("release: AHP 1.1.0", tag rust/v1.1.0),
+the release of the ahp and ahp-types crates this host depends on.
+
+- version-negotiation.json: types/test-cases/version-negotiation.json
+- reducers/: the types/test-cases/reducers/*.json files whose "reducer" is
+  root, session or chat, the three channel kinds this host serves.
+
+To refresh after an ahp upgrade, check out the release commit and copy the
+same files again, then update the commit above.
