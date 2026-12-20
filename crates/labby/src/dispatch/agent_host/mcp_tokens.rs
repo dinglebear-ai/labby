@@ -1,0 +1,268 @@
+//! Each agent session's Labby MCP token (the agent host's `mcp_token` seam).
+//!
+//! An agent gets an access token Labby signs itself, for the session owner and
+//! with the owner's scopes minus `lab:admin`, so it reaches the owner's tools
+//! and never the agent host, which needs that scope. The token is minted with
+//! the same signing keys, issuer and audience as the owner's own OAuth token
+//! (`labby_auth::token`'s minting), under the client id [`AGENT_CLIENT_ID`].
+//! Labby's auth layer asks [`AgentMcpTokens`] about every such token
+//! (`AuthState::set_access_token_check`): it is live only while its session's
+//! adapter runs, so disposing, idling out or restarting ends it.
+//!
+//! Only an owner who reached the agent host with a Labby OAuth token gets one:
+//! a project credential carries a loadout binding an access token cannot, and a
+//! static bearer or browser session has no OAuth grant to stand beside.
+
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, PoisonError};
+
+use labby_agent_host::mcp_token::{LABBY_MCP_SERVER, McpTokens};
+use labby_agent_host::{McpEndpoint, OwnerId, SecretValue, SessionId};
+use labby_auth::jwt::AccessClaims;
+use labby_auth::state::{AccessTokenCheck, AuthState};
+
+/// The `azp` of every agent token; only these are checked against live sessions.
+pub const AGENT_CLIENT_ID: &str = "labby-agent-host";
+
+/// The scope an agent token never carries.
+const ADMIN_SCOPE: &str = "lab:admin";
+
+/// How long a token is signed for. Revocation ends it sooner; a session that
+/// runs longer gets a new one when its adapter next starts.
+const TOKEN_TTL_SECS: i64 = 7 * 24 * 60 * 60;
+
+/// Mints, tracks and checks agent session tokens.
+pub struct AgentMcpTokens {
+    auth: Arc<AuthState>,
+    state: Mutex<Tokens>,
+}
+
+#[derive(Default)]
+struct Tokens {
+    /// Scopes of each owner's latest OAuth connection to the agent host.
+    owners: HashMap<OwnerId, Vec<String>>,
+    /// Live token ids, by session.
+    live: HashMap<SessionId, String>,
+}
+
+impl std::fmt::Debug for AgentMcpTokens {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AgentMcpTokens").finish_non_exhaustive()
+    }
+}
+
+impl AgentMcpTokens {
+    /// Tokens signed with `auth`'s keys. Registers itself as the access token
+    /// check, so revoked agent tokens are refused everywhere Labby
+    /// authenticates.
+    pub fn install(auth: Arc<AuthState>) -> Arc<Self> {
+        let tokens = Arc::new(Self {
+            auth: Arc::clone(&auth),
+            state: Mutex::default(),
+        });
+        if !auth.set_access_token_check(tokens.clone()) {
+            tracing::warn!(
+                service = super::SERVICE,
+                "an access token check was already set; agent tokens are refused"
+            );
+        }
+        tokens
+    }
+
+    /// An owner reached the agent host: with `oauth` (a Labby OAuth token)
+    /// their agents get `scopes` minus `lab:admin`; otherwise they get none.
+    pub fn connected(&self, owner: &OwnerId, oauth: bool, scopes: &[String]) {
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        if oauth {
+            state.owners.insert(owner.clone(), agent_scopes(scopes));
+        } else {
+            state.owners.remove(owner);
+        }
+    }
+
+    fn mint(&self, owner: &OwnerId, scopes: &[String]) -> Result<(String, String, String), String> {
+        let config = &self.auth.config;
+        let issuer = config
+            .public_url
+            .as_ref()
+            .map(|url| url.as_str().trim_end_matches('/').to_owned())
+            .ok_or("this Labby has no public URL, so it cannot sign agent tokens")?;
+        let audience = labby_auth::metadata::canonical_resource_url(&self.auth)
+            .trim_end_matches('/')
+            .to_owned();
+        let now = labby_auth::util::now_unix();
+        let as_usize = |value: i64| usize::try_from(value).map_err(|_| "clock out of range");
+        let jti = format!("agent-{}", uuid::Uuid::new_v4());
+        let token = self
+            .auth
+            .signing_keys
+            .issue_access_token(&AccessClaims {
+                iss: issuer,
+                sub: owner.as_str().to_owned(),
+                aud: audience.clone(),
+                exp: as_usize(now.saturating_add(TOKEN_TTL_SECS))?,
+                nbf: None,
+                iat: as_usize(now)?,
+                jti: jti.clone(),
+                scope: scopes.join(" "),
+                azp: AGENT_CLIENT_ID.to_owned(),
+                identity_issuer: None,
+                identity_credential_id: None,
+            })
+            .map_err(|_| "Labby could not sign an agent token".to_owned())?;
+        Ok((jti, token, audience))
+    }
+}
+
+/// The owner's scopes an agent keeps: all but `lab:admin`.
+fn agent_scopes(scopes: &[String]) -> Vec<String> {
+    let mut kept: Vec<String> = scopes
+        .iter()
+        .filter(|scope| scope.as_str() != ADMIN_SCOPE)
+        .cloned()
+        .collect();
+    kept.sort();
+    kept.dedup();
+    kept
+}
+
+impl McpTokens for AgentMcpTokens {
+    fn issue(&self, owner: &OwnerId, session: &SessionId) -> Result<McpEndpoint, String> {
+        let scopes = self
+            .state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .owners
+            .get(owner)
+            .cloned()
+            .ok_or("Labby gives agents its tools only when you sign in with a Labby OAuth token")?;
+        if scopes.is_empty() {
+            return Err("your sign-in has no scope an agent may keep".to_owned());
+        }
+        let (jti, token, url) = self.mint(owner, &scopes)?;
+        self.state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .live
+            .insert(session.clone(), jti);
+        Ok(McpEndpoint {
+            name: LABBY_MCP_SERVER.to_owned(),
+            url,
+            bearer: SecretValue::new(token),
+        })
+    }
+
+    fn revoke(&self, session: &SessionId) {
+        self.state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .live
+            .remove(session);
+    }
+}
+
+impl AccessTokenCheck for AgentMcpTokens {
+    fn admits(&self, claims: &AccessClaims) -> bool {
+        if claims.azp != AGENT_CLIENT_ID {
+            return true;
+        }
+        let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        state.live.values().any(|jti| jti == &claims.jti)
+            && !claims
+                .scope
+                .split_whitespace()
+                .any(|scope| scope == ADMIN_SCOPE)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn agent_tokens_carry_no_admin_and_die_with_their_session() {
+        let directory = tempfile::tempdir().unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            std::fs::set_permissions(directory.path(), std::fs::Permissions::from_mode(0o700))
+                .unwrap();
+        }
+        let root = directory.path().canonicalize().unwrap();
+        let auth = Arc::new(
+            AuthState::new(labby_auth::config::AuthConfig {
+                mode: labby_auth::config::AuthMode::OAuth,
+                public_url: Some(url::Url::parse("https://lab.example.com").unwrap()),
+                sqlite_path: root.join("auth.db"),
+                key_path: root.join("auth-key.pem"),
+                google: labby_auth::config::GoogleConfig {
+                    client_id: "client".into(),
+                    client_secret: "secret".into(),
+                    callback_url: None,
+                    callback_path: "/auth/google/callback".into(),
+                    scopes: vec!["openid".into()],
+                },
+                token_encryption_key: Some(
+                    labby_auth::at_rest::TokenEncryptionKey::from_encoded(&"11".repeat(32))
+                        .unwrap(),
+                ),
+                ..Default::default()
+            })
+            .await
+            .unwrap(),
+        );
+        let tokens = AgentMcpTokens::install(Arc::clone(&auth));
+        let owner = OwnerId::new("owner-test");
+        let session = SessionId::new("s1");
+
+        // No OAuth connection yet: no token, and a reason.
+        assert!(tokens.issue(&owner, &session).is_err());
+        tokens.connected(&owner, true, &["lab:admin".into(), "lab:read".into()]);
+        let endpoint = tokens.issue(&owner, &session).unwrap();
+        let audience = labby_auth::metadata::canonical_resource_url(&auth);
+        let issuer = auth
+            .config
+            .public_url
+            .as_ref()
+            .unwrap()
+            .as_str()
+            .trim_end_matches('/')
+            .to_owned();
+        let claims = auth
+            .signing_keys
+            .validate_access_token_with_issuer(
+                endpoint.bearer.expose(),
+                audience.trim_end_matches('/'),
+                &issuer,
+            )
+            .unwrap();
+        assert_eq!(claims.sub, "owner-test");
+        assert_eq!(claims.scope, "lab:read");
+        assert_eq!(claims.azp, AGENT_CLIENT_ID);
+        assert!(tokens.admits(&claims));
+
+        // A new start replaces the old token.
+        let again = tokens.issue(&owner, &session).unwrap();
+        assert!(!tokens.admits(&claims));
+        let current = auth
+            .signing_keys
+            .validate_access_token_with_issuer(
+                again.bearer.expose(),
+                audience.trim_end_matches('/'),
+                &issuer,
+            )
+            .unwrap();
+        assert!(tokens.admits(&current));
+        tokens.revoke(&session);
+        assert!(!tokens.admits(&current));
+
+        // Other tokens are not this check's business.
+        let mut other = current.clone();
+        other.azp = "some-client".into();
+        assert!(tokens.admits(&other));
+
+        // An owner who signs in another way loses agent tokens.
+        tokens.connected(&owner, false, &["lab:read".into()]);
+        assert!(tokens.issue(&owner, &session).is_err());
+    }
+}

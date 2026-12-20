@@ -608,6 +608,9 @@ async fn authenticate(
                 &expected_aud,
                 &expected_issuer,
             ) {
+                Ok(claims) if !auth_state.admits_access_token(&claims) => {
+                    return Err(auth_error_response("access token was revoked", layer));
+                }
                 Ok(claims) => {
                     let identity = match (
                         claims.identity_issuer.as_deref(),
@@ -1692,6 +1695,63 @@ pub(crate) mod tests {
             &body[..],
             b"user@example.com|syslog:read,syslog:admin|oauth-client-123"
         );
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn access_token_check_refuses_a_revoked_token_after_the_layer_is_built() {
+        struct DenyJti(&'static str);
+        impl crate::state::AccessTokenCheck for DenyJti {
+            fn admits(&self, claims: &crate::jwt::AccessClaims) -> bool {
+                claims.jti != self.0
+            }
+        }
+        let state = Arc::new(test_auth_state().await);
+        let aud = canonical_resource_url(&state);
+        let iss = state
+            .config
+            .public_url
+            .as_ref()
+            .map(|url| url.as_str().trim_end_matches('/').to_string())
+            .unwrap();
+        let token = |jti: &str| {
+            state
+                .signing_keys
+                .issue_access_token(&crate::jwt::AccessClaims {
+                    iss: iss.clone(),
+                    sub: "user@example.com".to_string(),
+                    aud: aud.clone(),
+                    exp: (crate::util::now_unix() + 60) as usize,
+                    nbf: None,
+                    iat: crate::util::now_unix() as usize,
+                    jti: jti.to_string(),
+                    scope: "lab:read".to_string(),
+                    azp: "oauth-client-123".to_string(),
+                    identity_issuer: None,
+                    identity_credential_id: None,
+                })
+                .unwrap()
+        };
+        let (revoked, live) = (token("j-revoked"), token("j-live"));
+        let app = Router::new()
+            .route("/probe", get(|| async { "ok" }))
+            .route_layer(AuthLayer::from_state(Arc::clone(&state)));
+        // Set after the layer exists: clones of the state share it.
+        assert!(state.set_access_token_check(Arc::new(DenyJti("j-revoked"))));
+        assert!(!state.set_access_token_check(Arc::new(DenyJti("other"))));
+        for (token, status) in [(revoked, StatusCode::UNAUTHORIZED), (live, StatusCode::OK)] {
+            let response = app
+                .clone()
+                .oneshot(
+                    HttpRequest::builder()
+                        .uri("/probe")
+                        .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(response.status(), status);
+        }
     }
 
     #[tokio::test(flavor = "current_thread")]

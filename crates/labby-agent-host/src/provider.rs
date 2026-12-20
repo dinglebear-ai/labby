@@ -674,6 +674,7 @@ impl ProviderRuntime for AcpProviderRuntime {
                 // Only a prompt that carried them counts as delivery, not a
                 // resume: an agent session resumed from outside never had them.
                 if let Some(text) = pending
+                    && !request.extras.instructions_delivered
                     && !lock(&self.instructed).contains(&request.session_id)
                 {
                     lock(&self.instructions).insert(request.session_id.clone(), text);

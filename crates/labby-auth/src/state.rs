@@ -273,6 +273,14 @@ impl PerIpRateLimiter {
     }
 }
 
+/// Decides whether a validly signed access token is still live. Lets a product
+/// revoke tokens it minted itself (`SigningKeys::issue_access_token`) before
+/// they expire.
+pub trait AccessTokenCheck: Send + Sync {
+    /// `false` refuses the token as if it were not signed.
+    fn admits(&self, claims: &crate::jwt::AccessClaims) -> bool;
+}
+
 #[derive(Clone)]
 pub struct AuthState {
     pub config: Arc<AuthConfig>,
@@ -319,9 +327,26 @@ pub struct AuthState {
     /// semaphore, not a mutex: unrelated documents may still fetch in parallel.
     #[cfg(feature = "http-axum")]
     pub(crate) remote_fetch_permits: Arc<Semaphore>,
+    /// Shared by every clone, so a check set after the auth layers were
+    /// built still applies to them.
+    access_token_check: Arc<std::sync::OnceLock<Arc<dyn AccessTokenCheck>>>,
 }
 
 impl AuthState {
+    /// Check every access token with `check` after its signature, expiry,
+    /// audience and issuer pass. Set once; `false` when one was set already.
+    pub fn set_access_token_check(&self, check: Arc<dyn AccessTokenCheck>) -> bool {
+        self.access_token_check.set(check).is_ok()
+    }
+
+    /// Whether a verified access token is still live.
+    #[cfg(feature = "http-axum")]
+    pub(crate) fn admits_access_token(&self, claims: &crate::jwt::AccessClaims) -> bool {
+        self.access_token_check
+            .get()
+            .is_none_or(|check| check.admits(claims))
+    }
+
     #[must_use]
     pub fn inbound_provider_binding(&self) -> crate::types::ProviderBinding {
         crate::types::ProviderBinding {
@@ -516,6 +541,7 @@ impl AuthState {
             inbound_provider: Arc::new(inbound_provider),
             inbound_provider_generation: activation.generation,
             _cleanup_task: cleanup_task,
+            access_token_check: Arc::default(),
             resource_registry,
             authorize_limiter,
             callback_limiter,
@@ -816,6 +842,7 @@ impl AuthState {
             inbound_provider: Arc::new(inbound_provider),
             inbound_provider_generation,
             _cleanup_task: cleanup_task,
+            access_token_check: Arc::default(),
             resource_registry: ResourceRegistry::new(),
             authorize_limiter,
             callback_limiter,

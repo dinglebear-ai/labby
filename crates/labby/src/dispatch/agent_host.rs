@@ -32,6 +32,8 @@ use crate::config::AgentHostPreferences;
 use crate::dispatch::error::ToolError;
 use crate::dispatch::helpers::{action_schema, help_payload, optional_str, require_str, to_json};
 
+pub mod mcp_tokens;
+
 /// Service name.
 pub const SERVICE: &str = "agent_host";
 
@@ -266,20 +268,27 @@ const PROVIDER_EVENT_BUFFER: usize = 256;
 /// The installation's agent host, started on first use under
 /// `<root>/agent-host/` with the adapters `preferences` names. Later calls
 /// return the same host, so a configuration change needs a restart.
-pub async fn installation_host(preferences: &AgentHostPreferences) -> Result<Connector, ToolError> {
-    static HOST: OnceCell<Connector> = OnceCell::const_new();
+pub async fn installation_host(
+    preferences: &AgentHostPreferences,
+    oauth: Option<&Arc<labby_auth::state::AuthState>>,
+) -> Result<(Connector, Option<Arc<mcp_tokens::AgentMcpTokens>>), ToolError> {
+    static HOST: OnceCell<(Connector, Option<Arc<mcp_tokens::AgentMcpTokens>>)> =
+        OnceCell::const_new();
     HOST.get_or_try_init(|| async {
         let accounts = installation_accounts().await?;
+        let sealer = installation_sealer().await?;
         let store = tokio::task::spawn_blocking(|| {
             let paths =
                 crate::installation::InstallationPaths::resolve().map_err(|_| host_unavailable())?;
             let database = paths.root().join("agent-host").join("sessions.sqlite3");
             #[cfg(unix)]
             crate::dispatch::helpers::create_db_file_0600(&database);
-            SqliteSessionStore::open_at(&database).map_err(|error| {
-                tracing::warn!(service = SERVICE, kind = error.kind(), error = %error, "agent host session store failed");
-                host_unavailable()
-            })
+            SqliteSessionStore::open_at(&database)
+                .map(|store| store.with_sealer(sealer))
+                .map_err(|error| {
+                    tracing::warn!(service = SERVICE, kind = error.kind(), error = %error, "agent host session store failed");
+                    host_unavailable()
+                })
         })
         .await
         .map_err(|_| host_unavailable())??;
@@ -293,9 +302,14 @@ pub async fn installation_host(preferences: &AgentHostPreferences) -> Result<Con
         let runtime = Arc::new(AcpProviderRuntime::new(config, events.clone()));
         let host = Host::new(Limits::default(), store, runtime, accounts, AcpMapper::new(events));
         // Both tasks end when the host is dropped, which is never while Labby runs.
+        // Agents get Labby's tools only where Labby signs its own tokens.
+        let tokens = oauth.map(|auth| mcp_tokens::AgentMcpTokens::install(Arc::clone(auth)));
+        if let Some(tokens) = &tokens {
+            host.set_mcp_tokens(tokens.clone());
+        }
         drop(host.run_provider_events(received));
         drop(host.run_reaper());
-        Ok(host.connector())
+        Ok((host.connector(), tokens))
     })
     .await
     .cloned()
@@ -308,12 +322,28 @@ fn host_unavailable() -> ToolError {
     }
 }
 
+/// The installation's at-rest sealer for the agent host: the accounts' key,
+/// which also seals what clients add to sessions (with its own AAD).
+async fn installation_sealer() -> Result<Arc<InstallationSealer>, ToolError> {
+    tokio::task::spawn_blocking(|| {
+        let paths = crate::installation::InstallationPaths::resolve().map_err(|_| unavailable())?;
+        let directory = paths.root().join("agent-host");
+        crate::installation::secure_file::create_private_dir(&directory)
+            .map_err(|_| unavailable())?;
+        open_key(&directory).map(|key| Arc::new(InstallationSealer(key)))
+    })
+    .await
+    .map_err(|_| unavailable())?
+}
+
+fn open_key(directory: &Path) -> Result<EncryptionKey, ToolError> {
+    crate::dispatch::agent_events::load_or_create_key(&directory.join("account-encryption.key"))
+        .map_err(|_| unavailable())
+}
+
 fn open_accounts(directory: &Path) -> Result<Arc<Accounts>, ToolError> {
     crate::installation::secure_file::create_private_dir(directory).map_err(|_| unavailable())?;
-    let key = crate::dispatch::agent_events::load_or_create_key(
-        &directory.join("account-encryption.key"),
-    )
-    .map_err(|_| unavailable())?;
+    let key = open_key(directory)?;
     let database = directory.join("accounts.sqlite3");
     #[cfg(unix)]
     crate::dispatch::helpers::create_db_file_0600(&database);
