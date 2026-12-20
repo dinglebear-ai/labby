@@ -1191,10 +1191,12 @@ where
 
     fn session_detached(&self, session: &SessionId) {
         // The closed adapter answers nothing it was asked, so no cancel,
-        // deferred turn or question waits on it; the chat stays known.
+        // deferred turn or question waits on it; the chat stays known, and so
+        // do the config values it last confirmed.
         if let Some(live) = self.lock().get_mut(session) {
             *live = Live {
                 chat: live.chat.take(),
+                config: std::mem::take(&mut live.config),
                 ..Live::default()
             };
         }

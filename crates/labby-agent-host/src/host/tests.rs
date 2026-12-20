@@ -1179,6 +1179,29 @@ async fn a_resume_disposed_while_starting_is_not_resumed_until_its_adapter_close
 }
 
 #[tokio::test]
+async fn an_unconfigured_agent_name_is_refused_and_not_kept() {
+    let (host, _, _, _) = host(Limits::default());
+    let mut alice = Client::new(&host, "alice");
+    alice.initialize("c1").await;
+    let resolved = alice
+        .call(
+            "resolveSessionConfig",
+            json!({"channel": "ahp-root://", "provider": "never-configured-a"}),
+        )
+        .await;
+    assert!(resolved.get("error").is_some(), "{resolved}");
+    let created = alice
+        .call(
+            "createSession",
+            json!({"channel": "ahp-session:/x1", "provider": "never-configured-b", "workingDirectories": ["file:///tmp/work"]}),
+        )
+        .await;
+    assert!(created.get("error").is_some(), "{created}");
+    assert!(!crate::types::is_interned("never-configured-a"));
+    assert!(!crate::types::is_interned("never-configured-b"));
+}
+
+#[tokio::test]
 async fn resolve_session_config_offers_the_account_pick() {
     let (host, _, _, _) = host(Limits::default());
     let mut alice = Client::new(&host, "alice");

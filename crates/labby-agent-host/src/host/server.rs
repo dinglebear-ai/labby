@@ -539,7 +539,9 @@ where
         .or_else(|| agents.first().map(|agent| agent.provider.clone()))
         .unwrap_or_default();
     let agent = agents.iter().find(|agent| agent.provider == name);
-    let (Some(agent), Ok(provider)) = (agent, ProviderKind::from_name(&name)) else {
+    // Only a configured agent's name becomes a kind.
+    let provider = agent.and_then(|_| ProviderKind::from_name(&name).ok());
+    let (Some(agent), Some(provider)) = (agent, provider) else {
         return Err(rpc_error(
             ahp_codes::PROVIDER_NOT_FOUND,
             format!("unknown provider {name:?}"),
@@ -623,9 +625,11 @@ where
         .provider
         .or_else(|| agents.first().map(|agent| agent.provider.clone()))
         .unwrap_or_default();
-    let provider = ProviderKind::from_name(&name)
-        .ok()
-        .filter(|_| agents.iter().any(|agent| agent.provider == name))
+    let provider = agents
+        .iter()
+        .any(|agent| agent.provider == name)
+        .then(|| ProviderKind::from_name(&name).ok())
+        .flatten()
         .ok_or_else(|| {
             rpc_error(
                 ahp_codes::PROVIDER_NOT_FOUND,

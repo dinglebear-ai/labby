@@ -88,6 +88,19 @@ pub struct CustomProvider(&'static str);
 /// Longest provider name.
 const MAX_PROVIDER_NAME: usize = 32;
 
+/// Every custom agent name in use, kept so a kind stays `Copy`.
+static NAMES: std::sync::Mutex<std::collections::BTreeSet<&'static str>> =
+    std::sync::Mutex::new(std::collections::BTreeSet::new());
+
+/// Whether a custom agent name has been kept.
+#[cfg(test)]
+pub(crate) fn is_interned(name: &str) -> bool {
+    NAMES
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .contains(name)
+}
+
 impl ProviderKind {
     /// Stable lowercase name, as AHP's `provider` field carries it.
     #[must_use]
@@ -101,7 +114,9 @@ impl ProviderKind {
 
     /// The kind a name stands for. Any name other than `claude` and `codex`
     /// is a custom agent: lowercase letters, digits, `-` and `_`, starting
-    /// with a letter, up to 32 characters.
+    /// with a letter, up to 32 characters. Each new name is kept for the life
+    /// of the process, so a name a client sends is checked against the
+    /// configured agents before it comes here.
     pub fn from_name(name: &str) -> Result<Self> {
         match name {
             "claude" => return Ok(Self::Claude),
@@ -118,8 +133,6 @@ impl ProviderKind {
                 "provider name {name:?} must be up to {MAX_PROVIDER_NAME} lowercase letters, digits, - or _, starting with a letter"
             )));
         }
-        static NAMES: std::sync::Mutex<std::collections::BTreeSet<&'static str>> =
-            std::sync::Mutex::new(std::collections::BTreeSet::new());
         let mut names = NAMES
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);

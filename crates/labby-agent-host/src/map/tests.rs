@@ -1893,6 +1893,46 @@ async fn a_detached_adapter_leaves_no_cancel_waiting() {
 }
 
 #[tokio::test]
+async fn a_refused_change_after_an_idle_stop_goes_back_to_the_last_confirmed_mode() {
+    let mut f = Fixture::started_with(json!({
+        "sessionId": "acp-s1",
+        "modes": {"currentModeId": "default", "availableModes": [
+            {"id": "default", "name": "Default"}, {"id": "plan", "name": "Plan"}, {"id": "auto", "name": "Auto"},
+        ]},
+    }))
+    .await;
+    f.dispatch_on(
+        "ahp-session:/s1",
+        json!({"type": "session/configChanged", "config": {"mode": "plan"}}),
+    )
+    .await;
+    f.eventually(|f| !f.adapter.calls("session/set_mode").is_empty())
+        .await;
+    Mapper::<Adapter>::session_detached(&f.mapper, &f.session);
+    f.adapter.answer(
+        "session/set_mode",
+        json!({"refuse": "the agent is not running"}),
+    );
+    f.dispatch_on(
+        "ahp-session:/s1",
+        json!({"type": "session/configChanged", "config": {"mode": "auto"}}),
+    )
+    .await;
+    f.eventually(|f| f.adapter.calls("session/set_mode").len() == 2)
+        .await;
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    let values = f
+        .host
+        .dispatcher()
+        .session_state("ahp-session:/s1")
+        .unwrap()
+        .config
+        .unwrap()
+        .values;
+    assert_eq!(values["mode"], json!("plan"), "{values:?}");
+}
+
+#[tokio::test]
 async fn an_empty_content_list_clears_a_tools_output() {
     let mut f = Fixture::new().await;
     f.adapter.hold_prompts();
