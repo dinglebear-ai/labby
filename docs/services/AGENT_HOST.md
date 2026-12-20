@@ -128,7 +128,9 @@ yet, so `session/configChanged` is refused until the host offers one.
   checked on every read and action, not only on listing.
 - **Secrets stay sealed.** Account credentials live in Labby's sealed
   credential store, reach the adapter only as process environment, and never
-  appear in configuration, logs, the action log or errors.
+  appear in configuration, logs, the action log or errors. A Claude account's
+  `token` may be an `op://vault/item/field` reference instead of the token;
+  Labby reads it once with the 1Password CLI (`op read`) and seals the value.
 - **Protocol pins.** AHP is pinned to 1.1.0 and uses only its stable root,
   session, chat and terminal channels. ACP stays on protocol v1, and the host
   stops an adapter that picks any other version.
