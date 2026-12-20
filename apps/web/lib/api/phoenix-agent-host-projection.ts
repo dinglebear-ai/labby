@@ -1,0 +1,183 @@
+// Projects Agent Host Protocol chat state into the message and event shapes
+// Phoenix's conversation and timeline already render. Pure and transport-free:
+// the agent host owns the state, this only reads it.
+import type { PhoenixEvent, PhoenixMessage } from './phoenix-client.ts'
+
+// The protocol's enums are `const enum`s, which type stripping cannot read, so
+// the few values Phoenix needs are spelled here as the protocol's strings.
+type Part = { kind: string; [key: string]: unknown }
+type ToolCall = {
+  toolCallId: string
+  toolName: string
+  displayName?: string
+  status: string
+  invocationMessage?: unknown
+  toolInput?: unknown
+  confirmationTitle?: unknown
+  options?: Array<{ id: string; label: string; kind: string }>
+  [key: string]: unknown
+}
+type TurnLike = {
+  id: string
+  startedAt?: string
+  duration?: number
+  message: { text?: string; attachments?: Array<{ label?: string }> }
+  responseParts: Part[]
+  usage?: { inputTokens?: number; outputTokens?: number; cacheReadTokens?: number; _meta?: Record<string, unknown> } | undefined
+  state?: string
+}
+export type AgentHostChat = {
+  resource: string
+  title?: string
+  turns: TurnLike[]
+  activeTurn?: TurnLike
+  _meta?: Record<string, unknown>
+}
+
+/** A tool call that waits for the operator's approval. */
+export type PhoenixPendingApproval = {
+  turnId: string
+  toolCallId: string
+  title: string
+  detail?: string
+  options: Array<{ id: string; label: string; kind: 'approve' | 'deny' }>
+}
+
+/** A question the agent asked that waits for an answer. */
+export type PhoenixPendingInput = { requestId: string; message: string }
+
+export type PhoenixChatView = {
+  messages: PhoenixMessage[]
+  events: PhoenixEvent[]
+  approvals: PhoenixPendingApproval[]
+  inputs: PhoenixPendingInput[]
+  running: boolean
+  /** The last finished turn's failure, when it ended in an error. */
+  error?: string
+}
+
+function text(value: unknown): string | undefined {
+  if (typeof value === 'string') return value.trim() || undefined
+  if (value && typeof value === 'object' && 'value' in value && typeof (value as { value: unknown }).value === 'string') {
+    return ((value as { value: string }).value).trim() || undefined
+  }
+  return undefined
+}
+
+function parseInput(value: unknown): Record<string, unknown> {
+  if (value && typeof value === 'object' && !Array.isArray(value)) return value as Record<string, unknown>
+  if (typeof value !== 'string') return {}
+  try {
+    const parsed: unknown = JSON.parse(value)
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed as Record<string, unknown> : {}
+  } catch {
+    return {}
+  }
+}
+
+function errorText(part: Part): string {
+  const error = part.error && typeof part.error === 'object' ? part.error as { message?: unknown } : {}
+  return text(error.message) ?? 'The agent reported an error'
+}
+
+const FINISHED = new Set(['completed', 'cancelled'])
+
+function userText(turn: TurnLike): string {
+  const said = turn.message.text?.trim() ?? ''
+  const labels = (turn.message.attachments ?? []).map((attachment) => attachment.label).filter(Boolean)
+  if (said) return said
+  return labels.length ? `Attached: ${labels.join(', ')}` : ''
+}
+
+function projectTurn(turn: TurnLike, index: number, finished: boolean, view: PhoenixChatView) {
+  const started = Date.parse(turn.startedAt ?? '')
+  // One millisecond per part keeps the server's order when start times tie.
+  const base = Number.isFinite(started) ? started : index * 1_000_000
+  let tick = 0
+  const at = () => base + ++tick
+  view.messages.push({ role: 'user', text: userText(turn), created_at_ms: base, turn_id: turn.id })
+  const answer: string[] = []
+  const push = (method: string, params: Record<string, unknown>) => {
+    view.events.push({ method, params: { turnId: turn.id, ...params }, received_at_ms: at(), sequence: view.events.length })
+  }
+  for (const part of turn.responseParts) {
+    if (part.kind === 'markdown' && typeof part.content === 'string' && part.content) {
+      answer.push(part.content)
+      push('item/agentMessage/delta', { delta: part.content })
+    } else if (part.kind === 'reasoning' && typeof part.content === 'string') {
+      push('item/completed', { item: { type: 'reasoning', id: part.id, text: part.content } })
+    } else if (part.kind === 'toolCall') {
+      const call = part.toolCall as ToolCall
+      const input = parseInput(call.toolInput)
+      // A failed tool still completes in AHP, with success false and an error.
+      const failed = call.status === 'completed' && call.success === false
+      push(FINISHED.has(call.status) ? 'item/completed' : 'item/started', {
+        item: {
+          type: 'dynamicToolCall',
+          id: call.toolCallId,
+          tool: call.displayName || call.toolName,
+          status: failed ? 'failed' : call.status,
+          arguments: input,
+        },
+      })
+      if (failed) {
+        const error = call.error && typeof call.error === 'object' ? call.error as { message?: unknown } : {}
+        push('error', { message: text(error.message) ?? text(call.pastTenseMessage) ?? `${call.displayName || call.toolName} failed` })
+      }
+      if (call.status === 'pending-confirmation' && !finished) {
+        view.approvals.push({
+          turnId: turn.id,
+          toolCallId: call.toolCallId,
+          title: text(call.confirmationTitle) ?? text(call.invocationMessage) ?? call.displayName ?? call.toolName,
+          detail: text(call.invocationMessage),
+          options: (call.options ?? [])
+            .filter((option) => option.kind === 'approve' || option.kind === 'deny')
+            .map((option) => ({ id: option.id, label: option.label, kind: option.kind as 'approve' | 'deny' })),
+        })
+      }
+    } else if (part.kind === 'inputRequest') {
+      const request = part.request as { id: string; message?: string; questions?: Array<{ message?: string }> }
+      const message = request.message ?? request.questions?.map((question) => question.message).filter(Boolean).join('\n') ?? 'The agent asked a question'
+      push('item/completed', { item: { type: 'inputRequest', id: request.id, text: message } })
+      if (part.response === undefined && !finished) view.inputs.push({ requestId: request.id, message })
+    } else if (part.kind === 'error') {
+      push('error', { message: errorText(part) })
+    } else if (part.kind === 'systemNotification') {
+      push('status/notification', { message: text(part.content) })
+    }
+  }
+  if (turn.usage) {
+    // The host puts the agent's own context report (used of size) in _meta.context.
+    const context = turn.usage._meta?.context && typeof turn.usage._meta.context === 'object' ? turn.usage._meta.context as { used?: unknown; size?: unknown } : {}
+    const used = typeof context.used === 'number' ? context.used : undefined
+    const size = typeof context.size === 'number' ? context.size : undefined
+    const input = turn.usage.inputTokens
+    const output = turn.usage.outputTokens
+    const total = used ?? (input !== undefined || output !== undefined ? (input ?? 0) + (output ?? 0) : undefined)
+    if (total !== undefined || size !== undefined) {
+      push('thread/tokenUsage/updated', {
+        tokenUsage: { total: { totalTokens: total, inputTokens: input, outputTokens: output, cachedInputTokens: turn.usage.cacheReadTokens }, modelContextWindow: size },
+      })
+    }
+  }
+  if (!finished) return
+  if (answer.length) view.messages.push({ role: 'assistant', text: answer.join(''), created_at_ms: at(), turn_id: turn.id })
+  if (turn.state === 'cancelled') push('turn/status', { message: 'Stopped' })
+}
+
+/** Phoenix's view of one AHP chat: finished turns, then the running one. */
+export function projectAgentHostChat(chat: AgentHostChat | undefined): PhoenixChatView {
+  const view: PhoenixChatView = { messages: [], events: [], approvals: [], inputs: [], running: false }
+  if (!chat) return view
+  chat.turns.forEach((turn, index) => projectTurn(turn, index, true, view))
+  if (chat.activeTurn) {
+    view.running = true
+    projectTurn(chat.activeTurn, chat.turns.length, false, view)
+  }
+  const last = chat.turns.at(-1)
+  if (!view.running && last?.state === 'error') {
+    const failure = [...last.responseParts].reverse().find((part) => part.kind === 'error')
+    view.error = failure ? errorText(failure) : 'The agent turn failed'
+  }
+  return view
+}
