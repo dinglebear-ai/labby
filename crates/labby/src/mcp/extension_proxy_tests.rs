@@ -427,6 +427,64 @@ async fn extension_requests_need_an_execute_scope() {
     }
 }
 
+/// An extension method is a direct upstream operation, so a loadout with
+/// Tools turned off, or a Team route whose credential binding for the
+/// upstream is not current, neither advertises nor routes it.
+#[tokio::test]
+async fn extension_requests_follow_route_capabilities_and_team_credentials() {
+    let mut tools_off = only(B);
+    if let McpRouteScope::ProtectedSubset { expose_tools, .. } = &mut tools_off {
+        *expose_tools = false;
+    }
+    let mut team_unbound = only(B);
+    if let McpRouteScope::ProtectedSubset { team_id, .. } = &mut team_unbound {
+        *team_id = Some("team-1".to_owned());
+    }
+    for pooled in [false, true] {
+        let fixture = fixture(pooled).await;
+        let echoed = call(fixture.server(only(B), 6), "bar/echo", json!({}), None)
+            .await
+            .unwrap_or_else(|error| panic!("pooled={pooled}: {error:?}"));
+        assert_eq!(echoed["upstream"], B, "pooled={pooled}");
+        for scope in [&tools_off, &team_unbound] {
+            let error = call(
+                fixture.server(scope.clone(), 6),
+                "bar/echo",
+                json!({}),
+                None,
+            )
+            .await
+            .expect_err("the route policy hides ext-b's extension methods");
+            assert_eq!(error.code, ErrorCode::METHOD_NOT_FOUND, "pooled={pooled}");
+
+            let (transport, _client) = tokio::io::duplex(1024 * 1024);
+            let running = rmcp::service::serve_directly::<RoleServer, _, _, std::io::Error, _>(
+                fixture.server(scope.clone(), 6),
+                transport,
+                None,
+            );
+            let context = RequestContext::new(NumberOrString::Number(2), running.peer().clone());
+            let capabilities = running
+                .service()
+                .discover(context)
+                .await
+                .unwrap()
+                .capabilities;
+            let extensions = capabilities.extensions.unwrap_or_default();
+            assert!(
+                !extensions.contains_key(BAR) && !extensions.contains_key(FILES),
+                "pooled={pooled}: nothing of ext-b is advertised"
+            );
+            assert!(
+                capabilities
+                    .experimental
+                    .is_none_or(|experimental| !experimental.contains_key(EXPERIMENT)),
+                "pooled={pooled}"
+            );
+        }
+    }
+}
+
 /// Several declarers need a hint; a hint picks one (and is not forwarded),
 /// a `lab://upstream/` URI picks one and is rewritten to the native URI, and
 /// a hint for an upstream that does not serve the method is refused.
