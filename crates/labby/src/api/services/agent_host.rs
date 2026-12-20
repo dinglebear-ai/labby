@@ -187,7 +187,7 @@ async fn peer_upgrade(
         let request = peers::peer_request(&manager, &upstream)
             .await
             .map_err(ApiError::new)?;
-        let peer = peers::open_peer(&upstream, request, MAX_MESSAGE_BYTES)
+        let peer = peers::open_peer(&upstream, request)
             .await
             .map_err(ApiError::new)?;
         Ok(upgrade

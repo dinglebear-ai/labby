@@ -126,15 +126,16 @@ pub(super) async fn peer_request(
     Ok(request)
 }
 
-/// Open the peer's agent host, refusing with what the peer said.
+/// Open the peer's agent host, refusing with what the peer said. What the
+/// peer sends keeps tungstenite's default limits, not the route's: its own
+/// socket sends snapshots larger than the route's limit to a direct client,
+/// and the relay passes them on unchanged. The client's side keeps the
+/// route's limit.
 pub(super) async fn open_peer(
     name: &str,
     request: tungstenite::handshake::client::Request,
-    max_bytes: usize,
 ) -> Result<PeerSocket, ToolError> {
-    let config = tungstenite::protocol::WebSocketConfig::default()
-        .max_message_size(Some(max_bytes))
-        .max_frame_size(Some(max_bytes));
+    let config = tungstenite::protocol::WebSocketConfig::default();
     let connecting = tokio_tungstenite::connect_async_with_config(request, Some(config), false);
     match tokio::time::timeout(std::time::Duration::from_secs(10), connecting).await {
         Ok(Ok((socket, _))) => Ok(socket),
@@ -221,5 +222,33 @@ mod tests {
         );
         assert!(agent_host_url("file:///tmp/labby.sock").is_err());
         assert!(agent_host_url("not a url").is_err());
+    }
+
+    /// The peer's own socket sends snapshots over the route's limit (a chat
+    /// carries its turns' attachments), so the relay must pass them as a
+    /// direct client would receive them.
+    #[tokio::test]
+    async fn the_relay_reads_peer_messages_over_the_client_limit() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let big = "x".repeat(super::super::MAX_MESSAGE_BYTES + 1024);
+        let sent = big.clone();
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut socket = tokio_tungstenite::accept_async(stream).await.unwrap();
+            socket
+                .send(tungstenite::Message::Text(sent.into()))
+                .await
+                .unwrap();
+            drop(socket.next().await);
+        });
+        let request = format!("ws://{address}/v1/agent-host")
+            .into_client_request()
+            .unwrap();
+        let mut peer = open_peer("peer", request).await.unwrap();
+        let message = peer.next().await.expect("a message").expect("read in full");
+        assert_eq!(message.into_text().unwrap().len(), big.len());
+        drop(peer.close(None).await);
+        server.await.unwrap();
     }
 }
