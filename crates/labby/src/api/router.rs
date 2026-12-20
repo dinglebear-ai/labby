@@ -905,6 +905,7 @@ pub(crate) fn build_router_with_external_auth(
         );
     }
     let auth_state = auth_state.map(Arc::new);
+    #[cfg(feature = "gateway")]
     if let Some(auth) = &auth_state {
         // Refuse agent session tokens from an earlier process from the first
         // request on; only a running agent host makes new ones live.
