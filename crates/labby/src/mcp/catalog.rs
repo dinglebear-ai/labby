@@ -478,8 +478,14 @@ impl LabMcpServer {
             }
         }
         for svc in self.registry.services() {
-            if crate::mcp::peer_contract::native_router_visible(visibility, svc.name, false)
-                && self.service_visible_on_mcp(svc.name).await
+            if crate::mcp::peer_contract::native_router_visible(
+                visibility,
+                svc.name,
+                crate::mcp::peer_contract::NativeRouterAudience {
+                    code_mode_native_reachable: true,
+                    ..Default::default()
+                },
+            ) && self.service_visible_on_mcp(svc.name).await
             {
                 tools.insert(svc.name.to_string());
             }

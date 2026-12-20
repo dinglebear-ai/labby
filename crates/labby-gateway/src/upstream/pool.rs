@@ -190,6 +190,10 @@ pub(crate) use catalog_publication::{
     ResourceTemplateCatalogPublicationError, ToolCatalogPublicationError,
 };
 pub(crate) use checked_call::CheckedToolCallError;
+pub(crate) use checked_call_input::{
+    MAX_CODE_MODE_INPUT_ROUNDS, STATE_ONLY_BACKOFF,
+    namespaced_requests as namespaced_input_requests, restore_keys as restore_input_keys,
+};
 pub use completion::CompletionCatalogGeneration;
 pub(crate) use connect_stdio::connect_direct_stdio;
 use helpers::{DEFAULT_RELAY_TIMEOUT, DEFAULT_REQUEST_TIMEOUT};
@@ -199,9 +203,9 @@ pub use helpers::{
     upstream_destructive_from_annotations, upstream_discovery_concurrency,
 };
 pub(crate) use helpers::{
-    install_max_response_bytes_default, install_upstream_discovery_concurrency_default,
-    published_max_response_bytes_default, published_upstream_discovery_concurrency_default,
-    upstream_discovery_timeout,
+    cached_upstream_tool, install_max_response_bytes_default,
+    install_upstream_discovery_concurrency_default, published_max_response_bytes_default,
+    published_upstream_discovery_concurrency_default, upstream_discovery_timeout,
 };
 pub use list_changed_refresh::{
     LIST_CHANGED_COALESCE_WINDOW, ListChangedKinds, ListChangedRefresher,

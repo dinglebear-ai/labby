@@ -1,11 +1,12 @@
 import { performServiceAction, type ServiceActionError } from './service-action-client'
+import type { PhoenixPendingApproval, PhoenixPendingInput } from './phoenix-agent-host-projection'
 
 export interface PhoenixStatus {
   enabled: boolean
   available: boolean
   runtime: 'container_local' | 'remote_http'
-  service: 'codex-app-server' | 'openai-compatible'
-  sandbox: 'read-only' | 'remote'
+  service: 'codex-app-server' | 'openai-compatible' | 'agent-host'
+  sandbox: 'read-only' | 'remote' | 'host'
   protocol?: {
     schema: string
     runtime_version?: string | null
@@ -42,6 +43,11 @@ export interface PhoenixSession {
   status: 'ready'
   messages: PhoenixMessage[]
   events?: PhoenixEvent[]
+  /** Agent host only: tool calls and questions that wait for the operator. */
+  approvals?: PhoenixPendingApproval[]
+  inputs?: PhoenixPendingInput[]
+  /** Agent host only: a turn is running, whether or not this page started it. */
+  running?: boolean
 }
 
 export interface PhoenixSessionSummary {

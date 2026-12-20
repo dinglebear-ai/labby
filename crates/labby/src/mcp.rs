@@ -24,6 +24,8 @@ pub(crate) mod claude_channel;
 pub(crate) mod codemode_input;
 #[cfg(feature = "gateway")]
 pub(crate) mod codemode_input_inline;
+#[cfg(feature = "gateway")]
+pub(crate) mod codemode_native;
 pub mod completion;
 pub mod context;
 pub mod elicitation;

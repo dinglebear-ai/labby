@@ -121,16 +121,18 @@ schema cannot describe per-action payloads.
 
 Scope and caveats:
 
-- **Most builtin routers are hidden under Code Mode.** The native
-  `server_logs`, `gateway`, and `snippets` routers retain their service schemas
-  on `tools/list`, together with `stash` for eligible caller-bound transports.
-  Other builtin routers are suppressed. The `codemode*` tools
-  advertise their own execution-trace schema instead. Under Code Mode,
-  eligible context-free services instead join the **Code Mode catalog** as in-process
-  peers (`__in_process__<service>` namespaces, root scope only), so the
-  per-action descriptors arrive through `codemode.search` / `codemode.describe`.
-  Caller-bound services are excluded from this context-free peer path, and
-  the host filters actions again for the caller.
+- **Builtin routers move into Code Mode.** Under Code Mode, a caller that may
+  run `codemode` on a route that exposes Tools, has no upstream allowlist, and
+  is not Project-bound reaches every builtin router it may call as the Code
+  Mode `labby` namespace (`callTool("labby::gateway", { action, params })`),
+  dispatched through the same `tools/call` path with the request's own
+  context, and the routers leave `tools/list`. Direct calls to `gateway`,
+  `snippets`, `server_logs`, and `stash` keep working. Other callers keep the
+  `server_logs`, `gateway`, and `snippets` routers, with `stash` for eligible
+  caller-bound transports; `server_logs` also stays while its MCP App UI is
+  attached. The `codemode*` tools advertise their own execution-trace schema
+  instead. The synthetic `__in_process__<service>` peers serve discovery of
+  resources and prompts only.
 - **Error envelopes are outside `outputSchema`.** An `isError: true` result
   carries the `{ "ok": false, … }` error envelope
   ([agent-error-contract.md](../contracts/agent-error-contract.md)). The

@@ -89,6 +89,7 @@ impl SnippetToolDeclarations {
             Some(token) => scope.with_request_skill_context(token),
             None => scope,
         };
+        let scope = scope.with_request_native_context(parent.request_native_context());
         if parent.is_read_only() {
             scope.read_only()
         } else {
