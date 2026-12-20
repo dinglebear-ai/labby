@@ -2854,6 +2854,18 @@ impl UpstreamPool {
             }
         }
 
+        // Relay and pooled connects share the hold: after a 429, opening
+        // another session is one more request against the same limit.
+        let hold_subject = subject.unwrap_or("");
+        if self
+            .rate_limit_holds
+            .remaining(&config.name, hold_subject)
+            .is_some()
+        {
+            return None;
+        }
+        let hold_epoch = self.rate_limit_holds.epoch(&config.name);
+
         let upstream_name: Arc<str> = Arc::from(config.name.as_str());
         let routes = Arc::new(RelayRouteState::default());
         let handler = RelayClientHandler::new_with_routes(
@@ -2884,16 +2896,30 @@ impl UpstreamPool {
         {
             Ok(pair) => pair,
             Err(error) => {
-                self.record_relay_failure_for(
-                    &config.name,
-                    UpstreamCapability::Tools,
-                    subject,
-                    format!("relayed upstream connect failed: {error}"),
-                )
-                .await;
+                // A 429 is the upstream asking for fewer requests, not a
+                // circuit-breaker failure.
+                if self
+                    .hold_after_connect_rate_limit(
+                        config,
+                        hold_subject,
+                        &error.to_string(),
+                        hold_epoch,
+                    )
+                    .is_none()
+                {
+                    self.record_relay_failure_for(
+                        &config.name,
+                        UpstreamCapability::Tools,
+                        subject,
+                        format!("relayed upstream connect failed: {error}"),
+                    )
+                    .await;
+                }
                 return None;
             }
         };
+        self.rate_limit_holds
+            .clear_if_current(&config.name, hold_subject, hold_epoch);
 
         let cancellation_sender = match build_http_cancellation_sender(
             config,
@@ -4676,6 +4702,83 @@ mod tests {
         assert!(
             result.is_none(),
             "a failed dedicated connect should surface as None"
+        );
+    }
+
+    /// A relay connect answered 429 holds new connects like the pooled path:
+    /// it is not a circuit-breaker failure, and the next relay connect sends
+    /// nothing until the hold ends.
+    #[tokio::test]
+    async fn a_relay_connect_429_holds_the_next_relay_connect() {
+        use wiremock::matchers::method;
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(429).insert_header("retry-after", "40"))
+            .mount(&server)
+            .await;
+        let (gw_server_transport, agent_transport) =
+            tokio::io::duplex(IN_PROCESS_PEER_BUFFER_BYTES);
+        let _agent_task = tokio::spawn(async move {
+            let running = ().serve(agent_transport).await.expect("agent connects");
+            running.waiting().await.expect("agent runs");
+        });
+        let gw_server = TrivialServer
+            .serve(gw_server_transport)
+            .await
+            .expect("gateway server side connects");
+        let config = UpstreamConfig {
+            name: "made-up-tracker".into(),
+            url: Some(format!("{}/mcp", server.uri())),
+            command: None,
+            ..super::super::testsupport::test_upstream_config()
+        };
+        let pool = UpstreamPool::new();
+        pool.upstream_config_fingerprints.insert(
+            config.name.clone(),
+            crate::gateway::code_mode::catalog_cache::fingerprint(&config),
+        );
+        pool.insert_entry_for_tests(
+            &config.name,
+            super::super::entries::lazy_upstream_entry(&config, Arc::from(config.name.as_str())),
+        )
+        .await;
+
+        let first = pool
+            .acquire_or_connect_relay(
+                &config,
+                None,
+                gw_server.peer().clone(),
+                1,
+                relay_test_capabilities(),
+            )
+            .await;
+        assert!(first.is_none(), "the upstream answers 429");
+        let sent = server.received_requests().await.expect("recorded").len();
+        assert!(sent > 0);
+        assert!(
+            pool.rate_limit_holds
+                .remaining(&config.name, "")
+                .is_some_and(|left| left > Duration::from_secs(30)),
+            "a relay 429 holds the shared pair"
+        );
+        assert_eq!(pool.upstream_tool_last_error(&config.name).await, None);
+
+        let second = pool
+            .acquire_or_connect_relay(
+                &config,
+                None,
+                gw_server.peer().clone(),
+                2,
+                relay_test_capabilities(),
+            )
+            .await;
+        assert!(second.is_none(), "held");
+        assert_eq!(
+            server.received_requests().await.expect("recorded").len(),
+            sent,
+            "a held relay connect sends nothing"
         );
     }
 
