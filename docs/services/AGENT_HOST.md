@@ -87,7 +87,7 @@ bridge (MIT). Every state change goes through the `ahp` crate's reducers.
 | any other `config` key | the starting value of that session-config property, applied once the agent's session is ready, the same way as a client's `session/configChanged`; a key the agent does not offer reaches `_meta.acp` (`{"method": "createSession", "configId", "error"}`) |
 | `_meta.acp.sessionId` | `session/load` (or `session/resume`) of that agent session instead of `session/new`, so a session started outside the host continues in it |
 | `_meta.acp.mcpServers` | ACP `McpServer` objects sent after the host's own; stdio always, HTTP and SSE only when the agent advertises them, otherwise the start fails naming the server |
-| `_meta.acp.systemPrompt` | ACP `systemPrompt` when the agent advertises `sessionCapabilities.systemPrompt`; otherwise an `append` prompt's text goes at the start of the session's first prompt, and the provider's `_labby/instructions_in_prompt` notice says so |
+| `_meta.acp.systemPrompt` | ACP `systemPrompt` when the agent advertises `sessionCapabilities.systemPrompt`; otherwise an `append` prompt's text leads the first prompt the host sends in that session, resumed or not and across an idle stop, and the provider's `_labby/instructions_in_prompt` notice says so |
 
 The servers and the system prompt are kept in memory and sent on every
 reattach. They are not written to the session index, because a server's

@@ -204,9 +204,6 @@ struct SessionEntry {
     /// Set while [`ProviderRuntime::close`] runs: the session takes no more
     /// calls, but its host and adapter ids stay reserved until it is gone.
     closing: bool,
-    /// Instructions for the start of the first prompt, for an agent that
-    /// takes no `systemPrompt`.
-    instructions: Option<String>,
 }
 
 /// Removes every route of a host session that start never published. The
@@ -270,6 +267,11 @@ pub struct AcpProviderRuntime {
     sessions: Mutex<HashMap<SessionId, SessionEntry>>,
     /// Host ids of starts still opening their adapter session.
     starting: Mutex<HashSet<SessionId>>,
+    /// Instructions waiting to lead a session's next prompt, for an agent
+    /// that takes no `systemPrompt`. Kept across an idle close and reattach.
+    instructions: Mutex<HashMap<SessionId, String>>,
+    /// Host sessions whose instructions a prompt has carried.
+    instructed: Mutex<HashSet<SessionId>>,
     /// Set by [`AcpProviderRuntime::shutdown`]; no process starts after it.
     stopped: AtomicBool,
 }
@@ -293,6 +295,8 @@ impl AcpProviderRuntime {
             processes: Mutex::default(),
             sessions: Mutex::default(),
             starting: Mutex::default(),
+            instructions: Mutex::default(),
+            instructed: Mutex::default(),
             stopped: AtomicBool::new(false),
         }
     }
@@ -663,12 +667,17 @@ impl ProviderRuntime for AcpProviderRuntime {
             session_id: &request.session_id,
             armed: true,
         };
-        let mut instructions = None;
         let opened = match session_params(&request, &session_env, |pointer| {
             process.advertises(pointer)
         }) {
             Ok((params, pending)) => {
-                instructions = pending;
+                // Only a prompt that carried them counts as delivery, not a
+                // resume: an agent session resumed from outside never had them.
+                if let Some(text) = pending
+                    && !lock(&self.instructed).contains(&request.session_id)
+                {
+                    lock(&self.instructions).insert(request.session_id.clone(), text);
+                }
                 self.open(&process, &request, params).await
             }
             Err(error) => Err(error),
@@ -691,7 +700,6 @@ impl ProviderRuntime for AcpProviderRuntime {
                     process: Arc::clone(&process),
                     provider_session_id: provider_session_id.clone(),
                     closing: false,
-                    instructions,
                 };
                 sessions.insert(request.session_id.clone(), entry);
                 unpublished.publish();
@@ -716,9 +724,7 @@ impl ProviderRuntime for AcpProviderRuntime {
         let mut instructions = None;
         if method == "session/prompt" {
             check_prompt_content(&process, &params)?;
-            instructions = lock(&self.sessions)
-                .get_mut(session_id)
-                .and_then(|entry| entry.instructions.take());
+            instructions = lock(&self.instructions).remove(session_id);
             if let Some(text) = &instructions
                 && let Some(prompt) = params.get_mut("prompt").and_then(Value::as_array_mut)
             {
@@ -735,10 +741,11 @@ impl ProviderRuntime for AcpProviderRuntime {
         if let Some(text) = instructions {
             if answer.is_err() {
                 // Not delivered: the next prompt carries them.
-                if let Some(entry) = lock(&self.sessions).get_mut(session_id) {
-                    entry.instructions.get_or_insert(text);
-                }
+                lock(&self.instructions)
+                    .entry(session_id.clone())
+                    .or_insert(text);
             } else {
+                lock(&self.instructed).insert(session_id.clone());
                 let notice = ProviderEvent::Notification {
                     session_id: session_id.clone(),
                     method: INSTRUCTIONS_IN_PROMPT_METHOD.to_owned(),
@@ -942,8 +949,7 @@ fn session_params(
                 "the {} agent does not take a {mode} system prompt",
                 request.provider.as_str()
             )));
-        } else if request.resume.is_none() {
-            // A resumed session's first prompt already carried them.
+        } else {
             instructions = Some(prompt_text(prompt)?);
         }
     }

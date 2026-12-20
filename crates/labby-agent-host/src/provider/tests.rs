@@ -144,14 +144,15 @@ fn a_system_prompt_goes_to_the_agent_or_into_the_first_prompt() {
     assert!(params.get("systemPrompt").is_none());
     assert_eq!(pending.as_deref(), Some("Use the lanes.\n\nKeep evidence."));
 
-    // A resumed session already had them in its first prompt.
+    // A resumed agent session may never have had them: the runtime, not
+    // the params, knows whether a prompt carried them.
     let mut resumed = request.clone();
     resumed.resume = Some("old-1".into());
-    assert_eq!(
+    assert!(
         session_params(&resumed, &BTreeMap::new(), |_| false)
             .unwrap()
-            .1,
-        None
+            .1
+            .is_some()
     );
 
     // Override needs the agent's own support.
@@ -521,6 +522,32 @@ async fn instructions_lead_the_first_prompt_when_the_agent_takes_no_system_promp
         !prompt_saw_instructions(&mut h, "h1").await,
         "only the first prompt carries them"
     );
+    h.runtime.shutdown().await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn instructions_wait_across_an_idle_close_and_reach_a_resumed_session() {
+    let mut h = harness();
+    let prompt = json!({
+        "mode": "append",
+        "content": [{ "type": "text", "text": "Use the lanes." }],
+    });
+    let mut request = start_request("h1", ProviderKind::Codex, launch("x1", &[]));
+    request.extras.system_prompt = Some(prompt.clone());
+    let started = h.runtime.start(request.clone()).await.unwrap();
+    // Closed while idle, before any prompt, then reattached by resume.
+    h.runtime.close(&SessionId::new("h1")).await.unwrap();
+    request.resume = Some(started.provider_session_id);
+    h.runtime.start(request).await.unwrap();
+    assert!(prompt_saw_instructions(&mut h, "h1").await);
+
+    // An agent session resumed from outside the host gets them too.
+    let mut outside = start_request("h2", ProviderKind::Codex, launch("x1", &[]));
+    outside.extras.system_prompt = Some(prompt);
+    outside.resume = Some("from-a-terminal".into());
+    h.runtime.start(outside).await.unwrap();
+    assert!(prompt_saw_instructions(&mut h, "h2").await);
     h.runtime.shutdown().await;
 }
 
