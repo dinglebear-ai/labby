@@ -384,6 +384,24 @@ fn worktree_identity_readers_collect_their_hermetic_suite() {
 }
 
 #[test]
+fn acp_client_dispositions_check_runs_when_its_inputs_change() {
+    for event in ["pull_request", "push"] {
+        for path in [
+            "crates/labby-agent-host/src/provider/conformance_tests.rs",
+            "scripts/ci/test_acp_client_conformance.py",
+            "tools/verification/conformance/acp/client-requirements.json",
+        ] {
+            let out = classify(event, &[path]);
+            assert_eq!(out["docs_check"], "true", "{event} {path}");
+        }
+    }
+    let workflow = include_str!("../../../.github/workflows/ci.yml");
+    assert!(
+        workflow.contains("run: python3 -m unittest scripts/ci/test_acp_client_conformance.py")
+    );
+}
+
+#[test]
 fn historical_doc_work_products_skip_docs_check() {
     for path in [
         "docs/archive/retired-labby/README.md",

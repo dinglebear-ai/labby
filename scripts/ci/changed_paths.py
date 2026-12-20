@@ -319,6 +319,10 @@ def classify(event: str, paths: list[str]) -> dict[str, bool]:
             "scripts/check-product-docs.py",
             "scripts/ci/changed_paths.py",
             "Justfile",
+            # The ACP client dispositions and their checker; the host tests
+            # they cite already route here as Rust library sources.
+            "scripts/ci/test_acp_client_conformance.py",
+            "tools/verification/conformance/acp/client-requirements.json",
         },
     )
     native_plugins = any_match(
