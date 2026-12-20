@@ -434,6 +434,7 @@ fn upstream_error(error: UpstreamEventError) -> ErrorData {
         UpstreamEventError::Transport => unavailable("upstream_unavailable"),
         UpstreamEventError::Cancelled => unavailable("cancelled"),
         UpstreamEventError::ListTooLarge => unavailable("list_too_large"),
+        UpstreamEventError::ResponseTooLarge => unavailable("response_too_large"),
     }
 }
 

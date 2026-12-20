@@ -218,11 +218,11 @@ pub(in crate::upstream::pool) async fn forward_to_legacy_session(
         })?;
     let response = tokio::select! {
         () = upstream_cancel.cancelled() => {
-            drop(handle.cancel(Some("the upstream cancelled its request".to_string())).await);
+            drop(tokio::time::timeout(crate::upstream::pool::relay_cancellation::CANCELLATION_DELIVERY_TIMEOUT, handle.cancel(Some("the upstream cancelled its request".to_string()))).await);
             return Err(McpError::internal_error(format!("`{method}` was cancelled by the upstream"), None));
         }
         () = tokio::time::sleep(timeout) => {
-            drop(handle.cancel(Some("request timed out".to_string())).await);
+            drop(tokio::time::timeout(crate::upstream::pool::relay_cancellation::CANCELLATION_DELIVERY_TIMEOUT, handle.cancel(Some("request timed out".to_string()))).await);
             return Err(McpError::internal_error(
                 format!("the client did not answer `{method}` within {} ms", timeout.as_millis()),
                 None,

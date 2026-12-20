@@ -25,7 +25,8 @@ use super::super::CapabilityCallError;
 use super::super::UpstreamPool;
 use super::super::capability_call::{
     bound_upstream_service_error, bounded_service_error_text, capability_error_with_passthrough,
-    service_error_affects_connection_health, upstream_error_passthrough,
+    service_error_affects_connection_health, timed_capability_call_with_timeout,
+    upstream_error_passthrough,
 };
 use super::super::helpers::{max_response_bytes, upstream_transport};
 use super::super::logging::{
@@ -267,127 +268,51 @@ impl UpstreamPool {
             )
             .await?;
         log_upstream_request_start(event);
-        // Extension calls share the upstream's bulkhead with tool calls, and
-        // hold the permit until the response (or cancellation) completes.
-        let permit_wait = tokio::time::timeout(
-            self.request_timeout,
-            self.acquire_upstream_call_permit(upstream_name),
-        );
-        let _permit = tokio::select! {
-            biased;
-            () = cancel.cancelled() => {
-                log_upstream_request_cancelled(event, started.elapsed().as_millis(), "cancelled");
-                return Some(Err(CapabilityCallError::Cancelled {
-                    message: downstream_cancelled("downstream request cancelled while queued"),
-                }));
-            }
-            outcome = permit_wait => match outcome {
-                Ok(Ok(permit)) => permit,
-                Ok(Err(message)) => {
-                    log_upstream_request_error(event, started.elapsed().as_millis(), "queue_saturated", None, None, None);
-                    return Some(Err(CapabilityCallError::QueueSaturated { message }));
-                }
-                Err(_) => {
-                    log_upstream_request_error(event, started.elapsed().as_millis(), "queue_saturated", None, None, None);
-                    return Some(Err(CapabilityCallError::QueueSaturated {
-                        message: format!(
-                            "upstream `{upstream_name}` concurrency queue timed out"
-                        ),
-                    }));
-                }
-            },
-        };
         let mut meta: RequestMetaObject = std::mem::take(request.get_meta_mut());
         // The shared connection mints its own progress token; a downstream one
         // cannot be routed back from here.
         meta.0.0.remove("progressToken");
         meta.set_client_capabilities(pooled_client_capabilities(capabilities));
         let options = PeerRequestOptions::no_options().with_meta(meta);
-        let sent = tokio::select! {
-            biased;
-            () = cancel.cancelled() => {
-                log_upstream_request_cancelled(event, started.elapsed().as_millis(), "cancelled");
-                return Some(Err(CapabilityCallError::Cancelled {
-                    message: downstream_cancelled("downstream request was already cancelled"),
-                }));
-            }
-            sent = peer.send_cancellable_request(ClientRequest::CustomRequest(request), options) => sent,
-        };
-        let handle = match sent {
-            Ok(handle) => handle,
-            Err(error) => {
-                let message = format!(
-                    "upstream `{method}` failed: {}",
-                    bounded_service_error_text(&error)
-                );
-                return Some(Err(failure(error, message)));
-            }
-        };
         // Dropping the wait (caller cancelled, deadline) tells the upstream
         // to stop, with the same bounded delivery as pooled tool calls.
-        let mut guard =
-            CancelUpstreamOnDrop::armed(handle.peer.clone(), upstream_name, handle.id.clone());
-        let response = tokio::select! {
-            biased;
-            () = cancel.cancelled() => {
-                log_upstream_request_cancelled(event, started.elapsed().as_millis(), "cancelled");
-                return Some(Err(CapabilityCallError::Cancelled {
-                    message: downstream_cancelled("downstream request cancelled"),
-                }));
-            }
-            response = tokio::time::timeout(self.request_timeout, handle.await_response()) => response,
-        };
-        if response.is_ok() {
+        let rpc = async {
+            let handle = peer
+                .send_cancellable_request(ClientRequest::CustomRequest(request), options)
+                .await?;
+            let mut guard =
+                CancelUpstreamOnDrop::armed(handle.peer.clone(), upstream_name, handle.id.clone());
+            let response = handle.await_response().await;
             guard.disarm();
-        }
-        let elapsed = started.elapsed().as_millis();
-        match response.map(|result| result.map(as_custom_result)) {
-            Err(_) => {
-                log_upstream_request_error(event, elapsed, "timeout", None, None, None);
-                Some(Err(CapabilityCallError::Timeout {
-                    message: format!(
-                        "upstream `{method}` timed out after {}ms",
-                        self.request_timeout.as_millis()
-                    ),
-                }))
-            }
-            Ok(Ok(Some(result))) => {
-                let size = custom_result_size(&result);
-                if let Some(error) = too_large(size) {
-                    log_upstream_request_error(
-                        event,
-                        elapsed,
-                        "response_too_large",
-                        None,
-                        Some(size),
-                        Some(max_response_bytes()),
-                    );
-                    return Some(Err(error));
-                }
-                log_upstream_request_finish(event, elapsed, Some(size));
-                Some(Ok(result))
-            }
-            Ok(Ok(None)) => Some(Err(CapabilityCallError::Protocol {
-                message: format!(
-                    "upstream `{upstream_name}` answered `{method}` with an unexpected result"
+            as_custom_result(response?).ok_or(ServiceError::UnexpectedResponse)
+        };
+        // Extension calls share the upstream's bulkhead, deadline, size cap,
+        // 429 hold and breaker rules with tool calls.
+        Some(
+            timed_capability_call_with_timeout(
+                self,
+                self.request_timeout,
+                upstream_name,
+                UpstreamCapability::Tools,
+                event,
+                started,
+                rpc,
+                custom_result_size,
+                None,
+                |error| {
+                    format!(
+                        "upstream `{method}` failed: {}",
+                        bounded_service_error_text(error)
+                    )
+                },
+                format!(
+                    "upstream `{method}` timed out after {}ms",
+                    self.request_timeout.as_millis()
                 ),
-            })),
-            Ok(Err(error)) => {
-                log_upstream_request_error(
-                    event,
-                    elapsed,
-                    "upstream_error",
-                    Some(&error),
-                    None,
-                    None,
-                );
-                let message = format!(
-                    "upstream `{method}` failed: {}",
-                    bounded_service_error_text(&error)
-                );
-                Some(Err(failure(error, message)))
-            }
-        }
+                Some(cancel),
+            )
+            .await,
+        )
     }
 }
 
@@ -398,5 +323,69 @@ fn as_custom_result(result: ServerResult) -> Option<CustomResult> {
     match result {
         ServerResult::CustomResult(result) => Some(result),
         other => serde_json::to_value(other).ok().map(CustomResult),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use rmcp::model::{CustomRequest, CustomResult, ErrorData};
+    use rmcp::service::RequestContext;
+    use rmcp::{RoleServer, ServerHandler};
+    use tokio_util::sync::CancellationToken;
+
+    use super::super::super::CapabilityCallError;
+    use super::super::super::testsupport::catalog_pool_with_server_and_timeout;
+
+    #[derive(Clone)]
+    struct SlowExtension;
+
+    impl ServerHandler for SlowExtension {
+        async fn on_custom_request(
+            &self,
+            _request: CustomRequest,
+            _context: RequestContext<RoleServer>,
+        ) -> Result<CustomResult, ErrorData> {
+            std::future::pending().await
+        }
+    }
+
+    /// Waiting for the bulkhead spends the same request timeout as the
+    /// response: a queued extension request never gets a second full timeout.
+    /// Real time: the capability-call budget is measured on `std` time.
+    #[tokio::test]
+    async fn a_queued_pooled_extension_request_has_one_deadline() {
+        let timeout = Duration::from_millis(400);
+        let pool = catalog_pool_with_server_and_timeout("ext", SlowExtension, Some(timeout)).await;
+        let mut held = Vec::new();
+        for _ in 0..pool.call_concurrency {
+            held.push(pool.acquire_upstream_call_permit("ext").await.unwrap());
+        }
+        let release = tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            drop(held);
+        });
+        let started = std::time::Instant::now();
+        let outcome = pool
+            .custom_request_pooled(
+                "ext",
+                CustomRequest::new("x.example/slow", None),
+                rmcp::model::ClientCapabilities::default(),
+                &CancellationToken::new(),
+            )
+            .await
+            .expect("connected");
+        assert!(
+            matches!(outcome, Err(CapabilityCallError::Timeout { .. })),
+            "{outcome:?}"
+        );
+        // Two budgets would end at about 700 ms.
+        assert!(
+            started.elapsed() < timeout + Duration::from_millis(200),
+            "{:?}",
+            started.elapsed()
+        );
+        release.await.unwrap();
     }
 }
