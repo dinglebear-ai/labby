@@ -1,7 +1,7 @@
 ---
 title: "Snippets Service"
 created: "2026-08-18"
-updated: "2026-12-19"
+updated: "2026-12-20"
 ---
 
 # Snippets Service
@@ -69,9 +69,10 @@ destructive actions: a create installs code that later runs by name, and with
 `force` it overwrites a user snippet. The generated catalog lists the scope
 each action requires.
 
-When Code Mode is enabled, the native `snippets` router is the Code Mode
-`labby::snippets` tool (it stays on `tools/list` for callers that cannot run
-`codemode`, and direct calls keep working). Use its `help` and `schema` actions
+Where Code Mode serves the `labby` namespace (see
+[Code Mode](../dev/CODE_MODE.md)), the native `snippets` router is the Code Mode
+`labby::snippets` tool; elsewhere the router stays on `tools/list`, and direct
+calls keep working everywhere. Use its `help` and `schema` actions
 to discover the shared operation catalog, then call the selected action with
 `action` and `params`. This exposes the CLI's snippet operations without a
 local shell or SSH connection. Calls preserve the original caller and route
