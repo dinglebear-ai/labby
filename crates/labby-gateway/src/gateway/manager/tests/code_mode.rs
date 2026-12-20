@@ -4547,3 +4547,81 @@ async fn admin_describe_and_lexical_search_do_not_contact_cold_tei() {
         "catalog reads must not warm TEI"
     );
 }
+
+#[tokio::test]
+#[allow(clippy::disallowed_methods)] // fixture constructs an rmcp Tool directly
+async fn native_services_stay_listed_when_every_upstream_is_down() {
+    use crate::gateway::code_mode::native::CodeModeNativeProvider;
+    use rmcp::model::{CallToolRequestParams, CallToolResponse, Tool, ToolAnnotations};
+    use std::future::Future;
+    use std::pin::Pin;
+
+    struct Native;
+    impl CodeModeNativeProvider for Native {
+        fn tools<'a>(
+            &'a self,
+            _: &'a str,
+        ) -> Pin<Box<dyn Future<Output = Result<Vec<Tool>, ToolError>> + Send + 'a>> {
+            Box::pin(async {
+                let schema =
+                    json!({"type": "object", "properties": {"action": {"type": "string"}}});
+                Ok(vec![
+                    Tool::new(
+                        "gateway",
+                        "Manage gateways",
+                        Arc::new(schema.as_object().unwrap().clone()),
+                    )
+                    .annotate(ToolAnnotations::new().read_only(false).destructive(false)),
+                ])
+            })
+        }
+        fn call<'a>(
+            &'a self,
+            _: &'a str,
+            _: CallToolRequestParams,
+            _: bool,
+        ) -> Pin<Box<dyn Future<Output = Result<CallToolResponse, ToolError>> + Send + 'a>>
+        {
+            Box::pin(async { unreachable!("discovery only") })
+        }
+    }
+
+    let (manager, _pool) =
+        code_mode_manager_with_upstreams(vec![fixture_http_upstream("alpha")]).await;
+    let manager = manager.with_code_mode_native_provider(Arc::new(Native));
+    let list = |scope: ToolScope| {
+        let manager = &manager;
+        async move {
+            CodeModeHost::list_tools(
+                manager,
+                &CodeModeCaller::TrustedLocal,
+                CodeModeSurface::Mcp,
+                &scope,
+                false,
+                false,
+            )
+            .await
+        }
+    };
+
+    let error = list(ToolScope::default())
+        .await
+        .expect_err("an upstream-only catalog still fails closed");
+    assert_eq!(error.kind(), "upstream_connect_error");
+
+    let render = list(ToolScope::default().with_request_native_context(Some("token")))
+        .await
+        .expect("Labby's own services survive an upstream outage");
+    assert!(
+        render
+            .entries
+            .iter()
+            .any(|entry| entry.id == "labby::gateway"),
+        "{:?}",
+        render
+            .entries
+            .iter()
+            .map(|entry| &entry.id)
+            .collect::<Vec<_>>()
+    );
+}

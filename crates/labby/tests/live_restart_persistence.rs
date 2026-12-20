@@ -490,13 +490,15 @@ async fn assert_context_tool_visible(
             .any(|tool| tool["name"] == "codemode"),
         "context journey must use default-enabled Code Mode"
     );
+    // Caller-bound Stash lives in Code Mode's `labby` namespace, and the
+    // journey below still calls it directly.
     assert!(
-        result["tools"]
+        !result["tools"]
             .as_array()
             .expect("MCP tools")
             .iter()
             .any(|tool| tool["name"] == "stash"),
-        "default Code Mode must expose caller-bound Stash before and after restart"
+        "default Code Mode moves caller-bound Stash into the labby namespace before and after restart"
     );
 }
 

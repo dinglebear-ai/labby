@@ -275,6 +275,11 @@ pub struct ToolScope {
     // None means the surface supplied no Skills binding; Some(None) explicitly disables it.
     #[serde(skip)]
     request_skill_context: Option<Option<String>>,
+    // Opaque host token for the request whose own authority dispatches the
+    // native `labby` namespace. Never serialized and never part of the
+    // fingerprint: it identifies a live request, not a scope.
+    #[serde(skip)]
+    request_native_context: Option<String>,
 }
 
 impl fmt::Debug for ToolScope {
@@ -324,6 +329,7 @@ impl ToolScope {
             access: CodeModeToolAccess::Full,
             resources_disabled: false,
             request_skill_context: None,
+            request_native_context: None,
         }
     }
 
@@ -338,6 +344,19 @@ impl ToolScope {
     #[must_use]
     pub fn request_skill_context(&self) -> Option<Option<&str>> {
         self.request_skill_context.as_ref().map(Option::as_deref)
+    }
+
+    /// Bind the host's request-local native-service context for this run.
+    #[must_use]
+    pub fn with_request_native_context(mut self, token: Option<&str>) -> Self {
+        self.request_native_context = token.map(str::to_owned);
+        self
+    }
+
+    /// The host's request-local native-service context, if one is bound.
+    #[must_use]
+    pub fn request_native_context(&self) -> Option<&str> {
+        self.request_native_context.as_deref()
     }
 
     /// Apply the route's upstream resource visibility to discovery and reads.

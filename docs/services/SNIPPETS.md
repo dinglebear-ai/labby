@@ -1,7 +1,7 @@
 ---
 title: "Snippets Service"
 created: "2026-08-18"
-updated: "2026-11-26"
+updated: "2026-12-19"
 ---
 
 # Snippets Service
@@ -69,11 +69,13 @@ destructive actions: a create installs code that later runs by name, and with
 `force` it overwrites a user snippet. The generated catalog lists the scope
 each action requires.
 
-The native MCP `snippets` router remains visible when Code Mode is enabled.
-Use its `help` and `schema` actions to discover the shared operation catalog,
-then call the selected action directly with `action` and `params`. This exposes
-the CLI's snippet operations without a local shell or SSH connection. Native
-calls preserve the original caller and route authority.
+When Code Mode is enabled, the native `snippets` router is the Code Mode
+`labby::snippets` tool (it stays on `tools/list` for callers that cannot run
+`codemode`, and direct calls keep working). Use its `help` and `schema` actions
+to discover the shared operation catalog, then call the selected action with
+`action` and `params`. This exposes the CLI's snippet operations without a
+local shell or SSH connection. Calls preserve the original caller and route
+authority on both paths.
 
 The binary includes the shipped snippets and their JSON fixtures. User snippets continue to load from the configured Labby home. Built-in snippets are read-only through the user-snippet mutation surface. Explicit shadowing is required before a created or promoted user snippet may replace a built-in name: `snippets.create` and `snippets.promote` refuse a built-in name with `confirmation_required` unless `shadow_builtin: true` is passed (`labby snippet add --shadow-builtin` on the CLI).
 
