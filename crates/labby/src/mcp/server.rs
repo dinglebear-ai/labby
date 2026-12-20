@@ -645,8 +645,8 @@ pub(crate) fn withhold_legacy_unusable_capabilities(
     if let Some(prompts) = info.capabilities.prompts.as_mut() {
         prompts.list_changed = None;
     }
-    // `notifications/events/list_changed` arrives only on `subscriptions/listen`,
-    // which rmcp refuses from legacy sessions.
+    // `notifications/events/list_changed` is pushed like the other change
+    // notices, and a stateless legacy HTTP session has no channel to carry it.
     #[cfg(feature = "gateway")]
     if let Some(events) = info
         .capabilities

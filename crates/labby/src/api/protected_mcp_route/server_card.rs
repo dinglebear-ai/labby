@@ -193,6 +193,11 @@ async fn upstream_card(state: &AppState, route: &ProtectedMcpRouteConfig) -> Opt
     if let Some(cached) = cached_upstream_card(&key) {
         return cached;
     }
+    // Edited routes leave their old keys behind: drop locks nobody holds,
+    // as the CIMD fetch locks do.
+    if UPSTREAM_CARD_FETCHES.len() >= UPSTREAM_CARD_CACHE_MAX_ENTRIES {
+        UPSTREAM_CARD_FETCHES.retain(|_, lock| Arc::strong_count(lock) > 1);
+    }
     let fetch = Arc::clone(
         UPSTREAM_CARD_FETCHES
             .entry(key.clone())
@@ -213,6 +218,9 @@ async fn upstream_card(state: &AppState, route: &ProtectedMcpRouteConfig) -> Opt
 /// follow a backend redirect to another destination. The shared protected
 /// MCP client follows redirects for proxied MCP traffic.
 static CARD_HTTP_CLIENT: LazyLock<reqwest::Client> = LazyLock::new(|| {
+    // See api/state.rs::build_protected_mcp_http_client for why this call is
+    // needed under "rustls-no-provider" -- idempotent, safe to ignore Err.
+    drop(rustls::crypto::ring::default_provider().install_default());
     reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .build()
@@ -282,6 +290,14 @@ async fn fetch_upstream_card(
         }
     };
     let status = response.status();
+    if status.is_redirection() {
+        tracing::warn!(
+            route,
+            status = status.as_u16(),
+            "protected MCP route server card redirect not followed"
+        );
+        return None;
+    }
     if !status.is_success() {
         tracing::info!(
             route,

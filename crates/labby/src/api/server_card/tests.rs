@@ -412,17 +412,61 @@ mod protected_routes {
             .mount(&internal)
             .await;
         let app = app_with_routes(vec![route(
-            "telemetry",
+            "telemetry-redirect",
             "mcp.example.com",
-            "/telemetry",
+            "/telemetry-redirect",
             &format!("{}/mcp", backend.uri()),
         )])
         .await;
         // An unauthenticated card request must not make Labby fetch, or
         // republish, whatever the backend redirects it to.
-        let (status, _, _) = send(&app, get("/telemetry/server-card", "mcp.example.com")).await;
+        let (status, _, _) = send(
+            &app,
+            get("/telemetry-redirect/server-card", "mcp.example.com"),
+        )
+        .await;
         assert_eq!(status, StatusCode::NOT_FOUND);
+        assert_eq!(backend.received_requests().await.unwrap().len(), 1);
         assert!(internal.received_requests().await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn concurrent_card_requests_share_one_failed_backend_fetch() {
+        let backend = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/mcp/server-card"))
+            .respond_with(
+                ResponseTemplate::new(500).set_delay(std::time::Duration::from_millis(300)),
+            )
+            .mount(&backend)
+            .await;
+        let app = app_with_routes(vec![route(
+            "telemetry-failing",
+            "mcp.example.com",
+            "/telemetry-failing",
+            &format!("{}/mcp", backend.uri()),
+        )])
+        .await;
+        // A failing backend is no reason for every waiting caller to retry it.
+        let requests = (0..20).map(|_| {
+            let app = app.clone();
+            async move {
+                send(
+                    &app,
+                    get("/telemetry-failing/server-card", "mcp.example.com"),
+                )
+                .await
+                .0
+            }
+        });
+        let statuses = futures::future::join_all(requests).await;
+        assert!(
+            statuses
+                .iter()
+                .all(|status| *status == StatusCode::NOT_FOUND),
+            "{statuses:?}"
+        );
+        assert_eq!(backend.received_requests().await.unwrap().len(), 1);
     }
 
     #[tokio::test]
@@ -438,9 +482,9 @@ mod protected_routes {
             .mount(&backend)
             .await;
         let app = app_with_routes(vec![route(
-            "telemetry",
+            "telemetry-together",
             "mcp.example.com",
-            "/telemetry",
+            "/telemetry-together",
             &format!("{}/mcp", backend.uri()),
         )])
         .await;
@@ -449,9 +493,12 @@ mod protected_routes {
         let requests = (0..20).map(|_| {
             let app = app.clone();
             async move {
-                send(&app, get("/telemetry/server-card", "mcp.example.com"))
-                    .await
-                    .0
+                send(
+                    &app,
+                    get("/telemetry-together/server-card", "mcp.example.com"),
+                )
+                .await
+                .0
             }
         });
         let statuses = futures::future::join_all(requests).await;
