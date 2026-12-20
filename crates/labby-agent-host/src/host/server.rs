@@ -1035,17 +1035,15 @@ async fn run_session<S, P, A, M>(
                 if attached {
                     inner.dispatcher.lock().stopped();
                 }
-                // A later session with this id must not inherit the disposed
-                // session's files, so its own folder goes before the id is free.
-                if let Some(root) = inner.workspaces.get()
-                    && let Err(error) = remove_session_workspace(root, &session).await
+                // The session's own folder goes with it. A new session with
+                // this id also discards any folder left behind (see
+                // `session_workspace`), so a failure here inherits nothing.
+                if let Some(folder) = inner
+                    .workspaces
+                    .get()
+                    .and_then(|root| workspace_of(root, &session))
                 {
-                    tracing::warn!(
-                        surface = "agent_host",
-                        kind = ?error.kind(),
-                        "could not remove a disposed session's folder; its id stays taken"
-                    );
-                    continue;
+                    discard_workspace(&folder).await;
                 }
                 // Keep the tombstone until the row is really gone, so restore
                 // never brings back a session whose disposal was answered.
@@ -1233,6 +1231,7 @@ where
         account,
         resume,
         extras,
+        created_at.is_none(),
     )
     .await;
     let (account_id, started) = match outcome {
@@ -1314,6 +1313,7 @@ async fn launch<S, P, A, M>(
     account: Option<AccountId>,
     resume: Option<String>,
     extras: SessionExtras,
+    fresh: bool,
 ) -> Result<(AccountId, crate::StartedSession), String>
 where
     S: SessionStore + 'static,
@@ -1328,7 +1328,7 @@ where
                 .workspaces
                 .get()
                 .ok_or("a working directory is required")?;
-            let cwd = session_workspace(root, id).await?;
+            let cwd = session_workspace(root, id, fresh).await?;
             crate::map::pass_through(
                 &inner.dispatcher,
                 id,
@@ -1375,37 +1375,56 @@ where
     Ok((account_id, started))
 }
 
-/// Whether a session id names a folder: letters, digits, `.`, `_`, `-`, not
-/// starting with `.`, so it cannot reach outside the workspaces.
-fn plain_id(name: &str) -> bool {
-    !name.is_empty()
-        && name.len() <= 128
-        && !name.starts_with('.')
-        && name
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+/// The folder a session with no working directory runs in: `root/` and the
+/// id's bytes in lowercase hex, so ids that differ only in case stay apart on
+/// a case-insensitive filesystem and no id can reach outside `root`. `None`
+/// for an id too long to name a folder.
+fn workspace_of(root: &Path, id: &SessionId) -> Option<PathBuf> {
+    use std::fmt::Write as _;
+    let bytes = id.as_str().as_bytes();
+    if bytes.is_empty() || bytes.len() > 120 {
+        return None;
+    }
+    let mut name = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        let _ = write!(name, "{byte:02x}");
+    }
+    Some(root.join(name))
 }
 
-/// Remove a disposed session's own folder, if it had one.
-async fn remove_session_workspace(root: &Path, id: &SessionId) -> std::io::Result<()> {
-    if !plain_id(id.as_str()) {
-        return Ok(());
+/// Move a session's folder aside, then delete it. The move is what keeps a
+/// later session with the same id from inheriting its files; a deletion that
+/// fails only leaves a hidden `.discarded-*` folder behind.
+async fn discard_workspace(folder: &Path) {
+    let Some(root) = folder.parent() else {
+        return;
+    };
+    let aside = root.join(format!(".discarded-{}", uuid::Uuid::new_v4()));
+    match tokio::fs::rename(folder, &aside).await {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return,
+        Err(error) => {
+            tracing::warn!(surface = "agent_host", kind = ?error.kind(), "could not move a session's folder aside");
+            return;
+        }
     }
-    match tokio::fs::remove_dir_all(root.join(id.as_str())).await {
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        other => other,
+    if let Err(error) = tokio::fs::remove_dir_all(&aside).await {
+        tracing::warn!(surface = "agent_host", kind = ?error.kind(), "could not delete a discarded session folder");
     }
 }
 
-/// The folder a session with no working directory runs in: `root/<id>`,
-/// private, the same for every start of the session; removed when the
-/// session is disposed. Only a [`plain_id`] names a folder.
-async fn session_workspace(root: &Path, id: &SessionId) -> Result<PathBuf, String> {
-    let name = id.as_str();
-    if !plain_id(name) {
-        return Err("a working directory is required for this session id".to_owned());
+/// The folder a session with no working directory runs in ([`workspace_of`]),
+/// private and the same on every start. A `fresh` session, one with no index
+/// row yet, first discards any folder an earlier session with its id left.
+async fn session_workspace(root: &Path, id: &SessionId, fresh: bool) -> Result<PathBuf, String> {
+    let folder = workspace_of(root, id)
+        .ok_or("a working directory is required for a session id this long")?;
+    if fresh {
+        discard_workspace(&folder).await;
+        if tokio::fs::symlink_metadata(&folder).await.is_ok() {
+            return Err("could not clear an earlier session's folder for this id".to_owned());
+        }
     }
-    let folder = root.join(name);
     let made = folder.clone();
     tokio::task::spawn_blocking(move || {
         let mut builder = std::fs::DirBuilder::new();

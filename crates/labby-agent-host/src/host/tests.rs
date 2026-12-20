@@ -814,7 +814,8 @@ async fn a_session_with_no_working_directory_runs_in_its_own_folder() {
             json!({"channel": "ahp-session:/s1", "provider": "claude"}),
         )
         .await;
-    let folder = root.path().join("s1");
+    // "s1" in hex.
+    let folder = root.path().join("7331");
     assert_eq!(
         first_start(&provider).await,
         vec![format!("start s1 {} None default", folder.display())]
@@ -847,7 +848,7 @@ async fn disposing_a_session_removes_its_own_folder() {
         )
         .await;
     first_start(&provider).await;
-    let folder = root.path().join("s1");
+    let folder = root.path().join("7331");
     std::fs::write(folder.join("notes.txt"), "alice's").unwrap();
     let disposed = alice
         .call("disposeSession", json!({"channel": "ahp-session:/s1"}))
@@ -878,24 +879,68 @@ async fn a_session_with_no_working_directory_is_refused_without_workspaces() {
     assert!(provider.calls().is_empty(), "{:?}", provider.calls());
 }
 
-/// A session id that is not a plain folder name never names a folder, so it
-/// cannot reach outside the workspaces.
+/// The folder name is the id in hex, so `..` stays inside the workspaces and
+/// ids that differ only in case get their own folders on a case-insensitive
+/// filesystem.
 #[tokio::test]
-async fn an_id_that_is_not_a_plain_name_gets_no_folder() {
+async fn session_folders_are_named_by_the_id_in_hex() {
     let root = tempfile::tempdir().unwrap();
     let (host, _, provider, _) = host(Limits::default());
     host.set_session_workspaces(root.path().join("ws"));
     let mut alice = Client::new(&host, "alice");
     alice.initialize("c1").await;
+    for channel in ["ahp-session:/..", "ahp-session:/Ab", "ahp-session:/ab"] {
+        alice.call("subscribe", json!({"channel": channel})).await;
+        alice
+            .call(
+                "createSession",
+                json!({"channel": channel, "provider": "claude"}),
+            )
+            .await;
+    }
+    for _ in 0..100 {
+        if provider.calls().len() >= 3 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let ws = root.path().join("ws");
+    let mut calls = provider.calls();
+    calls.sort();
+    assert_eq!(
+        calls,
+        vec![
+            format!("start .. {} None default", ws.join("2e2e").display()),
+            format!("start Ab {} None default", ws.join("4162").display()),
+            format!("start ab {} None default", ws.join("6162").display()),
+        ]
+    );
+}
+
+/// A new session never inherits files an earlier session with its id left,
+/// for example when removing them on disposal failed.
+#[tokio::test]
+async fn a_new_session_discards_a_folder_left_behind() {
+    let root = tempfile::tempdir().unwrap();
+    let left = root.path().join("7331");
+    std::fs::create_dir_all(&left).unwrap();
+    std::fs::write(left.join("notes.txt"), "someone else's").unwrap();
+    let (host, _, provider, _) = host(Limits::default());
+    host.set_session_workspaces(root.path().to_path_buf());
+    let mut alice = Client::new(&host, "alice");
+    alice.initialize("c1").await;
+    alice
+        .call("subscribe", json!({"channel": "ahp-session:/s1"}))
+        .await;
     alice
         .call(
             "createSession",
-            json!({"channel": "ahp-session:/..", "provider": "claude"}),
+            json!({"channel": "ahp-session:/s1", "provider": "claude"}),
         )
         .await;
-    tokio::time::sleep(Duration::from_millis(100)).await;
-    assert!(provider.calls().is_empty(), "{:?}", provider.calls());
-    assert!(!root.path().join("ws").exists());
+    first_start(&provider).await;
+    assert!(left.is_dir());
+    assert!(!left.join("notes.txt").exists());
 }
 
 #[tokio::test]
