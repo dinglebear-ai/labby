@@ -151,17 +151,19 @@ impl FilesCall<'_> {
             ));
             return;
         };
-        let targets: Vec<serde_json::Map<String, Value>> = downloads
+        let mut targets: Vec<serde_json::Map<String, Value>> = downloads
             .as_array()
             .map(|targets| {
                 targets
                     .iter()
                     .filter_map(Value::as_object)
-                    .take(MAX_DOWNLOADS)
                     .cloned()
                     .collect()
             })
             .unwrap_or_default();
+        // Past the per-result cap, files are reported as not saved, never
+        // dropped silently.
+        let omitted = targets.split_off(targets.len().min(MAX_DOWNLOADS));
         let (mcp_url, has_address) = self.mcp_url();
         let target_refs: Vec<&serde_json::Map<String, Value>> = targets.iter().collect();
         let credential = self.credential_for(&target_refs).await;
@@ -181,6 +183,13 @@ impl FilesCall<'_> {
                     )));
                 }
             }
+        }
+        for target in &omitted {
+            let name = target.get("name").and_then(Value::as_str);
+            failed.push(json!({
+                "name": name,
+                "reason": "the tool returned more files than Labby saves from one result",
+            }));
         }
         // Both lists reach the run beside the unwrapped value, so a failed
         // download is never lost when the tool also returned structured
@@ -382,6 +391,46 @@ mod tests {
             .await
             .unwrap_err();
         assert_eq!(error, "the target did not accept the transfer");
+    }
+
+    #[tokio::test]
+    async fn files_past_the_per_result_cap_are_reported_not_dropped() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .respond_with(ResponseTemplate::new(200).set_body_bytes(b"x".to_vec()))
+            .mount(&server)
+            .await;
+        let store = tempfile::tempdir().unwrap();
+        let artifacts = artifacts(&store);
+        let files = CodeModeFiles {
+            uploads: Vec::new(),
+            artifacts: Some(artifacts.clone()),
+        };
+        let config = config(&server);
+        let call = FilesCall {
+            files: &files,
+            config: &config,
+            oauth_subject: None,
+            oauth_cache: None,
+        };
+        let downloads: Vec<Value> = (0..MAX_DOWNLOADS + 2)
+            .map(|i| {
+                json!({"path": format!("/out/{i}"), "credentials": "omit",
+                    "name": format!("f{i}.txt"), "mimeType": "text/plain", "size": 1})
+            })
+            .collect();
+        let mut result = CallToolResult::success(vec![ContentBlock::text("done")]);
+        result.meta = Some(rmcp::model::MetaObject(serde_json::Map::from_iter([(
+            FILES.to_owned(),
+            json!({ "downloads": downloads }),
+        )])));
+        call.save_downloads(&mut result).await;
+        let meta = serde_json::to_value(result.meta.as_ref().unwrap()).unwrap();
+        assert_eq!(
+            meta[FILES]["saved"].as_array().unwrap().len(),
+            MAX_DOWNLOADS
+        );
+        assert_eq!(meta[FILES]["failed"].as_array().unwrap().len(), 2);
     }
 
     #[tokio::test]

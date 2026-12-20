@@ -174,8 +174,16 @@ impl RunArtifacts {
         use base64::Engine as _;
         let base = safe_base_name(name);
         let path = format!("files/{}-{base}", ulid::Ulid::new());
-        let content_type =
-            crate::artifacts::is_valid_content_type(mime_type).then(|| mime_type.to_owned());
+        // Artifacts store a bare `type/subtype`; keep a parameterized type's
+        // essence (`text/plain; charset=utf-8` is `text/plain`) rather than
+        // losing it, so the file still matches a later `accept`.
+        let essence = mime_type
+            .split(';')
+            .next()
+            .unwrap_or_default()
+            .trim()
+            .to_ascii_lowercase();
+        let content_type = crate::artifacts::is_valid_content_type(&essence).then_some(essence);
         let mut receipt = write_code_mode_artifact(
             &self.root,
             &CodeModeArtifactWrite {
@@ -234,6 +242,23 @@ fn unavailable() -> ToolError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn a_parameterized_media_type_is_saved_as_its_essence() {
+        let store = tempfile::tempdir().unwrap();
+        let artifacts = RunArtifacts::new(
+            store.path().join("01ARZ3NDEKTSV4RRFFQ69G5FAV"),
+            CodeModeCaller::TrustedLocal,
+            ToolScope::default(),
+        );
+        let saved = artifacts
+            .save(Some("a.txt"), "Text/Plain; charset=utf-8", b"hi")
+            .await
+            .expect("saved");
+        assert_eq!(saved.mime_type, "text/plain");
+        let opened = artifacts.open(&saved.artifact_id.unwrap()).await.unwrap();
+        assert_eq!(opened.content_type, "text/plain");
+    }
 
     #[test]
     fn file_descriptors_follow_local_references() {

@@ -92,7 +92,9 @@ async fn request_timeout(
     request: Request<Body>,
     next: Next,
 ) -> axum::response::Response {
-    let path = request.uri().path().to_string();
+    // Relay tickets in the path are bearer-like; never log one.
+    let path =
+        crate::api::route_observability::loggable_request_path(request.uri().path()).into_owned();
     let timeout = http_request_timeout(&state.config);
     match tokio::time::timeout(timeout, next.run(request)).await {
         Ok(response) => response,
