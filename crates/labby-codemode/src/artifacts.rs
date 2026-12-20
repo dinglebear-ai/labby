@@ -40,6 +40,36 @@ pub(crate) struct CodeModeArtifactWrite {
     pub content: String,
     #[serde(default)]
     pub content_type: Option<String>,
+    /// `base64` for binary content; absent for UTF-8 text.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub encoding: Option<String>,
+}
+
+impl CodeModeArtifactWrite {
+    /// The bytes to store: the text itself, or the decoded base64.
+    fn bytes(&self) -> Result<std::borrow::Cow<'_, [u8]>, ToolError> {
+        match self.encoding.as_deref() {
+            None | Some("utf8") => Ok(std::borrow::Cow::Borrowed(self.content.as_bytes())),
+            Some("base64") => {
+                use base64::Engine as _;
+                base64::engine::general_purpose::STANDARD
+                    .decode(self.content.as_bytes())
+                    .or_else(|_| {
+                        base64::engine::general_purpose::URL_SAFE_NO_PAD
+                            .decode(self.content.trim_end_matches('=').as_bytes())
+                    })
+                    .map(std::borrow::Cow::Owned)
+                    .map_err(|_| ToolError::InvalidParam {
+                        message: "artifact content is not valid base64".into(),
+                        param: "content".into(),
+                    })
+            }
+            Some(_) => Err(ToolError::InvalidParam {
+                message: "artifact encoding must be \"utf8\" or \"base64\"".into(),
+                param: "encoding".into(),
+            }),
+        }
+    }
 }
 
 /// Receipt for one successfully persisted artifact. `bytes`/`sha256`/
@@ -308,7 +338,8 @@ pub(crate) async fn write_code_mode_artifact(
 ) -> Result<CodeModeArtifactReceipt, ToolError> {
     let rel_path = normalize_artifact_path(&request.path)?;
     let content_type = normalize_content_type(request.content_type.as_deref())?;
-    let bytes = request.content.as_bytes();
+    let bytes = request.bytes()?;
+    let bytes: &[u8] = &bytes;
     if bytes.len() > max_bytes {
         return Err(ToolError::InvalidParam {
             message: format!(
@@ -368,6 +399,11 @@ pub(crate) async fn write_code_mode_artifact(
         bytes: bytes.len(),
         sha256: hex::encode(sha256),
     })
+}
+
+/// Whether `value` is a content type an artifact receipt accepts as is.
+pub(crate) fn is_valid_content_type(value: &str) -> bool {
+    normalize_content_type(Some(value)).is_ok_and(|normalized| normalized == value)
 }
 
 /// Normalize and validate the artifact receipt `content_type`.

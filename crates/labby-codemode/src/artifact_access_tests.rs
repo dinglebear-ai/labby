@@ -23,6 +23,7 @@ async fn fixture(store: &Path, sub: &str) -> CodeModeArtifactReceipt {
             path: "report.json".into(),
             content: "{\"count\":3}".into(),
             content_type: Some("application/json".into()),
+            encoding: None,
         },
         1024,
         &retention_owner(&caller(sub), &ToolScope::default(), &root),
@@ -209,6 +210,7 @@ async fn artifact_access_chunks_preserve_utf8_and_reject_reserved_paths() {
             path: "unicode.txt".into(),
             content: "aéz".into(),
             content_type: None,
+            encoding: None,
         },
         1024,
         "fixture-owner",
@@ -259,6 +261,7 @@ async fn artifact_access_chunks_preserve_utf8_and_reject_reserved_paths() {
                 path: format!("{METADATA_DIR}/forged.json"),
                 content: "fake".into(),
                 content_type: None,
+                encoding: None,
             },
             1024,
             "fixture-owner"

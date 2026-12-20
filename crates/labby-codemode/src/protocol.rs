@@ -117,6 +117,10 @@ pub(crate) enum CodeModeRunnerOutput {
         content: String,
         #[serde(default)]
         content_type: Option<String>,
+        /// `base64` when `content` is base64 for binary bytes. Absent means
+        /// the content is the artifact's UTF-8 text.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        encoding: Option<String>,
     },
     SnippetResolve {
         seq: u64,

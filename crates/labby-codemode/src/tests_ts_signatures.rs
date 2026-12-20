@@ -375,3 +375,35 @@ fn legitimate_nested_schema_renders_fully_under_budget() {
         "shared refs must still expand at every occurrence: {rendered}"
     );
 }
+
+#[test]
+fn files_extension_arguments_render_as_artifact_handles() {
+    let schema = json!({
+        "type": "object",
+        "properties": {
+            "folderId": { "type": "string" },
+            "file": {
+                "type": "object",
+                "x-mcp-file": { "accept": ["text/plain"], "maxSize": 1024 },
+                "properties": {
+                    "id": { "type": "string" },
+                    "mimeType": { "type": "string" },
+                    "size": { "type": "integer" }
+                },
+                "required": ["id", "mimeType", "size"]
+            },
+            "attachments": {
+                "type": "array",
+                "items": { "type": "object", "x-mcp-file": {} }
+            }
+        },
+        "required": ["folderId", "file"]
+    });
+    let ts = super::ts_signatures::json_schema_to_type(Some(&schema));
+    assert!(ts.contains("file: { artifact: string } | string;"), "{ts}");
+    assert!(
+        ts.contains("attachments?: Array<{ artifact: string } | string>;"),
+        "{ts}"
+    );
+    assert!(!ts.contains("mimeType"), "{ts}");
+}

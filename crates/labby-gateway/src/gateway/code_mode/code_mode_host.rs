@@ -544,6 +544,14 @@ impl CodeModeHost for GatewayManager {
             }
             .into());
         }
+        // Files extension: artifact handles become FileInputs, which the
+        // host uploads itself when the upstream asks for them.
+        let (params, files) = super::files::prepare_file_arguments(
+            params,
+            upstream_tool.tool.input_schema.as_ref(),
+            ctx.artifacts.as_ref(),
+        )
+        .await?;
         validate_code_mode_params_against_schema(&params, upstream_tool.input_schema.as_deref())?;
         let tool_ui = extract_tool_ui_link(&upstream_tool);
         let checked_contract_hash =
@@ -586,6 +594,7 @@ impl CodeModeHost for GatewayManager {
                 ctx.trace_context.as_deref(),
                 correlation.as_ref(),
                 input_handle,
+                files.as_ref(),
             )
             .await?
             .outcome;
@@ -1686,6 +1695,7 @@ impl GatewayManager {
             None,
             None,
             None,
+            None,
         )
         .await
     }
@@ -1707,6 +1717,7 @@ impl GatewayManager {
         trace_context: Option<&TraceContext>,
         correlation: Option<&LabbyTraceCorrelation>,
         input: Option<(&labby_codemode::RunInput, &str)>,
+        files: Option<&super::files::CodeModeFiles>,
     ) -> Result<CheckedToolCallOutcome, ToolError> {
         self.execute_upstream_tool_checked_inner(
             upstream,
@@ -1723,6 +1734,7 @@ impl GatewayManager {
             trace_context,
             correlation,
             input,
+            files,
         )
         .await
         .map_err(|error| CodeModeCallError::into_contract_tool_error(*error))
@@ -1744,6 +1756,7 @@ impl GatewayManager {
         trace_context: Option<&TraceContext>,
         correlation: Option<&LabbyTraceCorrelation>,
         input: Option<(&labby_codemode::RunInput, &str)>,
+        files: Option<&super::files::CodeModeFiles>,
     ) -> Result<CheckedToolCallOutcome, Box<CodeModeCallError>> {
         let id = format!("{upstream}::{tool}");
         let arguments =
@@ -1890,6 +1903,7 @@ impl GatewayManager {
                 })
             },
             input,
+            files,
         );
         let checked =
             instrument_outbound_future(checked_call, outbound_trace.as_ref(), correlation)
@@ -2242,7 +2256,26 @@ fn ui_resource_uri(ui_meta: &Value) -> Option<&str> {
 /// truthiness. A structured value is never stringified. Divergences from
 /// Cloudflare's `unwrapMcpResult`: no legacy `toolResult` field (rmcp has
 /// none), and empty content yields `Null` rather than the raw result.
-fn unwrap_code_mode_upstream_result(result: CallToolResult) -> Value {
+fn unwrap_code_mode_upstream_result(mut result: CallToolResult) -> Value {
+    // Files a tool returned, saved as artifacts, come back beside the value.
+    // Only the host puts `_meta[files]` on a Code Mode result (the upstream's
+    // own entry is removed before this point), so it is never a spoof.
+    let saved = result
+        .meta
+        .as_mut()
+        .and_then(|meta| {
+            meta.0
+                .remove(crate::upstream::pool::extensions::FILES_EXTENSION_ID)
+        })
+        .and_then(|mut files| files.get_mut("saved").map(Value::take));
+    let value = unwrap_code_mode_upstream_value(result);
+    match saved {
+        Some(files) => serde_json::json!({ "result": value, "files": files }),
+        None => value,
+    }
+}
+
+fn unwrap_code_mode_upstream_value(result: CallToolResult) -> Value {
     if let Some(value) = result.structured_content {
         return value;
     }
@@ -3272,6 +3305,7 @@ mod tests {
             trace_context: None,
             step_ordinal: Some(0),
             input: None,
+            artifacts: None,
         };
         mgr.record_step(ctx, "fetch", &serde_json::json!({"id": 7}))
             .await
@@ -3311,6 +3345,7 @@ mod tests {
             trace_context: None,
             step_ordinal: Some(0),
             input: None,
+            artifacts: None,
         };
         mgr.record_step(ctx, "x", &serde_json::json!(1))
             .await
@@ -3328,6 +3363,7 @@ mod tests {
             trace_context: None,
             step_ordinal: Some(0),
             input: None,
+            artifacts: None,
         };
         mgr.record_step(
             ctx,
@@ -3370,6 +3406,7 @@ mod tests {
             trace_context: None,
             step_ordinal: Some(0),
             input: None,
+            artifacts: None,
         };
         mgr.record_step(ctx, &huge, &serde_json::json!(1))
             .await
@@ -3400,6 +3437,7 @@ mod tests {
             trace_context: None,
             step_ordinal: Some(0),
             input: None,
+            artifacts: None,
         };
         mgr.record_step(ctx, "s", &serde_json::json!(1))
             .await
@@ -3419,6 +3457,7 @@ mod tests {
             trace_context: None,
             step_ordinal: Some(0),
             input: None,
+            artifacts: None,
         };
         mgr.record_step(ctx, "s", &serde_json::json!(1))
             .await
@@ -3439,6 +3478,7 @@ mod tests {
                 trace_context: None,
                 step_ordinal: Some(0),
                 input: None,
+                artifacts: None,
             },
             "first",
             &serde_json::json!({"value": 1}),
@@ -3714,6 +3754,21 @@ mod tests {
             unwrap_code_mode_upstream_result(split_mid_token),
             Value::String("{\"pa\nge\": 1}".to_string()),
             "the newline join lands inside the token, so the parse fails and the joined string is returned"
+        );
+    }
+
+    /// Files a tool returned, saved by the host as artifacts, come back
+    /// beside the unwrapped value, and leave the result's `_meta`.
+    #[test]
+    fn unwrap_puts_saved_files_beside_the_value() {
+        let mut result = CallToolResult::success(vec![ContentBlock::text("done")]);
+        result.meta = Some(MetaObject(Map::from_iter([(
+            crate::upstream::pool::extensions::FILES_EXTENSION_ID.to_string(),
+            serde_json::json!({"saved": [{"artifactId": "A:B", "name": "x.bin"}]}),
+        )])));
+        assert_eq!(
+            unwrap_code_mode_upstream_result(result),
+            serde_json::json!({"result": "done", "files": [{"artifactId": "A:B", "name": "x.bin"}]})
         );
     }
 

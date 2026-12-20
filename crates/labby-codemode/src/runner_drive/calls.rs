@@ -86,6 +86,11 @@ pub(super) fn enqueue_tool_call<'a, H: CodeModeHost>(
             trace_context,
             step_ordinal: None,
             input,
+            artifacts: Some(crate::file_handles::RunArtifacts::new(
+                artifact_root.clone(),
+                caller.clone(),
+                capability_filter.clone(),
+            )),
         };
         let result = broker
             .call_tool_id_on_clock(
@@ -192,6 +197,7 @@ pub(super) fn enqueue_local_provider_call<'a, H: CodeModeHost>(
                 trace_context,
                 step_ordinal: None,
                 input: None,
+                artifacts: None,
             };
             // Reserved decision hook runs BEFORE dispatch. The default
             // `decide_local` returns Execute; the current host does not override it.

@@ -75,6 +75,7 @@ fn artifact_write_protocol_round_trips() {
         path: "axon/brief.md".to_string(),
         content: "# Brief".to_string(),
         content_type: Some("text/markdown".to_string()),
+        encoding: None,
     };
 
     let encoded = serde_json::to_string(&output).expect("serialize protocol");

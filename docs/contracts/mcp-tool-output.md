@@ -267,6 +267,12 @@ and `callTool` retain the following precedence.
   presence, not truthiness).
 - The unwrap MUST NOT stringify a structured value.
 - Rule 2 joins **all** text blocks before a **single** parse attempt.
+- Saved files (MCP files extension). When the host fetched files the tool returned and saved
+  them as artifacts, the convenience value is `{ result, files }`: `result` is the value the
+  rules above give, and `files` lists the saved artifacts (`artifactId`, `name`, `mimeType`,
+  `size`, hex `sha256`). The upstream's own `_meta["io.modelcontextprotocol/files"]` is removed
+  before the unwrap, so download targets never reach sandbox code and an upstream cannot forge
+  the `files` list.
 - Rule 4 exposes the upstream's `_meta` to sandbox code. No Labby-internal field was found to
   leak (the only Labby `_meta` write, `LABBY_ERROR_META_KEY`, fires solely on `isError` results,
   which never reach the unwrap), but the exposure is upstream-controlled and open-ended.

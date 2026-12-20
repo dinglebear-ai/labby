@@ -1287,6 +1287,45 @@ pub struct McpPreferences {
     /// Overridden by `LABBY_MCP_CATALOG_NOTIFICATION_TIMEOUT_MS`.
     #[serde(default)]
     pub catalog_notification_timeout_ms: Option<u64>,
+    /// MCP files extension (`io.modelcontextprotocol/files`) relay settings.
+    #[serde(default)]
+    pub files: Option<McpFilesPreferences>,
+}
+
+/// When Labby carries file bytes for its callers instead of handing them an
+/// upstream's own target. See `docs/surfaces/MCP.md#files-extension`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FilesRelayMode {
+    /// Never relay. Targets a caller cannot use on its own (`path` targets
+    /// and `credentials: "include"`) are refused, and the tool does not run.
+    Off,
+    /// Relay only the targets a caller cannot use on its own; presigned
+    /// `url` targets pass through unchanged.
+    #[default]
+    PathIncludeOnly,
+    /// Relay every target, so callers only ever reach Labby.
+    All,
+}
+
+/// `[mcp.files]`: relay mode and size limits for the MCP files extension.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct McpFilesPreferences {
+    /// `off`, `path_include_only` (default) or `all`.
+    #[serde(default)]
+    pub relay: Option<FilesRelayMode>,
+    /// Largest file Labby relays, in bytes. Default 256 MiB.
+    #[serde(default)]
+    pub max_file_bytes: Option<u64>,
+    /// Largest total of relayed files in one tool call, in bytes.
+    /// Default 1 GiB.
+    #[serde(default)]
+    pub max_call_bytes: Option<u64>,
+    /// Operator allowlist for test rigs: let relayed `url` targets use `http`
+    /// and addresses that are not globally reachable. Default `false`.
+    #[serde(default)]
+    pub allow_private_url_targets: Option<bool>,
 }
 
 /// Canonical public URL model.

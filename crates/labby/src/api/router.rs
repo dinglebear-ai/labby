@@ -1051,15 +1051,14 @@ pub(crate) fn build_router_with_external_auth(
     }
     let labby_server_card_mounted = mcp_protected.is_some() && !integrated_trusted_host;
     if let Some(mcp) = mcp_protected.filter(|_| !integrated_trusted_host) {
-        route_group = route_group.merge_runtime_router(
-            mcp,
-            [
-                RouteDescriptor::new("GET", "/mcp", "mcp", "mcp", RouteAuth::BearerOnly)
-                    .when("mounted only when an MCP HTTP router is configured"),
-                RouteDescriptor::new("POST", "/mcp", "mcp", "mcp", RouteAuth::BearerOnly)
-                    .when("mounted only when an MCP HTTP router is configured"),
-            ],
-        );
+        let mut descriptors = vec![
+            RouteDescriptor::new("GET", "/mcp", "mcp", "mcp", RouteAuth::BearerOnly)
+                .when("mounted only when an MCP HTTP router is configured"),
+            RouteDescriptor::new("POST", "/mcp", "mcp", "mcp", RouteAuth::BearerOnly)
+                .when("mounted only when an MCP HTTP router is configured"),
+        ];
+        descriptors.extend(crate::api::route_registry::files_relay_descriptors());
+        route_group = route_group.merge_runtime_router(mcp, descriptors);
         route_group = route_group.route(
             crate::api::route_registry::labby_server_card_descriptor(),
             get(server_card::labby_server_card_handler),
@@ -1427,7 +1426,7 @@ pub(crate) fn build_router_with_external_auth(
                     Level::INFO,
                     "request",
                     method = %req.method(),
-                    path = %req.uri().path(),
+                    path = %crate::api::route_observability::loggable_request_path(req.uri().path()),
                     request_id,
                     status = tracing::field::Empty,
                 )

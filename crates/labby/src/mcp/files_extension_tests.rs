@@ -222,6 +222,7 @@ fn sealed_state_opens_only_for_its_binding_and_carries_the_upload_flag() {
         &binding,
         BOTH,
         FilesRetry::None,
+        None,
     ) else {
         panic!("expected input_required");
     };
@@ -260,7 +261,7 @@ fn upload_request_without_state_is_refused() {
         input.request_state = None;
     }
     assert!(matches!(
-        finish_response(no_state, &binding, BOTH, FilesRetry::None),
+        finish_response(no_state, &binding, BOTH, FilesRetry::None, None),
         CallToolResponse::Complete(CallToolResult {
             is_error: Some(true),
             ..
@@ -278,6 +279,7 @@ fn non_upload_round_inside_a_files_call_stays_sealed() {
         FilesRetry::Retry {
             upload_issued: true,
         },
+        None,
     );
     let CallToolResponse::InputRequired(input) = response else {
         panic!("expected input_required");
@@ -306,7 +308,7 @@ fn invalid_downloads_are_left_out_without_failing_the_call() {
         json!({ "downloads": [download(json!({"credentials": "include"}))], "other": 1 }),
     )])));
     let CallToolResponse::Complete(result) =
-        finish_response(result.into(), &binding, BOTH, FilesRetry::None)
+        finish_response(result.into(), &binding, BOTH, FilesRetry::None, None)
     else {
         panic!("expected a completed result");
     };
@@ -351,4 +353,158 @@ fn advertisement_follows_the_visible_upstreams() {
         Some(Map::new()),
         "a malformed upload setting is ignored"
     );
+}
+
+fn relay_issuer(
+    arguments: &Map<String, Value>,
+    relay: crate::config::FilesRelayMode,
+) -> crate::mcp::files_relay::RelayIssuer<'_> {
+    crate::mcp::files_relay::RelayIssuer {
+        upstream: "files",
+        oauth_subject: None,
+        caller: crate::mcp::files_relay::RelayCaller::from_auth(None),
+        arguments: Some(arguments),
+        settings: super::FilesSettings {
+            relay,
+            ..super::FilesSettings::default()
+        },
+    }
+}
+
+fn first_upload(response: CallToolResponse) -> Value {
+    let CallToolResponse::InputRequired(input) = response else {
+        panic!("expected input_required, got {response:?}");
+    };
+    input.meta.expect("meta").0[FILES_EXTENSION_ID]["uploads"][0].clone()
+}
+
+#[test]
+fn relay_off_refuses_path_targets_and_all_relays_presigned_ones() {
+    use crate::config::FilesRelayMode;
+    let binding = FilesCallBinding::new("s", None, "t", None);
+    let arguments = json!({"file": {"id": "f", "mimeType": "text/plain", "size": 3}})
+        .as_object()
+        .cloned()
+        .unwrap();
+    let path_target = json!({"fileId": "f", "path": "/storage/k", "credentials": "omit"});
+
+    let off = relay_issuer(&arguments, FilesRelayMode::Off);
+    let response = finish_response(
+        upload_request(json!([path_target.clone()])),
+        &binding,
+        BOTH,
+        FilesRetry::None,
+        Some(&off),
+    );
+    let CallToolResponse::Complete(result) = response else {
+        panic!("relay off refuses a path target");
+    };
+    assert_eq!(result.is_error, Some(true));
+
+    let default = relay_issuer(&arguments, FilesRelayMode::PathIncludeOnly);
+    let presigned = upload(json!({"fileId": "f"}));
+    let kept = first_upload(finish_response(
+        upload_request(json!([presigned.clone()])),
+        &binding,
+        BOTH,
+        FilesRetry::None,
+        Some(&default),
+    ));
+    assert_eq!(
+        kept, presigned,
+        "the default passes presigned targets through"
+    );
+
+    let all = relay_issuer(&arguments, FilesRelayMode::All);
+    let relayed = first_upload(finish_response(
+        upload_request(json!([presigned])),
+        &binding,
+        BOTH,
+        FilesRetry::None,
+        Some(&all),
+    ));
+    assert!(
+        relayed["path"]
+            .as_str()
+            .is_some_and(|path| path.starts_with("/labby-files/"))
+    );
+    assert_eq!(relayed["credentials"], "include");
+}
+
+#[test]
+fn path_downloads_are_relayed_with_their_size_and_digest() {
+    use crate::config::FilesRelayMode;
+    let binding = FilesCallBinding::new("s", None, "t", None);
+    let arguments = Map::new();
+    let issuer = relay_issuer(&arguments, FilesRelayMode::PathIncludeOnly);
+    let download = json!({
+        "name": "orders.csv", "mimeType": "text/csv", "size": 4,
+        "path": "/storage/orders", "credentials": "omit"
+    });
+    let mut result = CallToolResult::success(vec![]);
+    result.meta = Some(MetaObject(Map::from_iter([(
+        FILES_EXTENSION_ID.to_owned(),
+        json!({ "downloads": [download] }),
+    )])));
+    let CallToolResponse::Complete(result) = finish_response(
+        result.into(),
+        &binding,
+        BOTH,
+        FilesRetry::None,
+        Some(&issuer),
+    ) else {
+        panic!("expected a complete result");
+    };
+    let relayed = &result.meta.expect("meta").0[FILES_EXTENSION_ID]["downloads"][0];
+    assert_eq!(relayed["size"], 4);
+    assert_eq!(relayed["mimeType"], "text/csv");
+    assert_eq!(relayed["credentials"], "include");
+    assert!(
+        relayed["path"]
+            .as_str()
+            .is_some_and(|path| path.starts_with("/labby-files/"))
+    );
+}
+
+#[test]
+fn the_installation_key_survives_a_restart_and_rejects_a_corrupt_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(super::STATE_KEY_FILE);
+    let first = super::load_or_create_key(&path).expect("created");
+    let again = super::load_or_create_key(&path).expect("read back");
+    assert_eq!(first, again, "a second process reads the same key");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600, "the key file is owner-only");
+    }
+    std::fs::write(&path, b"short").unwrap();
+    assert!(super::load_or_create_key(&path).is_none(), "fails closed");
+    let leftovers: Vec<_> = std::fs::read_dir(dir.path())
+        .unwrap()
+        .filter_map(Result::ok)
+        .filter(|entry| entry.file_name().to_string_lossy().ends_with(".tmp"))
+        .collect();
+    assert!(
+        leftovers.is_empty(),
+        "no temporary key files are left behind"
+    );
+}
+
+#[test]
+fn concurrent_first_starts_agree_on_one_key() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(super::STATE_KEY_FILE);
+    let keys: Vec<_> = std::thread::scope(|scope| {
+        let handles: Vec<_> = (0..8)
+            .map(|_| scope.spawn(|| super::load_or_create_key(&path)))
+            .collect();
+        handles
+            .into_iter()
+            .map(|handle| handle.join().unwrap())
+            .collect()
+    });
+    let first = keys[0].expect("a key");
+    assert!(keys.iter().all(|key| *key == Some(first)));
 }

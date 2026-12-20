@@ -23,12 +23,14 @@ use serde_json::Value;
 use super::super::types::UpstreamCapability;
 use super::UpstreamPool;
 use super::capability_call::{CapabilityCallError, timed_capability_call};
+pub(crate) use super::code_mode_files::FilesCall;
 use super::helpers::estimate_call_tool_response_size;
 use super::logging::UpstreamRequestLog;
 use super::tool_call_cancel::call_tool_once_with_options_cancel_aware;
 use super::tools_call::{
     is_tool_header_mismatch, record_header_mismatch, record_header_retry, refresh_tool_header_cache,
 };
+use crate::gateway::code_mode::files::CodeModeFiles;
 
 /// Rounds one Code Mode call may drive. Matches rmcp's client default.
 pub(crate) const MAX_CODE_MODE_INPUT_ROUNDS: usize = rmcp::model::DEFAULT_MRTR_MAX_ROUNDS;
@@ -93,6 +95,56 @@ fn request_meta_from(declared: &Value) -> Option<RequestMetaObject> {
     let mut meta = RequestMetaObject::default();
     meta.set_client_capabilities(capabilities);
     Some(meta)
+}
+
+/// Add this call's own files-extension declaration to `meta`. The broker's
+/// declaration is never passed on (see [`request_meta_from`]); Code Mode
+/// declares only what it carries out itself for this call.
+fn with_files_declaration(
+    meta: Option<RequestMetaObject>,
+    files: Option<&CodeModeFiles>,
+) -> Option<RequestMetaObject> {
+    let Some(settings) = files.and_then(CodeModeFiles::settings) else {
+        return meta;
+    };
+    let mut meta = meta.unwrap_or_default();
+    let mut capabilities = meta.client_capabilities().unwrap_or_default();
+    capabilities
+        .extensions
+        .get_or_insert_with(Default::default)
+        .insert(super::extensions::FILES_EXTENSION_ID.to_owned(), settings);
+    meta.set_client_capabilities(capabilities);
+    Some(meta)
+}
+
+/// Whether a failed retry, after Labby sent the files, left the tool's
+/// outcome open: no usable answer, or the upstream's `-32602`.
+fn retry_outcome_unknown(error: &CapabilityCallError) -> bool {
+    match error {
+        CapabilityCallError::Mcp { data, .. } => {
+            data.code == rmcp::model::ErrorCode::INVALID_PARAMS
+        }
+        CapabilityCallError::QueueSaturated { .. } | CapabilityCallError::NotExposed { .. } => {
+            false
+        }
+        _ => true,
+    }
+}
+
+fn files_outcome_unknown() -> CallToolResult {
+    CallToolResult::error(vec![rmcp::model::ContentBlock::text(
+        "The outcome is unknown: Labby sent the files and retried the call, but the upstream \
+         gave no usable answer, so the tool may have run, in whole or in part. Labby did not \
+         resend it. Check whether it took effect before calling the tool again.",
+    )])
+}
+
+/// Remove the upstream's files-extension `_meta` from a result Code Mode will
+/// not fetch from, so no download target reaches the run.
+fn strip_downloads(result: &mut CallToolResult) {
+    if let Some(meta) = result.meta.as_mut() {
+        meta.0.remove(super::extensions::FILES_EXTENSION_ID);
+    }
 }
 
 fn request_options(meta: Option<&RequestMetaObject>) -> PeerRequestOptions {
@@ -192,10 +244,16 @@ pub(super) async fn call_tool_with_input(
     subject: Option<&str>,
     event: UpstreamRequestLog<'_>,
     input: Option<(&RunInput, &str)>,
+    files: Option<&FilesCall<'_>>,
 ) -> Result<CallToolResult, InputCallError> {
-    let meta = input.and_then(|(input, _)| request_meta(input));
+    let meta = with_files_declaration(
+        input.and_then(|(input, _)| request_meta(input)),
+        files.map(|files| files.files),
+    );
     let timeout_ms = pool.request_timeout.as_millis();
     let mut state_only_rounds = 0_usize;
+    // Set once Labby sent the files: from then on the tool may have run.
+    let mut files_sent = false;
     for round in 0..MAX_CODE_MODE_INPUT_ROUNDS {
         let response = timed_capability_call(
             pool,
@@ -209,10 +267,87 @@ pub(super) async fn call_tool_with_input(
             |error| format!("upstream call failed: {error}"),
             format!("upstream call timed out after {timeout_ms}ms"),
         )
-        .await
-        .map_err(InputCallError::Capability)?;
+        .await;
+        let response = match response {
+            Ok(response) => response,
+            // Labby sent the files itself, so a lost answer or a -32602 to
+            // the retry leaves the outcome unknown (SEP-3635 "Repeated
+            // Retries"): say so, and never resend.
+            Err(error) if files_sent && retry_outcome_unknown(&error) => {
+                return Ok(files_outcome_unknown());
+            }
+            Err(error) => return Err(InputCallError::Capability(error)),
+        };
         let (required, input, key_prefix) = match (response, input) {
-            (CallToolResponse::Complete(result), _) => return Ok(result),
+            (CallToolResponse::Complete(mut result), _) => {
+                if let Some(files) = files {
+                    files.save_downloads(&mut result).await;
+                } else {
+                    strip_downloads(&mut result);
+                }
+                return Ok(result);
+            }
+            (CallToolResponse::InputRequired(required), _)
+                if asks_for_file_upload(required.meta.as_ref()) =>
+            {
+                let Some(files) = files.filter(|files| files.files.declares_upload()) else {
+                    return Err(InputCallError::Capability(CapabilityCallError::Protocol {
+                        message: format!(
+                            "upstream `{upstream_name}` asked for a file upload this call did \
+                             not offer; the tool did not run"
+                        ),
+                    }));
+                };
+                if files_sent {
+                    return Err(InputCallError::Capability(CapabilityCallError::Protocol {
+                        message: format!(
+                            "upstream `{upstream_name}` asked for the files a second time, \
+                             which the files extension does not allow; Labby did not resend \
+                             them"
+                        ),
+                    }));
+                }
+                if required
+                    .input_requests
+                    .as_ref()
+                    .is_some_and(|requests| !requests.is_empty())
+                    || required.request_state.is_none()
+                {
+                    return Err(InputCallError::Capability(CapabilityCallError::Protocol {
+                        message: format!(
+                            "upstream `{upstream_name}` sent an upload request without a \
+                             requestState or mixed with other input; the tool did not run"
+                        ),
+                    }));
+                }
+                let uploads = required
+                    .meta
+                    .as_ref()
+                    .and_then(|meta| meta.0.get(super::extensions::FILES_EXTENSION_ID))
+                    .and_then(|files| files.get("uploads"))
+                    .cloned()
+                    .unwrap_or(Value::Null);
+                if let Err(reason) = files.send(&uploads).await {
+                    return Err(InputCallError::Capability(CapabilityCallError::Protocol {
+                        message: format!(
+                            "sending the file to upstream `{upstream_name}` failed ({reason}); \
+                             the tool did not run"
+                        ),
+                    }));
+                }
+                tracing::info!(
+                    surface = "dispatch",
+                    service = "code_mode",
+                    action = "codemode.files.upload",
+                    upstream = upstream_name,
+                    file_count = files.files.uploads.len(),
+                    "sent file arguments to the upstream's targets"
+                );
+                files_sent = true;
+                params.input_responses = None;
+                params.request_state = required.request_state;
+                continue;
+            }
             (CallToolResponse::InputRequired(_), None) => {
                 return Err(InputCallError::InputUnsupported);
             }
@@ -232,16 +367,6 @@ pub(super) async fn call_tool_with_input(
                 }));
             }
         };
-        if asks_for_file_upload(required.meta.as_ref()) {
-            // Code Mode never declares the files extension, so this upstream
-            // broke the draft. Retrying cannot deliver the file; stop now.
-            return Err(InputCallError::Capability(CapabilityCallError::Protocol {
-                message: format!(
-                    "upstream `{upstream_name}` asked for a file upload, which Code Mode cannot \
-                     send; call the tool directly instead"
-                ),
-            }));
-        }
         let requests = required.input_requests.unwrap_or_default();
         if requests.is_empty() && required.request_state.is_none() {
             return Err(InputCallError::Capability(CapabilityCallError::Protocol {
@@ -345,6 +470,16 @@ mod tests {
         always_upload: bool,
         calls: std::sync::Arc<std::sync::atomic::AtomicUsize>,
         saw_files_declaration: std::sync::Arc<std::sync::atomic::AtomicBool>,
+        /// The upload target this upstream issues.
+        target: Value,
+        /// How it answers the retry that carries its state back.
+        retry: RetryReply,
+    }
+
+    #[derive(Clone, Copy)]
+    enum RetryReply {
+        Complete,
+        InvalidParams,
     }
 
     impl rmcp::ServerHandler for FilesUpstream {
@@ -358,11 +493,27 @@ mod tests {
 
         async fn call_tool(
             &self,
-            _: CallToolRequestParams,
+            params: CallToolRequestParams,
             context: rmcp::service::RequestContext<rmcp::RoleServer>,
         ) -> Result<CallToolResponse, rmcp::ErrorData> {
             use std::sync::atomic::Ordering;
             self.calls.fetch_add(1, Ordering::SeqCst);
+            if params.request_state.as_deref() == Some("upstream-state") {
+                return match self.retry {
+                    RetryReply::Complete => {
+                        Ok(
+                            CallToolResult::success(vec![rmcp::model::ContentBlock::text(
+                                format!("ran with {:?}", params.arguments),
+                            )])
+                            .into(),
+                        )
+                    }
+                    RetryReply::InvalidParams => Err(rmcp::ErrorData::invalid_params(
+                        "requestState already used",
+                        None,
+                    )),
+                };
+            }
             let declared_upload = context
                 .meta
                 .client_capabilities()
@@ -380,11 +531,7 @@ mod tests {
             let required = rmcp::model::InputRequiredResult::from_request_state("upstream-state")
                 .with_meta(rmcp::model::MetaObject(serde_json::Map::from_iter([(
                     FILES.to_owned(),
-                    serde_json::json!({"uploads": [{
-                        "fileId": "f1",
-                        "url": "https://storage.example/upload?sig=abc",
-                        "credentials": "omit",
-                    }]}),
+                    serde_json::json!({"uploads": [self.target.clone()]}),
                 )])));
             Ok(CallToolResponse::InputRequired(required))
         }
@@ -414,6 +561,30 @@ mod tests {
     async fn call_files_upstream(
         always_upload: bool,
     ) -> (Result<CallToolResult, InputCallError>, usize, bool) {
+        let target = serde_json::json!({
+            "fileId": "f1",
+            "url": "https://storage.example/upload?sig=abc",
+            "credentials": "omit",
+        });
+        call_files_upstream_with(
+            always_upload,
+            target,
+            RetryReply::Complete,
+            None,
+            None,
+            None,
+        )
+        .await
+    }
+
+    async fn call_files_upstream_with(
+        always_upload: bool,
+        target: Value,
+        retry: RetryReply,
+        files: Option<&CodeModeFiles>,
+        config: Option<&labby_runtime::gateway_config::UpstreamConfig>,
+        arguments: Option<serde_json::Map<String, Value>>,
+    ) -> (Result<CallToolResult, InputCallError>, usize, bool) {
         use rmcp::ServiceExt as _;
         use rmcp::service::ClientServiceExt as _;
         use std::sync::Arc;
@@ -425,6 +596,8 @@ mod tests {
             always_upload,
             calls: Arc::clone(&calls),
             saw_files_declaration: Arc::clone(&saw),
+            target,
+            retry,
         };
         let (server_transport, client_transport) =
             tokio::io::duplex(super::super::helpers::IN_PROCESS_PEER_BUFFER_BYTES);
@@ -446,14 +619,23 @@ mod tests {
             Arc::new(FilesDeclaringBroker),
             labby_codemode::RunClock::new(tokio::time::Instant::now() + Duration::from_secs(60)),
         );
+        let files_call = files.zip(config).map(|(files, config)| FilesCall {
+            files,
+            config,
+            oauth_subject: None,
+            oauth_cache: None,
+        });
+        let mut params = CallToolRequestParams::new("upload.tool");
+        params.arguments = arguments;
         let result = call_tool_with_input(
             &pool,
             "files-upstream",
             client.peer(),
-            CallToolRequestParams::new("upload.tool"),
+            params,
             None,
             UpstreamRequestLog::tool("files-upstream", "upload.tool", false),
             Some((&input, "cm1")),
+            files_call.as_ref(),
         )
         .await;
         drop(client);
@@ -485,6 +667,135 @@ mod tests {
                     if message.contains("file upload")
             ),
             "expected a protocol error for the upload request, got {result:?}"
+        );
+    }
+
+    async fn artifact_upload(
+        store: &tempfile::TempDir,
+        server: &wiremock::MockServer,
+    ) -> (CodeModeFiles, labby_runtime::gateway_config::UpstreamConfig) {
+        let artifacts = labby_codemode::file_handles::RunArtifacts::new(
+            store.path().join("01ARZ3NDEKTSV4RRFFQ69G5FAV"),
+            labby_codemode::CodeModeCaller::TrustedLocal,
+            labby_codemode::ToolScope::default(),
+        );
+        let saved = artifacts
+            .save(Some("notes.txt"), "text/plain", b"hello")
+            .await
+            .expect("saved");
+        let file = artifacts
+            .open(&saved.artifact_id.expect("an id"))
+            .await
+            .expect("opens");
+        let config = labby_runtime::gateway_config::UpstreamConfig {
+            url: Some(format!("{}/mcp", server.uri())),
+            ..super::super::testsupport::named_test_upstream_config("files-upstream")
+        };
+        (
+            CodeModeFiles {
+                uploads: vec![("f1".into(), file)],
+                artifacts: Some(artifacts),
+            },
+            config,
+        )
+    }
+
+    fn file_arguments() -> serde_json::Map<String, Value> {
+        serde_json::Map::from_iter([(
+            "file".to_owned(),
+            serde_json::json!({"id": "f1", "name": "notes.txt", "mimeType": "text/plain", "size": 5}),
+        )])
+    }
+
+    #[tokio::test]
+    async fn code_mode_sends_an_artifact_then_retries_the_call_once() {
+        use wiremock::matchers::{body_bytes, method, path};
+        let server = wiremock::MockServer::start().await;
+        wiremock::Mock::given(method("PUT"))
+            .and(path("/mcp/storage/k1"))
+            .and(body_bytes(b"hello".to_vec()))
+            .respond_with(wiremock::ResponseTemplate::new(204))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let store = tempfile::tempdir().unwrap();
+        let (files, config) = artifact_upload(&store, &server).await;
+        let target =
+            serde_json::json!({"fileId": "f1", "path": "/storage/k1", "credentials": "omit"});
+        let (result, calls, saw_files) = call_files_upstream_with(
+            false,
+            target,
+            RetryReply::Complete,
+            Some(&files),
+            Some(&config),
+            Some(file_arguments()),
+        )
+        .await;
+        assert!(saw_files, "a call with a file declares upload upstream");
+        assert_eq!(calls, 2, "one upload round, then the retry");
+        let result = result.expect("the call completes");
+        assert_ne!(result.is_error, Some(true));
+        let text = serde_json::to_string(&result).unwrap();
+        assert!(!text.contains("storage/k1"), "no target reaches the run");
+    }
+
+    #[tokio::test]
+    async fn a_failed_transfer_means_the_tool_did_not_run() {
+        use wiremock::matchers::method;
+        let server = wiremock::MockServer::start().await;
+        wiremock::Mock::given(method("PUT"))
+            .respond_with(wiremock::ResponseTemplate::new(500))
+            .mount(&server)
+            .await;
+        let store = tempfile::tempdir().unwrap();
+        let (files, config) = artifact_upload(&store, &server).await;
+        let target =
+            serde_json::json!({"fileId": "f1", "path": "/storage/k1", "credentials": "omit"});
+        let (result, calls, _) = call_files_upstream_with(
+            false,
+            target,
+            RetryReply::Complete,
+            Some(&files),
+            Some(&config),
+            Some(file_arguments()),
+        )
+        .await;
+        assert_eq!(calls, 1, "no retry after a failed transfer");
+        assert!(
+            matches!(&result, Err(InputCallError::Capability(CapabilityCallError::Protocol { message }))
+                if message.contains("did not run")),
+            "got {result:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_rejected_retry_after_sending_leaves_the_outcome_unknown() {
+        use wiremock::matchers::method;
+        let server = wiremock::MockServer::start().await;
+        wiremock::Mock::given(method("PUT"))
+            .respond_with(wiremock::ResponseTemplate::new(201))
+            .mount(&server)
+            .await;
+        let store = tempfile::tempdir().unwrap();
+        let (files, config) = artifact_upload(&store, &server).await;
+        let target =
+            serde_json::json!({"fileId": "f1", "path": "/storage/k1", "credentials": "omit"});
+        let (result, calls, _) = call_files_upstream_with(
+            false,
+            target,
+            RetryReply::InvalidParams,
+            Some(&files),
+            Some(&config),
+            Some(file_arguments()),
+        )
+        .await;
+        assert_eq!(calls, 2, "Labby never resends");
+        let result = result.expect("an error result, not a protocol error");
+        assert_eq!(result.is_error, Some(true));
+        assert!(
+            serde_json::to_string(&result)
+                .unwrap()
+                .contains("outcome is unknown")
         );
     }
 

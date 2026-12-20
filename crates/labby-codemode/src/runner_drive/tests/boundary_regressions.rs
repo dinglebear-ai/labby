@@ -200,6 +200,7 @@ async fn non_admin_writable_runner_cannot_publish_metadata_path_aliases() {
             path: (*path).into(),
             content: "payload".into(),
             content_type: None,
+            encoding: None,
         })
         .collect();
     let capture = tempfile::NamedTempFile::new().expect("capture");

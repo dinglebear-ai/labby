@@ -264,7 +264,7 @@ pub(super) async fn list_tools(
     item_limit: usize,
 ) -> Result<Vec<Tool>, CatalogPaginationError> {
     let result = collect_bounded(deadline, item_limit, |params| async move {
-        let result = peer.list_tools(params).await?;
+        let result = list_tools_page_declaring_files(peer, params).await?;
         Ok((result.tools, result.next_cursor))
     })
     .await;
@@ -274,6 +274,60 @@ pub(super) async fn list_tools(
     // All pooled, subject-specific and relay catalogs consume this projection.
     tools.retain(|tool| !crate::upstream::is_transport_local_tool(tool));
     Ok(tools)
+}
+
+/// The `clientCapabilities` Labby declares on its own catalog `tools/list`.
+///
+/// A files-extension server may list tools that take files only to clients
+/// that declare `upload`. Labby carries file bytes for its callers (as a
+/// relay, or as Code Mode's own client) and hands presigned targets through,
+/// so it declares both directions when it builds the catalog; whether a
+/// given call may use them is decided per call from the caller's own
+/// declaration.
+#[must_use]
+pub(super) fn files_catalog_capabilities() -> rmcp::model::ClientCapabilities {
+    let mut capabilities = rmcp::model::ClientCapabilities::default();
+    let mut settings = serde_json::Map::new();
+    settings.insert(
+        "upload".into(),
+        serde_json::Value::Object(serde_json::Map::new()),
+    );
+    settings.insert(
+        "download".into(),
+        serde_json::Value::Object(serde_json::Map::new()),
+    );
+    let mut extensions = std::collections::BTreeMap::new();
+    extensions.insert(super::extensions::FILES_EXTENSION_ID.to_owned(), settings);
+    capabilities.extensions = serde_json::from_value(serde_json::json!(extensions)).ok();
+    capabilities
+}
+
+/// One `tools/list` page, declaring [`files_catalog_capabilities`].
+///
+/// Request options replace the connection's handshake capabilities in the
+/// request `_meta`, so this goes around `Peer::list_tools` (and its response
+/// cache, which Labby's own catalog already covers).
+async fn list_tools_page_declaring_files(
+    peer: &Peer<RoleClient>,
+    params: Option<PaginatedRequestParams>,
+) -> Result<rmcp::model::ListToolsResult, ServiceError> {
+    let mut meta = rmcp::model::RequestMetaObject::default();
+    meta.set_client_capabilities(files_catalog_capabilities());
+    let request = rmcp::model::ClientRequest::ListToolsRequest(rmcp::model::ListToolsRequest {
+        method: Default::default(),
+        params,
+        extensions: Default::default(),
+    });
+    let handle = peer
+        .send_request_with_option(
+            request,
+            rmcp::service::PeerRequestOptions::no_options().with_meta(meta),
+        )
+        .await?;
+    match handle.await_response().await? {
+        rmcp::model::ServerResult::ListToolsResult(result) => Ok(result),
+        _ => Err(ServiceError::UnexpectedResponse),
+    }
 }
 
 /// The tolerance described on `list_tools`, split out so it can be tested

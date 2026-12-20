@@ -8,6 +8,9 @@ use super::{property_jsdoc, quote_prop};
 
 /// Test-only unlabeled entry point; production callers go through
 /// `generate_tool_types`, which labels renders with the tool id.
+/// How a files-extension file argument renders: an artifact handle.
+pub(crate) const FILE_HANDLE_TYPE: &str = "{ artifact: string } | string";
+
 #[cfg(test)]
 pub(crate) fn json_schema_to_type(schema: Option<&Value>) -> String {
     json_schema_to_type_labeled(schema, None)
@@ -139,6 +142,12 @@ fn schema_to_type_unbudgeted(
     let Some(object) = schema.as_object() else {
         return "unknown".to_string();
     };
+
+    // MCP files extension: a file argument takes a Code Mode artifact handle,
+    // which the host turns into the FileInput and uploads.
+    if object.get("x-mcp-file").is_some_and(Value::is_object) {
+        return FILE_HANDLE_TYPE.to_string();
+    }
 
     if let Some(reference) = object.get("$ref").and_then(Value::as_str) {
         if !budget.seen_refs.insert(reference.to_string()) {

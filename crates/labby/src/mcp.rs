@@ -36,6 +36,8 @@ pub(crate) mod extension_proxy;
 pub(crate) mod file_stash;
 #[cfg(feature = "gateway")]
 pub(crate) mod files_extension;
+#[cfg(feature = "gateway")]
+pub(crate) mod files_relay;
 pub mod handlers_prompts;
 pub mod handlers_resources;
 pub mod handlers_tools;

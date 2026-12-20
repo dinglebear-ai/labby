@@ -38,28 +38,43 @@ fn unavailable() -> ToolError {
 }
 
 pub(crate) fn owner(caller: &CodeModeCaller, scope: &ToolScope) -> Result<String, ToolError> {
-    // Team/route identity is not part of the kernel caller contract. Fail closed
-    // rather than inventing ownership from transient request credentials.
-    if !caller.is_admin()
-        || !caller.can_use_snippets()
-        || scope.allowed_namespaces().is_some()
-        || scope.allowed_tools().is_some()
-    {
-        return Err(ToolError::Forbidden {
-            message: "artifact retrieval requires an unscoped admin or trusted-local caller".into(),
-            required_scopes: vec!["lab:admin".into()],
-        });
-    }
-    let identity = match caller.without_authority() {
-        CodeModeCaller::TrustedLocal => "trusted-local".to_owned(),
-        _ => format!(
-            "subject:{}",
-            caller
-                .subject()
-                .filter(|s| !s.is_empty())
-                .ok_or_else(unavailable)?
-        ),
-    };
+    let unscoped_admin = caller.is_admin()
+        && caller.can_use_snippets()
+        && scope.allowed_namespaces().is_none()
+        && scope.allowed_tools().is_none();
+    let identity =
+        match caller.without_authority() {
+            CodeModeCaller::TrustedLocal if unscoped_admin => "trusted-local".to_owned(),
+            _ => {
+                // Team/route identity is not part of the kernel caller contract, so
+                // ownership needs a verified subject; an anonymous caller owns
+                // nothing it could retrieve later.
+                let subject = caller.subject().filter(|s| !s.is_empty()).ok_or_else(|| {
+                    ToolError::Forbidden {
+                        message: "artifact retrieval requires an authenticated caller".into(),
+                        required_scopes: vec!["lab".into()],
+                    }
+                })?;
+                if unscoped_admin {
+                    format!("subject:{subject}")
+                } else {
+                    // A scoped or non-admin caller owns its artifacts apart from the
+                    // same subject's unscoped runs and from its other scopes, so a
+                    // narrower credential never reads what a wider one wrote.
+                    let fingerprint = serde_json::to_string(&(
+                        caller.is_admin(),
+                        caller.can_use_snippets(),
+                        scope.allowed_namespaces(),
+                        scope.allowed_tools(),
+                    ))
+                    .map_err(|_| unavailable())?;
+                    format!(
+                        "scoped:{subject}:{}",
+                        hex::encode(Sha256::digest(fingerprint.as_bytes()))
+                    )
+                }
+            }
+        };
     Ok(hex::encode(Sha256::digest(identity.as_bytes())))
 }
 
@@ -167,6 +182,40 @@ async fn read_record(store: &Path, id: &str) -> Result<(PathBuf, Record), ToolEr
     Ok((root, record))
 }
 
+/// An owned artifact's file, located and size-checked for the host.
+pub(crate) struct OpenedFile {
+    pub(crate) path: PathBuf,
+    pub(crate) size: u64,
+    pub(crate) sha256_hex: String,
+    pub(crate) content_type: String,
+}
+
+/// Locate an artifact `caller` owns under `store`, for a host-side transfer.
+pub(crate) async fn opened_file(
+    store: &Path,
+    id: &str,
+    caller: &CodeModeCaller,
+    scope: &ToolScope,
+) -> Result<OpenedFile, ToolError> {
+    let owner = owner(caller, scope).map_err(|_| unavailable())?;
+    let (root, record) = record(store, id, &owner).await?;
+    labby_runtime::path_safety::reject_path_traversal(&record.receipt.path)?;
+    let file = root.join(&record.receipt.path);
+    reject_existing_symlink_ancestors(store, &file)?;
+    let metadata = tokio::fs::metadata(&file)
+        .await
+        .map_err(|_| unavailable())?;
+    if !metadata.is_file() || metadata.len() != record.receipt.bytes as u64 {
+        return Err(unavailable());
+    }
+    Ok(OpenedFile {
+        path: file,
+        size: metadata.len(),
+        sha256_hex: record.receipt.sha256,
+        content_type: record.receipt.content_type,
+    })
+}
+
 pub(crate) async fn dispatch(
     operation: &str,
     params: &Value,
@@ -230,11 +279,12 @@ async fn dispatch_at(
         return Err(unavailable());
     }
     let identity = FileIdentity::from_metadata(&before);
+    let want_base64 = params.get("encoding").and_then(Value::as_str) == Some("base64");
     let cached = identity
         .as_ref()
         .and_then(|identity| cache::content(&file, &record.receipt.sha256, identity));
-    let content = if let Some(content) = cached {
-        content
+    let body = if let Some(content) = cached {
+        Body::Text(content)
     } else {
         #[cfg(test)]
         cache::record_verification(&file);
@@ -253,16 +303,22 @@ async fn dispatch_at(
         if identity != FileIdentity::from_metadata(&after) || before.len() != after.len() {
             return Err(unavailable());
         }
-        let content: Arc<str> = String::from_utf8(bytes).map_err(|_| unavailable())?.into();
-        if let Some(identity) = identity.clone() {
-            cache::remember_content(
-                file.clone(),
-                record.receipt.sha256.clone(),
-                identity,
-                Arc::clone(&content),
-            );
+        match String::from_utf8(bytes) {
+            Ok(text) => {
+                let content: Arc<str> = text.into();
+                if let Some(identity) = identity.clone() {
+                    cache::remember_content(
+                        file.clone(),
+                        record.receipt.sha256.clone(),
+                        identity,
+                        Arc::clone(&content),
+                    );
+                }
+                Body::Text(content)
+            }
+            // Binary content is read back as base64; it is never cached as text.
+            Err(error) => Body::Bytes(error.into_bytes()),
         }
-        content
     };
     // Recheck the path as well as the open handle so cached bytes cannot conceal
     // replacement, truncation, or a symlink introduced during this request.
@@ -279,6 +335,11 @@ async fn dispatch_at(
         .and_then(Value::as_u64)
         .unwrap_or(1024 * 1024)
         .clamp(1, 1024 * 1024) as usize;
+    let content = match body {
+        Body::Text(content) if !want_base64 => content,
+        Body::Text(content) => return base64_slice(metadata, content.as_bytes(), offset, length),
+        Body::Bytes(bytes) => return base64_slice(metadata, &bytes, offset, length),
+    };
     if offset > content.len() || !content.is_char_boundary(offset) {
         return Err(ToolError::InvalidParam {
             message: "artifact offset must be a UTF-8 byte boundary within the file".into(),
@@ -299,6 +360,38 @@ async fn dispatch_at(
         json!({"metadata": metadata, "content": &content[offset..end], "offset":offset,
         "next_offset": if end < content.len() {Some(end)} else {None},"done":end == content.len()}),
     )
+}
+
+/// An artifact's bytes as read for `readArtifact`.
+enum Body {
+    Text(Arc<str>),
+    Bytes(Vec<u8>),
+}
+
+/// One `readArtifact` page of binary content, base64-encoded. `offset` and
+/// `length` count bytes of the file, not of the encoding.
+fn base64_slice(
+    metadata: Value,
+    bytes: &[u8],
+    offset: usize,
+    length: usize,
+) -> Result<Value, ToolError> {
+    use base64::Engine as _;
+    if offset > bytes.len() {
+        return Err(ToolError::InvalidParam {
+            message: "artifact offset is past the end of the file".into(),
+            param: "offset".into(),
+        });
+    }
+    let end = offset.saturating_add(length).min(bytes.len());
+    Ok(json!({
+        "metadata": metadata,
+        "encoding": "base64",
+        "content": base64::engine::general_purpose::STANDARD.encode(&bytes[offset..end]),
+        "offset": offset,
+        "next_offset": if end < bytes.len() { Some(end) } else { None },
+        "done": end == bytes.len(),
+    }))
 }
 
 async fn scan_listing(store: &Path) -> Result<cache::Listing, ToolError> {
