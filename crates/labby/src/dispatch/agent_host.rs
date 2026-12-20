@@ -252,12 +252,12 @@ pub async fn installation_accounts() -> Result<Arc<Accounts>, ToolError> {
         .get_or_try_init(|| async {
             tokio::task::spawn_blocking(|| {
                 let paths =
-                    crate::installation::InstallationPaths::resolve().map_err(|_| unavailable())?;
-                paths.prepare_root().map_err(|_| unavailable())?;
+                    crate::installation::InstallationPaths::resolve().map_err(open_failed)?;
+                paths.prepare_root().map_err(open_failed)?;
                 open_accounts(&paths.root().join("agent-host"))
             })
             .await
-            .map_err(|_| unavailable())?
+            .map_err(open_failed)?
         })
         .await
         .cloned()
@@ -350,23 +350,22 @@ fn host_unavailable() -> ToolError {
 /// which also seals what clients add to sessions (with its own AAD).
 async fn installation_sealer() -> Result<Arc<InstallationSealer>, ToolError> {
     tokio::task::spawn_blocking(|| {
-        let paths = crate::installation::InstallationPaths::resolve().map_err(|_| unavailable())?;
+        let paths = crate::installation::InstallationPaths::resolve().map_err(open_failed)?;
         let directory = paths.root().join("agent-host");
-        crate::installation::secure_file::create_private_dir(&directory)
-            .map_err(|_| unavailable())?;
+        crate::installation::secure_file::create_private_dir(&directory).map_err(open_failed)?;
         open_key(&directory).map(|key| Arc::new(InstallationSealer(key)))
     })
     .await
-    .map_err(|_| unavailable())?
+    .map_err(open_failed)?
 }
 
 fn open_key(directory: &Path) -> Result<EncryptionKey, ToolError> {
     crate::dispatch::agent_events::load_or_create_key(&directory.join("account-encryption.key"))
-        .map_err(|_| unavailable())
+        .map_err(open_failed)
 }
 
 fn open_accounts(directory: &Path) -> Result<Arc<Accounts>, ToolError> {
-    crate::installation::secure_file::create_private_dir(directory).map_err(|_| unavailable())?;
+    crate::installation::secure_file::create_private_dir(directory).map_err(open_failed)?;
     let key = open_key(directory)?;
     let database = directory.join("accounts.sqlite3");
     #[cfg(unix)]
@@ -479,6 +478,16 @@ fn unavailable() -> ToolError {
         sdk_kind: "service_unavailable".into(),
         message: "agent host accounts are unavailable".into(),
     }
+}
+
+/// [`unavailable`], logging why the account store could not open.
+fn open_failed(error: impl std::fmt::Display) -> ToolError {
+    tracing::warn!(
+        service = SERVICE,
+        error = %error,
+        "agent host account store could not open"
+    );
+    unavailable()
 }
 
 fn unknown_action(action: &str) -> ToolError {
@@ -700,5 +709,38 @@ mod tests {
                 assert_eq!(mode & 0o077, 0, "{path}");
             }
         }
+    }
+
+    #[test]
+    fn an_account_store_that_cannot_open_logs_why() {
+        use tracing_subscriber::layer::SubscriberExt as _;
+
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("not-a-directory");
+        std::fs::write(&file, b"").unwrap();
+
+        let _lock = crate::test_support::TRACING_TEST_LOCK.lock().unwrap();
+        let logs = crate::test_support::SharedBuf::default();
+        let subscriber = tracing_subscriber::registry().with(
+            tracing_subscriber::fmt::layer()
+                .with_ansi(false)
+                .without_time()
+                .with_writer(logs.clone()),
+        );
+        let _subscriber = tracing::subscriber::set_default(subscriber);
+        crate::test_support::rebuild_tracing_interest_cache();
+
+        let opened = open_accounts(&file.join("agent-host"));
+        assert!(
+            matches!(&opened, Err(ToolError::Sdk { sdk_kind, .. }) if sdk_kind == "service_unavailable"),
+            "{:?}",
+            opened.err()
+        );
+        let output = crate::test_support::captured_logs(&logs);
+        assert!(
+            output.contains("agent host account store could not open"),
+            "{output}"
+        );
+        assert!(output.contains("error="), "{output}");
     }
 }
