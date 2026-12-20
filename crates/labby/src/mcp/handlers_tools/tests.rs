@@ -264,19 +264,13 @@ fn test_server(
     }
 }
 
-async fn authorized_test_access_runtime() -> Arc<crate::access::AccessRuntime> {
-    let directory = tempfile::Builder::new()
-        .prefix("labby-mcp-access-test-")
-        .tempdir_in(std::env::current_dir().expect("test working directory"))
-        .expect("access tempdir");
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        std::fs::set_permissions(directory.path(), std::fs::Permissions::from_mode(0o700))
-            .expect("secure access tempdir");
-    }
+/// Returns the store's directory with the runtime: keep it alive for the test,
+/// because dropping it deletes the store.
+async fn authorized_test_access_runtime() -> (tempfile::TempDir, Arc<crate::access::AccessRuntime>)
+{
+    let directory = crate::access::test_support::secure_tempdir();
     let runtime = Arc::new(
-        crate::access::AccessRuntime::initialize(directory.keep().join("access.db")).await,
+        crate::access::AccessRuntime::initialize(directory.path().join("access.db")).await,
     );
     let identity = labby_auth::VerifiedIdentity::local_credential(
         labby_auth::Authenticator::StaticBearer,
@@ -290,7 +284,7 @@ async fn authorized_test_access_runtime() -> Arc<crate::access::AccessRuntime> {
         )
         .await
         .expect("bootstrap access authority");
-    runtime
+    (directory, runtime)
 }
 
 fn primary_static_bearer_identity() -> labby_auth::VerifiedIdentity {
@@ -3006,7 +3000,8 @@ async fn gateway_tool_updates_code_mode_search_policy_without_restart() {
         Some(Arc::clone(&manager)),
         crate::mcp::route_scope::McpRouteScope::Root,
     );
-    server.access_runtime = authorized_test_access_runtime().await;
+    let (_access_dir, access_runtime) = authorized_test_access_runtime().await;
+    server.access_runtime = access_runtime;
     let peer_server = test_server(
         ToolRegistry::new(),
         None,
@@ -3100,7 +3095,8 @@ async fn gateway_status_app_is_admin_only_and_returns_gateway_list() {
         Some(code_mode_manager(true).await),
         crate::mcp::route_scope::McpRouteScope::Root,
     );
-    server.access_runtime = authorized_test_access_runtime().await;
+    let (_access_dir, access_runtime) = authorized_test_access_runtime().await;
+    server.access_runtime = access_runtime;
     let (transport, _client_transport) = tokio::io::duplex(256 * 1024);
     let running = rmcp::service::serve_directly::<rmcp::RoleServer, _, _, std::io::Error, _>(
         server, transport, None,
@@ -3276,7 +3272,8 @@ async fn gateway_status_app_returns_only_route_visible_upstreams() {
             true,
         ),
     );
-    server.access_runtime = authorized_test_access_runtime().await;
+    let (_access_dir, access_runtime) = authorized_test_access_runtime().await;
+    server.access_runtime = access_runtime;
     let (transport, _client_transport) = tokio::io::duplex(128 * 1024);
     let running = rmcp::service::serve_directly::<rmcp::RoleServer, _, _, std::io::Error, _>(
         server, transport, None,
@@ -3335,7 +3332,8 @@ async fn gateway_status_app_preserves_credential_catalog_scope() {
         Some(manager),
         crate::mcp::route_scope::McpRouteScope::Root,
     );
-    server.access_runtime = authorized_test_access_runtime().await;
+    let (_access_dir, access_runtime) = authorized_test_access_runtime().await;
+    server.access_runtime = access_runtime;
     let (transport, _client_transport) = tokio::io::duplex(128 * 1024);
     let running = rmcp::service::serve_directly::<rmcp::RoleServer, _, _, std::io::Error, _>(
         server, transport, None,
@@ -6548,7 +6546,8 @@ async fn gateway_add_through_mcp_protected_route_suppresses_hidden_enrichment_su
             true,
         ),
     );
-    server.access_runtime = authorized_test_access_runtime().await;
+    let (_access_dir, access_runtime) = authorized_test_access_runtime().await;
+    server.access_runtime = access_runtime;
     let peer_server = test_server(
         ToolRegistry::new(),
         None,
@@ -6642,7 +6641,8 @@ async fn gateway_pending_import_approve_through_mcp_protected_route_suppresses_h
             true,
         ),
     );
-    server.access_runtime = authorized_test_access_runtime().await;
+    let (_access_dir, access_runtime) = authorized_test_access_runtime().await;
+    server.access_runtime = access_runtime;
     let peer_server = test_server(
         ToolRegistry::new(),
         None,
@@ -8118,10 +8118,13 @@ mod snippet_authority;
 #[tokio::test]
 async fn synthetic_gateway_callbacks_require_current_durable_authority() {
     for unavailable in [false, true] {
-        let runtime = if unavailable {
-            Arc::new(crate::access::AccessRuntime::blocked_unavailable())
+        let (_access_dir, runtime) = if unavailable {
+            (
+                None,
+                Arc::new(crate::access::AccessRuntime::blocked_unavailable()),
+            )
         } else {
-            let runtime = authorized_test_access_runtime().await;
+            let (access_dir, runtime) = authorized_test_access_runtime().await;
             runtime
                 .store()
                 .await
@@ -8131,7 +8134,7 @@ async fn synthetic_gateway_callbacks_require_current_durable_authority() {
                 )
                 .await
                 .unwrap();
-            runtime
+            (Some(access_dir), runtime)
         };
         let mut server = test_server(
             crate::registry::build_default_registry(),
@@ -8262,7 +8265,7 @@ async fn gateway_mcp_fences_revocation_during_discovery() {
         .await;
 
     let manager = Arc::new(manager);
-    let access = authorized_test_access_runtime().await;
+    let (_access_dir, access) = authorized_test_access_runtime().await;
     let mut server = test_server(
         crate::registry::build_default_registry(),
         Some(manager),
@@ -8377,7 +8380,8 @@ async fn synthetic_gateway_create_retains_authorized_admin_success() {
         Some(manager.clone()),
         crate::mcp::route_scope::McpRouteScope::Root,
     );
-    server.access_runtime = authorized_test_access_runtime().await;
+    let (_access_dir, access_runtime) = authorized_test_access_runtime().await;
+    server.access_runtime = access_runtime;
     let (transport, _client) = tokio::io::duplex(256 * 1024);
     let running = rmcp::service::serve_directly::<rmcp::RoleServer, _, _, std::io::Error, _>(
         server, transport, None,
@@ -8441,7 +8445,7 @@ async fn synthetic_gateway_test_fences_revocation_during_probe() {
         .seed_config_unchecked_for_tests(gateway_config)
         .await;
     let manager = Arc::new(manager);
-    let access = authorized_test_access_runtime().await;
+    let (_access_dir, access) = authorized_test_access_runtime().await;
     let mut server = test_server(
         crate::registry::build_default_registry(),
         Some(manager),

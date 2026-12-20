@@ -47,6 +47,7 @@ erl_crash.dump
 *.db
 *.db-shm
 *.db-wal
+*.db.lock
 .beads-credential-key
 .serena/
 .worktrees/

@@ -587,20 +587,12 @@ mod tests {
     async fn authorized_test_state_for_identity(
         manager: Arc<GatewayManager>,
         identity: labby_auth::VerifiedIdentity,
-    ) -> AppState {
-        let directory = tempfile::Builder::new()
-            .prefix("labby-gateway-access-test-")
-            .tempdir_in(std::env::current_dir().expect("test working directory"))
-            .expect("access tempdir");
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt as _;
-            std::fs::set_permissions(directory.path(), std::fs::Permissions::from_mode(0o700))
-                .expect("secure access tempdir");
-        }
-        let directory = directory.keep();
-        let runtime =
-            Arc::new(crate::access::AccessRuntime::initialize(directory.join("access.db")).await);
+    ) -> (tempfile::TempDir, AppState) {
+        // Keep the returned directory alive for the test: dropping it deletes the store.
+        let directory = crate::access::test_support::secure_tempdir();
+        let runtime = Arc::new(
+            crate::access::AccessRuntime::initialize(directory.path().join("access.db")).await,
+        );
         runtime
             .bootstrap_owner(
                 crate::access::BootstrapOwnerInput::new(identity, "Local", "Default")
@@ -608,9 +600,12 @@ mod tests {
             )
             .await
             .expect("bootstrap access authority");
-        AppState::from_registry(build_default_registry())
-            .with_gateway_manager(manager)
-            .with_access_runtime(runtime)
+        (
+            directory,
+            AppState::from_registry(build_default_registry())
+                .with_gateway_manager(manager)
+                .with_access_runtime(runtime),
+        )
     }
 
     /// Field report (v1.20.1): an uninitialized access store answered HTTP 503
@@ -643,7 +638,7 @@ mod tests {
         );
     }
 
-    async fn authorized_test_state(manager: Arc<GatewayManager>) -> AppState {
+    async fn authorized_test_state(manager: Arc<GatewayManager>) -> (tempfile::TempDir, AppState) {
         let identity = labby_auth::VerifiedIdentity::local_credential(
             labby_auth::Authenticator::StaticBearer,
             "static-bearer:primary",
@@ -653,7 +648,7 @@ mod tests {
     }
 
     async fn test_app_with_manager(manager: Arc<GatewayManager>) -> Router {
-        let state = authorized_test_state(manager).await;
+        let (_access_dir, state) = authorized_test_state(manager).await;
         // Use a static bearer token so needs_auth=true and /v1/gateway is mounted.
         build_router_with_bearer(state, Some("test-token".into()), None)
     }
@@ -691,7 +686,8 @@ mod tests {
             &auth.sub,
         )
         .expect("static bearer identity");
-        let state = authorized_test_state_for_identity(manager, identity.clone()).await;
+        let (_access_dir, state) =
+            authorized_test_state_for_identity(manager, identity.clone()).await;
         if !platform_administrator {
             state
                 .access_runtime
@@ -1186,7 +1182,7 @@ mod tests {
 
     #[tokio::test]
     async fn trusted_outer_auth_mounts_gateway_without_bearer_middleware() {
-        let state = authorized_test_state(test_manager()).await;
+        let (_access_dir, state) = authorized_test_state(test_manager()).await;
         let identity = labby_auth::VerifiedIdentity::local_credential(
             labby_auth::Authenticator::StaticBearer,
             "static-bearer:primary",
@@ -1913,7 +1909,8 @@ mod tests {
                 &auth.sub,
             )
             .unwrap();
-            let state = authorized_test_state_for_identity(test_manager(), identity.clone()).await;
+            let (_access_dir, state) =
+                authorized_test_state_for_identity(test_manager(), identity.clone()).await;
             if denied_state != "missing_identity" {
                 let statement = if denied_state == "revoked" {
                     "UPDATE platform_administrators SET status='revoked', revoked_at=11"
@@ -2026,7 +2023,8 @@ mod tests {
             &auth.sub,
         )
         .unwrap();
-        let state = authorized_test_state_for_identity(manager, identity.clone()).await;
+        let (_access_dir, state) =
+            authorized_test_state_for_identity(manager, identity.clone()).await;
         let access = state.access_runtime.store().await.unwrap();
         access
             .execute_test_statement(
@@ -2308,7 +2306,8 @@ mod tests {
             "personal-user",
         )
         .unwrap();
-        let state = authorized_test_state_for_identity(manager, identity.clone()).await;
+        let (_access_dir, state) =
+            authorized_test_state_for_identity(manager, identity.clone()).await;
         let access = state.access_runtime.clone();
         let app = super::routes(state.clone())
             .router
