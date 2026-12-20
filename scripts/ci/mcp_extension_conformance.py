@@ -253,27 +253,26 @@ def load_baseline(path: Path) -> dict[str, dict[str, str]]:
     return baseline
 
 
-def select_scenarios(pins: dict, requested: list[str] | None) -> list[dict]:
-    """Pinned scenarios to run; a requested name that is not pinned is an error."""
-    if requested:
-        unknown = sorted(set(requested) - {s["name"] for s in pins["scenarios"]})
-        if unknown:
-            raise RuntimeError(f"unknown --scenario {', '.join(unknown)}")
-    return [s for s in pins["scenarios"] if not requested or s["name"] in requested]
-
-
-def main() -> int:
+def argument_parser(pins: dict) -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--labby", required=True, type=Path, help="labby binary under test")
     parser.add_argument("--output", required=True, type=Path)
     parser.add_argument("--work-dir", type=Path)
     parser.add_argument("--baseline", type=Path, default=BASELINE)
-    parser.add_argument("--scenario", action="append", help="run only these scenarios")
-    args = parser.parse_args()
+    parser.add_argument(
+        "--scenario",
+        action="append",
+        choices=[s["name"] for s in pins["scenarios"]],
+        help="run only these scenarios",
+    )
+    return parser
 
+
+def main() -> int:
     pins = json.loads(PINS.read_text())
+    args = argument_parser(pins).parse_args()
     baseline = load_baseline(args.baseline)
-    scenarios = select_scenarios(pins, args.scenario)
+    scenarios = [s for s in pins["scenarios"] if not args.scenario or s["name"] in args.scenario]
     if args.scenario:
         baseline = {name: entries for name, entries in baseline.items() if name in args.scenario}
     # Absolute, because fixtures run with a checkout as their working directory.

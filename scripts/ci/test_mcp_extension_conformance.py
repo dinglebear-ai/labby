@@ -2,6 +2,7 @@
 import contextlib
 import http.client
 import http.server
+import io
 import json
 import tempfile
 import threading
@@ -12,11 +13,11 @@ import unittest
 from scripts.ci.mcp_extension_conformance import (
     BASELINE,
     PINS,
+    argument_parser,
     compare,
     latest_checks,
     load_baseline,
     relay_handler,
-    select_scenarios,
 )
 
 
@@ -71,12 +72,12 @@ class CompareTests(unittest.TestCase):
 
 class ScenarioSelectionTests(unittest.TestCase):
     def test_an_unknown_scenario_name_is_refused(self):
-        pins = json.loads(PINS.read_text())
-        with self.assertRaisesRegex(RuntimeError, "events-pol"):
-            select_scenarios(pins, ["events-pol"])
-        names = [s["name"] for s in select_scenarios(pins, ["events-poll"])]
-        self.assertEqual(names, ["events-poll"])
-        self.assertEqual(len(select_scenarios(pins, None)), len(pins["scenarios"]))
+        parser = argument_parser(json.loads(PINS.read_text()))
+        required = ["--labby", "labby", "--output", "out"]
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            parser.parse_args([*required, "--scenario", "events-pol"])
+        args = parser.parse_args([*required, "--scenario", "events-poll"])
+        self.assertEqual(args.scenario, ["events-poll"])
 
 
 class EvidenceTests(unittest.TestCase):
