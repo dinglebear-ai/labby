@@ -12,7 +12,7 @@
 //!
 //! The run never sees the bytes, the targets, or Labby's credentials.
 
-use labby_codemode::file_handles::{ArtifactFile, RunArtifacts};
+use labby_codemode::file_handles::{ArtifactFile, RunArtifacts, file_descriptor};
 use labby_runtime::error::ToolError;
 use serde_json::{Map, Value, json};
 
@@ -104,6 +104,7 @@ pub(crate) async fn prepare_file_arguments(
     input_schema: &Map<String, Value>,
     artifacts: Option<&RunArtifacts>,
 ) -> Result<(Value, Option<CodeModeFiles>), ToolError> {
+    let root = Value::Object(input_schema.clone());
     let properties = input_schema.get("properties").and_then(Value::as_object);
     let mut files = CodeModeFiles {
         uploads: Vec::new(),
@@ -113,24 +114,28 @@ pub(crate) async fn prepare_file_arguments(
         return Ok((params, None));
     };
     let mut has_file_parameter = false;
+    // Every file argument gets its own id, empty ones included, so no two
+    // arguments share one.
+    let mut next_id = 0_usize;
     if let Some(properties) = properties {
         for (name, schema) in properties {
             let Some(value) = arguments.get_mut(name) else {
                 continue;
             };
-            if let Some(descriptor) = schema.get("x-mcp-file").and_then(Value::as_object) {
+            if let Some(descriptor) = file_descriptor(schema, &root) {
                 has_file_parameter = true;
-                replace_handle(name, value, descriptor, artifacts, &mut files).await?;
+                replace_handle(name, value, descriptor, artifacts, &mut files, &mut next_id)
+                    .await?;
             } else if let (Some(descriptor), Some(items)) = (
                 schema
                     .get("items")
-                    .and_then(|items| items.get("x-mcp-file"))
-                    .and_then(Value::as_object),
+                    .and_then(|items| file_descriptor(items, &root)),
                 value.as_array_mut(),
             ) {
                 has_file_parameter = true;
                 for item in items {
-                    replace_handle(name, item, descriptor, artifacts, &mut files).await?;
+                    replace_handle(name, item, descriptor, artifacts, &mut files, &mut next_id)
+                        .await?;
                 }
             }
         }
@@ -147,6 +152,7 @@ async fn replace_handle(
     descriptor: &Map<String, Value>,
     artifacts: Option<&RunArtifacts>,
     files: &mut CodeModeFiles,
+    next_id: &mut usize,
 ) -> Result<(), ToolError> {
     let Some(id) = handle_id(value) else {
         return Ok(());
@@ -182,7 +188,8 @@ async fn replace_handle(
             param,
         ));
     }
-    let file_id = format!("f{}", files.uploads.len() + 1);
+    *next_id += 1;
+    let file_id = format!("f{next_id}");
     let mut input = json!({
         "id": file_id,
         "name": file.name,
@@ -244,5 +251,54 @@ mod tests {
             files.is_none(),
             "no file parameter in use, nothing declared"
         );
+    }
+
+    #[tokio::test]
+    async fn every_file_argument_gets_its_own_id_and_refs_are_followed() {
+        let store = tempfile::tempdir().unwrap();
+        let artifacts = RunArtifacts::new(
+            store.path().join("01ARZ3NDEKTSV4RRFFQ69G5FAV"),
+            labby_codemode::CodeModeCaller::TrustedLocal,
+            labby_codemode::ToolScope::default(),
+        );
+        let empty = artifacts
+            .save(Some("empty.txt"), "text/plain", b"")
+            .await
+            .unwrap();
+        let full = artifacts
+            .save(Some("full.txt"), "text/plain", b"abc")
+            .await
+            .unwrap();
+        let schema = json!({
+            "properties": {
+                "a": {"$ref": "#/$defs/file"},
+                "b": {"$ref": "#/$defs/file"},
+                "c": {"type": "array", "items": {"$ref": "#/$defs/file"}}
+            },
+            "$defs": {"file": {"type": "object", "x-mcp-file": {}}}
+        });
+        let (params, files) = prepare_file_arguments(
+            json!({
+                "a": empty.artifact_id.clone().unwrap(),
+                "b": {"artifact": full.artifact_id.clone().unwrap()},
+                "c": [empty.artifact_id.unwrap(), full.artifact_id.unwrap()]
+            }),
+            schema.as_object().unwrap(),
+            Some(&artifacts),
+        )
+        .await
+        .unwrap();
+        let ids = [
+            &params["a"]["id"],
+            &params["b"]["id"],
+            &params["c"][0]["id"],
+            &params["c"][1]["id"],
+        ];
+        let unique: std::collections::HashSet<_> =
+            ids.iter().map(|id| id.as_str().unwrap()).collect();
+        assert_eq!(unique.len(), 4, "ids must not repeat: {params}");
+        let files = files.expect("files declared");
+        assert_eq!(files.uploads.len(), 2, "only non-empty files are uploaded");
+        assert_eq!(params["a"]["size"], 0);
     }
 }

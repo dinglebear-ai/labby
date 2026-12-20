@@ -162,10 +162,11 @@ def relay_handler(upstream_port: int, token: str):
                 key: value for key, value in self.headers.items()
                 if key.lower() not in {"host", "connection", "authorization", "content-length"}
             }
-            # The MCP address, and the files relay transfers under it whose
-            # targets say credentials: include (the runner's fetch sends none).
+            # The MCP address, and Labby's files relay transfers under it,
+            # whose targets say credentials: include (the runner's fetch sends
+            # none). Public paths such as the server card stay unauthenticated.
             path = self.path.split("?", 1)[0]
-            if path == "/mcp" or path.startswith("/mcp/"):
+            if path == "/mcp" or path.startswith("/mcp/labby-files/"):
                 headers["Authorization"] = "Bearer " + token
             conn = http.client.HTTPConnection("127.0.0.1", upstream_port, timeout=120)
             try:

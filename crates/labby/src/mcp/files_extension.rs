@@ -581,7 +581,7 @@ fn relay_targets(
         let relay = relay.ok_or("Labby has no relay for this upstream")?;
         out.push(match kind {
             TargetKind::Upload => relay.relay_upload(object, &mut relayed_bytes)?,
-            TargetKind::Download => relay.relay_download(object)?,
+            TargetKind::Download => relay.relay_download(object, &mut relayed_bytes)?,
         });
     }
     Ok(Value::Array(out))

@@ -166,10 +166,12 @@ impl RelayIssuer<'_> {
         self.finish(relayed, &ticket, expires)
     }
 
-    /// Replace a download target with Labby's own.
+    /// Replace a download target with Labby's own. `bytes_so_far` counts the
+    /// relayed bytes of this result against the per-call limit.
     pub(crate) fn relay_download(
         &self,
         target: &Map<String, Value>,
+        bytes_so_far: &mut u64,
     ) -> Result<Value, &'static str> {
         let size = target
             .get("size")
@@ -177,6 +179,10 @@ impl RelayIssuer<'_> {
             .ok_or("a download target has no valid size")?;
         if size > self.settings.max_file_bytes {
             return Err("the file is larger than this Labby relays");
+        }
+        *bytes_so_far = bytes_so_far.saturating_add(size);
+        if *bytes_so_far > self.settings.max_call_bytes {
+            return Err("the files of this result are larger in total than this Labby relays");
         }
         let expires = relay_expiry(target)?;
         let mut relayed = Map::new();
@@ -337,6 +343,22 @@ fn transfer_failed(error: TransferError) -> Response {
     }
 }
 
+/// The address a relayed target resolves against. An upstream without an
+/// HTTP MCP address (stdio, WebSocket, a Unix socket) can still issue
+/// presigned `url` targets with `credentials: "omit"`, which need none; only
+/// `path` and `include` targets do.
+pub(crate) fn base_address(mcp_url: Option<url::Url>, target: &Value) -> Option<url::Url> {
+    if mcp_url.is_some() {
+        return mcp_url;
+    }
+    let needs_address = target.get("path").is_some_and(|path| !path.is_null())
+        || target.get("credentials").and_then(Value::as_str) == Some("include");
+    if needs_address {
+        return None;
+    }
+    url::Url::parse("https://no-mcp-address.invalid/").ok()
+}
+
 /// The ticket in a relay request path, if the path is a relay path.
 pub(crate) fn relay_token(path: &str) -> Option<&str> {
     let (_, rest) = path.rsplit_once(&format!("/{RELAY_SEGMENT}/"))?;
@@ -361,7 +383,8 @@ pub(crate) async fn serve(runtime: RelayRuntime, request: Request<Body>) -> Resp
     let Some(config) = manager.upstream_config(&ticket.upstream).await else {
         return plain(StatusCode::BAD_GATEWAY, "The upstream is not available.");
     };
-    let Some(mcp_url) = files_transfer::upstream_mcp_url(&config) else {
+    let Some(mcp_url) = base_address(files_transfer::upstream_mcp_url(&config), &ticket.target)
+    else {
         return plain(
             StatusCode::BAD_GATEWAY,
             "The upstream has no HTTP address to transfer through.",

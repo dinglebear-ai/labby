@@ -1523,7 +1523,10 @@ fn build_cors_layer(config_origins: &[String]) -> CorsLayer {
     // allowed origins reaching destructive endpoints (lab-3qn.7).
     CorsLayer::new()
         .allow_origin(AllowOrigin::list(origins))
-        .allow_methods([Method::GET, Method::POST, Method::OPTIONS])
+        // PUT is for files-extension relay uploads (`{mcp}/labby-files/...`),
+        // whose default method is PUT; every other route still answers only
+        // the methods it mounts, behind the same authentication.
+        .allow_methods([Method::GET, Method::POST, Method::PUT, Method::OPTIONS])
         .allow_headers([
             AUTHORIZATION,
             CONTENT_TYPE,

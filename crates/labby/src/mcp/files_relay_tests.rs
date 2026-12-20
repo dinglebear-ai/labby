@@ -157,7 +157,7 @@ fn a_download_relay_target_keeps_size_and_digest() {
         "digest": {"algorithm": "sha-256", "value": "abc"},
         "path": "/storage/orders", "credentials": "omit", "headers": {"X-Secret": "s"}
     }));
-    let relayed = issuer.relay_download(&original).expect("relayed");
+    let relayed = issuer.relay_download(&original, &mut 0).expect("relayed");
     for member in ["name", "mimeType", "size", "digest"] {
         assert_eq!(relayed[member], original[member], "{member}");
     }
@@ -169,9 +169,18 @@ fn a_download_relay_target_keeps_size_and_digest() {
     };
     assert!(
         issuer_with(&arguments, too_big)
-            .relay_download(&original)
+            .relay_download(&original, &mut 0)
             .is_err()
     );
+    // Downloads of one result share the per-call limit.
+    let call_limit = FilesSettings {
+        max_call_bytes: 15,
+        ..FilesSettings::default()
+    };
+    let issuer = issuer_with(&arguments, call_limit);
+    let mut total = 0;
+    assert!(issuer.relay_download(&original, &mut total).is_ok());
+    assert!(issuer.relay_download(&original, &mut total).is_err());
 }
 
 #[test]
@@ -239,4 +248,18 @@ fn file_inputs_are_found_by_id_anywhere_in_the_arguments() {
         find_file_input(&arguments, "not-a-file", 0).is_none(),
         "needs a size"
     );
+}
+
+#[test]
+fn an_upstream_without_an_http_address_relays_only_presigned_targets() {
+    let presigned = json!({"url": "https://storage.example/u?sig=1", "credentials": "omit"});
+    assert!(base_address(None, &presigned).is_some());
+    for needs in [
+        json!({"path": "/storage/k", "credentials": "omit"}),
+        json!({"url": "https://storage.example/u", "credentials": "include"}),
+    ] {
+        assert!(base_address(None, &needs).is_none(), "{needs}");
+    }
+    let mcp = url::Url::parse("https://upstream.example/mcp").unwrap();
+    assert_eq!(base_address(Some(mcp.clone()), &presigned), Some(mcp));
 }

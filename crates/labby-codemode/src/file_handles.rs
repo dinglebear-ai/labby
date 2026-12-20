@@ -16,6 +16,30 @@ use crate::artifacts::{CodeModeArtifactWrite, artifact_max_bytes, write_code_mod
 use crate::error::ToolError;
 use crate::{CodeModeCaller, ToolScope};
 
+/// The `x-mcp-file` descriptor of a parameter schema, following local `$ref`s
+/// (`#/...` pointers into `root`, the tool's input schema) the way the
+/// TypeScript signatures do, so a parameter shown as a file handle is
+/// converted as one.
+#[must_use]
+pub fn file_descriptor<'a>(
+    schema: &'a serde_json::Value,
+    root: &'a serde_json::Value,
+) -> Option<&'a serde_json::Map<String, serde_json::Value>> {
+    let mut schema = schema;
+    for _ in 0..8 {
+        let object = schema.as_object()?;
+        if let Some(descriptor) = object
+            .get("x-mcp-file")
+            .and_then(serde_json::Value::as_object)
+        {
+            return Some(descriptor);
+        }
+        let reference = object.get("$ref").and_then(serde_json::Value::as_str)?;
+        schema = root.pointer(reference.strip_prefix('#')?)?;
+    }
+    None
+}
+
 /// The artifacts of one Code Mode run, as the host sees them for files.
 #[derive(Clone)]
 pub struct RunArtifacts {
@@ -210,6 +234,33 @@ fn unavailable() -> ToolError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn file_descriptors_follow_local_references() {
+        let root = serde_json::json!({
+            "properties": {
+                "direct": {"x-mcp-file": {"maxSize": 1}},
+                "byRef": {"$ref": "#/$defs/file"},
+                "chained": {"$ref": "#/$defs/alias"},
+                "loop": {"$ref": "#/$defs/loop"},
+                "plain": {"type": "string"}
+            },
+            "$defs": {
+                "file": {"type": "object", "x-mcp-file": {"accept": ["text/plain"]}},
+                "alias": {"$ref": "#/$defs/file"},
+                "loop": {"$ref": "#/$defs/loop"}
+            }
+        });
+        let property = |name: &str| &root["properties"][name];
+        assert!(file_descriptor(property("direct"), &root).is_some());
+        assert_eq!(
+            file_descriptor(property("byRef"), &root).unwrap()["accept"][0],
+            "text/plain"
+        );
+        assert!(file_descriptor(property("chained"), &root).is_some());
+        assert!(file_descriptor(property("loop"), &root).is_none());
+        assert!(file_descriptor(property("plain"), &root).is_none());
+    }
 
     #[test]
     fn server_names_become_safe_base_names() {
