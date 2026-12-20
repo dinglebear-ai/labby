@@ -17,6 +17,10 @@ use labby_runtime::path_safety::reject_existing_symlink_ancestors;
 #[path = "artifact_access_cache.rs"]
 mod cache;
 pub(crate) use cache::FileIdentity;
+#[path = "artifact_access_files.rs"]
+mod files;
+pub(crate) use files::opened_file;
+use files::{Body, base64_slice};
 
 pub(crate) const METADATA_DIR: &str = ".labby-artifact-metadata";
 
@@ -58,14 +62,18 @@ pub(crate) fn owner(caller: &CodeModeCaller, scope: &ToolScope) -> Result<String
                 if unscoped_admin {
                     format!("subject:{subject}")
                 } else {
-                    // A scoped or non-admin caller owns its artifacts apart from the
-                    // same subject's unscoped runs and from its other scopes, so a
-                    // narrower credential never reads what a wider one wrote.
+                    // A scoped or non-admin caller owns its artifacts apart from
+                    // the same subject's unscoped runs and from every other scope
+                    // or capability set: the whole scope fingerprint (allowlists,
+                    // access mode, resource visibility) and the caller's own
+                    // capabilities, so a narrower run never reads what a wider
+                    // one wrote.
                     let fingerprint = serde_json::to_string(&(
                         caller.is_admin(),
                         caller.can_use_snippets(),
-                        scope.allowed_namespaces(),
-                        scope.allowed_tools(),
+                        caller.can_execute(),
+                        caller.can_read(),
+                        scope.fingerprint(),
                     ))
                     .map_err(|_| unavailable())?;
                     format!(
@@ -180,40 +188,6 @@ async fn read_record(store: &Path, id: &str) -> Result<(PathBuf, Record), ToolEr
         return Err(unavailable());
     }
     Ok((root, record))
-}
-
-/// An owned artifact's file, located and size-checked for the host.
-pub(crate) struct OpenedFile {
-    pub(crate) path: PathBuf,
-    pub(crate) size: u64,
-    pub(crate) sha256_hex: String,
-    pub(crate) content_type: String,
-}
-
-/// Locate an artifact `caller` owns under `store`, for a host-side transfer.
-pub(crate) async fn opened_file(
-    store: &Path,
-    id: &str,
-    caller: &CodeModeCaller,
-    scope: &ToolScope,
-) -> Result<OpenedFile, ToolError> {
-    let owner = owner(caller, scope).map_err(|_| unavailable())?;
-    let (root, record) = record(store, id, &owner).await?;
-    labby_runtime::path_safety::reject_path_traversal(&record.receipt.path)?;
-    let file = root.join(&record.receipt.path);
-    reject_existing_symlink_ancestors(store, &file)?;
-    let metadata = tokio::fs::metadata(&file)
-        .await
-        .map_err(|_| unavailable())?;
-    if !metadata.is_file() || metadata.len() != record.receipt.bytes as u64 {
-        return Err(unavailable());
-    }
-    Ok(OpenedFile {
-        path: file,
-        size: metadata.len(),
-        sha256_hex: record.receipt.sha256,
-        content_type: record.receipt.content_type,
-    })
 }
 
 pub(crate) async fn dispatch(
@@ -360,38 +334,6 @@ async fn dispatch_at(
         json!({"metadata": metadata, "content": &content[offset..end], "offset":offset,
         "next_offset": if end < content.len() {Some(end)} else {None},"done":end == content.len()}),
     )
-}
-
-/// An artifact's bytes as read for `readArtifact`.
-enum Body {
-    Text(Arc<str>),
-    Bytes(Vec<u8>),
-}
-
-/// One `readArtifact` page of binary content, base64-encoded. `offset` and
-/// `length` count bytes of the file, not of the encoding.
-fn base64_slice(
-    metadata: Value,
-    bytes: &[u8],
-    offset: usize,
-    length: usize,
-) -> Result<Value, ToolError> {
-    use base64::Engine as _;
-    if offset > bytes.len() {
-        return Err(ToolError::InvalidParam {
-            message: "artifact offset is past the end of the file".into(),
-            param: "offset".into(),
-        });
-    }
-    let end = offset.saturating_add(length).min(bytes.len());
-    Ok(json!({
-        "metadata": metadata,
-        "encoding": "base64",
-        "content": base64::engine::general_purpose::STANDARD.encode(&bytes[offset..end]),
-        "offset": offset,
-        "next_offset": if end < bytes.len() { Some(end) } else { None },
-        "done": end == bytes.len(),
-    }))
 }
 
 async fn scan_listing(store: &Path) -> Result<cache::Listing, ToolError> {

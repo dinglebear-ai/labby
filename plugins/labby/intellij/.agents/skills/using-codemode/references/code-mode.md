@@ -228,7 +228,8 @@ bare id. The host checks the file against the tool's accepted types and size,
 and uploads it; the script never sees upload targets. When a tool returns a file,
 the host saves it as a new artifact and the call returns
 `{ result, files: [{ artifactId, name, mimeType, size, sha256 }] }`; pass
-`files[0].artifactId` straight to the next tool that takes a file. A failed
+`files[0].artifactId` straight to the next tool that takes a file. Files that
+could not be saved are listed in `failedFiles` with a reason. A failed
 transfer means the tool did not run.
 
 Artifacts are retained outputs, not permanent storage. Source defaults are

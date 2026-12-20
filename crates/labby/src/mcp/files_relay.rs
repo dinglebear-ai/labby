@@ -404,7 +404,7 @@ pub(crate) async fn serve(runtime: RelayRuntime, request: Request<Body>) -> Resp
         )
         .await
     } else {
-        files_transfer::UpstreamCredential::None
+        files_transfer::UpstreamCredential::default()
     };
     let target = match files_transfer::resolve_target(
         &ticket.target,

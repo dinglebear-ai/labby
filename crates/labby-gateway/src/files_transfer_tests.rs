@@ -32,7 +32,7 @@ fn resolve(target: Value, direction: Direction) -> Result<ResolvedTarget, Transf
         &target,
         direction,
         &public_mcp(),
-        &UpstreamCredential::Bearer("labby-secret".into()),
+        &UpstreamCredential::bearer("labby-secret"),
         TargetPolicy::default(),
     )
 }
@@ -112,7 +112,7 @@ fn path_over_http_needs_a_loopback_mcp_address() {
             &target,
             Direction::Upload,
             mcp,
-            &UpstreamCredential::None,
+            &UpstreamCredential::default(),
             TargetPolicy::default(),
         )
     };
@@ -129,7 +129,7 @@ fn allowlist_permits_private_and_http_url_targets() {
             &target,
             Direction::Upload,
             &public_mcp(),
-            &UpstreamCredential::None,
+            &UpstreamCredential::default(),
             TargetPolicy {
                 allow_private_url_targets: true
             },
@@ -146,10 +146,7 @@ fn debug_output_hides_the_target() {
         Direction::Upload,
     )
     .unwrap();
-    let printed = format!(
-        "{resolved:?} {:?}",
-        UpstreamCredential::Bearer("topsecret".into())
-    );
+    let printed = format!("{resolved:?} {:?}", UpstreamCredential::bearer("topsecret"));
     assert!(!printed.contains("topsecret"), "{printed}");
 }
 
@@ -204,7 +201,7 @@ async fn raw_put_sends_length_type_and_no_credential_for_omit() {
         &server,
         json!({"path": "/storage/1", "credentials": "omit",
                "headers": {"Content-Type": "text/plain"}}),
-        UpstreamCredential::Bearer("labby-secret".into()),
+        UpstreamCredential::bearer("labby-secret"),
     );
     upload(&target, &file(3), body(b"abc"), 3, TargetPolicy::default())
         .await
@@ -224,7 +221,7 @@ async fn include_attaches_labbys_credential() {
     let target = local(
         &server,
         json!({"path": "/u", "method": "POST", "credentials": "include"}),
-        UpstreamCredential::Bearer("labby-secret".into()),
+        UpstreamCredential::bearer("labby-secret"),
     );
     upload(&target, &file(3), body(b"abc"), 3, TargetPolicy::default())
         .await
@@ -262,7 +259,7 @@ async fn form_upload_frames_fields_then_the_file() {
         &server,
         json!({"path": "/form", "method": "POST", "credentials": "omit",
                "form": {"fields": [{"name": "key", "value": "k1"}], "fileField": "doc"}}),
-        UpstreamCredential::None,
+        UpstreamCredential::default(),
     );
     upload(&target, &file(3), body(b"abc"), 3, TargetPolicy::default())
         .await
@@ -289,7 +286,7 @@ async fn redirects_and_auth_failures_fail_the_transfer() {
         let target = local(
             &server,
             json!({"path": route, "credentials": "omit"}),
-            UpstreamCredential::None,
+            UpstreamCredential::default(),
         );
         assert_eq!(
             upload(&target, &file(3), body(b"abc"), 3, TargetPolicy::default()).await,
@@ -308,7 +305,7 @@ async fn an_upload_body_longer_than_its_length_never_completes() {
     let target = local(
         &server,
         json!({"path": "/u", "credentials": "omit"}),
-        UpstreamCredential::None,
+        UpstreamCredential::default(),
     );
     assert!(
         upload(&target, &file(2), body(b"abc"), 2, TargetPolicy::default())
@@ -327,7 +324,7 @@ async fn download_body(
         &json!({"path": "/d", "credentials": "omit"}),
         Direction::Download,
         &mcp_url(server),
-        &UpstreamCredential::None,
+        &UpstreamCredential::default(),
         TargetPolicy::default(),
     )
     .unwrap();
@@ -390,4 +387,81 @@ async fn a_download_status_other_than_200_or_ranged_206_fails() {
         .await;
     let error = download_body(&server, 3, None, None).await.unwrap_err();
     assert!(error.contains("206"), "{error}");
+}
+
+#[tokio::test]
+async fn a_whole_file_never_yields_all_its_bytes_before_its_checks_pass() {
+    use futures::StreamExt as _;
+    let checked = |digest: String| CheckedBody {
+        inner: Box::pin(futures::stream::iter([
+            Ok(Bytes::from_static(b"ab")),
+            Ok(Bytes::from_static(b"c")),
+        ])),
+        whole: true,
+        expected_size: 3,
+        expected_sha256: Some(digest),
+        limit: 3,
+        seen: 0,
+        hasher: Some(Sha256::new()),
+        held: None,
+    };
+    let items: Vec<_> = checked(sha256_b64(b"abd")).collect().await;
+    let delivered: usize = items
+        .iter()
+        .filter_map(|item| item.as_ref().ok())
+        .map(Bytes::len)
+        .sum();
+    assert!(delivered < 3, "a failed file must end before its last byte");
+    assert!(items.last().is_some_and(Result::is_err));
+
+    let items: Vec<_> = checked(sha256_b64(b"abc")).collect().await;
+    let body: Vec<u8> = items
+        .into_iter()
+        .flat_map(|item| item.unwrap().to_vec())
+        .collect();
+    assert_eq!(body, b"abc");
+}
+
+#[tokio::test]
+async fn include_targets_carry_the_upstreams_configured_headers_and_omit_targets_do_not() {
+    let server = MockServer::start().await;
+    Mock::given(method("PUT"))
+        .and(path("/mcp/inc"))
+        .and(header("cf-access-client-id", "svc"))
+        .respond_with(ResponseTemplate::new(204))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("PUT"))
+        .and(path("/mcp/omit"))
+        .respond_with(|request: &Request| {
+            if request.headers.contains_key("cf-access-client-id") {
+                ResponseTemplate::new(500)
+            } else {
+                ResponseTemplate::new(204)
+            }
+        })
+        .mount(&server)
+        .await;
+    let config: labby_runtime::gateway_config::UpstreamConfig = serde_json::from_value(json!({
+        "name": "files",
+        "url": mcp_url(&server).to_string(),
+        "headers": {"CF-Access-Client-Id": "svc"},
+    }))
+    .expect("config");
+    let credential = upstream_credential(&config, None, None).await;
+    assert!(!credential.is_empty());
+    for (target_path, credentials) in [("/inc", "include"), ("/omit", "omit")] {
+        let target = resolve_target(
+            &json!({"fileId": "f", "path": target_path, "credentials": credentials}),
+            Direction::Upload,
+            &mcp_url(&server),
+            &credential,
+            TargetPolicy::default(),
+        )
+        .expect("resolved");
+        upload(&target, &file(3), body(b"abc"), 3, TargetPolicy::default())
+            .await
+            .expect("uploaded");
+    }
 }

@@ -102,6 +102,8 @@ pub struct ResolvedTarget {
     form: Option<Form>,
     via_path: bool,
     bearer: Option<String>,
+    /// The upstream's configured headers, for an `include` target only.
+    upstream_headers: Vec<(HeaderName, HeaderValue)>,
 }
 
 impl std::fmt::Debug for ResolvedTarget {
@@ -185,51 +187,80 @@ pub enum Direction {
     Download,
 }
 
-/// Labby's credential for the upstream that issued a target.
+/// Labby's credential for the upstream that issued a target: what Labby
+/// attaches to a `credentials: "include"` transfer, exactly as on its own MCP
+/// requests to that upstream.
 #[derive(Clone, Default)]
-pub enum UpstreamCredential {
-    /// The upstream takes no credential, or Labby has none for it.
-    #[default]
-    None,
+pub struct UpstreamCredential {
     /// A bearer token, sent as `Authorization: Bearer <token>`.
-    Bearer(String),
+    bearer: Option<String>,
+    /// The upstream's configured `headers` and `headers_env`, such as an
+    /// access-gateway service token.
+    headers: Vec<(HeaderName, HeaderValue)>,
+}
+
+impl UpstreamCredential {
+    /// Only a bearer token.
+    #[must_use]
+    pub fn bearer(token: impl Into<String>) -> Self {
+        Self {
+            bearer: Some(token.into()),
+            headers: Vec::new(),
+        }
+    }
+
+    /// Whether Labby holds nothing to attach.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.bearer.is_none() && self.headers.is_empty()
+    }
 }
 
 impl std::fmt::Debug for UpstreamCredential {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(match self {
-            Self::None => "None",
-            Self::Bearer(_) => "Bearer(<redacted>)",
-        })
+        f.debug_struct("UpstreamCredential")
+            .field("bearer", &self.bearer.as_ref().map(|_| "<redacted>"))
+            .field("headers", &self.headers.len())
+            .finish()
     }
 }
 
 /// Labby's own credential for `config`, for a target with
 /// `credentials: "include"`: the configured bearer token, or the OAuth access
-/// token Labby holds for `oauth_subject` on that upstream. `None` when Labby
-/// holds none, in which case the target gets no credential.
+/// token Labby holds for `oauth_subject` on that upstream, plus the
+/// upstream's configured custom headers. Empty when Labby holds none, in
+/// which case the target gets no credential.
 pub async fn upstream_credential(
     config: &labby_runtime::gateway_config::UpstreamConfig,
     oauth_subject: Option<&str>,
     oauth_cache: Option<&labby_auth::upstream::cache::OauthClientCache>,
 ) -> UpstreamCredential {
-    if config.oauth.is_some() {
-        let (Some(subject), Some(cache)) = (oauth_subject, oauth_cache) else {
-            return UpstreamCredential::None;
-        };
-        let Ok(client) = cache.get_or_build(config, subject).await else {
-            return UpstreamCredential::None;
-        };
-        return client
-            .get_access_token()
-            .await
-            .map_or(UpstreamCredential::None, UpstreamCredential::Bearer);
-    }
-    config
-        .bearer_token_env
-        .as_deref()
-        .and_then(|env| crate::upstream::auth::required_bearer_token(env).ok())
-        .map_or(UpstreamCredential::None, UpstreamCredential::Bearer)
+    let headers = crate::upstream::pool::configured_custom_headers(config)
+        .map(|headers| {
+            headers
+                .into_iter()
+                .map(|(name, mut value)| {
+                    value.set_sensitive(true);
+                    (name, value)
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let bearer = if config.oauth.is_some() {
+        match (oauth_subject, oauth_cache) {
+            (Some(subject), Some(cache)) => match cache.get_or_build(config, subject).await {
+                Ok(client) => client.get_access_token().await.ok(),
+                Err(_) => None,
+            },
+            _ => None,
+        }
+    } else {
+        config
+            .bearer_token_env
+            .as_deref()
+            .and_then(|env| crate::upstream::auth::required_bearer_token(env).ok())
+    };
+    UpstreamCredential { bearer, headers }
 }
 
 /// The MCP address of an HTTP upstream, against which its `path` targets
@@ -446,11 +477,12 @@ pub fn resolve_target(
         }
     }
 
-    let bearer = match (include, credential) {
-        (true, UpstreamCredential::Bearer(token)) => Some(token.clone()),
-        // An include target for an upstream Labby holds no credential for
-        // goes out without one; the target will refuse it if it needs one.
-        _ => None,
+    // An include target for an upstream Labby holds no credential for goes
+    // out without one; the target will refuse it if it needs one.
+    let (bearer, upstream_headers) = if include {
+        (credential.bearer.clone(), credential.headers.clone())
+    } else {
+        (None, Vec::new())
     };
 
     // A url target must not reach a non-global address unless allowlisted.
@@ -475,6 +507,7 @@ pub fn resolve_target(
         form: raw.form,
         via_path,
         bearer,
+        upstream_headers,
     })
 }
 
@@ -668,6 +701,9 @@ pub async fn upload(
         headers.insert(CONTENT_TYPE, content_type);
     }
     headers.insert(CONTENT_LENGTH, HeaderValue::from(total));
+    for (name, value) in &target.upstream_headers {
+        headers.insert(name.clone(), value.clone());
+    }
     if let Some(token) = target.bearer.as_deref() {
         let mut value = HeaderValue::from_str(&format!("Bearer {token}")).map_err(|_| {
             TransferError::Refused("Labby's upstream credential is not a valid header")
@@ -747,6 +783,9 @@ pub async fn open_download(
     if let Some(range) = range {
         headers.insert(RANGE, range.clone());
     }
+    for (name, value) in &target.upstream_headers {
+        headers.insert(name.clone(), value.clone());
+    }
     if let Some(token) = target.bearer.as_deref() {
         let mut value = HeaderValue::from_str(&format!("Bearer {token}")).map_err(|_| {
             TransferError::Refused("Labby's upstream credential is not a valid header")
@@ -820,6 +859,7 @@ impl OpenDownload {
             limit: expected_size.min(max_bytes),
             seen: 0,
             hasher: Some(Sha256::new()),
+            held: None,
         })
     }
 }
@@ -834,6 +874,33 @@ struct CheckedBody {
     limit: u64,
     seen: u64,
     hasher: Option<Sha256>,
+    /// The latest chunk of a whole-file body, held back until the end-of-body
+    /// size and digest checks pass, so a receiver that stops reading at
+    /// `Content-Length` never gets every byte of a failed file.
+    held: Option<Bytes>,
+}
+
+impl CheckedBody {
+    fn fail(&mut self, reason: &'static str) -> Option<Result<Bytes, std::io::Error>> {
+        self.hasher = None;
+        self.held = None;
+        Some(Err(std::io::Error::other(reason)))
+    }
+
+    /// The end-of-body checks of a whole file.
+    fn finish(&mut self, hasher: Option<Sha256>) -> Result<(), &'static str> {
+        if self.seen != self.expected_size {
+            return Err("the download is shorter than its size");
+        }
+        if let (Some(expected), Some(hasher)) = (self.expected_sha256.as_deref(), hasher) {
+            use base64::Engine as _;
+            let actual = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(hasher.finalize());
+            if actual != expected {
+                return Err("the download's digest does not match");
+            }
+        }
+        Ok(())
+    }
 }
 
 impl Stream for CheckedBody {
@@ -844,51 +911,45 @@ impl Stream for CheckedBody {
         cx: &mut std::task::Context<'_>,
     ) -> std::task::Poll<Option<Self::Item>> {
         use std::task::Poll;
-        if self.hasher.is_none() {
-            return Poll::Ready(None);
-        }
-        match self.inner.as_mut().poll_next(cx) {
-            Poll::Pending => Poll::Pending,
-            Poll::Ready(Some(Err(error))) => {
-                self.hasher = None;
-                Poll::Ready(Some(Err(error)))
+        loop {
+            if self.hasher.is_none() {
+                // Finished: a chunk held back for the checks goes out last.
+                return Poll::Ready(self.held.take().map(Ok));
             }
-            Poll::Ready(Some(Ok(chunk))) => {
-                self.seen = self.seen.saturating_add(chunk.len() as u64);
-                if self.seen > self.limit {
+            match self.inner.as_mut().poll_next(cx) {
+                Poll::Pending => return Poll::Pending,
+                Poll::Ready(Some(Err(error))) => {
                     self.hasher = None;
-                    return Poll::Ready(Some(Err(std::io::Error::other(
-                        "the download is larger than allowed",
-                    ))));
+                    self.held = None;
+                    return Poll::Ready(Some(Err(error)));
                 }
-                if self.whole
-                    && let Some(hasher) = self.hasher.as_mut()
-                {
-                    hasher.update(&chunk);
-                }
-                Poll::Ready(Some(Ok(chunk)))
-            }
-            Poll::Ready(None) => {
-                let hasher = self.hasher.take();
-                if !self.whole {
-                    return Poll::Ready(None);
-                }
-                if self.seen != self.expected_size {
-                    return Poll::Ready(Some(Err(std::io::Error::other(
-                        "the download is shorter than its size",
-                    ))));
-                }
-                if let (Some(expected), Some(hasher)) = (self.expected_sha256.as_deref(), hasher) {
-                    use base64::Engine as _;
-                    let actual =
-                        base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(hasher.finalize());
-                    if actual != expected {
-                        return Poll::Ready(Some(Err(std::io::Error::other(
-                            "the download's digest does not match",
-                        ))));
+                Poll::Ready(Some(Ok(chunk))) => {
+                    self.seen = self.seen.saturating_add(chunk.len() as u64);
+                    if self.seen > self.limit {
+                        return Poll::Ready(self.fail("the download is larger than allowed"));
+                    }
+                    if !self.whole {
+                        return Poll::Ready(Some(Ok(chunk)));
+                    }
+                    if let Some(hasher) = self.hasher.as_mut() {
+                        hasher.update(&chunk);
+                    }
+                    if chunk.is_empty() {
+                        continue;
+                    }
+                    if let Some(previous) = self.held.replace(chunk) {
+                        return Poll::Ready(Some(Ok(previous)));
                     }
                 }
-                Poll::Ready(None)
+                Poll::Ready(None) => {
+                    let hasher = self.hasher.take();
+                    if !self.whole {
+                        return Poll::Ready(None);
+                    }
+                    if let Err(reason) = self.finish(hasher) {
+                        return Poll::Ready(self.fail(reason));
+                    }
+                }
             }
         }
     }

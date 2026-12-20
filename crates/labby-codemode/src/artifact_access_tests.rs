@@ -445,3 +445,30 @@ async fn listing_reports_omitted_runs_and_receipts() {
     }
     assert!(scan_listing(other_store.path()).await.unwrap().incomplete);
 }
+
+#[test]
+fn scoped_owners_differ_by_capability_and_access_mode() {
+    let with = |can_execute: bool| CodeModeCaller::Scoped {
+        host_context: Default::default(),
+        sub: Some("alice".into()),
+        capabilities: CodeModeCallerCapabilities {
+            can_read: true,
+            can_execute,
+            can_use_snippets: false,
+            is_admin: false,
+        },
+    };
+    let team = ToolScope::scoped_namespaces(vec!["team".into()], vec![]);
+    let full = owner(&with(true), &team).expect("owner");
+    assert_ne!(
+        full,
+        owner(&with(false), &team).expect("owner"),
+        "lab:read vs lab"
+    );
+    assert_ne!(
+        full,
+        owner(&with(true), &team.clone().read_only()).expect("owner"),
+        "read-only runs own apart from full runs"
+    );
+    assert_eq!(full, owner(&with(true), &team).expect("owner"), "stable");
+}

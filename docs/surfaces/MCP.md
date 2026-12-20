@@ -618,7 +618,8 @@ upstream credential) are relayed: Labby replaces the target with its own at
 `{route}/labby-files/<ticket>`, with `credentials: "include"`, the original
 `method`, no `form`, and an `expiresAt` no later than the original's. The caller
 sends the bytes there with its own Labby credential; Labby streams them to the
-original target with the upstream's credential, and answers `2xx` only after the
+original target with the upstream's credential (its bearer or OAuth token and its
+configured `headers`/`headers_env`, for `include` targets only), and answers `2xx` only after the
 original target did. Downloads relay the same way, including `Range` requests.
 Bytes are streamed, never staged on disk.
 
@@ -662,7 +663,8 @@ sends a `FileInput` in its place, and uploads the bytes itself when the upstream
 asks. A file a tool returns is fetched, checked against its `size` and `digest`,
 and saved as a new artifact; the call's value is then
 `{ result, files: [{ artifactId, name, mimeType, size, sha256 }] }`, so one call's
-output can be the next call's input. Binary artifacts can be written with
+output can be the next call's input; files that could not be saved are listed in
+`failedFiles` with a reason. Binary artifacts can be written with
 `writeArtifact(path, base64, { encoding: "base64" })` and read back with
 `codemode.readArtifact(id, { encoding: "base64" })`. The run never sees targets,
 credentials or the upstream's files `_meta`. A failed transfer means the tool did

@@ -44,7 +44,7 @@ impl FilesCall<'_> {
             files_transfer::upstream_credential(self.config, self.oauth_subject, self.oauth_cache)
                 .await
         } else {
-            UpstreamCredential::None
+            UpstreamCredential::default()
         }
     }
 
@@ -166,21 +166,32 @@ impl FilesCall<'_> {
         let target_refs: Vec<&serde_json::Map<String, Value>> = targets.iter().collect();
         let credential = self.credential_for(&target_refs).await;
         let mut saved = Vec::new();
+        let mut failed = Vec::new();
         for target in &targets {
             match self
                 .save_one(target, artifacts, &mcp_url, has_address, &credential)
                 .await
             {
                 Ok(file) => saved.push(file),
-                Err(reason) => result.content.push(ContentBlock::text(format!(
-                    "The tool returned a file, but Labby could not save it: {reason}."
-                ))),
+                Err(reason) => {
+                    let name = target.get("name").and_then(Value::as_str);
+                    failed.push(json!({ "name": name, "reason": reason }));
+                    result.content.push(ContentBlock::text(format!(
+                        "The tool returned a file, but Labby could not save it: {reason}."
+                    )));
+                }
             }
         }
-        if !saved.is_empty() {
-            let meta = result.meta.get_or_insert_with(Default::default);
-            meta.0.insert(FILES.to_owned(), json!({ "saved": saved }));
+        // Both lists reach the run beside the unwrapped value, so a failed
+        // download is never lost when the tool also returned structured
+        // content.
+        let meta = result.meta.get_or_insert_with(Default::default);
+        let mut files = serde_json::Map::new();
+        files.insert("saved".into(), json!(saved));
+        if !failed.is_empty() {
+            files.insert("failed".into(), Value::Array(failed));
         }
+        meta.0.insert(FILES.to_owned(), Value::Object(files));
     }
 
     async fn save_one(
@@ -429,5 +440,9 @@ mod tests {
         let opened = artifacts.open(id).await.expect("the saved file opens");
         assert_eq!(tokio::fs::read(&opened.path).await.unwrap(), bytes);
         assert_eq!(result.content.len(), 2, "the failed download is reported");
+        assert_eq!(
+            meta[FILES]["failed"][0]["reason"],
+            "the target did not accept the transfer"
+        );
     }
 }

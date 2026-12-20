@@ -270,7 +270,8 @@ and `callTool` retain the following precedence.
 - Saved files (MCP files extension). When the host fetched files the tool returned and saved
   them as artifacts, the convenience value is `{ result, files }`: `result` is the value the
   rules above give, and `files` lists the saved artifacts (`artifactId`, `name`, `mimeType`,
-  `size`, hex `sha256`). The upstream's own `_meta["io.modelcontextprotocol/files"]` is removed
+  `size`, hex `sha256`), plus `failedFiles` (`name`, `reason`) when a returned file could
+  not be saved, even beside structured content. The upstream's own `_meta["io.modelcontextprotocol/files"]` is removed
   before the unwrap, so download targets never reach sandbox code and an upstream cannot forge
   the `files` list.
 - Rule 4 exposes the upstream's `_meta` to sandbox code. No Labby-internal field was found to

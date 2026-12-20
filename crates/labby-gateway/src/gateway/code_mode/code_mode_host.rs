@@ -2260,19 +2260,23 @@ fn unwrap_code_mode_upstream_result(mut result: CallToolResult) -> Value {
     // Files a tool returned, saved as artifacts, come back beside the value.
     // Only the host puts `_meta[files]` on a Code Mode result (the upstream's
     // own entry is removed before this point), so it is never a spoof.
-    let saved = result
-        .meta
-        .as_mut()
-        .and_then(|meta| {
-            meta.0
-                .remove(crate::upstream::pool::extensions::FILES_EXTENSION_ID)
-        })
-        .and_then(|mut files| files.get_mut("saved").map(Value::take));
+    let files = result.meta.as_mut().and_then(|meta| {
+        meta.0
+            .remove(crate::upstream::pool::extensions::FILES_EXTENSION_ID)
+    });
     let value = unwrap_code_mode_upstream_value(result);
-    match saved {
-        Some(files) => serde_json::json!({ "result": value, "files": files }),
-        None => value,
+    let Some(mut files) = files else {
+        return value;
+    };
+    let Some(saved) = files.get_mut("saved").map(Value::take) else {
+        return value;
+    };
+    let mut wrapped = serde_json::json!({ "result": value, "files": saved });
+    // A download that failed stays visible even beside structured content.
+    if let Some(failed) = files.get_mut("failed").map(Value::take) {
+        wrapped["failedFiles"] = failed;
     }
+    wrapped
 }
 
 fn unwrap_code_mode_upstream_value(result: CallToolResult) -> Value {
@@ -3769,6 +3773,24 @@ mod tests {
         assert_eq!(
             unwrap_code_mode_upstream_result(result),
             serde_json::json!({"result": "done", "files": [{"artifactId": "A:B", "name": "x.bin"}]})
+        );
+    }
+
+    #[test]
+    fn unwrap_keeps_failed_downloads_beside_structured_content() {
+        let mut structured = CallToolResult::success(vec![ContentBlock::text("ignored")]);
+        structured.structured_content = Some(serde_json::json!({"ok": true}));
+        structured.meta = Some(MetaObject(Map::from_iter([(
+            crate::upstream::pool::extensions::FILES_EXTENSION_ID.to_string(),
+            serde_json::json!({"saved": [], "failed": [{"name": "x.bin", "reason": "r"}]}),
+        )])));
+        assert_eq!(
+            unwrap_code_mode_upstream_result(structured),
+            serde_json::json!({
+                "result": {"ok": true},
+                "files": [],
+                "failedFiles": [{"name": "x.bin", "reason": "r"}]
+            })
         );
     }
 
