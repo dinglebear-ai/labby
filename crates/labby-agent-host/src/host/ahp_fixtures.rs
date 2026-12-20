@@ -75,10 +75,13 @@ fn download() -> PathBuf {
             )
         })
         .and_then(|()| git(&partial, &["checkout", "-q", "FETCH_HEAD"]));
-    if let Err(error) = fetched {
+    if fetched.is_err() {
         drop(std::fs::remove_dir_all(&partial));
-        panic!("could not download AHP's test cases from {AHP_REPO}: {error}");
     }
+    assert!(
+        fetched.is_ok(),
+        "could not download AHP's test cases from {AHP_REPO}: {fetched:?}"
+    );
     // Another test process may have finished first; either copy will do.
     if std::fs::rename(&partial, &cache).is_err() {
         drop(std::fs::remove_dir_all(&partial));

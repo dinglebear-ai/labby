@@ -42,6 +42,15 @@ impl SessionStore for Store {
         self.0.lock().unwrap().remove(id);
         Ok(())
     }
+    async fn find_by_provider_session(&self, id: &str) -> Result<Option<SessionRecord>> {
+        Ok(self
+            .0
+            .lock()
+            .unwrap()
+            .values()
+            .find(|r| r.provider_session_id.as_deref() == Some(id))
+            .cloned())
+    }
 }
 
 /// Records every call; prompts and steering answer with what the test set.

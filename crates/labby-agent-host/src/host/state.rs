@@ -28,7 +28,7 @@ use super::dispatchable::{
 };
 use super::replay::{DedupeWindow, ReplayRing};
 use super::{Job, Limits};
-use crate::{OwnerId, ProviderKind, SessionId, SessionRecord};
+use crate::{OwnerId, ProviderKind, SessionExtras, SessionId, SessionRecord};
 
 /// Bits of `status` that carry activity rather than flags.
 const ACTIVITY_MASK: u32 = (1 << 5) - 1;
@@ -88,6 +88,8 @@ pub(super) struct SessionEntry {
     pub(super) last_activity: Instant,
     /// The session's index row, once stored.
     pub(super) record: Option<SessionRecord>,
+    /// What the client added at `createSession`; memory only.
+    pub(super) extras: SessionExtras,
     jobs: mpsc::UnboundedSender<Job>,
 }
 
@@ -661,6 +663,7 @@ impl Core {
                 detaching: false,
                 last_activity: Instant::now(),
                 record,
+                extras: SessionExtras::default(),
                 jobs,
             },
         );
@@ -684,6 +687,7 @@ impl Core {
         provider: ProviderKind,
         working_directories: Vec<String>,
         active_client: Option<Value>,
+        extras: SessionExtras,
         job: Job,
     ) -> Result<mpsc::UnboundedReceiver<Job>, RpcError> {
         if kind_of(uri) != Some(Kind::Session) {
@@ -714,6 +718,9 @@ impl Core {
         let modified_at = created_at.clone();
         let receiver =
             self.insert_session(uri, owner, provider, state, created_at, modified_at, None);
+        if let Some(entry) = self.sessions.get_mut(uri) {
+            entry.extras = extras;
+        }
         self.enqueue(uri, job);
         Ok(receiver)
     }
