@@ -11,6 +11,7 @@ use std::ffi::OsString;
 use std::io::Read;
 use std::path::Path;
 use std::process::{Command, Stdio};
+use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 /// Environment variable that names the `op` binary to run.
@@ -58,6 +59,14 @@ pub(crate) fn read(reference: &str) -> Result<String, OnePasswordError> {
 
 /// Read `reference` with `program`. Blocks for up to 30 seconds.
 pub(crate) fn read_with(program: &Path, reference: &str) -> Result<String, OnePasswordError> {
+    read_within(program, reference, TIMEOUT)
+}
+
+fn read_within(
+    program: &Path,
+    reference: &str,
+    timeout: Duration,
+) -> Result<String, OnePasswordError> {
     validate(reference)?;
     let unavailable = |error: std::io::Error| OnePasswordError::Unavailable {
         program: program.display().to_string(),
@@ -73,7 +82,7 @@ pub(crate) fn read_with(program: &Path, reference: &str) -> Result<String, OnePa
         .map_err(unavailable)?;
     let stdout = drain(child.stdout.take(), MAX_VALUE_BYTES + 1);
     let stderr = drain(child.stderr.take(), 4096);
-    let deadline = Instant::now() + TIMEOUT;
+    let deadline = Instant::now() + timeout;
     let status = loop {
         match child.try_wait().map_err(unavailable)? {
             Some(status) => break status,
@@ -85,8 +94,15 @@ pub(crate) fn read_with(program: &Path, reference: &str) -> Result<String, OnePa
             None => std::thread::sleep(Duration::from_millis(20)),
         }
     };
-    let stdout = stdout.join().unwrap_or_default();
-    let stderr = stderr.join().unwrap_or_default();
+    // A helper `op` started can hold the pipes open after `op` exits, so the
+    // deadline also bounds collecting them.
+    let remaining = || deadline.saturating_duration_since(Instant::now());
+    let stdout = stdout
+        .recv_timeout(remaining())
+        .map_err(|_| OnePasswordError::TimedOut)?;
+    let stderr = stderr
+        .recv_timeout(remaining())
+        .map_err(|_| OnePasswordError::TimedOut)?;
     if !status.success() {
         return Err(OnePasswordError::Failed {
             detail: detail(&stderr, status),
@@ -114,18 +130,19 @@ fn validate(reference: &str) -> Result<(), OnePasswordError> {
     Ok(())
 }
 
-fn drain(
-    pipe: Option<impl Read + Send + 'static>,
-    limit: usize,
-) -> std::thread::JoinHandle<Vec<u8>> {
+/// Read up to `limit` bytes of `pipe` on its own thread. The thread outlives
+/// a timed-out read until whatever holds the pipe closes it.
+fn drain(pipe: Option<impl Read + Send + 'static>, limit: usize) -> mpsc::Receiver<Vec<u8>> {
+    let (sender, receiver) = mpsc::channel();
     std::thread::spawn(move || {
         let mut bytes = Vec::new();
         if let Some(pipe) = pipe {
             let limit = u64::try_from(limit).unwrap_or(u64::MAX);
             pipe.take(limit).read_to_end(&mut bytes).ok();
         }
-        bytes
-    })
+        sender.send(bytes).ok();
+    });
+    receiver
 }
 
 /// The first line of `op`'s own error, which names the vault, item or field
@@ -154,6 +171,8 @@ mod tests {
 case "$4" in
   op://Pool/claude/token) printf 'not-a-real-token' ;;
   op://Pool/empty/token) ;;
+  op://Pool/held/token) printf 'not-a-real-token'; sleep 5 & ;;
+  op://Pool/slow/token) sleep 5 ;;
   *) echo '[ERROR] "missing" isn'"'"'t an item in the "Pool" vault' >&2; exit 1 ;;
 esac
 "#,
@@ -188,6 +207,21 @@ esac
             read_with(&op, "op://Pool/empty/token").unwrap_err(),
             OnePasswordError::InvalidValue
         );
+    }
+
+    #[test]
+    fn the_deadline_covers_a_slow_op_and_pipes_held_open_after_it_exits() {
+        let dir = tempfile::tempdir().unwrap();
+        let op = fake_op(dir.path());
+        for reference in ["op://Pool/slow/token", "op://Pool/held/token"] {
+            let started = Instant::now();
+            assert_eq!(
+                read_within(&op, reference, Duration::from_millis(500)).unwrap_err(),
+                OnePasswordError::TimedOut,
+                "{reference}"
+            );
+            assert!(started.elapsed() < Duration::from_secs(3), "{reference}");
+        }
     }
 
     #[test]
