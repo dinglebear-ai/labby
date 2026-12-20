@@ -26,40 +26,34 @@ const LABBY_SERVER_NAME: &str = "labby";
 pub(super) type PeerSocket =
     tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
 
-/// The peer's agent host address for an upstream's MCP address: same
-/// origin, `/v1/agent-host` under any prefix before a trailing `/mcp`, `ws`
-/// or `wss` by the upstream's scheme.
+/// The peer's agent host address for an upstream's MCP address: the
+/// linked Labby's base address (`live_gateway::normalize_base_url`, which
+/// drops a trailing `/mcp` and keeps any proxy prefix) plus `v1/agent-host`,
+/// `ws` or `wss` by the upstream's scheme.
 pub(super) fn agent_host_url(mcp_url: &str) -> Result<url::Url, ToolError> {
-    let mut url = url::Url::parse(mcp_url).map_err(|error| ToolError::InvalidParam {
-        message: format!("the linked Labby's address `{mcp_url}` is not a URL: {error}"),
+    let invalid = |message: String| ToolError::InvalidParam {
+        message,
         param: "upstream".to_string(),
+    };
+    let base = crate::live_gateway::normalize_base_url(mcp_url).map_err(|error| {
+        invalid(format!(
+            "the linked Labby's address `{mcp_url}` is not a URL: {error}"
+        ))
     })?;
-    let scheme = match url.scheme() {
+    let scheme = match base.scheme() {
         "https" => "wss",
         "http" => "ws",
         other => {
-            return Err(ToolError::InvalidParam {
-                message: format!("the linked Labby is reached over `{other}`, not HTTP"),
-                param: "upstream".to_string(),
-            });
+            return Err(invalid(format!(
+                "the linked Labby is reached over `{other}`, not HTTP"
+            )));
         }
     };
+    let mut url = base
+        .join("v1/agent-host")
+        .map_err(|error| invalid(format!("the linked Labby's address `{mcp_url}`: {error}")))?;
     url.set_scheme(scheme)
-        .map_err(|()| ToolError::InvalidParam {
-            message: "the linked Labby's address cannot carry a WebSocket".to_string(),
-            param: "upstream".to_string(),
-        })?;
-    // Labby serves its agent host beside its root `/mcp`: behind a reverse
-    // proxy that is under the same path prefix.
-    let prefix = url
-        .path()
-        .trim_end_matches('/')
-        .strip_suffix("/mcp")
-        .unwrap_or("")
-        .to_owned();
-    url.set_path(&format!("{prefix}/v1/agent-host"));
-    url.set_query(None);
-    url.set_fragment(None);
+        .map_err(|()| invalid("the linked Labby's address cannot carry a WebSocket".to_string()))?;
     Ok(url)
 }
 

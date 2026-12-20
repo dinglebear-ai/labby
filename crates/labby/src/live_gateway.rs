@@ -214,7 +214,7 @@ fn normalize_explicit_target(raw: &str) -> Result<Url, ToolError> {
     normalize_base_url(url.as_str()).map_err(|_| invalid_target("invalid base path"))
 }
 
-fn normalize_base_url(raw: &str) -> Result<Url, url::ParseError> {
+pub(crate) fn normalize_base_url(raw: &str) -> Result<Url, url::ParseError> {
     let mut url = Url::parse(raw.trim())?;
     let path = url.path().trim_end_matches('/');
     let base_path = path.strip_suffix("/mcp").unwrap_or(path);

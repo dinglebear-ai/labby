@@ -28,9 +28,9 @@ is absent from the generated catalogs for now.
 Labbys link to each other as ordinary MCP upstreams. `GET /v1/agent-host/peers/{name}`
 (a WebSocket, `lab:admin`) reaches a linked Labby's agent host through this one: Labby
 opens that Labby's `/v1/agent-host` with the link's own bearer token and copies text
-frames both ways, unchanged. The address keeps any path prefix before the link's
-trailing `/mcp`, so `https://proxy/labby-a/mcp` relays to
-`wss://proxy/labby-a/v1/agent-host`. The peer checks its own scopes, owners and limits, so the
+frames both ways, unchanged. The address is the link's base address, its URL
+without a trailing `/mcp`, plus `v1/agent-host`, so `https://proxy/labby-a/mcp` relays
+to `wss://proxy/labby-a/v1/agent-host`. The peer checks its own scopes, owners and limits, so the
 link token needs `lab:admin` there. The peer sees only the link token, so every caller
 relayed through one link is the same owner there: they share that owner's sessions and
 accounts on the peer. Only an upstream that named itself `labby` when the
