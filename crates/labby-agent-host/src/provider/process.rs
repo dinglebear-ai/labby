@@ -689,7 +689,7 @@ async fn read_stdout(
     let provider = process.provider.as_str();
     let mut stdout = BufReader::new(stdout);
     loop {
-        let line = match read_line(&mut stdout, MAX_FRAME_BYTES).await {
+        let line = match read_line(&mut stdout, MAX_FRAME_BYTES, Overflow::Stop).await {
             Ok(Some((_, true))) => {
                 tracing::warn!(
                     provider,
@@ -877,7 +877,9 @@ async fn read_stderr(
     events: ProviderEventSink,
 ) {
     let mut stderr = BufReader::new(stderr);
-    while let Ok(Some((text, cut))) = read_line(&mut stderr, MAX_STDERR_BYTES).await {
+    while let Ok(Some((text, cut))) =
+        read_line(&mut stderr, MAX_STDERR_BYTES, Overflow::Drain).await
+    {
         let text = String::from_utf8_lossy(&text);
         if text.trim().is_empty() {
             continue;
@@ -893,12 +895,23 @@ async fn read_stderr(
     }
 }
 
+/// What [`read_line`] does with the rest of a line longer than its limit.
+#[derive(Clone, Copy)]
+enum Overflow {
+    /// Return at once: the caller stops reading, so waiting for the line's
+    /// end (which may never come) would only delay that.
+    Stop,
+    /// Read and drop the rest, `limit` bytes at a time, then go on.
+    Drain,
+}
+
 /// Read one line, without its line ending, keeping at most `limit` bytes of
-/// it; `None` at the end of input. The flag says whether the line was longer:
-/// its rest is then read and dropped, `limit` bytes at a time.
+/// it; `None` at the end of input. The flag says whether the line was longer;
+/// `overflow` says what happens to its rest.
 async fn read_line<R: AsyncBufRead + Unpin>(
     reader: &mut R,
     limit: usize,
+    overflow: Overflow,
 ) -> std::io::Result<Option<(Vec<u8>, bool)>> {
     let mut line = Vec::new();
     let bound = u64::try_from(limit).unwrap_or(u64::MAX);
@@ -922,6 +935,9 @@ async fn read_line<R: AsyncBufRead + Unpin>(
         return Ok(Some((line, false)));
     }
     line.truncate(limit);
+    if matches!(overflow, Overflow::Stop) {
+        return Ok(Some((line, true)));
+    }
     let mut rest = Vec::new();
     loop {
         rest.clear();
@@ -1069,7 +1085,7 @@ mod tests {
     async fn lines_are_read_within_their_limit() {
         let mut input: &[u8] = b"short\r\nexactly8\nnine bytes and more\nafter\nlast";
         let mut lines = Vec::new();
-        while let Some(line) = read_line(&mut input, 8).await.unwrap() {
+        while let Some(line) = read_line(&mut input, 8, Overflow::Drain).await.unwrap() {
             lines.push(line);
         }
         let line = |text: &str, cut| (text.as_bytes().to_vec(), cut);
@@ -1083,5 +1099,28 @@ mod tests {
                 line("last", false),
             ]
         );
+    }
+
+    /// An oversized stdout frame is reported at once, even when the adapter
+    /// never ends the line and keeps its stdout open.
+    #[tokio::test]
+    async fn an_unended_oversized_line_is_reported_without_waiting_for_its_end() {
+        let (mut writer, reader) = tokio::io::duplex(64);
+        let mut reader = BufReader::new(reader);
+        let writing = tokio::spawn(async move {
+            use tokio::io::AsyncWriteExt as _;
+            writer.write_all(b"0123456789abcdef").await.unwrap();
+            // Keep the stream open with no line ending.
+            std::future::pending::<()>().await;
+        });
+        let read = tokio::time::timeout(
+            Duration::from_secs(5),
+            read_line(&mut reader, 8, Overflow::Stop),
+        )
+        .await
+        .expect("an oversized line returns without its end")
+        .unwrap();
+        assert_eq!(read, Some((b"01234567".to_vec(), true)));
+        writing.abort();
     }
 }
