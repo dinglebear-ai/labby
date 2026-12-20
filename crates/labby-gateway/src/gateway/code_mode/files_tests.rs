@@ -328,3 +328,44 @@ async fn a_schema_that_branches_on_every_level_is_walked_within_budget() {
     assert!(files.is_none());
     assert!(started.elapsed() < std::time::Duration::from_secs(1));
 }
+
+#[tokio::test]
+async fn a_large_plain_array_does_not_hide_a_later_file_argument() {
+    let store = tempfile::tempdir().unwrap();
+    let artifacts = RunArtifacts::new(
+        store.path().join("01ARZ3NDEKTSV4RRFFQ69G5FAV"),
+        labby_codemode::CodeModeCaller::TrustedLocal,
+        labby_codemode::ToolScope::default(),
+    );
+    let saved = artifacts
+        .save(Some("a.txt"), "text/plain", b"abc")
+        .await
+        .unwrap();
+    let id = saved.artifact_id.unwrap();
+    let schema = json!({"properties": {
+        "a": {"type": "array", "items": {"type": "string"}},
+        "z": {"type": "object", "x-mcp-file": {}}
+    }});
+    let many = vec![json!("x"); 10_000];
+    let (params, files) = prepare_file_arguments(
+        json!({"a": many, "z": {"artifact": id}}),
+        schema.as_object().unwrap(),
+        Some(&artifacts),
+    )
+    .await
+    .unwrap();
+    assert_eq!(params["z"]["size"], 3);
+    assert_eq!(files.expect("declared").uploads.len(), 1);
+}
+
+#[tokio::test]
+async fn too_many_file_capable_values_are_refused_not_half_prepared() {
+    let schema = json!({"properties": {
+        "files": {"type": "array", "items": {"type": "object", "x-mcp-file": {}}}
+    }});
+    let many = vec![json!({"id": "f", "mimeType": "text/plain", "size": 1}); 10_000];
+    let error = prepare_file_arguments(json!({"files": many}), schema.as_object().unwrap(), None)
+        .await
+        .unwrap_err();
+    assert!(matches!(error, ToolError::InvalidParam { .. }), "{error:?}");
+}

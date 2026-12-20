@@ -122,7 +122,21 @@ pub(crate) async fn prepare_file_arguments(
     // One shared budget bounds the whole walk: `$ref`s reused across
     // composition branches would otherwise expand along every path.
     let mut budget = MAX_FILE_VISITS;
-    file_locations(&root, &root, &params, "", 0, &mut locations, &mut budget);
+    if may_hold_file(&root, &root) {
+        file_locations(&root, &root, &params, "", 0, &mut locations, &mut budget);
+        if budget == 0 {
+            // An incomplete search could leave a handle unconverted; say so
+            // rather than send the call on half prepared.
+            return Err(invalid(
+                format!(
+                    "these arguments are too large to search for file arguments (more than \
+                     {MAX_FILE_VISITS} values); pass fewer values or call the tool without \
+                     artifact handles"
+                ),
+                "arguments",
+            ));
+        }
+    }
     locations.retain(|(pointer, _)| !pointer.is_empty());
     let has_file_parameter = !locations.is_empty();
     for (pointer, descriptor) in locations {
@@ -178,6 +192,50 @@ fn resolve<'a>(mut schema: &'a Value, root: &'a Value) -> &'a Value {
     schema
 }
 
+/// Whether any part of `schema` (following local `$ref`s) is marked
+/// `x-mcp-file`, so values under a schema that cannot hold one are skipped.
+fn may_hold_file(schema: &Value, root: &Value) -> bool {
+    fn walk<'a>(
+        node: &'a Value,
+        root: &'a Value,
+        seen: &mut Vec<&'a str>,
+        steps: &mut usize,
+    ) -> bool {
+        if *steps == 0 {
+            // Too large to tell: assume it may hold one.
+            return true;
+        }
+        *steps -= 1;
+        match node {
+            Value::Object(object) => {
+                if object.contains_key("x-mcp-file") {
+                    return true;
+                }
+                if let Some(reference) = object.get("$ref").and_then(Value::as_str)
+                    && !seen.contains(&reference)
+                {
+                    seen.push(reference);
+                    if let Some(target) = reference
+                        .strip_prefix('#')
+                        .and_then(|pointer| root.pointer(pointer))
+                        && walk(target, root, seen, steps)
+                    {
+                        return true;
+                    }
+                }
+                object
+                    .iter()
+                    .filter(|(key, _)| key.as_str() != "$defs" && key.as_str() != "definitions")
+                    .any(|(_, child)| walk(child, root, seen, steps))
+            }
+            Value::Array(items) => items.iter().any(|item| walk(item, root, seen, steps)),
+            _ => false,
+        }
+    }
+    let mut steps = MAX_FILE_VISITS;
+    walk(schema, root, &mut Vec::new(), &mut steps)
+}
+
 /// Where the arguments hold a file, at any depth the schema's `properties`
 /// and `items` reach, as the TypeScript signatures render it.
 fn file_locations(
@@ -222,13 +280,15 @@ fn file_locations(
             // Keys the schema names follow their own schema; any other key
             // follows a schema-valued `additionalProperties`, as the
             // TypeScript signatures render a dictionary of files.
+            // Decided once per schema, not once per value.
             let additional = schema
                 .get("additionalProperties")
-                .filter(|additional| additional.is_object());
+                .filter(|additional| additional.is_object() && may_hold_file(additional, root));
             for (key, child) in object {
-                let child_schema = properties
-                    .and_then(|properties| properties.get(key))
-                    .or(additional);
+                let child_schema = match properties.and_then(|properties| properties.get(key)) {
+                    Some(named) => Some(named).filter(|named| may_hold_file(named, root)),
+                    None => additional,
+                };
                 if let Some(child_schema) = child_schema {
                     let child_pointer = format!("{pointer}/{}", escape_pointer(key));
                     file_locations(
@@ -254,11 +314,15 @@ fn file_locations(
                     other => (None, other),
                 },
             };
-            let rest = rest.filter(|rest| rest.is_object());
+            // Decided once per schema, not once per item.
+            let rest = rest.filter(|rest| rest.is_object() && may_hold_file(rest, root));
             for (index, item) in items.iter().enumerate() {
-                let item_schema = positional
-                    .and_then(|positional| positional.get(index))
-                    .or(rest);
+                let item_schema = match positional.and_then(|positional| positional.get(index)) {
+                    Some(position) => {
+                        Some(position).filter(|position| may_hold_file(position, root))
+                    }
+                    None => rest,
+                };
                 if let Some(item_schema) = item_schema {
                     let child_pointer = format!("{pointer}/{index}");
                     file_locations(
