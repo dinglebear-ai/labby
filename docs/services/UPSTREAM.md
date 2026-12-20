@@ -316,14 +316,12 @@ as kind `rate_limited`. The wait is the upstream's `Retry-After` delay-seconds
 connect or a changed upstream definition clears the hold. The values are not
 configurable ([`pool/rate_limit.rs`](../../crates/labby-gateway/src/upstream/pool/rate_limit.rs)).
 
-A 429 on a pooled call, on lazy connect, on a heartbeat, on an Events call or
-on a pooled extension request records the hold and does not count toward the
-[circuit breaker](#circuit-breaker). Legacy `resources/subscribe` stops at the
-first 429. Two paths do not follow the rule yet: a relay connection opened for
-a caller's request neither checks the hold nor records one, and counts a
-connect 429 as a failure; and the heartbeat still sends its `tools/list`
-during a hold. A relayed extension request records no breaker result and no
-hold.
+A 429 on a pooled call, on lazy connect, on a relay connect, on a heartbeat,
+on an Events call or on a pooled extension request records the hold and does
+not count toward the [circuit breaker](#circuit-breaker). Legacy
+`resources/subscribe` stops at the first 429. The heartbeat still sends its
+`tools/list` during a hold, and a relayed extension request records no breaker
+result and no hold.
 
 ## Upstream OAuth (authorization_code + PKCE)
 

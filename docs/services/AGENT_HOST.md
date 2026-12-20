@@ -11,9 +11,8 @@ Labby. It speaks the [Agent Host Protocol](https://github.com/microsoft/agent-ho
 (AHP) 1.1 to any number of clients over one WebSocket, and drives Claude and
 Codex over ACP v1 through their official adapters (`claude-agent-acp`,
 `codex-acp`), each under one of the owner's accounts. Every client subscribed
-to a session sees the same ordered action stream. Agents do not yet receive a
-Labby MCP endpoint of their own; a client can give an agent MCP servers with
-`_meta.acp.mcpServers` (see [Starting a session](#starting-a-session)).
+to a session sees the same ordered action stream, and every agent session gets
+a Labby MCP endpoint scoped to its owner, so agents get the owner's tools.
 
 Status: in development. The runtime lives in `crates/labby-agent-host`. The
 host core serves `GET /v1/agent-host` (a WebSocket, `lab:admin`, same-origin
@@ -87,9 +86,9 @@ The limits are fixed in code:
   (the scheme is not compared). A reverse proxy that rewrites `Host` must pass
   the original one through.
 - **`agent_host_peer_refused` (HTTP 401, 403 or 404)**: the linked Labby has no
-  agent host, or the link token lacks `lab:admin` there. The relay sends only
-  the bearer token from `bearer_token_env`: the link's `headers` and
-  `headers_env` are not sent, and its `enabled` setting is not checked.
+  agent host, or the link token lacks `lab:admin` there. The relay sends the
+  bearer token from `bearer_token_env` and the link's `headers` and
+  `headers_env`; it does not check the link's `enabled` setting.
 
 ## Linked Labbys
 
@@ -172,7 +171,7 @@ bridge (MIT). Every state change goes through the `ahp` crate's reducers.
 | `config.account` | the Labby account the adapter runs under, fixed for the session |
 | any other `config` key | never applied: the host offers no session-config schema yet, so once the agent's session is ready each key reaches clients under `_meta.acp` as `{"method": "createSession", "configId", "error": "the agent has no such setting"}` |
 | `_meta.acp.sessionId` | `session/load` (or `session/resume`) of that agent session instead of `session/new`, so a session started outside the host continues in it. One that a host session already runs is refused: as not found for another owner, and as a conflict naming that session for its own owner |
-| `_meta.acp.mcpServers` | ACP `McpServer` objects sent to the agent; stdio always, HTTP and SSE only when the agent advertises them, otherwise the start fails naming the server |
+| `_meta.acp.mcpServers` | ACP `McpServer` objects sent after the host's own; stdio always, HTTP and SSE only when the agent advertises them, otherwise the start fails naming the server |
 | `_meta.acp.systemPrompt` | ACP `systemPrompt` when the agent advertises `sessionCapabilities.systemPrompt`; otherwise an `append` prompt's text leads the first prompt the host sends in that session, resumed or not and across an idle stop, and the provider's `_labby/instructions_in_prompt` notice says so |
 
 The servers and the system prompt are sent on every reattach. A server's
@@ -238,8 +237,9 @@ yet, so `session/configChanged` is refused until the host offers one.
   clients and wait for an answer. Full-access modes are something a client
   asks for.
 - **Admin only.** An agent session is a shell on a real machine. The route
-  requires Labby authentication with `lab:admin`, and it is not exposed
-  through Code Mode, so agents cannot start agents through Labby.
+  requires Labby authentication with `lab:admin`, and it is never reachable
+  through Code Mode or an agent session's own MCP token, so agents cannot
+  start agents through Labby.
 - **Owner-scoped protocol access, not a sandbox.** Sessions and accounts
   belong to one principal, and every AHP read and action checks the owner,
   not only listing. The agents themselves share one trust domain: every
@@ -266,8 +266,8 @@ yet, so `session/configChanged` is refused until the host offers one.
   stops an adapter that picks any other version.
 - **Capabilities first.** The host calls `session/load`, `session/resume`,
   `session/close` and `session/list` only when the adapter advertised them,
-  sends a client's HTTP and SSE MCP servers only to an adapter that
-  advertises them, and sends images, audio or embedded files in a prompt only
+  gives Labby's HTTP MCP endpoint and a client's HTTP and SSE MCP servers
+  only to an adapter that accepts them, and sends images, audio or embedded files in a prompt only
   when `promptCapabilities` allow them. It answers `fs/*` and `terminal/*` requests
   (which it never offers) with Method not found, and an elicitation in a mode
   it did not advertise with Invalid params.
