@@ -950,6 +950,38 @@ async fn stopping_an_adapter_also_stops_tools_it_left_running() {
 
 #[cfg(unix)]
 #[tokio::test]
+async fn shutdown_stops_running_adapters_and_their_tools() {
+    let dir = tempfile::tempdir().unwrap();
+    let pid_file = dir.path().join("tool.pid");
+    let env = BTreeMap::from([(
+        "LABBY_FAKE_PIDFILE".to_owned(),
+        pid_file.to_string_lossy().into_owned(),
+    )]);
+    let h = harness_with_env(env);
+    h.runtime
+        .start(start_request("h1", ProviderKind::Codex, launch("x", &[])))
+        .await
+        .unwrap();
+    let pid: u32 = std::fs::read_to_string(&pid_file)
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    assert!(pid_alive(pid).await, "the tool runs while its adapter does");
+    h.runtime.shutdown().await;
+    let mut alive = true;
+    for _ in 0..100 {
+        alive = pid_alive(pid).await;
+        if !alive {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(!alive, "the adapter's tool {pid} outlived shutdown");
+}
+
+#[cfg(unix)]
+#[tokio::test]
 async fn nothing_starts_after_shutdown() {
     let h = harness();
     h.runtime.shutdown().await;

@@ -1917,6 +1917,8 @@ async fn run_http(
     if let Some(manager) = code_mode_shutdown {
         manager.shutdown_code_mode_runner_pool().await;
     }
+    #[cfg(feature = "gateway")]
+    crate::dispatch::agent_host::shutdown_installation_host().await;
     hosted_result?;
     Ok(ExitCode::SUCCESS)
 }

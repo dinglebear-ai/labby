@@ -266,6 +266,15 @@ pub async fn installation_accounts() -> Result<Arc<Accounts>, ToolError> {
 /// Provider events the host has not read yet; adapters wait when it is full.
 const PROVIDER_EVENT_BUFFER: usize = 256;
 
+/// The installation's agent host, its agents' Labby MCP tokens, and the
+/// runtime that owns its adapters.
+type InstallationHost = (
+    Connector,
+    Option<Arc<mcp_tokens::AgentMcpTokens>>,
+    Arc<AcpProviderRuntime>,
+);
+static HOST: OnceCell<InstallationHost> = OnceCell::const_new();
+
 /// The installation's agent host, started on first use under
 /// `<root>/agent-host/` with the adapters `preferences` names. Later calls
 /// return the same host, so a configuration change needs a restart.
@@ -273,8 +282,6 @@ pub async fn installation_host(
     preferences: &AgentHostPreferences,
     oauth: Option<&Arc<labby_auth::state::AuthState>>,
 ) -> Result<(Connector, Option<Arc<mcp_tokens::AgentMcpTokens>>), ToolError> {
-    static HOST: OnceCell<(Connector, Option<Arc<mcp_tokens::AgentMcpTokens>>)> =
-        OnceCell::const_new();
     HOST.get_or_try_init(|| async {
         let accounts = installation_accounts().await?;
         let sealer = installation_sealer().await?;
@@ -301,7 +308,13 @@ pub async fn installation_host(
         };
         let (events, received) = tokio::sync::mpsc::channel(PROVIDER_EVENT_BUFFER);
         let runtime = Arc::new(AcpProviderRuntime::new(config, events.clone()));
-        let host = Host::new(Limits::default(), store, runtime, accounts, AcpMapper::new(events));
+        let host = Host::new(
+            Limits::default(),
+            store,
+            Arc::clone(&runtime),
+            accounts,
+            AcpMapper::new(events),
+        );
         // Both tasks end when the host is dropped, which is never while Labby runs.
         // Agents get Labby's tools only where Labby signs its own tokens.
         let tokens = oauth.map(mcp_tokens::installation);
@@ -310,10 +323,20 @@ pub async fn installation_host(
         }
         drop(host.run_provider_events(received));
         drop(host.run_reaper());
-        Ok((host.connector(), tokens))
+        Ok((host.connector(), tokens, runtime))
     })
     .await
-    .cloned()
+    .map(|(connector, tokens, _)| (connector.clone(), tokens.clone()))
+}
+
+/// Stop the installation host's adapters and the tools they started, if the
+/// host was started. Serve calls this on shutdown: each adapter runs in its
+/// own process group, so the signal that stops Labby does not reach it. Each
+/// adapter gets the runtime's shutdown grace to exit before it is killed.
+pub async fn shutdown_installation_host() {
+    if let Some((_, _, runtime)) = HOST.get() {
+        runtime.shutdown().await;
+    }
 }
 
 fn host_unavailable() -> ToolError {
