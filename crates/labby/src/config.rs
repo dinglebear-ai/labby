@@ -24,6 +24,7 @@ mod env_writer;
 pub mod host_write;
 #[cfg(test)]
 mod host_write_tests;
+pub(crate) mod onepassword;
 mod paths;
 pub(crate) mod secret_files;
 pub mod skill_sources;
@@ -276,10 +277,21 @@ pub(crate) fn install_resolved_preferences(config: &LabConfig) {
     let dev_container_secret_values = dev_container_catalog
         .environment_source_names()
         .filter_map(|name| {
-            std::env::var(name)
-                .ok()
-                .filter(|value| !value.is_empty())
-                .map(|value| (name.to_owned(), value))
+            let value = std::env::var(name).ok().filter(|value| !value.is_empty())?;
+            if !onepassword::is_reference(&value) {
+                return Some((name.to_owned(), value));
+            }
+            match onepassword::read(&value) {
+                Ok(value) => Some((name.to_owned(), value)),
+                Err(error) => {
+                    tracing::warn!(
+                        source_env = name,
+                        error = %error,
+                        "dev container secret source is unavailable"
+                    );
+                    None
+                }
+            }
         })
         .collect();
     *resolved_dev_container_config_cell()

@@ -147,7 +147,10 @@ Unconfigured recipe/version combinations are rejected. Secret environment
 entries require an approved opaque reference, source environment name, and
 allowed target names under `dev_containers.environment_secrets`. Secret values
 are resolved after dotenv loading, are not stored in launch manifests, and are
-not injected into image builders.
+not injected into image builders. A source environment variable whose value is
+an `op://vault/item/field` reference is read with the 1Password CLI (`op read`)
+at startup (`LABBY_OP_PROGRAM` names another `op` binary); a reference that
+cannot be read leaves that secret unset.
 
 A successful image publication stores an immutable launch manifest binding its
 source revision, output image, catalog generation/digest, ordered runtime
