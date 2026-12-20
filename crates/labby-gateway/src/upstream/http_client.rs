@@ -469,6 +469,8 @@ pub(super) fn jsonrpc_name_header(message: &ClientJsonRpcMessage) -> Option<Head
         "tools/call" | "prompts/get" => "name",
         "resources/read" | "resources/subscribe" | "resources/unsubscribe" => "uri",
         "tasks/get" | "tasks/update" | "tasks/cancel" => "taskId",
+        // SEP-3415: every named Events request except `events/list`.
+        "events/poll" | "events/stream" | "events/subscribe" | "events/unsubscribe" => "name",
         _ => return None,
     };
     let raw = params.get(key).and_then(serde_json::Value::as_str)?;
@@ -1938,6 +1940,40 @@ mod tests {
         assert!(
             strict_contract_matched.load(std::sync::atomic::Ordering::SeqCst),
             "request must carry exactly one body-derived Mcp-Name header"
+        );
+    }
+
+    /// SEP-3415 names every Events request but `events/list` by `params.name`;
+    /// a strict upstream rejects one without `Mcp-Name` with `-32020`.
+    #[test]
+    fn events_requests_carry_their_event_name() {
+        let header = |method: &str| {
+            let message: ClientJsonRpcMessage = serde_json::from_value(serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": method,
+                "params": {"name": "conformance.counter"}
+            }))
+            .expect("valid events request");
+            jsonrpc_name_header(&message)
+        };
+        for method in [
+            "events/poll",
+            "events/stream",
+            "events/subscribe",
+            "events/unsubscribe",
+        ] {
+            assert_eq!(
+                header(method)
+                    .as_ref()
+                    .and_then(|value| value.to_str().ok()),
+                Some("conformance.counter"),
+                "{method} must carry Mcp-Name"
+            );
+        }
+        assert!(
+            header("events/list").is_none(),
+            "events/list is not a named request"
         );
     }
 

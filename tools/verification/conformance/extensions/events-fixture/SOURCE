@@ -1,0 +1,11 @@
+events.ts is copied unchanged from the MCP TypeScript SDK's own conformance
+fixture, so Labby is graded against the same events upstream the SDK uses:
+
+  repository: https://github.com/modelcontextprotocol/typescript-sdk
+  commit:     be37b5cdb5842d3ba256162956489f1fdc06ab3a
+  path:       test/conformance/src/events.ts
+
+server.ts is Labby's: it serves that fixture over Streamable HTTP on loopback.
+Refresh events.ts only together with the pinned events scenarios in
+../pins.json, and keep package.json on a published SDK that carries the
+Symbol.for('mcp.events.testHook') hook the fixture uses.

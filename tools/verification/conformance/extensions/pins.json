@@ -1,0 +1,31 @@
+{
+  "_comment": "Official MCP conformance scenarios for extensions that the released @modelcontextprotocol/conformance 0.2.0 does not ship yet. Each runner is the head of an open modelcontextprotocol/conformance pull request, pinned by commit. Move a runner to the released package once its scenarios ship there.",
+  "repository": "https://github.com/modelcontextprotocol/conformance",
+  "runners": {
+    "events": {
+      "pull_request": 541,
+      "commit": "32c4917680ddc60c2b3b240d4f4a2f9c65cc7d98",
+      "spec": "SEP-3415 MCP Events (server suites from pull request 521, merged into 541)"
+    },
+    "server_card": {
+      "pull_request": 605,
+      "commit": "057e2a560ca3a0086e458983bef9be5f013a3d04",
+      "spec": "SEP-2127 MCP Server Cards"
+    },
+    "files": {
+      "pull_request": 635,
+      "commit": "1d668d2d40dee2d8592f876de0914dcbb1e3f0b0",
+      "spec": "SEP-3635 File Uploads (experimental-ext-file-uploads draft)"
+    }
+  },
+  "scenarios": [
+    {"runner": "server_card", "name": "sep-2127-server-card"},
+    {"runner": "events", "name": "events-discovery", "timeout_ms": 60000},
+    {"runner": "events", "name": "events-poll", "timeout_ms": 60000},
+    {"runner": "events", "name": "events-push", "timeout_ms": 60000},
+    {"runner": "events", "name": "events-webhook", "timeout_ms": 60000},
+    {"runner": "events", "name": "events-webhook-delivery", "timeout_ms": 60000},
+    {"runner": "files", "name": "file-uploads-server-upload"},
+    {"runner": "files", "name": "file-uploads-server-download"}
+  ]
+}
