@@ -1933,6 +1933,47 @@ async fn a_refused_change_after_an_idle_stop_goes_back_to_the_last_confirmed_mod
 }
 
 #[tokio::test]
+async fn a_restarted_agents_reported_mode_is_what_a_refused_change_goes_back_to() {
+    let mut f = Fixture::started_with(json!({
+        "sessionId": "acp-s1",
+        "modes": {"currentModeId": "default", "availableModes": [
+            {"id": "default", "name": "Default"}, {"id": "plan", "name": "Plan"}, {"id": "auto", "name": "Auto"},
+        ]},
+    }))
+    .await;
+    f.dispatch_on(
+        "ahp-session:/s1",
+        json!({"type": "session/configChanged", "config": {"mode": "plan"}}),
+    )
+    .await;
+    f.eventually(|f| !f.adapter.calls("session/set_mode").is_empty())
+        .await;
+    Mapper::<Adapter>::session_detached(&f.mapper, &f.session);
+    // The restarted agent reports its own mode, not the earlier run's.
+    let reported = json!({"mode": "default"});
+    Mapper::<Adapter>::session_attached(&f.mapper, &f.session, reported.as_object().unwrap());
+    f.adapter
+        .answer("session/set_mode", json!({"refuse": "the agent is busy"}));
+    f.dispatch_on(
+        "ahp-session:/s1",
+        json!({"type": "session/configChanged", "config": {"mode": "auto"}}),
+    )
+    .await;
+    f.eventually(|f| f.adapter.calls("session/set_mode").len() == 2)
+        .await;
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    let values = f
+        .host
+        .dispatcher()
+        .session_state("ahp-session:/s1")
+        .unwrap()
+        .config
+        .unwrap()
+        .values;
+    assert_eq!(values["mode"], json!("default"), "{values:?}");
+}
+
+#[tokio::test]
 async fn an_empty_content_list_clears_a_tools_output() {
     let mut f = Fixture::new().await;
     f.adapter.hold_prompts();

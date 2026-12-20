@@ -95,6 +95,15 @@ pub trait Mapper<P>: Send + Sync + 'static {
     /// The session's idle adapter was closed; anything kept for the agent's
     /// requests in flight is gone with it.
     fn session_detached(&self, _session: &SessionId) {}
+
+    /// The session's adapter (re)started and reported these config values,
+    /// which replace any kept from an earlier run.
+    fn session_attached(
+        &self,
+        _session: &SessionId,
+        _config: &serde_json::Map<String, serde_json::Value>,
+    ) {
+    }
 }
 
 #[cfg(test)]

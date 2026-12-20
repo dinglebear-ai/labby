@@ -1278,9 +1278,13 @@ where
     }
     core.set_attached(uri, Some(record.clone()));
     inner.starting.fetch_sub(1, Ordering::SeqCst);
-    // Its modes and config options become the session config clients change.
+    // Its modes and config options become the session config clients change,
+    // and the values it reports are the ones a refused change goes back to.
     if let Some(config) = crate::map::config::session_config(&started.result) {
+        inner.mapper.session_attached(&id, &config.values);
         core.set_session_config(uri, config);
+    } else {
+        inner.mapper.session_attached(&id, &serde_json::Map::new());
     }
     // Nothing the adapter sends is dropped: its session/new or resume result
     // (modes, models, config options) reaches clients under `_meta`.

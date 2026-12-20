@@ -1202,6 +1202,10 @@ where
         }
     }
 
+    fn session_attached(&self, session: &SessionId, config: &Map<String, Value>) {
+        self.with(session, |live| live.config = config.clone());
+    }
+
     async fn provider_event(&self, context: MapContext<'_, P>, event: ProviderEvent) {
         let (dispatcher, session) = (context.dispatcher, context.session);
         match event {
