@@ -42,6 +42,18 @@ fn unavailable() -> ToolError {
 }
 
 pub(crate) fn owner(caller: &CodeModeCaller, scope: &ToolScope) -> Result<String, ToolError> {
+    // A subject several people share (a Team-bound route's credential
+    // subject) identifies no one caller, so it owns nothing retrievable;
+    // otherwise one member could read another's artifacts.
+    if caller
+        .host_context()
+        .is_some_and(|host| host.shared_subject)
+    {
+        return Err(ToolError::Forbidden {
+            message: "artifact retrieval is not available on a shared team route".into(),
+            required_scopes: vec!["lab".into()],
+        });
+    }
     let unscoped_admin = caller.is_admin()
         && caller.can_use_snippets()
         && scope.allowed_namespaces().is_none()

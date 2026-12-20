@@ -448,6 +448,7 @@ pub(super) fn execution_caller_for_mcp(
                 },
             ),
             upstream_private_token: None,
+            shared_subject: false,
         },
     }
 }
@@ -508,8 +509,15 @@ impl LabMcpServer {
         let host = self
             .request_host_provider_token(context)
             .zip(self.request_host_provider_request_id(context));
-        let caller =
+        let mut caller =
             execution_caller_for_mcp(auth.map(|a| a.scopes.as_slice()), sub, host, skill_token);
+        // A Team-bound route's subject is the team's credential subject, the
+        // same for every member, so it must not own retrievable artifacts.
+        if self.route_scope.bound_team_id().is_some()
+            && let CodeModeCaller::Scoped { host_context, .. } = &mut caller
+        {
+            host_context.shared_subject = true;
+        }
         // Capture the real transport identity for first-party personal OAuth.
         // Team-bound routes deliberately do not receive this context: their
         // gateway credential subject is not the caller's personal identity.

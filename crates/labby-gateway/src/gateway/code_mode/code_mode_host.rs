@@ -3132,6 +3132,7 @@ mod tests {
                     token: "local-provider".into(),
                     request_id: "request".into(),
                 }),
+                shared_subject: false,
             },
         };
         let auth = propagated_caller_auth(&caller);

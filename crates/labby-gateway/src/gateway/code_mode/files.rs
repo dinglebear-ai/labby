@@ -198,7 +198,12 @@ fn file_locations(
     for keyword in ["anyOf", "oneOf", "allOf"] {
         if let Some(branches) = schema.get(keyword).and_then(Value::as_array) {
             for branch in branches {
-                file_locations(branch, root, value, pointer, depth + 1, out);
+                // `allOf` always applies; an alternative applies only when the
+                // value does not plainly rule it out, so a text variant's
+                // string is never opened as an artifact.
+                if keyword == "allOf" || branch_may_apply(branch, root, value) {
+                    file_locations(branch, root, value, pointer, depth + 1, out);
+                }
             }
         }
     }
@@ -245,6 +250,55 @@ fn file_locations(
         }
         _ => {}
     }
+}
+
+/// Whether an `anyOf`/`oneOf` alternative can describe `value`: its
+/// discriminating `const`/`enum` properties match, and a non-file branch's
+/// `type` admits the value. A file branch takes a handle of any shape.
+fn branch_may_apply(branch: &Value, root: &Value, value: &Value) -> bool {
+    if file_descriptor(branch, root).is_some() {
+        return true;
+    }
+    let branch = resolve(branch, root);
+    if let Some(types) = branch.get("type") {
+        let admits = |name: &str| match name {
+            "object" => value.is_object(),
+            "array" => value.is_array(),
+            "string" => value.is_string(),
+            "number" => value.is_number(),
+            "integer" => value.is_i64() || value.is_u64(),
+            "boolean" => value.is_boolean(),
+            "null" => value.is_null(),
+            _ => true,
+        };
+        let admitted = match types {
+            Value::String(name) => admits(name),
+            Value::Array(names) => names.iter().filter_map(Value::as_str).any(admits),
+            _ => true,
+        };
+        if !admitted {
+            return false;
+        }
+    }
+    let (Some(object), Some(properties)) = (
+        value.as_object(),
+        branch.get("properties").and_then(Value::as_object),
+    ) else {
+        return true;
+    };
+    properties.iter().all(|(key, property)| {
+        let property = resolve(property, root);
+        let Some(given) = object.get(key) else {
+            return true;
+        };
+        if let Some(expected) = property.get("const") {
+            return given == expected;
+        }
+        if let Some(allowed) = property.get("enum").and_then(Value::as_array) {
+            return allowed.contains(given);
+        }
+        true
+    })
 }
 
 async fn replace_handle(
@@ -578,5 +632,42 @@ mod tests {
             assert_eq!(params["pair"][2]["size"], 3, "{schema}");
             assert_eq!(files.expect("declared").uploads.len(), 2);
         }
+    }
+
+    #[tokio::test]
+    async fn only_the_alternative_that_matches_the_value_is_converted() {
+        let store = tempfile::tempdir().unwrap();
+        let artifacts = RunArtifacts::new(
+            store.path().join("01ARZ3NDEKTSV4RRFFQ69G5FAV"),
+            labby_codemode::CodeModeCaller::TrustedLocal,
+            labby_codemode::ToolScope::default(),
+        );
+        let saved = artifacts
+            .save(Some("a.txt"), "text/plain", b"abc")
+            .await
+            .unwrap();
+        let id = saved.artifact_id.unwrap();
+        let schema = json!({"properties": {"part": {"oneOf": [
+            {"type": "object", "properties": {"kind": {"const": "text"}, "value": {"type": "string"}}},
+            {"type": "object", "properties": {"kind": {"const": "file"},
+                "value": {"type": "object", "x-mcp-file": {}}}}
+        ]}}});
+        let (params, files) = prepare_file_arguments(
+            json!({"part": {"kind": "text", "value": "hello"}}),
+            schema.as_object().unwrap(),
+            Some(&artifacts),
+        )
+        .await
+        .unwrap();
+        assert_eq!(params["part"]["value"], "hello");
+        assert!(files.is_none_or(|files| files.uploads.is_empty()));
+        let (params, _) = prepare_file_arguments(
+            json!({"part": {"kind": "file", "value": id}}),
+            schema.as_object().unwrap(),
+            Some(&artifacts),
+        )
+        .await
+        .unwrap();
+        assert_eq!(params["part"]["value"]["size"], 3);
     }
 }

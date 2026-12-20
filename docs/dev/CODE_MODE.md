@@ -489,7 +489,9 @@ bytes after trimming surrounding ASCII spaces.
 Writes by trusted-local or authenticated callers are enrolled with an opaque
 `artifact_id` in the receipt. A namespace- or tool-scoped (or non-admin) caller owns
 its artifacts apart from the same subject's other scopes, so a narrower credential
-never reads what a wider one wrote. Use `codemode.readArtifact(id, { offset, length })` in later runs,
+never reads what a wider one wrote. A caller on a Team-bound route shares the
+team's credential subject with every member, so its writes are not enrolled and it
+cannot list or read artifacts. Use `codemode.readArtifact(id, { offset, length })` in later runs,
 `codemode.artifactInfo(id)` for metadata/retention, and
 `codemode.listArtifacts({ limit, cursor })` for owner-filtered pagination.
 Read offsets are UTF-8 byte offsets. Reads return at most 1 MiB in `content`,
