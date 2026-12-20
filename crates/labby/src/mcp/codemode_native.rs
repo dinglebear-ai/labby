@@ -18,6 +18,7 @@ use std::pin::Pin;
 use std::sync::{Arc, LazyLock};
 
 use labby_gateway::gateway::code_mode::native::CodeModeNativeProvider;
+use labby_gateway::upstream::tool_error::mcp_error_data_kind;
 use labby_runtime::error::ToolError;
 use rmcp::RoleServer;
 use rmcp::model::{CallToolRequestParams, CallToolResponse, Tool};
@@ -29,6 +30,17 @@ use crate::mcp::server::LabMcpServer;
 struct NativeRequest {
     server: LabMcpServer,
     context: RequestContext<RoleServer>,
+    /// The run's native descriptors, built on first use. Every call still
+    /// passes the dispatch gates, so the list only decides what is offered.
+    tools: tokio::sync::OnceCell<Vec<Tool>>,
+}
+
+impl NativeRequest {
+    async fn tools(&self) -> &[Tool] {
+        self.tools
+            .get_or_init(|| self.server.code_mode_native_tool_descriptors(&self.context))
+            .await
+    }
 }
 
 static REQUESTS: LazyLock<dashmap::DashMap<String, Arc<NativeRequest>>> =
@@ -92,6 +104,7 @@ pub(crate) fn register_native_request(
         Arc::new(NativeRequest {
             server: server.clone(),
             context: context.clone(),
+            tools: tokio::sync::OnceCell::new(),
         }),
     );
     NativeRequestGuard(token)
@@ -170,10 +183,7 @@ impl CodeModeNativeProvider for CanonicalNativeProvider {
     ) -> Pin<Box<dyn Future<Output = Result<Vec<Tool>, ToolError>> + Send + 'a>> {
         Box::pin(async move {
             let native = request(token)?;
-            Ok(native
-                .server
-                .code_mode_native_tool_descriptors(&native.context)
-                .await)
+            Ok(native.tools().await.to_vec())
         })
     }
 
@@ -195,8 +205,7 @@ impl CodeModeNativeProvider for CanonicalNativeProvider {
                 });
             }
             if !native
-                .server
-                .code_mode_native_tool_descriptors(&native.context)
+                .tools()
                 .await
                 .iter()
                 .any(|tool| tool.name == call.name)
@@ -218,9 +227,144 @@ impl CodeModeNativeProvider for CanonicalNativeProvider {
                 .boxed_call_tool_response_impl(call, context)
                 .await
                 .map_err(|error| ToolError::Sdk {
-                    sdk_kind: "internal_error".to_owned(),
+                    // Keep the JSON-RPC error's class (invalid params, a
+                    // policy denial, …) instead of reporting an internal error.
+                    sdk_kind: mcp_error_data_kind(&error).to_owned(),
                     message: error.message.to_string(),
                 })
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use rmcp::RoleServer;
+    use rmcp::service::RequestContext;
+
+    use crate::mcp::route_scope::McpRouteScope;
+    use crate::mcp::server::LabMcpServer;
+
+    async fn server(route_scope: McpRouteScope, upstreams: &[&str]) -> LabMcpServer {
+        let runtime = crate::dispatch::gateway::manager::GatewayRuntimeHandle::default();
+        let manager = Arc::new(
+            crate::dispatch::gateway::config_store::test_gateway_manager(
+                std::path::PathBuf::from("config.toml"),
+                runtime,
+            ),
+        );
+        let mut config = crate::config::LabConfig::default();
+        config.code_mode.enabled = true;
+        config.upstream = upstreams
+            .iter()
+            .map(|name| {
+                serde_json::from_value(serde_json::json!({
+                    "name": name, "url": "http://127.0.0.1:9/mcp",
+                }))
+                .unwrap()
+            })
+            .collect();
+        manager
+            .seed_config_unchecked_for_tests(config.to_gateway_config())
+            .await;
+        LabMcpServer {
+            installation_id: None,
+            registry: Arc::new(crate::registry::build_default_registry()),
+            access_runtime: Arc::new(crate::access::AccessRuntime::blocked_unavailable()),
+            file_stash_runtime: Arc::new(crate::file_stash::FileStashRuntime::blocked()),
+            code_mode_app_state: manager.code_mode_app_state(),
+            gateway_manager: Some(manager),
+            peers: Default::default(),
+            last_listed_tool_contract: Default::default(),
+            route_runtime: Default::default(),
+            client_registry: Default::default(),
+            transport_label: "test",
+            route_scope,
+            relay_session_id: 0,
+            code_mode_widget_callbacks_enabled_for_test: false,
+        }
+    }
+
+    fn admin_context(
+        peer: rmcp::service::Peer<RoleServer>,
+        project_unavailable: bool,
+    ) -> RequestContext<RoleServer> {
+        let mut context = RequestContext::new(rmcp::model::NumberOrString::Number(1), peer);
+        let mut parts = axum::http::Request::new(()).into_parts().0;
+        parts
+            .extensions
+            .insert(labby_auth::auth_context::AuthContext {
+                sub: "admin".to_owned(),
+                actor_key: None,
+                scopes: vec!["lab:admin".to_owned()],
+                issuer: "https://lab.example.com".to_owned(),
+                via_session: true,
+                csrf_token: None,
+                email: None,
+            });
+        if project_unavailable {
+            parts
+                .extensions
+                .insert(crate::mcp::bound_access::ProjectAccessObservation::Unavailable);
+        }
+        context.extensions.insert(parts);
+        context
+    }
+
+    /// The namespace is offered only on an unnarrowed, non-Project route of a
+    /// gateway that owns the `labby` name; anywhere else the routers stay on
+    /// `tools/list`, so a caller never loses one it cannot reach through
+    /// Code Mode.
+    #[tokio::test]
+    async fn native_routers_stay_listed_where_the_namespace_is_unreachable() {
+        let cases = [
+            ("root", McpRouteScope::Root, &[][..], false, true),
+            (
+                "upstream allowlist",
+                McpRouteScope::protected_subset("team", ["alpha"], ["gateway"], true),
+                &[][..],
+                false,
+                false,
+            ),
+            ("project binding", McpRouteScope::Root, &[][..], true, false),
+            (
+                "shadowing upstream",
+                McpRouteScope::Root,
+                &["labby"][..],
+                false,
+                false,
+            ),
+        ];
+        for (label, scope, upstreams, project, reachable) in cases {
+            let server = server(scope, upstreams).await;
+            let (transport, _client) = tokio::io::duplex(256 * 1024);
+            let running = rmcp::service::serve_directly::<RoleServer, _, _, std::io::Error, _>(
+                server, transport, None,
+            );
+            let context = admin_context(running.peer().clone(), project);
+            let native = running
+                .service()
+                .code_mode_native_tool_descriptors(&context)
+                .await;
+            let listed: Vec<_> = running
+                .service()
+                .list_tools_impl(None, context)
+                .await
+                .unwrap()
+                .tools
+                .into_iter()
+                .map(|tool| tool.name.to_string())
+                .collect();
+            assert_eq!(!native.is_empty(), reachable, "{label}: {native:?}");
+            // A Project observation without a usable binding lists nothing
+            // at all, so only the other cases still list the routers.
+            if !reachable && !project {
+                assert!(
+                    listed.iter().any(|name| name == "gateway"),
+                    "{label}: gateway stays listed: {listed:?}"
+                );
+            }
+        }
     }
 }
