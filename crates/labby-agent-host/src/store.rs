@@ -132,6 +132,26 @@ impl SessionStore for SqliteSessionStore {
         .await
     }
 
+    async fn find_by_provider_session(
+        &self,
+        provider_session_id: &str,
+    ) -> Result<Option<SessionRecord>> {
+        let id = provider_session_id.to_owned();
+        self.run(move |db| {
+            db.query_row(
+                &format!(
+                    "SELECT {COLUMNS} FROM agent_sessions WHERE provider_session_id = ?1 LIMIT 1"
+                ),
+                [id],
+                raw_row,
+            )
+            .optional()?
+            .map(RawRecord::into_record)
+            .transpose()
+        })
+        .await
+    }
+
     /// Removing a session that is not in the index is not an error.
     async fn delete_session(&self, session_id: &SessionId) -> Result<()> {
         let id = session_id.as_str().to_owned();

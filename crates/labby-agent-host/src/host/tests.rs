@@ -42,6 +42,15 @@ impl SessionStore for Store {
         self.0.lock().unwrap().remove(id);
         Ok(())
     }
+    async fn find_by_provider_session(&self, id: &str) -> Result<Option<SessionRecord>> {
+        Ok(self
+            .0
+            .lock()
+            .unwrap()
+            .values()
+            .find(|r| r.provider_session_id.as_deref() == Some(id))
+            .cloned())
+    }
 }
 
 #[derive(Default, Clone)]
@@ -62,6 +71,14 @@ impl ProviderRuntime for Provider {
             request.resume,
             request.account.account_id
         ));
+        if request.extras != crate::SessionExtras::default() {
+            self.0.lock().unwrap().push(format!(
+                "extras {} {} servers, prompt {}",
+                request.session_id,
+                request.extras.mcp_servers.len(),
+                request.extras.system_prompt.is_some()
+            ));
+        }
         Ok(StartedSession {
             provider_session_id: format!("acp-{}", request.session_id),
             result: Value::Null,
@@ -84,6 +101,9 @@ impl ProviderRuntime for Provider {
     async fn close(&self, session_id: &SessionId) -> Result<()> {
         self.0.lock().unwrap().push(format!("close {session_id}"));
         Ok(())
+    }
+    fn forget(&self, session_id: &SessionId) {
+        self.0.lock().unwrap().push(format!("forget {session_id}"));
     }
 }
 
@@ -316,6 +336,7 @@ async fn session_lifecycle_reaches_the_mapper() {
     alice.wait(|m| m["method"] == "root/sessionRemoved").await;
     tokio::time::sleep(Duration::from_millis(50)).await;
     assert!(provider.calls().contains(&"close s1".to_owned()));
+    assert!(provider.calls().contains(&"forget s1".to_owned()));
     assert!(store.0.lock().unwrap().is_empty());
 }
 
@@ -723,4 +744,96 @@ async fn a_stored_id_of_another_owner_cannot_be_taken() {
         store.0.lock().unwrap()[&SessionId::new("taken")].owner,
         OwnerId::new("bob")
     );
+}
+
+#[tokio::test]
+async fn create_session_resumes_adds_servers_and_reports_unknown_settings() {
+    let (host, _, provider, _) = host(Limits::default());
+    let mut alice = Client::new(&host, "alice");
+    alice.initialize("c1").await;
+    let created = alice
+        .call(
+            "createSession",
+            json!({
+                "channel": "ahp-session:/s2",
+                "provider": "claude",
+                "workingDirectories": ["file:///tmp/work"],
+                "config": {"effort": "high"},
+                "_meta": {"acp": {
+                    "sessionId": "old-9",
+                    "mcpServers": [{"name": "browser", "command": "agent-browser", "args": [], "env": []}],
+                    "systemPrompt": {"mode": "append", "content": [{"type": "text", "text": "Keep evidence."}]},
+                }},
+            }),
+        )
+        .await;
+    assert!(created.get("error").is_none(), "{created}");
+    // This agent offers no settings, so the starting value reaches clients
+    // as a refusal instead of being dropped. Poll, since it may land before
+    // or after the subscription.
+    let mut state = Value::Null;
+    for _ in 0..50 {
+        let snapshot = alice
+            .call("subscribe", json!({"channel": "ahp-session:/s2"}))
+            .await;
+        state = snapshot["result"]["snapshot"]["state"].clone();
+        if state["_meta"]["acp"]["configId"] == "effort" {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(state["_meta"]["acp"]["method"], "createSession", "{state}");
+    assert_eq!(state["_meta"]["acp"]["configId"], "effort", "{state}");
+    assert_eq!(
+        provider.calls()[..2],
+        [
+            "start s2 /tmp/work Some(\"old-9\") default".to_owned(),
+            "extras s2 1 servers, prompt true".to_owned(),
+        ]
+    );
+
+    for bad in [
+        json!({"sessionId": 5}),
+        json!({"mcpServers": {"name": "x"}}),
+        json!({"systemPrompt": "text"}),
+    ] {
+        let refused = alice
+            .call(
+                "createSession",
+                json!({"channel": "ahp-session:/s3", "provider": "claude", "workingDirectories": ["file:///tmp/work"], "_meta": {"acp": bad}}),
+            )
+            .await;
+        assert_eq!(refused["error"]["code"], -32602, "{refused}");
+    }
+}
+
+#[tokio::test]
+async fn a_held_agent_session_is_never_resumed_into_another_host_session() {
+    let (host, _, provider, _) = host(Limits::default());
+    let mut alice = Client::new(&host, "alice");
+    alice.initialize("c1").await;
+    ready_session(&mut alice, "ahp-session:/s1").await;
+    let resume = |channel: &str| {
+        json!({
+            "channel": channel,
+            "provider": "claude",
+            "workingDirectories": ["file:///tmp/work"],
+            "_meta": {"acp": {"sessionId": "acp-s1"}},
+        })
+    };
+
+    // Another owner cannot load it, and is not told it exists.
+    let mut bob = Client::new(&host, "bob");
+    bob.initialize("c2").await;
+    let refused = bob.call("createSession", resume("ahp-session:/b1")).await;
+    assert_eq!(refused["error"]["code"], -32008, "{refused}");
+    // Its owner is pointed at the session that runs it.
+    let mine = alice.call("createSession", resume("ahp-session:/s9")).await;
+    assert_eq!(mine["error"]["code"], -32011, "{mine}");
+    assert!(
+        mine["error"]["message"]
+            .as_str()
+            .is_some_and(|m| m.contains("ahp-session:/s1"))
+    );
+    assert_eq!(provider.calls(), vec!["start s1 /tmp/work None default"]);
 }

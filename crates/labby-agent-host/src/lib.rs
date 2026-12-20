@@ -28,6 +28,6 @@ mod types;
 pub use error::{AgentHostError, Result};
 pub use types::{
     AccountId, AccountLaunch, AccountResolver, McpEndpoint, OwnerId, ProviderEvent,
-    ProviderEventSink, ProviderKind, ProviderRuntime, SecretValue, SessionId, SessionRecord,
-    SessionStore, StartSession, StartedSession,
+    ProviderEventSink, ProviderKind, ProviderRuntime, SecretValue, SessionExtras, SessionId,
+    SessionRecord, SessionStore, StartSession, StartedSession,
 };

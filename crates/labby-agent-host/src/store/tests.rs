@@ -147,3 +147,18 @@ fn unreadable_rows_surface_as_errors() {
         .unwrap_err();
     assert_eq!(error.kind(), "invalid_param");
 }
+
+#[tokio::test]
+async fn finds_the_host_session_running_an_agent_session_of_any_owner() {
+    let store = SqliteSessionStore::memory().unwrap();
+    let session = record("s1", "owner-a", 0);
+    store.put_session(&session).await.unwrap();
+    assert_eq!(
+        store.find_by_provider_session("adapter-1").await.unwrap(),
+        Some(session)
+    );
+    assert_eq!(
+        store.find_by_provider_session("adapter-2").await.unwrap(),
+        None
+    );
+}
