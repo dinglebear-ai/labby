@@ -109,9 +109,14 @@ impl AgentEvents {
                 let key = recipient.key()?;
                 let scope = recipient.scope();
                 let owner = recipient.conversation_owner();
+                // Registration is an idempotent upsert that every poll and
+                // stream needs before it can read. Waiting for its commit keeps
+                // a slow disk from failing the request with an ambiguous
+                // `Deadline`; admission is still bounded, so a held store
+                // answers `Busy` as before.
                 Ok(self
                     .store
-                    .run(move |db| {
+                    .run_event_settled(move |db| {
                         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
                         let address = register_in(&tx, &key, scope, owner.as_deref(), now_ms())?;
                         tx.commit()?;

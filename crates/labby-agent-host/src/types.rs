@@ -177,6 +177,32 @@ pub struct StartSession {
     pub mcp_servers: Vec<McpEndpoint>,
     /// Adapter session id to resume instead of creating a new one.
     pub resume: Option<String>,
+    /// What the client added to the session.
+    pub extras: SessionExtras,
+}
+
+/// What a client adds to an agent's ACP session at `createSession`, under
+/// `_meta.acp`: kept in memory and sent on every start and resume of the
+/// session, never written to the session index, since a server's headers or
+/// environment can hold secrets.
+#[derive(Clone, Default, PartialEq)]
+pub struct SessionExtras {
+    /// ACP `McpServer` objects, sent beside the host's own.
+    pub mcp_servers: Vec<Value>,
+    /// ACP `systemPrompt`. An agent that does not advertise
+    /// `sessionCapabilities.systemPrompt` gets an `append` prompt's text at
+    /// the start of the session's first prompt instead.
+    pub system_prompt: Option<Value>,
+}
+
+// Server headers and environment can hold secrets: show only the shape.
+impl fmt::Debug for SessionExtras {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SessionExtras")
+            .field("mcp_servers", &self.mcp_servers.len())
+            .field("system_prompt", &self.system_prompt.is_some())
+            .finish()
+    }
 }
 
 /// The adapter's answer to a start or resume.
@@ -261,6 +287,10 @@ pub trait ProviderRuntime: Send + Sync {
 
     /// Stop a session; the adapter exits when it has no sessions left.
     fn close(&self, session_id: &SessionId) -> impl Future<Output = Result<()>> + Send;
+
+    /// The session was disposed, not only closed while idle: forget anything
+    /// kept for its next start.
+    fn forget(&self, _session_id: &SessionId) {}
 }
 
 impl<T: ProviderRuntime + ?Sized> ProviderRuntime for std::sync::Arc<T> {
@@ -298,6 +328,10 @@ impl<T: ProviderRuntime + ?Sized> ProviderRuntime for std::sync::Arc<T> {
     fn close(&self, session_id: &SessionId) -> impl Future<Output = Result<()>> + Send {
         (**self).close(session_id)
     }
+
+    fn forget(&self, session_id: &SessionId) {
+        (**self).forget(session_id);
+    }
 }
 
 /// Persists the session index. Implemented by the store; the host calls it.
@@ -319,6 +353,13 @@ pub trait SessionStore: Send + Sync {
 
     /// Remove a session from the index.
     fn delete_session(&self, session_id: &SessionId) -> impl Future<Output = Result<()>> + Send;
+
+    /// The host session, of any owner, that runs the agent session
+    /// `provider_session_id`, if the index holds one.
+    fn find_by_provider_session(
+        &self,
+        provider_session_id: &str,
+    ) -> impl Future<Output = Result<Option<SessionRecord>>> + Send;
 }
 
 /// Chooses the account a session runs under. Implemented by accounts; the

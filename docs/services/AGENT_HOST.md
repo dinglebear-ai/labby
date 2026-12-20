@@ -79,6 +79,23 @@ bridge (MIT). Every state change goes through the `ahp` crate's reducers.
 | `chat/turnsLoaded` | the replay of `session/load`, between the provider's `_labby/history_started` and `_labby/history_loaded` |
 | `session/metaChanged` `_meta.acp` | everything else, including URL elicitations and any other agent request, which stays open for a client |
 
+## Starting a session
+
+`createSession` takes what a client wants of the agent's ACP session:
+
+| Field | Becomes |
+| --- | --- |
+| `config.account` | the Labby account the adapter runs under, fixed for the session |
+| any other `config` key | the starting value of that session-config property, applied once the agent's session is ready, the same way as a client's `session/configChanged`; a key the agent does not offer reaches `_meta.acp` (`{"method": "createSession", "configId", "error"}`) |
+| `_meta.acp.sessionId` | `session/load` (or `session/resume`) of that agent session instead of `session/new`, so a session started outside the host continues in it. One that a host session already runs is refused: as not found for another owner, and as a conflict naming that session for its own owner |
+| `_meta.acp.mcpServers` | ACP `McpServer` objects sent after the host's own; stdio always, HTTP and SSE only when the agent advertises them, otherwise the start fails naming the server |
+| `_meta.acp.systemPrompt` | ACP `systemPrompt` when the agent advertises `sessionCapabilities.systemPrompt`; otherwise an `append` prompt's text leads the first prompt the host sends in that session, resumed or not and across an idle stop, and the provider's `_labby/instructions_in_prompt` notice says so |
+
+The servers and the system prompt are kept in memory and sent on every
+reattach. They are not written to the session index, because a server's
+headers or environment can hold secrets, so a session restored after Labby
+restarts runs without them.
+
 A restored session's history loads when its next turn reattaches the agent,
 not when a client opens it. Session config (mode, model) has no AHP schema
 yet, so `session/configChanged` is refused until the host offers one.
