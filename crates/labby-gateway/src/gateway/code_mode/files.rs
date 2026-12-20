@@ -204,12 +204,20 @@ fn file_locations(
     }
     match value {
         Value::Object(object) => {
-            if let Some(properties) = schema.get("properties").and_then(Value::as_object) {
-                for (key, property) in properties {
-                    if let Some(child) = object.get(key) {
-                        let child_pointer = format!("{pointer}/{}", escape_pointer(key));
-                        file_locations(property, root, child, &child_pointer, depth + 1, out);
-                    }
+            let properties = schema.get("properties").and_then(Value::as_object);
+            // Keys the schema names follow their own schema; any other key
+            // follows a schema-valued `additionalProperties`, as the
+            // TypeScript signatures render a dictionary of files.
+            let additional = schema
+                .get("additionalProperties")
+                .filter(|additional| additional.is_object());
+            for (key, child) in object {
+                let child_schema = properties
+                    .and_then(|properties| properties.get(key))
+                    .or(additional);
+                if let Some(child_schema) = child_schema {
+                    let child_pointer = format!("{pointer}/{}", escape_pointer(key));
+                    file_locations(child_schema, root, child, &child_pointer, depth + 1, out);
                 }
             }
         }
@@ -492,5 +500,36 @@ mod tests {
             assert_eq!(params["doc"]["size"], 3, "{schema}");
             assert_eq!(files.expect("declared").uploads.len(), 1);
         }
+    }
+
+    #[tokio::test]
+    async fn a_dictionary_of_files_is_converted() {
+        let store = tempfile::tempdir().unwrap();
+        let artifacts = RunArtifacts::new(
+            store.path().join("01ARZ3NDEKTSV4RRFFQ69G5FAV"),
+            labby_codemode::CodeModeCaller::TrustedLocal,
+            labby_codemode::ToolScope::default(),
+        );
+        let saved = artifacts
+            .save(Some("a.txt"), "text/plain", b"abc")
+            .await
+            .unwrap();
+        let id = saved.artifact_id.unwrap();
+        let schema = json!({"properties": {"attachments": {
+            "type": "object",
+            "properties": {"note": {"type": "string"}},
+            "additionalProperties": {"type": "object", "x-mcp-file": {}}
+        }}});
+        let (params, files) = prepare_file_arguments(
+            json!({"attachments": {"note": "hi", "a": id.clone(), "b": id}}),
+            schema.as_object().unwrap(),
+            Some(&artifacts),
+        )
+        .await
+        .unwrap();
+        assert_eq!(params["attachments"]["note"], "hi");
+        assert_eq!(params["attachments"]["a"]["size"], 3);
+        assert_eq!(params["attachments"]["b"]["size"], 3);
+        assert_eq!(files.expect("declared").uploads.len(), 2);
     }
 }
