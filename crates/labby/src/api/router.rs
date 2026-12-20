@@ -911,6 +911,12 @@ pub(crate) fn build_router_with_external_auth(
         // request on; only a running agent host makes new ones live.
         drop(crate::dispatch::agent_host::mcp_tokens::installation(auth));
     }
+    #[cfg(not(feature = "gateway"))]
+    if let Some(auth) = &auth_state {
+        // No agent host runs without the gateway, so no agent session token
+        // is live; refuse any left from a gateway build of this installation.
+        auth.set_access_token_check(Arc::new(NoAgentSessionTokens));
+    }
     let credential_auth_configured = static_token.is_some() || auth_state.is_some();
     let protected_route_auth_configured = credential_auth_configured || external_auth_configured;
     if !protected_route_auth_configured {
@@ -6749,5 +6755,17 @@ mod tests {
             is_admin_scope_refusal(status, &body),
             "revocation must apply to the next request: {status} {body}"
         );
+    }
+}
+
+/// Refuses every agent session token, for builds without the agent host.
+#[cfg(not(feature = "gateway"))]
+struct NoAgentSessionTokens;
+
+#[cfg(not(feature = "gateway"))]
+impl labby_auth::state::AccessTokenCheck for NoAgentSessionTokens {
+    fn admits(&self, claims: &labby_auth::jwt::AccessClaims) -> bool {
+        // The agent host's client id (dispatch::agent_host::mcp_tokens).
+        claims.azp != "labby-agent-host"
     }
 }
