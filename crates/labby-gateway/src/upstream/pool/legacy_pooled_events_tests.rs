@@ -301,10 +301,32 @@ async fn pooled_legacy_resources_are_subscribed_and_updates_reach_the_bus() {
         }
     );
 
-    // A new generation that keeps the URI keeps its subscription: the old
-    // generation's teardown must not unsubscribe what the replacement holds.
+    // A new generation that keeps the URI keeps its subscription without
+    // sending it again, and the old generation's teardown must not
+    // unsubscribe what the replacement holds.
     pool.refresh_upstream_subscription(UPSTREAM).await;
-    tokio::time::sleep(Duration::from_millis(100)).await;
+    let incarnation = pool
+        .connections
+        .read()
+        .await
+        .get(UPSTREAM)
+        .and_then(|connection| connection.incarnation);
+    let held = pool
+        .legacy_subscriptions
+        .connection(&(UPSTREAM.to_owned(), incarnation));
+    tokio::time::timeout(WAIT, async {
+        // The old generation's teardown has run once only the new one holds it.
+        while held.lock().await.get(NATIVE_URI) != Some(&1) {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("the old generation tears down");
+    assert_eq!(
+        *server.subscribed.lock().await,
+        vec![NATIVE_URI.to_string()],
+        "a retained URI is not subscribed again"
+    );
     assert!(
         server.unsubscribed.lock().await.is_empty(),
         "a retained URI stays subscribed across generations"
