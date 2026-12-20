@@ -109,7 +109,20 @@ impl ServerHandler for LegacyNotifyingUpstream {
                     .map_err(failed)?;
                 Ok(text("touched"))
             }
-            "extension" => {
+            "extension" | "correlated_extension" => {
+                if request.name == "correlated_extension" {
+                    // Request-scoped: names the caller's request.
+                    context
+                        .peer
+                        .send_notification(ServerNotification::CustomNotification(
+                            CustomNotification::new(
+                                "notifications/x.example/progress",
+                                Some(json!({ "progressToken": "caller-a", "n": 0 })),
+                            ),
+                        ))
+                        .await
+                        .map_err(failed)?;
+                }
                 context
                     .peer
                     .send_notification(ServerNotification::CustomNotification(
@@ -259,6 +272,22 @@ async fn pooled_legacy_extension_notifications_reach_the_bus_attributed() {
     assert_eq!(call(&pool, "extension").await, "pinged");
     match next_event(&mut events).await {
         UpstreamNotificationEvent::Extension { upstream, .. } => assert_eq!(upstream, UPSTREAM),
+        other => panic!("expected an extension event, got {other:?}"),
+    }
+}
+
+/// A notification naming another caller's request is never broadcast from a
+/// shared connection; an uncorrelated one still is.
+#[tokio::test]
+async fn pooled_legacy_request_scoped_extension_notifications_are_not_broadcast() {
+    let pool = UpstreamPool::new();
+    install_legacy_pooled(&pool, LegacyNotifyingUpstream::default()).await;
+    let mut events = pool.subscribe_notifications();
+    assert_eq!(call(&pool, "correlated_extension").await, "pinged");
+    match next_event(&mut events).await {
+        UpstreamNotificationEvent::Extension { notification, .. } => {
+            assert_eq!(notification.method, "notifications/x.example/ping");
+        }
         other => panic!("expected an extension event, got {other:?}"),
     }
 }
