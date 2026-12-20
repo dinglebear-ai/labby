@@ -195,10 +195,23 @@ fn file_locations(
         return;
     }
     if let Some(descriptor) = file_descriptor(schema, root) {
-        out.push((pointer.to_owned(), descriptor.clone()));
+        // Each argument location is converted once, whichever branch of a
+        // composed schema found it first.
+        if !out.iter().any(|(seen, _)| seen == pointer) {
+            out.push((pointer.to_owned(), descriptor.clone()));
+        }
         return;
     }
     let schema = resolve(schema, root);
+    // Composed schemas (`anyOf`, `oneOf`, `allOf`) apply to the same value,
+    // as the TypeScript signatures render them.
+    for keyword in ["anyOf", "oneOf", "allOf"] {
+        if let Some(branches) = schema.get(keyword).and_then(Value::as_array) {
+            for branch in branches {
+                file_locations(branch, root, value, pointer, depth + 1, out);
+            }
+        }
+    }
     match value {
         Value::Object(object) => {
             if let Some(properties) = schema.get("properties").and_then(Value::as_object) {
@@ -412,5 +425,50 @@ mod tests {
         assert_eq!(params["job"]["input"]["mimeType"], "text/plain");
         assert_eq!(params["job"]["extras"][0]["attachment"]["size"], 3);
         assert_eq!(files.expect("declared").uploads.len(), 2);
+    }
+
+    #[tokio::test]
+    async fn file_arguments_inside_composed_schemas_are_converted_once() {
+        let store = tempfile::tempdir().unwrap();
+        let artifacts = RunArtifacts::new(
+            store.path().join("01ARZ3NDEKTSV4RRFFQ69G5FAV"),
+            labby_codemode::CodeModeCaller::TrustedLocal,
+            labby_codemode::ToolScope::default(),
+        );
+        let saved = artifacts
+            .save(Some("a.txt"), "text/plain", b"abc")
+            .await
+            .unwrap();
+        let schema = json!({
+            "properties": {
+                "maybe": {"anyOf": [{"$ref": "#/$defs/file"}, {"type": "null"}]},
+                "both": {"allOf": [{"$ref": "#/$defs/file"}, {"$ref": "#/$defs/file"}]}
+            },
+            "$defs": {"file": {"type": "object", "x-mcp-file": {}}}
+        });
+        let id = saved.artifact_id.unwrap();
+        let (params, files) = prepare_file_arguments(
+            json!({"maybe": {"artifact": id.clone()}, "both": id}),
+            schema.as_object().unwrap(),
+            Some(&artifacts),
+        )
+        .await
+        .unwrap();
+        assert_eq!(params["maybe"]["size"], 3);
+        assert_eq!(params["both"]["size"], 3);
+        assert_eq!(
+            files.expect("declared").uploads.len(),
+            2,
+            "once per location"
+        );
+
+        let (params, _) = prepare_file_arguments(
+            json!({"maybe": null}),
+            schema.as_object().unwrap(),
+            Some(&artifacts),
+        )
+        .await
+        .unwrap();
+        assert_eq!(params["maybe"], Value::Null);
     }
 }

@@ -246,6 +246,12 @@ impl FilesCall<'_> {
         let open = files_transfer::open_download(&resolved, None, TargetPolicy::default())
             .await
             .map_err(describe)?;
+        // A saved artifact is the whole file: a target that answers with a
+        // range (say, one that sets its own `Range` header) is not saved,
+        // because its bytes cannot be checked against `size` and `digest`.
+        if open.status != reqwest::StatusCode::OK {
+            return Err("the target returned only part of the file");
+        }
         let mut stream = open.into_checked_stream(size, digest, artifacts.max_bytes());
         let mut bytes = Vec::with_capacity(usize::try_from(size).unwrap_or(0).min(1 << 20));
         use futures::StreamExt as _;
@@ -391,6 +397,42 @@ mod tests {
             .await
             .unwrap_err();
         assert_eq!(error, "the target did not accept the transfer");
+    }
+
+    #[tokio::test]
+    async fn a_partial_download_is_not_saved() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .respond_with(
+                ResponseTemplate::new(206)
+                    .insert_header("content-range", "bytes 0-1/3")
+                    .set_body_bytes(b"ab".to_vec()),
+            )
+            .mount(&server)
+            .await;
+        let store = tempfile::tempdir().unwrap();
+        let artifacts = artifacts(&store);
+        let files = CodeModeFiles {
+            uploads: Vec::new(),
+            artifacts: Some(artifacts.clone()),
+        };
+        let config = config(&server);
+        let call = FilesCall {
+            files: &files,
+            config: &config,
+            oauth_subject: None,
+            oauth_cache: None,
+        };
+        let mut result = CallToolResult::success(vec![ContentBlock::text("done")]);
+        result.meta = Some(rmcp::model::MetaObject(serde_json::Map::from_iter([(
+            FILES.to_owned(),
+            json!({"downloads": [{"path": "/out/1", "credentials": "omit",
+                "headers": {"Range": "bytes=0-1"}, "mimeType": "text/plain", "size": 3}]}),
+        )])));
+        call.save_downloads(&mut result).await;
+        let meta = serde_json::to_value(result.meta.as_ref().unwrap()).unwrap();
+        assert_eq!(meta[FILES]["saved"], json!([]));
+        assert_eq!(meta[FILES]["failed"].as_array().unwrap().len(), 1);
     }
 
     #[tokio::test]
