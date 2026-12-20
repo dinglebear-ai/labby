@@ -2,9 +2,9 @@
 //!
 //! This inbox is separate from operator notifications. A committed response lease
 //! is not a receipt: messages remain retryable until acknowledged or expired.
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::path::Path;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
@@ -285,6 +285,9 @@ pub(crate) struct NoticeStore {
     // separately opened handles to the same file do not.
     permit: Arc<Semaphore>,
     published: Arc<tokio::sync::Notify>,
+    /// One wake signal per inbox that has an open push stream, so a publish
+    /// wakes only the streams reading the inboxes it wrote to.
+    inbox_signals: Arc<Mutex<HashMap<String, Weak<tokio::sync::Notify>>>>,
     installation_root: Option<Arc<Path>>,
 }
 
@@ -307,6 +310,7 @@ impl NoticeStore {
             windows_guard: None,
             permit: Arc::new(Semaphore::new(1)),
             published: Arc::new(tokio::sync::Notify::new()),
+            inbox_signals: Arc::default(),
             installation_root: None,
         }
     }
@@ -324,6 +328,7 @@ impl NoticeStore {
             windows_guard: None,
             permit: Arc::new(Semaphore::new(1)),
             published: Arc::new(tokio::sync::Notify::new()),
+            inbox_signals: Arc::default(),
             installation_root: None,
         })
     }
@@ -342,14 +347,35 @@ impl NoticeStore {
         self.published.notified().await;
     }
 
-    /// The publish signal itself, so a reader can register interest before
-    /// it reads and never miss a publish that lands in between.
-    pub(crate) fn publish_signal(&self) -> Arc<tokio::sync::Notify> {
-        Arc::clone(&self.published)
+    /// The publish signal for one inbox, so a reader can register interest
+    /// before it reads and never miss a publish that lands in between. The
+    /// signal lives while a reader holds it.
+    pub(crate) fn inbox_signal(&self, inbox: &str) -> Arc<tokio::sync::Notify> {
+        let mut signals = self
+            .inbox_signals
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(signal) = signals.get(inbox).and_then(Weak::upgrade) {
+            return signal;
+        }
+        signals.retain(|_, signal| signal.strong_count() > 0);
+        let signal = Arc::new(tokio::sync::Notify::new());
+        signals.insert(inbox.to_owned(), Arc::downgrade(&signal));
+        signal
     }
 
-    pub(super) fn notify_published(&self) {
+    /// Wake the store-wide waiters and the readers of each inbox written to.
+    pub(super) fn notify_published<'a>(&self, inboxes: impl IntoIterator<Item = &'a str>) {
         self.published.notify_waiters();
+        let signals = self
+            .inbox_signals
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        for inbox in inboxes {
+            if let Some(signal) = signals.get(inbox).and_then(Weak::upgrade) {
+                signal.notify_waiters();
+            }
+        }
     }
 
     /// Open under the validated private installation, before accepting requests.
@@ -596,11 +622,11 @@ impl NoticeStore {
             return Err(NoticeError::Forbidden);
         }
         validate_publish(&input)?;
-        let signal = self.published.clone();
+        let publisher = self.clone();
         self.run(move |db| {
             let receipt = publish_at(db, &producer.actor, &input, now_ms())?;
             if !receipt.duplicate {
-                signal.notify_waiters();
+                publisher.notify_published([input.inbox_id.as_str()]);
             }
             Ok(receipt)
         })

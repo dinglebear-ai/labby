@@ -25,7 +25,7 @@ use types::*;
 use webhook::{HttpsWebhookSender, WebhookSender};
 
 pub(crate) use authority::{
-    EventAuthority, EventAuthorityDecision, EventAuthorizer, require_current,
+    EventAuthority, EventAuthorityDecision, EventAuthorizer, recheck_authority, require_current,
 };
 pub(crate) use stream::EventSink;
 pub(crate) use types::{
