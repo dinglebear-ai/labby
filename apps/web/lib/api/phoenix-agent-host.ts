@@ -116,6 +116,7 @@ export class PhoenixAgentHost {
   private mirror = new AhpStateMirror()
   private readonly chats = new Map<string, ChatState>()
   private readonly subscribed = new Set<string>()
+  private readonly subscribing = new Map<string, Promise<void>>()
   private readonly listeners = new Set<() => void>()
   private readonly rejected = new Map<string, string>()
   private failure?: Error
@@ -160,7 +161,7 @@ export class PhoenixAgentHost {
     for (const snapshot of result.snapshots ?? []) this.applySnapshot(snapshot)
     this.subscribed.add(ROOT)
     this.client = client
-    for (const uri of channels.slice(1)) await this.subscribeOn(client, uri).catch(() => undefined)
+    for (const uri of channels.slice(1)) await this.subscribeOnce(client, uri).catch(() => undefined)
     return client
   }
 
@@ -186,11 +187,17 @@ export class PhoenixAgentHost {
     this.changed()
   }
 
-  private async pump(events: AsyncIterable<SubscriptionEvent>) {
+  private async pump(client: AgentHostClient, events: AsyncIterable<SubscriptionEvent>) {
     try {
       for await (const event of events) if (event.type === 'action') this.applyAction(event.params)
     } catch (error) {
       this.failure = error instanceof Error ? error : new Error('The agent host connection closed')
+      this.changed()
+      return
+    }
+    // A dropped socket ends its subscriptions without an error; an unsubscribe ends one too, on a live socket.
+    if (client === this.client && client.connectionState.status !== 'connected') {
+      this.failure = new Error('The agent host connection closed')
       this.changed()
     }
   }
@@ -198,15 +205,25 @@ export class PhoenixAgentHost {
   // Always through connection(): a dropped socket is replaced, and its
   // channels subscribed again, before a cached subscription is trusted.
   private async subscribe(uri: string) {
-    const client = await this.connection()
-    if (!this.subscribed.has(uri)) await this.subscribeOn(client, uri)
+    await this.subscribeOnce(await this.connection(), uri)
+  }
+
+  private async subscribeOnce(client: AgentHostClient, uri: string) {
+    if (this.subscribed.has(uri)) return
+    // One subscribe per channel: a second reader of the channel would apply every action twice.
+    let pending = this.subscribing.get(uri)
+    if (!pending) {
+      pending = this.subscribeOn(client, uri).finally(() => this.subscribing.delete(uri))
+      this.subscribing.set(uri, pending)
+    }
+    await pending
   }
 
   private async subscribeOn(client: AgentHostClient, uri: string) {
     const { result, subscription } = await client.subscribe(uri)
     this.subscribed.add(uri)
     if (result.snapshot) this.applySnapshot(result.snapshot)
-    void this.pump(subscription)
+    void this.pump(client, subscription)
   }
 
   /** Resolves once `ready` holds, or rejects when the connection drops. */
