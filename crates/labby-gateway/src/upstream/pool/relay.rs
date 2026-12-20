@@ -1499,7 +1499,7 @@ impl UpstreamPool {
                     "connect_error",
                     started.elapsed().as_millis(),
                 );
-                return None;
+                return self.held_relay_error(&config.name, subject).map(Err);
             };
             let (peer, routes, cancellation_sender, generation, active_call) = connection;
 
@@ -2037,7 +2037,7 @@ impl UpstreamPool {
                     "connect_error",
                     started.elapsed().as_millis(),
                 );
-                return None;
+                return self.held_relay_error(&config.name, subject).map(Err);
             };
             let (peer, routes, cancellation_sender, generation, active_call) = connection;
             let _stdio_inflight = super::stdio_transport::register_inflight(event, generation);
@@ -2485,7 +2485,7 @@ impl UpstreamPool {
                     "connect_error",
                     started.elapsed().as_millis(),
                 );
-                return None;
+                return self.held_relay_error(&config.name, subject).map(Err);
             };
             let (peer, routes, cancellation_sender, generation, active_call) = connection;
             let _stdio_inflight = super::stdio_transport::register_inflight(event, generation);
@@ -2729,6 +2729,21 @@ impl UpstreamPool {
     /// cache a new relay connection. Mirrors `acquire_or_connect_subject`:
     /// write-locked fast path with inline TTL + dead-transport eviction, then a
     /// per-key single-flight slow path.
+    /// Why a relay connect gave nothing, when the reason is a 429 hold on
+    /// the upstream and SUBJECT: the caller is told it is rate limited, not
+    /// that the upstream is disconnected.
+    pub(super) fn held_relay_error(
+        &self,
+        upstream: &str,
+        subject: Option<&str>,
+    ) -> Option<super::CapabilityCallError> {
+        self.rate_limit_holds
+            .remaining(upstream, subject.unwrap_or(""))
+            .map(|wait| super::CapabilityCallError::RateLimited {
+                message: super::rate_limit::held_message(upstream, wait),
+            })
+    }
+
     pub(super) async fn acquire_or_connect_relay(
         &self,
         config: &UpstreamConfig,
@@ -2867,16 +2882,13 @@ impl UpstreamPool {
         // Relay and pooled connects share the hold: after a 429, opening
         // another session is one more request against the same limit.
         let hold_subject = subject.unwrap_or("");
-        if let Some(wait) = self.rate_limit_holds.remaining(&config.name, hold_subject) {
-            tracing::warn!(
-                upstream = %config.name,
-                kind = "rate_limited",
-                retry_after_ms = u64::try_from(wait.as_millis()).unwrap_or(u64::MAX),
-                "relay connect held after the upstream's HTTP 429"
-            );
-            return None;
-        }
-        let hold_epoch = self.rate_limit_holds.epoch(&config.name);
+        let hold_epoch = match self.begin_held_connect(&config.name, hold_subject) {
+            Ok(epoch) => epoch,
+            Err(held) => {
+                tracing::warn!(upstream = %config.name, kind = "rate_limited", "{held}");
+                return None;
+            }
+        };
 
         let upstream_name: Arc<str> = Arc::from(config.name.as_str());
         let routes = Arc::new(RelayRouteState::default());
@@ -2908,18 +2920,8 @@ impl UpstreamPool {
         {
             Ok(pair) => pair,
             Err(error) => {
-                // A 429 is the upstream asking for fewer requests, not a
-                // circuit-breaker failure, even when a replaced endpoint's
-                // 429 records no hold.
                 let error_text = error.to_string();
-                if Self::connect_rate_limit_applies(config, &error_text) {
-                    self.hold_after_connect_rate_limit(
-                        config,
-                        hold_subject,
-                        &error_text,
-                        hold_epoch,
-                    );
-                } else {
+                if self.settle_held_connect(config, hold_subject, hold_epoch, Some(&error_text)) {
                     self.record_relay_failure_for(
                         &config.name,
                         UpstreamCapability::Tools,
@@ -2931,8 +2933,7 @@ impl UpstreamPool {
                 return None;
             }
         };
-        self.rate_limit_holds
-            .clear_if_current(&config.name, hold_subject, hold_epoch);
+        self.settle_held_connect(config, hold_subject, hold_epoch, None);
 
         let cancellation_sender = match build_http_cancellation_sender(
             config,
@@ -4806,6 +4807,47 @@ mod tests {
             server.received_requests().await.expect("recorded").len(),
             sent,
             "a held relay connect sends nothing"
+        );
+    }
+
+    /// A relayed call that cannot connect because of a 429 is told it is
+    /// rate limited, with the wait, not that the upstream is disconnected,
+    /// and a held one sends nothing.
+    #[tokio::test]
+    async fn a_relayed_call_held_after_a_429_reports_rate_limited() {
+        let (server, pool, config, gw_server) = relay_pool_answering(429).await;
+        let call = || {
+            pool.call_tool_relayed(
+                &config,
+                None,
+                CallToolRequestParams::new("lookup"),
+                gw_server.peer().clone(),
+                RequestId::Number(1),
+                CancellationToken::new(),
+                1,
+                relay_test_capabilities(),
+                None,
+                crate::upstream::pool::TaskRouteAuthorization::root(),
+            )
+        };
+
+        for attempt in ["the 429 itself", "a held connect"] {
+            let error = call()
+                .await
+                .expect("an answer, not `not connected`")
+                .expect_err("rate limited");
+            assert!(
+                matches!(&error, super::super::CapabilityCallError::RateLimited { message }
+                    if super::super::rate_limit::named_wait(message).is_some()),
+                "{attempt}: {error:?}"
+            );
+        }
+        let sent = server.received_requests().await.expect("recorded").len();
+        call().await.expect("an answer").expect_err("held");
+        assert_eq!(
+            server.received_requests().await.expect("recorded").len(),
+            sent,
+            "a held relayed call sends nothing"
         );
     }
 

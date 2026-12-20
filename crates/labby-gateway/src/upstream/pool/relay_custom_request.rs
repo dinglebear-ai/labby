@@ -149,7 +149,7 @@ impl UpstreamPool {
                 None,
                 None,
             );
-            return None;
+            return self.held_relay_error(&config.name, None).map(Err);
         };
         let _permit = match await_relay_permit(
             self.acquire_upstream_call_permit(&config.name),

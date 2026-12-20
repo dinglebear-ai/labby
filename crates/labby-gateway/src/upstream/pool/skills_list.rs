@@ -221,6 +221,11 @@ pub(super) fn map_upstream_skills_error(error: UpstreamSkillsError) -> SkillProv
                 reason: "upstream_queue_saturated".to_owned(),
             }
         }
+        UpstreamSkillsError::Capability(CapabilityCallError::RateLimited { .. }) => {
+            SkillProviderError::Unavailable {
+                reason: "upstream_rate_limited".to_owned(),
+            }
+        }
         UpstreamSkillsError::Collision => SkillProviderError::ManifestStale,
         UpstreamSkillsError::InvalidUri => SkillProviderError::InvalidRequest {
             field: "skill.source_id",

@@ -405,9 +405,9 @@ impl UpstreamPool {
         let started = Instant::now();
         // Held after a 429: keep the current connection and its catalog, and
         // send nothing until the hold ends.
-        if let Some(wait) = self.rate_limit_holds.remaining(&config.name, "") {
-            anyhow::bail!(super::rate_limit::held_message(&config.name, wait));
-        }
+        let hold_epoch = self
+            .begin_held_connect(&config.name, "")
+            .map_err(anyhow::Error::msg)?;
         let stale_connection = self.remove_connection_binding(&config.name).await;
         if let Some(connection) = stale_connection {
             connection
@@ -422,7 +422,6 @@ impl UpstreamPool {
 
         let subject = config.oauth.as_ref().and(oauth_subject);
         let runtime_owner = runtime_owner.or(self.runtime_owner.as_ref());
-        let hold_epoch = self.rate_limit_holds.epoch(&config.name);
         let (conn, tools) = connect_upstream_with_client(
             config,
             subject,
@@ -437,10 +436,9 @@ impl UpstreamPool {
         )
         .await
         .inspect_err(|error| {
-            self.hold_after_connect_rate_limit(config, "", &error.to_string(), hold_epoch);
+            self.settle_held_connect(config, "", hold_epoch, Some(&error.to_string()));
         })?;
-        self.rate_limit_holds
-            .clear_if_current(&config.name, "", hold_epoch);
+        self.settle_held_connect(config, "", hold_epoch, None);
         anyhow::ensure!(
             self.upstream_config_matches(config),
             "upstream configuration changed while reconnect was being built"

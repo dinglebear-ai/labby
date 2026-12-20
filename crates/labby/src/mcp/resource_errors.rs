@@ -183,6 +183,10 @@ pub(crate) fn classify_fetch_failure(
             "queue_saturated",
             "could not be admitted to the gateway queue",
         ),
+        CapabilityCallError::RateLimited { .. } => (
+            "rate_limited",
+            "was not read because the upstream is rate limiting the gateway",
+        ),
         CapabilityCallError::Timeout { .. } => ("timeout", "read timed out"),
         CapabilityCallError::Cancelled { .. } => ("cancelled", "read was cancelled"),
         CapabilityCallError::NotExposed { .. } => ("not_found", "is unavailable"),

@@ -265,14 +265,15 @@ impl UpstreamCallFailure {
 
 /// Whether a failed upstream call leaves open whether the tool ran: no usable
 /// answer came back (timeout, lost transport, cancellation, oversized
-/// response). A call Labby never sent (queue full, tool not exposed) and any
+/// response). A call Labby never sent (queue full, held after a 429, tool not
+/// exposed) and any
 /// JSON-RPC answer, `-32602` included, are passed on as they are.
 fn failure_leaves_outcome_unknown(failure: &UpstreamCallFailure) -> bool {
     let UpstreamCallFailure::Classified(error) = failure;
     match error.as_ref() {
-        CapabilityCallError::QueueSaturated { .. } | CapabilityCallError::NotExposed { .. } => {
-            false
-        }
+        CapabilityCallError::QueueSaturated { .. }
+        | CapabilityCallError::RateLimited { .. }
+        | CapabilityCallError::NotExposed { .. } => false,
         // The upstream answered. Its `-32602` on a files retry is an unknown
         // outcome too, but only a gateway that sent the bytes from its own
         // store must turn it into `isError`; Labby relays or hands targets
@@ -365,6 +366,13 @@ fn upstream_classified_error_envelope(
             "queue_saturated",
             format!(
                 "Tool `{tool}` was not sent because the gateway's concurrency queue for upstream `{upstream_name}` is saturated. The upstream was not called; retry later with the same arguments."
+            ),
+            sanitize_error_text(message, 4096),
+        ),
+        CapabilityCallError::RateLimited { message } => (
+            "rate_limited",
+            format!(
+                "Tool `{tool}` was not sent because upstream `{upstream_name}` answered HTTP 429 and the gateway is holding new connections to it. The upstream was not called; retry after the wait the cause names, with the same arguments."
             ),
             sanitize_error_text(message, 4096),
         ),
@@ -2707,6 +2715,29 @@ mod tests {
             assert!(!unknown(CapabilityCallError::NotExposed {
                 message: message()
             }));
+            assert!(!unknown(CapabilityCallError::RateLimited {
+                message: message()
+            }));
+        }
+
+        #[test]
+        fn a_held_upstream_call_reports_rate_limited_with_the_wait() {
+            use crate::mcp::call_tool_upstream::upstream_classified_error_envelope;
+            use labby_gateway::upstream::pool::CapabilityCallError;
+            let (envelope, kind) = upstream_classified_error_envelope(
+                "search",
+                "search",
+                "tracker",
+                &CapabilityCallError::RateLimited {
+                    message: "tracker is rate limiting this gateway (HTTP 429 Too Many Requests); retry after 40 s".to_owned(),
+                },
+            );
+            assert_eq!(kind, "rate_limited");
+            assert_eq!(envelope["error"]["kind"], "rate_limited", "{envelope}");
+            assert!(
+                envelope.to_string().contains("retry after 40 s"),
+                "{envelope}"
+            );
         }
 
         #[tokio::test]

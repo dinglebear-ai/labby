@@ -2358,6 +2358,7 @@ fn code_mode_capability_error_info(error: &CapabilityCallError) -> (&'static str
         // Local gateway concurrency gate, not an upstream rate limit — matches
         // the `queue_saturated` outcome the pool already logs/records.
         CapabilityCallError::QueueSaturated { message } => ("queue_saturated", message.clone()),
+        CapabilityCallError::RateLimited { message } => ("rate_limited", message.clone()),
         CapabilityCallError::ResponseTooLarge { message } => {
             ("response_too_large", message.clone())
         }

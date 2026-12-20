@@ -251,7 +251,11 @@ breaker or health state. The same holds for a valid JSON-RPC/MCP `ErrorData`
 rejection (`CapabilityCallError::Mcp`): a well-formed protocol error proves the
 peer is reachable, so the pool records a breaker **success** for it. Only a
 transport-class failure — no completed result and no valid MCP error — records
-a breaker failure.
+a breaker failure. An HTTP 429 records none either: the gateway holds new
+connects to that upstream (per OAuth subject) for the wait it names, and a
+relayed request that a hold keeps from connecting fails as
+`CapabilityCallError::RateLimited`, surfaced as `rate_limited` with the
+`retry after N s` wait. It was never sent.
 
 **The upstream pool owns health accounting.** `timed_capability_call`
 (`crates/labby-gateway/src/upstream/pool/capability_call.rs`) and

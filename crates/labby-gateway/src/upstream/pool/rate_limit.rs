@@ -217,6 +217,40 @@ impl super::UpstreamPool {
         ) && is_rate_limited(error)
     }
 
+    /// Before a connect of UPSTREAM for SUBJECT (empty for the shared pool):
+    /// the held message while a 429 hold lasts, so nothing is sent, or else
+    /// the epoch to pass to `settle_held_connect`. Called before connecting:
+    /// a 429 from an endpoint replaced meanwhile then holds nothing.
+    pub(super) fn begin_held_connect(&self, upstream: &str, subject: &str) -> Result<u64, String> {
+        if let Some(wait) = self.rate_limit_holds.remaining(upstream, subject) {
+            return Err(held_message(upstream, wait));
+        }
+        Ok(self.rate_limit_holds.epoch(upstream))
+    }
+
+    /// After that connect, ERROR `None` for a success: a success clears the
+    /// hold, a 429 records one. Returns whether a failure counts toward the
+    /// circuit breaker. A 429 does not, even when a replaced endpoint's 429
+    /// records nothing: it is the upstream asking for fewer requests.
+    pub(super) fn settle_held_connect(
+        &self,
+        config: &labby_runtime::gateway_config::UpstreamConfig,
+        subject: &str,
+        epoch: u64,
+        error: Option<&str>,
+    ) -> bool {
+        let Some(error) = error else {
+            self.rate_limit_holds
+                .clear_if_current(&config.name, subject, epoch);
+            return false;
+        };
+        if !Self::connect_rate_limit_applies(config, error) {
+            return true;
+        }
+        self.hold_after_call_rate_limit(&config.name, subject, error, epoch);
+        false
+    }
+
     /// Hold connects after a failed connect of CONFIG, when
     /// `connect_rate_limit_applies`. EPOCH is `rate_limit_holds.epoch` read
     /// before the connect started: if CONFIG was replaced meanwhile, the 429
