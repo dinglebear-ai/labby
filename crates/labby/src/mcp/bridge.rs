@@ -1472,7 +1472,12 @@ mod tests {
             context: RequestContext<RoleServer>,
         ) -> Result<CustomResult, McpError> {
             if request.method == "events/stream" {
-                return Ok(stream_tagged_events(&context).await);
+                let late = request
+                    .params
+                    .as_ref()
+                    .and_then(|params| params.get("lateTerminated"))
+                    .is_some();
+                return Ok(stream_tagged_events(&context, late).await);
             }
             Ok(CustomResult::new(serde_json::json!({
                 "echoed_method": request.method,
@@ -1483,8 +1488,13 @@ mod tests {
     }
 
     /// Answer `events/stream` the way the daemon does: one notification for
-    /// this stream, one for another stream, then the stream's own event.
-    async fn stream_tagged_events(context: &RequestContext<RoleServer>) -> CustomResult {
+    /// this stream, one for another stream, the stream's own event, then its
+    /// `terminated`. With `late`, `terminated` follows the result by 200 ms,
+    /// as when the result overtakes it on the way to the client.
+    async fn stream_tagged_events(
+        context: &RequestContext<RoleServer>,
+        late: bool,
+    ) -> CustomResult {
         use rmcp::model::GetMeta as _;
         let tagged = |method: &str, name: &str, id: RequestId| {
             let mut notification = CustomNotification::new(method, Some(json!({ "name": name })));
@@ -1502,6 +1512,16 @@ mod tests {
             tagged("notifications/events/event", "build.finished", own.clone()),
         ] {
             context.peer.send_notification(notification).await.unwrap();
+        }
+        let terminated = tagged("notifications/events/terminated", "", own.clone());
+        if late {
+            let peer = context.peer.clone();
+            tokio::spawn(async move {
+                tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+                drop(peer.send_notification(terminated).await);
+            });
+        } else {
+            context.peer.send_notification(terminated).await.unwrap();
         }
         CustomResult::new(json!({
             "resultType": "complete",
@@ -1877,6 +1897,16 @@ mod tests {
 
     #[tokio::test]
     async fn event_stream_reaches_the_client_with_only_its_own_notifications() {
+        for late in [false, true] {
+            event_stream_reaches_the_client(late).await;
+        }
+    }
+
+    /// The client gets exactly this stream's `active`, `event` and
+    /// `terminated`, even when `terminated` arrives after the final result.
+    /// `terminated` is the stream's last notification, so once it has arrived
+    /// anything the bridge wrongly forwarded has arrived too.
+    async fn event_stream_reaches_the_client(late: bool) {
         use rmcp::model::GetMeta as _;
         tokio::time::timeout(std::time::Duration::from_secs(5), async {
             let harness = wire_bridge().await;
@@ -1886,7 +1916,11 @@ mod tests {
                 .send_cancellable_request(
                     ClientRequest::CustomRequest(CustomRequest::new(
                         "events/stream",
-                        Some(json!({ "name": "build.finished" })),
+                        Some(if late {
+                            json!({ "name": "build.finished", "lateTerminated": true })
+                        } else {
+                            json!({ "name": "build.finished" })
+                        }),
                     )),
                     PeerRequestOptions::no_options(),
                 )
@@ -1903,7 +1937,12 @@ mod tests {
             );
 
             let mut names = Vec::new();
-            while names.len() < 2 {
+            while !names
+                .iter()
+                .any(|(method, _): &(String, serde_json::Value)| {
+                    method == "notifications/events/terminated"
+                })
+            {
                 let notification = received.recv().await.unwrap();
                 assert_eq!(
                     notification.get_meta().subscription_id(),
@@ -1923,13 +1962,9 @@ mod tests {
                         "notifications/events/event".to_owned(),
                         json!("build.finished")
                     ),
-                ]
-            );
-            assert!(
-                tokio::time::timeout(std::time::Duration::from_millis(100), received.recv())
-                    .await
-                    .is_err(),
-                "the other stream's notification must not reach this client"
+                    ("notifications/events/terminated".to_owned(), json!("")),
+                ],
+                "late={late}: the other stream's notification must not reach this client"
             );
         })
         .await
