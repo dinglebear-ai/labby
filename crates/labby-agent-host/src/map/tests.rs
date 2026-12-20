@@ -1698,3 +1698,46 @@ async fn a_resumed_turn_sends_the_steer_still_pending() {
         Some("_session/steering")
     );
 }
+
+#[tokio::test]
+async fn a_request_that_reaches_a_cancelled_turn_is_answered_as_cancelled() {
+    // ACP: after `session/cancel` the client answers every pending permission
+    // request as cancelled. One the agent sent before it saw the cancel, which
+    // the runtime's settlement missed, must not be left waiting, or the
+    // cancelled prompt never ends and the next turn waits on it forever.
+    let mut f = Fixture::new().await;
+    f.adapter.hold_prompts();
+    f.start_turn("t1").await;
+    f.dispatch(json!({"type": "chat/turnCancelled", "turnId": "t1", "duration": 1}))
+        .await;
+    f.eventually(|f| !f.adapter.calls("session/cancel").is_empty())
+        .await;
+    f.ask(
+        11,
+        "session/request_permission",
+        json!({
+            "sessionId": "acp-s1",
+            "toolCall": {"toolCallId": "call-late", "title": "Write file"},
+            "options": [{"optionId": "yes", "name": "Allow", "kind": "allow_once"}],
+        }),
+    )
+    .await;
+    f.ask(
+        12,
+        "elicitation/create",
+        json!({
+            "sessionId": "acp-s1", "mode": "form", "message": "Pick",
+            "requestedSchema": {"type": "object", "properties": {"c": {"type": "string"}}},
+        }),
+    )
+    .await;
+    f.eventually(|f| f.adapter.calls("respond").len() == 2)
+        .await;
+    assert_eq!(
+        f.adapter.calls("respond"),
+        vec![
+            json!({"id": 11, "outcome": {"outcome": {"outcome": "cancelled"}}}),
+            json!({"id": 12, "outcome": {"action": "cancel"}}),
+        ]
+    );
+}

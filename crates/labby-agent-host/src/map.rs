@@ -1102,7 +1102,35 @@ where
                     }
                     _ => false,
                 };
-                if !shown {
+                let late = !shown
+                    && matches!(
+                        method.as_str(),
+                        "session/request_permission" | "elicitation/create"
+                    )
+                    && self.with(session, |live| live.cancelled.is_some());
+                if late {
+                    // Sent before the agent saw the cancel, after the runtime
+                    // settled what was open: ACP has the client answer it as
+                    // cancelled, or the cancelled prompt never ends.
+                    let answer = crate::provider::cancelled_answer(&method);
+                    let settled = json!({
+                        "requestId": request_id,
+                        "method": method,
+                        "answer": crate::provider::outcome_json(&answer),
+                    });
+                    match context.provider.respond(session, request_id, answer).await {
+                        Ok(()) => pass_through(
+                            dispatcher,
+                            session,
+                            json!({"method": REQUEST_SETTLED_METHOD, "params": settled}),
+                        ),
+                        Err(error) => tracing::debug!(
+                            surface = "agent_host",
+                            kind = error.kind(),
+                            "late request not settled"
+                        ),
+                    }
+                } else if !shown {
                     pass_through(
                         dispatcher,
                         session,

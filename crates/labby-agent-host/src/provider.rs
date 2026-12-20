@@ -1022,7 +1022,7 @@ fn mcp_server(endpoint: &McpEndpoint) -> McpServer {
 }
 
 /// ACP's answer for an agent request the host settles on cancel or close.
-fn cancelled_answer(method: &str) -> std::result::Result<Value, Value> {
+pub(crate) fn cancelled_answer(method: &str) -> std::result::Result<Value, Value> {
     match method {
         "session/request_permission" => Ok(json!({ "outcome": { "outcome": "cancelled" } })),
         "elicitation/create" => Ok(json!({ "action": "cancel" })),
@@ -1030,7 +1030,7 @@ fn cancelled_answer(method: &str) -> std::result::Result<Value, Value> {
     }
 }
 
-fn outcome_json(outcome: &std::result::Result<Value, Value>) -> Value {
+pub(crate) fn outcome_json(outcome: &std::result::Result<Value, Value>) -> Value {
     match outcome {
         Ok(result) => json!({ "result": result }),
         Err(error) => json!({ "error": error }),

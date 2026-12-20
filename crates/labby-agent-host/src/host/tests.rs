@@ -874,3 +874,36 @@ async fn a_held_agent_session_is_never_resumed_into_another_host_session() {
     );
     assert_eq!(provider.calls(), vec!["start s1 /tmp/work None default"]);
 }
+
+#[tokio::test]
+async fn an_agent_session_being_resumed_is_not_resumed_again_meanwhile() {
+    let (host, _, provider, _) = host(Limits::default());
+    let mut alice = Client::new(&host, "alice");
+    alice.initialize("c1").await;
+    let mut bob = Client::new(&host, "bob");
+    bob.initialize("c2").await;
+    let resume = |channel: &str| {
+        json!({
+            "jsonrpc": "2.0", "id": 100, "method": "createSession",
+            "params": {
+                "channel": channel,
+                "provider": "claude",
+                "workingDirectories": ["file:///tmp/work"],
+                "_meta": {"acp": {"sessionId": "acp-outside"}},
+            },
+        })
+    };
+    // Both ask before either start has written the index.
+    alice.send(resume("ahp-session:/a1")).await;
+    bob.send(resume("ahp-session:/b1")).await;
+    alice.wait(|m| m["id"] == 100).await;
+    let second = bob.wait(|m| m["id"] == 100).await;
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    let starts: Vec<String> = provider
+        .calls()
+        .into_iter()
+        .filter(|call| call.contains("acp-outside"))
+        .collect();
+    assert_eq!(starts.len(), 1, "{starts:?}; second reply {second}");
+    assert_eq!(second["error"]["code"], -32008, "{second}");
+}

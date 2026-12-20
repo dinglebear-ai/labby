@@ -90,6 +90,8 @@ pub(super) struct SessionEntry {
     pub(super) record: Option<SessionRecord>,
     /// What the client added at `createSession`; memory only.
     pub(super) extras: SessionExtras,
+    /// The agent session a start in flight resumes, until the index holds it.
+    resuming: Option<String>,
     jobs: mpsc::UnboundedSender<Job>,
 }
 
@@ -664,6 +666,7 @@ impl Core {
                 last_activity: Instant::now(),
                 record,
                 extras: SessionExtras::default(),
+                resuming: None,
                 jobs,
             },
         );
@@ -705,6 +708,30 @@ impl Core {
         let owner = self
             .owner_of(conn)
             .ok_or_else(|| rpc_error(rpc_codes::INTERNAL_ERROR, "connection closed"))?;
+        // The index only learns a resumed agent session once its start ends,
+        // so a start in flight is checked here, as `resume_is_free` does.
+        let resuming = match &job {
+            Job::Create { resume, .. } => resume.clone(),
+            _ => None,
+        };
+        if let Some(id) = resuming.as_deref()
+            && let Some((held, entry)) = self
+                .sessions
+                .iter()
+                .find(|(_, s)| s.resuming.as_deref() == Some(id))
+        {
+            return Err(if entry.owner == owner {
+                rpc_error(
+                    ahp_codes::CONFLICT,
+                    format!("agent session {id} already runs in {held}; open that session instead"),
+                )
+            } else {
+                rpc_error(
+                    ahp_codes::NOT_FOUND,
+                    format!("agent session not found: {id}"),
+                )
+            });
+        }
         let created_at = now();
         let chat_uri = dispatchable::new_chat_uri();
         let state = session_state(
@@ -720,6 +747,7 @@ impl Core {
             self.insert_session(uri, owner, provider, state, created_at, modified_at, None);
         if let Some(entry) = self.sessions.get_mut(uri) {
             entry.extras = extras;
+            entry.resuming = resuming;
         }
         self.enqueue(uri, job);
         Ok(receiver)
@@ -774,9 +802,11 @@ impl Core {
     }
 
     pub(super) fn finish_create(&mut self, uri: &str, outcome: Result<SessionRecord, String>) {
-        if !self.sessions.contains_key(uri) {
+        let Some(entry) = self.sessions.get_mut(uri) else {
             return;
-        }
+        };
+        // Started, the index holds it; failed, nothing runs it.
+        entry.resuming = None;
         match outcome {
             Ok(record) => {
                 if let Some(entry) = self.sessions.get_mut(uri) {
