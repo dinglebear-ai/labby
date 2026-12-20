@@ -159,6 +159,8 @@ export function PhoenixAvailability() {
   }, [api, identity, open, session.status, status?.available])
 
   useEffect(() => { sessionIdRef.current = sessionId }, [sessionId])
+  // A read or start that a newer navigation superseded still subscribed on the host; let it go.
+  const abandon = (id: string) => { if (agentHost && id !== sessionIdRef.current) void agentHost.release(id) }
 
   // Stop watching a host session once Phoenix leaves it, so its adapter can idle out.
   useEffect(() => {
@@ -180,7 +182,9 @@ export function PhoenixAvailability() {
       reading = true
       try {
         const current = await api.read(sessionId, controller.signal)
-        if (!controller.signal.aborted) {
+        if (controller.signal.aborted) {
+          if (agentHost && sessionId !== sessionIdRef.current) void agentHost.release(sessionId)
+        } else {
           showSession(current)
           if (current.running === false && pendingSendRef.current !== sessionId) setSending(false)
         }
@@ -192,7 +196,7 @@ export function PhoenixAvailability() {
     }
     const timer = window.setInterval(() => { void refresh() }, 400)
     return () => { controller.abort(); window.clearInterval(timer) }
-  }, [api, sending, sessionId])
+  }, [agentHost, api, sending, sessionId])
 
   const sendTurn = async (draft: string, forceNewThread = false) => {
     const text = draft.trim()
@@ -213,7 +217,7 @@ export function PhoenixAvailability() {
       if (!activeSessionId) {
         const started = await api.start(model || undefined, effort || undefined)
         if (requestGeneration !== requestGenerationRef.current) {
-          void agentHost?.release(started.session_id)
+          abandon(started.session_id)
           return
         }
         activeSessionId = started.session_id
@@ -418,7 +422,10 @@ export function PhoenixAvailability() {
     setError(undefined)
     try {
       const thread = await api.read(id)
-      if (requestGeneration !== requestGenerationRef.current) return
+      if (requestGeneration !== requestGenerationRef.current) {
+        abandon(id)
+        return
+      }
       setSessionId(id)
       setAttachments([])
       setTitle(threadHistory.find((item) => item.session_id === id)?.title || 'Phoenix')
