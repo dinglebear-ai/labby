@@ -5,7 +5,9 @@
 //! notifications go to the [`ProviderEventSink`] as [`ProviderEvent`]s, routed
 //! by the adapter `sessionId` they carry. Nothing is dropped: messages without
 //! a known session, non-JSON lines and stderr are still forwarded where that
-//! cannot leak across owners, and logged otherwise.
+//! cannot leak across owners, and logged otherwise. Lines are bounded: a
+//! stdout frame over `MAX_FRAME_BYTES` stops the adapter, and stderr past
+//! `MAX_STDERR_BYTES` is cut.
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
@@ -15,7 +17,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use serde_json::{Value, json};
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin, Command};
 use tokio::sync::{Notify, mpsc, oneshot, watch};
 
@@ -30,6 +32,14 @@ const STDOUT_DRAIN: Duration = Duration::from_secs(2);
 
 /// Frames queued for an adapter before writers wait for it to read.
 const OUTBOUND_FRAMES: usize = 64;
+
+/// Longest adapter stdout line read, in bytes; the default replay ring holds
+/// no more. A longer frame stops the adapter.
+const MAX_FRAME_BYTES: usize = 16 << 20;
+
+/// Longest adapter stderr line read, in bytes; the rest of a longer line is
+/// dropped unread.
+const MAX_STDERR_BYTES: usize = 64 << 10;
 
 /// Notification method for a redacted adapter stderr line.
 pub const STDERR_METHOD: &str = "_labby/provider_stderr";
@@ -677,10 +687,34 @@ async fn read_stdout(
     drained: oneshot::Sender<()>,
 ) {
     let provider = process.provider.as_str();
-    let mut lines = BufReader::new(stdout).lines();
+    let mut stdout = BufReader::new(stdout);
     loop {
-        let line = match lines.next_line().await {
-            Ok(Some(line)) => line,
+        let line = match read_line(&mut stdout, MAX_FRAME_BYTES).await {
+            Ok(Some((_, true))) => {
+                tracing::warn!(
+                    provider,
+                    limit = MAX_FRAME_BYTES,
+                    "adapter stdout line too long"
+                );
+                let line = format!(
+                    "adapter output line over {MAX_FRAME_BYTES} bytes; stopping the adapter"
+                );
+                broadcast(
+                    &process.routing,
+                    &events,
+                    OUTPUT_METHOD,
+                    json!({ "line": line, "truncated": true }),
+                )
+                .await;
+                break;
+            }
+            Ok(Some((line, false))) => match String::from_utf8(line) {
+                Ok(line) => line,
+                Err(error) => {
+                    tracing::warn!(provider, %error, "adapter stdout read failed");
+                    break;
+                }
+            },
             Ok(None) => break,
             Err(error) => {
                 tracing::warn!(provider, %error, "adapter stdout read failed");
@@ -842,8 +876,9 @@ async fn read_stderr(
     routing: Arc<Mutex<Routing>>,
     events: ProviderEventSink,
 ) {
-    let mut lines = BufReader::new(stderr).lines();
-    while let Ok(Some(text)) = lines.next_line().await {
+    let mut stderr = BufReader::new(stderr);
+    while let Ok(Some((text, cut))) = read_line(&mut stderr, MAX_STDERR_BYTES).await {
+        let text = String::from_utf8_lossy(&text);
         if text.trim().is_empty() {
             continue;
         }
@@ -852,9 +887,51 @@ async fn read_stderr(
             &routing,
             &events,
             STDERR_METHOD,
-            json!({ "line": line, "truncated": truncated }),
+            json!({ "line": line, "truncated": truncated || cut }),
         )
         .await;
+    }
+}
+
+/// Read one line, without its line ending, keeping at most `limit` bytes of
+/// it; `None` at the end of input. The flag says whether the line was longer:
+/// its rest is then read and dropped, `limit` bytes at a time.
+async fn read_line<R: AsyncBufRead + Unpin>(
+    reader: &mut R,
+    limit: usize,
+) -> std::io::Result<Option<(Vec<u8>, bool)>> {
+    let mut line = Vec::new();
+    let bound = u64::try_from(limit).unwrap_or(u64::MAX);
+    if (&mut *reader)
+        .take(bound.saturating_add(1))
+        .read_until(b'\n', &mut line)
+        .await?
+        == 0
+    {
+        return Ok(None);
+    }
+    if line.last() == Some(&b'\n') {
+        line.pop();
+        if line.last() == Some(&b'\r') {
+            line.pop();
+        }
+        return Ok(Some((line, false)));
+    }
+    if line.len() <= limit {
+        // The last line, with no ending.
+        return Ok(Some((line, false)));
+    }
+    line.truncate(limit);
+    let mut rest = Vec::new();
+    loop {
+        rest.clear();
+        let read = (&mut *reader)
+            .take(bound)
+            .read_until(b'\n', &mut rest)
+            .await?;
+        if read == 0 || rest.last() == Some(&b'\n') {
+            return Ok(Some((line, true)));
+        }
     }
 }
 
@@ -986,5 +1063,25 @@ mod tests {
         #[cfg(unix)]
         assert!(find_command("sh").is_some());
         assert!(find_command("labby-no-such-adapter-binary").is_none());
+    }
+
+    #[tokio::test]
+    async fn lines_are_read_within_their_limit() {
+        let mut input: &[u8] = b"short\r\nexactly8\nnine bytes and more\nafter\nlast";
+        let mut lines = Vec::new();
+        while let Some(line) = read_line(&mut input, 8).await.unwrap() {
+            lines.push(line);
+        }
+        let line = |text: &str, cut| (text.as_bytes().to_vec(), cut);
+        assert_eq!(
+            lines,
+            vec![
+                line("short", false),
+                line("exactly8", false),
+                line("nine byt", true),
+                line("after", false),
+                line("last", false),
+            ]
+        );
     }
 }
