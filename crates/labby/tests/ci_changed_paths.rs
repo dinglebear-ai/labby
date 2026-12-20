@@ -928,6 +928,28 @@ fn optional_pull_request_lanes_route_on_their_own_inputs() {
             &["rust_test"],
             &["mcp_conformance", "lifecycle_conformance"],
         ),
+        // The extension scenarios grade these modules directly, so their
+        // pull requests run the conformance lanes before merge.
+        (
+            "crates/labby/src/dispatch/agent_events/subscriptions.rs",
+            &["rust_test", "mcp_conformance"],
+            &["lifecycle_conformance"],
+        ),
+        (
+            "crates/labby/src/mcp/files_extension.rs",
+            &["rust_test", "mcp_conformance"],
+            &["lifecycle_conformance"],
+        ),
+        (
+            "crates/labby/src/api/server_card.rs",
+            &["rust_test", "mcp_conformance"],
+            &["lifecycle_conformance"],
+        ),
+        (
+            "crates/labby-gateway/src/upstream/pool/events.rs",
+            &["rust_test", "mcp_conformance"],
+            &["lifecycle_conformance"],
+        ),
         (
             "tools/verification/conformance/expected-failures-dated.yaml",
             &["mcp_conformance"],
