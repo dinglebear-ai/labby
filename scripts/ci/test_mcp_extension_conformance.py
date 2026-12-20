@@ -16,6 +16,7 @@ from scripts.ci.mcp_extension_conformance import (
     latest_checks,
     load_baseline,
     relay_handler,
+    select_scenarios,
 )
 
 
@@ -57,6 +58,21 @@ class CompareTests(unittest.TestCase):
     def test_matching_baseline_passes(self):
         results = {"s": [check("a", "FAILURE"), check("b", "SUCCESS")]}
         self.assertEqual(compare(results, {"s": {"a": "why"}}), [])
+
+    def test_a_scenario_that_reported_no_checks_fails(self):
+        problems = compare({"events-poll": []}, {})
+        self.assertEqual(len(problems), 1)
+        self.assertIn("reported no checks", problems[0])
+
+
+class ScenarioSelectionTests(unittest.TestCase):
+    def test_an_unknown_scenario_name_is_refused(self):
+        pins = json.loads(PINS.read_text())
+        with self.assertRaisesRegex(RuntimeError, "events-pol"):
+            select_scenarios(pins, ["events-pol"])
+        names = [s["name"] for s in select_scenarios(pins, ["events-poll"])]
+        self.assertEqual(names, ["events-poll"])
+        self.assertEqual(len(select_scenarios(pins, None)), len(pins["scenarios"]))
 
 
 class EvidenceTests(unittest.TestCase):

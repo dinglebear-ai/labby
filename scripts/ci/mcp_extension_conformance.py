@@ -219,6 +219,9 @@ def compare(results: dict[str, list[dict]], baseline: dict[str, dict[str, str]])
     """Strict check-level comparison; returns human-readable problems."""
     problems = []
     for scenario, checks in results.items():
+        if not checks:
+            problems.append(f"{scenario}: reported no checks; the runner did not grade it")
+            continue
         expected = baseline.get(scenario, {})
         failing = {check["id"] for check in checks if check.get("status") == "FAILURE"}
         for check_id in sorted(failing - expected.keys()):
@@ -247,6 +250,15 @@ def load_baseline(path: Path) -> dict[str, dict[str, str]]:
     return baseline
 
 
+def select_scenarios(pins: dict, requested: list[str] | None) -> list[dict]:
+    """Pinned scenarios to run; a requested name that is not pinned is an error."""
+    if requested:
+        unknown = sorted(set(requested) - {s["name"] for s in pins["scenarios"]})
+        if unknown:
+            raise RuntimeError(f"unknown --scenario {', '.join(unknown)}")
+    return [s for s in pins["scenarios"] if not requested or s["name"] in requested]
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--labby", required=True, type=Path, help="labby binary under test")
@@ -258,7 +270,7 @@ def main() -> int:
 
     pins = json.loads(PINS.read_text())
     baseline = load_baseline(args.baseline)
-    scenarios = [s for s in pins["scenarios"] if not args.scenario or s["name"] in args.scenario]
+    scenarios = select_scenarios(pins, args.scenario)
     if args.scenario:
         baseline = {name: entries for name, entries in baseline.items() if name in args.scenario}
     # Absolute, because fixtures run with a checkout as their working directory.
