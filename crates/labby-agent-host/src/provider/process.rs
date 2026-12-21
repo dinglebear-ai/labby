@@ -223,6 +223,15 @@ impl AdapterProcess {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .kill_on_drop(true);
+        // Codex reads `.codex/config.toml` in its working folder as project
+        // config, so a Codex adapter runs in its own home, not wherever Labby
+        // runs (whose `.codex` may be hidden from it).
+        if let Some((_, home)) = env
+            .iter()
+            .find(|(key, _)| key == crate::accounts::CODEX_HOME_ENV)
+        {
+            command.current_dir(home);
+        }
         #[cfg(unix)]
         command.process_group(0);
         let mut child = command.spawn().map_err(|error| {
