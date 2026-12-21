@@ -222,9 +222,25 @@ impl AdapterProcess {
         env: &[(String, String)],
         events: ProviderEventSink,
     ) -> Result<Arc<Self>> {
-        let mut command = Command::new(&spec.command);
+        // Codex reads `.codex/config.toml` in its working folder as project
+        // config, so a Codex adapter runs in its own home, not wherever Labby
+        // runs (whose `.codex` may be hidden from it). Launch paths relative to
+        // Labby's folder are made absolute so they still resolve from there.
+        let home = env
+            .iter()
+            .find(|(key, _)| key == crate::accounts::CODEX_HOME_ENV)
+            .map(|(_, home)| home);
+        let base = home.and_then(|_| std::env::current_dir().ok());
+        let anchor = |value: &str, program: bool| match &base {
+            Some(base) => anchored(value, base, program),
+            None => value.to_owned(),
+        };
+        let mut command = Command::new(anchor(&spec.command, true));
+        if let Some(home) = home {
+            command.current_dir(home);
+        }
         command
-            .args(&spec.args)
+            .args(spec.args.iter().map(|arg| anchor(arg, false)))
             .env_clear()
             .envs(inherited_env(std::env::vars()))
             .envs(&spec.env)
@@ -233,15 +249,6 @@ impl AdapterProcess {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .kill_on_drop(true);
-        // Codex reads `.codex/config.toml` in its working folder as project
-        // config, so a Codex adapter runs in its own home, not wherever Labby
-        // runs (whose `.codex` may be hidden from it).
-        if let Some((_, home)) = env
-            .iter()
-            .find(|(key, _)| key == crate::accounts::CODEX_HOME_ENV)
-        {
-            command.current_dir(home);
-        }
         #[cfg(unix)]
         command.process_group(0);
         let mut child = command.spawn().map_err(|error| {
@@ -630,6 +637,17 @@ async fn watch_exit(
         )
         .await;
     }
+}
+
+/// `value` as an absolute path when it names something relative to `base`.
+/// A `program` without a path separator is left for `PATH` to find.
+pub(super) fn anchored(value: &str, base: &std::path::Path, program: bool) -> String {
+    let path = std::path::Path::new(value);
+    let found = base.join(path);
+    if path.is_absolute() || (program && path.components().count() < 2) || !found.exists() {
+        return value.to_owned();
+    }
+    found.to_string_lossy().into_owned()
 }
 
 /// Own stdin and write whole frames in order until the queue closes.

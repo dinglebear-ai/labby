@@ -657,6 +657,25 @@ async fn a_second_resume_of_an_open_session_is_refused() {
     h.runtime.shutdown().await;
 }
 
+#[test]
+fn launch_paths_relative_to_labby_stay_put_when_codex_moves() {
+    let base = tempfile::tempdir().unwrap();
+    std::fs::create_dir(base.path().join("bin")).unwrap();
+    std::fs::write(base.path().join("adapter.mjs"), "").unwrap();
+    std::fs::write(base.path().join("bin").join("codex-acp"), "").unwrap();
+    let at = |name: &str| base.path().join(name).to_string_lossy().into_owned();
+    let anchored = |value: &str, program| process::anchored(value, base.path(), program);
+    // A script or program found from Labby's folder keeps resolving there.
+    assert_eq!(anchored("adapter.mjs", false), at("adapter.mjs"));
+    assert_eq!(anchored("bin/codex-acp", true), at("bin/codex-acp"));
+    // A bare program name is still looked up on PATH, and anything else
+    // passes through as given.
+    std::fs::write(base.path().join("node"), "").unwrap();
+    assert_eq!(anchored("node", true), "node");
+    assert_eq!(anchored("acp", false), "acp");
+    assert_eq!(anchored("/usr/bin/env", true), "/usr/bin/env");
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn codex_gets_a_process_per_account_and_claude_shares_one() {

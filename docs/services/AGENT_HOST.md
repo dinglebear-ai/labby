@@ -36,6 +36,11 @@ Labby. Every adapter runs as that OS user. When Labby shuts down, it stops each
 adapter's process group, so the tools and shells an agent started stop with
 it.
 
+A Codex adapter starts in its account's `CODEX_HOME`, because Codex reads
+`.codex/config.toml` in its working folder as project config. A launch path
+that names a file relative to Labby's own folder is made absolute first, so a
+`[agent_host.codex]` such as `node adapter.mjs` still finds its script.
+
 ## Accounts
 
 `POST /v1/agent-host` takes the usual `{"action", "params"}` body, needs
