@@ -249,6 +249,72 @@ fn machine_grant_rejection_deletes_only_current_authority_and_fails_closed() {
     );
 }
 
+/// A client-credentials row saved before rmcp 3.16 records no issuer. rmcp
+/// discards such rows for interactive sign-ins (#1677), but unattended grants
+/// load through Labby's own store: after an upgrade and restart the old token
+/// keeps serving until it expires, then the grant re-exchanges by itself and
+/// records the issuer. No operator sign-in is needed.
+#[test]
+fn an_issuerless_client_credentials_row_survives_upgrade_and_re_exchanges() {
+    isolated(
+        "an_issuerless_client_credentials_row_survives_upgrade_and_re_exchanges",
+        async {
+            let (_directory, server, sqlite, config, cache, credentials, _) =
+                client_fixture(serde_json::json!("client_secret")).await;
+            access_response(&server).await;
+            cache.get_or_build(&config, "caller").await.unwrap();
+            let stored = credentials.load().await.unwrap().unwrap();
+            assert!(stored.issuer.is_some(), "rmcp 3.16 rows record the issuer");
+            credentials.save(stored.with_issuer(None)).await.unwrap();
+            let token_requests = || async {
+                server
+                    .received_requests()
+                    .await
+                    .unwrap()
+                    .iter()
+                    .filter(|request| request.method.as_str() == "POST")
+                    .count()
+            };
+            let before = token_requests().await;
+
+            let managers = Arc::new(dashmap::DashMap::new());
+            managers.insert(
+                "machine".into(),
+                UpstreamOauthManager::new(
+                    sqlite,
+                    load_key("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=").unwrap(),
+                    config.clone(),
+                    "http://127.0.0.1/callback".into(),
+                ),
+            );
+            let restarted = OauthClientCache::new(managers);
+            let client = restarted.get_or_build(&config, "caller").await.unwrap();
+            assert_eq!(client.get_access_token().await.unwrap(), "machine-access");
+            assert_eq!(
+                token_requests().await,
+                before,
+                "the unexpired row still serves"
+            );
+
+            let mut expired = credentials.load().await.unwrap().unwrap();
+            assert!(expired.issuer.is_none());
+            expired.token_received_at = Some(1);
+            credentials.save(expired).await.unwrap();
+            assert_eq!(client.get_access_token().await.unwrap(), "machine-access");
+            assert_eq!(
+                token_requests().await - before,
+                1,
+                "exactly one re-exchange"
+            );
+            let renewed = credentials.load().await.unwrap().unwrap();
+            assert!(
+                renewed.issuer.is_some(),
+                "the re-exchanged row records the issuer"
+            );
+        },
+    );
+}
+
 #[test]
 fn changed_grant_policy_cannot_reuse_old_cached_authority() {
     isolated(

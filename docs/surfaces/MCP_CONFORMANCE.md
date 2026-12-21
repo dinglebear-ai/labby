@@ -1,7 +1,7 @@
 ---
 title: "MCP 2026-07-28 Conformance"
 created: "2026-07-30"
-updated: "2026-12-19"
+updated: "2026-12-20"
 ---
 
 # MCP 2026-07-28 Conformance
@@ -186,9 +186,10 @@ client mid-request is answered the other way round: see
 
 ### MRTR and tasks
 
-Destructive actions return an MRTR `input_required` result with an elicitation
-form. The client resubmits normal MCP input responses; Labby does not replace
-this with a private confirmation protocol.
+Labby's own destructive actions return an MRTR `input_required` result with an
+elicitation form. The client resubmits normal MCP input responses; Labby does
+not replace this with a private confirmation protocol. Proxied upstream tools
+get no Labby confirmation; see [MCP.md](./MCP.md#destructive-actions).
 
 Code Mode tool tasks are the one exception to durable handles. A
 tasks-negotiated `codemode` run that outlives `code_mode.task_after_ms` is
@@ -347,7 +348,8 @@ against `expected-failures-production.yaml`, which lists `auth/dpop`,
 revision and runs after the stock client, preserving the stock server fixture
 and reporting both implementations separately.
 
-The fork is stock 3.16.0 plus two transport patches, so its conformance client
+The fork is stock 3.16.0 plus two transport patches and one
+`subscriptions/listen` filter patch, so its conformance client
 fails `auth/wif-jwt-bearer` like stock does. Labby builds workload JWT-bearer
 grants itself in `machine_jwt_bearer.rs`. DPoP stays out because Labby never
 enables `auth-dpop`.
@@ -507,7 +509,7 @@ it fails. The current entries fall into six groups:
 | Labby's own event type | The scenarios grade the first type offering a mode, `labby.notification.created`, which the fixture's controls cannot drive |
 | Gateway naming | Labby lists upstream types as `{upstream}/{name}`, while the fixture's controls speak the upstream's own names |
 | Missing `Mcp-Name` | Labby accepts a missing header on its own `events/*` requests on purpose, because current rmcp clients omit it |
-| Webhooks | Labby delivers only to `https` endpoints on public addresses, and the runner's receiver is loopback `http` |
+| Webhooks | Labby delivers only to `https` endpoints on public addresses, and the runner's receiver is loopback `http`, so no webhook delivery check is graded here; webhook delivery is covered only by Labby's own tests |
 | Silent upstream changes | The fixture adds an event type without declaring `listChanged`, so Labby, which relays an upstream's own list changes, never hears of it |
 | File Uploads | Labby is not a files relay yet: it withholds `path` targets, and its cached upstream catalog declares no files capability, so the fixture hides its file-taking tools |
 

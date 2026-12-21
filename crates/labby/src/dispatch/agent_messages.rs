@@ -30,8 +30,8 @@ impl NoticeStore {
                 .map_err(|error| notice_write_error(error, true))?;
             // The blocking transaction can outlast the caller's response
             // budget. Wake delivery based on commit, not on that response.
-            if result.wake {
-                publisher.notify_published();
+            if !result.woken.is_empty() {
+                publisher.notify_published(result.woken.iter().map(String::as_str));
             }
             Ok(result.value)
         })

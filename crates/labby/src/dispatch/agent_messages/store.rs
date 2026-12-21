@@ -17,12 +17,16 @@ const MAX_READ_VIEW_BYTES: usize = (MAX_MESSAGE_TOOL_BYTES - 1024) / 3;
 
 pub(super) struct MessageOutcome {
     pub(super) value: Value,
-    pub(super) wake: bool,
+    /// Inboxes that received a notice, whose readers must be woken.
+    pub(super) woken: Vec<String>,
 }
 
 impl MessageOutcome {
     fn reply(value: Value) -> Self {
-        Self { value, wake: false }
+        Self {
+            value,
+            woken: Vec::new(),
+        }
     }
 }
 
@@ -434,7 +438,7 @@ fn send(
     }
     Ok(MessageOutcome {
         value: json!({"message_id":id,"recipient_ids":recipients,"duplicate":false}),
-        wake: !inboxes.is_empty(),
+        woken: inboxes,
     })
 }
 

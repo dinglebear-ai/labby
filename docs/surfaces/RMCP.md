@@ -1,7 +1,7 @@
 ---
 title: "RMCP"
 created: "2026-07-30"
-updated: "2026-10-24"
+updated: "2026-12-20"
 ---
 
 # RMCP
@@ -24,7 +24,7 @@ documented in [MCP_CONFORMANCE.md](./MCP_CONFORMANCE.md).
 
 ## Fork compatibility
 
-Labby and `labby-auth` pin the same fork revision: stock rmcp `3.16.0` plus two
+Labby and `labby-auth` pin the same fork revision: stock rmcp `3.16.0` plus three
 patches. The 3.9.0 fork history stays reachable from `main` and on
 `backup/main-rmcp-3.9.0`. Skills use the SDK’s native methods. The dated stock
 conformance fixture has its own pin. See the [conformance matrix](./MCP_CONFORMANCE.md)
@@ -37,8 +37,9 @@ outside the SDK:
 | --- | --- | --- |
 | `SseRetryPolicy::retry_with_server_hint` | `BoundedSseReconnect` declines an excessive server `retry:` hint instead of sleeping past its budget. | Drafted, not yet opened |
 | Repeated `WWW-Authenticate` fields on Unix sockets | `UnixSocketHttpClient` keeps a Bearer scope challenge that follows an earlier Basic challenge. Same helper as upstream PR [#1418](https://github.com/modelcontextprotocol/rust-sdk/pull/1418). | #1418 (draft) |
+| Extension fields on the `subscriptions/listen` filter | `SubscriptionFilter` carries flattened extension keys, and `SubscriptionSink::send_extension` delivers an extension notification for an accepted key. Labby's SEP-3415 `eventsListChanged` listen filter depends on it. | Not yet proposed |
 
-Drop the fork once both land upstream.
+Drop the fork once all three land upstream.
 
 These used to be fork patches and now live in Labby on stock 3.16.0:
 
@@ -51,8 +52,12 @@ These used to be fork patches and now live in Labby on stock 3.16.0:
 
 rmcp 3.16 discards stored tokens whose recorded issuer doesn't match the
 authorization server ([#1677](https://github.com/modelcontextprotocol/rust-sdk/pull/1677)).
-Rows saved before the bump have no issuer, so each upstream needs one fresh
-sign-in after upgrading. `SqliteCredentialStore::clear` fences that discard
+Rows saved before the bump have no issuer, so each interactive
+(`authorization_code_pkce`) upstream needs one fresh sign-in after upgrading.
+Unattended grants (`client_credentials`, `enterprise_managed`,
+`workload_identity_federation`) load through Labby's own grant store instead:
+an old row keeps serving until it expires, then the grant re-exchanges by
+itself and records the issuer. `SqliteCredentialStore::clear` fences that discard
 like any other credential removal. Google provider upstreams pin
 `https://accounts.google.com` with `set_expected_issuer`.
 

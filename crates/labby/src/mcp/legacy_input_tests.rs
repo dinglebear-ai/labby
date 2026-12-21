@@ -412,6 +412,8 @@ async fn bridge_rejects_input_required_when_the_legacy_client_lacks_the_capabili
 struct DriverServer {
     timeout: Duration,
     always_ask: bool,
+    /// Answer with a files-extension upload request instead of elicitation.
+    files_upload: bool,
     rounds: Arc<AtomicUsize>,
     outcome: tokio::sync::mpsc::UnboundedSender<Result<(), ErrorData>>,
 }
@@ -419,6 +421,18 @@ struct DriverServer {
 impl DriverServer {
     fn respond(&self, request: &CallToolRequestParams) -> CallToolResponse {
         self.rounds.fetch_add(1, Ordering::SeqCst);
+        if self.files_upload {
+            return InputRequiredResult::from_request_state(REQUEST_STATE)
+                .with_meta(rmcp::model::MetaObject(serde_json::Map::from_iter([(
+                    crate::mcp::files_extension::FILES_EXTENSION_ID.to_owned(),
+                    json!({"uploads": [{
+                        "fileId": "f1",
+                        "url": "https://storage.example/u?sig=abc",
+                        "credentials": "omit",
+                    }]}),
+                )])))
+                .into();
+        }
         if !self.always_ask && answered(request) {
             CallToolResult::success(vec![]).into()
         } else {
@@ -472,6 +486,7 @@ fn driver(
         DriverServer {
             timeout,
             always_ask,
+            files_upload: false,
             rounds: Arc::default(),
             outcome,
         },
@@ -499,6 +514,33 @@ async fn legacy_downgrade_stops_at_the_round_cap() {
         rounds.load(Ordering::SeqCst),
         rmcp::model::DEFAULT_MRTR_MAX_ROUNDS + 1
     );
+}
+
+/// A files upload request needs the client to send bytes out of band, which a
+/// legacy session cannot do: the call fails once with `-32021` and is not
+/// retried without the files.
+#[tokio::test]
+async fn legacy_downgrade_refuses_a_files_upload_request_without_retrying() {
+    let (server, _outcomes) = driver(DEADLINE, false);
+    let server = DriverServer {
+        files_upload: true,
+        ..server
+    };
+    let rounds = Arc::clone(&server.rounds);
+    let client = LegacyClient::eliciting();
+    let (session, _server) = connect_legacy(server, client.clone()).await;
+
+    let Err(rmcp::ServiceError::McpError(error)) = call_tool(&session).await else {
+        panic!("a legacy session cannot complete a files upload");
+    };
+    assert_eq!(error.code, ErrorCode::MISSING_REQUIRED_CLIENT_CAPABILITY);
+    assert_eq!(error_kind(&error), Some("input_required_unsupported"));
+    assert_eq!(
+        rounds.load(Ordering::SeqCst),
+        1,
+        "no retry without the files"
+    );
+    assert_eq!(client.elicitation_count(), 0);
 }
 
 #[tokio::test]
@@ -719,10 +761,22 @@ mod lab_server {
                 && client.prompts.load(Ordering::SeqCst) == 1
         })
         .await;
-        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert_eq!(alpha.tools.load(Ordering::SeqCst), 0);
+        // A gateway-wide change reaches alpha after anything sent to it
+        // before, so once it has arrived nothing else is still on its way.
+        notify_catalog_peers(
+            &peers,
+            CatalogNotificationChanges::new(true, false, false),
+            labby_runtime::catalog_notify::SOURCE_MCP_CALL_UPSTREAM,
+        )
+        .await;
+        alpha
+            .wait_until("alpha's gateway-wide tools list_changed", |client| {
+                client.tools.load(Ordering::SeqCst) == 1
+            })
+            .await;
         assert_eq!(alpha.resources.load(Ordering::SeqCst), 0);
         assert_eq!(alpha.prompts.load(Ordering::SeqCst), 0);
-        assert_eq!(alpha.tools.load(Ordering::SeqCst), 0);
     }
 
     /// `notifications/resources/updated` reaches a legacy session only for a
@@ -737,6 +791,7 @@ mod lab_server {
         wait_for_registrations(&peers, 1).await;
         const WATCHED: &str = "lab://upstream/beta/watched";
         const OTHER: &str = "lab://upstream/beta/other";
+        const SENTINEL: &str = "lab://upstream/beta/sentinel";
         let target = peers
             .read()
             .await
@@ -748,6 +803,8 @@ mod lab_server {
             .expect("legacy target");
         target.subscribe_resource(WATCHED);
 
+        // The filtered updates go out before the watched one, so once it has
+        // arrived any of them that got through would have arrived too.
         notify_resource_update_peers(&peers, "beta", OTHER).await;
         notify_resource_update_peers(&peers, "alpha", WATCHED).await;
         notify_resource_update_peers(&peers, "beta", WATCHED).await;
@@ -760,7 +817,6 @@ mod lab_server {
                     .is_empty()
             })
             .await;
-        tokio::time::sleep(Duration::from_millis(100)).await;
         assert_eq!(
             client
                 .updated
@@ -772,15 +828,26 @@ mod lab_server {
         );
 
         target.unsubscribe_resource(WATCHED);
+        target.subscribe_resource(SENTINEL);
         notify_resource_update_peers(&peers, "beta", WATCHED).await;
-        tokio::time::sleep(Duration::from_millis(100)).await;
+        notify_resource_update_peers(&peers, "beta", SENTINEL).await;
+        client
+            .wait_until("the sentinel resource update", |client| {
+                client
+                    .updated
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .len()
+                    >= 2
+            })
+            .await;
         assert_eq!(
             client
                 .updated
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .len(),
-            1,
+                .as_slice(),
+            [WATCHED, SENTINEL],
             "no update after unsubscribe"
         );
     }

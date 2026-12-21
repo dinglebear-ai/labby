@@ -111,6 +111,15 @@ impl PooledLegacyEvents {
         ) {
             return;
         }
+        // A notification that names its request belongs to one caller's call
+        // on this shared connection; broadcasting it would reach the others.
+        if is_request_correlated(&notification) {
+            tracing::debug!(
+                method = %notification.method,
+                "dropped a request-scoped extension notification from a pooled connection"
+            );
+            return;
+        }
         let state = self.lock();
         if let Some(sink) = &state.sink {
             super::extensions::attribute_notification(&mut notification, &sink.upstream);
@@ -125,6 +134,20 @@ impl PooledLegacyEvents {
     pub(super) fn is_attached(&self) -> bool {
         self.lock().sink.is_some()
     }
+}
+
+/// Whether NOTIFICATION names the request it belongs to: a progress token or
+/// a related request id in its `_meta` or its params.
+fn is_request_correlated(notification: &CustomNotification) -> bool {
+    const CORRELATION_KEYS: [&str; 3] = ["progressToken", "relatedRequestId", "requestId"];
+    let meta = &notification.get_meta().0.0;
+    let params = notification
+        .params
+        .as_ref()
+        .and_then(serde_json::Value::as_object);
+    CORRELATION_KEYS.iter().any(|key| {
+        meta.contains_key(*key) || params.is_some_and(|params| params.contains_key(*key))
+    })
 }
 
 fn list_changed_event(upstream: &str, kind: ListKind) -> UpstreamNotificationEvent {
