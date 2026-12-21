@@ -77,6 +77,9 @@ pub(super) async fn status(program: &Path, home: &Path) -> (bool, String) {
     let child = tokio::process::Command::new(program)
         .args(["login", "status"])
         .env(super::CODEX_HOME_ENV, home)
+        // Codex reads `.codex/config.toml` in its working folder as project
+        // config, so it runs in its own home, not wherever Labby runs.
+        .current_dir(home)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())

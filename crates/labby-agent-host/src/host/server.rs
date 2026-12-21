@@ -1,7 +1,7 @@
 //! The host's connections, JSON-RPC commands, per-session queues, the
 //! provider event pump and the idle reaper.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 
@@ -94,6 +94,7 @@ struct Inner<S, P, A, M> {
     storm: StormBreaker,
     starting: AtomicUsize,
     mcp_tokens: std::sync::OnceLock<Arc<dyn McpTokens>>,
+    workspaces: std::sync::OnceLock<PathBuf>,
 }
 
 impl<S, P, A, M> Inner<S, P, A, M> {
@@ -182,6 +183,7 @@ where
                 storm: StormBreaker::default(),
                 starting: AtomicUsize::new(0),
                 mcp_tokens: std::sync::OnceLock::new(),
+                workspaces: std::sync::OnceLock::new(),
             }),
         }
     }
@@ -190,6 +192,13 @@ where
     /// before the first connection; a later call is ignored.
     pub fn set_mcp_tokens(&self, tokens: Arc<dyn McpTokens>) {
         drop(self.inner.mcp_tokens.set(tokens));
+    }
+
+    /// Start a session that names no working directory in its own folder
+    /// under `root`, made on first use and kept for its restarts. Without it
+    /// such a session is refused. Set once; a later call is ignored.
+    pub fn set_session_workspaces(&self, root: PathBuf) {
+        drop(self.inner.workspaces.set(root));
     }
 
     /// Dispatches server actions on this host.
@@ -1007,6 +1016,16 @@ async fn run_session<S, P, A, M>(
                 if attached {
                     inner.dispatcher.lock().stopped();
                 }
+                // The session's own folder goes with it. A new session with
+                // this id also discards any folder left behind (see
+                // `session_workspace`), so a failure here inherits nothing.
+                if let Some(folder) = inner
+                    .workspaces
+                    .get()
+                    .and_then(|root| workspace_of(root, &session))
+                {
+                    discard_workspace(&folder).await;
+                }
                 // Keep the tombstone until the row is really gone, so restore
                 // never brings back a session whose disposal was answered.
                 let mut delay = std::time::Duration::from_millis(100);
@@ -1193,6 +1212,7 @@ where
         account,
         resume,
         extras,
+        created_at.is_none(),
     )
     .await;
     let (account_id, started) = match outcome {
@@ -1274,6 +1294,7 @@ async fn launch<S, P, A, M>(
     account: Option<AccountId>,
     resume: Option<String>,
     extras: SessionExtras,
+    fresh: bool,
 ) -> Result<(AccountId, crate::StartedSession), String>
 where
     S: SessionStore + 'static,
@@ -1281,10 +1302,22 @@ where
     A: AccountResolver + 'static,
     M: Mapper<P>,
 {
-    let cwd = directories
-        .first()
-        .cloned()
-        .ok_or("a working directory is required")?;
+    let cwd = match directories.first() {
+        Some(cwd) => cwd.clone(),
+        None => {
+            let root = inner
+                .workspaces
+                .get()
+                .ok_or("a working directory is required")?;
+            let cwd = session_workspace(root, id, fresh).await?;
+            crate::map::pass_through(
+                &inner.dispatcher,
+                id,
+                json!({"method": "createSession", "workingDirectory": cwd.to_string_lossy(), "note": "no working directory was sent, so the session runs in its own folder on the host"}),
+            );
+            cwd
+        }
+    };
     let launch = inner
         .accounts
         .resolve(owner, provider, account.as_ref())
@@ -1321,4 +1354,68 @@ where
             error.to_string()
         })?;
     Ok((account_id, started))
+}
+
+/// The folder a session with no working directory runs in: `root/` and the
+/// id's bytes in lowercase hex, so ids that differ only in case stay apart on
+/// a case-insensitive filesystem and no id can reach outside `root`. `None`
+/// for an id too long to name a folder.
+fn workspace_of(root: &Path, id: &SessionId) -> Option<PathBuf> {
+    use std::fmt::Write as _;
+    let bytes = id.as_str().as_bytes();
+    if bytes.is_empty() || bytes.len() > 120 {
+        return None;
+    }
+    let mut name = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        let _ = write!(name, "{byte:02x}");
+    }
+    Some(root.join(name))
+}
+
+/// Move a session's folder aside, then delete it. The move is what keeps a
+/// later session with the same id from inheriting its files; a deletion that
+/// fails only leaves a hidden `.discarded-*` folder behind.
+async fn discard_workspace(folder: &Path) {
+    let Some(root) = folder.parent() else {
+        return;
+    };
+    let aside = root.join(format!(".discarded-{}", uuid::Uuid::new_v4()));
+    match tokio::fs::rename(folder, &aside).await {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return,
+        Err(error) => {
+            tracing::warn!(surface = "agent_host", kind = ?error.kind(), "could not move a session's folder aside");
+            return;
+        }
+    }
+    if let Err(error) = tokio::fs::remove_dir_all(&aside).await {
+        tracing::warn!(surface = "agent_host", kind = ?error.kind(), "could not delete a discarded session folder");
+    }
+}
+
+/// The folder a session with no working directory runs in ([`workspace_of`]),
+/// private and the same on every start. A `fresh` session, one with no index
+/// row yet, first discards any folder an earlier session with its id left.
+async fn session_workspace(root: &Path, id: &SessionId, fresh: bool) -> Result<PathBuf, String> {
+    let folder = workspace_of(root, id)
+        .ok_or("a working directory is required for a session id this long")?;
+    if fresh {
+        discard_workspace(&folder).await;
+        if tokio::fs::symlink_metadata(&folder).await.is_ok() {
+            return Err("could not clear an earlier session's folder for this id".to_owned());
+        }
+    }
+    let made = folder.clone();
+    tokio::task::spawn_blocking(move || {
+        let mut builder = std::fs::DirBuilder::new();
+        builder.recursive(true);
+        #[cfg(unix)]
+        std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+        builder.create(&made)
+    })
+    .await
+    .map_err(|_| "could not make the session's folder".to_owned())?
+    .map_err(|error| format!("could not make the session's folder: {}", error.kind()))?;
+    Ok(folder)
 }

@@ -321,6 +321,9 @@ pub async fn installation_host(
         if let Some(tokens) = &tokens {
             host.set_mcp_tokens(tokens.clone());
         }
+        if let Ok(paths) = crate::installation::InstallationPaths::resolve() {
+            host.set_session_workspaces(paths.root().join("agent-host").join("workspaces"));
+        }
         drop(host.run_provider_events(received));
         drop(host.run_reaper());
         Ok((host.connector(), tokens, runtime))
