@@ -306,3 +306,149 @@ async fn a_failed_load_drops_a_question_asked_during_it() {
         .await;
     assert!(f.chat_state().active_turn.is_none());
 }
+
+fn start(id: &str) -> Value {
+    json!({
+        "type": "chat/turnStarted", "turnId": id, "startedAt": "2026-12-22T00:00:00Z",
+        "message": {"text": "hi", "origin": {"kind": "user"}},
+    })
+}
+
+#[tokio::test]
+async fn a_question_asked_during_a_replay_leaves_the_clients_turn_alone() {
+    let mut f = Fixture::restored().await;
+    f.host
+        .dispatcher()
+        .dispatch(&f.chat, serde_json::from_value(start("t1")).unwrap())
+        .unwrap();
+    f.notify(HISTORY_STARTED_METHOD, json!({})).await;
+    ask_permission(&f, 7, "acp-s1", "c").await;
+    assert_eq!(f.acp_meta()["requestId"], 7, "answerable at once");
+    assert_eq!(active(&f.chat_state()), "t1");
+    f.notify(HISTORY_LOADED_METHOD, json!({})).await;
+    let turn = f.chat_state().active_turn.unwrap();
+    assert_eq!(turn.id, "t1");
+    assert_eq!(tool_states(&turn.response_parts).len(), 1);
+    let chat = f.chat.clone();
+    allow(&mut f, &chat, "t1", "c").await;
+    f.eventually(|f| f.adapter.calls("respond").len() == 1)
+        .await;
+}
+
+#[tokio::test]
+async fn a_turn_that_fails_before_its_prompt_locks_nothing() {
+    for stopped in [false, true] {
+        let mut f = Fixture::started_with(agent_with_modes()).await;
+        f.pump();
+        f.dispatch_on(
+            "ahp-session:/s1",
+            json!({"type": "session/configChanged", "config": {"mode": "plan"}}),
+        )
+        .await;
+        f.eventually(|f| {
+            f.host
+                .dispatcher()
+                .kept_settings("ahp-session:/s1")
+                .get("mode")
+                == Some(&json!("plan"))
+        })
+        .await;
+        f.mapper
+            .events
+            .send(ProviderEvent::Exited {
+                session_id: f.session.clone(),
+                reason: "crashed".into(),
+            })
+            .await
+            .unwrap();
+        f.eventually(|f| f.acp_meta()["exited"] == "crashed").await;
+        f.adapter
+            .answer("session/set_mode", json!({"refuse": "not on this plan"}));
+        f.adapter.hold_config(true);
+        f.dispatch(start("t1")).await;
+        f.eventually(|f| f.adapter.calls("session/set_mode").len() == 2)
+            .await;
+        f.update(says("waking up")).await;
+        assert_eq!(active(&f.chat_state()), "t1");
+        if stopped {
+            f.dispatch(json!({"type": "chat/turnCancelled", "turnId": "t1", "duration": 1}))
+                .await;
+            f.eventually(|f| f.chat_state().active_turn.is_none()).await;
+        }
+        f.adapter.release_config();
+        f.eventually(|f| f.acp_meta()["configId"] == "mode").await;
+        f.eventually(|f| f.chat_state().active_turn.is_none()).await;
+        if stopped {
+            f.eventually(|f| f.adapter.calls("session/cancel").len() == 1)
+                .await;
+        }
+        assert_eq!(f.adapter.calls("session/prompt").len(), 0);
+        // What the agent does next shows, and the next message goes out.
+        f.adapter.hold_config(false);
+        f.update(says("by myself")).await;
+        let turn = f.chat_state().active_turn.expect("a turn of its own");
+        assert_ne!(turn.id, "t1");
+        assert_eq!(markdown(&turn.response_parts), "by myself");
+        f.dispatch(json!({"type": "chat/turnCancelled", "turnId": turn.id, "duration": 1}))
+            .await;
+        f.start_turn("t2").await;
+    }
+}
+
+#[tokio::test]
+async fn a_turn_that_waits_for_its_prompt_is_not_ended_for_being_quiet() {
+    let mut f = Fixture::restored().await;
+    f.mapper.quiet_after = Duration::from_millis(20);
+    f.host
+        .dispatcher()
+        .dispatch(&f.chat, serde_json::from_value(start("t1")).unwrap())
+        .unwrap();
+    f.update(says("waking up")).await;
+    tokio::time::sleep(Duration::from_millis(30)).await;
+    f.notify(QUIET_METHOD, json!({})).await;
+    assert_eq!(active(&f.chat_state()), "t1");
+}
+
+#[tokio::test]
+async fn work_a_client_stopped_does_not_come_back_as_a_question_or_a_tool() {
+    let mut f = Fixture::new().await;
+    f.mapper.quiet_after = Duration::from_millis(20);
+    f.update(says("on my own")).await;
+    let turn = active(&f.chat_state());
+    f.dispatch(json!({"type": "chat/turnCancelled", "turnId": turn, "duration": 1}))
+        .await;
+    f.eventually(|f| f.adapter.calls("session/cancel").len() == 1)
+        .await;
+    f.update(call("late", "in_progress")).await;
+    ask_permission(&f, 7, "acp-s1", "late").await;
+    assert!(f.chat_state().active_turn.is_none());
+    assert_eq!(
+        f.adapter.calls("respond")[0]["outcome"]["outcome"]["outcome"],
+        "cancelled"
+    );
+    tokio::time::sleep(Duration::from_millis(30)).await;
+    f.notify(QUIET_METHOD, json!({})).await;
+    f.update(
+        json!({"sessionUpdate": "tool_call_update", "toolCallId": "late", "status": "completed"}),
+    )
+    .await;
+    assert!(f.chat_state().active_turn.is_none());
+    f.update(says("new work")).await;
+    assert!(f.chat_state().active_turn.is_some());
+}
+
+#[tokio::test]
+async fn an_answer_counts_as_a_sign_of_life() {
+    let mut f = Fixture::new().await;
+    f.mapper.quiet_after = Duration::from_millis(200);
+    f.mapper.stuck_after = Duration::from_millis(200);
+    ask_permission(&f, 7, "acp-s1", "c").await;
+    let turn = active(&f.chat_state());
+    tokio::time::sleep(Duration::from_millis(220)).await;
+    let chat = f.chat.clone();
+    allow(&mut f, &chat, &turn, "c").await;
+    f.eventually(|f| f.adapter.calls("respond").len() == 1)
+        .await;
+    f.feed_answer(QUIET_METHOD).await;
+    assert!(f.chat_state().active_turn.is_some(), "it only just went on");
+}

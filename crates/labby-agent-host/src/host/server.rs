@@ -1277,7 +1277,10 @@ where
     .await;
     if result.is_ok() {
         // Also from an agent that keeps no archive: there is no more to tell.
-        inner.dispatcher.lock().agent_archived(uri, archived);
+        let mut core = inner.dispatcher.lock();
+        core.agent_archived(uri, archived);
+        // A client may have changed its mind meanwhile.
+        core.settle_archive(uri);
     }
     if let Err(error) = result {
         tracing::warn!(
@@ -1359,6 +1362,7 @@ where
             };
             fail_turn(
                 inner,
+                uri,
                 channel,
                 turn_id,
                 "settingsLost",
@@ -1377,7 +1381,14 @@ where
                 _ => None,
             };
             if let Some(turn_id) = turn_id {
-                fail_turn(inner, channel, turn_id, "providerUnavailable", &message);
+                fail_turn(
+                    inner,
+                    uri,
+                    channel,
+                    turn_id,
+                    "providerUnavailable",
+                    &message,
+                );
             }
             // A config change was already applied to the state. Say why the
             // agent did not start, then let the mapper send it on: with no
@@ -1400,11 +1411,16 @@ where
 /// from.
 fn fail_turn<S, P, A, M>(
     inner: &Arc<Inner<S, P, A, M>>,
+    uri: &str,
     channel: &str,
     turn_id: &str,
     kind: &str,
     message: &str,
-) {
+) where
+    P: ProviderRuntime,
+    M: Mapper<P>,
+{
+    let session = SessionId::new(session_id_of(uri).unwrap_or(uri));
     let failed = serde_json::from_value(json!({
         "type": "chat/error",
         "turnId": turn_id,
@@ -1414,6 +1430,7 @@ fn fail_turn<S, P, A, M>(
     if let Ok(failed) = failed {
         drop(inner.dispatcher.dispatch(channel, failed));
     }
+    inner.mapper.turn_failed(&session, turn_id);
 }
 
 /// Set a restarted agent back to the settings it had confirmed before it

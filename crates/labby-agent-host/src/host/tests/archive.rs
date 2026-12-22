@@ -194,3 +194,41 @@ async fn another_owner_gets_no_completions() {
         assert_eq!(others["error"]["code"], -32008, "{others}");
     }
 }
+
+#[tokio::test]
+async fn a_change_of_mind_during_the_archive_call_still_reaches_the_agent() {
+    let (host, _, provider, _) = host(quick());
+    let _reaper = host.run_reaper();
+    let mut alice = Client::new(&host, "alice");
+    alice.initialize("c1").await;
+    ready_session(&mut alice, "ahp-session:/slow").await;
+    unwatch(&alice, "ahp-session:/slow").await;
+    saw_times(&provider, "close slow", 1).await;
+    tokio::time::sleep(Duration::from_millis(350)).await;
+    alice.dispatch("ahp-session:/slow", 1, archive(true)).await;
+    for _ in 0..200 {
+        if count(&provider, "archive acp-slow true default") == 1 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    alice.dispatch("ahp-session:/slow", 2, archive(false)).await;
+    saw_times(&provider, "archive acp-slow false default", 1).await;
+}
+
+#[tokio::test]
+async fn an_idle_stop_archives_with_the_agent_that_still_runs() {
+    let (host, _, provider, _) = host(quick());
+    let _reaper = host.run_reaper();
+    let mut alice = Client::new(&host, "alice");
+    alice.initialize("c1").await;
+    ready_session(&mut alice, "ahp-session:/live").await;
+    alice.dispatch("ahp-session:/live", 1, archive(true)).await;
+    alice
+        .wait(|m| action_of(m, "session/isArchivedChanged"))
+        .await;
+    unwatch(&alice, "ahp-session:/live").await;
+    saw_times(&provider, "archived live live", 1).await;
+    // It knows, so it is not started again to be told.
+    assert_eq!(count(&provider, "archive acp-live true default"), 0);
+}

@@ -116,6 +116,14 @@ impl Children {
         self.list.iter().find(|child| child.id == id)
     }
 
+    /// The chat of a subagent, also one of an agent process that is gone.
+    pub(super) fn chat(&self, id: &str) -> Option<String> {
+        self.get(id)
+            .map(|child| &child.chat)
+            .or_else(|| self.chats.get(id))
+            .cloned()
+    }
+
     pub(super) fn get_mut(&mut self, id: &str) -> Option<&mut Child> {
         self.list.iter_mut().find(|child| child.id == id)
     }

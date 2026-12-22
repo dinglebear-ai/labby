@@ -10,6 +10,7 @@
 
 use std::collections::{HashMap, VecDeque};
 
+use ahp_types::state::ActiveTurn;
 use serde_json::{Map, Value, json};
 
 /// Longest tool output kept in a result, in characters.
@@ -23,7 +24,6 @@ const CONTENT_KINDS: &[&str] = &[
     "plan",
     "plan_update",
     "plan_removed",
-    "usage_update",
 ];
 
 /// A field of a JSON object, or null.
@@ -117,6 +117,8 @@ struct TurnContext {
     /// A prompt sent from here runs it. A turn the agent started by itself has
     /// none, so no answer ever settles it.
     prompted: bool,
+    /// A client started it, but its prompt has yet to go out.
+    ahead: bool,
     /// The turn's plans by ACP plan id, in the order they came. An agent with
     /// one plan and no id uses the empty id.
     plans: Vec<(String, Vec<Value>)>,
@@ -138,9 +140,27 @@ impl TurnContext {
             origin: None,
             offset: 0,
             prompted: false,
+            ahead: false,
             plans: Vec::new(),
             usage: Map::new(),
             counted: false,
+        }
+    }
+}
+
+/// What a turn that is resumed already shows.
+#[derive(Debug, Default)]
+pub(super) struct Shown {
+    pub(super) parts: usize,
+    pub(super) usage: Map<String, Value>,
+}
+
+impl Shown {
+    pub(super) fn of(turn: &ActiveTurn) -> Self {
+        let usage = serde_json::to_value(&turn.usage).unwrap_or_default();
+        Self {
+            parts: turn.response_parts.len(),
+            usage: usage.as_object().cloned().unwrap_or_default(),
         }
     }
 }
@@ -352,6 +372,10 @@ impl ChatMapper {
     fn map_update(&mut self, update: &Value, at: i64) -> Option<Vec<Value>> {
         let kind = text(update, "sessionUpdate")?;
         if self.silenced && self.turn.is_none() && CONTENT_KINDS.contains(&kind) {
+            if let Some(id) = text(update, "toolCallId").filter(|_| !self.is_left(update)) {
+                // Its updates must not bring the stopped work back later.
+                self.leave([id.to_owned()]);
+            }
             return Some(Vec::new());
         }
         // A plan that changes between turns is no reason to open one, which
@@ -389,7 +413,7 @@ impl ChatMapper {
             }
             "plan_removed" => self.remove_plan(text(update, "planId").unwrap_or_default(), at),
             "compaction_update" => self.compaction(update),
-            "usage_update" => Some(self.usage(update)),
+            "usage_update" => self.usage(update),
             "token_usage" => self.token_usage(update),
             "notice" => self.notice(update),
             _ => None,
@@ -410,16 +434,18 @@ impl ChatMapper {
     }
 
     /// A turn a client started: its own `chat/turnStarted` announced it, so
-    /// only the context opens here. `existing_parts` counts the parts a
-    /// resumed turn already shows.
+    /// only the context opens here. `shown` is what a resumed
+    /// turn already shows.
     pub(super) fn begin_local(
         &mut self,
         turn_id: &str,
         started_ms: i64,
-        existing_parts: usize,
+        shown: Shown,
     ) -> Vec<Value> {
-        if self.active_turn_id() == Some(turn_id) {
+        if let Some(turn) = self.turn.as_mut().filter(|turn| turn.id == turn_id) {
             // Output that came ahead of its prompt opened it already.
+            turn.prompted = true;
+            turn.ahead = false;
             return Vec::new();
         }
         let mut actions = if self.turn.is_some() {
@@ -428,7 +454,8 @@ impl ChatMapper {
             Vec::new()
         };
         let mut turn = TurnContext::open(turn_id.to_owned(), started_ms);
-        turn.offset = existing_parts;
+        turn.offset = shown.parts;
+        turn.usage = shown.usage;
         turn.prompted = true;
         self.turn = Some(turn);
         self.silenced = false;
@@ -436,6 +463,29 @@ impl ChatMapper {
             actions.extend(self.system_notification(part).unwrap_or_default());
         }
         actions
+    }
+
+    /// [`Self::begin_local`] for a turn whose prompt has yet to go out, which
+    /// a later one marks as sent.
+    pub(super) fn begin_ahead(&mut self, turn_id: &str, at: i64, shown: Shown) -> Vec<Value> {
+        let actions = self.begin_local(turn_id, at, shown);
+        if let Some(turn) = self.turn.as_mut() {
+            turn.prompted = false;
+            turn.ahead = true;
+        }
+        actions
+    }
+
+    /// Whether the open turn still waits for its prompt to go out.
+    pub(super) fn is_ahead(&self) -> bool {
+        self.turn.as_ref().is_some_and(|turn| turn.ahead)
+    }
+
+    /// The host ended the turn itself, before its prompt went out.
+    pub(super) fn forget(&mut self, turn_id: &str, at: i64) {
+        if self.active_turn_id() == Some(turn_id) {
+            drop(self.end("error", at, None));
+        }
     }
 
     /// A form of the open turn was asked (`true`) or answered (`false`); a
@@ -1012,6 +1062,13 @@ impl ChatMapper {
         })])
     }
 
+    /// Calls no later turn may show.
+    fn leave(&mut self, calls: impl IntoIterator<Item = String>) {
+        self.left_calls.extend(calls);
+        let over = self.left_calls.len().saturating_sub(MAX_LEFT_CALLS);
+        self.left_calls.drain(..over);
+    }
+
     /// Whether an update is about a call an earlier turn left unfinished.
     fn is_left(&self, update: &Value) -> bool {
         text(update, "toolCallId").is_some_and(|id| {
@@ -1039,10 +1096,10 @@ impl ChatMapper {
         self.turn.as_ref().is_some_and(|turn| turn.counted)
     }
 
-    fn usage(&mut self, update: &Value) -> Vec<Value> {
-        let Some(turn) = self.turn.as_mut() else {
-            return Vec::new();
-        };
+    /// The context window and the session's totals, on the open turn. Between
+    /// turns they pass through.
+    fn usage(&mut self, update: &Value) -> Option<Vec<Value>> {
+        let turn = self.turn.as_mut()?;
         let meta = usage_meta(turn);
         meta.insert(
             "context".to_owned(),
@@ -1064,7 +1121,7 @@ impl ChatMapper {
                 meta.insert("cumulativeUsage".to_owned(), total.clone());
             }
         }
-        vec![usage_action(turn)]
+        Some(vec![usage_action(turn)])
     }
 
     /// The tokens of one more model call, added to the turn's. Between turns
@@ -1120,14 +1177,13 @@ impl ChatMapper {
         self.open_forms = 0;
         let mut actions = Vec::new();
         let plan = plan_id(&turn.id);
-        let left = turn
+        let left: Vec<String> = turn
             .calls
             .iter()
             .filter(|(id, call)| **id != plan && !call.finished)
-            .map(|(id, _)| id.clone());
-        self.left_calls.extend(left);
-        let over = self.left_calls.len().saturating_sub(MAX_LEFT_CALLS);
-        self.left_calls.drain(..over);
+            .map(|(id, _)| id.clone())
+            .collect();
+        self.leave(left);
         if let Some(call) = turn.calls.get_mut(&plan)
             && !call.finished
         {
@@ -1212,7 +1268,7 @@ fn usage_meta(turn: &mut TurnContext) -> &mut Map<String, Value> {
     meta.as_object_mut().expect("made an object above")
 }
 
-fn add_count(counts: &mut Map<String, Value>, key: &str, count: u64) {
+pub(super) fn add_count(counts: &mut Map<String, Value>, key: &str, count: u64) {
     let sum = counts.get(key).and_then(Value::as_u64).unwrap_or(0);
     // AHP counts are signed.
     let sum = sum.saturating_add(count).min(i64::MAX.unsigned_abs());

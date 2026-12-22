@@ -164,6 +164,17 @@ impl ProviderRuntime for Provider {
         }
         Ok(())
     }
+    async fn close_archived(&self, session_id: &SessionId) -> Result<bool> {
+        self.close(session_id).await?;
+        let known = session_id.as_str().starts_with("live");
+        if known {
+            self.0
+                .lock()
+                .unwrap()
+                .push(format!("archived live {session_id}"));
+        }
+        Ok(known)
+    }
     fn forget(&self, session_id: &SessionId) {
         self.0.lock().unwrap().push(format!("forget {session_id}"));
     }
@@ -179,6 +190,10 @@ impl ProviderRuntime for Provider {
             .lock()
             .unwrap()
             .push(format!("archive {id} {archived} {account}"));
+        // An agent that takes a while, as one that must be started does.
+        if id.starts_with("acp-slow") {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
         if self.1.fail_once.lock().unwrap().remove(id) {
             return Err(crate::AgentHostError::Provider("no such session".into()));
         }

@@ -182,3 +182,130 @@ async fn a_blank_suggestion_is_left_out_and_metadata_on_the_list_is_kept() {
     assert_eq!(shown.as_array().unwrap().len(), 1, "{shown}");
     assert_eq!(f.acp_meta()["params"]["update"]["_meta"]["vendor"], 1);
 }
+
+#[tokio::test]
+async fn a_resumed_turn_keeps_the_tokens_it_used_before() {
+    for by_call in [true, false] {
+        let mut f = Fixture::new().await;
+        f.adapter.hold_prompts();
+        f.start_turn("t1").await;
+        f.update(tokens(Some("big"), 1000, 100)).await;
+        let failed = json!({
+            "type": "chat/error", "turnId": "t1", "duration": 1,
+            "part": {"kind": "error", "error": {"errorType": "providerExited", "message": "gone"}, "resumable": true},
+        });
+        f.host
+            .dispatcher()
+            .dispatch(&f.chat, serde_json::from_value(failed).unwrap())
+            .unwrap();
+        f.feed(ProviderEvent::Exited {
+            session_id: f.session.clone(),
+            reason: "gone".into(),
+        })
+        .await;
+        f.adapter.answer(
+            "session/prompt",
+            json!({"stopReason": "end_turn", "usage": {"totalTokens": 6, "inputTokens": 5, "outputTokens": 1}}),
+        );
+        f.dispatch(json!({"type": "chat/turnResume", "turnId": "t1"}))
+            .await;
+        f.eventually(|f| f.adapter.calls("session/prompt").len() == 2)
+            .await;
+        if by_call {
+            f.update(tokens(Some("big"), 5, 1)).await;
+        }
+        f.adapter.release_prompt();
+        f.adapter.release_prompt();
+        while f
+            .feed_answer(PROMPT_RESULT_METHOD)
+            .await
+            .get("result")
+            .is_none()
+        {}
+        f.eventually(|f| f.chat_state().active_turn.is_none()).await;
+        let usage = serde_json::to_value(&f.chat_state().turns[0].usage).unwrap();
+        assert_eq!(usage["inputTokens"], 1005, "{usage}");
+        assert_eq!(usage["outputTokens"], 101);
+        let split = &usage["_meta"]["tokenUsage"][0]["usage"]["inputTokens"];
+        assert_eq!(*split, if by_call { 1005 } else { 1000 });
+    }
+}
+
+#[tokio::test]
+async fn a_steered_prompts_total_is_not_added_to_its_calls() {
+    let mut f = Fixture::new().await;
+    f.adapter.answer(
+        "session/prompt",
+        json!({"stopReason": "end_turn", "usage": {"totalTokens": 999, "inputTokens": 900, "outputTokens": 99}}),
+    );
+    f.adapter
+        .answer("_session/steering", json!({"outcome": "injected"}));
+    f.adapter.hold_prompts();
+    f.start_turn("t1").await;
+    f.update(tokens(Some("big"), 10, 5)).await;
+    f.dispatch(pending("steering", "p1", "also this")).await;
+    f.feed_answer(STEER_RESULT_METHOD).await;
+    f.adapter.release_prompt();
+    f.feed_answer(PROMPT_RESULT_METHOD).await;
+    let chat = f.chat_state();
+    assert_eq!(chat.turns.len(), 2);
+    let usage = serde_json::to_value(&chat.turns[1].usage).unwrap();
+    assert!(usage.get("inputTokens").is_none(), "{usage}");
+}
+
+#[tokio::test]
+async fn totals_sent_between_turns_reach_clients() {
+    let f = Fixture::new().await;
+    f.update(
+        json!({"sessionUpdate": "usage_update", "used": 7, "size": 100,
+        "cumulativeUsage": {"totalTokens": 40}}),
+    )
+    .await;
+    assert!(f.chat_state().active_turn.is_none());
+    assert_eq!(
+        f.acp_meta()["params"]["update"]["cumulativeUsage"]["totalTokens"],
+        40
+    );
+}
+
+#[tokio::test]
+async fn clearing_old_cursors_leaves_the_usable_ones() {
+    let f = Fixture::new().await;
+    for n in 1..=100 {
+        f.update(cursor(&format!("c{n}"), "m")).await;
+    }
+    for n in (1..=36).chain(80..=93) {
+        f.update(json!({"sessionUpdate": "cursor_update", "cursorId": format!("c{n}"), "capabilities": null}))
+            .await;
+    }
+    let listed = session_meta(&f, "acpCursors");
+    assert_eq!(listed.as_array().unwrap().len(), 50);
+    assert_eq!(listed[0]["cursorId"], "c37");
+    // New ones take the place of the cleared, not of older usable ones.
+    for n in 101..=114 {
+        f.update(cursor(&format!("c{n}"), "m")).await;
+    }
+    let listed = session_meta(&f, "acpCursors");
+    assert_eq!(listed.as_array().unwrap().len(), 64);
+    assert_eq!(listed[0]["cursorId"], "c37");
+}
+
+#[tokio::test]
+async fn cursors_outlive_the_agent_process() {
+    let f = Fixture::new().await;
+    announce(&f, "sub-1", json!({"state": {"state": "running"}})).await;
+    from_child(&f, "sub-1", cursor("c1", "m1")).await;
+    let chat = worker(&f).resource;
+    let exit = || ProviderEvent::Exited {
+        session_id: f.session.clone(),
+        reason: "gone".into(),
+    };
+    f.feed(exit()).await;
+    // This one stops in the middle of naming them again.
+    f.notify(HISTORY_STARTED_METHOD, json!({})).await;
+    f.feed(exit()).await;
+    f.update(cursor("c2", "m2")).await;
+    let listed = session_meta(&f, "acpCursors");
+    assert_eq!(listed.as_array().unwrap().len(), 2, "{listed}");
+    assert_eq!(listed[0]["chat"], json!(chat));
+}

@@ -33,6 +33,13 @@ struct Cursor {
     capabilities: Map<String, Value>,
 }
 
+/// Whether some method takes a cursor with these capabilities.
+fn is_usable(capabilities: &Map<String, Value>) -> bool {
+    capabilities
+        .iter()
+        .any(|(method, taken)| method != "_meta" && taken.is_object())
+}
+
 /// A session's cursors in the order the agent announced them.
 #[derive(Debug, Default)]
 pub(super) struct Cursors(Vec<Cursor>);
@@ -56,9 +63,19 @@ impl Cursors {
             .0
             .iter()
             .position(|cursor| cursor.id == id && cursor.child.as_deref() == child);
+        let full = self.0.len() >= MAX_CURSORS;
+        let usable = update
+            .get("capabilities")
+            .and_then(Value::as_object)
+            .is_some_and(is_usable);
+        if known.is_none() && !usable && (full || !field(update, "anchor").is_object()) {
+            // One dropped here long ago, or with nothing to do or to place.
+            return true;
+        }
         let at = known.unwrap_or_else(|| {
-            if self.0.len() >= MAX_CURSORS {
-                self.0.remove(0);
+            if full {
+                let cleared = self.0.iter().position(|old| !is_usable(&old.capabilities));
+                self.0.remove(cleared.unwrap_or(0));
             }
             self.0.push(Cursor {
                 child: child.map(str::to_owned),
@@ -87,12 +104,7 @@ impl Cursors {
     fn listed(&self, chat_of: impl Fn(Option<&str>) -> Option<String>) -> Vec<Value> {
         self.0
             .iter()
-            .filter(|cursor| {
-                cursor
-                    .capabilities
-                    .iter()
-                    .any(|(method, taken)| method != "_meta" && taken.is_object())
-            })
+            .filter(|cursor| is_usable(&cursor.capabilities))
             .map(|cursor| {
                 let mut entry = json!({
                     "cursorId": cursor.id,
@@ -147,7 +159,7 @@ impl AcpMapper {
             live.root.history.is_none().then(|| {
                 live.cursors.listed(|child| match child {
                     None => root.clone(),
-                    Some(id) => live.children.get(id).map(|child| child.chat.clone()),
+                    Some(id) => live.children.chat(id),
                 })
             })
         });

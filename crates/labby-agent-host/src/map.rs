@@ -52,7 +52,7 @@ use crate::{ProviderEvent, ProviderEventSink, ProviderRuntime, SessionId};
 use cursors::Cursors;
 use elicitation::{Folded, FormPlan};
 use subagents::{Child, Children, close_lost};
-use turns::{ChatMapper, field, now_ms, text};
+use turns::{ChatMapper, Shown, field, now_ms, text};
 
 /// The answer to a prompt the mapper sent, which it delivers to itself
 /// through the provider event channel.
@@ -106,12 +106,12 @@ struct Form {
 struct Deferred {
     turn_id: String,
     started_ms: i64,
-    existing_parts: usize,
+    shown: Shown,
     blocks: Vec<Value>,
 }
 
-/// A request a subagent made while the session's history was replaying. Its
-/// chat only shows once that is over.
+/// A question asked while the session's history was replaying. No chat can
+/// show it until that is over.
 #[derive(Debug)]
 struct HeldRequest {
     request_id: Value,
@@ -267,7 +267,7 @@ impl Live {
                 let cancelled = self.cancelled.is_some();
                 let mapper = self.root.mapper();
                 if mapper.active_turn_id().is_some() {
-                    mapper.active_prompt_id().is_none()
+                    mapper.active_prompt_id().is_none() && !mapper.is_ahead()
                 } else {
                     mapper.is_silenced() && !cancelled
                 }
@@ -299,6 +299,10 @@ impl Live {
     /// confirmed value of each setting whose change was lost.
     fn stop(&mut self) -> Map<String, Value> {
         let lost = self.pending_keys();
+        if self.root.history.is_some() {
+            // The replay that was to name them again was cut off.
+            self.cursors = std::mem::take(&mut self.replaced_cursors);
+        }
         *self = Self {
             chat: self.chat.take(),
             config: std::mem::take(&mut self.config),
@@ -427,7 +431,7 @@ impl AcpMapper {
         chat: &str,
         turn_id: &str,
         message: &Value,
-        existing_parts: usize,
+        shown: Shown,
     ) where
         P: ProviderRuntime + Clone + 'static,
     {
@@ -437,7 +441,7 @@ impl AcpMapper {
             live.chat = Some(chat.to_owned());
             match blocks {
                 Err(reason) => {
-                    let mut actions = live.mapper().begin_local(turn_id, now, existing_parts);
+                    let mut actions = live.mapper().begin_local(turn_id, now, shown);
                     actions.extend(live.mapper().close_active("error", now, Some(&reason)));
                     if live.cancelled.is_some() {
                         // The cancelled prompt has not settled; its trailing
@@ -450,15 +454,12 @@ impl AcpMapper {
                     live.deferred = Some(Deferred {
                         turn_id: turn_id.to_owned(),
                         started_ms: now,
-                        existing_parts,
+                        shown,
                         blocks,
                     });
                     (Vec::new(), None)
                 }
-                Ok(blocks) => (
-                    live.mapper().begin_local(turn_id, now, existing_parts),
-                    Some(blocks),
-                ),
+                Ok(blocks) => (live.mapper().begin_local(turn_id, now, shown), Some(blocks)),
             }
         });
         self.publish(context.dispatcher, context.session, actions);
@@ -656,11 +657,9 @@ impl AcpMapper {
             }
             let refused = std::mem::take(&mut live.refused);
             let deferred = live.deferred.take()?;
-            let mut actions = live.mapper().begin_local(
-                &deferred.turn_id,
-                deferred.started_ms,
-                deferred.existing_parts,
-            );
+            let mut actions =
+                live.mapper()
+                    .begin_local(&deferred.turn_id, deferred.started_ms, deferred.shown);
             if !refused.is_empty() {
                 // It would run under settings the person had just changed.
                 let refused: Vec<String> = refused
@@ -674,17 +673,16 @@ impl AcpMapper {
                 actions.extend(live.mapper().close_active("error", now_ms(), Some(&error)));
                 return Some((actions, None));
             }
-            Some((actions, Some(deferred)))
+            Some((actions, Some((deferred.turn_id, deferred.blocks))))
         });
         let Some((actions, deferred)) = started else {
             return;
         };
         self.publish(dispatcher, session, actions);
-        let Some(deferred) = deferred else {
+        let Some((turn_id, blocks)) = deferred else {
             return;
         };
-        self.send_prompt(provider, session, &deferred.turn_id, deferred.blocks)
-            .await;
+        self.send_prompt(provider, session, &turn_id, blocks).await;
         // A steer sent while the turn waited goes out behind its prompt.
         if let Some(chat) = self.chat_of(dispatcher, session) {
             let context = MapContext {
@@ -703,11 +701,11 @@ impl AcpMapper {
         let (origin, deferred) = self.with(context.session, |live| {
             (
                 live.mapper().active_origin_id().map(str::to_owned),
-                live.deferred.is_some(),
+                live.deferred.is_some() || live.mapper().is_ahead(),
             )
         });
         if deferred {
-            // A turn waits for a cancel or a settings change to settle; the
+            // A turn waits for the agent, a cancel or a settings change; the
             // steer stays pending and is sent once that turn's prompt goes out.
             return;
         }
@@ -732,7 +730,8 @@ impl AcpMapper {
             });
             self.with(context.session, |live| live.chat = Some(chat.to_owned()));
             self.publish(context.dispatcher, context.session, vec![started]);
-            self.start_turn(context, chat, &turn_id, message, 0).await;
+            self.start_turn(context, chat, &turn_id, message, Shown::default())
+                .await;
             return;
         }
         let claim = (message.clone(), origin.clone());
@@ -1386,7 +1385,8 @@ impl AcpMapper {
             self.open_waiting(dispatcher, session);
         }
         let actions = self.with(session, |live| {
-            if child.is_none() && live.cancelled.is_some() {
+            // A turn opened during a replay would replace a client's.
+            if child.is_none() && (live.cancelled.is_some() || live.root.history.is_some()) {
                 return Vec::new();
             }
             live.lane(child).map_or_else(Vec::new, |lane| {
@@ -1417,7 +1417,7 @@ impl AcpMapper {
                 return Vec::new();
             }
             live.mapper()
-                .begin_local(&turn.id, now_ms(), turn.response_parts.len())
+                .begin_ahead(&turn.id, now_ms(), Shown::of(&turn))
         });
         self.publish(dispatcher, session, actions);
     }
@@ -1496,12 +1496,25 @@ impl AcpMapper {
         let (dispatcher, session) = (context.dispatcher, context.session);
         let child = self.with(session, |live| live.child_of(&params));
         let child = child.as_deref();
+        let asks = matches!(
+            method.as_str(),
+            "session/request_permission" | "elicitation/create"
+        );
+        let form = method != "elicitation/create" || text(&params, "mode") == Some("form");
         let hold = self.with(session, |live| {
-            child.is_some()
+            (child.is_some() || (asks && form))
                 && live.held_requests.len() < MAX_HELD_REQUESTS
                 && live.lane(child).is_some_and(|lane| lane.history.is_some())
         });
         if hold {
+            if child.is_none() {
+                // The agent may load no further without its answer.
+                pass_through(
+                    dispatcher,
+                    session,
+                    json!({"method": method, "params": params, "requestId": request_id}),
+                );
+            }
             self.with(session, |live| {
                 live.held_requests.push(HeldRequest {
                     request_id,
@@ -1511,19 +1524,14 @@ impl AcpMapper {
             });
             return;
         }
-        let asks = matches!(
-            method.as_str(),
-            "session/request_permission" | "elicitation/create"
-        );
         let cancelled = asks
             && self.with(session, |live| match child {
-                None => live.cancelled.is_some(),
+                None => live.cancelled.is_some() || live.mapper().is_silenced(),
                 Some(id) => live
                     .children
                     .get_mut(id)
                     .is_some_and(|child| child.lane.mapper().is_silenced()),
             });
-        let form = method != "elicitation/create" || text(&params, "mode") == Some("form");
         if asks && form && !cancelled {
             self.open_for_request(dispatcher, session, child);
         }
@@ -1889,13 +1897,18 @@ fn prompt_usage(
         info["_meta"] = json!(meta);
         return info;
     }
-    let mut info = json!({"_meta": meta});
+    // What a resumed turn used before is still part of it.
+    let mut info = serde_json::to_value(shown)
+        .ok()
+        .and_then(|shown| shown.as_object().cloned())
+        .unwrap_or_default();
+    info.insert("_meta".to_owned(), json!(meta));
     for (from, to) in turns::TOKEN_COUNTS {
-        if let Some(count) = usage.get(from).filter(|count| count.is_number()) {
-            info[to] = count.clone();
+        if let Some(count) = usage.get(from).and_then(Value::as_u64) {
+            turns::add_count(&mut info, to, count);
         }
     }
-    info
+    Value::Object(info)
 }
 
 /// The answers a client drafted on an open input request.
@@ -2038,8 +2051,14 @@ where
         match action {
             StateAction::ChatTurnStarted(start) => {
                 let message = serde_json::to_value(&start.message).unwrap_or_default();
-                self.start_turn(&context, channel, &start.turn_id, &message, 0)
-                    .await;
+                self.start_turn(
+                    &context,
+                    channel,
+                    &start.turn_id,
+                    &message,
+                    Shown::default(),
+                )
+                .await;
                 self.send_waiting_steer(&context, channel).await;
             }
             StateAction::ChatTurnResume(resume) => {
@@ -2052,8 +2071,8 @@ where
                     .filter(|turn| turn.id == resume.turn_id);
                 if let Some(turn) = active {
                     let message = serde_json::to_value(&turn.message).unwrap_or_default();
-                    let parts = turn.response_parts.len();
-                    self.start_turn(&context, channel, &resume.turn_id, &message, parts)
+                    let shown = Shown::of(&turn);
+                    self.start_turn(&context, channel, &resume.turn_id, &message, shown)
                         .await;
                     self.send_waiting_steer(&context, channel).await;
                 }
@@ -2146,6 +2165,13 @@ where
         if let Some(live) = self.lock().get_mut(session) {
             live.stop();
         }
+    }
+
+    fn turn_failed(&self, session: &SessionId, turn_id: &str) {
+        self.with(session, |live| {
+            live.root.drop_turn(turn_id);
+            live.mapper().forget(turn_id, now_ms());
+        });
     }
 
     fn session_attached(&self, session: &SessionId, mut result: Value) -> Value {
