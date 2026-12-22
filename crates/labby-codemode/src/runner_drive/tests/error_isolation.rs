@@ -143,7 +143,7 @@ async fn failed_fan_out_evicts_late_frames_before_other_callers_and_keeps_done_r
     let script = format!(
         r#"
 IFS= read -r hello
-printf '%s\n' '{{"type":"protocol_version","version":1}}'
+printf '%s\n' '{{"type":"protocol_version","version":2}}'
 printf '%s\n' "$$" >>"{spawned}"
 if [ ! -e "{first}" ]; then
   : >"{first}"
@@ -278,7 +278,7 @@ async fn caught_done_ownership(proof: &str) {
     let script = format!(
         r#"
 IFS= read -r hello
-printf '%s\n' '{{"type":"protocol_version","version":1}}'
+printf '%s\n' '{{"type":"protocol_version","version":2}}'
 printf '%s\n' "$$" >>"{spawned}"
 if [ ! -e "{first}" ]; then
   : >"{first}"

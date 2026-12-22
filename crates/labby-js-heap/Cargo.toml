@@ -1,0 +1,27 @@
+[package]
+name = "labby-js-heap"
+description = "The memory limit of Labby's Code Mode engine, behind its sanctioned unsafe allocator boundary."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+readme = "README.md"
+keywords = ["quickjs", "allocator", "sandbox"]
+categories = ["memory-management"]
+publish = false
+
+[package.metadata.fleet]
+workspace-lints-exception = "unsafe-ffi"
+
+[dependencies]
+rquickjs.workspace = true
+
+# `rquickjs::allocator::Allocator` is an unsafe trait, and the workspace's
+# `unsafe_code = "forbid"` cannot be escaped with `#[allow]`. Like
+# `labby-winjob`, this crate does NOT inherit `[lints] workspace = true`, so
+# `labby-codemode` stays unsafe-free.
+[lints.rust]
+unsafe_code = "allow"
+unsafe_op_in_unsafe_fn = "deny"

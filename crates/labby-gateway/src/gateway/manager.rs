@@ -309,7 +309,7 @@ pub struct GatewayManager {
     pub(super) code_mode_snippet_metadata_cache:
         Arc<Mutex<Option<crate::gateway::code_mode::SnippetMetadataCache>>>,
     /// Shared, long-lived warm-runner pool for Code Mode (Perf H1). Pools the
-    /// runner OS process across executions (fresh `javy::Runtime` per run) to
+    /// runner OS process across executions (fresh QuickJS runtime per run) to
     /// amortize fork/startup. Wrapped in `Arc` so the `Clone` manager shares one
     /// pool; configured from the environment at construction (kill switch:
     /// `LABBY_CODE_MODE_POOL_SIZE=0` → spawn-per-execution fallback).

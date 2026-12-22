@@ -5,7 +5,7 @@
 //!
 //! It owns serialization-stable gateway configuration DTOs plus generic helper
 //! contracts used by more than one extracted crate. It must not depend on
-//! product/transport layers (`axum`, `clap`, `rmcp`, `javy`, `wasmtime`,
+//! product/transport layers (`axum`, `clap`, `rmcp`, `rquickjs`, `wasmtime`,
 //! `utoipa`) or on Labby product registry builders.
 //!
 //! `dispatch_helpers` and the stdio-spawn/SSRF security guards moved to

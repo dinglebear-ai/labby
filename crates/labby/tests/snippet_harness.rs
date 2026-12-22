@@ -237,3 +237,209 @@ fn null_snapshot_mismatch_fails_the_cli_exit_status() {
     );
     assert!(success, "{report}");
 }
+
+/// Validate `code` with the real CLI, which checks it in a separate runner.
+fn validate(code: &str, runner: Option<&std::path::Path>) -> (bool, Value) {
+    let home = tempfile::tempdir().expect("temporary home");
+    let file = home.path().join("probe.js");
+    fs::write(&file, code).unwrap();
+    let mut command = Command::new(env!("CARGO_BIN_EXE_labby"));
+    command
+        .env_clear()
+        .current_dir(home.path())
+        .env("HOME", home.path())
+        .env("LABBY_HOME", home.path())
+        .args(["--json", "snippet", "validate", "probe", "--file"])
+        .arg(&file);
+    if let Some(runner) = runner {
+        command.env("LABBY_CODE_MODE_RUNNER_EXE", runner);
+    }
+    let output = command.output().expect("run validate");
+    // Anything but an exit code means the host process itself crashed.
+    assert!(output.status.code().is_some(), "{:?}", output.status);
+    let text = if output.stdout.is_empty() {
+        &output.stderr
+    } else {
+        &output.stdout
+    };
+    let report = serde_json::from_slice(text).expect("valid JSON report");
+    (output.status.success(), report)
+}
+
+#[test]
+fn validate_reports_what_the_runner_found() {
+    let (valid, report) = validate("async () => 1 // a trailing comment", None);
+    assert!(valid, "{report}");
+
+    let too_large = format!("async () => {{ return 1; {} }}", "a=>a;".repeat(200_000));
+    let too_deep = format!("async () => {}1{}", "(".repeat(20_000), ")".repeat(20_000));
+    // At this size the engine of today reports a syntax error in valid source.
+    let blamed_on_source = format!(
+        "async () => {{ return 1; {}{} }}",
+        "a=>a;".repeat(99_332),
+        "/(a|b)*/;".repeat(3_000)
+    );
+    for (code, problem) in [
+        (
+            too_deep.as_str(),
+            "snippet is too large or nested too deeply to check: Error: Maximum call stack",
+        ),
+        (
+            "async () => { const broken = ; }",
+            "snippet JavaScript is invalid: Error: ",
+        ),
+        (
+            too_large.as_str(),
+            "snippet is too large or nested too deeply to check: Error: out of memory",
+        ),
+        (
+            blamed_on_source.as_str(),
+            "snippet is too large or nested too deeply to check: Error: out of memory",
+        ),
+    ] {
+        let (valid, report) = validate(code, None);
+        assert!(!valid, "{report}");
+        assert!(report.to_string().contains(problem), "{report}");
+        assert!(report.to_string().contains("invalid_param"), "{report}");
+    }
+}
+
+/// A snippet can crash the engine that parses it, so the engine must not be in
+/// the process that serves everyone else.
+#[test]
+#[cfg(unix)]
+fn a_crash_while_checking_a_snippet_stays_in_the_runner() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempfile::tempdir().expect("temporary runner directory");
+    let runner = dir.path().join("runner");
+    fs::write(
+        &runner,
+        "#!/bin/sh\nread -r _\n\
+         echo '{\"type\":\"protocol_version\",\"version\":2}'\n\
+         read -r _\nkill -SEGV $$\n",
+    )
+    .unwrap();
+    fs::set_permissions(&runner, fs::Permissions::from_mode(0o755)).unwrap();
+    let (valid, report) = validate("async () => 1", Some(&runner));
+    assert!(!valid, "{report}");
+    assert!(
+        report
+            .to_string()
+            .contains("the snippet check's runner stopped without a reply (signal: 11"),
+        "{report}"
+    );
+}
+
+/// These sizes abort the real engine: it uses a scope it got no memory for.
+/// Another engine may survive them, but the host has to answer either way.
+#[test]
+fn a_snippet_built_to_run_out_of_memory_mid_parse_cannot_crash_the_host() {
+    for filler in [94_600, 95_800, 96_600, 98_400] {
+        let code = format!(
+            "async () => {{ return 1; {}{} }}",
+            "a=>a;".repeat(filler),
+            "{using u=null}".repeat(20_000)
+        );
+        let (valid, report) = validate(&code, None);
+        assert!(!valid, "{filler}: {report}");
+    }
+}
+
+/// Search keeps the catalog it built until the snippets change. One built while
+/// a check failed must not hide a good snippet for that long.
+#[tokio::test]
+#[cfg(unix)]
+async fn a_snippet_whose_check_failed_is_searchable_once_checks_work_again() {
+    use rmcp::{ServiceExt, model::CallToolRequestParams, transport::TokioChildProcess};
+    use std::os::unix::fs::PermissionsExt;
+
+    let home = tempfile::tempdir().expect("temporary home");
+    let snippets = home.path().join("snippets");
+    fs::create_dir(&snippets).unwrap();
+    fs::write(
+        snippets.join("comeback.md"),
+        "---\nname: comeback\ndescription: Zebra crossing counter\n---\n\n```js\nasync () => 1\n```\n",
+    )
+    .unwrap();
+    // The real runner, except that checks fail while `broken` exists.
+    let broken = home.path().join("broken");
+    fs::write(&broken, "").unwrap();
+    let runner = home.path().join("runner");
+    fs::write(
+        &runner,
+        format!(
+            "#!/bin/sh\n\
+             while IFS= read -r line; do\n\
+             case \"$line\" in *'\"type\":\"check\"'*) [ -e '{}' ] && exit ;; esac\n\
+             printf '%s\\n' \"$line\"\n\
+             done | '{}' \"$@\"\n",
+            broken.display(),
+            env!("CARGO_BIN_EXE_labby")
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&runner, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let mut command = tokio::process::Command::new(env!("CARGO_BIN_EXE_labby"));
+    command
+        .args(["mcp"])
+        .env_clear()
+        .current_dir(home.path())
+        .env("HOME", home.path())
+        .env("LABBY_HOME", home.path())
+        .env("LABBY_CODE_MODE_RUNNER_EXE", &runner)
+        .kill_on_drop(true);
+    let client =
+        ().serve(TokioChildProcess::new(command).expect("start labby"))
+            .await
+            .expect("initialize");
+    let search = async || {
+        let code = "async () => (await codemode.search({ query: 'zebra crossing', \
+                    kinds: ['snippet'] })).results.map((it) => it.name)";
+        let arguments = json!({ "code": code }).as_object().cloned().unwrap();
+        let result = client
+            .call_tool(CallToolRequestParams::new("codemode").with_arguments(arguments))
+            .await
+            .expect("codemode");
+        serde_json::to_value(&result).unwrap()
+    };
+    let hidden = search().await;
+    let found = &hidden["structuredContent"]["result"];
+    assert_eq!(found, &json!([]), "{hidden}");
+    fs::remove_file(&broken).unwrap();
+    let shown = search().await;
+    let found = &shown["structuredContent"]["result"];
+    assert_eq!(found, &json!(["comeback"]), "{shown}");
+    client.cancel().await.expect("close");
+}
+
+/// A snippet that cannot be loaded is a failed test, not an absent one.
+#[test]
+fn testing_every_snippet_counts_the_ones_that_do_not_load() {
+    let home = tempfile::tempdir().expect("temporary home");
+    fs::create_dir(home.path().join("snippets")).unwrap();
+    fs::write(
+        home.path().join("snippets/broken.js"),
+        "async () => { const broken = ; }",
+    )
+    .unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_labby"))
+        .env_clear()
+        .current_dir(home.path())
+        .env("HOME", home.path())
+        .env("LABBY_HOME", home.path())
+        .args(["--json", "snippet", "test", "--all"])
+        .output()
+        .expect("run snippet test");
+    assert!(!output.status.success());
+    let report: Value = serde_json::from_slice(&output.stdout).expect("a JSON report");
+    assert_eq!(report["passed"], json!(false), "{report}");
+    let results = report["results"].as_array().expect("results");
+    let failed: Vec<_> = results
+        .iter()
+        .filter(|it| it["passed"] != json!(true))
+        .collect();
+    assert_eq!(failed.len(), 1, "{report}");
+    assert_eq!(failed[0]["name"], json!("broken"), "{report}");
+}

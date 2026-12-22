@@ -109,7 +109,7 @@ fn normalize_user_code_executes_loose_code_with_nested_semicolons() {
             "01",
         ),
     ] {
-        let runtime = javy::Runtime::new(javy::Config::default()).unwrap();
+        let runtime = crate::js::Runtime::new(crate::js::Config::default()).unwrap();
         let entry = super::normalize_user_code(code);
         let script =
             format!("({entry})().then(value => globalThis.result = value ?? globalThis.answer)");

@@ -1,6 +1,7 @@
 use super::*;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
 
 /// Origin of a reusable Code Mode snippet.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -162,4 +163,19 @@ pub struct SnippetList {
     pub diagnostics: Vec<SnippetDiagnostic>,
     /// Number of per-file diagnostics omitted after the 128-entry response cap.
     pub diagnostics_omitted: usize,
+    /// Some file is missing because reading or checking it failed, not because of
+    /// what it holds. The next listing may have it, so do not keep this one.
+    #[serde(skip)]
+    pub incomplete: bool,
+}
+
+impl SnippetList {
+    /// Every snippet found, also those that could not be loaded. A caller that
+    /// tests them all must not pass because a broken one is missing.
+    #[must_use]
+    pub fn names(self) -> BTreeSet<String> {
+        let listed = self.snippets.into_iter().map(|snippet| snippet.name);
+        let skipped = self.diagnostics.into_iter().map(|skipped| skipped.name);
+        listed.chain(skipped).collect()
+    }
 }

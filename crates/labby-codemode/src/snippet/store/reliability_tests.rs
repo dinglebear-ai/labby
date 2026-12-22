@@ -359,3 +359,21 @@ fn duplicate_extensions_list_only_the_source_resolver_will_execute() {
     assert!(list.snippets.is_empty());
     assert_eq!(list.diagnostics.len(), 2);
 }
+
+/// A read error may pass, unlike a mistake in the snippet.
+#[test]
+#[cfg(target_os = "linux")]
+fn a_list_without_an_unreadable_snippet_is_incomplete() {
+    let home = tempfile::tempdir().unwrap();
+    let builtin = tempfile::tempdir().unwrap();
+    let dir = user_snippet_dir(home.path());
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("wrong.md"), "async () => broken(").unwrap();
+    let list = || list_snippets_with_diagnostics(home.path(), builtin.path()).unwrap();
+    assert_eq!(list().diagnostics.len(), 1);
+    assert!(!list().incomplete);
+    // Reading address 0 fails, for root too.
+    std::os::unix::fs::symlink("/proc/self/mem", dir.join("unreadable.md")).unwrap();
+    assert_eq!(list().diagnostics.len(), 2);
+    assert!(list().incomplete);
+}

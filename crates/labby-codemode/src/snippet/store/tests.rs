@@ -101,6 +101,18 @@ fn validate_snippet_body_rejects_malformed_javascript_before_execution() {
 }
 
 #[test]
+fn a_snippet_too_large_to_compile_is_not_called_invalid_javascript() {
+    let code = format!("async () => {{ return 1; {} }}", "a=>a;".repeat(200_000));
+    let error = validate_snippet_code(&code).expect_err("the compiled code cannot fit");
+    assert!(
+        error
+            .to_string()
+            .contains("snippet is too large or nested too deeply to check: Error: out of memory"),
+        "{error}"
+    );
+}
+
+#[test]
 fn validate_snippet_code_parses_without_executing_function_body() {
     let code = "async () => { throw new Error(\"validation must not execute me\"); }";
     assert!(

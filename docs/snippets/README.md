@@ -278,7 +278,7 @@ async () => {
 ```
 
 `codemode.run()` resolves snippet source lazily through the live gateway and
-evaluates it inside the same Javy/QuickJS runtime as the caller. Snippet source
+evaluates it inside the same QuickJS runtime as the caller. Snippet source
 is not injected into search/describe metadata and is not echoed in the normal
 execution response. A saved snippet invocation should cost the model context for
 the snippet name, inputs, and compact result, not the stored JavaScript body.

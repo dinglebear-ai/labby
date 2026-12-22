@@ -28,6 +28,7 @@ const EXTRACTED_FEATURELESS_CRATES: &[&str] = &[
     "labby-gateway",
     "labby-web",
     "labby-winjob",
+    "labby-js-heap",
 ];
 
 pub fn build_docs_projection(repo_root: &Path) -> Result<DocsProjection> {

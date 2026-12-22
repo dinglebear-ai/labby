@@ -8,7 +8,7 @@ use std::io::{self, BufReader, BufWriter};
 use crate::CodeModeCallError;
 
 /// Native host/runner wire contract, checked before sending any user source.
-pub(crate) const RUNNER_PROTOCOL_VERSION: u32 = 1;
+pub(crate) const RUNNER_PROTOCOL_VERSION: u32 = 2;
 
 /// Checked by both the native JS bridge and the host before dispatch or tracing.
 /// This is a UTF-8 byte limit, independent of the framed protocol line cap.
@@ -39,6 +39,10 @@ fn within_byte_limit(
 #[serde(tag = "type", rename_all = "snake_case")]
 pub(crate) enum CodeModeRunnerInput {
     ProtocolVersion,
+    /// Check that a snippet compiles, without running it. Sent before any `Start`.
+    Check {
+        code: String,
+    },
     Start {
         code: String,
         /// Auto-generated `var codemode = {...}` proxy JS (see
@@ -90,11 +94,23 @@ pub(crate) enum CodeModeRunnerInput {
     },
 }
 
+/// Why a snippet does not compile.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub(crate) struct SnippetProblem {
+    pub(crate) message: String,
+    /// The engine gave out, which says nothing about the snippet's syntax.
+    pub(crate) engine_gave_out: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub(crate) enum CodeModeRunnerOutput {
     ProtocolVersion {
         version: u32,
+    },
+    /// The answer to `Check`: `None` when the snippet compiles.
+    Checked {
+        problem: Option<SnippetProblem>,
     },
     ToolCall {
         seq: u64,
@@ -333,7 +349,7 @@ pub(crate) fn serialized_len_within(
 /// QuickJS heap limit for a Code Mode execution.
 pub(crate) const CODE_MODE_HEAP_SIZE_LIMIT: usize = 64 * 1024 * 1024;
 
-// Javy interprets this as the native stack size in bytes. The runtime
+// QuickJS interprets this as the native stack size in bytes. The runtime
 // `codemode.*` proxy preamble (one method per tool, ~140+ across the
 // catalog) plus await/Promise machinery needs ample headroom; 256 KiB avoids
 // operand-stack overflow on a single callTool.
