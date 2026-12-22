@@ -240,16 +240,22 @@ fn validate_session(env: &Env<'_>, session: &SessionState, action: &StateAction)
             let Some(config) = session.config.as_ref() else {
                 return Some("the session has no configuration".to_owned());
             };
+            // `replace` drops every value the action leaves out, but the agent
+            // still has them.
+            if change.replace == Some(true)
+                && let Some(dropped) = config
+                    .values
+                    .keys()
+                    .find(|key| !change.config.contains_key(*key))
+            {
+                return Some(format!(
+                    "replace leaves out session config property {dropped:?}, which cannot be unset"
+                ));
+            }
             change
                 .config
-                .keys()
-                .find_map(|key| match config.schema.properties.get(key) {
-                    None => Some(format!("unknown session config property {key:?}")),
-                    Some(property) if property.session_mutable != Some(true) => Some(format!(
-                        "session config property {key:?} is not sessionMutable"
-                    )),
-                    Some(_) => None,
-                })
+                .iter()
+                .find_map(|(key, value)| crate::map::config::refusal(config, key, value))
         }
         _ => None,
     }

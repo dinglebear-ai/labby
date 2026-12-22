@@ -89,6 +89,36 @@ impl Dispatcher {
     pub fn set_session_config(&self, uri: &str, config: ahp_types::state::SessionConfigState) {
         self.lock().set_session_config(uri, config);
     }
+
+    /// Change a session's `_meta` in one step and send it to its subscribers.
+    pub fn update_meta(
+        &self,
+        uri: &str,
+        change: impl FnOnce(&mut serde_json::Map<String, Value>),
+    ) -> Result<u64, String> {
+        self.lock().update_meta(uri, change)
+    }
+
+    /// Apply `actions` to a chat if no turn runs in it; says whether it did.
+    pub fn dispatch_if_idle(&self, chat: &str, actions: Vec<StateAction>) -> bool {
+        self.lock().dispatch_if_idle(chat, actions)
+    }
+
+    /// Remember settings the agent confirmed; a restarted agent is set back
+    /// to them.
+    pub fn keep_settings(&self, uri: &str, settings: &serde_json::Map<String, Value>) {
+        self.lock().keep_settings(uri, settings);
+    }
+
+    /// The settings kept for the session's next start.
+    #[cfg(test)]
+    pub(crate) fn kept_settings(&self, uri: &str) -> serde_json::Map<String, Value> {
+        self.lock()
+            .sessions
+            .get(uri)
+            .map(|entry| entry.extras.settings.clone())
+            .unwrap_or_default()
+    }
 }
 
 struct Inner<S, P, A, M> {
@@ -729,31 +759,57 @@ fn client_acp(
         SessionExtras {
             mcp_servers,
             system_prompt,
-            instructions_delivered: false,
+            ..SessionExtras::default()
         },
     ))
 }
 
-/// Report a client's starting config back once the agent's session is ready:
-/// the host offers no session-config schema yet, so no key can be applied,
-/// and each reaches clients under `_meta.acp`, never silently dropped.
-fn report_start_config<S, P, A, M>(
+/// Set the values a client gave `createSession` before the session is ready,
+/// so its first prompt already runs under them. One the agent does not take
+/// reaches clients under `_meta.acp`, and all of them stay under
+/// `_meta.refusedConfig`, each with why.
+async fn apply_start_config<S, P, A, M>(
     inner: &Arc<Inner<S, P, A, M>>,
+    uri: &str,
     session: &SessionId,
-    config: serde_json::Map<String, Value>,
+    config: &serde_json::Map<String, Value>,
 ) where
     S: SessionStore + 'static,
     P: ProviderRuntime + 'static,
     A: AccountResolver + 'static,
     M: Mapper<P>,
 {
-    for key in config.keys() {
-        crate::map::pass_through(
-            &inner.dispatcher,
+    if !config.is_empty() {
+        let context = MapContext {
+            provider: &inner.provider,
+            dispatcher: &inner.dispatcher,
             session,
-            json!({"method": "createSession", "configId": key, "error": "the agent has no such setting"}),
-        );
+        };
+        let refused = inner.mapper.apply_config(context, config).await;
+        for (key, why) in &refused {
+            crate::map::pass_through(
+                &inner.dispatcher,
+                session,
+                json!({"method": "createSession", "configId": key, "error": why}),
+            );
+        }
+        if !refused.is_empty() {
+            let refused: serde_json::Map<String, Value> = refused
+                .into_iter()
+                .map(|(key, why)| (key, json!(why)))
+                .collect();
+            drop(inner.dispatcher.update_meta(uri, |meta| {
+                meta.insert("refusedConfig".to_owned(), Value::Object(refused));
+            }));
+        }
     }
+    let mut core = inner.dispatcher.lock();
+    let values = core
+        .session_state(uri)
+        .and_then(|state| state.config)
+        .map(|config| config.values)
+        .unwrap_or_default();
+    publish_values(&mut core, uri, &values);
 }
 
 /// How long a resume waits for a session disposed just before it to go.
@@ -893,12 +949,12 @@ async fn keep_extras<S, P, A, M>(
         tracing::warn!(
             surface = "agent_host",
             kind = error.kind(),
-            "could not keep a session's MCP servers and instructions"
+            "could not keep a session's MCP servers, instructions and settings"
         );
         crate::map::pass_through(
             &inner.dispatcher,
             session,
-            json!({"method": "createSession", "error": "this session's MCP servers and instructions could not be saved, so a Labby restart loses them"}),
+            json!({"method": "createSession", "error": "this session's MCP servers, instructions and settings could not be saved, so a Labby restart loses them"}),
         );
     }
 }
@@ -1012,11 +1068,10 @@ async fn run_session<S, P, A, M>(
                 config,
             } => {
                 let outcome = attach(&inner, &uri, account, resume).await;
-                let ready = outcome.is_ok();
-                inner.dispatcher.lock().finish_create(&uri, outcome);
-                if ready {
-                    report_start_config(&inner, &session, config);
+                if outcome.is_ok() {
+                    apply_start_config(&inner, &uri, &session, &config).await;
                 }
+                inner.dispatcher.lock().finish_create(&uri, outcome);
             }
             Job::Dispose { attached } => {
                 inner.mapper.session_disposed(&session);
@@ -1074,6 +1129,15 @@ async fn run_session<S, P, A, M>(
                         kind = error.kind(),
                         "could not update the session index"
                     );
+                }
+            }
+            Job::PersistExtras => {
+                let extras = {
+                    let core = inner.dispatcher.lock();
+                    core.sessions.get(&uri).map(|entry| entry.extras.clone())
+                };
+                if let Some(extras) = extras {
+                    keep_extras(&inner, &session, &extras).await;
                 }
             }
             Job::Detach => {
@@ -1149,7 +1213,36 @@ where
     let account = record.as_ref().and_then(|r| r.account.clone());
     let resume = record.and_then(|r| r.provider_session_id);
     match attach(inner, uri, account, resume).await {
-        Ok(_) => true,
+        Ok(_) => {
+            // What the action itself is about to set needs no going back to.
+            let changing = match action {
+                StateAction::SessionConfigChanged(change) => change.config.clone(),
+                _ => serde_json::Map::new(),
+            };
+            let Some(lost) = restore_settings(inner, uri, &changing).await else {
+                return true;
+            };
+            // The agent runs with settings the person did not choose, perhaps
+            // one that lets it do more: show that before it does anything.
+            let turn = match action {
+                StateAction::ChatTurnStarted(start) => Some(&start.turn_id),
+                StateAction::ChatTurnResume(resume) => Some(&resume.turn_id),
+                _ => None,
+            };
+            let Some(turn_id) = turn else {
+                return matches!(action, StateAction::SessionConfigChanged(_));
+            };
+            fail_turn(
+                inner,
+                channel,
+                turn_id,
+                "settingsLost",
+                &format!(
+                    "Your message was not sent. {lost} Check the settings, then send it again."
+                ),
+            );
+            false
+        }
         Err(message) => {
             let turn_id = match action {
                 StateAction::ChatTurnStarted(start) => Some(&start.turn_id),
@@ -1157,15 +1250,7 @@ where
                 _ => None,
             };
             if let Some(turn_id) = turn_id {
-                let failed = serde_json::from_value(json!({
-                    "type": "chat/error",
-                    "turnId": turn_id,
-                    "duration": 0,
-                    "part": {"kind": "error", "error": {"errorType": "providerUnavailable", "message": message}, "resumable": true},
-                }));
-                if let Ok(failed) = failed {
-                    drop(inner.dispatcher.dispatch(channel, failed));
-                }
+                fail_turn(inner, channel, turn_id, "providerUnavailable", &message);
             }
             // A config change was already applied to the state. Say why the
             // agent did not start, then let the mapper send it on: with no
@@ -1181,6 +1266,118 @@ where
             }
             false
         }
+    }
+}
+
+/// End a turn that never reached the agent, with an error it can be resumed
+/// from.
+fn fail_turn<S, P, A, M>(
+    inner: &Arc<Inner<S, P, A, M>>,
+    channel: &str,
+    turn_id: &str,
+    kind: &str,
+    message: &str,
+) {
+    let failed = serde_json::from_value(json!({
+        "type": "chat/error",
+        "turnId": turn_id,
+        "duration": 0,
+        "part": {"kind": "error", "error": {"errorType": kind, "message": message}, "resumable": true},
+    }));
+    if let Ok(failed) = failed {
+        drop(inner.dispatcher.dispatch(channel, failed));
+    }
+}
+
+/// Set a restarted agent back to the settings it had confirmed before it
+/// stopped, leaving out the ones in `changing`, and send clients the session's
+/// values. Returns what could not be set back, in words for the person.
+async fn restore_settings<S, P, A, M>(
+    inner: &Arc<Inner<S, P, A, M>>,
+    uri: &str,
+    changing: &serde_json::Map<String, Value>,
+) -> Option<String>
+where
+    S: SessionStore + 'static,
+    P: ProviderRuntime + 'static,
+    A: AccountResolver + 'static,
+    M: Mapper<P>,
+{
+    let session = SessionId::new(session_id_of(uri).unwrap_or(uri));
+    let wanted: serde_json::Map<String, Value> = {
+        let core = inner.dispatcher.lock();
+        let entry = core.sessions.get(uri)?;
+        let reported = entry.state.config.as_ref().map(|config| &config.values);
+        entry
+            .extras
+            .settings
+            .iter()
+            .filter(|(key, value)| {
+                !changing.contains_key(*key)
+                    && reported.and_then(|values| values.get(*key)) != Some(*value)
+            })
+            .map(|(key, value)| (key.clone(), value.clone()))
+            .collect()
+    };
+    let context = MapContext {
+        provider: &inner.provider,
+        dispatcher: &inner.dispatcher,
+        session: &session,
+    };
+    let lost = if wanted.is_empty() {
+        Vec::new()
+    } else {
+        inner.mapper.apply_config(context, &wanted).await
+    };
+    let mut core = inner.dispatcher.lock();
+    // A value the agent no longer takes is not asked for on every start.
+    if let Some(entry) = core.sessions.get_mut(uri)
+        && !lost.is_empty()
+    {
+        for (key, _) in &lost {
+            entry.extras.settings.remove(key);
+        }
+        core.enqueue(uri, Job::PersistExtras);
+    }
+    let values = core
+        .session_state(uri)
+        .and_then(|state| state.config)
+        .map(|config| config.values)
+        .unwrap_or_default();
+    publish_values(&mut core, uri, &values);
+    drop(core);
+    if lost.is_empty() {
+        return None;
+    }
+    for (key, why) in &lost {
+        crate::map::pass_through(
+            &inner.dispatcher,
+            &session,
+            json!({"method": "session/configChanged", "configId": key, "error": why}),
+        );
+    }
+    let words: Vec<String> = lost
+        .iter()
+        .map(|(key, why)| {
+            let now = values.get(key).map_or_else(
+                || "it is not offered now".to_owned(),
+                |value| format!("it is now {value}"),
+            );
+            format!("{key} could not go back to {}: {why}; {now}.", wanted[key])
+        })
+        .collect();
+    Some(format!("The agent restarted and {}", words.join(" ")))
+}
+
+/// Send clients every session config value, dropping any the agent no longer
+/// has.
+fn publish_values(core: &mut Core, uri: &str, values: &serde_json::Map<String, Value>) {
+    let changed = serde_json::from_value(
+        json!({"type": "session/configChanged", "config": values, "replace": true}),
+    );
+    if let Ok(changed) = changed {
+        // Refused when the session has no config, which needs no word.
+        drop(core.dispatch_server(uri, changed));
     }
 }
 
@@ -1300,25 +1497,25 @@ where
     inner.starting.fetch_sub(1, Ordering::SeqCst);
     // Its modes and config options become the session config clients change,
     // and the values it reports are the ones a refused change goes back to.
-    if let Some(config) = crate::map::config::session_config(&started.result) {
-        inner.mapper.session_attached(&id, &config.values);
-        core.set_session_config(uri, config);
-    } else {
-        inner.mapper.session_attached(&id, &serde_json::Map::new());
+    let result = inner.mapper.session_attached(&id, started.result);
+    match crate::map::config::session_config(&result) {
+        Some(config) => core.set_session_config(uri, config),
+        // An agent that offers no settings now leaves none from before.
+        None if core
+            .sessions
+            .get(uri)
+            .is_some_and(|entry| entry.state.config.is_some()) =>
+        {
+            core.set_session_config(uri, crate::map::config::empty());
+        }
+        None => {}
     }
     // Nothing the adapter sends is dropped: its session/new or resume result
     // (modes, models, config options) reaches clients under `_meta`.
-    if !started.result.is_null() {
-        let mut meta = core
-            .session_state(uri)
-            .and_then(|state| state.meta)
-            .unwrap_or_default();
-        meta.insert("acpSession".to_owned(), started.result);
-        let changed =
-            StateAction::SessionMetaChanged(ahp_types::actions::SessionMetaChangedAction {
-                meta: Some(meta),
-            });
-        drop(core.dispatch_server(uri, changed));
+    if !result.is_null() {
+        drop(core.update_meta(uri, |meta| {
+            meta.insert("acpSession".to_owned(), result);
+        }));
     }
     drop(core);
     Ok(record)

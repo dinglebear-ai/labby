@@ -48,19 +48,38 @@ fn choices(option: &Value) -> Vec<&Value> {
         .collect()
 }
 
+/// Most settings a session offers, and most choices one offers. A longer list
+/// is cut, and the agent's own full list stays under `_meta.acpSession`.
+const MAX_SETTINGS: usize = 64;
+const MAX_CHOICES: usize = 512;
+/// Longest setting id; an option with a longer one is left out.
+const MAX_ID_BYTES: usize = 128;
+
 fn property(title: &str, description: Option<&Value>, values: &[&Value], value_key: &str) -> Value {
+    // A choice with no string value cannot be set, so it is left out.
+    let offered: Vec<(&str, &str)> = values
+        .iter()
+        .filter_map(|choice| {
+            let value = choice.get(value_key)?.as_str()?;
+            Some((
+                value,
+                choice.get("name").and_then(Value::as_str).unwrap_or(value),
+            ))
+        })
+        .take(MAX_CHOICES)
+        .collect();
     json!({
         "type": "string",
         "title": title,
-        "description": description,
-        "enum": values.iter().map(|choice| &choice[value_key]).collect::<Vec<_>>(),
-        "enumLabels": values.iter().map(|choice| choice.get("name").cloned().unwrap_or_else(|| choice[value_key].clone())).collect::<Vec<_>>(),
+        "description": description.and_then(Value::as_str),
+        "enum": offered.iter().map(|(value, _)| value).collect::<Vec<_>>(),
+        "enumLabels": offered.iter().map(|(_, label)| label).collect::<Vec<_>>(),
         "sessionMutable": true,
     })
 }
 
 /// The session config the ACP result describes; `None` when it offers neither
-/// modes nor config options.
+/// modes nor config options. An option that makes no sense is left out alone.
 pub(crate) fn session_config(result: &Value) -> Option<SessionConfigState> {
     let mut properties = Map::new();
     let mut values = Map::new();
@@ -75,23 +94,38 @@ pub(crate) fn session_config(result: &Value) -> Option<SessionConfigState> {
             MODE_KEY.to_owned(),
             property("Mode", None, &available, "id"),
         );
-        if let Some(current) = modes.get("currentModeId") {
+        if let Some(current) = modes.get("currentModeId").filter(|mode| mode.is_string()) {
             values.insert(MODE_KEY.to_owned(), current.clone());
         }
     }
     for option in options(result) {
-        let Some(id) = option.get("id").and_then(Value::as_str) else {
+        let Some(id) = option
+            .get("id")
+            .and_then(Value::as_str)
+            .filter(|id| !id.is_empty() && id.len() <= MAX_ID_BYTES)
+        else {
             continue;
         };
+        if properties.len() >= MAX_SETTINGS {
+            break;
+        }
         let title = option.get("name").and_then(Value::as_str).unwrap_or(id);
-        let description = option.get("description");
-        let schema = if option.get("type").and_then(Value::as_str) == Some("boolean") {
+        let description = option.get("description").and_then(Value::as_str);
+        let boolean = option.get("type").and_then(Value::as_str) == Some("boolean");
+        let schema = if boolean {
             json!({"type": "boolean", "title": title, "description": description, "sessionMutable": true})
         } else {
-            property(title, description, &choices(option), "value")
+            property(title, option.get("description"), &choices(option), "value")
         };
         properties.insert(id.to_owned(), schema);
-        if let Some(current) = option.get("currentValue") {
+        let current = option.get("currentValue").filter(|current| {
+            if boolean {
+                current.is_boolean()
+            } else {
+                current.is_string()
+            }
+        });
+        if let Some(current) = current {
             values.insert(id.to_owned(), current.clone());
         }
     }
@@ -103,6 +137,53 @@ pub(crate) fn session_config(result: &Value) -> Option<SessionConfigState> {
         "values": values,
     }))
     .ok()
+}
+
+/// The config of a session with no settings.
+pub(crate) fn empty() -> SessionConfigState {
+    SessionConfigState {
+        schema: ahp_types::state::SessionConfigSchema {
+            r#type: "object".into(),
+            properties: Default::default(),
+            required: None,
+        },
+        values: Default::default(),
+    }
+}
+
+/// Why `value` cannot be set for `key`, or `None` when the session offers it.
+pub(crate) fn refusal(config: &SessionConfigState, key: &str, value: &Value) -> Option<String> {
+    let Some(property) = config.schema.properties.get(key) else {
+        return Some(format!("unknown session config property {key:?}"));
+    };
+    if property.session_mutable != Some(true) {
+        return Some(format!(
+            "session config property {key:?} is not sessionMutable"
+        ));
+    }
+    let fits = match property.r#type.as_str() {
+        "boolean" => value.is_boolean(),
+        "string" => value.is_string(),
+        _ => true,
+    };
+    if !fits {
+        return Some(format!(
+            "session config property {key:?} takes a {}",
+            property.r#type
+        ));
+    }
+    // An agent that lists no choices, or more than the schema holds, decides
+    // for itself.
+    let listed = property
+        .r#enum
+        .as_ref()
+        .filter(|choices| !choices.is_empty() && choices.len() < MAX_CHOICES);
+    match listed {
+        Some(choices) if !choices.contains(value) => Some(format!(
+            "{value} is not one of the choices for session config property {key:?}"
+        )),
+        _ => None,
+    }
 }
 
 /// The values the ACP result reports, as [`session_config`] keys them.

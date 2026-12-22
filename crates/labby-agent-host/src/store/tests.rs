@@ -193,6 +193,7 @@ fn extras() -> SessionExtras {
             serde_json::json!({"mode": "append", "content": [{"type": "text", "text": "Keep evidence."}]}),
         ),
         instructions_delivered: true,
+        settings: serde_json::Map::from_iter([("mode".to_owned(), serde_json::json!("plan"))]),
     }
 }
 

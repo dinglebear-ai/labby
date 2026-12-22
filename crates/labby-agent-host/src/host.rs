@@ -57,6 +57,8 @@ enum Job {
     Detach,
     /// Write the session's title and working directories to the index.
     Persist,
+    /// Write the session's extras beside the index.
+    PersistExtras,
 }
 
 /// What a [`Mapper`] works with: the provider runtime, a handle that
@@ -96,13 +98,30 @@ pub trait Mapper<P>: Send + Sync + 'static {
     /// requests in flight is gone with it.
     fn session_detached(&self, _session: &SessionId) {}
 
-    /// The session's adapter (re)started and reported these config values,
-    /// which replace any kept from an earlier run.
+    /// The session's adapter (re)started with this session result, whose
+    /// config values replace any kept from an earlier run. Returns the result
+    /// with any setting the agent has changed since it answered.
     fn session_attached(
         &self,
         _session: &SessionId,
-        _config: &serde_json::Map<String, serde_json::Value>,
-    ) {
+        result: serde_json::Value,
+    ) -> serde_json::Value {
+        result
+    }
+
+    /// Set session config values on a just-started agent, one after another,
+    /// before anything else reaches it. Returns the ones that did not take,
+    /// each with why.
+    fn apply_config(
+        &self,
+        _context: MapContext<'_, P>,
+        config: &serde_json::Map<String, serde_json::Value>,
+    ) -> impl Future<Output = Vec<(String, String)>> + Send {
+        let refused = config
+            .keys()
+            .map(|key| (key.clone(), "the agent has no such setting".to_owned()))
+            .collect();
+        std::future::ready(refused)
     }
 }
 
