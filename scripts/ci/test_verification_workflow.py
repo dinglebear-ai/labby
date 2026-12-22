@@ -186,6 +186,21 @@ class VerificationWorkflowTests(unittest.TestCase):
         for step in shuttle["steps"]:
             self.assertNotIn("continue-on-error", step)
 
+    def test_formal_tool_jars_do_not_depend_on_the_test_working_directory(self):
+        # Cargo runs a test binary from its package directory, so a path
+        # relative to the repository root never resolves inside the adapters.
+        t3 = yaml.load((ROOT / ".github/workflows/verification-t3.yml").read_text(),
+                       Loader=yaml.BaseLoader)
+        env = t3["jobs"]["formal-tools"]["env"]
+        self.assertEqual(
+            env["LABBY_TLA_TOOLS_JAR"],
+            "${{ github.workspace }}/verification-tools/tla2tools-1.7.4.jar",
+        )
+        self.assertEqual(
+            env["LABBY_ALLOY_JAR"],
+            "${{ github.workspace }}/verification-tools/alloy-6.2.0.jar",
+        )
+
     def test_t3_authenticates_and_runs_exact_formal_tool_controls(self) -> None:
         t3 = yaml.load((ROOT / ".github/workflows/verification-t3.yml").read_text(),
                        Loader=yaml.BaseLoader)
