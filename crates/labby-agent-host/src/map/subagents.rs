@@ -361,8 +361,19 @@ impl AcpMapper {
 
     /// The agent reported what a subagent is doing.
     fn child_state(&self, dispatcher: &Dispatcher, session: &SessionId, id: &str, state: &Value) {
-        let chat = self.with(session, |live| {
-            live.children.get(id).map(|child| child.chat.clone())
+        // Read without the mapper's lock, which a starting session takes while
+        // it holds the host's.
+        let usage = field(state, "usage");
+        let ended = self.with(session, |live| {
+            let child = live.children.get_mut(id)?;
+            let mapper = child.lane.mapper();
+            let turn = mapper.active_turn_id()?.to_owned();
+            Some((child.chat.clone(), turn, mapper.is_counted()))
+        });
+        let used = ended.filter(|_| usage.is_object()).map(|ended| {
+            let (chat, turn, counted) = ended;
+            let usage = prompt_usage(dispatcher, Some(&chat), &turn, usage, counted);
+            (turn, usage)
         });
         let actions = self.with(session, |live| {
             let Some(child) = live.children.get_mut(id) else {
@@ -385,11 +396,10 @@ impl AcpMapper {
                     mapper.open_pending_user()
                 }
                 Some("idle") => {
-                    let usage = field(state, "usage");
                     let mut actions = Vec::new();
-                    if let Some(turn) = mapper.active_turn_id().filter(|_| usage.is_object()) {
-                        let counted = mapper.is_counted();
-                        let usage = prompt_usage(dispatcher, chat.as_deref(), turn, usage, counted);
+                    if let Some((turn, usage)) = used
+                        && mapper.active_turn_id() == Some(turn.as_str())
+                    {
                         actions.push(json!({"type": "chat/usage", "turnId": turn, "usage": usage}));
                     }
                     actions.extend(close_idle(mapper, state));

@@ -667,7 +667,14 @@ impl AcpMapper {
             return;
         }
         let state = text(params, "state");
-        self.with(session, |live| live.foreground = state == Some("running"));
+        self.with(session, |live| {
+            let working = state == Some("running");
+            if working && !live.foreground && live.cancelled.is_none() {
+                // New work, so not what a client stopped.
+                live.mapper().unsilence();
+            }
+            live.foreground = working;
+        });
         match state {
             Some("running") => {
                 // Work found by a resume shows below the history it follows.
@@ -1420,6 +1427,8 @@ impl AcpMapper {
             let replaced = std::mem::take(&mut live.replaced_cursors);
             if failed {
                 live.cursors = replaced;
+                // The session never opened, so its agent reports no end of it.
+                live.foreground = false;
             }
         });
         self.finish_children(dispatcher, session, failed);
