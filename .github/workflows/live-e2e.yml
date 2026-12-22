@@ -42,8 +42,12 @@ jobs:
           persist-credentials: false
       # Precompile the product and every shard target before qualification.
       # Restore Cargo artifacts through the same credentialless fallback used
-      # by CI so every PR does not pay for a cold Rust build here.
+      # by CI so every run does not pay for a cold Rust build here. The key is
+      # this job's own: the default one is written by jobs that build a small
+      # part of the graph, and an exact hit on it is never saved again.
       - uses: ./.github/actions/setup-rust-kache
+        with:
+          cache-key: labby-live-e2e
       - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320
         with:
           version: 9.15.9
@@ -127,7 +131,10 @@ jobs:
           CARGO_BUILD_JOBS: "2"
         run: |
           set -euo pipefail
-          cargo build -p labby --all-features --bin labby --bin labby-openapi-mcp --locked
+          # This also builds the labby and labby-openapi-mcp binaries the shards
+          # run. Do not build them separately first: without dev-dependencies
+          # features resolve differently, so everything from tokio up compiles
+          # a second time and the step runs out of its 20 minutes.
           cargo test -p labby --all-features --locked --no-run \
             --test action_matrix_completeness \
             --test live_http_routes --test live_cli_actions --test live_api_actions \

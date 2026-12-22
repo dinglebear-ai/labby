@@ -19,6 +19,10 @@ fn toml_candidates_for(lab_home: Option<PathBuf>, home: Option<PathBuf>) -> Vec<
 }
 
 fn lab_home_override() -> Result<Option<PathBuf>> {
+    #[cfg(test)]
+    if let Some(root) = crate::dispatch::helpers::test_lab_home() {
+        return Ok(Some(root));
+    }
     std::env::var_os("LABBY_HOME")
         .filter(|root| !root.is_empty())
         .map(crate::installation::InstallationPaths::from_root)

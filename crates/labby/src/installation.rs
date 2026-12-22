@@ -25,6 +25,10 @@ impl InstallationPaths {
     /// Resolve the one installation root from `LABBY_HOME`, otherwise
     /// `$HOME/.labby` (`USERPROFILE` is the Windows fallback).
     pub fn resolve() -> Result<Self, InstallationError> {
+        #[cfg(test)]
+        if let Some(root) = crate::dispatch::helpers::test_lab_home() {
+            return Self::from_root(root);
+        }
         Self::resolve_with(|name| std::env::var_os(name))
     }
 
