@@ -128,17 +128,110 @@ async fn gateway_starts_while_the_login_is_unreachable() {
     assert_eq!(state.inbound_provider.kind(), InboundProviderKind::Oidc);
     let error = state
         .inbound_provider
-        .authorize_url(&crate::google::AuthorizeUrlRequest {
-            state: "state".into(),
-            scope: "lab".into(),
-            code_challenge: "challenge".into(),
-            code_challenge_method: "S256".into(),
-            offline_access: false,
-            force_consent: false,
-        })
+        .authorize_url(&authorize_request())
         .await
         .unwrap_err();
     assert!(matches!(error, AuthError::Network(_)), "{error:?}");
+    // Anyone can ask to sign in, so the reason is for the log only.
+    assert_eq!(
+        error.to_string(),
+        "the sign-in service cannot be used right now; try again later"
+    );
+    let InboundProviderRuntime::Oidc(provider) = &*state.inbound_provider else {
+        panic!("another provider was selected");
+    };
+    assert_eq!(
+        provider.redirect_uri.as_str(),
+        "https://lab.example.test/auth/oidc/callback"
+    );
+}
+
+/// What was learned about the login an hour ago still works while it has an
+/// outage, and longer than that.
+#[tokio::test]
+async fn an_outage_of_the_login_does_not_forget_what_was_known_about_it() {
+    let (discovered, _server) = mock_public_login("nonce", json!({})).await;
+    let provider = OidcProvider::discovered(discovered);
+    provider.forget_discovery_age().await;
+    for _ in 0..2 {
+        provider.authorize_url(&authorize_request()).await.unwrap();
+    }
+}
+
+fn authorize_request() -> crate::google::AuthorizeUrlRequest {
+    crate::google::AuthorizeUrlRequest {
+        state: "state".into(),
+        scope: "lab".into(),
+        code_challenge: "challenge".into(),
+        code_challenge_method: "S256".into(),
+        offline_access: false,
+        force_consent: false,
+    }
+}
+
+#[tokio::test]
+async fn people_are_sent_to_the_login_with_pkce_a_nonce_and_no_more_than_needed() {
+    let login = Login::answering(json!({})).await;
+    let response = router(login.state.clone())
+        .oneshot(
+            Request::builder()
+                .uri("/auth/login?return_to=%2F")
+                .extension(axum::extract::ConnectInfo(std::net::SocketAddr::from((
+                    [127, 0, 0, 1],
+                    4000,
+                ))))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::FOUND);
+    let target = Url::parse(response.headers()[header::LOCATION].to_str().unwrap()).unwrap();
+    let query: std::collections::HashMap<_, _> = target.query_pairs().into_owned().collect();
+    assert_eq!(target.path(), "/authorize");
+    assert_eq!(query["response_type"], "code");
+    assert_eq!(query["client_id"], "client-id");
+    assert_eq!(
+        query["redirect_uri"],
+        "https://lab.example.com/auth/oidc/callback"
+    );
+    assert_eq!(query["scope"], "openid email profile");
+    assert_eq!(query["code_challenge_method"], "S256");
+    assert_eq!(query["code_challenge"].len(), 43);
+    assert_eq!(
+        query["nonce"],
+        crate::util::oauth_provider_nonce(&query["state"])
+    );
+}
+
+/// Logins often publish keys for other algorithms next to the one they sign
+/// with.
+#[tokio::test]
+async fn keys_of_other_kinds_do_not_get_in_the_way() {
+    use wiremock::matchers::path;
+    let login = Login::answering(json!({})).await;
+    let mut keys = crate::authelia::tests::test_jwks();
+    keys["keys"].as_array_mut().unwrap().extend([
+        json!({"kty": "EC", "crv": "P-256", "kid": "ec", "use": "sig", "x": "eA", "y": "eQ"}),
+        json!({"kty": "RSA", "kid": "encryption", "use": "enc", "n": "AQAB", "e": "AQAB"}),
+    ]);
+    login.server.reset().await;
+    let (_, tokens) = mock_public_login(&crate::util::oauth_provider_nonce(STATE), json!({})).await;
+    let token = reqwest::Client::new()
+        .post(format!("{}/token", tokens.uri()))
+        .send()
+        .await
+        .unwrap()
+        .json::<serde_json::Value>()
+        .await
+        .unwrap();
+    for (at, body) in [("/token", token), ("/jwks", keys)] {
+        wiremock::Mock::given(path(at))
+            .respond_with(wiremock::ResponseTemplate::new(200).set_body_json(body))
+            .mount(&login.server)
+            .await;
+    }
+    login.browser().await.unwrap();
 }
 
 struct Login {
@@ -568,7 +661,7 @@ async fn a_sign_in_ends_when_the_login_has_not_been_asked_for_too_long() {
 
 #[derive(Default)]
 struct Gate {
-    refuses: bool,
+    refuses: std::sync::Mutex<Option<AuthError>>,
     asked: std::sync::Mutex<Vec<(crate::PrincipalLink, String)>>,
 }
 
@@ -582,23 +675,28 @@ impl SignInGate for Gate {
             .lock()
             .unwrap()
             .push((identity.principal_link().clone(), email.to_owned()));
-        let refuses = self.refuses;
-        Box::pin(async move {
-            if refuses {
-                Err(AuthError::AuthFailed("the gate says no".into()))
-            } else {
-                Ok(())
-            }
-        })
+        let refusal = self.refuses.lock().unwrap().clone();
+        Box::pin(async move { refusal.map_or(Ok(()), Err) })
+    }
+}
+
+fn no() -> AuthError {
+    AuthError::AuthFailed("the gate says no".into())
+}
+
+fn cannot_tell() -> AuthError {
+    AuthError::Server("the gate cannot tell".into())
+}
+
+impl Gate {
+    fn answers(&self, refusal: Option<AuthError>) {
+        *self.refuses.lock().unwrap() = refusal;
     }
 }
 
 impl Login {
-    fn gated(&self, refuses: bool) -> Arc<Gate> {
-        let gate = Arc::new(Gate {
-            refuses,
-            ..Gate::default()
-        });
+    fn gated(&self) -> Arc<Gate> {
+        let gate = Arc::new(Gate::default());
         assert!(self.state.set_sign_in_gate(gate.clone()));
         gate
     }
@@ -607,7 +705,7 @@ impl Login {
 #[tokio::test]
 async fn the_gate_is_asked_about_both_kinds_of_sign_in() {
     let login = Login::answering(json!({})).await;
-    let gate = login.gated(false);
+    let gate = login.gated();
     assert!(login.oauth("lab").await.contains_key("code"));
     login.browser().await.unwrap();
     let teammate = (
@@ -623,7 +721,8 @@ async fn the_gate_is_asked_about_both_kinds_of_sign_in() {
 #[tokio::test]
 async fn a_sign_in_the_gate_refuses_leaves_nothing_behind() {
     let login = Login::answering(json!({})).await;
-    let gate = login.gated(true);
+    let gate = login.gated();
+    gate.answers(Some(no()));
     let redirect = login.oauth("lab").await;
     assert_eq!(redirect["error"], "access_denied");
     assert!(!redirect.contains_key("code"));
@@ -640,10 +739,66 @@ async fn a_sign_in_the_gate_refuses_leaves_nothing_behind() {
     );
 }
 
+/// "Not now" is not "no": a client gives up on the one and retries the other.
+#[tokio::test]
+async fn a_gate_that_cannot_tell_is_a_server_error_not_a_refusal() {
+    let login = Login::answering(json!({})).await;
+    login.gated().answers(Some(cannot_tell()));
+    assert_eq!(login.oauth("lab").await["error"], "server_error");
+    assert_eq!(
+        login.browser().await.unwrap_err(),
+        cannot_tell().status(),
+        "a browser hears the same"
+    );
+}
+
+/// Someone the operator suspended must not live on through renewals. The login
+/// itself knows nothing about it.
+#[tokio::test]
+async fn renewal_asks_the_gate_again() {
+    let login = Login::answering(json!({})).await;
+    let gate = login.gated();
+    let code = login.oauth("lab").await["code"].clone();
+    let first = login.redeem(&code).await.refresh_token.unwrap();
+
+    gate.answers(Some(cannot_tell()));
+    assert_ne!(login.refresh(&first).await.0, StatusCode::OK);
+    gate.answers(None);
+    let (status, body) = login.refresh(&first).await;
+    assert_eq!(status, StatusCode::OK, "an outage must not end a sign-in");
+    let second = serde_json::from_slice::<TokenResponse>(&body)
+        .unwrap()
+        .refresh_token
+        .unwrap();
+
+    gate.answers(Some(no()));
+    // The answer kept for a repeated request is no way around it either.
+    assert_ne!(login.refresh(&first).await.0, StatusCode::OK);
+    gate.answers(None);
+    assert_ne!(login.refresh(&second).await.0, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn a_refused_renewal_ends_the_sign_in() {
+    let login = Login::answering(json!({})).await;
+    let gate = login.gated();
+    let code = login.oauth("lab").await["code"].clone();
+    let token = login.redeem(&code).await.refresh_token.unwrap();
+    let cookie = login.browser().await.unwrap();
+    gate.answers(Some(no()));
+    assert_ne!(login.refresh(&token).await.0, StatusCode::OK);
+    gate.answers(None);
+    assert_ne!(login.refresh(&token).await.0, StatusCode::OK);
+    assert_eq!(
+        login.identity(header::COOKIE, &cookie).await.0,
+        StatusCode::UNAUTHORIZED
+    );
+}
+
 #[tokio::test]
 async fn the_gate_never_hears_about_people_the_policy_turned_away() {
     let login = Login::answering(json!({"email": "customer@mail.example"})).await;
-    let gate = login.gated(false);
+    let gate = login.gated();
     login.refuses().await;
     assert!(gate.asked.lock().unwrap().is_empty());
 }

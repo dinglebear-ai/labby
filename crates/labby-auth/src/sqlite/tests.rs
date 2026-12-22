@@ -3688,7 +3688,8 @@ async fn ending_all_sign_ins_keeps_who_was_known_and_frees_the_provider() {
         .upsert_verified_inbound_identity(google, "browser-person", "Ana@Corp.example", 200)
         .await
         .unwrap();
-    // Google client sign-ins are only recorded with their credential.
+    // Google client sign-ins are only recorded with their credential. Its date
+    // is that of its last renewal, which says nothing about the address.
     store
         .with_conn(|connection| {
             connection
@@ -3697,7 +3698,7 @@ async fn ending_all_sign_ins_keeps_who_was_known_and_frees_the_provider() {
                        (subject, email, client_id, granted_scopes_json, access_token, refresh_token,
                         generation, created_at, updated_at)
                      VALUES ('client-person', 'Ben@corp.example', 'c', '[]', 'a', 'r', 1, 300, 300),
-                            ('browser-person', 'old@corp.example', 'c', '[]', 'a', 'r', 1, 50, 50),
+                            ('browser-person', 'old@corp.example', 'c', '[]', 'a', 'r', 1, 50, 500),
                             ('no-address', NULL, 'c', '[]', 'a', 'r', 1, 300, 300);",
                 )
                 .map_err(sqlite_error)
@@ -3740,4 +3741,29 @@ async fn ending_all_sign_ins_keeps_who_was_known_and_frees_the_provider() {
     assert_eq!(switched.generation, 2);
     // Google's leftover credentials say nothing about the new login's people.
     assert!(store.known_inbound_identities().await.unwrap().is_empty());
+}
+
+/// The offline command reads who was here from a gateway that stopped long ago.
+#[tokio::test]
+async fn opening_a_stopped_gateways_database_keeps_what_expired() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("auth.db");
+    let google = "https://accounts.google.com";
+    let store = SqliteStore::open(path.clone()).await.unwrap();
+    store
+        .activate_inbound_provider("google", google, "google", 1)
+        .await
+        .unwrap();
+    store
+        .upsert_verified_inbound_identity(google, "ana", "ana@corp.example", 2)
+        .await
+        .unwrap();
+    drop(store);
+    let found = SqliteStore::open_as_found(path.clone(), None)
+        .await
+        .unwrap();
+    assert_eq!(found.known_inbound_identities().await.unwrap().len(), 1);
+    drop(found);
+    let started = SqliteStore::open(path).await.unwrap();
+    assert!(started.known_inbound_identities().await.unwrap().is_empty());
 }

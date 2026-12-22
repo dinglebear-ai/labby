@@ -1,6 +1,8 @@
 //! `labby auth identity move`: approve, with the gateway stopped, that people
 //! keep their accounts at the login the settings now select. Never an HTTP or
 //! MCP action.
+use std::collections::BTreeSet;
+
 use anyhow::Context as _;
 use labby_auth::config::{AuthConfig, AuthMode};
 use labby_auth::sqlite::SqliteStore;
@@ -55,33 +57,46 @@ async fn move_identities(
         auth.sqlite_path.is_file(),
         "nobody has signed in to this gateway yet, so there is nobody to move"
     );
+    let mut decided = BTreeSet::new();
+    let principals = options.named.iter().map(|(principal, _)| principal);
+    for principal in principals.chain(&options.skipped) {
+        anyhow::ensure!(
+            decided.insert(principal),
+            "`{principal}` is given more than once; name or skip each principal one time"
+        );
+    }
+    // As found: a cleanup would take the addresses of people who signed out.
     let sign_ins =
-        SqliteStore::open_with_key(auth.sqlite_path.clone(), auth.token_encryption_key.clone())
+        SqliteStore::open_as_found(auth.sqlite_path.clone(), auth.token_encryption_key.clone())
             .await?;
     let bound = sign_ins.inbound_provider_state().await?;
     let moving = bound.issuer != to_issuer;
-    let known = if moving {
-        sign_ins.known_inbound_identities().await?
+    let people = sign_ins
+        .known_inbound_identities()
+        .await?
+        .into_iter()
+        .map(|person| KnownPerson {
+            issuer: person.issuer,
+            subject: person.subject,
+            email: person.email,
+            verified_at: person.verified_at,
+        })
+        .collect();
+    let (known, arrived) = if moving {
+        (people, Vec::new())
     } else {
-        Vec::new()
+        (Vec::new(), people)
     };
     let request = MoveRequest {
         to_issuer: to_issuer.clone(),
-        known: known
-            .into_iter()
-            .map(|person| KnownPerson {
-                issuer: person.issuer,
-                subject: person.subject,
-                email: person.email,
-                verified_at: person.verified_at,
-            })
-            .collect(),
+        known,
+        arrived,
         named: options.named,
         skipped: options.skipped,
         complete: moving,
     };
-    // Approvals first: were this to stop here, running it again would find the
-    // same people. After the sign-ins are gone their addresses are too.
+    // Approvals first: were this to stop in between, the gateway would refuse
+    // to start with the new login and running this again would end the rest.
     let plan = if paths.access_db().exists() {
         AccessStore::open_existing_current(paths.access_db())
             .await?
@@ -97,11 +112,17 @@ async fn move_identities(
             "legacy-google" | "uninitialized"
         ) && bound.config_fingerprint != fingerprint;
     let applied = options.confirm && !plan.is_blocked();
-    let sign_ins_ended = if applied && ends_sign_ins {
-        sign_ins.end_all_sign_ins().await?
-    } else {
-        0
-    };
+    let mut sign_ins_ended = 0;
+    if applied && ends_sign_ins {
+        sign_ins_ended = sign_ins.end_all_sign_ins().await?;
+    } else if applied {
+        for subject in &plan.signed_out {
+            let (codes, tokens, sessions) = sign_ins
+                .revoke_inbound_identity(&to_issuer, subject)
+                .await?;
+            sign_ins_ended += codes + tokens + sessions;
+        }
+    }
     Ok(MoveReport {
         from_issuer: bound.issuer,
         to_issuer,
@@ -284,6 +305,104 @@ mod tests {
         assert!(report.applied && !report.ends_sign_ins);
         assert_eq!(report.plan.moves.len(), 1);
         assert!(report.plan.without_address.is_empty());
+    }
+
+    /// Someone who got a new account at the new login stays in it until they
+    /// sign in again, so the run that fixes that signs them out, and only them.
+    #[tokio::test]
+    async fn approving_someone_who_already_arrived_signs_only_them_out() {
+        let (_directory, paths, sign_ins) = installation().await;
+        let auth = auth(&paths);
+        sign_ins.end_all_sign_ins().await.unwrap();
+        sign_ins
+            .activate_inbound_provider_checked(
+                "oidc",
+                NEW,
+                &auth.inbound_provider_fingerprint().unwrap(),
+                None,
+                2,
+            )
+            .await
+            .unwrap();
+        for (subject, email) in [
+            ("owner-new", "owner@corp.example"),
+            ("ben", "ben@corp.example"),
+        ] {
+            sign_ins
+                .upsert_verified_inbound_identity(NEW, subject, email, 3)
+                .await
+                .unwrap();
+            sign_ins
+                .upsert_browser_session(labby_auth::types::BrowserSessionRow {
+                    session_id: format!("session-{subject}"),
+                    subject: subject.into(),
+                    email: Some(email.into()),
+                    csrf_token: format!("csrf-{subject}"),
+                    created_at: 3,
+                    expires_at: i64::MAX,
+                    project_binding: None,
+                })
+                .await
+                .unwrap();
+        }
+        let options = |confirm| MoveOptions {
+            confirm,
+            named: vec![("bootstrap-owner".into(), "owner@corp.example".into())],
+            ..MoveOptions::default()
+        };
+        let preview = move_identities(&paths, &auth, options(false))
+            .await
+            .unwrap();
+        assert_eq!((preview.applied, preview.sign_ins_ended), (false, 0));
+        let report = move_identities(&paths, &auth, options(true)).await.unwrap();
+        assert!(report.applied && !report.ends_sign_ins);
+        assert_eq!(report.sign_ins_ended, 1);
+        let left = sign_ins.known_inbound_identities().await.unwrap();
+        assert_eq!(left.len(), 1);
+        assert_eq!(left[0].subject, "ben");
+    }
+
+    /// The addresses of people who signed out long ago are the ones that matter
+    /// most here; only a starting gateway may clean them up.
+    #[tokio::test]
+    async fn people_whose_sign_in_expired_are_still_known() {
+        let (_directory, paths, sign_ins) = installation().await;
+        sign_ins
+            .upsert_verified_inbound_identity(OLD, "owner-subject", "owner@corp.example", 1)
+            .await
+            .unwrap();
+        for _ in 0..2 {
+            let preview = move_identities(&paths, &auth(&paths), MoveOptions::default())
+                .await
+                .unwrap();
+            assert_eq!(preview.plan.moves.len(), 1, "{preview:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn contradicting_options_are_refused() {
+        let (_directory, paths, _) = installation().await;
+        let person = |email: &str| ("bootstrap-owner".to_owned(), email.to_owned());
+        for (named, skipped) in [
+            (
+                vec![person("a@corp.example"), person("b@corp.example")],
+                vec![],
+            ),
+            (
+                vec![person("a@corp.example")],
+                vec!["bootstrap-owner".into()],
+            ),
+        ] {
+            let options = MoveOptions {
+                confirm: true,
+                named,
+                skipped,
+            };
+            let error = move_identities(&paths, &auth(&paths), options)
+                .await
+                .unwrap_err();
+            assert!(error.to_string().contains("bootstrap-owner"), "{error}");
+        }
     }
 
     #[tokio::test]

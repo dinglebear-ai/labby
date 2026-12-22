@@ -9,14 +9,15 @@ use labby_auth::config::InboundProviderKind;
 use labby_auth::error::AuthError;
 use labby_auth::state::{AuthState, SignInGate};
 
-use crate::access::AccessRuntime;
-use crate::access::identity_move::MoveOutcome;
+use crate::access::identity_move::{MoveOutcome, MoveRefusal};
+use crate::access::{AccessRuntime, AccessRuntimeError};
 
 struct IdentityMoveGate {
     access: Arc<AccessRuntime>,
-    /// Whether a store that cannot be read refuses the sign-in. Letting it
-    /// through could give a suspended person a fresh account. The older
-    /// providers have always let people in then, so they keep doing that.
+    /// Whether the store has the last word: suspended people are refused, and
+    /// so is everyone while it cannot be read, because a suspended person could
+    /// be among them. The older providers have always let people in then, so
+    /// they keep doing that.
     needs_store: bool,
 }
 
@@ -36,25 +37,47 @@ pub(super) fn install(auth: &AuthState, access: Arc<AccessRuntime>) {
 }
 
 impl IdentityMoveGate {
+    async fn refusal(
+        &self,
+        identity: VerifiedIdentity,
+        email: String,
+    ) -> Result<Option<MoveRefusal>, AccessRuntimeError> {
+        match self
+            .access
+            .use_identity_move(identity.clone(), email)
+            .await?
+        {
+            MoveOutcome::NotExpected | MoveOutcome::AlreadyLinked => {}
+            MoveOutcome::Linked => tracing::info!(
+                surface = "api",
+                service = "auth",
+                "a person used their approved move to this login"
+            ),
+            MoveOutcome::KeptOwnAccount => tracing::warn!(
+                surface = "api",
+                service = "auth",
+                "a person with an account of their own signed in with an address approved for another account; they keep their own"
+            ),
+            MoveOutcome::Refused(refusal) => return Ok(Some(refusal)),
+        }
+        if self.needs_store {
+            self.access.sign_in_refusal(identity).await
+        } else {
+            Ok(None)
+        }
+    }
+
     async fn check(&self, identity: VerifiedIdentity, email: String) -> Result<(), AuthError> {
-        match self.access.use_identity_move(identity, email).await {
-            Ok(MoveOutcome::NotExpected | MoveOutcome::AlreadyLinked) => Ok(()),
-            Ok(MoveOutcome::Linked) => {
-                tracing::info!(
-                    surface = "api",
-                    service = "auth",
-                    "a person used their approved move to this login"
-                );
-                Ok(())
-            }
-            Ok(MoveOutcome::Refused(refusal)) => Err(AuthError::AuthFailed(refusal.to_string())),
+        match self.refusal(identity, email).await {
+            Ok(None) => Ok(()),
+            Ok(Some(refusal)) => Err(AuthError::AuthFailed(refusal.to_string())),
             Err(error) => {
                 tracing::warn!(
                     surface = "api",
                     service = "auth",
                     refused = self.needs_store,
                     error = %error,
-                    "could not look up an approved identity move at sign-in"
+                    "could not look up a person's account at sign-in"
                 );
                 if self.needs_store {
                     return Err(AuthError::Server(
@@ -103,6 +126,7 @@ mod tests {
                     }],
                     named: Vec::new(),
                     skipped: Vec::new(),
+                    arrived: Vec::new(),
                     complete: true,
                 },
                 true,
@@ -159,6 +183,38 @@ mod tests {
             .admit(&arriving("x"), "x@corp.example")
             .await
             .unwrap();
+    }
+
+    /// At a login where a company address is enough to get in, only this keeps
+    /// out people who were suspended. The older providers have a list for that.
+    #[tokio::test]
+    async fn suspended_people_are_kept_out_of_a_login_anyone_can_use() {
+        let (directory, store, _) = fixture().await;
+        store
+            .provision_allowlisted(
+                arriving("ana"),
+                crate::access::AllowedUserRole::Member,
+                crate::access::AllowlistAdmission::ConfiguredAdminEmail,
+            )
+            .await
+            .unwrap();
+        store
+            .execute_test_statement(
+                "UPDATE team_memberships SET status='suspended' WHERE principal_id LIKE 'team-member-%'",
+            )
+            .await
+            .unwrap();
+        drop(store);
+        let path = directory.path().join("access.db");
+        for needs_store in [true, false] {
+            let gate = gate(AccessRuntime::initialize(path.clone()).await, needs_store);
+            let answer = gate.admit(&arriving("ana"), "ana@corp.example").await;
+            assert_eq!(
+                matches!(answer, Err(AuthError::AuthFailed(_))),
+                needs_store,
+                "{answer:?}"
+            );
+        }
     }
 
     /// The very first owner signs in before there is a store.

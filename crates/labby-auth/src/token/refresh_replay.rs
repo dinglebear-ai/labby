@@ -64,6 +64,12 @@ pub(super) async fn cached_refresh_response(
                         &email,
                         &replacement.scope,
                     )
+                    && crate::authorize::renewal_passes_sign_in_gate(
+                        state,
+                        &replacement.subject,
+                        &email,
+                    )
+                    .await?
             }
             None => false,
         },

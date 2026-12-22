@@ -26,24 +26,15 @@ const DISCOVERY_RETRY: Duration = Duration::from_secs(5);
 #[derive(Clone)]
 pub struct OidcProvider {
     config: OidcConfig,
-    redirect_uri: Url,
+    pub(crate) redirect_uri: Url,
     issuer: String,
     discovery: Arc<Mutex<Option<Discovery>>>,
 }
 
 struct Discovery {
-    at: Instant,
+    /// When to ask the login again.
+    until: Instant,
     result: Result<Arc<AutheliaProvider>, AuthError>,
-}
-
-impl Discovery {
-    fn is_current(&self) -> bool {
-        self.at.elapsed()
-            < match self.result {
-                Ok(_) => DISCOVERY_TTL,
-                Err(_) => DISCOVERY_RETRY,
-            }
-    }
 }
 
 impl std::fmt::Debug for OidcProvider {
@@ -82,10 +73,13 @@ impl OidcProvider {
     /// that answer.
     async fn login(&self) -> Result<Arc<AutheliaProvider>, AuthError> {
         let mut discovery = self.discovery.lock().await;
-        if let Some(known) = discovery.as_ref().filter(|known| known.is_current()) {
+        if let Some(known) = discovery
+            .as_ref()
+            .filter(|known| Instant::now() < known.until)
+        {
             return known.result.clone();
         }
-        let result = AutheliaProvider::discover_as(
+        let mut result = AutheliaProvider::discover_as(
             &PUBLIC_CLIENT,
             AutheliaConfig {
                 issuer_url: self.config.issuer_url.clone(),
@@ -102,21 +96,44 @@ impl OidcProvider {
             tracing::warn!(
                 issuer = %self.config.issuer_url.origin().ascii_serialization(),
                 %error,
-                "the sign-in service could not be reached or is not usable; new sign-ins fail until it is"
+                "the sign-in service could not be reached or is not usable; new sign-ins may fail until it is"
             );
         }
+        let ttl = match result {
+            Ok(_) => DISCOVERY_TTL,
+            Err(_) => DISCOVERY_RETRY,
+        };
+        // An outage changes nothing about the login. An answer that no longer
+        // qualifies does.
+        if let Err(AuthError::Network(_)) = result
+            && let Some(Discovery {
+                result: Ok(known), ..
+            }) = &*discovery
+        {
+            result = Ok(Arc::clone(known));
+        }
         *discovery = Some(Discovery {
-            at: Instant::now(),
+            until: Instant::now() + ttl,
             result: result.clone(),
         });
         result
+    }
+
+    /// `login` for people who are signing in. Anyone can ask, so why it failed
+    /// is only in the log.
+    async fn usable_login(&self) -> Result<Arc<AutheliaProvider>, AuthError> {
+        self.login().await.map_err(|_| {
+            AuthError::Network(
+                "the sign-in service cannot be used right now; try again later".into(),
+            )
+        })
     }
 
     pub(crate) async fn authorize_url(
         &self,
         request: &AuthorizeUrlRequest,
     ) -> Result<Url, AuthError> {
-        self.login().await?.authorize_url(request)
+        self.usable_login().await?.authorize_url(request)
     }
 
     pub(crate) async fn exchange_code(
@@ -125,10 +142,18 @@ impl OidcProvider {
         code_verifier: &str,
         expected_nonce: &str,
     ) -> Result<ProviderExchange, AuthError> {
-        self.login()
+        self.usable_login()
             .await?
             .exchange_code(code, code_verifier, expected_nonce)
             .await
+    }
+
+    /// As if the last discovery were too old to go by.
+    #[cfg(test)]
+    pub(crate) async fn forget_discovery_age(&self) {
+        if let Some(known) = self.discovery.lock().await.as_mut() {
+            known.until = Instant::now();
+        }
     }
 
     /// A provider whose discovery already answered, for tests.
@@ -142,7 +167,7 @@ impl OidcProvider {
             login.redirect_uri.clone(),
         );
         provider.discovery = Arc::new(Mutex::new(Some(Discovery {
-            at: Instant::now(),
+            until: Instant::now() + DISCOVERY_TTL,
             result: Ok(Arc::new(login)),
         })));
         provider

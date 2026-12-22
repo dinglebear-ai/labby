@@ -78,7 +78,7 @@ impl AuthError {
     }
 
     #[cfg(feature = "http-axum")]
-    const fn status(&self) -> StatusCode {
+    pub(crate) const fn status(&self) -> StatusCode {
         match self {
             Self::InvalidGrant(_) | Self::InvalidScope(_) => StatusCode::BAD_REQUEST,
             Self::OauthNeedsReauth(_) | Self::AuthFailed(_) | Self::InvalidAccessToken => {
