@@ -691,10 +691,11 @@ where
 }
 
 /// AHP `resolveSessionConfig`: what a new session can be configured with
-/// before it starts. Only the account is known then; the agent's own modes,
-/// models and options arrive in the session's config once it is ready, and a
-/// starting value for them goes in `createSession`'s `config` as is, so the
-/// client's other values come back unchanged.
+/// before it starts. The account is known then. The agent's own modes, models
+/// and options are those the owner's last session of that agent listed, if
+/// any: another folder, account or model can offer others, so a starting value
+/// for them goes in `createSession`'s `config` as is, and the client's values
+/// come back unchanged.
 async fn resolve_session_config<S, P, A, M>(
     inner: &Arc<Inner<S, P, A, M>>,
     conn: ConnId,
@@ -738,8 +739,10 @@ where
             )
         })?;
     let mut values = p.config.unwrap_or_default();
-    let mut properties = std::collections::HashMap::new();
+    let mut properties = inner.dispatcher.lock().offered_settings(&owner, provider);
     let key = crate::accounts::ACCOUNT_CONFIG_KEY;
+    // An agent's own option of that name never stands for the account.
+    properties.remove(key);
     if let Some(account) = account {
         let allowed = |value: &Value| {
             account

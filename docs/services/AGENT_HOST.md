@@ -211,7 +211,7 @@ One newer ACP piece is left out on purpose: ACP moved `session/rewind` to v2 on
 | --- | --- |
 | `config.account` | the Labby account the adapter runs under, fixed for the session |
 | `workingDirectories` | the agent's working folder (`file:` URIs on the host). With none, the session runs in its own private folder, `agent-host/workspaces/<session id in hex>/` under the installation root, the same on every start and removed when the session is disposed; a new session with that id discards a folder left behind. Clients get its path under `_meta.acp` (`{"method": "createSession", "workingDirectory", "note"}`). An id over 120 bytes needs a working directory |
-| any other `config` key | never applied: the host offers no session-config schema yet, so once the agent's session is ready each key reaches clients under `_meta.acp` as `{"method": "createSession", "configId", "error": "the agent has no such setting"}` |
+| any other `config` key | an agent setting (`mode`, `model`, an option's id), set before the session is ready. Each that did not take is under `_meta.refusedConfig` with why, and reaches clients under `_meta.acp` as `{"method": "createSession", "configId", "error"}` |
 | `_meta.acp.sessionId` | `session/load` (or `session/resume`) of that agent session instead of `session/new`, so a session started outside the host continues in it. One that a host session already runs is refused: as not found for another owner, and as a conflict naming that session for its own owner |
 | `_meta.acp.mcpServers` | ACP `McpServer` objects sent after the host's own; stdio always, HTTP and SSE only when the agent advertises them, otherwise the start fails naming the server |
 | `_meta.acp.systemPrompt` | ACP `systemPrompt` when the agent advertises `sessionCapabilities.systemPrompt`; otherwise an `append` prompt's text leads the first prompt the host sends in that session, resumed or not and across an idle stop, and the provider's `_labby/instructions_in_prompt` notice says so |
@@ -225,12 +225,15 @@ instructions is kept with them, so a restored session is not given them twice.
 Extras that cannot be read back reach clients under `_meta.acp`
 (`{"method": "restore", "error"}`), and the session starts without them.
 
-`resolveSessionConfig` answers before a session starts. Only the account is
-known then: `schema.properties.account` lists the owner's accounts for the
-provider, and `values.account` is the client's pick when it is one of them,
-else the default. The agent's own modes, models and options appear in the
-session's config once it is ready; starting values for them go in
-`createSession`'s `config` unchanged, so `resolveSessionConfig` echoes them.
+`resolveSessionConfig` answers before a session starts.
+`schema.properties.account` lists the owner's accounts for the provider, and
+`values.account` is the client's pick when it is one of them, else the default.
+An agent lists its modes, models and options only once a session runs, so the
+schema has those of the owner's most recently used session of that agent, and
+none when no session of theirs has started since Labby did. Another folder,
+account or model can offer others: starting values go in `createSession`'s
+`config` unchanged, `resolveSessionConfig` echoes them, and the new session's
+own config and `_meta.refusedConfig` say what took.
 
 ## Labby's MCP endpoint for agents
 

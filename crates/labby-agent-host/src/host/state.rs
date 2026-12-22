@@ -1832,6 +1832,24 @@ impl Core {
         }
     }
 
+    /// The settings the owner's most recently used session of `provider`
+    /// offers: the agent lists its modes, models and options only once a
+    /// session runs. Empty when the owner has none whose agent said so.
+    pub(super) fn offered_settings(
+        &self,
+        owner: &OwnerId,
+        provider: ProviderKind,
+    ) -> HashMap<String, ahp_types::state::SessionConfigPropertySchema> {
+        self.sessions
+            .values()
+            .filter(|entry| entry.owner == *owner && entry.provider == provider)
+            .filter_map(|entry| Some((entry.last_activity, entry.state.config.as_ref()?)))
+            .filter(|(_, config)| !config.schema.properties.is_empty())
+            .max_by_key(|(at, _)| *at)
+            .map(|(_, config)| config.schema.properties.clone())
+            .unwrap_or_default()
+    }
+
     /// The session's adapter ended: end its active turns with an error, since
     /// no agent is left to finish them.
     pub(super) fn exited(&mut self, uri: &str, reason: &str) {

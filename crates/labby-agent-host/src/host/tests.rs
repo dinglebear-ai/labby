@@ -1420,6 +1420,49 @@ async fn an_unconfigured_agent_name_is_refused_and_not_kept() {
 }
 
 #[tokio::test]
+async fn resolve_session_config_lists_what_the_owners_last_session_offers() {
+    let (host, _, _, _) = host(Limits::default());
+    let mut alice = Client::new(&host, "alice");
+    alice.initialize("c1").await;
+    let mut bob = Client::new(&host, "bob");
+    bob.initialize("c2").await;
+    let asked = |provider: &str| json!({"channel": "ahp-root://", "provider": provider, "config": {"mode": "gone"}});
+
+    let before = alice.call("resolveSessionConfig", asked("claude")).await;
+    assert!(
+        before["result"]["schema"]["properties"]["mode"].is_null(),
+        "{before}"
+    );
+
+    ready_session(&mut alice, "ahp-session:/modes1").await;
+    let after = alice.call("resolveSessionConfig", asked("claude")).await;
+    let result = &after["result"];
+    assert_eq!(
+        result["schema"]["properties"]["mode"]["enum"],
+        json!(["ask", "code"]),
+        "{after}"
+    );
+    assert_eq!(
+        result["schema"]["properties"]["account"]["enum"],
+        json!(["personal", "work"])
+    );
+    // The client's own value comes back as it was, and nothing is filled in.
+    assert_eq!(
+        result["values"],
+        json!({"mode": "gone", "account": "personal"})
+    );
+
+    // Neither another agent nor another owner is told of it.
+    let codex = alice.call("resolveSessionConfig", asked("codex")).await;
+    assert_eq!(codex["result"]["schema"]["properties"], json!({}));
+    let other = bob.call("resolveSessionConfig", asked("claude")).await;
+    assert!(
+        other["result"]["schema"]["properties"]["mode"].is_null(),
+        "{other}"
+    );
+}
+
+#[tokio::test]
 async fn resolve_session_config_offers_the_account_pick() {
     let (host, _, _, _) = host(Limits::default());
     let mut alice = Client::new(&host, "alice");
