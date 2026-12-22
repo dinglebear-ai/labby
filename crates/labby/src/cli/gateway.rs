@@ -738,6 +738,15 @@ mod tests {
     #[tokio::test]
     async fn gateway_cli_manager_wires_upstream_oauth_runtime() {
         let dir = tempfile::tempdir().expect("tempdir");
+        // The manager opens its stores under the installation root. Without
+        // this they land in the home of whoever runs the tests.
+        let home = dir
+            .path()
+            .canonicalize()
+            .expect("canonical home")
+            .join("labby-home");
+        std::fs::create_dir(&home).expect("create home");
+        let _home_guard = crate::dispatch::helpers::TestLabHomeGuard::set(home.clone());
         let config = LabConfig {
             upstream: vec![UpstreamConfig {
                 secret_env: Default::default(),
@@ -806,6 +815,10 @@ mod tests {
         assert!(
             manager.oauth_client_cache().is_some(),
             "gateway CLI manager must install an OAuth client cache for Code Mode and upstream calls"
+        );
+        assert!(
+            home.join("task-routes.db").exists(),
+            "the manager's stores must stay in the isolated home"
         );
     }
 }
