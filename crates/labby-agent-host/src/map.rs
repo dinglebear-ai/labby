@@ -45,7 +45,9 @@ use tokio::sync::oneshot;
 use tokio::time::Instant;
 
 use crate::host::{Dispatcher, MapContext, Mapper};
-use crate::provider::{HISTORY_LOADED_METHOD, HISTORY_STARTED_METHOD, REQUEST_SETTLED_METHOD};
+use crate::provider::{
+    AGENT_STATE_METHOD, HISTORY_LOADED_METHOD, HISTORY_STARTED_METHOD, MARK, REQUEST_SETTLED_METHOD,
+};
 use crate::{ProviderEvent, ProviderEventSink, ProviderRuntime, SessionId};
 
 use elicitation::{Folded, FormPlan};
@@ -68,7 +70,8 @@ pub const QUIET_METHOD: &str = "_labby/turn_quiet";
 const CONFIG_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// How long a turn the agent started by itself goes without output before it
-/// counts as over. ACP has no message that says so.
+/// counts as over. ACP v1 has no message that says so; v2 does, in
+/// [`AGENT_STATE_METHOD`].
 const QUIET_AFTER: Duration = Duration::from_secs(15);
 
 /// A permission request waiting for a client's confirmation.
@@ -77,6 +80,8 @@ struct Parked {
     turn_id: String,
     request_id: Value,
     options: Vec<Value>,
+    /// The call only stands for the question, so its answer ends it.
+    standalone: bool,
 }
 
 /// A form request waiting for a client's answers.
@@ -173,6 +178,8 @@ struct Live {
     root: Lane,
     /// The agent's id for the session, once an update of its own named it.
     agent_id: Option<String>,
+    /// An ACP v2 agent said that it is working, and will say when it stops.
+    foreground: bool,
     /// The subagents the agent announced.
     children: Children,
     /// The chat the session's turns run in.
@@ -235,7 +242,9 @@ impl Live {
         match child {
             None => {
                 let mapper = self.root.mapper();
-                mapper.active_turn_id().is_some() && mapper.active_prompt_id().is_none()
+                !self.foreground
+                    && mapper.active_turn_id().is_some()
+                    && mapper.active_prompt_id().is_none()
             }
             Some(id) => self.children.get_mut(id).is_some_and(|child| {
                 !child.is_working() && child.lane.mapper().active_turn_id().is_some()
@@ -537,7 +546,10 @@ impl AcpMapper {
             return;
         }
         let result = field(params, "result");
-        let error = text(params, "error");
+        // ACP v2 has the reason in an answer that is no error itself.
+        let failed = text(result, "stopReason") == Some("error");
+        let error = text(params, "error")
+            .or_else(|| text(field(result, "error"), "message").filter(|_| failed));
         let chat = self.chat_of(dispatcher, session);
         // A steered prompt's usage belongs to the turn now on screen.
         let visible = self
@@ -594,6 +606,55 @@ impl AcpMapper {
                 session,
                 json!({"method": "session/prompt", "result": rest}),
             );
+        }
+        if self.with(session, |live| live.foreground) {
+            // The agent has gone on by itself since.
+            self.open_for_request(dispatcher, session, None);
+        }
+    }
+
+    /// An ACP v2 agent said whether it is working. A prompt's answer ends the
+    /// turn it runs; a turn the agent started by itself opens and ends here.
+    fn agent_state(&self, dispatcher: &Dispatcher, session: &SessionId, params: &Value) {
+        if self.with(session, |live| live.child_of(params)).is_some() {
+            // A subagent's state comes in its own updates.
+            return;
+        }
+        let state = text(params, "state");
+        self.with(session, |live| live.foreground = state == Some("running"));
+        match state {
+            Some("running") => {
+                // Work found by a resume shows below the history it follows.
+                if self.with(session, |live| live.root.history.is_none()) {
+                    self.open_for_request(dispatcher, session, None);
+                }
+            }
+            Some("idle") => {
+                let chat = self.chat_of(dispatcher, session);
+                let usage = field(params, "usage");
+                let actions = self.with(session, |live| {
+                    if live.root.history.is_some()
+                        || live.cancelled.is_some()
+                        || live.mapper().active_prompt_id().is_some()
+                    {
+                        return Vec::new();
+                    }
+                    let mut actions = Vec::new();
+                    if let Some(turn) = live.mapper().active_turn_id()
+                        && usage.is_object()
+                    {
+                        let usage = prompt_usage(dispatcher, chat.as_deref(), turn, usage);
+                        actions.push(json!({"type": "chat/usage", "turnId": turn, "usage": usage}));
+                    }
+                    actions.extend(subagents::close_idle(live.mapper(), params));
+                    live.root.parked.clear();
+                    live.root.forms.clear();
+                    actions
+                });
+                self.publish(dispatcher, session, actions);
+            }
+            // It no longer knows, so the turn ends when it goes quiet.
+            _ => self.watch_quiet(session, None, self.quiet_after),
         }
     }
 
@@ -876,6 +937,7 @@ impl AcpMapper {
                 }
             }
         });
+        let shown = without_mark(params);
         // Extension metadata, or content with no typed home, still reaches
         // clients beside what the update mapped to.
         let extended = unmapped || update.get("_meta").is_some() || params.get("_meta").is_some();
@@ -887,14 +949,14 @@ impl AcpMapper {
                     pass_through(
                         dispatcher,
                         session,
-                        json!({"method": "session/update", "params": params}),
+                        json!({"method": "session/update", "params": shown}),
                     );
                 }
             }
             None => pass_through(
                 dispatcher,
                 session,
-                json!({"method": "session/update", "params": params}),
+                json!({"method": "session/update", "params": shown}),
             ),
         }
     }
@@ -1277,6 +1339,9 @@ impl AcpMapper {
             return;
         }
         self.load_turns(dispatcher, session, None, history.finish());
+        if self.with(session, |live| live.foreground) {
+            self.open_for_request(dispatcher, session, None);
+        }
     }
 
     /// Show replayed turns in a chat with none yet. One that has some was
@@ -1396,6 +1461,11 @@ impl AcpMapper {
             .as_array()
             .cloned()
             .unwrap_or_default();
+        let asked = turns::Asked {
+            title: text(params, "title"),
+            description: text(params, "description"),
+        };
+        let standalone = field(params, MARK)["standalone"] == true;
         let actions = self.with(session, |live| {
             let lane = live.lane(child)?;
             let tool_call_id = text(tool_call, "toolCallId")?.to_owned();
@@ -1407,9 +1477,10 @@ impl AcpMapper {
                     turn_id,
                     request_id: request_id.clone(),
                     options,
+                    standalone,
                 },
             );
-            Some(lane.mapper().confirmation_ready(tool_call, shown))
+            Some(lane.mapper().confirmation_ready(tool_call, shown, asked))
         });
         let Some(actions) = actions else {
             return false;
@@ -1489,6 +1560,47 @@ impl AcpMapper {
                 .collect::<Vec<_>>()
         });
         for (child, actions) in flushed {
+            self.publish_in(dispatcher, session, child.as_deref(), actions);
+        }
+    }
+
+    /// The agent withdrew a request while its work goes on, so what clients
+    /// were asked closes with it.
+    fn request_withdrawn(&self, dispatcher: &Dispatcher, session: &SessionId, id: &Value) {
+        let closed = self.with(session, |live| {
+            let children = live
+                .children
+                .iter_mut()
+                .map(|child| (Some(child.id.clone()), &mut child.lane));
+            std::iter::once((None, &mut live.root))
+                .chain(children)
+                .map(|(child, lane)| {
+                    let mut actions = Vec::new();
+                    let calls: Vec<(String, bool)> = lane
+                        .parked
+                        .iter()
+                        .filter(|(_, parked)| parked.request_id == *id)
+                        .map(|(call, parked)| (call.clone(), parked.standalone))
+                        .collect();
+                    for (call, standalone) in calls {
+                        if standalone {
+                            actions.extend(end_standalone(lane.mapper(), &call, false));
+                        } else {
+                            actions.extend(lane.mapper().withdrawn(&call));
+                        }
+                    }
+                    for form in lane.forms.values().filter(|form| form.request_id == *id) {
+                        actions.push(json!({
+                            "type": "chat/inputCompleted",
+                            "requestId": form.ahp_id,
+                            "response": "cancel",
+                        }));
+                    }
+                    (child, actions)
+                })
+                .collect::<Vec<_>>()
+        });
+        for (child, actions) in closed {
             self.publish_in(dispatcher, session, child.as_deref(), actions);
         }
     }
@@ -1588,10 +1700,13 @@ impl AcpMapper {
             {
                 return None;
             }
-            let flushed = lane.mapper().note_confirmed(tool_call_id);
-            lane.parked
-                .remove(tool_call_id)
-                .map(|parked| (parked, flushed))
+            let parked = lane.parked.remove(tool_call_id)?;
+            let mut flushed = Vec::new();
+            if parked.standalone {
+                flushed.extend(end_standalone(lane.mapper(), tool_call_id, approved));
+            }
+            flushed.extend(lane.mapper().note_confirmed(tool_call_id));
+            Some((parked, flushed))
         });
         let Some((parked, flushed)) = parked else {
             return;
@@ -1614,6 +1729,17 @@ impl AcpMapper {
             );
         }
     }
+}
+
+/// End the call that stood for a permission request with no tool call: no
+/// update of the agent's ever will.
+fn end_standalone(mapper: &mut ChatMapper, tool_call_id: &str, approved: bool) -> Vec<Value> {
+    let update = json!({
+        "sessionUpdate": "tool_call_update",
+        "toolCallId": tool_call_id,
+        "status": if approved { "completed" } else { "failed" },
+    });
+    mapper.map(&update, now_ms()).unwrap_or_default()
 }
 
 /// Why a setting the agent does not list is refused.
@@ -1770,6 +1896,17 @@ fn refresh_config_options(
             "config options refresh skipped"
         );
     }
+}
+
+/// An adapter message as clients get it, without the mapper's own [`MARK`].
+fn without_mark(params: &Value) -> Value {
+    let mut params = params.clone();
+    for holder in ["", "/update"] {
+        if let Some(fields) = params.pointer_mut(holder).and_then(Value::as_object_mut) {
+            fields.remove(MARK);
+        }
+    }
+    params
 }
 
 /// Send an adapter message to clients verbatim, as the session's
@@ -2016,6 +2153,14 @@ where
                 }
                 "session/update" => self.session_update(dispatcher, session, &params),
                 _ => {
+                    if method == AGENT_STATE_METHOD {
+                        self.agent_state(dispatcher, session, &params);
+                        self.sync_background(dispatcher, session);
+                        return;
+                    }
+                    if params.get("withdrawn").is_some() && method == REQUEST_SETTLED_METHOD {
+                        self.request_withdrawn(dispatcher, session, field(&params, "requestId"));
+                    }
                     if method == REQUEST_SETTLED_METHOD {
                         self.request_settled(dispatcher, session, field(&params, "requestId"));
                     }
@@ -2086,7 +2231,11 @@ where
                     pass_through(
                         dispatcher,
                         session,
-                        json!({"method": method, "params": params, "requestId": request_id}),
+                        json!({
+                            "method": method,
+                            "params": without_mark(&params),
+                            "requestId": request_id,
+                        }),
                     );
                 }
             }

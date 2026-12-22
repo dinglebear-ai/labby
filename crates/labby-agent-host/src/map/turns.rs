@@ -12,6 +12,8 @@ use std::collections::HashMap;
 
 use serde_json::{Map, Value, json};
 
+use crate::provider::MARK;
+
 /// Longest tool output kept in a result, in characters.
 const MAX_OUTPUT_CHARS: usize = 20_000;
 
@@ -53,6 +55,13 @@ pub(super) fn message_of(body: &str, kind: &str) -> Value {
     json!({"text": body, "origin": {"kind": kind}})
 }
 
+/// What an ACP v2 permission request says besides the call it is about.
+#[derive(Debug, Default, Clone, Copy)]
+pub(super) struct Asked<'a> {
+    pub(super) title: Option<&'a str>,
+    pub(super) description: Option<&'a str>,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum PartKind {
     Markdown,
@@ -76,6 +85,8 @@ impl PartKind {
 struct Part {
     id: String,
     kind: PartKind,
+    /// The ACP v2 message it shows, by id, and the text shown of it.
+    message: Option<(String, String)>,
 }
 
 #[derive(Debug, Default)]
@@ -109,6 +120,8 @@ struct TurnContext {
     calls: HashMap<String, Call>,
     /// Whitespace held back so a message of only whitespace opens no part.
     waiting: Option<String>,
+    /// The same for an ACP v2 message, by id.
+    blank: Option<(String, String)>,
     /// The turn the agent is still running when a steer split this one off.
     origin: Option<String>,
     /// Parts the turn already had when it was resumed, so new part ids do
@@ -130,6 +143,7 @@ impl TurnContext {
             parts: Vec::new(),
             calls: HashMap::new(),
             waiting: None,
+            blank: None,
             origin: None,
             offset: 0,
             prompted: false,
@@ -161,6 +175,8 @@ pub(super) struct ChatMapper {
     /// User text of a replayed turn not yet opened, so a message sent as
     /// several chunks stays one message.
     pending_user: Option<(String, i64)>,
+    /// The ACP v2 message it is, if it has an id.
+    pending_message: Option<String>,
     /// Who sent it, as an AHP message origin.
     pending_from: &'static str,
     /// The agent's session id of a subagent's conversation. Messages from
@@ -209,6 +225,7 @@ impl ChatMapper {
             unmapped: false,
             replay,
             pending_user: None,
+            pending_message: None,
             pending_from: "user",
             child: None,
             received: None,
@@ -456,6 +473,7 @@ impl ChatMapper {
         &mut self,
         tool_call: &Value,
         options: Vec<Value>,
+        asked: Asked<'_>,
     ) -> Vec<Value> {
         let Some(tool_call_id) = text(tool_call, "toolCallId") else {
             return Vec::new();
@@ -479,13 +497,17 @@ impl ChatMapper {
         call.asked = true;
         // A fresh confirmation waits on its own answer.
         call.readied = false;
+        let invocation = match asked.description.filter(|more| !more.trim().is_empty()) {
+            Some(more) => format!("{}\n\n{more}", call.display_name),
+            None => call.display_name.clone(),
+        };
         let mut ready = json!({
             "type": "chat/toolCallReady",
             "turnId": turn_id,
             "toolCallId": tool_call_id,
-            "invocationMessage": call.display_name,
+            "invocationMessage": invocation,
         });
-        if let Some(title) = text(tool_call, "title") {
+        if let Some(title) = asked.title.or_else(|| text(tool_call, "title")) {
             ready["confirmationTitle"] = json!(title);
         }
         if let Some(input) = &call.input {
@@ -497,6 +519,21 @@ impl ChatMapper {
         }
         extend(&mut ready, call_meta(call));
         actions.push(ready);
+        actions
+    }
+
+    /// The agent withdrew its question about a call, so it goes on without a
+    /// client's answer.
+    pub(super) fn withdrawn(&mut self, tool_call_id: &str) -> Vec<Value> {
+        let mut actions = Vec::new();
+        if let Some(turn) = self.turn.as_mut()
+            && let Some(call) = turn.calls.get_mut(tool_call_id)
+            && !call.finished
+        {
+            call.asked = false;
+            actions.push(tool_ready(&turn.id, call));
+        }
+        actions.extend(self.flush_steer(now_ms()));
         actions
     }
 
@@ -620,22 +657,36 @@ impl ChatMapper {
             // Live, the adapter echoes the prompt a client already sent.
             return None;
         }
+        let mark = field(update, MARK);
+        let message = text(mark, "message");
+        let mut actions = Vec::new();
+        // An ACP v2 message is whole by its id, so the next one opens a turn
+        // of its own even with no answer between them.
+        if message.is_some() && message != self.pending_message.as_deref() {
+            actions = self.open_pending_user();
+            self.pending_message = message.map(str::to_owned);
+        }
         let Some(body) = text(field(update, "content"), "text") else {
             // An attachment passes through, but still marks where the user
             // spoke, so the answer after it opens a turn of its own.
             if self.pending_user.is_none() {
                 self.pending_user = Some((String::new(), at));
             }
-            return None;
+            if actions.is_empty() {
+                return None;
+            }
+            self.unmapped = true;
+            return Some(actions);
         };
         match &mut self.pending_user {
+            Some((held, _)) if mark["replace"] == true => body.clone_into(held),
             Some((held, _)) => held.push_str(body),
             None => {
                 self.pending_user = Some((body.to_owned(), at));
                 self.pending_from = "user";
             }
         }
-        Some(Vec::new())
+        Some(actions)
     }
 
     /// A message between sessions, whole or as one more chunk. One the
@@ -688,6 +739,11 @@ impl ChatMapper {
             return None;
         }
         let written = text(content, "text")?;
+        let mark = field(update, MARK);
+        if let Some(message) = text(mark, "message") {
+            let whole = mark["replace"] == true;
+            return self.message_text(kind, message, written, whole, at);
+        }
         let mut actions = Vec::new();
         self.ensure_turn(&mut actions, at);
         let turn = self.turn.as_mut()?;
@@ -709,15 +765,70 @@ impl ChatMapper {
                 "turnId": turn.id,
                 "part": {"kind": kind.wire(), "id": id, "content": ""},
             }));
-            turn.parts.push(Part { id, kind });
+            turn.parts.push(Part {
+                id,
+                kind,
+                message: None,
+            });
         }
         let part_id = turn.parts.last().map(|part| part.id.clone())?;
+        actions.push(text_delta(&turn.id, &part_id, kind, &body));
+        Some(actions)
+    }
+
+    /// Text of an ACP v2 message, which goes on in the part that shows the
+    /// message wherever that is in the turn. AHP can only add to a part, so
+    /// `whole` text adds what is new in it, or shows again when it differs.
+    fn message_text(
+        &mut self,
+        kind: PartKind,
+        message: &str,
+        written: &str,
+        whole: bool,
+        at: i64,
+    ) -> Option<Vec<Value>> {
+        let mut actions = Vec::new();
+        self.ensure_turn(&mut actions, at);
+        let turn = self.turn.as_mut()?;
+        let shown = turn.parts.iter_mut().rev().find(|part| {
+            part.kind == kind && part.message.as_ref().is_some_and(|(id, _)| id == message)
+        });
+        if let Some((id, (_, shown))) =
+            shown.and_then(|part| Some((part.id.clone(), part.message.as_mut()?)))
+        {
+            let more = if !whole {
+                Some(written)
+            } else if written.trim() == shown.trim() {
+                Some("")
+            } else {
+                written.strip_prefix(shown.as_str())
+            };
+            if let Some(more) = more {
+                if !more.is_empty() {
+                    shown.push_str(more);
+                    actions.push(text_delta(&turn.id, &id, kind, more));
+                }
+                return Some(actions);
+            }
+        }
+        let held = turn.blank.take().filter(|(id, _)| !whole && id == message);
+        let body = held.map_or_else(|| written.to_owned(), |(_, held)| held + written);
+        if body.trim().is_empty() {
+            turn.blank = Some((message.to_owned(), body));
+            return Some(actions);
+        }
+        let id = format!("{}:{}", turn.id, turn.offset + turn.parts.len());
         actions.push(json!({
-            "type": if kind == PartKind::Markdown { "chat/delta" } else { "chat/reasoning" },
+            "type": "chat/responsePart",
             "turnId": turn.id,
-            "partId": part_id,
-            "content": body,
+            "part": {"kind": kind.wire(), "id": id, "content": ""},
         }));
+        actions.push(text_delta(&turn.id, &id, kind, &body));
+        turn.parts.push(Part {
+            id,
+            kind,
+            message: Some((message.to_owned(), body)),
+        });
         Some(actions)
     }
 
@@ -903,6 +1014,7 @@ impl ChatMapper {
         turn.parts.push(Part {
             id,
             kind: PartKind::SystemNotification,
+            message: None,
         });
         Some(vec![json!({
             "type": "chat/responsePart",
@@ -991,6 +1103,15 @@ pub(super) fn usage_action(turn_id: &str, update: &Value) -> Value {
     json!({"type": "chat/usage", "turnId": turn_id, "usage": {"_meta": meta}})
 }
 
+fn text_delta(turn_id: &str, part_id: &str, kind: PartKind, content: &str) -> Value {
+    json!({
+        "type": if kind == PartKind::Markdown { "chat/delta" } else { "chat/reasoning" },
+        "turnId": turn_id,
+        "partId": part_id,
+        "content": content,
+    })
+}
+
 fn plan_id(turn_id: &str) -> String {
     format!("{turn_id}:plan")
 }
@@ -1031,6 +1152,7 @@ fn call_of<'a>(turn: &'a mut TurnContext, update: &Value) -> &'a mut Call {
     turn.parts.push(Part {
         id: id.clone(),
         kind: PartKind::ToolCall,
+        message: None,
     });
     let call = turn_call(turn, &id);
     call.id.clone_from(&id);
