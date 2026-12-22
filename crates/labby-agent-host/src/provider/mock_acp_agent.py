@@ -10,7 +10,10 @@ says:
   each {"method", "params"}; their ids are strings, so the host must echo a
   non-integer id;
 - "prompt_notifications": notifications sent during session/prompt;
-- "hold_turn": when true, the turn ends only on session/cancel.
+- "hold_turn": when true, the turn ends only on session/cancel;
+- "session": more members of the session/new result, such as "modes" and
+  "configOptions"; the agent keeps those options, and each
+  session/set_config_option changes one and answers with all of them.
 
 Every answer the host sends to an agent request is recorded too. Standard
 library only.
@@ -22,6 +25,7 @@ import sys
 
 profile = json.loads(os.environ.get("MOCK_ACP_PROFILE", "{}"))
 transcript = open(os.environ["MOCK_ACP_TRANSCRIPT"], "a", encoding="utf-8")
+session = profile.get("session", {})
 sessions = 0
 
 
@@ -86,9 +90,14 @@ def handle(message):
         ok(request_id, profile.get("initialize", {"protocolVersion": 1, "agentCapabilities": {}}))
     elif method == "session/new":
         sessions += 1
-        ok(request_id, {"sessionId": f"s-{sessions}"})
+        ok(request_id, {**session, "sessionId": f"s-{sessions}"})
     elif method in ("session/load", "session/resume", "session/close", "session/set_mode"):
         ok(request_id, {})
+    elif method == "session/set_config_option" and "configOptions" in session:
+        for option in session["configOptions"]:
+            if option["id"] == params.get("configId"):
+                option["currentValue"] = params.get("value")
+        ok(request_id, {"configOptions": session["configOptions"]})
     elif method == "session/list":
         ok(request_id, {"sessions": []})
     elif method == "session/prompt":

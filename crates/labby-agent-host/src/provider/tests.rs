@@ -178,6 +178,7 @@ fn a_system_prompt_goes_to_the_agent_or_into_the_first_prompt() {
 #[test]
 fn initialize_advertises_questions_notices_and_acp_v1() {
     let request = initialize_params().unwrap();
+    assert!(request["clientCapabilities"]["session"]["promptSuggestions"].is_object());
     assert!(request["clientCapabilities"]["session"]["notices"].is_object());
     assert!(request["clientCapabilities"]["session"]["configOptions"]["boolean"].is_object());
     assert!(request["clientCapabilities"]["session"]["compaction"].is_object());
@@ -248,7 +249,7 @@ while IFS= read -r line; do
   id=$(id_of "$line"); method=$(method_of "$line")
   case "$method" in
     initialize)
-      ok "$id" "{\"protocolVersion\":1,\"agentCapabilities\":{\"loadSession\":true,\"mcpCapabilities\":{\"http\":true},\"sessionCapabilities\":{\"close\":{},\"list\":{}}},\"_meta\":{\"pid\":$$,\"codexHome\":\"${CODEX_HOME:-}\",\"cwd\":\"$PWD\"}}" ;;
+      ok "$id" "{\"protocolVersion\":1,\"agentCapabilities\":{\"loadSession\":true,\"mcpCapabilities\":{\"http\":true},\"sessionCapabilities\":{\"close\":{},\"list\":{}${LABBY_FAKE_ARCHIVE:+,\"archive\":{\}}}},\"_meta\":{\"pid\":$$,\"codexHome\":\"${CODEX_HOME:-}\",\"cwd\":\"$PWD\"}}" ;;
     session/new)
       n=$((n+1))
       ok "$id" "{\"sessionId\":\"s-$n\"}"
@@ -270,11 +271,26 @@ while IFS= read -r line; do
           break
         fi
       done ;;
+    session/archive|session/unarchive)
+      if [ -z "${LABBY_FAKE_ARCHIVE:-}" ]; then echo "unasked $method" >&2; exit 4; fi
+      sid=$(sid_of "$line"); echo "$method $sid" >> "$LABBY_FAKE_ARCHIVE"
+      if [ "$sid" = "s-refuse" ]; then printf '{"jsonrpc":"2.0","id":%s,"error":{"code":-32002,"message":"no such session"}}\n' "$id"; else ok "$id" '{}'; fi ;;
     session/close|session/set_mode) ok "$id" '{}' ;;
-    session/cancel) ;;
+    session/cancel)
+      printf '{"jsonrpc":"2.0","method":"_test/cancelled","params":{"sessionId":"%s"}}\n' "$(sid_of "$line")" ;;
     session/list)
       case "$line" in *'"slow"'*) sleep 5 ;; esac
       ok "$id" '{"sessions":[]}' ;;
+    test/subagent)
+      sid=$(sid_of "$line")
+      printf '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"%s","update":{"sessionUpdate":"subagent_update","sessionId":"%s-sub"}}}\n' "$sid" "$sid"
+      printf '{"jsonrpc":"2.0","id":911,"method":"session/request_permission","params":{"sessionId":"%s-sub","options":[]}}\n' "$sid"
+      printf '{"jsonrpc":"2.0","id":912,"method":"session/request_permission","params":{"sessionId":"%s","options":[]}}\n' "$sid"
+      ok "$id" '{}' ;;
+    test/subagent_idle)
+      sid=$(sid_of "$line")
+      printf '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"%s","update":{"sessionUpdate":"subagent_update","sessionId":"%s-sub","state":{"state":"idle"}}}}\n' "$sid" "$sid"
+      ok "$id" '{}' ;;
     test/noise)
       echo 'plain text with password=hunter22'
       printf '{"jsonrpc":"2.0","method":"_vendor/thing","params":{"x":1}}\n'
@@ -1191,4 +1207,158 @@ async fn a_cancelled_listing_still_stops_its_adapter() {
         !alive,
         "the listing's adapter group ({pid}) is still running"
     );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_closed_session_is_archived_and_a_resume_takes_it_out_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let log = dir.path().join("archive.log");
+    let env = BTreeMap::from([(
+        "LABBY_FAKE_ARCHIVE".to_owned(),
+        log.to_string_lossy().into_owned(),
+    )]);
+    let h = harness_with_env(env);
+    let rt = &h.runtime;
+    let account = launch("x", &[]);
+    let set =
+        |id: &'static str, archived| rt.set_archived(ProviderKind::Codex, &account, id, archived);
+    assert!(set("s-7", true).await.unwrap());
+    assert!(
+        lock(&rt.processes).is_empty(),
+        "a process only for the archive stops too"
+    );
+    assert!(set("s-refuse", true).await.is_err());
+    assert!(set("s-8", false).await.unwrap());
+    let mut resumed = start_request("h1", ProviderKind::Codex, launch("x", &[]));
+    resumed.resume = Some("s-7".into());
+    rt.start(resumed).await.unwrap();
+    // A session of its own is in no archive.
+    rt.start(start_request("h2", ProviderKind::Codex, launch("x", &[])))
+        .await
+        .unwrap();
+    assert_eq!(
+        std::fs::read_to_string(&log).unwrap(),
+        "session/archive s-7\nsession/archive s-refuse\nsession/unarchive s-8\nsession/unarchive s-7\n"
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn an_agent_with_no_archive_is_asked_only_once() {
+    let h = harness();
+    let rt = &h.runtime;
+    let account = launch("x", &[]);
+    let archived = rt
+        .set_archived(ProviderKind::Codex, &account, "s-7", true)
+        .await;
+    assert!(!archived.unwrap());
+    // Known now: a stopped runtime can still answer, since nothing starts.
+    rt.shutdown().await;
+    let archived = rt
+        .set_archived(ProviderKind::Codex, &account, "s-7", true)
+        .await;
+    assert!(!archived.unwrap());
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_subagents_messages_reach_its_owners_session_and_its_questions_are_its_own() {
+    let mut h = harness();
+    h.runtime
+        .start(start_request("h1", ProviderKind::Codex, launch("x1", &[])))
+        .await
+        .unwrap();
+    let session = SessionId::new("h1");
+    h.runtime
+        .request(&session, "test/subagent", json!({}))
+        .await
+        .unwrap();
+    let asked = wait_for(&mut h.events, |event| {
+        matches!(event, ProviderEvent::Request { .. })
+    })
+    .await;
+    let ProviderEvent::Request {
+        session_id, params, ..
+    } = asked
+    else {
+        unreachable!()
+    };
+    assert_eq!(session_id, session);
+    assert_eq!(params["sessionId"], "s-1-sub");
+
+    // Stopping the session's own turn leaves what the subagent asked open.
+    h.runtime
+        .notify(&session, "session/cancel", json!({}))
+        .await
+        .unwrap();
+    let settled = wait_for(&mut h.events, |event| {
+        is_notification(event, REQUEST_SETTLED_METHOD)
+    })
+    .await;
+    assert!(
+        matches!(&settled, ProviderEvent::Notification { params, .. } if params["requestId"] == 912)
+    );
+    let process = Arc::clone(&lock(&h.runtime.sessions)[&session].process);
+    assert_eq!(process.open_requests(&session).len(), 1);
+
+    // An id of the session's own subagent goes out as given; any other does not.
+    for (named, sent) in [("s-1-sub", "s-1-sub"), ("s-9", "s-1")] {
+        // Without a settled request in between: the subagent's stays open
+        // only until it is stopped itself.
+        h.runtime
+            .notify(&session, "session/cancel", json!({"sessionId": named}))
+            .await
+            .unwrap();
+        let seen = wait_for(&mut h.events, |event| {
+            matches!(event, ProviderEvent::Notification { method, params, .. }
+                if method == "_test/cancelled" && params["sessionId"] == sent)
+        })
+        .await;
+        assert!(is_notification(&seen, "_test/cancelled"));
+    }
+    assert!(process.open_requests(&session).is_empty());
+
+    // One it asked before it stopped by itself is answered as cancelled.
+    h.runtime
+        .request(&session, "test/subagent", json!({}))
+        .await
+        .unwrap();
+    h.runtime
+        .request(&session, "test/subagent_idle", json!({}))
+        .await
+        .unwrap();
+    let left = process.open_requests(&session);
+    assert_eq!(left.len(), 1);
+    assert_eq!(left[0].id, 912);
+
+    drop(process);
+    h.runtime.close(&session).await.unwrap();
+    // The subagent's route went with it, or the process would live on.
+    assert!(lock(&h.runtime.processes).is_empty());
+    h.runtime.shutdown().await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_session_with_subagents_hears_of_its_agents_exit_once() {
+    let mut h = harness();
+    h.runtime
+        .start(start_request("h1", ProviderKind::Codex, launch("x1", &[])))
+        .await
+        .unwrap();
+    let session = SessionId::new("h1");
+    h.runtime
+        .request(&session, "test/subagent", json!({}))
+        .await
+        .unwrap();
+    drop(h.runtime.request(&session, "test/die", json!({})).await);
+    let is_exit = |event: &ProviderEvent| matches!(event, ProviderEvent::Exited { .. });
+    wait_for(&mut h.events, is_exit).await;
+    while let Ok(Some(event)) =
+        tokio::time::timeout(Duration::from_millis(200), h.events.recv()).await
+    {
+        assert!(!is_exit(&event));
+    }
+    h.runtime.shutdown().await;
 }

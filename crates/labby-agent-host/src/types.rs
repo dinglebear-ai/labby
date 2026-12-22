@@ -284,13 +284,18 @@ pub struct SessionExtras {
     /// Session settings that differ from what the agent started with, as it
     /// last confirmed them. A restarted agent is set back to them.
     pub settings: serde_json::Map<String, Value>,
+    /// A client archived the session.
+    pub archived: bool,
 }
 
 impl SessionExtras {
     /// Whether there is anything a restart must keep.
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.mcp_servers.is_empty() && self.system_prompt.is_none() && self.settings.is_empty()
+        self.mcp_servers.is_empty()
+            && self.system_prompt.is_none()
+            && self.settings.is_empty()
+            && !self.archived
     }
 }
 
@@ -302,6 +307,7 @@ impl fmt::Debug for SessionExtras {
             .field("system_prompt", &self.system_prompt.is_some())
             .field("instructions_delivered", &self.instructions_delivered)
             .field("settings", &self.settings.len())
+            .field("archived", &self.archived)
             .finish()
     }
 }
@@ -392,6 +398,19 @@ pub trait ProviderRuntime: Send + Sync {
     /// The session was disposed, not only closed while idle: forget anything
     /// kept for its next start.
     fn forget(&self, _session_id: &SessionId) {}
+
+    /// Archive or unarchive a closed session with its agent, by the agent's
+    /// own session id. `false` when the agent keeps no archive. Starting the
+    /// session again takes it out of the agent's archive.
+    fn set_archived(
+        &self,
+        _provider: ProviderKind,
+        _account: &AccountLaunch,
+        _provider_session_id: &str,
+        _archived: bool,
+    ) -> impl Future<Output = Result<bool>> + Send {
+        std::future::ready(Ok(false))
+    }
 }
 
 impl<T: ProviderRuntime + ?Sized> ProviderRuntime for std::sync::Arc<T> {
@@ -432,6 +451,16 @@ impl<T: ProviderRuntime + ?Sized> ProviderRuntime for std::sync::Arc<T> {
 
     fn forget(&self, session_id: &SessionId) {
         (**self).forget(session_id);
+    }
+
+    fn set_archived(
+        &self,
+        provider: ProviderKind,
+        account: &AccountLaunch,
+        provider_session_id: &str,
+        archived: bool,
+    ) -> impl Future<Output = Result<bool>> + Send {
+        (**self).set_archived(provider, account, provider_session_id, archived)
     }
 }
 
@@ -541,6 +570,16 @@ mod tests {
         let id = SessionId::new("abc");
         assert_eq!(serde_json::to_value(&id).unwrap(), "abc");
         assert_ne!(SessionId::generate(), SessionId::generate());
+    }
+
+    #[test]
+    fn an_archived_flag_alone_is_worth_keeping() {
+        let archived = SessionExtras {
+            archived: true,
+            ..SessionExtras::default()
+        };
+        assert!(!archived.is_empty());
+        assert!(SessionExtras::default().is_empty());
     }
 
     #[test]

@@ -27,7 +27,9 @@
 
 pub(crate) mod config;
 mod elicitation;
+pub(crate) mod offers;
 mod prompt;
+mod subagents;
 mod turns;
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
@@ -36,6 +38,7 @@ use std::time::Duration;
 
 use ahp::reducers::apply_action_to_chat;
 use ahp_types::actions::StateAction;
+use ahp_types::commands::CompletionItem;
 use ahp_types::state::{ChatState, PendingMessageKind, ResponsePart};
 use serde_json::{Map, Value, json};
 use tokio::sync::oneshot;
@@ -46,6 +49,7 @@ use crate::provider::{HISTORY_LOADED_METHOD, HISTORY_STARTED_METHOD, REQUEST_SET
 use crate::{ProviderEvent, ProviderEventSink, ProviderRuntime, SessionId};
 
 use elicitation::{Folded, FormPlan};
+use subagents::Children;
 use turns::{ChatMapper, field, now_ms, text};
 
 /// The answer to a prompt the mapper sent, which it delivers to itself
@@ -55,10 +59,17 @@ pub const PROMPT_RESULT_METHOD: &str = "_labby/prompt_result";
 pub const STEER_RESULT_METHOD: &str = "_labby/steer_result";
 /// The answer to a settings change the mapper sent, delivered the same way.
 pub const CONFIG_RESULT_METHOD: &str = "_labby/config_result";
+/// Time to check whether a turn the agent started by itself has gone quiet,
+/// delivered the same way.
+pub const QUIET_METHOD: &str = "_labby/turn_quiet";
 
 /// How long an agent may take to answer a settings change before the change
 /// counts as refused.
 const CONFIG_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// How long a turn the agent started by itself goes without output before it
+/// counts as over. ACP has no message that says so.
+const QUIET_AFTER: Duration = Duration::from_secs(15);
 
 /// A permission request waiting for a client's confirmation.
 #[derive(Debug)]
@@ -105,9 +116,65 @@ struct History {
     chat: ChatState,
 }
 
+impl History {
+    fn new(mapper: ChatMapper) -> Self {
+        Self {
+            mapper,
+            chat: scratch_chat(),
+        }
+    }
+
+    fn apply(&mut self, actions: Vec<Value>) {
+        for raw in actions {
+            if let Ok(action) = serde_json::from_value::<StateAction>(raw) {
+                drop(apply_action_to_chat(&mut self.chat, &action));
+            }
+        }
+    }
+
+    /// The replayed turns, with the last one closed.
+    fn finish(mut self) -> Vec<ahp_types::state::Turn> {
+        let closed = self.mapper.close_active("end_turn", now_ms(), None);
+        self.apply(closed);
+        self.chat.turns
+    }
+}
+
+/// One conversation of a session: the session's own, or a subagent's.
+#[derive(Default)]
+struct Lane {
+    mapper: Option<ChatMapper>,
+    /// By tool call id.
+    parked: HashMap<String, Parked>,
+    /// By elicitation id.
+    forms: HashMap<String, Form>,
+    history: Option<History>,
+    /// When the agent last sent something for it.
+    heard: Option<Instant>,
+    /// A [`QUIET_METHOD`] is on its way.
+    watched: bool,
+}
+
+impl Lane {
+    fn mapper(&mut self) -> &mut ChatMapper {
+        self.mapper.get_or_insert_with(|| ChatMapper::new(false))
+    }
+
+    /// Forget the requests of a turn that ended.
+    fn drop_turn(&mut self, turn_id: &str) {
+        self.parked.retain(|_, parked| parked.turn_id != turn_id);
+        self.forms.retain(|_, form| form.turn_id != turn_id);
+    }
+}
+
 #[derive(Default)]
 struct Live {
-    mapper: Option<ChatMapper>,
+    /// The session's own conversation.
+    root: Lane,
+    /// The agent's id for the session, once an update of its own named it.
+    agent_id: Option<String>,
+    /// The subagents the agent announced.
+    children: Children,
     /// The chat the session's turns run in.
     chat: Option<String>,
     /// A turn a client cancelled, until the agent answers its prompt.
@@ -116,11 +183,6 @@ struct Live {
     /// settings changed ahead of it: its prompt waits, so the cancelled turn's
     /// last output cannot land in it and it runs under those settings.
     deferred: Option<Deferred>,
-    /// By tool call id.
-    parked: HashMap<String, Parked>,
-    /// By elicitation id.
-    forms: HashMap<String, Form>,
-    history: Option<History>,
     /// Steering messages sent to the agent and not yet answered, by pending
     /// id with the text sent and the prompt it went beside, so one is never
     /// sent twice to the same prompt and an edit still is.
@@ -138,6 +200,8 @@ struct Live {
     /// The settings changed ahead of the waiting turn that did not take, each
     /// with why.
     refused: BTreeMap<String, String>,
+    /// The slash commands the agent last listed.
+    commands: Vec<Value>,
     /// The host has the agent's session result. An option list or a mode the
     /// agent sends before that is newer than the result.
     attached: bool,
@@ -147,13 +211,36 @@ struct Live {
 
 impl Live {
     fn mapper(&mut self) -> &mut ChatMapper {
-        self.mapper.get_or_insert_with(|| ChatMapper::new(false))
+        self.root.mapper()
     }
 
-    /// Forget the requests of a turn that ended.
-    fn drop_turn(&mut self, turn_id: &str) {
-        self.parked.retain(|_, parked| parked.turn_id != turn_id);
-        self.forms.retain(|_, form| form.turn_id != turn_id);
+    /// The conversation of the subagent `child` names, or the session's own.
+    fn lane(&mut self, child: Option<&str>) -> Option<&mut Lane> {
+        match child {
+            None => Some(&mut self.root),
+            Some(id) => self.children.get_mut(id).map(|child| &mut child.lane),
+        }
+    }
+
+    /// The subagent an adapter message is for, `None` for the session's own.
+    fn child_of(&self, params: &Value) -> Option<String> {
+        text(params, "sessionId")
+            .filter(|id| self.children.get(id).is_some())
+            .map(str::to_owned)
+    }
+
+    /// Whether the conversation's open turn has no other sign of its end than
+    /// going quiet.
+    fn unreported(&mut self, child: Option<&str>) -> bool {
+        match child {
+            None => {
+                let mapper = self.root.mapper();
+                mapper.active_turn_id().is_some() && mapper.active_prompt_id().is_none()
+            }
+            Some(id) => self.children.get_mut(id).is_some_and(|child| {
+                !child.is_working() && child.lane.mapper().active_turn_id().is_some()
+            }),
+        }
     }
 
     /// Whether a settings change is with the agent or waiting to go.
@@ -170,14 +257,16 @@ impl Live {
             .collect()
     }
 
-    /// The adapter is gone: what it was asked goes with it. The chat and the
-    /// settings it last confirmed stay known. Returns the confirmed value of
-    /// each setting whose change was lost.
+    /// The adapter is gone: what it was asked goes with it. The chat, its
+    /// commands and the settings it last confirmed stay known. Returns the
+    /// confirmed value of each setting whose change was lost.
     fn stop(&mut self) -> Map<String, Value> {
         let lost = self.pending_keys();
         *self = Self {
             chat: self.chat.take(),
             config: std::mem::take(&mut self.config),
+            commands: std::mem::take(&mut self.commands),
+            children: self.children.stopped(),
             ..Self::default()
         };
         self.config
@@ -195,6 +284,7 @@ pub struct AcpMapper {
     events: ProviderEventSink,
     sessions: Arc<Mutex<HashMap<SessionId, Live>>>,
     config_timeout: Duration,
+    quiet_after: Duration,
 }
 
 impl std::fmt::Debug for AcpMapper {
@@ -212,6 +302,7 @@ impl AcpMapper {
             events,
             sessions: Arc::default(),
             config_timeout: CONFIG_TIMEOUT,
+            quiet_after: QUIET_AFTER,
         }
     }
 
@@ -235,10 +326,27 @@ impl AcpMapper {
     /// Apply actions built as JSON: chat actions to the session's chat,
     /// session actions to the session.
     fn publish(&self, dispatcher: &Dispatcher, session: &SessionId, actions: Vec<Value>) {
+        self.publish_in(dispatcher, session, None, actions);
+    }
+
+    /// [`Self::publish`], with chat actions going to the chat of the subagent
+    /// `child` names.
+    fn publish_in(
+        &self,
+        dispatcher: &Dispatcher,
+        session: &SessionId,
+        child: Option<&str>,
+        actions: Vec<Value>,
+    ) {
         if actions.is_empty() {
             return;
         }
-        let chat = self.chat_of(dispatcher, session);
+        let chat = match child {
+            None => self.chat_of(dispatcher, session),
+            Some(id) => self.with(session, |live| {
+                live.children.get(id).map(|child| child.chat.clone())
+            }),
+        };
         let session_uri = dispatcher.session_uri(session);
         for mut raw in actions {
             let kind = text(&raw, "type").unwrap_or_default().to_owned();
@@ -461,9 +569,9 @@ impl AcpMapper {
                 actions.push(json!({"type": "chat/usage", "turnId": active, "usage": usage}));
             }
             actions.extend(live.mapper().close_active(stop, now_ms(), error));
-            live.drop_turn(turn_id);
+            live.root.drop_turn(turn_id);
             if let Some(active) = active {
-                live.drop_turn(&active);
+                live.root.drop_turn(&active);
             }
             Some((actions, false))
         });
@@ -682,13 +790,24 @@ impl AcpMapper {
 
     fn session_update(&self, dispatcher: &Dispatcher, session: &SessionId, params: &Value) {
         let update = field(params, "update");
+        let child = self.with(session, |live| live.child_of(params));
+        if text(update, "sessionUpdate") == Some("subagent_update") {
+            self.subagent_update(dispatcher, session, child.as_deref(), params);
+            return;
+        }
+        if let Some(child) = &child {
+            // A subagent's title, settings and commands are not the session's,
+            // so they pass through.
+            self.map_update(dispatcher, session, Some(child), params);
+            return;
+        }
         if text(update, "sessionUpdate") == Some("session_info_update") {
             self.session_info(dispatcher, session, params);
             return;
         }
         if let Some(values) = config::update_values(update) {
             let pending = self.with(session, |live| {
-                if !live.attached && live.history.is_none() {
+                if !live.attached && live.root.history.is_none() {
                     match update.get("configOptions") {
                         Some(options) => live.early_options = Some(options.clone()),
                         None => live.early_mode = update.get("currentModeId").cloned(),
@@ -708,25 +827,53 @@ impl AcpMapper {
             );
             return;
         }
+        // The commands also pass through below, for clients that show them all.
+        if text(update, "sessionUpdate") == Some("available_commands_update") {
+            let commands = offers::commands(update);
+            self.with(session, |live| live.commands = commands);
+        }
+        if text(update, "sessionUpdate") == Some("prompt_suggestions_update") {
+            suggest(dispatcher, session, offers::suggestions(update));
+            return;
+        }
         if text(update, "sessionUpdate") == Some("notice") {
             self.idle_notice(dispatcher, session, update);
         }
+        self.map_update(dispatcher, session, None, params);
+    }
+
+    /// Show an update in its conversation's chat, and pass through what has no
+    /// place there.
+    fn map_update(
+        &self,
+        dispatcher: &Dispatcher,
+        session: &SessionId,
+        child: Option<&str>,
+        params: &Value,
+    ) {
+        let update = field(params, "update");
         let now = now_ms();
-        let (mapped, unmapped) = self.with(session, |live| match &mut live.history {
-            Some(history) => {
-                let mapped = history.mapper.map(update, now).map(|actions| {
-                    for raw in actions {
-                        if let Ok(action) = serde_json::from_value::<StateAction>(raw) {
-                            drop(apply_action_to_chat(&mut history.chat, &action));
-                        }
-                    }
-                    Vec::new()
-                });
-                (mapped, history.mapper.take_unmapped())
-            }
-            None => {
-                let mapped = live.mapper().map(update, now);
-                (mapped, live.mapper().take_unmapped())
+        let origins = self.with(session, |live| live.refer(child, params));
+        for id in origins {
+            self.show_child(dispatcher, session, &id);
+        }
+        let (mapped, unmapped) = self.with(session, |live| {
+            let Some(lane) = live.lane(child) else {
+                return (None, false);
+            };
+            lane.heard = Some(Instant::now());
+            match &mut lane.history {
+                Some(history) => {
+                    let mapped = history.mapper.map(update, now).map(|actions| {
+                        history.apply(actions);
+                        Vec::new()
+                    });
+                    (mapped, history.mapper.take_unmapped())
+                }
+                None => {
+                    let mapped = lane.mapper().map(update, now);
+                    (mapped, lane.mapper().take_unmapped())
+                }
             }
         });
         // Extension metadata, or content with no typed home, still reaches
@@ -734,7 +881,8 @@ impl AcpMapper {
         let extended = unmapped || update.get("_meta").is_some() || params.get("_meta").is_some();
         match mapped {
             Some(actions) => {
-                self.publish(dispatcher, session, actions);
+                self.publish_in(dispatcher, session, child, actions);
+                self.watch_quiet(session, child, self.quiet_after);
                 if extended {
                     pass_through(
                         dispatcher,
@@ -756,7 +904,7 @@ impl AcpMapper {
     /// that turn.
     fn idle_notice(&self, dispatcher: &Dispatcher, session: &SessionId, update: &Value) {
         let quiet = self.with(session, |live| {
-            live.history.is_none() && live.mapper().active_turn_id().is_none()
+            live.root.history.is_none() && live.mapper().active_turn_id().is_none()
         });
         let Some(part) = turns::notice_part(update).filter(|_| quiet) else {
             return;
@@ -1120,39 +1268,126 @@ impl AcpMapper {
     }
 
     fn finish_history(&self, dispatcher: &Dispatcher, session: &SessionId, failed: bool) {
-        let Some(mut history) = self.with(session, |live| live.history.take()) else {
+        let Some(history) = self.with(session, |live| live.root.history.take()) else {
             return;
         };
+        self.finish_children(dispatcher, session, failed);
         if failed {
             // A load that failed partway shows no half-replayed history.
             return;
         }
-        for raw in history.mapper.close_active("end_turn", now_ms(), None) {
-            if let Ok(action) = serde_json::from_value::<StateAction>(raw) {
-                drop(apply_action_to_chat(&mut history.chat, &action));
-            }
-        }
-        let turns = std::mem::take(&mut history.chat.turns);
-        let Some(chat) = self.chat_of(dispatcher, session) else {
-            return;
+        self.load_turns(dispatcher, session, None, history.finish());
+    }
+
+    /// Show replayed turns in a chat with none yet. One that has some was
+    /// reattached; its history is already on screen.
+    fn load_turns(
+        &self,
+        dispatcher: &Dispatcher,
+        session: &SessionId,
+        child: Option<&str>,
+        turns: Vec<ahp_types::state::Turn>,
+    ) {
+        let chat = match child {
+            None => self.chat_of(dispatcher, session),
+            Some(id) => self.with(session, |live| {
+                live.children.get(id).map(|child| child.chat.clone())
+            }),
         };
-        // A chat that already shows turns was reattached; its history is
-        // already on screen.
-        if turns.is_empty()
-            || dispatcher
-                .chat_state(&chat)
-                .is_none_or(|state| !state.turns.is_empty())
-        {
+        let empty = chat
+            .and_then(|chat| dispatcher.chat_state(&chat))
+            .is_some_and(|state| state.turns.is_empty());
+        if turns.is_empty() || !empty {
             return;
         }
         let loaded = json!({"type": "chat/turnsLoaded", "turns": turns});
-        self.publish(dispatcher, session, vec![loaded]);
+        self.publish_in(dispatcher, session, child, vec![loaded]);
+    }
+
+    /// A request that comes with no turn open shows in one the agent starts by
+    /// itself: a subagent's work, or the session's own once its prompt has
+    /// answered.
+    fn open_for_request(&self, dispatcher: &Dispatcher, session: &SessionId, child: Option<&str>) {
+        if child.is_none() {
+            let busy = self
+                .chat_of(dispatcher, session)
+                .and_then(|chat| dispatcher.chat_state(&chat))
+                .is_none_or(|state| state.active_turn.is_some());
+            // A turn a client just started has yet to reach the agent.
+            if busy {
+                return;
+            }
+        }
+        let actions = self.with(session, |live| {
+            if child.is_none() && (live.cancelled.is_some() || live.deferred.is_some()) {
+                return Vec::new();
+            }
+            live.lane(child).map_or_else(Vec::new, |lane| {
+                lane.heard = Some(Instant::now());
+                lane.mapper().open_turn(now_ms())
+            })
+        });
+        self.publish_in(dispatcher, session, child, actions);
+        self.watch_quiet(session, child, self.quiet_after);
+    }
+
+    /// Check later whether a turn the agent started by itself went quiet.
+    fn watch_quiet(&self, session: &SessionId, child: Option<&str>, after: Duration) {
+        let due = self.with(session, |live| {
+            live.unreported(child)
+                && live.lane(child).is_some_and(|lane| {
+                    lane.history.is_none() && !std::mem::replace(&mut lane.watched, true)
+                })
+        });
+        if !due {
+            return;
+        }
+        let events = self.events.clone();
+        let check = ProviderEvent::Notification {
+            session_id: session.clone(),
+            method: QUIET_METHOD.to_owned(),
+            params: json!({"child": child}),
+        };
+        tokio::spawn(async move {
+            tokio::time::sleep(after).await;
+            if events.send(check).await.is_err() {
+                tracing::debug!(surface = "agent_host", "provider event sink closed");
+            }
+        });
+    }
+
+    /// End a turn the agent started by itself once it has been quiet, with no
+    /// tool running and no question open.
+    fn end_quiet(&self, dispatcher: &Dispatcher, session: &SessionId, child: Option<&str>) {
+        let limit = self.quiet_after;
+        let outcome = self.with(session, |live| {
+            let unreported = live.unreported(child);
+            let lane = live.lane(child)?;
+            lane.watched = false;
+            if !unreported {
+                return None;
+            }
+            let quiet = lane.heard.map_or(limit, |heard| heard.elapsed());
+            if quiet < limit {
+                return Some(Err(limit.saturating_sub(quiet)));
+            }
+            if lane.mapper().split_waits() || !lane.parked.is_empty() {
+                return Some(Err(limit));
+            }
+            Some(Ok(lane.mapper().close_active("end_turn", now_ms(), None)))
+        });
+        match outcome {
+            Some(Ok(actions)) => self.publish_in(dispatcher, session, child, actions),
+            Some(Err(left)) => self.watch_quiet(session, child, left),
+            None => {}
+        }
     }
 
     fn permission(
         &self,
         dispatcher: &Dispatcher,
         session: &SessionId,
+        child: Option<&str>,
         request_id: &Value,
         params: &Value,
     ) -> bool {
@@ -1162,10 +1397,11 @@ impl AcpMapper {
             .cloned()
             .unwrap_or_default();
         let actions = self.with(session, |live| {
+            let lane = live.lane(child)?;
             let tool_call_id = text(tool_call, "toolCallId")?.to_owned();
-            let turn_id = live.mapper().active_turn_id()?.to_owned();
+            let turn_id = lane.mapper().active_turn_id()?.to_owned();
             let shown = prompt::confirmation_options(&options);
-            live.parked.insert(
+            lane.parked.insert(
                 tool_call_id,
                 Parked {
                     turn_id,
@@ -1173,12 +1409,12 @@ impl AcpMapper {
                     options,
                 },
             );
-            Some(live.mapper().confirmation_ready(tool_call, shown))
+            Some(lane.mapper().confirmation_ready(tool_call, shown))
         });
         let Some(actions) = actions else {
             return false;
         };
-        self.publish(dispatcher, session, actions);
+        self.publish_in(dispatcher, session, child, actions);
         true
     }
 
@@ -1186,6 +1422,7 @@ impl AcpMapper {
         &self,
         dispatcher: &Dispatcher,
         session: &SessionId,
+        child: Option<&str>,
         request_id: &Value,
         params: &Value,
     ) -> bool {
@@ -1201,11 +1438,12 @@ impl AcpMapper {
             str::to_owned,
         );
         let request = self.with(session, |live| {
-            let turn_id = live.mapper().active_turn_id()?.to_owned();
+            let lane = live.lane(child)?;
+            let turn_id = lane.mapper().active_turn_id()?.to_owned();
             let plan = elicitation::plan_form(params, &id)?;
             let request = plan.request.clone();
-            live.mapper().note_form(true);
-            live.forms.insert(
+            lane.mapper().note_form(true);
+            lane.forms.insert(
                 id.clone(),
                 Form {
                     turn_id,
@@ -1220,12 +1458,39 @@ impl AcpMapper {
         let Some(request) = request else {
             return false;
         };
-        self.publish(
+        self.publish_in(
             dispatcher,
             session,
+            child,
             vec![json!({"type": "chat/inputRequested", "request": request})],
         );
         true
+    }
+
+    /// The runtime answered a request itself, so no client can any more.
+    fn request_settled(&self, dispatcher: &Dispatcher, session: &SessionId, id: &Value) {
+        let flushed = self.with(session, |live| {
+            let children = live
+                .children
+                .iter_mut()
+                .map(|child| (Some(child.id.clone()), &mut child.lane));
+            std::iter::once((None, &mut live.root))
+                .chain(children)
+                .map(|(child, lane)| {
+                    lane.parked.retain(|_, parked| parked.request_id != *id);
+                    let before = lane.forms.len();
+                    lane.forms.retain(|_, form| form.request_id != *id);
+                    let mut flushed = Vec::new();
+                    for _ in lane.forms.len()..before {
+                        flushed.extend(lane.mapper().note_form(false));
+                    }
+                    (child, flushed)
+                })
+                .collect::<Vec<_>>()
+        });
+        for (child, actions) in flushed {
+            self.publish_in(dispatcher, session, child.as_deref(), actions);
+        }
     }
 
     /// A client answered a form: fold its answers, or ask again naming the
@@ -1238,26 +1503,29 @@ impl AcpMapper {
         response: &Value,
         answers: Option<Map<String, Value>>,
     ) {
+        let child = self.child_at(context.session, chat);
+        let child = child.as_deref();
         let drafts = draft_answers(context.dispatcher.chat_state(chat).as_ref(), request_id);
         let mut flushed = Vec::new();
         let decided = self.with(context.session, |live| {
-            let (key, form) = live
+            let lane = live.lane(child)?;
+            let (key, form) = lane
                 .forms
                 .iter_mut()
                 .find(|(_, form)| form.ahp_id == request_id)?;
             let key = key.clone();
             let action = elicitation::action_of(response);
             if action != "accept" {
-                flushed = live.mapper().note_form(false);
-                let form = live.forms.remove(&key)?;
+                flushed = lane.mapper.as_mut()?.note_form(false);
+                let form = lane.forms.remove(&key)?;
                 return Some(Ok((form.request_id, json!({"action": action}))));
             }
             let mut merged = drafts;
             merged.extend(answers.unwrap_or_default());
             let problem = match elicitation::content_from(&form.plan.fields, &merged) {
                 Folded::Content(content) => {
-                    flushed = live.mapper().note_form(false);
-                    let form = live.forms.remove(&key)?;
+                    flushed = lane.mapper.as_mut()?.note_form(false);
+                    let form = lane.forms.remove(&key)?;
                     return Some(Ok((
                         form.request_id,
                         json!({"action": "accept", "content": content}),
@@ -1277,7 +1545,7 @@ impl AcpMapper {
         match decided {
             Some(Ok((id, answer))) => {
                 // A split the form held lands before the agent can answer on.
-                self.publish(context.dispatcher, context.session, flushed);
+                self.publish_in(context.dispatcher, context.session, child, flushed);
                 if let Err(error) = context
                     .provider
                     .respond(context.session, id, Ok(answer))
@@ -1290,9 +1558,10 @@ impl AcpMapper {
                     );
                 }
             }
-            Some(Err(request)) => self.publish(
+            Some(Err(request)) => self.publish_in(
                 context.dispatcher,
                 context.session,
+                child,
                 vec![json!({"type": "chat/inputRequested", "request": request})],
             ),
             None => {}
@@ -1302,21 +1571,25 @@ impl AcpMapper {
     async fn confirm<P: ProviderRuntime>(
         &self,
         context: &MapContext<'_, P>,
+        chat: &str,
         turn_id: &str,
         tool_call_id: &str,
         approved: bool,
         selected: Option<&str>,
     ) {
+        let child = self.child_at(context.session, chat);
+        let child = child.as_deref();
         let parked = self.with(context.session, |live| {
-            if live
+            let lane = live.lane(child)?;
+            if lane
                 .parked
                 .get(tool_call_id)
                 .is_none_or(|parked| parked.turn_id != turn_id)
             {
                 return None;
             }
-            let flushed = live.mapper().note_confirmed(tool_call_id);
-            live.parked
+            let flushed = lane.mapper().note_confirmed(tool_call_id);
+            lane.parked
                 .remove(tool_call_id)
                 .map(|parked| (parked, flushed))
         });
@@ -1328,7 +1601,7 @@ impl AcpMapper {
             |option| json!({"outcome": {"outcome": "selected", "optionId": option}}),
         );
         // A split the approval held lands before the agent can answer on.
-        self.publish(context.dispatcher, context.session, flushed);
+        self.publish_in(context.dispatcher, context.session, child, flushed);
         if let Err(error) = context
             .provider
             .respond(context.session, parked.request_id, Ok(answer))
@@ -1514,6 +1787,29 @@ pub(crate) fn pass_through(dispatcher: &Dispatcher, session: &SessionId, acp: Va
     }
 }
 
+/// Replace the prompts the agent suggests, under their own `_meta` key so the
+/// next passthrough leaves them there.
+pub(crate) fn suggest(dispatcher: &Dispatcher, session: &SessionId, suggestions: Vec<Value>) {
+    let uri = dispatcher.session_uri(session);
+    let shown = dispatcher
+        .session_state(&uri)
+        .and_then(|state| state.meta)
+        .and_then(|meta| meta.get(offers::SUGGESTIONS_KEY).cloned());
+    let suggestions = (!suggestions.is_empty()).then_some(Value::Array(suggestions));
+    if shown == suggestions {
+        return;
+    }
+    let changed = dispatcher.update_meta(&uri, |meta| {
+        match suggestions {
+            Some(list) => meta.insert(offers::SUGGESTIONS_KEY.to_owned(), list),
+            None => meta.remove(offers::SUGGESTIONS_KEY),
+        };
+    });
+    if let Err(error) = changed {
+        tracing::debug!(surface = "agent_host", error, "prompt suggestions skipped");
+    }
+}
+
 impl<P> Mapper<P> for AcpMapper
 where
     P: ProviderRuntime + Clone + 'static,
@@ -1542,9 +1838,15 @@ where
                     self.send_waiting_steer(&context, channel).await;
                 }
             }
+            StateAction::ChatTurnCancelled(cancelled)
+                if let Some(child) = self.child_at(context.session, channel) =>
+            {
+                self.cancel_child(&context, &child, &cancelled.turn_id)
+                    .await;
+            }
             StateAction::ChatTurnCancelled(cancelled) => {
                 let actions = self.with(context.session, |live| {
-                    live.drop_turn(&cancelled.turn_id);
+                    live.root.drop_turn(&cancelled.turn_id);
                     if live
                         .deferred
                         .as_ref()
@@ -1576,10 +1878,12 @@ where
                         "cancel not delivered"
                     );
                 }
+                self.sync_background(context.dispatcher, context.session);
             }
             StateAction::ChatToolCallConfirmed(confirmed) => {
                 self.confirm(
                     &context,
+                    channel,
                     &confirmed.turn_id,
                     &confirmed.tool_call_id,
                     confirmed.approved,
@@ -1641,6 +1945,13 @@ where
         result
     }
 
+    fn completions(&self, session: &SessionId, input: &str, offset: usize) -> Vec<CompletionItem> {
+        self.lock()
+            .get(session)
+            .map(|live| offers::completions(&live.commands, input, offset))
+            .unwrap_or_default()
+    }
+
     async fn apply_config(
         &self,
         context: MapContext<'_, P>,
@@ -1687,11 +1998,9 @@ where
         match event {
             ProviderEvent::Notification { method, params, .. } => match method.as_str() {
                 HISTORY_STARTED_METHOD => self.with(session, |live| {
-                    live.history = Some(History {
-                        mapper: ChatMapper::new(true),
-                        chat: scratch_chat(),
-                    });
+                    live.root.history = Some(History::new(ChatMapper::new(true)));
                 }),
+                QUIET_METHOD => self.end_quiet(dispatcher, session, text(&params, "child")),
                 HISTORY_LOADED_METHOD => {
                     let failed = params.get("failed").and_then(Value::as_bool) == Some(true);
                     self.finish_history(dispatcher, session, failed);
@@ -1708,18 +2017,7 @@ where
                 "session/update" => self.session_update(dispatcher, session, &params),
                 _ => {
                     if method == REQUEST_SETTLED_METHOD {
-                        let settled = field(&params, "requestId").clone();
-                        let flushed = self.with(session, |live| {
-                            live.parked.retain(|_, parked| parked.request_id != settled);
-                            let before = live.forms.len();
-                            live.forms.retain(|_, form| form.request_id != settled);
-                            let mut flushed = Vec::new();
-                            for _ in live.forms.len()..before {
-                                flushed.extend(live.mapper().note_form(false));
-                            }
-                            flushed
-                        });
-                        self.publish(dispatcher, session, flushed);
+                        self.request_settled(dispatcher, session, field(&params, "requestId"));
                     }
                     pass_through(
                         dispatcher,
@@ -1734,21 +2032,34 @@ where
                 params,
                 ..
             } => {
+                let child = self.with(session, |live| live.child_of(&params));
+                let child = child.as_deref();
+                let asks = matches!(
+                    method.as_str(),
+                    "session/request_permission" | "elicitation/create"
+                );
+                let cancelled = asks
+                    && self.with(session, |live| match child {
+                        None => live.cancelled.is_some(),
+                        Some(id) => live
+                            .children
+                            .get_mut(id)
+                            .is_some_and(|child| child.lane.mapper().is_silenced()),
+                    });
+                let form = method != "elicitation/create" || text(&params, "mode") == Some("form");
+                if asks && form && !cancelled {
+                    self.open_for_request(dispatcher, session, child);
+                }
                 let shown = match method.as_str() {
                     "session/request_permission" => {
-                        self.permission(dispatcher, session, &request_id, &params)
+                        self.permission(dispatcher, session, child, &request_id, &params)
                     }
                     "elicitation/create" => {
-                        self.elicitation(dispatcher, session, &request_id, &params)
+                        self.elicitation(dispatcher, session, child, &request_id, &params)
                     }
                     _ => false,
                 };
-                let late = !shown
-                    && matches!(
-                        method.as_str(),
-                        "session/request_permission" | "elicitation/create"
-                    )
-                    && self.with(session, |live| live.cancelled.is_some());
+                let late = !shown && cancelled;
                 if late {
                     // Sent before the agent saw the cancel, after the runtime
                     // settled what was open: ACP has the client answer it as
@@ -1796,6 +2107,7 @@ where
                 pass_through(dispatcher, session, json!({"exited": reason}));
             }
         }
+        self.sync_background(dispatcher, session);
     }
 }
 

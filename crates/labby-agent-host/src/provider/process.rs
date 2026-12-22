@@ -9,7 +9,7 @@
 //! stdout frame over `MAX_FRAME_BYTES` stops the adapter, and stderr past
 //! `MAX_STDERR_BYTES` is cut.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::PathBuf;
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -136,9 +136,18 @@ type Pending = HashMap<u64, PendingRequest>;
 
 struct PendingRequest {
     reply: oneshot::Sender<std::result::Result<Value, Value>>,
-    /// For `session/new`: the host session to route the answer's `sessionId` to,
-    /// registered before the next line is read so no update can miss it.
-    register: Option<(SessionId, OwnerId)>,
+    follow: Follow,
+}
+
+/// What the reader does with an answer before it reads the next line, so no
+/// message after the answer can come first.
+pub(super) enum Follow {
+    /// Only hand it to the caller.
+    Nothing,
+    /// For `session/new`: route the answer's `sessionId` to this host session.
+    Register(SessionId, OwnerId),
+    /// For `session/load`: tell this host session that its replay is over.
+    Replay(SessionId),
 }
 
 /// Where an adapter session's messages go.
@@ -152,6 +161,9 @@ struct Route {
 #[derive(Debug, Clone)]
 pub(super) struct InboundRequest {
     pub(super) session_id: SessionId,
+    /// The adapter session that asks: the host session's own, one of its
+    /// subagents', or none named.
+    agent_session: Option<String>,
     pub(super) id: Value,
     pub(super) method: String,
 }
@@ -346,17 +358,17 @@ impl AdapterProcess {
             .is_some_and(|value| !matches!(value, Value::Null | Value::Bool(false)))
     }
 
-    /// Send a request and wait for its answer. `register` routes the answer's
-    /// `sessionId` to a host session (for `session/new`).
+    /// Send a request and wait for its answer, which the reader follows up as
+    /// `follow` says.
     pub(super) async fn request(
         &self,
         method: &str,
         params: Value,
-        register: Option<(SessionId, OwnerId)>,
+        follow: Follow,
     ) -> Result<Value> {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let (reply, answer) = oneshot::channel();
-        lock(&self.pending).insert(id, PendingRequest { reply, register });
+        lock(&self.pending).insert(id, PendingRequest { reply, follow });
         // Dropped before the frame is queued (exit, error or cancel): the
         // adapter can never answer this id, so forget it.
         let unsent = Unsent {
@@ -434,7 +446,6 @@ impl AdapterProcess {
         Ok(())
     }
 
-    /// Write an answer to an agent request already taken from the open set.
     /// The open agent requests of one session. They stay open until each is
     /// answered through [`AdapterProcess::respond`].
     pub(super) fn open_requests(&self, session_id: &SessionId) -> Vec<InboundRequest> {
@@ -445,6 +456,52 @@ impl AdapterProcess {
             .filter(|open| &open.session_id == session_id)
             .cloned()
             .collect()
+    }
+
+    /// Answer a host session's open requests as cancelled, per ACP, and tell
+    /// clients that the host did. `only` limits it to the requests of one
+    /// adapter session; its flag also takes those that name none.
+    pub(super) async fn settle(
+        &self,
+        session_id: &SessionId,
+        only: Option<(&str, bool)>,
+        events: &ProviderEventSink,
+    ) {
+        // Each request stays open until its own answer is queued, so a
+        // settlement that is cancelled part way can simply run again.
+        for open in self.open_requests(session_id) {
+            let wanted = match (only, open.agent_session.as_deref()) {
+                (None, _) => true,
+                (Some((_, unnamed)), None) => unnamed,
+                (Some((id, _)), Some(asking)) => asking == id,
+            };
+            if !wanted {
+                continue;
+            }
+            let answer = super::cancelled_answer(&open.method);
+            if let Err(error) = self.respond(session_id, &open.id, &answer).await {
+                // Answered by a client meanwhile, or the adapter is gone.
+                tracing::debug!(%error, "could not settle agent request");
+                continue;
+            }
+            send(
+                events,
+                ProviderEvent::Notification {
+                    session_id: session_id.clone(),
+                    method: REQUEST_SETTLED_METHOD.to_owned(),
+                    params: super::settled_params(&open.id, &open.method, &answer),
+                },
+            )
+            .await;
+        }
+    }
+
+    /// Whether an adapter session id is routed to this host session.
+    pub(super) fn routes(&self, provider_session_id: &str, session_id: &SessionId) -> bool {
+        lock(&self.routing)
+            .routes
+            .get(provider_session_id)
+            .is_some_and(|route| &route.session_id == session_id)
     }
 
     /// Route an adapter session id to a host session. Returns `false`, and
@@ -491,7 +548,7 @@ impl AdapterProcess {
             id,
             PendingRequest {
                 reply,
-                register: None,
+                follow: Follow::Nothing,
             },
         );
         if let Err(error) = self.write(rpc::request_line(id, method, params)).await {
@@ -507,9 +564,9 @@ impl AdapterProcess {
             .retain(|_, route| &route.session_id != session_id);
     }
 
-    /// Drop the route of `provider_session_id`, only while it still belongs
-    /// to `session_id`: a later session that resumed the same adapter session
-    /// keeps its own route.
+    /// Drop the route of `provider_session_id` and those of its subagents,
+    /// only while it still belongs to `session_id`: a later session that
+    /// resumed the same adapter session keeps its own route.
     pub(super) fn unregister(&self, provider_session_id: &str, session_id: &SessionId) {
         let mut routing = lock(&self.routing);
         if routing
@@ -517,7 +574,9 @@ impl AdapterProcess {
             .get(provider_session_id)
             .is_some_and(|route| &route.session_id == session_id)
         {
-            routing.routes.remove(provider_session_id);
+            routing
+                .routes
+                .retain(|_, route| &route.session_id != session_id);
         }
     }
 
@@ -632,7 +691,7 @@ async fn watch_exit(
     lock(&process.pending).clear();
     #[cfg(unix)]
     signal_group(process.pid, "-KILL").await;
-    let sessions: Vec<SessionId> = {
+    let sessions: BTreeSet<SessionId> = {
         let mut routing = lock(&process.routing);
         routing.inbound.clear();
         routing
@@ -694,13 +753,13 @@ fn single_owner_targets(routing: &Routing) -> Vec<SessionId> {
         return Vec::new();
     };
     if owners.all(|owner| owner == first) {
-        let mut targets: Vec<SessionId> = routing
+        // A session with subagents has several routes.
+        let targets: BTreeSet<SessionId> = routing
             .routes
             .values()
             .map(|route| route.session_id.clone())
             .collect();
-        targets.sort();
-        targets
+        targets.into_iter().collect()
     } else {
         Vec::new()
     }
@@ -720,6 +779,40 @@ fn targets_for(routing: &Routing, params: &Value) -> Vec<SessionId> {
             .collect(),
         None => single_owner_targets(routing),
     }
+}
+
+/// A `subagent_update`'s child session id and its state's name.
+fn subagent_of<'a>(method: &str, params: &'a Value) -> Option<(&'a str, Option<&'a str>)> {
+    let update = params
+        .get("update")
+        .filter(|_| method == "session/update")?;
+    if update.get("sessionUpdate").and_then(Value::as_str) != Some("subagent_update") {
+        return None;
+    }
+    let state = update.pointer("/state/state").and_then(Value::as_str);
+    Some((rpc::session_id_of(update)?, state))
+}
+
+/// Route a subagent's messages where its owner's go. An id that is already
+/// routed keeps its route.
+fn route_subagent(routing: &mut Routing, params: &Value, child: &str) {
+    let Some(route) = rpc::session_id_of(params).and_then(|owner| routing.routes.get(owner)) else {
+        return;
+    };
+    let route = route.clone();
+    let routed = routing
+        .routes
+        .values()
+        .filter(|other| other.session_id == route.session_id)
+        .count();
+    if routing.routes.contains_key(child) {
+        return;
+    }
+    if routed > super::MAX_SUBAGENTS {
+        tracing::warn!(session = %route.session_id, "too many subagents; one is not followed");
+        return;
+    }
+    routing.routes.insert(child.to_owned(), route);
 }
 
 async fn read_stdout(
@@ -778,12 +871,24 @@ async fn read_stdout(
                     broadcast(&process.routing, &events, STRAY_RESPONSE_METHOD, notice).await;
                     continue;
                 };
-                let created = match (&pending.register, &outcome) {
-                    (Some(_), Ok(result)) => result.get("sessionId").and_then(Value::as_str),
-                    _ => None,
+                if let Follow::Replay(session_id) = &pending.follow {
+                    let params = match &outcome {
+                        Ok(_) => json!({}),
+                        Err(_) => json!({"failed": true}),
+                    };
+                    let over = ProviderEvent::Notification {
+                        session_id: session_id.clone(),
+                        method: HISTORY_LOADED_METHOD.to_owned(),
+                        params,
+                    };
+                    send(&events, over).await;
+                }
+                let created = match &outcome {
+                    Ok(result) => result.get("sessionId").and_then(Value::as_str),
+                    Err(_) => None,
                 };
-                if let (Some((session_id, owner)), Some(provider_session_id)) =
-                    (&pending.register, created)
+                if let (Follow::Register(session_id, owner), Some(provider_session_id)) =
+                    (&pending.follow, created)
                 {
                     if pending.reply.is_closed() {
                         // The caller gave up (timeout or cancel): close the
@@ -820,6 +925,7 @@ async fn read_stdout(
                             rpc::request_key(&id),
                             InboundRequest {
                                 session_id: session_id.clone(),
+                                agent_session: rpc::session_id_of(&params).map(str::to_owned),
                                 id: id.clone(),
                                 method: method.clone(),
                             },
@@ -857,7 +963,14 @@ async fn read_stdout(
                 }
             }
             Incoming::Notification { method, params } => {
-                let targets = targets_for(&lock(&process.routing), &params);
+                let subagent = subagent_of(&method, &params);
+                let targets = {
+                    let mut routing = lock(&process.routing);
+                    if let Some((child, _)) = subagent {
+                        route_subagent(&mut routing, &params, child);
+                    }
+                    targets_for(&routing, &params)
+                };
                 if targets.is_empty() {
                     tracing::warn!(
                         provider,
@@ -869,12 +982,21 @@ async fn read_stdout(
                     send(
                         &events,
                         ProviderEvent::Notification {
-                            session_id,
+                            session_id: session_id.clone(),
                             method: method.clone(),
                             params: params.clone(),
                         },
                     )
                     .await;
+                    // The turn a stopped subagent asked in is over, so nobody
+                    // can answer what it left open.
+                    if let Some((child, Some("idle"))) = subagent
+                        && process.routes(child, &session_id)
+                    {
+                        process
+                            .settle(&session_id, Some((child, false)), &events)
+                            .await;
+                    }
                 }
             }
             Incoming::Invalid(text) => {

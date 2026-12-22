@@ -7,8 +7,8 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 
 use ahp_types::actions::StateAction;
 use ahp_types::commands::{
-    CreateChatParams, CreateSessionParams, InitializeParams, ReconnectParams,
-    ResolveSessionConfigParams, ResolveSessionConfigResult,
+    CompletionItemKind, CompletionsParams, CreateChatParams, CreateSessionParams, InitializeParams,
+    ReconnectParams, ResolveSessionConfigParams, ResolveSessionConfigResult,
 };
 use ahp_types::errors::{ahp_error_codes as ahp_codes, json_rpc_error_codes as rpc_codes};
 use ahp_types::state::{AgentInfo, ChatState, SessionState};
@@ -102,6 +102,17 @@ impl Dispatcher {
     /// Apply `actions` to a chat if no turn runs in it; says whether it did.
     pub fn dispatch_if_idle(&self, chat: &str, actions: Vec<StateAction>) -> bool {
         self.lock().dispatch_if_idle(chat, actions)
+    }
+
+    /// Add a subagent's chat to a session when `add` is set, or update it.
+    pub(crate) fn set_worker_chat(
+        &self,
+        session: &str,
+        chat: &str,
+        worker: super::state::WorkerChat,
+        add: bool,
+    ) {
+        self.lock().set_worker_chat(session, chat, worker, add);
     }
 
     /// Remember settings the agent confirmed; a restarted agent is set back
@@ -551,6 +562,7 @@ where
             raw["limit"].as_i64(),
             raw["cursor"].as_str(),
         ),
+        "completions" => completions(inner, conn, raw),
         // This host sends whole chats, so there is never an earlier page.
         "fetchTurns" if raw.get("cursor").is_none_or(Value::is_null) => Ok(json!({})),
         "fetchTurns" => Err(rpc_error(
@@ -562,6 +574,41 @@ where
             format!("method not supported: {method}"),
         )),
     }
+}
+
+/// The agent's commands for what a client is typing, on a session or one of
+/// its chats.
+fn completions<S, P, A, M>(
+    inner: &Arc<Inner<S, P, A, M>>,
+    conn: ConnId,
+    raw: &Value,
+) -> Result<Value, RpcError>
+where
+    S: SessionStore + 'static,
+    P: ProviderRuntime + 'static,
+    A: AccountResolver + 'static,
+    M: Mapper<P>,
+{
+    let p: CompletionsParams = params(raw)?;
+    let offset = usize::try_from(p.offset)
+        .ok()
+        .filter(|offset| *offset <= p.text.encode_utf16().count())
+        .ok_or_else(|| rpc_error(rpc_codes::INVALID_PARAMS, "offset is outside the text"))?;
+    let session = inner
+        .dispatcher
+        .lock()
+        .visible_session(conn, &p.channel)
+        .ok_or_else(|| {
+            rpc_error(
+                ahp_codes::NOT_FOUND,
+                format!("channel not found: {}", p.channel),
+            )
+        })?;
+    let items = match p.kind {
+        CompletionItemKind::UserMessage => inner.mapper.completions(&session, &p.text, offset),
+        CompletionItemKind::Unknown(_) => Vec::new(),
+    };
+    Ok(json!({"items": items}))
 }
 
 fn create_session<S, P, A, M>(
@@ -1158,8 +1205,18 @@ async fn run_session<S, P, A, M>(
                 }
                 inner.mapper.session_detached(&session);
                 inner.revoke_mcp(&session);
-                inner.dispatcher.lock().stopped();
+                let archived = {
+                    let mut core = inner.dispatcher.lock();
+                    core.stopped();
+                    core.sessions
+                        .get(&uri)
+                        .is_some_and(|entry| entry.extras.archived)
+                };
+                if archived {
+                    sync_archive(&inner, &uri).await;
+                }
             }
+            Job::Archive => sync_archive(&inner, &uri).await,
             Job::Action { channel, action } => {
                 if !ensure_attached(&inner, &uri, &channel, &action).await {
                     continue;
@@ -1172,6 +1229,55 @@ async fn run_session<S, P, A, M>(
                 inner.mapper.client_action(context, &channel, &action).await;
             }
         }
+    }
+}
+
+/// Archive or unarchive a stopped session with its agent, as its clients did
+/// here. ACP's archive ends a session's work, so one that still runs keeps
+/// going and is archived once the reaper has stopped it.
+async fn sync_archive<S, P, A, M>(inner: &Arc<Inner<S, P, A, M>>, uri: &str)
+where
+    S: SessionStore + 'static,
+    P: ProviderRuntime + 'static,
+    A: AccountResolver + 'static,
+    M: Mapper<P>,
+{
+    let (record, archived) = {
+        let core = inner.dispatcher.lock();
+        match core.sessions.get(uri) {
+            Some(entry) if !entry.attached => (entry.record.clone(), entry.extras.archived),
+            _ => return,
+        }
+    };
+    let Some((record, agent_session)) =
+        record.and_then(|record| Some((record.clone(), record.provider_session_id?)))
+    else {
+        return;
+    };
+    let result = async {
+        let account = inner
+            .accounts
+            .resolve(&record.owner, record.provider, record.account.as_ref())
+            .await?;
+        inner
+            .provider
+            .set_archived(record.provider, &account, &agent_session, archived)
+            .await
+    }
+    .await;
+    if let Err(error) = result {
+        tracing::warn!(
+            surface = "agent_host",
+            session = %record.id,
+            kind = error.kind(),
+            archived,
+            "the agent did not change its session's archive state"
+        );
+        crate::map::pass_through(
+            &inner.dispatcher,
+            &record.id,
+            json!({"method": "session/isArchivedChanged", "archived": archived, "error": error.to_string()}),
+        );
     }
 }
 
@@ -1543,6 +1649,8 @@ where
     A: AccountResolver + 'static,
     M: Mapper<P>,
 {
+    // A new run of the agent starts with no suggestions.
+    crate::map::suggest(&inner.dispatcher, id, Vec::new());
     let cwd = match directories.first() {
         Some(cwd) => cwd.clone(),
         None => {

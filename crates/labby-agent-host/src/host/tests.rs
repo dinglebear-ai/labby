@@ -167,6 +167,23 @@ impl ProviderRuntime for Provider {
     fn forget(&self, session_id: &SessionId) {
         self.0.lock().unwrap().push(format!("forget {session_id}"));
     }
+    async fn set_archived(
+        &self,
+        _: ProviderKind,
+        account: &AccountLaunch,
+        id: &str,
+        archived: bool,
+    ) -> Result<bool> {
+        let account = &account.account_id;
+        self.0
+            .lock()
+            .unwrap()
+            .push(format!("archive {id} {archived} {account}"));
+        if self.1.fail_once.lock().unwrap().remove(id) {
+            return Err(crate::AgentHostError::Provider("no such session".into()));
+        }
+        Ok(true)
+    }
 }
 
 struct Accounts;
@@ -1646,5 +1663,80 @@ async fn a_start_the_index_cannot_record_revokes_its_token() {
     assert_eq!(
         *tokens.calls.lock().unwrap(),
         vec!["issue alice s1".to_owned(), "revoke s1".to_owned()]
+    );
+}
+
+/// Wait for the provider to have seen `call`.
+async fn provider_saw(provider: &Provider, call: &str) {
+    for _ in 0..200 {
+        if provider.calls().iter().any(|seen| seen == call) {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(provider.calls(), [call], "never seen");
+}
+
+#[tokio::test]
+async fn archiving_follows_the_session_to_its_stopped_agent_and_survives_a_restart() {
+    let limits = Limits {
+        idle_timeout: Duration::ZERO,
+        reap_interval: Duration::from_millis(20),
+        ..Limits::default()
+    };
+    let (first, store, provider, _) = host(limits.clone());
+    let _reaper = first.run_reaper();
+    let mut alice = Client::new(&first, "alice");
+    alice.initialize("c1").await;
+    ready_session(&mut alice, "ahp-session:/s1").await;
+    let archive =
+        |archived: bool| json!({"type": "session/isArchivedChanged", "isArchived": archived});
+    alice.dispatch("ahp-session:/s1", 1, archive(true)).await;
+    alice
+        .wait(|m| action_of(m, "session/isArchivedChanged"))
+        .await;
+    // The agent still runs for this client, and archiving would end its work.
+    tokio::time::sleep(Duration::from_millis(80)).await;
+    assert!(!provider.calls().iter().any(|c| c.starts_with("archive")));
+    alice
+        .send(json!({"jsonrpc": "2.0", "method": "unsubscribe", "params": {"channel": "ahp-session:/s1"}}))
+        .await;
+    provider_saw(&provider, "archive acp-s1 true default").await;
+    let calls = provider.calls();
+    let place = |call: &str| calls.iter().position(|seen| seen == call);
+    assert!(place("close s1") < place("archive acp-s1 true default"));
+
+    let restarted = Host::new(
+        limits,
+        store,
+        provider.clone(),
+        Accounts,
+        Recorder::default(),
+    );
+    let mut again = Client::new(&restarted, "alice");
+    again.initialize("c2").await;
+    let snapshot = again
+        .call("subscribe", json!({"channel": "ahp-session:/s1"}))
+        .await;
+    let status = snapshot["result"]["snapshot"]["state"]["status"].as_u64();
+    assert_eq!(status.map(|status| status & 64), Some(64), "{snapshot}");
+    // With no agent running the change goes out at once, and starts none.
+    provider.fail_next_resume("acp-s1");
+    again.dispatch("ahp-session:/s1", 1, archive(false)).await;
+    let failed = again
+        .wait(|m| {
+            action_of(m, "session/metaChanged")
+                && m["params"]["action"]["_meta"]["acp"]["method"] == "session/isArchivedChanged"
+        })
+        .await;
+    assert_eq!(
+        failed["params"]["action"]["_meta"]["acp"]["error"],
+        "agent provider failed: no such session"
+    );
+    let calls = provider.calls();
+    assert_eq!(calls.last().unwrap(), "archive acp-s1 false default");
+    assert_eq!(
+        calls.iter().filter(|c| c.starts_with("start s1")).count(),
+        1
     );
 }

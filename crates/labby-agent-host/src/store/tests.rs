@@ -194,6 +194,7 @@ fn extras() -> SessionExtras {
         ),
         instructions_delivered: true,
         settings: serde_json::Map::from_iter([("mode".to_owned(), serde_json::json!("plan"))]),
+        archived: true,
     }
 }
 

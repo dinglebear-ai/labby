@@ -10,8 +10,8 @@
 
 use ahp_types::actions::StateAction;
 use ahp_types::state::{
-    ChatState, PendingMessage, PendingMessageKind, ResponsePart, RootState, SessionLifecycle,
-    SessionState, ToolCallContributor, ToolCallState, TurnState,
+    ChatInteractivity, ChatState, PendingMessage, PendingMessageKind, ResponsePart, RootState,
+    SessionLifecycle, SessionState, ToolCallContributor, ToolCallState, TurnState,
 };
 
 const SESSION_PREFIX: &str = "ahp-session:/";
@@ -96,7 +96,7 @@ pub(super) fn session_uri(id: &str) -> String {
 }
 
 /// A fresh chat URI.
-pub(super) fn new_chat_uri() -> String {
+pub(crate) fn new_chat_uri() -> String {
     format!("{CHAT_PREFIX}{}", uuid::Uuid::new_v4())
 }
 
@@ -180,6 +180,8 @@ pub(super) struct Env<'a> {
     /// The target session, or for a chat action its session.
     pub(super) session: Option<&'a SessionState>,
     pub(super) chat: Option<&'a ChatState>,
+    /// For a subagent's chat, whether the agent lets a client stop its turn.
+    pub(super) cancellable: bool,
 }
 
 /// `None` when the host should accept the action, otherwise the reason it
@@ -263,6 +265,23 @@ fn validate_session(env: &Env<'_>, session: &SessionState, action: &StateAction)
 
 fn validate_chat(env: &Env<'_>, chat: &ChatState, action: &StateAction) -> Option<String> {
     let active = chat.active_turn.as_ref();
+    if chat.interactivity == Some(ChatInteractivity::ReadOnly) {
+        match action {
+            // Answers to what the subagent asked.
+            StateAction::ChatToolCallConfirmed(_)
+            | StateAction::ChatToolCallResultConfirmed(_)
+            | StateAction::ChatInputAnswerChanged(_)
+            | StateAction::ChatInputCompleted(_) => {}
+            StateAction::ChatTurnCancelled(_) if env.cancellable => {}
+            StateAction::ChatTurnCancelled(_) => {
+                return Some(
+                    "this subagent cannot be stopped by itself; stop the chat it works for"
+                        .to_owned(),
+                );
+            }
+            _ => return Some("this chat is a subagent's and takes no input".to_owned()),
+        }
+    }
     match action {
         StateAction::ChatTurnStarted(start) => {
             if let Some(session) = env.session
@@ -510,6 +529,7 @@ mod tests {
             root: &root,
             session: None,
             chat: None,
+            cancellable: false,
         };
         let action: StateAction = serde_json::from_value(
             serde_json::json!({"type":"root/activeSessionsChanged","activeSessions":3}),
@@ -551,6 +571,7 @@ mod tests {
             root: &root,
             session: None,
             chat: Some(&chat),
+            cancellable: false,
         };
         for truncate in [
             serde_json::json!({"type": "chat/truncated"}),

@@ -182,6 +182,13 @@ bridge (MIT). Every state change goes through the `ahp` crate's reducers.
 | `chat/responsePart` `systemNotification`, the update under `_meta.acp.compaction` | `compaction_update`, once per status change |
 | `chat/usage` `_meta.context` | `usage_update` |
 | `session/titleChanged` | `session_info_update` title |
+| the `completions` command, for a message that starts with `/` | `available_commands_update`; each item inserts the command and carries it whole under its attachment's `_meta.acpCommand`. The list is kept across an idle stop, and the update still reaches clients under `_meta.acp` |
+| `session/metaChanged` `_meta.acpSuggestions` | `prompt_suggestions_update` (the host advertises `session.promptSuggestions`): up to 8 suggestions of up to 8 KiB each, kept until the agent replaces them or starts again |
+| `session/isArchivedChanged` from a client | `session/archive` or `session/unarchive`, when the agent advertises `sessionCapabilities.archive`. ACP's archive ends a session's work, so it is sent once the session's agent is stopped, by the idle stop when it still runs; starting the session again sends `session/unarchive` first. A refusal reaches clients under `_meta.acp`. The host keeps the flag itself, across restarts, for every agent |
+| `session/chatAdded`, a read-only worker chat | `subagent_update` (the host advertises `subagents`), up to 1024 subagents a session. The subagent's own updates, approvals and questions go to its chat, where a client can answer them, and its `idle` state ends its turn. The tool call that names it gets a `subagent` result linking the chat. `chat/turnCancelled` in its chat sends `session/cancel` for the subagent alone, and is refused unless the agent advertises `capabilities.cancel` for it. Working directories outside the session's, which AHP does not allow a chat, reach clients only under `_meta.acp` |
+| `chat/backgroundWorkSet`, `chat/backgroundWorkRemoved` | a subagent that still works after its owner's turn ended; the session's agent is not stopped as idle meanwhile |
+| a user message with origin `agent` in a subagent's chat | `session_message` and `session_message_chunk` sent to the subagent; those it sends pass through |
+| a turn with no message from a client | output or a question the agent sends with no prompt open. ACP does not say when such work ends, so the turn ends after 15 seconds without output, unless a tool still runs or a question is open |
 | the session config: `mode`, and each config option under its id, all `sessionMutable` | the `modes` and `configOptions` of the agent's session result |
 | `session/configChanged` from a client | `session/set_mode` or `session/set_config_option`, one at a time; a value the agent does not list is rejected, and a change it refuses or does not answer in 30 seconds goes back to its value, with the reason under `_meta.acp`. A message sent after a change waits for it, and is not sent if the change fails |
 | `createSession` `config` | the same calls, before the session is ready; each value that did not take is under `_meta.refusedConfig` with why |
@@ -189,6 +196,12 @@ bridge (MIT). Every state change goes through the `ahp` crate's reducers.
 | `chat/responsePart` `systemNotification`, severity under `_meta.acp.notice` | `notice` (the host advertises `session.notices`); between turns it shows as a short turn of its own |
 | `chat/turnsLoaded` | the replay of `session/load`, between the provider's `_labby/history_started` and `_labby/history_loaded` |
 | `session/metaChanged` `_meta.acp` | everything else, including URL elicitations and any other agent request, which stays open for a client |
+
+Three newer ACP pieces are left out on purpose. The host does not advertise
+`session.cursors`: on ACP v1 a cursor only serves `session/fork`, and the host
+offers no AHP forks yet. ACP moved `session/rewind` to v2 on 2026-12-16, so
+`chat/truncated` stays refused. The host has no use for `session/status`: it
+starts an agent when a session needs one.
 
 ## Starting a session
 
@@ -326,7 +339,9 @@ agents, and the host is an ACP client, so the host is checked instead against
 the client requirements in the ACP Java SDK's protocol-conformance roster.
 `crates/labby-agent-host/src/provider/conformance_tests.rs` drives the real
 provider runtime against a scripted agent (`mock_acp_agent.py`) that records
-every line the host writes, and each test names the roster IDs it checks.
+every line the host writes, and each test names the roster IDs it checks. The
+tests of settings, and one of a whole turn, run a custom agent behind the full
+host, with its real store, accounts and mapper, from an AHP client.
 
 `tools/verification/conformance/acp/client-requirements.json` gives every
 client and both-role requirement in that roster, pinned by commit and digest,
