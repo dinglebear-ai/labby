@@ -281,6 +281,26 @@ pub trait AccessTokenCheck: Send + Sync {
     fn admits(&self, claims: &crate::jwt::AccessClaims) -> bool;
 }
 
+/// Finds the gateway's live OAuth manager for an upstream and the subject whose
+/// credential it will use. `None`: the gateway has no such OAuth upstream.
+#[cfg(feature = "upstream-oauth-rmcp")]
+pub type UpstreamOauthManagerLookup = Arc<
+    dyn Fn(
+            String,
+            String,
+        ) -> std::pin::Pin<
+            Box<
+                dyn Future<
+                        Output = Result<
+                            Option<crate::upstream::manager::UpstreamOauthManager>,
+                            AuthError,
+                        >,
+                    > + Send,
+            >,
+        > + Send
+        + Sync,
+>;
+
 #[derive(Clone)]
 pub struct AuthState {
     pub config: Arc<AuthConfig>,
@@ -330,6 +350,8 @@ pub struct AuthState {
     /// Shared by every clone, so a check set after the auth layers were
     /// built still applies to them.
     access_token_check: Arc<std::sync::OnceLock<Arc<dyn AccessTokenCheck>>>,
+    #[cfg(feature = "upstream-oauth-rmcp")]
+    upstream_oauth_managers: Arc<std::sync::OnceLock<UpstreamOauthManagerLookup>>,
 }
 
 impl AuthState {
@@ -337,6 +359,19 @@ impl AuthState {
     /// audience and issuer pass. Set once; `false` when one was set already.
     pub fn set_access_token_check(&self, check: Arc<dyn AccessTokenCheck>) -> bool {
         self.access_token_check.set(check).is_ok()
+    }
+
+    /// Let a refresh reach the grants the gateway keeps for its upstreams. The
+    /// gateway's own managers must be used: they coordinate the rotation of
+    /// each grant's refresh token. Set once; `false` when one was set already.
+    #[cfg(feature = "upstream-oauth-rmcp")]
+    pub fn set_upstream_oauth_managers(&self, lookup: UpstreamOauthManagerLookup) -> bool {
+        self.upstream_oauth_managers.set(lookup).is_ok()
+    }
+
+    #[cfg(all(feature = "upstream-oauth-rmcp", feature = "http-axum"))]
+    pub(crate) fn upstream_oauth_managers(&self) -> Option<&UpstreamOauthManagerLookup> {
+        self.upstream_oauth_managers.get()
     }
 
     /// Whether a verified access token is still live.
@@ -542,6 +577,8 @@ impl AuthState {
             inbound_provider_generation: activation.generation,
             _cleanup_task: cleanup_task,
             access_token_check: Arc::default(),
+            #[cfg(feature = "upstream-oauth-rmcp")]
+            upstream_oauth_managers: Arc::default(),
             resource_registry,
             authorize_limiter,
             callback_limiter,
@@ -843,6 +880,8 @@ impl AuthState {
             inbound_provider_generation,
             _cleanup_task: cleanup_task,
             access_token_check: Arc::default(),
+            #[cfg(feature = "upstream-oauth-rmcp")]
+            upstream_oauth_managers: Arc::default(),
             resource_registry: ResourceRegistry::new(),
             authorize_limiter,
             callback_limiter,

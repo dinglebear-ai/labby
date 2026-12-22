@@ -15,7 +15,9 @@ use crate::util::now_unix;
 use super::{SqliteStore, hash_token, sqlite_error};
 
 impl SqliteStore {
-    #[cfg(all(test, feature = "http-axum"))]
+    /// The claim on a refresh token and when its lease ends, while the token
+    /// has not been spent.
+    #[cfg(feature = "http-axum")]
     pub(crate) async fn refresh_claim_state(
         &self,
         refresh_token: &str,

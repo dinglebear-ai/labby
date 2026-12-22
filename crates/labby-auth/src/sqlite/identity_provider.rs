@@ -69,6 +69,39 @@ impl SqliteStore {
         .await
     }
 
+    /// Record that the provider vouched for `subject` again at `verified_at`.
+    /// Changes only an identity that is still there and was proven earlier, so
+    /// it can neither bring back a revoked one nor undo a newer sign-in.
+    #[cfg(all(feature = "upstream-oauth-rmcp", feature = "http-axum"))]
+    pub(crate) async fn reverify_inbound_identity(
+        &self,
+        subject: &str,
+        email: &str,
+        verified_at: i64,
+        binding: &crate::types::ProviderBinding,
+    ) -> Result<(), AuthError> {
+        let subject = subject.to_string();
+        let email = crate::util::normalize_email(email);
+        let binding = binding.clone();
+        self.with_conn(move |conn| {
+            conn.execute(
+                "UPDATE inbound_verified_identities SET email = ?3, verified_at = ?5
+                  WHERE identity_issuer = ?1 AND subject = ?2 AND provider_generation = ?4
+                    AND verified_at < ?5",
+                params![
+                    binding.identity_issuer,
+                    subject,
+                    email,
+                    binding.provider_generation,
+                    verified_at
+                ],
+            )
+            .map_err(sqlite_error)?;
+            Ok(())
+        })
+        .await
+    }
+
     pub async fn current_verified_inbound_email(
         &self,
         issuer: &str,
