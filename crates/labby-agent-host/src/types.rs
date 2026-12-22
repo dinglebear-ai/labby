@@ -301,6 +301,7 @@ impl fmt::Debug for SessionExtras {
             .field("mcp_servers", &self.mcp_servers.len())
             .field("system_prompt", &self.system_prompt.is_some())
             .field("instructions_delivered", &self.instructions_delivered)
+            .field("settings", &self.settings.len())
             .finish()
     }
 }

@@ -110,6 +110,11 @@ impl Dispatcher {
         self.lock().keep_settings(uri, settings);
     }
 
+    /// Stop keeping the settings `gone` picks.
+    pub fn forget_settings(&self, uri: &str, gone: impl Fn(&str) -> bool) {
+        self.lock().forget_settings(uri, gone);
+    }
+
     /// The settings kept for the session's next start.
     #[cfg(test)]
     pub(crate) fn kept_settings(&self, uri: &str) -> serde_json::Map<String, Value> {

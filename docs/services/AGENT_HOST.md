@@ -237,7 +237,9 @@ reaches `_meta.acp` and the change goes back to the agent's value.
 
 A restarted agent is set back to the settings it had last confirmed before its
 next message goes out. If it no longer takes one, that message is not sent and
-the turn's error says which setting changed.
+the turn's error says which setting changed. A setting the agent had already
+stopped offering is forgotten. All of a start's settings share one 30 second
+limit, since Stop waits behind them.
 
 An agent under its own `[agent_host.<name>]` runs with its own login, which
 every admin of this Labby shares. Naming an account for one is refused. The
