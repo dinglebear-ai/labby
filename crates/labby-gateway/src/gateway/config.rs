@@ -278,6 +278,10 @@ pub(crate) fn update_upstream(
     }
     if let Some(agent_host_url) = patch.agent_host_url {
         cfg.upstream[index].agent_host_url = agent_host_url;
+    } else if cfg.upstream[index].configured_agent_host().is_err() {
+        // The link now points somewhere else, so the old Labby's address must
+        // neither receive the new link's token nor block the edit.
+        cfg.upstream[index].agent_host_url = None;
     }
     if let Some(proxy_resources) = patch.proxy_resources {
         cfg.upstream[index].proxy_resources = proxy_resources;

@@ -91,7 +91,9 @@ The limits are fixed in code:
   (the scheme is not compared). A reverse proxy that rewrites `Host` must pass
   the original one through.
 - **`agent_host_peer_refused` (HTTP 401, 403 or 404)**: the linked Labby has no
-  agent host, or the link token lacks `lab:admin` there. The relay sends the
+  agent host, or the link token lacks `lab:admin` there. A 404 can also mean the
+  link is a protected route behind a proxy prefix with no `agent_host_url`; see
+  [Linked Labbys](#linked-labbys). The relay sends the
   bearer token from `bearer_token_env` and the link's `headers` and
   `headers_env`; it does not check the link's `enabled` setting.
 
@@ -111,9 +113,11 @@ the prefix ends, so set the address on that upstream:
 agent_host_url = "wss://proxy/labby-b/v1/agent-host"
 ```
 
-It replaces the worked-out address and must have the same host, port and security as
-`url`, because the relay sends the link token there. `gateway.update` sets it with
-`patch.agent_host_url`; `null` removes it.
+It replaces the worked-out address. Because the relay sends the link token there, it must
+have the same host, port and security as `url`, and a path of `PREFIX/v1/agent-host` where
+`url` is under `PREFIX/`. Set it in `config.toml`, in `gateway.add`'s `spec`, or with
+`gateway.update`'s `patch.agent_host_url` (`null` removes it). When `gateway.update` moves
+`url` to another Labby, an address that no longer fits is removed.
 
 The peer checks its own scopes, owners and limits, so the
 link token needs `lab:admin` there. The peer sees only the link token, so every caller

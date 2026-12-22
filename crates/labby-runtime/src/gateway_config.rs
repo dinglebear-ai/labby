@@ -844,7 +844,7 @@ pub struct UpstreamConfig {
     /// cannot be worked out from `url`: a protected route behind a proxy
     /// prefix (`https://proxy/labby-b/mcp/team-skills` needs
     /// `wss://proxy/labby-b/v1/agent-host`). The relay sends the link's bearer
-    /// token there, so it must have the same origin as `url`.
+    /// token there, so it must share `url`'s origin and proxy prefix.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent_host_url: Option<String>,
     /// Name of an env var holding the bearer token (not the token itself).
@@ -929,21 +929,26 @@ pub struct UpstreamConfig {
     pub imported_from: Option<ImportSource>,
 }
 
-/// Whether `address` is a WebSocket on the same origin as the HTTP(S) `url`,
-/// carrying nothing but a path.
-fn is_agent_host_url_for(address: &str, url: &str) -> bool {
-    let (Ok(address), Ok(url)) = (url::Url::parse(address), url::Url::parse(url)) else {
-        return false;
-    };
-    matches!(
+/// `address`, parsed, when it is the agent host of the Labby behind the
+/// HTTP(S) `url`: a WebSocket on the same origin whose path is
+/// `{prefix}/v1/agent-host`, for a prefix `url` is also under.
+fn agent_host_for(address: &str, url: &str) -> Option<url::Url> {
+    let (address, url) = (url::Url::parse(address).ok()?, url::Url::parse(url).ok()?);
+    let prefix = address.path().strip_suffix("/v1/agent-host")?;
+    let fits = matches!(
         (address.scheme(), url.scheme()),
         ("wss", "https") | ("ws", "http")
     ) && address.host() == url.host()
         && address.port_or_known_default() == url.port_or_known_default()
+        && url
+            .path()
+            .strip_prefix(prefix)
+            .is_some_and(|rest| rest.starts_with('/'))
         && address.username().is_empty()
         && address.password().is_none()
         && address.query().is_none()
-        && address.fragment().is_none()
+        && address.fragment().is_none();
+    fits.then_some(address)
 }
 
 /// Normalize an operator-approved Code Mode upstream capability hint.
@@ -1473,6 +1478,28 @@ impl UpstreamConfig {
         })
     }
 
+    /// The configured agent host address, or `None` when the relay works it
+    /// out from `url`.
+    ///
+    /// # Errors
+    ///
+    /// When the address is not the agent host of the Labby `url` reaches. The
+    /// relay sends that link's bearer token to this address.
+    pub fn configured_agent_host(&self) -> Result<Option<url::Url>, ConfigError> {
+        let Some(address) = self.agent_host_url.as_deref() else {
+            return Ok(None);
+        };
+        self.url
+            .as_deref()
+            .filter(|_| self.effective_transport() == Some(UpstreamTransport::Http))
+            .and_then(|url| agent_host_for(address, url))
+            .map(Some)
+            .ok_or_else(|| ConfigError::InvalidTransport {
+                name: self.name.clone(),
+                reason: "agent_host_url must be the ws:// or wss:// address of the Labby this http(s) url reaches: the same host, port and security, and a path of PREFIX/v1/agent-host where url is under PREFIX/".to_string(),
+            })
+    }
+
     fn validate_transport(&self) -> Result<(), ConfigError> {
         let invalid = |reason: &str| ConfigError::InvalidTransport {
             name: self.name.clone(),
@@ -1517,16 +1544,7 @@ impl UpstreamConfig {
                 ));
             }
         }
-        if let Some(address) = self.agent_host_url.as_deref()
-            && !self
-                .url
-                .as_deref()
-                .is_some_and(|url| is_agent_host_url_for(address, url))
-        {
-            return Err(invalid(
-                "agent_host_url must be a ws:// or wss:// address with the same host, port and security as an http(s) url, without credentials, a query or a fragment",
-            ));
-        }
+        self.configured_agent_host()?;
         if self.transport.is_none() && self.socket_path.is_some() {
             return Err(invalid("socket_path requires transport = \"unix_socket\""));
         }
@@ -3285,6 +3303,11 @@ CF-Access-Client-Secret="CF_CLIENT_SECRET"
             (mcp, "wss://proxy.example/labby-b/v1/agent-host?token=x"),
             (mcp, "wss://proxy.example/labby-b/v1/agent-host#x"),
             (mcp, "/labby-b/v1/agent-host"),
+            (mcp, "wss://proxy.example"),
+            (mcp, "wss://proxy.example/labby-b/mcp"),
+            // Another Labby behind the same proxy.
+            (mcp, "wss://proxy.example/labby-c/v1/agent-host"),
+            (mcp, "wss://proxy.example/labby/v1/agent-host"),
             (
                 "wss://proxy.example/mcp",
                 "wss://proxy.example/v1/agent-host",
@@ -3298,6 +3321,11 @@ CF-Access-Client-Secret="CF_CLIENT_SECRET"
         )
         .unwrap();
         assert!(stdio.validate().is_err());
+        let socket: UpstreamConfig = toml::from_str(
+            "name='den'\ntransport='unix_socket'\nsocket_path='/run/den.sock'\nurl='http://den/mcp'\nagent_host_url='ws://den/v1/agent-host'",
+        )
+        .unwrap();
+        assert!(socket.configured_agent_host().is_err());
     }
 
     #[test]

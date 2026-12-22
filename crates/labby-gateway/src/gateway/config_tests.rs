@@ -532,16 +532,42 @@ fn update_upstream_replaces_named_upstream_only() {
 #[test]
 fn update_upstream_sets_checks_and_clears_the_agent_host_url() {
     let mut cfg = sample_config();
-    let mut set = |address: serde_json::Value| {
-        let patch = serde_json::from_value(serde_json::json!({ "agent_host_url": address }))
-            .expect("patch");
-        update_upstream(&mut cfg, "a", patch)?;
+    let mut patch = |patch: serde_json::Value| {
+        update_upstream(&mut cfg, "a", serde_json::from_value(patch).expect("patch"))?;
         Ok::<_, ToolError>(cfg.upstream[0].agent_host_url.clone())
     };
     let address = "ws://127.0.0.1:9001/labby-b/v1/agent-host";
-    assert_eq!(set(address.into()).unwrap().as_deref(), Some(address));
-    assert_eq!(set(serde_json::Value::Null).unwrap(), None);
-    let error = set("ws://other.example/v1/agent-host".into()).unwrap_err();
+    let set = serde_json::json!({
+        "url": "http://127.0.0.1:9001/labby-b/mcp/team",
+        "agent_host_url": address,
+    });
+    assert_eq!(patch(set.clone()).unwrap().as_deref(), Some(address));
+    // An unrelated edit, or another route on the same Labby, keeps it.
+    for keep in [
+        serde_json::json!({"enabled": false}),
+        serde_json::json!({"url": "http://127.0.0.1:9001/labby-b/mcp/other"}),
+    ] {
+        assert_eq!(patch(keep).unwrap().as_deref(), Some(address));
+    }
+    // A link moved to another Labby, host or transport drops it.
+    for drop in [
+        serde_json::json!({"url": "http://127.0.0.1:9001/labby-c/mcp/team"}),
+        serde_json::json!({"url": "http://127.0.0.1:9002/labby-b/mcp/team"}),
+        serde_json::json!({"url": null, "command": "node"}),
+    ] {
+        assert_eq!(patch(drop).unwrap(), None);
+        let mut again = set.clone();
+        again["command"] = serde_json::Value::Null;
+        assert_eq!(patch(again).unwrap().as_deref(), Some(address));
+    }
+    assert_eq!(
+        patch(serde_json::json!({"agent_host_url": null})).unwrap(),
+        None
+    );
+    let error = patch(serde_json::json!({
+        "agent_host_url": "ws://other.example/labby-b/v1/agent-host"
+    }))
+    .unwrap_err();
     assert!(
         matches!(&error, ToolError::InvalidParam { param, .. } if param == "agent_host_url"),
         "{error}"

@@ -102,10 +102,14 @@ fn peer_request_with(
     };
     let token = bearer(env_name)?;
     let headers = custom_headers(config).map_err(|error| invalid(error.to_string()))?;
-    // Config validation keeps a configured address on the link's own origin.
-    let address = match config.agent_host_url.as_deref() {
-        Some(configured) => configured.to_string(),
-        None => agent_host_url(mcp_url)?.into(),
+    // Checked again here, and dialled as parsed: this request carries the
+    // link's bearer token.
+    let address = match config
+        .configured_agent_host()
+        .map_err(|error| invalid(error.to_string()))?
+    {
+        Some(configured) => configured,
+        None => agent_host_url(mcp_url)?,
     };
     let mut request = address
         .as_str()
@@ -257,12 +261,35 @@ mod tests {
             .to_string()
         };
         assert_eq!(address(&config), "wss://proxy.example/v1/agent-host");
-        config.agent_host_url = Some("wss://proxy.example/labby-b/v1/agent-host".to_string());
-        config.validate().unwrap();
-        assert_eq!(
-            address(&config),
-            "wss://proxy.example/labby-b/v1/agent-host"
-        );
+        for configured in [
+            "wss://proxy.example/labby-b/v1/agent-host",
+            "WSS://Proxy.example:443/labby-b/v1/agent-host",
+        ] {
+            config.agent_host_url = Some(configured.to_string());
+            assert_eq!(
+                address(&config),
+                "wss://proxy.example/labby-b/v1/agent-host"
+            );
+        }
+    }
+
+    #[test]
+    fn peer_request_never_sends_the_token_to_another_host_or_prefix() {
+        let mut config = linked(&[], &[]);
+        config.url = Some("https://proxy.example/labby-b/mcp/team-skills".to_string());
+        for configured in [
+            "wss://other.example/labby-b/v1/agent-host",
+            "wss://proxy.example/labby-c/v1/agent-host",
+        ] {
+            config.agent_host_url = Some(configured.to_string());
+            let error = peer_request_with(
+                &config,
+                |_| Ok("made-up-link-token".to_string()),
+                |_| Ok(HashMap::new()),
+            )
+            .unwrap_err();
+            assert!(error.to_string().contains("agent_host_url"), "{error}");
+        }
     }
 
     #[test]

@@ -1018,6 +1018,18 @@ mod tests {
         assert_eq!(view.args[4], "[redacted]");
     }
 
+    #[test]
+    fn config_view_shows_a_configured_agent_host_address() {
+        let mut upstream = upstream_fixture(None, &[], Some("https://proxy.example/b/mcp/x"));
+        let view = |upstream: &UpstreamConfig| {
+            config_view(upstream, &CodeModeConfig::default()).agent_host_url
+        };
+        assert_eq!(view(&upstream), None);
+        let address = "wss://proxy.example/b/v1/agent-host";
+        upstream.agent_host_url = Some(address.to_string());
+        assert_eq!(view(&upstream).as_deref(), Some(address));
+    }
+
     #[tokio::test]
     async fn closed_global_transport_disconnects_server_and_runtime_views() {
         let pool = crate::upstream::pool::testsupport::static_catalog_pool("fixture").await;
