@@ -188,6 +188,9 @@ environment is an external override and stays authoritative until restart.
   provider. It brings its own login, so it takes no Labby account. Read when
   the host starts, on the first agent-host connection, so a change needs a
   restart.
+- `[agent_host]` `acp_v2` (`false` by default): offer the agents above the
+  draft ACP v2, and go on with version 1 for those that do not speak it (see
+  [ACP v2](../services/AGENT_HOST.md#acp-v2)). Read at the same time.
 
 Top-level gateway timeouts, import mode, tombstones, pending imports, and
 quarantined virtual servers are serialized alongside those sections.
