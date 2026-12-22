@@ -781,6 +781,9 @@ impl Core {
                 &modified_at,
             );
             state.title = record.title.clone().unwrap_or_default();
+            if extras.archived {
+                state.status |= ahp_types::state::SessionStatus::IsArchived.0;
+            }
             let owner = record.owner.clone();
             let provider = record.provider;
             let jobs = self.insert_session(
@@ -1261,6 +1264,14 @@ impl Core {
                 );
                 if indexed && self.sessions[channel].record.is_some() {
                     self.enqueue(channel, Job::Persist);
+                }
+                if let StateAction::SessionIsArchivedChanged(change) = action
+                    && let Some(entry) = self.sessions.get_mut(channel)
+                    && entry.extras.archived != change.is_archived
+                {
+                    entry.extras.archived = change.is_archived;
+                    self.enqueue(channel, Job::PersistExtras);
+                    self.enqueue(channel, Job::Archive);
                 }
                 self.publish_summary(channel);
             }

@@ -249,7 +249,7 @@ while IFS= read -r line; do
   id=$(id_of "$line"); method=$(method_of "$line")
   case "$method" in
     initialize)
-      ok "$id" "{\"protocolVersion\":1,\"agentCapabilities\":{\"loadSession\":true,\"mcpCapabilities\":{\"http\":true},\"sessionCapabilities\":{\"close\":{},\"list\":{}}},\"_meta\":{\"pid\":$$,\"codexHome\":\"${CODEX_HOME:-}\",\"cwd\":\"$PWD\"}}" ;;
+      ok "$id" "{\"protocolVersion\":1,\"agentCapabilities\":{\"loadSession\":true,\"mcpCapabilities\":{\"http\":true},\"sessionCapabilities\":{\"close\":{},\"list\":{}${LABBY_FAKE_ARCHIVE:+,\"archive\":{\}}}},\"_meta\":{\"pid\":$$,\"codexHome\":\"${CODEX_HOME:-}\",\"cwd\":\"$PWD\"}}" ;;
     session/new)
       n=$((n+1))
       ok "$id" "{\"sessionId\":\"s-$n\"}"
@@ -271,6 +271,10 @@ while IFS= read -r line; do
           break
         fi
       done ;;
+    session/archive|session/unarchive)
+      if [ -z "${LABBY_FAKE_ARCHIVE:-}" ]; then echo "unasked $method" >&2; exit 4; fi
+      sid=$(sid_of "$line"); echo "$method $sid" >> "$LABBY_FAKE_ARCHIVE"
+      if [ "$sid" = "s-refuse" ]; then printf '{"jsonrpc":"2.0","id":%s,"error":{"code":-32002,"message":"no such session"}}\n' "$id"; else ok "$id" '{}'; fi ;;
     session/close|session/set_mode) ok "$id" '{}' ;;
     session/cancel) ;;
     session/list)
@@ -1192,4 +1196,56 @@ async fn a_cancelled_listing_still_stops_its_adapter() {
         !alive,
         "the listing's adapter group ({pid}) is still running"
     );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_closed_session_is_archived_and_a_resume_takes_it_out_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let log = dir.path().join("archive.log");
+    let env = BTreeMap::from([(
+        "LABBY_FAKE_ARCHIVE".to_owned(),
+        log.to_string_lossy().into_owned(),
+    )]);
+    let h = harness_with_env(env);
+    let rt = &h.runtime;
+    let account = launch("x", &[]);
+    let set =
+        |id: &'static str, archived| rt.set_archived(ProviderKind::Codex, &account, id, archived);
+    assert!(set("s-7", true).await.unwrap());
+    assert!(
+        lock(&rt.processes).is_empty(),
+        "a process only for the archive stops too"
+    );
+    assert!(set("s-refuse", true).await.is_err());
+    assert!(set("s-8", false).await.unwrap());
+    let mut resumed = start_request("h1", ProviderKind::Codex, launch("x", &[]));
+    resumed.resume = Some("s-7".into());
+    rt.start(resumed).await.unwrap();
+    // A session of its own is in no archive.
+    rt.start(start_request("h2", ProviderKind::Codex, launch("x", &[])))
+        .await
+        .unwrap();
+    assert_eq!(
+        std::fs::read_to_string(&log).unwrap(),
+        "session/archive s-7\nsession/archive s-refuse\nsession/unarchive s-8\nsession/unarchive s-7\n"
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn an_agent_with_no_archive_is_asked_only_once() {
+    let h = harness();
+    let rt = &h.runtime;
+    let account = launch("x", &[]);
+    let archived = rt
+        .set_archived(ProviderKind::Codex, &account, "s-7", true)
+        .await;
+    assert!(!archived.unwrap());
+    // Known now: a stopped runtime can still answer, since nothing starts.
+    rt.shutdown().await;
+    let archived = rt
+        .set_archived(ProviderKind::Codex, &account, "s-7", true)
+        .await;
+    assert!(!archived.unwrap());
 }

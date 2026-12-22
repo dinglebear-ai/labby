@@ -134,6 +134,12 @@ use crate::{
 /// Claude account variables that select a login per session, not a process.
 const CLAUDE_SESSION_ENV: &[&str] = &["CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY"];
 
+/// Where an agent says that it archives sessions.
+const ARCHIVE_CAPABILITY: &str = "/sessionCapabilities/archive";
+
+/// How long an agent may take to archive or unarchive a session.
+const ARCHIVE_TIMEOUT: Duration = Duration::from_secs(10);
+
 /// How the runtime starts adapters.
 #[derive(Debug, Clone)]
 pub struct ProviderConfig {
@@ -287,6 +293,9 @@ pub struct AcpProviderRuntime {
     instructions: Mutex<HashMap<SessionId, String>>,
     /// Host sessions whose instructions a prompt has carried.
     instructed: Mutex<HashSet<SessionId>>,
+    /// Whether each provider's agent keeps an archive, as it last said when it
+    /// started, so one that keeps none is not started to be asked again.
+    archives: Mutex<HashMap<ProviderKind, bool>>,
     /// Set by [`AcpProviderRuntime::shutdown`]; no process starts after it.
     stopped: AtomicBool,
 }
@@ -312,6 +321,7 @@ impl AcpProviderRuntime {
             starting: Mutex::default(),
             instructions: Mutex::default(),
             instructed: Mutex::default(),
+            archives: Mutex::default(),
             stopped: AtomicBool::new(false),
         }
     }
@@ -481,6 +491,7 @@ impl AcpProviderRuntime {
             }
             Ok(Ok(result)) => {
                 process.set_initialize_result(result);
+                lock(&self.archives).insert(key.provider, process.advertises(ARCHIVE_CAPABILITY));
                 guard.disarm();
                 return Ok(process);
             }
@@ -609,6 +620,12 @@ impl AcpProviderRuntime {
             session_id: &request.session_id,
             armed: true,
         };
+        // ACP: take a session out of the archive before going on with it.
+        if process.advertises(ARCHIVE_CAPABILITY)
+            && let Err(error) = archive(process, provider_session_id, false).await
+        {
+            tracing::warn!(kind = error.kind(), "adapter session/unarchive failed");
+        }
         let replays = method == "session/load";
         if replays {
             self.history_marker(&request.session_id, HISTORY_STARTED_METHOD, json!({}))
@@ -844,9 +861,56 @@ impl ProviderRuntime for AcpProviderRuntime {
         Ok(())
     }
 
+    async fn set_archived(
+        &self,
+        provider: ProviderKind,
+        account: &AccountLaunch,
+        provider_session_id: &str,
+        archived: bool,
+    ) -> Result<bool> {
+        if lock(&self.archives).get(&provider) == Some(&false) {
+            return Ok(false);
+        }
+        let (key, _) = split_account(provider, account);
+        let lease = self.process(key).await?;
+        let process = Arc::clone(lease.process());
+        let result = if process.advertises(ARCHIVE_CAPABILITY) {
+            archive(&process, provider_session_id, archived)
+                .await
+                .map(|()| true)
+        } else {
+            Ok(false)
+        };
+        drop(lease);
+        self.stop_if_idle(&process).await;
+        result
+    }
+
     fn forget(&self, session_id: &SessionId) {
         lock(&self.instructions).remove(session_id);
         lock(&self.instructed).remove(session_id);
+    }
+}
+
+/// ACP `session/archive` and `session/unarchive`, which only an agent with
+/// [`ARCHIVE_CAPABILITY`] takes.
+async fn archive(
+    process: &AdapterProcess,
+    provider_session_id: &str,
+    archived: bool,
+) -> Result<()> {
+    let method = if archived {
+        "session/archive"
+    } else {
+        "session/unarchive"
+    };
+    let request = process.request(method, json!({ "sessionId": provider_session_id }), None);
+    match tokio::time::timeout(ARCHIVE_TIMEOUT, request).await {
+        Ok(answer) => answer.map(|_| ()),
+        Err(_) => Err(AgentHostError::Provider(format!(
+            "the {} adapter did not answer {method} in time",
+            process.provider().as_str()
+        ))),
     }
 }
 

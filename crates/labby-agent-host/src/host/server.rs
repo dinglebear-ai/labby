@@ -1194,8 +1194,18 @@ async fn run_session<S, P, A, M>(
                 }
                 inner.mapper.session_detached(&session);
                 inner.revoke_mcp(&session);
-                inner.dispatcher.lock().stopped();
+                let archived = {
+                    let mut core = inner.dispatcher.lock();
+                    core.stopped();
+                    core.sessions
+                        .get(&uri)
+                        .is_some_and(|entry| entry.extras.archived)
+                };
+                if archived {
+                    sync_archive(&inner, &uri).await;
+                }
             }
+            Job::Archive => sync_archive(&inner, &uri).await,
             Job::Action { channel, action } => {
                 if !ensure_attached(&inner, &uri, &channel, &action).await {
                     continue;
@@ -1208,6 +1218,55 @@ async fn run_session<S, P, A, M>(
                 inner.mapper.client_action(context, &channel, &action).await;
             }
         }
+    }
+}
+
+/// Archive or unarchive a stopped session with its agent, as its clients did
+/// here. ACP's archive ends a session's work, so one that still runs keeps
+/// going and is archived once the reaper has stopped it.
+async fn sync_archive<S, P, A, M>(inner: &Arc<Inner<S, P, A, M>>, uri: &str)
+where
+    S: SessionStore + 'static,
+    P: ProviderRuntime + 'static,
+    A: AccountResolver + 'static,
+    M: Mapper<P>,
+{
+    let (record, archived) = {
+        let core = inner.dispatcher.lock();
+        match core.sessions.get(uri) {
+            Some(entry) if !entry.attached => (entry.record.clone(), entry.extras.archived),
+            _ => return,
+        }
+    };
+    let Some((record, agent_session)) =
+        record.and_then(|record| Some((record.clone(), record.provider_session_id?)))
+    else {
+        return;
+    };
+    let result = async {
+        let account = inner
+            .accounts
+            .resolve(&record.owner, record.provider, record.account.as_ref())
+            .await?;
+        inner
+            .provider
+            .set_archived(record.provider, &account, &agent_session, archived)
+            .await
+    }
+    .await;
+    if let Err(error) = result {
+        tracing::warn!(
+            surface = "agent_host",
+            session = %record.id,
+            kind = error.kind(),
+            archived,
+            "the agent did not change its session's archive state"
+        );
+        crate::map::pass_through(
+            &inner.dispatcher,
+            &record.id,
+            json!({"method": "session/isArchivedChanged", "archived": archived, "error": error.to_string()}),
+        );
     }
 }
 

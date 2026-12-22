@@ -60,6 +60,8 @@ enum Job {
     Persist,
     /// Write the session's extras beside the index.
     PersistExtras,
+    /// Tell the agent whether the session is archived, if it is stopped.
+    Archive,
 }
 
 /// What a [`Mapper`] works with: the provider runtime, a handle that
