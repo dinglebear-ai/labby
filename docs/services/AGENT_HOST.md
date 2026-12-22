@@ -191,7 +191,7 @@ bridge (MIT). Every state change goes through the `ahp` crate's reducers.
 | `session/chatAdded`, a read-only worker chat | `subagent_update` (the host advertises `subagents`), up to 1024 subagents a session. The subagent's own updates, approvals and questions go to its chat, where a client can answer them, and its `idle` state ends its turn. A client cannot dispose of the chat. The tool call that names it gets a `subagent` result linking the chat. `chat/turnCancelled` in its chat sends `session/cancel` for the subagent alone, and is refused unless the agent advertises `capabilities.cancel` for it. Working directories outside the session's, which AHP does not allow a chat, reach clients only under `_meta.acp` |
 | `chat/backgroundWorkSet`, `chat/backgroundWorkRemoved` | a subagent that still works after its owner's turn ended; the session's agent is not stopped as idle meanwhile |
 | a user message with origin `agent` in a subagent's chat | `session_message` and `session_message_chunk` sent to the subagent, once no tool or question of the turn before is open; those it sends pass through |
-| a turn with no message from a client | output or a question the agent sends with no prompt open. ACP does not say when such work ends, so the turn ends after 15 seconds without output, unless a question is open or a tool still runs, for up to 30 minutes without output. After a client stops such a turn, the agent's output is dropped until it has been quiet for 15 seconds. A question it asks meanwhile is answered as cancelled. A late update to a tool call of an ended turn passes through. A question asked while history replays passes through at once, and shows in the chat when the replay is over |
+| a turn with no message from a client | output or a question the agent sends with no prompt open. ACP v1 does not say when such work ends, so the turn ends after 15 seconds without output, unless a question is open or a tool still runs, for up to 30 minutes without output; an [ACP v2](#acp-v2) agent says when. After a client stops such a turn, the agent's output is dropped until it has been quiet for 15 seconds. A question it asks meanwhile is answered as cancelled. A late update to a tool call of an ended turn passes through. A question asked while history replays passes through at once, and shows in the chat when the replay is over |
 | the session config: `mode`, and each config option under its id, all `sessionMutable` | the `modes` and `configOptions` of the agent's session result |
 | `session/configChanged` from a client | `session/set_mode` or `session/set_config_option`, one at a time; a value the agent does not list is rejected, and a change it refuses or does not answer in 30 seconds goes back to its value, with the reason under `_meta.acp`. A message sent after a change waits for it, and is not sent if the change fails |
 | `createSession` `config` | the same calls, before the session is ready; each value that did not take is under `_meta.refusedConfig` with why |
@@ -202,6 +202,36 @@ bridge (MIT). Every state change goes through the `ahp` crate's reducers.
 
 One newer ACP piece is left out on purpose: ACP moved `session/rewind` to v2 on
 2026-12-16, so `chat/truncated` stays refused.
+
+## ACP v2
+
+ACP v2 is a draft, so the host offers it only with `acp_v2 = true` under
+`[agent_host]` (see [Configuration](../runtime/CONFIG.md#supported-sections)).
+Off, the host sends what it sent before v2. On, it offers version 2 first. An
+agent that answers with an error or with version 1, as the official Claude and
+Codex adapters do, is stopped and started again with a version 1 `initialize`.
+It is not offered v2 again until Labby restarts, its `agentInfo` changes or it no
+longer starts with version 1. An agent that exits on the offer, or does not
+answer it in 60 seconds, also gets version 1, with a warning in Labby's log, and
+is offered v2 again the next time it starts. Any other version is an error.
+
+`provider/v2.rs` translates a v2 connection to the v1 messages in the table
+above, so both versions share one mapper. What differs:
+
+| ACP v2 | In the host |
+| --- | --- |
+| `state_update` | ends a turn: a prompt's on the `idle` that follows its work, with that update's stop reason, usage and error, and one the agent started by itself without the 15-second wait. `running` also opens a turn for such work. A repeated state changes nothing. After `unknown` the 15-second wait applies |
+| `session/resume` with `replayFrom` `start` | opens an existing session, always with its history, which ends at `replay_complete` |
+| messages by id | text goes on in the part that shows the message. AHP can only add to a part, so a message that is rewritten shows again below |
+| `tool_call_content_chunk`, `terminal_update`, `terminal_output_chunk` | the call's content as it grows, text and terminal output up to 19,900 characters each |
+| a `diff` | a new file as an edit, any other patch as its text. Without a patch, the old and new text Happier puts in `_meta.happier`, else the paths it changed |
+| `session/request_permission` | its title and description go on the confirmation. One about a command or about no tool call shows as a call of its own, which its answer ends |
+| `$/cancel_request` for an open question | the host answers it as cancelled and closes the question; the turn goes on |
+| config options | as in v1, by `configId`. v2 has no modes: a mode is an option. An option that is neither a select nor a boolean is left out |
+
+A stdio MCP server needs the agent's `session.mcp.stdio` capability in v2.
+`chat/truncated` is refused with v2 too, and the host does not offer
+`session/rewind`.
 
 ## Starting a session
 
@@ -327,8 +357,9 @@ drops the session list but not the agents' own history.
   logging it.
 - **Protocol pins.** AHP is pinned to 1.1.0 and serves only its stable root,
   session and chat channels; terminal, changeset, canvas, annotation and
-  automation channels are not served. ACP stays on protocol v1, and the host
-  stops an adapter that picks any other version.
+  automation channels are not served. ACP is on protocol v1, and on the v2
+  draft where that is [turned on](#acp-v2); the host stops an adapter that picks
+  any other version.
 - **Capabilities first.** The host calls `session/load`, `session/resume`,
   `session/close` and `session/list` only when the adapter advertised them,
   gives Labby's HTTP MCP endpoint and a client's HTTP and SSE MCP servers
@@ -357,6 +388,10 @@ verify) or `untested`. `scripts/ci/test_acp_client_conformance.py` fails when a
 test cites a requirement that is not marked `tested`, or a `tested` entry names
 a test that does not cite it. CI runs it in the `docs-check` job whenever the
 checker, `client-requirements.json` or the host's Rust sources change.
+
+ACP v2 has no such roster yet. `provider/v2_tests.rs` runs the host against a
+scripted v2 agent (`mock_acp_v2_agent.py`) and reads what the host sends with
+the v2 types of `agent-client-protocol`.
 
 ## AHP shared test cases
 

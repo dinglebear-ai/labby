@@ -38,12 +38,16 @@
 //! between a [`HISTORY_STARTED_METHOD`] and a [`HISTORY_LOADED_METHOD`]
 //! notification, and with `session/resume` otherwise.
 //!
+//! An agent that takes ACP v2 (with [`ProviderConfig::acp_v2`] on) is
+//! translated to and from the v1 messages above at its process, in `v2`.
+//!
 //! Adapter stderr, non-JSON output and stray answers arrive as notifications
 //! named by the constants below, redacted, so no provider notice is lost.
 
 mod process;
 mod redact;
 mod rpc;
+mod v2;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
@@ -64,6 +68,8 @@ pub use process::{
     HISTORY_LOADED_METHOD, HISTORY_STARTED_METHOD, LaunchSpec, OUTPUT_METHOD,
     REQUEST_SETTLED_METHOD, STDERR_METHOD, STRAY_RESPONSE_METHOD, not_blank,
 };
+
+pub(crate) use v2::{AGENT_STATE_METHOD, MARK};
 
 /// Most subagents one session's messages are followed for.
 pub(crate) const MAX_SUBAGENTS: usize = 1024;
@@ -103,6 +109,15 @@ impl Drop for SpawnGuard {
             }
         }
     }
+}
+
+/// What became of an agent started with one ACP version.
+enum Launch {
+    Ready(Arc<AdapterProcess>),
+    /// It answered that it does not speak v2: an error, or version 1.
+    Refused,
+    /// It stopped, or did not answer in time.
+    Broken(AgentHostError),
 }
 
 /// Removes a pre-registered route unless the open succeeds, including when the
@@ -159,6 +174,9 @@ pub struct ProviderConfig {
     pub initialize_timeout: Duration,
     /// How long a stopping adapter gets before its process group is killed.
     pub shutdown_grace: Duration,
+    /// Offer the draft ACP v2 to agents that speak it. The others are
+    /// started again with version 1.
+    pub acp_v2: bool,
 }
 
 impl Default for ProviderConfig {
@@ -169,6 +187,7 @@ impl Default for ProviderConfig {
             custom: BTreeMap::new(),
             initialize_timeout: Duration::from_secs(60),
             shutdown_grace: Duration::from_secs(3),
+            acp_v2: false,
         }
     }
 }
@@ -302,6 +321,9 @@ pub struct AcpProviderRuntime {
     /// Whether each provider's agent keeps an archive, as it last said when it
     /// started, so one that keeps none is not started to be asked again.
     archives: Mutex<HashMap<ProviderKind, bool>>,
+    /// Providers whose agent turned ACP v2 down, so it is not offered again,
+    /// with the `agentInfo` it had: another one means that it was updated.
+    v1_only: Mutex<HashMap<ProviderKind, Value>>,
     /// Set by [`AcpProviderRuntime::shutdown`]; no process starts after it.
     stopped: AtomicBool,
 }
@@ -328,6 +350,7 @@ impl AcpProviderRuntime {
             instructions: Mutex::default(),
             instructed: Mutex::default(),
             archives: Mutex::default(),
+            v1_only: Mutex::default(),
             stopped: AtomicBool::new(false),
         }
     }
@@ -350,7 +373,8 @@ impl AcpProviderRuntime {
     }
 
     /// The adapter's `initialize` result for a session (capabilities, auth
-    /// methods, agent info), verbatim.
+    /// methods, agent info): verbatim from an ACP v1 agent, with v1's names
+    /// from a v2 one.
     #[must_use]
     pub fn agent_info(&self, session_id: &SessionId) -> Option<Value> {
         lock(&self.sessions)
@@ -470,7 +494,52 @@ impl AcpProviderRuntime {
         }
     }
 
+    /// Start an agent: with ACP v2 when that is on and the agent speaks it,
+    /// else with version 1. An agent that turned v2 down, or broke on it, is
+    /// started afresh, since the two versions' `initialize` differ. Only one
+    /// that turned it down is not asked again.
     async fn spawn(&self, key: &ProcessKey) -> Result<Arc<AdapterProcess>> {
+        let v2 = self.config.acp_v2;
+        let mut refused = false;
+        if v2 && !lock(&self.v1_only).contains_key(&key.provider) {
+            match self.launch(key, ProtocolVersion::V2).await? {
+                Launch::Ready(process) => return Ok(process),
+                Launch::Refused => refused = true,
+                Launch::Broken(error) => tracing::warn!(
+                    provider = key.provider.as_str(),
+                    %error,
+                    "agent failed on the ACP v2 offer; trying version 1"
+                ),
+            }
+        }
+        let started = match self.launch(key, ProtocolVersion::V1).await {
+            Ok(Launch::Ready(process)) => Ok(process),
+            Ok(Launch::Refused) => Err(AgentHostError::Provider("no ACP version in common".into())),
+            Ok(Launch::Broken(error)) | Err(error) => Err(error),
+        };
+        if v2 {
+            let info = started
+                .as_ref()
+                .ok()
+                .and_then(|process| process.initialize_result())
+                .map(|result| result["agentInfo"].clone());
+            let mut v1_only = lock(&self.v1_only);
+            if refused && let Some(info) = info {
+                tracing::info!(
+                    provider = key.provider.as_str(),
+                    "agent does not speak ACP v2; using version 1"
+                );
+                v1_only.insert(key.provider, info);
+            } else if v1_only.get(&key.provider) != info.as_ref() {
+                // It was updated, or does not start with version 1 any more.
+                v1_only.remove(&key.provider);
+            }
+        }
+        started
+    }
+
+    /// Start an agent and initialise it with this version.
+    async fn launch(&self, key: &ProcessKey, version: ProtocolVersion) -> Result<Launch> {
         let spec = self.config.launch(key.provider).ok_or_else(|| {
             AgentHostError::NotFound(format!(
                 "provider {} is not configured",
@@ -483,38 +552,56 @@ impl AcpProviderRuntime {
             process: Some(Arc::clone(&process)),
             grace: self.config.shutdown_grace,
         };
-        let initialize = initialize_params()?;
+        let v2 = version == ProtocolVersion::V2;
+        let initialize = if v2 {
+            v2::initialize_params()?
+        } else {
+            initialize_params()?
+        };
         let timeout = self.config.initialize_timeout;
         let answer = tokio::time::timeout(
             timeout,
             process.request("initialize", initialize, Follow::Nothing),
         )
         .await;
-        let failure = match answer {
-            // ACP: a client that does not support the version the agent
-            // chose closes the connection.
-            Ok(Ok(result)) if result.get("protocolVersion") != Some(&json!(1)) => {
-                AgentHostError::Provider(format!(
-                    "{} adapter chose ACP protocol version {}, and the host speaks only version 1",
-                    key.provider.as_str(),
-                    result.get("protocolVersion").unwrap_or(&Value::Null)
-                ))
-            }
-            Ok(Ok(result)) => {
-                process.set_initialize_result(result);
+        let wanted = json!(if v2 { 2 } else { 1 });
+        let outcome = match answer {
+            Ok(Ok(result)) if result.get("protocolVersion") == Some(&wanted) => {
+                if v2 {
+                    process.enter_v2(&result);
+                } else {
+                    process.set_initialize_result(result);
+                }
                 lock(&self.archives).insert(key.provider, process.advertises(ARCHIVE_CAPABILITY));
                 guard.disarm();
-                return Ok(process);
+                return Ok(Launch::Ready(process));
             }
-            Ok(Err(error)) => error,
-            Err(_) => AgentHostError::Provider(format!(
+            Ok(Ok(result)) if v2 && result.get("protocolVersion") == Some(&json!(1)) => {
+                Ok(Launch::Refused)
+            }
+            // ACP: a client that does not support the version the agent
+            // chose closes the connection.
+            Ok(Ok(result)) => Err(AgentHostError::Provider(format!(
+                "{} adapter chose ACP protocol version {}, and the host speaks only version{}",
+                key.provider.as_str(),
+                result.get("protocolVersion").unwrap_or(&Value::Null),
+                if v2 { "s 1 and 2" } else { " 1" }
+            ))),
+            // It answered with an error, as one does that has no v2.
+            Ok(Err(AgentHostError::Provider(error))) if v2 => {
+                tracing::debug!(error, "agent refused the ACP v2 initialize");
+                Ok(Launch::Refused)
+            }
+            Ok(Err(error)) => Ok(Launch::Broken(error)),
+            Err(_) => Ok(Launch::Broken(AgentHostError::Provider(format!(
                 "{} adapter did not answer initialize in time",
                 key.provider.as_str()
-            )),
+            )))),
         };
-        guard.disarm();
+        // Also when this future is dropped here, the adapter is stopped.
         process.shutdown(self.config.shutdown_grace).await;
-        Err(failure)
+        guard.disarm();
+        outcome
     }
 
     fn entry(&self, session_id: &SessionId) -> Result<(Arc<AdapterProcess>, String)> {
@@ -1245,3 +1332,5 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 mod conformance_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(all(test, unix))]
+mod v2_tests;

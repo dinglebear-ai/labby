@@ -25,12 +25,21 @@ use crate::map::AcpMapper;
 use crate::store::SqliteSessionStore;
 use crate::{OwnerId, SecretValue};
 
-const MOCK_AGENT: &str = include_str!("mock_acp_agent.py");
+pub(super) const MOCK_AGENT: &str = include_str!("mock_acp_agent.py");
 
 /// The mock agent in `dir`, behaving as `profile` says, and its transcript.
 fn mock_agent(dir: &std::path::Path, profile: &Value) -> (LaunchSpec, PathBuf) {
+    scripted_agent(dir, MOCK_AGENT, profile)
+}
+
+/// [`mock_agent`] with another script, which takes the same environment.
+pub(super) fn scripted_agent(
+    dir: &std::path::Path,
+    agent: &str,
+    profile: &Value,
+) -> (LaunchSpec, PathBuf) {
     let script = dir.join("mock_acp_agent.py");
-    std::fs::write(&script, MOCK_AGENT).unwrap();
+    std::fs::write(&script, agent).unwrap();
     let transcript = dir.join("transcript.jsonl");
     let mut env = BTreeMap::new();
     env.insert("MOCK_ACP_PROFILE".to_owned(), profile.to_string());
@@ -72,6 +81,7 @@ impl Mock {
             custom: Default::default(),
             initialize_timeout: Duration::from_secs(10),
             shutdown_grace: Duration::from_millis(500),
+            acp_v2: false,
         };
         let (sink, events) = mpsc::channel(64);
         Self {
@@ -167,7 +177,7 @@ fn capabilities(agent: Value) -> Value {
     json!({ "initialize": { "protocolVersion": 1, "agentCapabilities": agent } })
 }
 
-async fn eventually(mut check: impl FnMut() -> bool) {
+pub(super) async fn eventually(mut check: impl FnMut() -> bool) {
     for _ in 0..100 {
         if check() {
             return;
@@ -656,26 +666,41 @@ impl SecretSealer for NoSecrets {
 
 /// The whole host as Labby builds it, serving one custom agent to one AHP
 /// client.
-struct CustomAgent {
+pub(super) struct CustomAgent {
     conn: Connection,
     transcript: PathBuf,
-    runtime: Arc<AcpProviderRuntime>,
-    dispatcher: crate::host::Dispatcher,
-    chat: String,
+    pub(super) runtime: Arc<AcpProviderRuntime>,
+    pub(super) dispatcher: crate::host::Dispatcher,
+    pub(super) chat: String,
     next_id: i64,
     _dir: tempfile::TempDir,
 }
 
 impl CustomAgent {
-    const SESSION: &'static str = "ahp-session:/e2e";
+    pub(super) const SESSION: &'static str = "ahp-session:/e2e";
 
-    async fn start(profile: Value) -> Self {
+    pub(super) async fn start(profile: Value) -> Self {
+        Self::start_as(MOCK_AGENT, profile, false).await
+    }
+
+    /// An agent that runs `script`, on a host that offers ACP v2 or not.
+    pub(super) async fn start_as(script: &str, profile: Value, acp_v2: bool) -> Self {
         let dir = tempfile::tempdir().unwrap();
-        let (spec, transcript) = mock_agent(dir.path(), &profile);
+        let (spec, transcript) = scripted_agent(dir.path(), script, &profile);
+        Self::run(dir, spec, transcript, acp_v2).await
+    }
+
+    pub(super) async fn run(
+        dir: tempfile::TempDir,
+        spec: LaunchSpec,
+        transcript: PathBuf,
+        acp_v2: bool,
+    ) -> Self {
         let provider = ProviderKind::from_name("helper").unwrap();
         let config = ProviderConfig {
             custom: BTreeMap::from([("helper".to_owned(), spec)]),
             shutdown_grace: Duration::from_millis(500),
+            acp_v2,
             ..ProviderConfig::default()
         };
         let (sink, events) = mpsc::channel(64);
@@ -744,7 +769,7 @@ impl CustomAgent {
         serde_json::from_str(&text).unwrap()
     }
 
-    async fn call(&mut self, method: &str, params: Value) -> Value {
+    pub(super) async fn call(&mut self, method: &str, params: Value) -> Value {
         self.next_id += 1;
         let id = self.next_id;
         let message = json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params});
@@ -758,7 +783,7 @@ impl CustomAgent {
     }
 
     /// Send an action, and return why the host rejected it, if it did.
-    async fn dispatch(&mut self, channel: &str, action: Value) -> Option<String> {
+    pub(super) async fn dispatch(&mut self, channel: &str, action: Value) -> Option<String> {
         self.next_id += 1;
         let seq = self.next_id;
         let params = json!({"channel": channel, "clientSeq": seq, "action": action});
@@ -774,7 +799,7 @@ impl CustomAgent {
         }
     }
 
-    async fn set(&mut self, config: Value) -> Option<String> {
+    pub(super) async fn set(&mut self, config: Value) -> Option<String> {
         self.dispatch(
             Self::SESSION,
             json!({"type": "session/configChanged", "config": config}),
@@ -782,7 +807,7 @@ impl CustomAgent {
         .await
     }
 
-    fn setting(&self, key: &str) -> Option<Value> {
+    pub(super) fn setting(&self, key: &str) -> Option<Value> {
         Self::setting_of(&self.dispatcher, key)
     }
 
@@ -792,7 +817,7 @@ impl CustomAgent {
     }
 
     /// The params of every message with this method, in order.
-    fn sent(&self, method: &str) -> Vec<Value> {
+    pub(super) fn sent(&self, method: &str) -> Vec<Value> {
         recorded(&self.transcript)
             .iter()
             .map(|line| serde_json::from_str::<Value>(line).expect("the host writes JSON"))
@@ -802,7 +827,7 @@ impl CustomAgent {
     }
 }
 
-fn agent_with_settings() -> Value {
+pub(super) fn agent_with_settings() -> Value {
     json!({
         "session": {
             "modes": {"currentModeId": "ask", "availableModes": [

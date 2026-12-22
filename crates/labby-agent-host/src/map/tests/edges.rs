@@ -452,3 +452,64 @@ async fn an_answer_counts_as_a_sign_of_life() {
     f.feed_answer(QUIET_METHOD).await;
     assert!(f.chat_state().active_turn.is_some(), "it only just went on");
 }
+
+/// What an ACP v2 agent says of its own work, as the provider passes it on.
+async fn agent_is(f: &Fixture, state: &str) {
+    f.notify(
+        crate::provider::AGENT_STATE_METHOD,
+        json!({"sessionId": "acp-s1", "state": state}),
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn an_idle_agent_does_not_end_a_turn_that_waits_for_its_prompt() {
+    let f = Fixture::restored().await;
+    f.host
+        .dispatcher()
+        .dispatch(&f.chat, serde_json::from_value(start("t1")).unwrap())
+        .unwrap();
+    agent_is(&f, "running").await;
+    f.update(says("waking up")).await;
+    agent_is(&f, "idle").await;
+    assert_eq!(active(&f.chat_state()), "t1");
+}
+
+#[tokio::test]
+async fn work_stopped_on_an_agent_that_says_when_it_ends_stays_silent_until_then() {
+    let mut f = Fixture::new().await;
+    f.mapper.quiet_after = Duration::from_millis(10);
+    agent_is(&f, "running").await;
+    f.update(says("on my own")).await;
+    let turn = active(&f.chat_state());
+    f.dispatch(json!({"type": "chat/turnCancelled", "turnId": turn, "duration": 1}))
+        .await;
+    f.eventually(|f| f.adapter.calls("session/cancel").len() == 1)
+        .await;
+    // Quiet is not the end of it: the agent says when it stops.
+    tokio::time::sleep(Duration::from_millis(30)).await;
+    f.notify(QUIET_METHOD, json!({})).await;
+    f.update(says("trailing")).await;
+    agent_is(&f, "running").await;
+    assert!(f.chat_state().active_turn.is_none());
+    agent_is(&f, "idle").await;
+    assert!(f.chat_state().active_turn.is_none());
+    agent_is(&f, "running").await;
+    f.update(says("something new")).await;
+    let turn = f.chat_state().active_turn.unwrap();
+    assert_eq!(markdown(&turn.response_parts), "something new");
+}
+
+#[tokio::test]
+async fn a_question_withdrawn_during_a_replay_is_not_asked_after_it() {
+    let f = Fixture::restored().await;
+    f.notify(HISTORY_STARTED_METHOD, json!({})).await;
+    ask_permission(&f, 7, "acp-s1", "c").await;
+    f.notify(
+        crate::provider::REQUEST_SETTLED_METHOD,
+        json!({"requestId": 7, "withdrawn": true}),
+    )
+    .await;
+    f.notify(HISTORY_LOADED_METHOD, json!({})).await;
+    assert!(f.chat_state().active_turn.is_none());
+}

@@ -355,6 +355,7 @@ fn harness_with_env(env: BTreeMap<String, String>) -> Harness {
         custom: [("mock".to_owned(), spec)].into(),
         initialize_timeout: Duration::from_secs(10),
         shutdown_grace: Duration::from_millis(500),
+        acp_v2: false,
     };
     let (sink, events) = mpsc::channel(64);
     Harness {

@@ -319,6 +319,7 @@ pub async fn installation_host(
             claude: preferences.claude.clone().unwrap_or(defaults.claude.clone()),
             codex: preferences.codex.clone().unwrap_or(defaults.codex.clone()),
             custom,
+            acp_v2: preferences.acp_v2,
             ..defaults
         };
         let (events, received) = tokio::sync::mpsc::channel(PROVIDER_EVENT_BUFFER);

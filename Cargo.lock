@@ -59,6 +59,7 @@ dependencies = [
  "serde_json",
  "serde_with",
  "strum 0.28.0",
+ "uuid",
 ]
 
 [[package]]
@@ -3340,6 +3341,7 @@ dependencies = [
  "agent-client-protocol",
  "ahp",
  "ahp-types",
+ "base64 0.23.0",
  "jiff 0.2.24",
  "rusqlite",
  "serde",
