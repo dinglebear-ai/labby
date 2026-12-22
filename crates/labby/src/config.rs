@@ -2113,12 +2113,17 @@ pub struct AgentHostPreferences {
 #[serde(deny_unknown_fields)]
 pub struct CustomAgentPreferences {
     /// Name clients show; the provider name when left out.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "labby_agent_host::provider::not_blank"
+    )]
     pub label: Option<String>,
     /// One line on what the agent is.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
     /// Program name or path.
+    #[serde(deserialize_with = "labby_agent_host::provider::not_blank")]
     pub command: String,
     /// Arguments, passed as given.
     #[serde(default)]
@@ -3883,6 +3888,9 @@ oauth = { mode = "authorization_code_pkce", registration = { strategy = "dynamic
             "[agent_host.Happier]\ncommand = \"x\"\n",
             "[agent_host.happier]\ncommand = \"x\"\nflags = []\n",
             "[agent_host.happier]\nlabel = \"x\"\n",
+            "[agent_host.happier]\ncommand = \"\"\n",
+            "[agent_host.happier]\ncommand = \"x\"\nlabel = \" \"\n",
+            "[agent_host.codex]\ncommand = \" \"\n",
         ] {
             assert!(toml::from_str::<LabConfig>(bad).is_err(), "{bad}");
         }

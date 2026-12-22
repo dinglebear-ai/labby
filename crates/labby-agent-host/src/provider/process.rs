@@ -56,11 +56,26 @@ pub const HISTORY_STARTED_METHOD: &str = "_labby/history_started";
 /// update it replayed.
 pub const HISTORY_LOADED_METHOD: &str = "_labby/history_loaded";
 
+/// Read a setting that a blank value would only break later, when an agent
+/// is started or listed.
+pub fn not_blank<'de, D, T>(deserializer: D) -> std::result::Result<T, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: From<String>,
+{
+    let value = <String as serde::Deserialize>::deserialize(deserializer)?;
+    if value.trim().is_empty() {
+        return Err(serde::de::Error::custom("must not be blank"));
+    }
+    Ok(T::from(value))
+}
+
 /// How to start an adapter.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct LaunchSpec {
     /// Program name or path.
+    #[serde(deserialize_with = "not_blank")]
     pub command: String,
     /// Arguments, passed as given.
     #[serde(default)]

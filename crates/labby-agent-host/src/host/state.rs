@@ -1692,6 +1692,18 @@ impl Core {
         }
     }
 
+    /// Stop keeping the settings `gone` picks for the agent's next start.
+    pub(super) fn forget_settings(&mut self, uri: &str, gone: impl Fn(&str) -> bool) {
+        let Some(entry) = self.sessions.get_mut(uri) else {
+            return;
+        };
+        let before = entry.extras.settings.len();
+        entry.extras.settings.retain(|key, _| !gone(key));
+        if entry.extras.settings.len() != before {
+            self.enqueue(uri, Job::PersistExtras);
+        }
+    }
+
     /// Set the session config the agent's session result describes. AHP has
     /// no action that sets a schema, so it lands in the state before the
     /// session is ready, and subscribers see it in their snapshot.
