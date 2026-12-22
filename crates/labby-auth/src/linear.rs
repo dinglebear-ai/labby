@@ -141,6 +141,40 @@ mod client {
             Ok(url)
         }
 
+        /// The gateway's manager for the upstream this provider signs in
+        /// through. A direct Linear app has none and keeps no grant.
+        #[cfg(feature = "upstream-oauth-rmcp")]
+        fn grant_manager(
+            &self,
+            state: &crate::state::AuthState,
+        ) -> Option<(
+            &crate::linear_mcp::McpLogin,
+            crate::upstream::manager::UpstreamOauthManager,
+        )> {
+            let mcp = self.mcp.as_deref()?;
+            Some((mcp, state.upstream_oauth_manager(mcp.upstream())?))
+        }
+
+        #[cfg(feature = "upstream-oauth-rmcp")]
+        pub(crate) fn can_recheck(&self, state: &crate::state::AuthState) -> bool {
+            self.grant_manager(state).is_some()
+        }
+
+        /// Ask Linear about `subject` again, through a grant their sign-ins left.
+        #[cfg(feature = "upstream-oauth-rmcp")]
+        pub(crate) async fn recheck_user(
+            &self,
+            state: &crate::state::AuthState,
+            subject: &str,
+        ) -> crate::linear_mcp::Recheck {
+            match self.grant_manager(state) {
+                Some((mcp, manager)) => {
+                    mcp.recheck_user(&manager, self.workspace_id, subject).await
+                }
+                None => crate::linear_mcp::Recheck::NoGrant,
+            }
+        }
+
         pub async fn exchange_code(
             &self,
             code: &str,

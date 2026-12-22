@@ -26,6 +26,8 @@ use crate::util::{
     timestamp_usize,
 };
 
+#[cfg(all(test, feature = "upstream-oauth-rmcp"))]
+mod linear_refresh_tests;
 mod refresh;
 mod refresh_replay;
 mod response;
