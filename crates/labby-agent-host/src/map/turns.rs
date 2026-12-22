@@ -114,6 +114,12 @@ struct TurnContext {
     /// Parts the turn already had when it was resumed, so new part ids do
     /// not repeat theirs.
     offset: usize,
+    /// A prompt sent from here runs it. A turn the agent started by itself has
+    /// none, so no answer ever settles it.
+    prompted: bool,
+    /// The turn's plans by ACP plan id, in the order they came. An agent with
+    /// one plan and no id uses the empty id.
+    plans: Vec<(String, Vec<Value>)>,
 }
 
 impl TurnContext {
@@ -126,6 +132,8 @@ impl TurnContext {
             waiting: None,
             origin: None,
             offset: 0,
+            prompted: false,
+            plans: Vec::new(),
         }
     }
 }
@@ -160,7 +168,12 @@ pub(super) struct ChatMapper {
     /// The last status shown for each compaction, so an upsert that changes
     /// nothing shows nothing.
     compactions: HashMap<String, String>,
+    /// Notices that came while a turn waited to start, shown once it does.
+    notices: Vec<Value>,
 }
+
+/// Most notices held for a turn that waits to start.
+const MAX_HELD_NOTICES: usize = 16;
 
 fn turn_started(id: &str, started_ms: i64, message: &Value, queued: Option<&str>) -> Value {
     let mut action = json!({
@@ -187,6 +200,7 @@ impl ChatMapper {
             orphans: 0,
             open_forms: 0,
             compactions: HashMap::new(),
+            notices: Vec::new(),
         }
     }
 
@@ -200,6 +214,22 @@ impl ChatMapper {
         self.turn
             .as_ref()
             .map(|turn| turn.origin.as_deref().unwrap_or(&turn.id))
+    }
+
+    /// The active turn's prompt, as [`Self::active_origin_id`] names it, or
+    /// `None` for a turn the agent started by itself.
+    pub(super) fn active_prompt_id(&self) -> Option<&str> {
+        self.turn
+            .as_ref()
+            .filter(|turn| turn.prompted)
+            .and_then(|_| self.active_origin_id())
+    }
+
+    /// Keep a notice's part for the turn that is about to start.
+    pub(super) fn hold_notice(&mut self, part: Value) {
+        if self.notices.len() < MAX_HELD_NOTICES {
+            self.notices.push(part);
+        }
     }
 
     /// Whether the last update mapped to actions also needs passing through,
@@ -223,6 +253,15 @@ impl ChatMapper {
         if self.silenced && self.turn.is_none() && CONTENT_KINDS.contains(&kind) {
             return Some(Vec::new());
         }
+        // A plan that changes between turns is no reason to open one, which
+        // would lock the chat until something ended it.
+        if self.turn.is_none() && !self.replay {
+            match kind {
+                "plan_removed" => return Some(Vec::new()),
+                "plan" | "plan_update" => return None,
+                _ => {}
+            }
+        }
         let mut actions = Vec::new();
         if kind != "user_message_chunk" {
             actions.extend(self.open_pending_user());
@@ -232,13 +271,14 @@ impl ChatMapper {
             "agent_message_chunk" => self.agent_chunk(PartKind::Markdown, update, at),
             "agent_thought_chunk" => self.agent_chunk(PartKind::Reasoning, update, at),
             "tool_call" | "tool_call_update" => self.tool_call(update, at),
-            "plan" => self.plan(update, at),
-            // ACP's newer plan updates: an item list rewrites the turn's plan
-            // and a removal clears it. Markdown plans pass through.
+            "plan" => self.plan("", update, at),
+            // ACP's newer plan updates: an item list rewrites the plan it names
+            // and a removal drops it. Markdown plans pass through.
             "plan_update" if text(field(update, "plan"), "type") == Some("items") => {
-                self.plan(field(update, "plan"), at)
+                let plan = field(update, "plan");
+                self.plan(text(plan, "planId").unwrap_or_default(), plan, at)
             }
-            "plan_removed" => self.plan(&json!({"entries": []}), at),
+            "plan_removed" => self.remove_plan(text(update, "planId").unwrap_or_default(), at),
             "compaction_update" => self.compaction(update),
             "usage_update" => Some(self.usage(update)),
             "notice" => self.notice(update),
@@ -268,15 +308,19 @@ impl ChatMapper {
         started_ms: i64,
         existing_parts: usize,
     ) -> Vec<Value> {
-        let actions = if self.turn.is_some() {
+        let mut actions = if self.turn.is_some() {
             self.end("cancelled", started_ms, None)
         } else {
             Vec::new()
         };
         let mut turn = TurnContext::open(turn_id.to_owned(), started_ms);
         turn.offset = existing_parts;
+        turn.prompted = true;
         self.turn = Some(turn);
         self.silenced = false;
+        for part in std::mem::take(&mut self.notices) {
+            actions.extend(self.system_notification(part).unwrap_or_default());
+        }
         actions
     }
 
@@ -451,6 +495,7 @@ impl ChatMapper {
             .turn
             .as_ref()
             .map(|turn| turn.origin.clone().unwrap_or_else(|| turn.id.clone()));
+        let prompted = self.active_prompt_id().is_some();
         let mut actions = if self.turn.is_some() {
             let mut ended = self.end("end_turn", at, None);
             // The agent is still on its prompt, so the host must not start a
@@ -466,6 +511,7 @@ impl ChatMapper {
         if origin.is_some() {
             if let Some(turn) = self.turn.as_mut() {
                 turn.origin = origin;
+                turn.prompted = prompted;
             }
             return actions;
         }
@@ -660,23 +706,52 @@ impl ChatMapper {
         Some(actions)
     }
 
-    /// One synthetic call holds the turn's plan, rewritten by every plan
+    /// One synthetic call holds the turn's plans, rewritten by every plan
     /// update and completed when the turn ends.
-    fn plan(&mut self, update: &Value, at: i64) -> Option<Vec<Value>> {
+    fn plan(&mut self, plan: &str, update: &Value, at: i64) -> Option<Vec<Value>> {
         let mut actions = Vec::new();
         self.ensure_turn(&mut actions, at);
+        let entries = field(update, "entries")
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
+        let plans = &mut self.turn.as_mut()?.plans;
+        match plans.iter_mut().find(|(id, _)| id == plan) {
+            Some((_, held)) => *held = entries,
+            None => plans.push((plan.to_owned(), entries)),
+        }
+        actions.extend(self.show_plans(at)?);
+        Some(actions)
+    }
+
+    /// The agent dropped a plan; one this turn never showed changes nothing.
+    fn remove_plan(&mut self, plan: &str, at: i64) -> Option<Vec<Value>> {
+        let Some(turn) = self.turn.as_mut() else {
+            return Some(Vec::new());
+        };
+        let before = turn.plans.len();
+        turn.plans.retain(|(id, _)| id != plan);
+        if turn.plans.len() == before {
+            return Some(Vec::new());
+        }
+        self.show_plans(at)
+    }
+
+    fn show_plans(&mut self, at: i64) -> Option<Vec<Value>> {
+        let mut actions = Vec::new();
         let turn = self.turn.as_mut()?;
         let id = plan_id(&turn.id);
         let first = !turn.calls.contains_key(&id);
         let turn_id = turn.id.clone();
+        let entries: Vec<Value> = turn
+            .plans
+            .iter()
+            .flat_map(|(_, entries)| entries.clone())
+            .collect();
         let call = call_of(
             turn,
             &json!({"toolCallId": id, "title": "Plan", "name": "plan"}),
         );
-        let entries: Vec<Value> = field(update, "entries")
-            .as_array()
-            .cloned()
-            .unwrap_or_default();
         if first {
             call.started_at = Some(at);
             actions.push(tool_start(&turn_id, call));
@@ -695,18 +770,10 @@ impl ChatMapper {
         Some(actions)
     }
 
-    /// An ACP notice during a turn becomes a system notification in it, with
-    /// its severity under `_meta.acp`. Outside a turn it passes through.
+    /// An ACP notice during a turn becomes a system notification in it. The
+    /// caller shows one that comes between turns.
     fn notice(&mut self, update: &Value) -> Option<Vec<Value>> {
-        let title = text(update, "title")?;
-        let content = match text(update, "description") {
-            Some(description) if !description.is_empty() => format!("{title}\n\n{description}"),
-            _ => title.to_owned(),
-        };
-        self.system_notification(
-            content,
-            json!({"notice": {"severity": field(update, "severity")}}),
-        )
+        self.system_notification(notice_part(update)?)
     }
 
     /// A compaction shows as a system notification each time its status
@@ -717,6 +784,9 @@ impl ChatMapper {
         let status = text(update, "status").unwrap_or("in_progress").to_owned();
         if self.compactions.get(&id) == Some(&status) {
             return Some(Vec::new());
+        }
+        if self.compactions.len() >= MAX_COMPACTIONS && !self.compactions.contains_key(&id) {
+            self.compactions.clear();
         }
         self.compactions.insert(id, status.clone());
         let content = match status.as_str() {
@@ -729,10 +799,10 @@ impl ChatMapper {
             },
             other => format!("Compaction {other}"),
         };
-        self.system_notification(content, json!({"compaction": update}))
+        self.system_notification(notification_part(&content, &json!({"compaction": update})))
     }
 
-    fn system_notification(&mut self, content: String, acp: Value) -> Option<Vec<Value>> {
+    fn system_notification(&mut self, part: Value) -> Option<Vec<Value>> {
         let turn = self.turn.as_mut()?;
         turn.waiting = None;
         let id = format!("{}:{}", turn.id, turn.offset + turn.parts.len());
@@ -743,11 +813,7 @@ impl ChatMapper {
         Some(vec![json!({
             "type": "chat/responsePart",
             "turnId": turn.id,
-            "part": {
-                "kind": "systemNotification",
-                "content": content,
-                "_meta": {"acp": acp},
-            },
+            "part": part,
         })])
     }
 
@@ -793,6 +859,31 @@ impl ChatMapper {
         });
         actions
     }
+}
+
+/// Most compactions whose last status is kept.
+const MAX_COMPACTIONS: usize = 64;
+
+fn notification_part(content: &str, acp: &Value) -> Value {
+    json!({
+        "kind": "systemNotification",
+        "content": content,
+        "_meta": {"acp": acp},
+    })
+}
+
+/// An ACP notice as a system notification, with its severity under
+/// `_meta.acp`.
+pub(super) fn notice_part(update: &Value) -> Option<Value> {
+    let title = text(update, "title")?;
+    let content = match text(update, "description") {
+        Some(description) if !description.is_empty() => format!("{title}\n\n{description}"),
+        _ => title.to_owned(),
+    };
+    Some(notification_part(
+        &content,
+        &json!({"notice": {"severity": field(update, "severity")}}),
+    ))
 }
 
 /// `chat/usage` for ACP's context-window report.

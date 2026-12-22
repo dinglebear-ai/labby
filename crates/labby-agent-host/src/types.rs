@@ -281,13 +281,16 @@ pub struct SessionExtras {
     /// A prompt has carried the `systemPrompt`'s text to an agent that takes
     /// none, so a restarted host does not send it again.
     pub instructions_delivered: bool,
+    /// Session settings that differ from what the agent started with, as it
+    /// last confirmed them. A restarted agent is set back to them.
+    pub settings: serde_json::Map<String, Value>,
 }
 
 impl SessionExtras {
-    /// Whether the client added anything a restart must keep.
+    /// Whether there is anything a restart must keep.
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.mcp_servers.is_empty() && self.system_prompt.is_none()
+        self.mcp_servers.is_empty() && self.system_prompt.is_none() && self.settings.is_empty()
     }
 }
 
