@@ -197,6 +197,12 @@ bridge (MIT). Every state change goes through the `ahp` crate's reducers.
 | `chat/turnsLoaded` | the replay of `session/load`, between the provider's `_labby/history_started` and `_labby/history_loaded` |
 | `session/metaChanged` `_meta.acp` | everything else, including URL elicitations and any other agent request, which stays open for a client |
 
+Three newer ACP pieces are left out on purpose. The host does not advertise
+`session.cursors`: on ACP v1 a cursor only serves `session/fork`, and the host
+offers no AHP forks yet. ACP moved `session/rewind` to v2 on 2026-12-16, so
+`chat/truncated` stays refused. The host has no use for `session/status`: it
+starts an agent when a session needs one.
+
 ## Starting a session
 
 `createSession` takes what a client wants of the agent's ACP session:
@@ -333,7 +339,9 @@ agents, and the host is an ACP client, so the host is checked instead against
 the client requirements in the ACP Java SDK's protocol-conformance roster.
 `crates/labby-agent-host/src/provider/conformance_tests.rs` drives the real
 provider runtime against a scripted agent (`mock_acp_agent.py`) that records
-every line the host writes, and each test names the roster IDs it checks.
+every line the host writes, and each test names the roster IDs it checks. The
+tests of settings, and one of a whole turn, run a custom agent behind the full
+host, with its real store, accounts and mapper, from an AHP client.
 
 `tools/verification/conformance/acp/client-requirements.json` gives every
 client and both-role requirement in that roster, pinned by commit and digest,

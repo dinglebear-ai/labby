@@ -1009,16 +1009,20 @@
       "role": "both",
       "keyword": "MUST",
       "text": "`session/set_mode` messages MUST conform to the stable schema: `params` is a SetSessionModeRequest object and a successful `result` is a SetSessionModeResponse object. Derived structure (generated from the pinned schema): /$defs/SetSessionModeRequest: required ['sessionId', 'modeId']; declared properties ['sessionId', 'modeId', '_meta'] | /$defs/SetSessionModeResponse: required none; declared properties ['_meta']",
-      "status": "untested",
-      "reason": "The mapper sends session/set_mode and session/set_config_option. Its own tests in map/tests.rs cover the shapes and the refusal of unlisted values; no conformance test names this requirement yet."
+      "status": "tested",
+      "tests": [
+        "sets_only_a_mode_the_agent_lists"
+      ]
     },
     {
       "id": "ACP-V1-SCHEMA-SET-CONFIG-OPTION-SHAPE",
       "role": "both",
       "keyword": "MUST",
       "text": "`session/set_config_option` messages MUST conform to the stable schema: `params` is a SetSessionConfigOptionRequest object and a successful `result` is a SetSessionConfigOptionResponse object. Derived structure (generated from the pinned schema): /$defs/SetSessionConfigOptionRequest: required ['sessionId', 'configId']; declared properties ['sessionId', 'configId', '_meta'] | /$defs/SetSessionConfigOptionResponse: required ['configOptions']; declared properties ['configOptions', '_meta']",
-      "status": "untested",
-      "reason": "The mapper sends session/set_mode and session/set_config_option. Its own tests in map/tests.rs cover the shapes and the refusal of unlisted values; no conformance test names this requirement yet."
+      "status": "tested",
+      "tests": [
+        "sets_only_a_value_the_option_takes"
+      ]
     },
     {
       "id": "ACP-V1-SCHEMA-PROMPT-SHAPE",
@@ -1389,16 +1393,20 @@
       "role": "client",
       "keyword": "MUST",
       "text": "The ID of the mode to switch to. Must be one of the modes listed in availableModes",
-      "status": "untested",
-      "reason": "The mapper sends session/set_mode and session/set_config_option. Its own tests in map/tests.rs cover the shapes and the refusal of unlisted values; no conformance test names this requirement yet."
+      "status": "tested",
+      "tests": [
+        "sets_only_a_mode_the_agent_lists"
+      ]
     },
     {
       "id": "ACP-V1-CONFIG-SET-VALUE-VALID",
       "role": "client",
       "keyword": "MUST",
       "text": "For select options, this must be one of the values listed in the option's options array. For boolean options, this must be a boolean.",
-      "status": "untested",
-      "reason": "The mapper sends session/set_mode and session/set_config_option. Its own tests in map/tests.rs cover the shapes and the refusal of unlisted values; no conformance test names this requirement yet."
+      "status": "tested",
+      "tests": [
+        "sets_only_a_value_the_option_takes"
+      ]
     },
     {
       "id": "ACP-V1-EXT-UNKNOWN-METHOD-NOT-FOUND",

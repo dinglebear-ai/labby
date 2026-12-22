@@ -258,8 +258,8 @@ impl Live {
     }
 
     /// The adapter is gone: what it was asked goes with it. The chat, its
-    /// commands and the settings it last confirmed stay known. Returns the confirmed value of
-    /// each setting whose change was lost.
+    /// commands and the settings it last confirmed stay known. Returns the
+    /// confirmed value of each setting whose change was lost.
     fn stop(&mut self) -> Map<String, Value> {
         let lost = self.pending_keys();
         *self = Self {
