@@ -40,8 +40,7 @@ async function registerThroughUi(
   tool: string,
   readHarnessCsrf: () => string,
 ) {
-  await page.getByRole('button', { name: 'Gateway actions, search and filters', exact: true }).click({ timeout: 10_000 })
-  await page.getByRole('menuitem', { name: 'Add server', exact: true }).click({ timeout: 10_000 })
+  await page.getByRole('button', { name: 'Add server', exact: true }).click({ timeout: 10_000 })
   const dialog = page.getByRole('dialog', { name: 'Add server' })
   await dialog.locator('label[for="transport-' + kind + '"]').click({ timeout: 10_000 })
   const add = dialog.getByRole('button', { name: 'Add server', exact: true })
