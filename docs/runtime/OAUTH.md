@@ -106,15 +106,33 @@ Labby's own admission passes, the upstream grant is stored encrypted for the
 gateway. Grants from `lab:admin` sign-ins become the shared gateway credential.
 Other users get their own grant. A rejected sign-in stores nothing.
 
-The Linear access token is transient and no Linear refresh token is stored.
+A direct Linear application's access token is transient, and Labby stores no
+refresh token for it.
 Labby rechecks its local email policy at browser admission and refresh; removing
 a user locally revokes their browser and refresh access, while an already
 issued access token may remain usable for its configured lifetime. Changes in
-Linear membership are not pushed to Labby: another interactive sign-in is
-required after at most 24 hours for browser sessions and refresh authorization
-(or sooner if the Labby refresh TTL is shorter). An access token minted just
-before that deadline may remain usable until it expires. To promptly offboard a
-user, also remove their Labby admission.
+Linear membership are not pushed to Labby, so a sign-in counts for at most 24
+hours (or the Labby refresh TTL, if that is shorter) from the last time Linear
+vouched for the user:
+
+- Through an MCP upstream, a client's refresh asks again once half that time has
+  passed. Labby calls `get_user` with a grant the user's own sign-in left, and
+  extends the sign-in only when the answer names the same user and their email
+  still passes admission. If the upstream has ended the grant, or no longer
+  answers for that user, the 24-hour limit applies and the user signs in again.
+  If it does not answer at all, refreshes past the limit issue nothing and fail
+  with a retryable `temporarily_unavailable` (HTTP 429). After an hour of trying
+  the user is asked to sign in; a gap of four hours or a gateway restart starts
+  that hour again. An upstream can also end a grant on its own schedule, and the
+  user then signs in again. The shared gateway credential belongs to the last
+  admin who signed in, so with several admins on one gateway the others still
+  sign in again after 24 hours.
+- A direct Linear application leaves no grant to ask with, so another
+  interactive sign-in is required after at most 24 hours.
+- Browser sessions always end after at most 24 hours.
+
+An access token minted just before that deadline may remain usable until it
+expires. To promptly offboard a user, also remove their Labby admission.
 
 This feature does not provision a gateway or authorize Linear tools. Add and
 authorize the Linear MCP upstream separately using the desired user scope.
