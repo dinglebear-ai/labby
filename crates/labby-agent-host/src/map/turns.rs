@@ -986,7 +986,11 @@ impl ChatMapper {
     fn compaction(&mut self, update: &Value) -> Option<Vec<Value>> {
         self.turn.as_ref()?;
         let id = text(update, "compactionId")?.to_owned();
-        let status = text(update, "status").unwrap_or("in_progress").to_owned();
+        // ACP v2 leaves out a status that has not changed.
+        let status = text(update, "status")
+            .or_else(|| self.compactions.get(&id).map(String::as_str))
+            .unwrap_or("in_progress")
+            .to_owned();
         if self.compactions.get(&id) == Some(&status) {
             return Some(Vec::new());
         }

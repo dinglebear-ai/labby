@@ -499,8 +499,9 @@ impl AcpMapper {
     }
 }
 
-/// End a turn no prompt of ours runs as its `idle` state says it ended. That state is the
-/// only place a failure shows, so one with no turn open gets a turn for it.
+/// End a turn no prompt of ours runs as its `idle` state says it ended. That
+/// state is the only place a failure shows, so one with no turn open gets a
+/// turn for it.
 pub(super) fn close_idle(mapper: &mut ChatMapper, state: &Value) -> Vec<Value> {
     let stop = text(state, "stopReason").unwrap_or("end_turn");
     let error = text(field(state, "error"), "message");

@@ -651,7 +651,7 @@ fn a_diff_shows_its_patch_or_what_changed() {
 }
 
 #[test]
-fn patches_of_usage_and_compactions_go_on_whole() {
+fn patches_of_usage_go_on_whole() {
     let mut v2 = Translator::default();
     told(
         &mut v2,
@@ -663,17 +663,6 @@ fn patches_of_usage_and_compactions_go_on_whole() {
             json!({"sessionUpdate": "usage_update", "used": 20})
         ),
         [json!({"sessionUpdate": "usage_update", "used": 20, "size": 100})]
-    );
-    told(
-        &mut v2,
-        json!({"sessionUpdate": "compaction_update", "compactionId": "k", "status": "completed"}),
-    );
-    assert_eq!(
-        told(
-            &mut v2,
-            json!({"sessionUpdate": "compaction_update", "compactionId": "k"})
-        )[0]["status"],
-        "completed"
     );
 }
 
@@ -793,6 +782,255 @@ async fn an_updated_agent_is_offered_v2_again() {
     assert!(restart("h6").await);
     assert_eq!(versions(), [2, 1, 1, 1, 2, 1, 1, 2]);
     runtime.shutdown().await;
+}
+
+/// v1 has no title or description on the request itself, so they stay as
+/// they were: without effect.
+#[tokio::test]
+async fn a_v1_permission_ignores_the_fields_v2_added() {
+    let mut agent = CustomAgent::start(json!({"prompt_requests": [{
+        "method": "session/request_permission",
+        "params": {
+            "title": "From v2", "description": "Also from v2",
+            "toolCall": {"toolCallId": "c1", "title": "Write a file"},
+            "options": [{"optionId": "yes", "name": "Allow", "kind": "allow_once"}],
+        },
+    }]}))
+    .await;
+    ask(&mut agent, "t1").await;
+    let (_, call) = asked(&agent).await;
+    assert_eq!(call["confirmationTitle"], "Write a file");
+    assert_eq!(call["invocationMessage"], "Write a file");
+    agent.runtime.shutdown().await;
+}
+
+/// A question about no tool call has only its own call to close.
+#[tokio::test]
+async fn a_withdrawn_question_with_no_call_of_its_own_ends() {
+    let mut agent = CustomAgent::start_as(
+        MOCK_V2_AGENT,
+        json!({"prompt": [
+            ["answer", "u1"],
+            state("running"),
+            ["ask", "p1", "session/request_permission", {
+                "title": "Go on?",
+                "options": [{"optionId": "yes", "name": "Allow", "kind": "allow_once"}],
+            }],
+            ["notify", "$/cancel_request", {"requestId": "p1"}],
+            ["wait", "p1"],
+            says("m1", "Going on."),
+            idle("end_turn"),
+        ]}),
+        true,
+    )
+    .await;
+    ask(&mut agent, "t1").await;
+    let turn = turns(&agent, 1).await.remove(0);
+    assert_eq!(turn["state"], "complete");
+    let parts = &turn["responseParts"];
+    assert_eq!(parts[0]["toolCall"]["displayName"], "Go on?");
+    assert_eq!(parts[0]["toolCall"]["status"], "completed");
+    assert_eq!(parts[0]["toolCall"]["success"], false);
+    assert_eq!(parts[1]["content"], "Going on.");
+    agent.runtime.shutdown().await;
+}
+
+fn agent_stops(v2: &mut Translator, reason: &str) -> Vec<Value> {
+    told(
+        v2,
+        json!({"sessionUpdate": "state_update", "state": "idle", "stopReason": reason}),
+    )
+}
+
+/// ACP v2 lets an agent take a prompt before it reports the end of the work
+/// cancelled ahead of it. That end is not the new prompt's.
+#[test]
+fn a_prompt_sent_after_a_cancel_outlives_the_cancelled_work() {
+    let done = Ok(json!({"stopReason": "end_turn"}));
+    // The new prompt is answered before the cancelled work ends, or after.
+    for early in [true, false] {
+        let mut v2 = Translator::default();
+        agent_state(&mut v2, "running");
+        v2.cancel("s");
+        prompt(&mut v2);
+        told(
+            &mut v2,
+            json!({"sessionUpdate": "user_message", "messageId": "u2",
+                "content": [{"type": "text", "text": "hi"}]}),
+        );
+        let first = early.then(|| taken(&mut v2, "u2"));
+        agent_stops(&mut v2, "cancelled");
+        let mut answer = first.unwrap_or_else(|| taken(&mut v2, "u2"));
+        assert!(answer.try_recv().is_err(), "early: {early}");
+        agent_state(&mut v2, "running");
+        agent_stops(&mut v2, "end_turn");
+        assert_eq!(answer.try_recv().unwrap(), done, "early: {early}");
+    }
+}
+
+/// A cancel can cross the first `running` of the prompt it stops, which the
+/// host has settled by then.
+#[test]
+fn a_cancelled_prompt_that_started_late_does_not_end_the_next() {
+    let mut v2 = Translator::default();
+    prompt(&mut v2);
+    let mut first = taken(&mut v2, "u1");
+    v2.cancel("s");
+    assert!(first.try_recv().is_ok());
+    prompt(&mut v2);
+    let mut second = taken(&mut v2, "u2");
+    agent_state(&mut v2, "running");
+    agent_stops(&mut v2, "cancelled");
+    assert!(second.try_recv().is_err());
+    agent_state(&mut v2, "running");
+    agent_stops(&mut v2, "end_turn");
+    assert!(second.try_recv().is_ok());
+}
+
+/// Work that went on already when the prompt was sent, and ended with no word
+/// of the prompt, was not the prompt's. The echo may follow the answer.
+#[test]
+fn work_that_was_going_on_does_not_answer_a_prompt() {
+    let mut v2 = Translator::default();
+    agent_state(&mut v2, "running");
+    prompt(&mut v2);
+    agent_stops(&mut v2, "end_turn");
+    let mut answer = taken(&mut v2, "u1");
+    assert!(answer.try_recv().is_err());
+    agent_state(&mut v2, "running");
+    agent_stops(&mut v2, "end_turn");
+    assert!(answer.try_recv().is_ok());
+    // Work that began after the prompt was sent is its own.
+    prompt(&mut v2);
+    agent_state(&mut v2, "running");
+    agent_stops(&mut v2, "end_turn");
+    assert!(taken(&mut v2, "u2").try_recv().is_ok());
+}
+
+/// An agent that never knew that the work had begun can still say it is over.
+#[test]
+fn an_idle_after_unknown_ends_a_prompt() {
+    let mut v2 = Translator::default();
+    prompt(&mut v2);
+    let mut answer = taken(&mut v2, "u1");
+    agent_state(&mut v2, "unknown");
+    assert!(answer.try_recv().is_err());
+    agent_state(&mut v2, "idle");
+    assert!(answer.try_recv().is_ok());
+}
+
+/// Output past what clients are shown sends them nothing more, and how the
+/// command ended still fits.
+#[test]
+fn output_past_the_limit_is_not_sent_again_and_again() {
+    let mut v2 = Translator::default();
+    let call = json!({"sessionUpdate": "tool_call_update", "toolCallId": "c1",
+        "status": "in_progress", "content": [{"type": "terminal", "terminalId": "t1"}]});
+    told(&mut v2, call);
+    // 30,000 times "a".
+    let chunk = json!({"sessionUpdate": "terminal_output_chunk", "terminalId": "t1",
+        "data": "YWFh".repeat(10_000)});
+    assert_eq!(told(&mut v2, chunk.clone()).len(), 1);
+    assert_eq!(told(&mut v2, chunk).len(), 0);
+    let exited = json!({"sessionUpdate": "terminal_update", "terminalId": "t1",
+        "exitStatus": {"exitCode": 2}});
+    let shown = told(&mut v2, exited).remove(0);
+    let shown = shown["content"][0]["content"]["text"].as_str().unwrap();
+    assert!(shown.ends_with("aaa\n[truncated]\n[exit code 2]"));
+    assert!(shown.chars().count() < 20_000);
+
+    let more = json!({"sessionUpdate": "tool_call_content_chunk", "toolCallId": "c2",
+        "content": {"type": "content", "content": {"type": "text", "text": "b".repeat(30_000)}}});
+    assert_eq!(told(&mut v2, more.clone()).len(), 1);
+    assert_eq!(told(&mut v2, more).len(), 0);
+}
+
+/// A terminal that reports its end after its call did is not kept for good,
+/// or a long session would run out of room for new ones.
+#[test]
+fn terminals_of_finished_calls_do_not_pile_up() {
+    let mut v2 = Translator::default();
+    let call = |status: &str| {
+        json!({"sessionUpdate": "tool_call_update", "toolCallId": "c", "status": status,
+            "content": [{"type": "terminal", "terminalId": "last"}]})
+    };
+    agent_state(&mut v2, "running");
+    for index in 0..1024 {
+        let late = json!({"sessionUpdate": "terminal_update", "terminalId": format!("t{index}"),
+            "exitStatus": {"exitCode": 0}});
+        told(&mut v2, late);
+    }
+    agent_state(&mut v2, "idle");
+    told(&mut v2, call("in_progress"));
+    let output =
+        json!({"sessionUpdate": "terminal_output_chunk", "terminalId": "last", "data": "aGk="});
+    assert_eq!(
+        told(&mut v2, output)[0]["content"][0]["content"]["text"],
+        "hi"
+    );
+}
+
+/// Happier keeps both texts of an edit it has no line numbers for, and so no
+/// Git patch.
+#[test]
+fn an_edit_without_a_patch_shows_the_texts_beside_it() {
+    let shown = |operation: &str, old: Value| {
+        let diff = json!({"type": "diff", "changes": [{"operation": operation, "path": "/w/a"}],
+            "_meta": {"happier": {"oldText": old, "newText": "two"}}});
+        let call =
+            json!({"sessionUpdate": "tool_call_update", "toolCallId": "c1", "content": [diff]});
+        told(&mut Translator::default(), call).remove(0)["content"][0].clone()
+    };
+    assert_eq!(
+        shown("modify", json!("one")),
+        json!({"type": "diff", "path": "/w/a", "oldText": "one", "newText": "two"})
+    );
+    // v1 takes an edit with no old text for a new file.
+    assert_eq!(
+        shown("modify", Value::Null),
+        json!({"type": "diff", "path": "/w/a", "oldText": "", "newText": "two"})
+    );
+    assert_eq!(
+        shown("add", Value::Null),
+        json!({"type": "diff", "path": "/w/a", "newText": "two"})
+    );
+}
+
+/// v2 leaves a compaction's status out of an update that does not change it.
+#[tokio::test]
+async fn a_compaction_shows_once_for_each_status() {
+    let compaction = |fields: Value| {
+        let mut update = json!({"sessionUpdate": "compaction_update", "compactionId": "k"});
+        let fields = fields.as_object().unwrap().clone();
+        update.as_object_mut().unwrap().extend(fields);
+        json!(["update", update])
+    };
+    let mut agent = CustomAgent::start_as(
+        MOCK_V2_AGENT,
+        json!({"prompt": [
+            ["answer", "u1"],
+            state("running"),
+            compaction(json!({"status": "in_progress"})),
+            compaction(json!({"status": "completed"})),
+            compaction(json!({"summary": [{"type": "text", "text": "So far"}]})),
+            idle("end_turn"),
+        ]}),
+        true,
+    )
+    .await;
+    ask(&mut agent, "t1").await;
+    let turn = turns(&agent, 1).await.remove(0);
+    let shown: Vec<&Value> = turn["responseParts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|part| &part["content"])
+        .collect();
+    assert_eq!(
+        shown,
+        ["Compacting the conversation", "Compacted the conversation"]
+    );
+    agent.runtime.shutdown().await;
 }
 
 /// Interop with a real ACP v2 agent: `LABBY_TEST_ACP_V2_AGENT` names a script

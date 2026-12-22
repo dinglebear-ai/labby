@@ -1461,11 +1461,14 @@ impl AcpMapper {
             .as_array()
             .cloned()
             .unwrap_or_default();
+        // Only ACP v2 has these on the request itself.
+        let mark = field(params, MARK);
+        let of_v2 = |key| text(params, key).filter(|_| mark.is_object());
         let asked = turns::Asked {
-            title: text(params, "title"),
-            description: text(params, "description"),
+            title: of_v2("title"),
+            description: of_v2("description"),
         };
-        let standalone = field(params, MARK)["standalone"] == true;
+        let standalone = mark["standalone"] == true;
         let actions = self.with(session, |live| {
             let lane = live.lane(child)?;
             let tool_call_id = text(tool_call, "toolCallId")?.to_owned();
@@ -1700,13 +1703,13 @@ impl AcpMapper {
             {
                 return None;
             }
-            let parked = lane.parked.remove(tool_call_id)?;
+            let parked = lane.parked.remove(tool_call_id);
             let mut flushed = Vec::new();
-            if parked.standalone {
+            if parked.as_ref().is_some_and(|parked| parked.standalone) {
                 flushed.extend(end_standalone(lane.mapper(), tool_call_id, approved));
             }
             flushed.extend(lane.mapper().note_confirmed(tool_call_id));
-            Some((parked, flushed))
+            parked.map(|parked| (parked, flushed))
         });
         let Some((parked, flushed)) = parked else {
             return;

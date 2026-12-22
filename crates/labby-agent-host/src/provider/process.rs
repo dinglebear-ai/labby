@@ -981,7 +981,12 @@ async fn read_stdout(
                 match (pending.asked, outcome) {
                     // Its work has only begun: the answer waits for its end.
                     (Asked::Prompt(session_id), Ok(result)) => {
-                        process.with_v2(|v2| v2.prompt_taken(&session_id, &result, pending.reply));
+                        process.with_v2(|v2| {
+                            // A dead one never says that the work has ended.
+                            if process.is_alive() {
+                                v2.prompt_taken(&session_id, &result, pending.reply);
+                            }
+                        });
                     }
                     (_, outcome) => {
                         let _receiver_gone = pending.reply.send(outcome);

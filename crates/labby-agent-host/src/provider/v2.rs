@@ -15,7 +15,7 @@
 //! dropped. ACP v2 is a draft; its Rust types are in the `v2` module of
 //! `agent-client-protocol`.
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, HashSet};
 
 use agent_client_protocol::schema::ProtocolVersion;
 use agent_client_protocol::v2::schema::{Implementation, InitializeRequest};
@@ -43,10 +43,9 @@ pub(super) const CANCEL_REQUEST_METHOD: &str = "$/cancel_request";
 const MAX_TRACKED: usize = 1024;
 /// Most content blocks kept for one tool call.
 const MAX_BLOCKS: usize = 256;
-/// Longest streamed text kept for a tool call's block or a terminal, in bytes.
-const MAX_TEXT: usize = 80_000;
-/// Most compactions whose last status is kept.
-const MAX_COMPACTIONS: usize = 64;
+/// Longest streamed text kept for a tool call's block or a terminal, in
+/// characters. The mapper shows 20,000, so how a command ended still fits.
+const MAX_TEXT: usize = 19_900;
 /// Most user message ids kept from one stretch of work.
 const MAX_MESSAGES: usize = 256;
 
@@ -124,13 +123,6 @@ fn update_notice(session_id: &str, update: Value) -> Notice {
     )
 }
 
-/// A prompt the agent took, waiting for the work it started to end.
-#[derive(Debug)]
-struct Held {
-    message_id: Option<String>,
-    reply: Reply,
-}
-
 /// A stretch of foreground work that ended.
 #[derive(Debug)]
 struct Ended {
@@ -147,18 +139,22 @@ struct Session {
     busy: bool,
     /// The state last told to the mapper.
     told: Option<&'static str>,
-    held: Vec<Held>,
+    /// Prompts the agent took, waiting for the work they started to end.
+    held: Vec<Reply>,
     /// User messages since foreground work last ended.
     messages: HashSet<String>,
     /// The last work to end since a prompt was last sent.
     ended: Option<Ended>,
     /// A cancel was sent since a prompt was last sent.
     cancelled: bool,
+    /// The `idle` of the work a cancel stopped has yet to come.
+    stopping: bool,
+    /// The work now going on, or the last to end, was there before the prompt
+    /// last sent.
+    earlier: bool,
     calls: HashMap<String, Call>,
     terminals: HashMap<String, Terminal>,
     usage: Map<String, Value>,
-    /// The last status of each compaction, oldest first.
-    compactions: VecDeque<(String, String)>,
 }
 
 #[derive(Debug, Default)]
@@ -250,6 +246,7 @@ impl Translator {
                 let session = self.session(&id);
                 session.ended = None;
                 session.cancelled = false;
+                session.earlier = session.busy;
                 Asked::Prompt(id)
             }
             _ => Asked::Plain,
@@ -262,6 +259,8 @@ impl Translator {
     pub(super) fn cancel(&mut self, session_id: &str) {
         if let Some(session) = self.sessions.get_mut(session_id) {
             session.cancelled = true;
+            // A prompt it settles here can have started all the same.
+            session.stopping |= session.busy || !session.held.is_empty();
             if !session.busy {
                 session.settle(&json!({"stopReason": "cancelled"}));
             }
@@ -277,16 +276,20 @@ impl Translator {
             // Its work ended before this answer came.
             Some(ended) if within(&ended.messages) => Some(ended.outcome.clone()),
             _ if session.busy || within(&session.messages) => None,
-            Some(ended) if ended.messages.is_empty() => Some(ended.outcome.clone()),
-            _ => session
-                .cancelled
-                .then(|| json!({"stopReason": "cancelled"})),
+            Some(ended) if ended.messages.is_empty() && !session.earlier => {
+                Some(ended.outcome.clone())
+            }
+            _ if session.cancelled => {
+                session.stopping = true;
+                Some(json!({"stopReason": "cancelled"}))
+            }
+            _ => None,
         };
         match over {
             Some(outcome) => {
                 let _receiver_gone = reply.send(Ok(outcome));
             }
-            None => session.held.push(Held { message_id, reply }),
+            None => session.held.push(reply),
         }
     }
 
@@ -360,10 +363,9 @@ impl Translator {
                 messages("user_message_chunk", update)
             }
             "tool_call_update" => vec![session.call_update(update)],
-            "tool_call_content_chunk" => vec![session.call_chunk(&update)],
+            "tool_call_content_chunk" => session.call_chunk(&update).into_iter().collect(),
             "terminal_update" | "terminal_output_chunk" => session.terminal(update),
             "usage_update" => vec![session.usage(update)],
-            "compaction_update" => vec![session.compaction(update)],
             "plan_update" if text(&update["plan"], "type") != Some("items") => {
                 // It replaces the list shown for the same plan, if any.
                 let gone = json!({
@@ -399,9 +401,8 @@ impl Translator {
 impl Session {
     /// Answer every prompt held for the work that ended.
     fn settle(&mut self, outcome: &Value) {
-        for held in self.held.drain(..) {
-            tracing::debug!(message_id = ?held.message_id, "ACP v2 prompt settled");
-            let _receiver_gone = held.reply.send(Ok(outcome.clone()));
+        for reply in self.held.drain(..) {
+            let _receiver_gone = reply.send(Ok(outcome.clone()));
         }
     }
 
@@ -417,13 +418,17 @@ impl Session {
             // One from a newer ACP is busy too, never idle.
             _ => "running",
         };
-        let was_busy = self.busy;
+        // Work the agent had lost sight of can have been the prompt's.
+        let working = self.busy || (self.told == Some("unknown") && !self.held.is_empty());
+        let ended = told == "idle" && working;
         match told {
             "idle" => self.busy = false,
-            "running" => self.busy = true,
+            "running" => {
+                self.earlier &= self.busy;
+                self.busy = true;
+            }
             _ => {}
         }
-        let ended = told == "idle" && was_busy;
         if ended || (told != "idle" && self.told != Some(told)) {
             let mut said = json!({"sessionId": session_id, "state": told});
             if ended {
@@ -437,11 +442,23 @@ impl Session {
                     }
                 }
                 said["stopReason"] = outcome["stopReason"].clone();
-                self.settle(&outcome);
-                self.ended = Some(Ended {
-                    messages: std::mem::take(&mut self.messages),
-                    outcome,
-                });
+                // The end of work a cancel stopped says nothing about a
+                // prompt sent after that cancel.
+                let stopped = std::mem::take(&mut self.stopping);
+                if !stopped || self.cancelled || outcome["stopReason"] != "cancelled" {
+                    self.settle(&outcome);
+                    self.ended = Some(Ended {
+                        messages: std::mem::take(&mut self.messages),
+                        outcome,
+                    });
+                }
+                // Those of finished calls, which can report after them.
+                let shown: HashSet<&str> = self
+                    .calls
+                    .values()
+                    .flat_map(|call| terminals_of(&call.content))
+                    .collect();
+                self.terminals.retain(|id, _| shown.contains(id.as_str()));
             }
             notices.push((AGENT_STATE_METHOD.to_owned(), said));
         }
@@ -508,13 +525,16 @@ impl Session {
         update
     }
 
-    /// More content for a tool call, as an update with all it has now.
-    fn call_chunk(&mut self, update: &Value) -> Value {
+    /// More content for a tool call, as an update with all it has now. `None`
+    /// when it has all it can hold.
+    fn call_chunk(&mut self, update: &Value) -> Option<Value> {
         let id = text(update, "toolCallId").unwrap_or_default().to_owned();
         let added = update.get("content").cloned().unwrap_or(Value::Null);
         let shown = if self.calls.contains_key(&id) || self.calls.len() < MAX_TRACKED {
             let call = self.calls.entry(id.clone()).or_default();
-            append_block(&mut call.content, added);
+            if !append_block(&mut call.content, added) && update.get("_meta").is_none() {
+                return None;
+            }
             self.shown(&id)
         } else {
             self.v1_content(&[added])
@@ -527,7 +547,7 @@ impl Session {
         if let Some(meta) = update.get("_meta") {
             whole["_meta"] = meta.clone();
         }
-        whole
+        Some(whole)
     }
 
     /// Forget a finished call, and its terminals unless another call has them.
@@ -580,10 +600,13 @@ impl Session {
         if !self.terminals.contains_key(&id) && self.terminals.len() >= MAX_TRACKED {
             return vec![update];
         }
-        self.terminals.entry(id.clone()).or_default().patch(&update);
+        let changed = self.terminals.entry(id.clone()).or_default().patch(&update);
         let calls: Vec<String> = self.calls_with(&id).map(str::to_owned).collect();
         if calls.is_empty() {
             return vec![update];
+        }
+        if !changed && update.get("_meta").is_none() {
+            return Vec::new();
         }
         calls
             .into_iter()
@@ -615,33 +638,15 @@ impl Session {
         whole.extend(meta.map(|meta| ("_meta".to_owned(), meta)));
         whole.into()
     }
-
-    /// A compaction update that leaves its status out has not changed it.
-    fn compaction(&mut self, mut update: Value) -> Value {
-        let Some(id) = text(&update, "compactionId").map(str::to_owned) else {
-            return update;
-        };
-        let last = self.compactions.iter().position(|(known, _)| *known == id);
-        let last = last.and_then(|index| self.compactions.remove(index));
-        let status = match (text(&update, "status"), last) {
-            (Some(status), _) => status.to_owned(),
-            (None, Some((_, status))) => status,
-            (None, None) => return update,
-        };
-        update["status"] = json!(status);
-        if self.compactions.len() >= MAX_COMPACTIONS {
-            self.compactions.pop_front();
-        }
-        self.compactions.push_back((id, status));
-        update
-    }
 }
 
 impl Terminal {
-    fn patch(&mut self, update: &Value) {
+    /// Whether what it shows can have changed.
+    fn patch(&mut self, update: &Value) -> bool {
         if text(update, "sessionUpdate") == Some("terminal_output_chunk") {
+            let before = self.output.len();
             self.write(text(update, "data").unwrap_or_default());
-            return;
+            return self.output.len() != before;
         }
         if let Some(output) = update.get("output") {
             self.output.clear();
@@ -656,6 +661,7 @@ impl Terminal {
                 _ => None,
             };
         }
+        true
     }
 
     /// Add base64 output bytes, which can end inside a character.
@@ -702,25 +708,23 @@ impl Terminal {
 
 const CUT: &str = "\n[truncated]";
 
-/// Append to streamed text, up to [`MAX_TEXT`].
-fn append_text(held: &mut String, more: &str) {
-    if held.len() > MAX_TEXT {
-        return;
+/// Append to streamed text, up to [`MAX_TEXT`]. Whether that changed it.
+fn append_text(held: &mut String, more: &str) -> bool {
+    let room = (MAX_TEXT + 1).saturating_sub(held.chars().count());
+    if room == 0 || more.is_empty() {
+        return false;
     }
-    held.push_str(more);
-    if held.len() > MAX_TEXT {
-        let mut end = MAX_TEXT;
-        while !held.is_char_boundary(end) {
-            end -= 1;
-        }
+    held.extend(more.chars().take(room));
+    if let Some((end, _)) = held.char_indices().nth(MAX_TEXT) {
         held.truncate(end);
         held.push_str(CUT);
     }
+    true
 }
 
 /// Add a chunk to a call's content. Text goes on where the last block left
-/// off, as one stream.
-fn append_block(content: &mut Vec<Value>, added: Value) {
+/// off, as one stream. Whether that changed it.
+fn append_block(content: &mut Vec<Value>, added: Value) -> bool {
     let is_text = |block: &Value| {
         text(block, "type") == Some("content") && text(&block["content"], "type") == Some("text")
     };
@@ -728,12 +732,13 @@ fn append_block(content: &mut Vec<Value>, added: Value) {
         && let Some(last) = content.last_mut().filter(|last| is_text(last))
         && let Value::String(held) = &mut last["content"]["text"]
     {
-        append_text(held, text(&added["content"], "text").unwrap_or_default());
-        return;
+        return append_text(held, text(&added["content"], "text").unwrap_or_default());
     }
-    if content.len() < MAX_BLOCKS && !added.is_null() {
+    let room = content.len() < MAX_BLOCKS && !added.is_null();
+    if room {
         content.push(added);
     }
+    room
 }
 
 fn terminals_of(content: &[Value]) -> impl Iterator<Item = &str> {
@@ -748,7 +753,8 @@ fn text_content(body: &str) -> Value {
 }
 
 /// A v2 diff in v1 content: a file it only adds as a v1 diff, any other patch
-/// as its text, and without a patch what happened to each file.
+/// as its text. Without a patch it is both texts of the edit when Happier sent
+/// them beside it, else what happened to each file.
 fn diff(block: &Value) -> Value {
     let changes = block["changes"].as_array().map_or(&[][..], Vec::as_slice);
     if let Some(patch) = text(&block["patch"], "text") {
@@ -759,6 +765,17 @@ fn diff(block: &Value) -> Value {
             return json!({"type": "diff", "path": path, "newText": added_text(patch)});
         }
         return text_content(patch);
+    }
+    let texts = &block["_meta"]["happier"];
+    if let [only] = changes
+        && let (Some(path), Some(new)) = (text(only, "path"), text(texts, "newText"))
+    {
+        let mut edit = json!({"type": "diff", "path": path, "newText": new});
+        // v1 takes a diff with no old text for a new file.
+        if text(only, "operation") != Some("add") {
+            edit["oldText"] = json!(text(texts, "oldText").unwrap_or_default());
+        }
+        return edit;
     }
     let lines: Vec<String> = changes
         .iter()
