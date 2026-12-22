@@ -304,6 +304,10 @@ async fn file_stash_round_trips_across_two_principals_and_restart() {
         .expect("recipient list body");
     assert_eq!(recipient_list["files"][0]["file_id"], file_id);
     assert_eq!(recipient_list["files"][0]["owned"], false);
+    let owner_ref = recipient_list["files"][0]["owner_ref"]
+        .as_str()
+        .expect("owner_ref");
+    assert_eq!(owner_ref.len(), 32);
     let recipient_stats: Value = client
         .get(format!("{}/v1/stash/stats", identity.base()))
         .bearer_auth(identity.static_token_for_request())
