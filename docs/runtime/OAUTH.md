@@ -161,21 +161,34 @@ their email address is verified and the address is an administrator, is on the
 allowlist, or has a domain in `LABBY_AUTH_ALLOWED_EMAIL_DOMAINS`. An empty
 policy, an unverified address and an address that is not one plain
 `name@domain` are all refused. Only administrators can be granted the `:admin`
-scope. If the access store cannot be read, sign-ins are refused until it can.
+scope. Somebody suspended in Labby is refused, and so is a sign-in whose subject
+already belongs to somebody from another login. If the access store cannot be
+read, everybody is refused until it can. (With Google, Authelia and Linear the
+sign-in itself still succeeds in these cases, and the suspension is enforced
+where the account is used.)
 
 **What the login must offer.** Its discovery document lives at the issuer URL
 plus `/.well-known/openid-configuration` and names that same issuer. Every
-endpoint is on the issuer's origin. ID tokens are signed with RS256 and carry
-`iss`, `sub`, `aud`, `exp`, `nonce`, `email` and `email_verified`. A login that
+endpoint is on the issuer's origin. ID tokens are signed with RS256, name their
+key in `kid`, and carry `iss`, `sub`, `aud`, `exp`, `iat`, `nonce`, `email` and
+`email_verified`. Published keys of other kinds are ignored. A login that
 fails any of these is refused, for example one whose endpoints are on another
 host. Private-network issuers are not supported.
 
 The gateway starts while the login is down: it asks for the discovery document
-at the first sign-in, and again every hour. `labby doctor auth --live` asks for
-it right away. Renewal works [as for Authelia](#authelia-open-beta): Labby
-keeps no token of the login and rotates its own refresh token against the local
-policy, so closing an account at the login counts from the next interactive
-sign-in. To offboard somebody promptly, remove their Labby access too.
+at the first sign-in, and again every hour. While the login does not answer,
+the last good document stays in use. People see only that the sign-in service
+cannot be used; the reason is in the log, and `labby doctor auth --live` shows it
+right away. Renewal works [as for Authelia](#authelia-open-beta): Labby keeps no
+token of the login and rotates its own refresh token against the local policy,
+so closing an account at the login counts from the next interactive sign-in. To
+offboard somebody promptly, suspend or remove the person in Labby. That stops
+their next renewal; an access token already issued lasts until it expires, one
+hour by default.
+
+Three owner operations still need a Google sign-in and refuse any other: proving
+it is you again in the browser before a sensitive change, `POST
+/v1/access/owner-link/consume`, and the check before publishing to the Depot.
 
 ### Changing the login
 
@@ -191,8 +204,13 @@ approves the move:
    - `without_address`: an account whose address is unknown, such as one nobody
      has used since its last sign-in ran out. Name it with
      `--person PRINCIPAL=EMAIL`, or the person starts with a new account.
+   - `blocked_without_address`: the same, but the person is suspended. Decide
+     with `--person` or `--skip`, because a suspended person whose move is not
+     approved would arrive as somebody new.
    - `conflicts`: one address, several accounts. Pick one with `--person`, or
      leave accounts behind with `--skip PRINCIPAL`.
+   - `approved_earlier`: already approved by an earlier run and not used yet.
+     That stands until you name or skip the account again.
    - `without_account`: an address that has signed in but has no account to
      keep. Nothing to do.
 4. Run it again with `--confirm`. This approves the moves and ends every
@@ -201,18 +219,33 @@ approves the move:
 
 An approval is for one address at one login, works once, and lasts 30 days. The
 first person to arrive with that verified address gets the account: its Teams,
-Projects and roles, and its Claude and Codex accounts and chats. A second
-sign-in with the address, or a late one, is refused rather than given an empty
-account. Suspended people stay suspended. To repeat, correct or extend an
-approval, stop the gateway and run the command again; the latest run counts,
-and it ends no sign-ins once the new login is in use.
+Projects and roles, and its Claude and Codex accounts and chats. Another sign-in
+with that address, or a late one, is refused rather than given an empty account.
+Somebody who already has an account of their own at the new login keeps it.
+Suspended people stay suspended.
 
-Ending the sign-ins also drops the addresses the old login verified. After
+To correct or extend an approval, stop the gateway and run the command again
+with `--person` or `--skip` for that account. An earlier decision holds until
+then. If the wrong person already got the account, the run takes it back
+(`taken_back`) and ends that person's sign-ins; everybody else stays signed in.
+Naming somebody who already signed in at the new login ends their sign-ins too,
+and they have the account from their next sign-in.
+
+Ending every sign-in also drops the addresses the old login verified. After
 `--confirm`, or once the gateway has started with the new login, only `--person`
 can approve somebody else.
 
-What does not move: OAuth connections a person made to upstream servers under
-their own name have to be connected again.
+What does not move, because it is kept under the old sign-in:
+
+- OAuth connections a person made to upstream servers under their own name. They
+  have to be connected again.
+- Saved Code Mode artifacts, snippet run history, unread agent messages and
+  notices, and open sessions of the Phoenix interface.
+- Agent accounts somebody added at the new login before their move was approved.
+  They are hidden once the account is theirs.
+
+This is about a different login. Pointing the Linear login at another workspace
+is not a move, and people there are new.
 
 ### Authelia open beta
 

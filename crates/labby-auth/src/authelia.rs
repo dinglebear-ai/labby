@@ -31,6 +31,8 @@ pub(crate) struct LoginProfile {
     /// What discovery must advertise for `token_auth`.
     token_auth_name: &'static str,
     discovery_url: fn(&Url) -> Url,
+    /// Whether keys for other uses may sit next to the signing keys.
+    mixed_keys: bool,
 }
 
 const AUTHELIA: LoginProfile = LoginProfile {
@@ -39,6 +41,7 @@ const AUTHELIA: LoginProfile = LoginProfile {
     token_auth: TokenAuthMethod::ClientSecretBasic,
     token_auth_name: "client_secret_basic",
     discovery_url,
+    mixed_keys: false,
 };
 
 /// Any issuer, as a public client.
@@ -48,6 +51,7 @@ pub(crate) const PUBLIC_CLIENT: LoginProfile = LoginProfile {
     token_auth: TokenAuthMethod::PublicClient,
     token_auth_name: "none",
     discovery_url: appended_discovery_url,
+    mixed_keys: true,
 };
 
 #[derive(Debug, Deserialize)]
@@ -165,7 +169,8 @@ impl AutheliaProvider {
             jwks_endpoint,
             http.clone(),
         )
-        .with_token_auth_method(profile.token_auth);
+        .with_token_auth_method(profile.token_auth)
+        .with_unusable_keys_skipped(profile.mixed_keys);
         Ok(Self {
             client_id: config.client_id,
             client_secret: config.client_secret,
@@ -263,7 +268,8 @@ impl AutheliaProvider {
             jwks_endpoint,
             self.http.clone(),
         )
-        .with_token_auth_method(self.profile.token_auth);
+        .with_token_auth_method(self.profile.token_auth)
+        .with_unusable_keys_skipped(self.profile.mixed_keys);
         self.issuer = issuer;
         self
     }
@@ -859,7 +865,7 @@ pub(crate) mod tests {
         encode(&header, &claims, &test_encoding_key()).unwrap()
     }
 
-    fn test_jwks() -> serde_json::Value {
+    pub(crate) fn test_jwks() -> serde_json::Value {
         let key = test_rsa_key();
         let public_key = key.to_public_key();
         json!({

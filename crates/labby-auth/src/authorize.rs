@@ -364,14 +364,45 @@ async fn pass_sign_in_gate(
     else {
         return Ok(());
     };
+    ask_sign_in_gate(state, gate.as_ref(), &identity.subject, email).await
+}
+
+async fn ask_sign_in_gate(
+    state: &AuthState,
+    gate: &dyn crate::state::SignInGate,
+    subject: &str,
+    email: &str,
+) -> Result<(), AuthError> {
     let verified = crate::verified_identity::verified_browser_session_identity(
         state.inbound_provider.issuer(),
-        &identity.subject,
+        subject,
         &state.config,
     )
     .map_err(|_| AuthError::AuthFailed("the provider returned an unusable identity".into()))?;
     gate.admit(&verified, &crate::util::normalize_email(email))
         .await
+}
+
+/// Whether the product still lets a signed-in person renew. Asked only for the
+/// login that anyone can have an account at: there a company address alone gets
+/// people in, so nothing else would end the sign-in of someone suspended.
+pub(crate) async fn renewal_passes_sign_in_gate(
+    state: &AuthState,
+    subject: &str,
+    email: &str,
+) -> Result<bool, AuthError> {
+    let Some(gate) = state
+        .sign_in_gate()
+        .filter(|_| state.inbound_provider.kind() == crate::config::InboundProviderKind::Oidc)
+    else {
+        return Ok(true);
+    };
+    match ask_sign_in_gate(state, gate.as_ref(), subject, email).await {
+        Ok(()) => Ok(true),
+        Err(AuthError::AuthFailed(_)) => Ok(false),
+        // Not an answer, so nothing changes.
+        Err(error) => Err(error),
+    }
 }
 
 /// Browser and desktop logins share admission and verified identity persistence.
@@ -668,9 +699,16 @@ pub async fn callback(
             }),
             "server_error"
         );
+        let code = match denial {
+            AuthError::Config(_)
+            | AuthError::Storage(_)
+            | AuthError::Network(_)
+            | AuthError::Server(_) => "server_error",
+            _ => "access_denied",
+        };
         redirect_target
             .query_pairs_mut()
-            .append_pair("error", "access_denied")
+            .append_pair("error", code)
             .append_pair("error_description", &denial.to_string())
             .append_pair("state", &request.client_state);
         response::append_authorization_response_issuer(&state, &mut redirect_target);

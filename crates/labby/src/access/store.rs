@@ -1372,6 +1372,28 @@ impl AccessStore {
         .await
     }
 
+    /// [`Self::revoke_allowlisted`] for the account an identity move approved
+    /// for `email` at `issuer`: its person may not have picked it up yet.
+    pub(crate) async fn revoke_moving(
+        &self,
+        issuer: String,
+        email: String,
+        revoked_by_fingerprint: String,
+    ) -> AccessStoreResult<super::AllowlistRevocationOutcome> {
+        self.with_connection(move |connection| {
+            match super::identity_move::approved_sign_in(connection, &issuer, &email)? {
+                Some((issuer, subject)) => super::team_provision::revoke_sign_in(
+                    connection,
+                    &issuer,
+                    &subject,
+                    &revoked_by_fingerprint,
+                ),
+                None => Ok(super::AllowlistRevocationOutcome::default()),
+            }
+        })
+        .await
+    }
+
     /// Revoke the durable grants allowlist admission created for `identity`.
     /// Called when the allowlist entry that admitted it is removed.
     pub(crate) async fn revoke_allowlisted(

@@ -103,7 +103,7 @@ export function AllowedUsersPanel() {
         <div>
           <p className="text-base font-semibold text-aurora-text-primary">Allowed users</p>
           <p className="mt-0.5 text-sm text-aurora-text-muted">
-            Anyone listed here can sign in with Google and gets the chosen access right away.
+            Anyone listed here can sign in and gets the chosen access right away.
           </p>
         </div>
       </div>

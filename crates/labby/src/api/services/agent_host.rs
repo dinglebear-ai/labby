@@ -299,6 +299,40 @@ mod tests {
         map
     }
 
+    /// The identity has to reach the lookup: without it a moved person would
+    /// silently get an empty agent host.
+    #[tokio::test]
+    async fn an_action_asks_whose_accounts_these_are() {
+        let access = AccessRuntime::blocked_for_test(crate::access::AccessBlockedReason::Locked);
+        let state = AppState::new().with_access_runtime(std::sync::Arc::new(access));
+        let auth = AuthContext {
+            sub: "owner-subject".into(),
+            actor_key: None,
+            scopes: vec!["lab:admin".into()],
+            issuer: "browser-session".into(),
+            via_session: true,
+            csrf_token: None,
+            email: None,
+        };
+        let request = serde_json::from_value(serde_json::json!({
+            "action": "agent_host.accounts.list", "params": {}
+        }))
+        .unwrap();
+        let refused = handle_action(
+            State(state),
+            None,
+            HeaderMap::new(),
+            Some(Extension(auth)),
+            Some(Extension(crate::access::test_support::browser(
+                "owner-subject",
+            ))),
+            Json(request),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(refused.error.kind(), "service_unavailable");
+    }
+
     /// Claude and Codex accounts and chats follow a person to another login.
     #[tokio::test]
     async fn a_moved_person_keeps_their_agent_accounts_and_chats() {
@@ -320,6 +354,7 @@ mod tests {
                     }],
                     named: Vec::new(),
                     skipped: Vec::new(),
+                    arrived: Vec::new(),
                     complete: true,
                 },
                 true,

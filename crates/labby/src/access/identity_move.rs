@@ -8,7 +8,7 @@
 //!
 //! Approvals and their use are immutable audit events, like owner links
 //! ([`super::owner_link`]). They name an address only by its fingerprint.
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use labby_auth::util::normalize_email;
 use labby_auth::{PrincipalLink, VerifiedIdentity};
@@ -21,6 +21,11 @@ use super::store::{AccessStore, map_sqlite_error};
 
 const APPROVE: &str = "access.identity_move.prepare";
 const USE: &str = "access.identity_move.consume";
+
+/// How the ids of the accounts and links that automatic admission makes start
+/// ([`super::team_provision`]); what follows is the same in both.
+const ADMITTED_PRINCIPAL: &str = "team-member-";
+const ADMITTED_LINK: &str = "team-link-";
 
 /// How long people have to sign in at the new login. Later sign-ins are refused
 /// until the operator approves again: the address may have changed hands.
@@ -37,6 +42,8 @@ pub(crate) struct KnownPerson {
 pub(crate) struct MoveRequest {
     pub to_issuer: String,
     pub known: Vec<KnownPerson>,
+    /// People the new login has already vouched for.
+    pub arrived: Vec<KnownPerson>,
     /// Principals whose address the operator gives, instead of the known one.
     pub named: Vec<(String, String)>,
     /// Principals to leave behind; the person starts with a new account.
@@ -46,31 +53,56 @@ pub(crate) struct MoveRequest {
     pub complete: bool,
 }
 
+impl MoveRequest {
+    /// Whether the operator decides about this principal here and now.
+    fn overrides(&self, principal: &str) -> bool {
+        self.skipped.iter().any(|skipped| skipped == principal)
+            || self.named.iter().any(|(named, _)| named == principal)
+    }
+}
+
 #[derive(Debug, Eq, PartialEq, Serialize)]
 pub(crate) struct PlannedMove {
     pub principal_id: String,
     pub email: String,
     /// A blocked account moves as well, so it stays blocked.
     pub blocked: bool,
+    /// When the old login last vouched for the address; none when the operator
+    /// gave it.
+    pub verified_at: Option<i64>,
 }
 
 /// What a move will do. Nothing is written while `is_blocked`.
 #[derive(Debug, Default, Eq, PartialEq, Serialize)]
 pub(crate) struct MovePlan {
     pub moves: Vec<PlannedMove>,
+    /// Accounts an earlier run approved whose people have yet to sign in.
+    pub approved_earlier: Vec<String>,
+    /// Accounts whose earlier sign-in at the new login was somebody else's.
+    /// That person loses the account and is signed out.
+    pub taken_back: Vec<String>,
     /// Accounts without a known address. Their people would start again.
     pub without_address: Vec<String>,
+    /// The same for people who are suspended or removed. They would come back
+    /// with a new account, so the operator has to name or skip them.
+    pub blocked_without_address: Vec<String>,
     /// Addresses known to the old login that have no account to move.
     pub without_account: Vec<String>,
-    /// Addresses that more than one account claims.
+    /// Addresses that more than one person claims, with their accounts. A
+    /// person without an account is not listed, so there can be just one.
     pub conflicts: BTreeMap<String, Vec<String>>,
     /// Principals the operator named that have no sign-in to move.
     pub unknown_principals: Vec<String>,
+    /// Subjects at the new login whose sign-ins must end for this to count.
+    #[serde(skip)]
+    pub signed_out: Vec<String>,
 }
 
 impl MovePlan {
     pub(crate) fn is_blocked(&self) -> bool {
-        !self.conflicts.is_empty() || !self.unknown_principals.is_empty()
+        !self.conflicts.is_empty()
+            || !self.unknown_principals.is_empty()
+            || !self.blocked_without_address.is_empty()
     }
 }
 
@@ -80,6 +112,9 @@ pub(crate) enum MoveOutcome {
     NotExpected,
     Linked,
     AlreadyLinked,
+    /// The person already uses another account at this login, which stays
+    /// theirs; the approved one is left alone.
+    KeptOwnAccount,
     Refused(MoveRefusal),
 }
 
@@ -89,8 +124,10 @@ pub(crate) enum MoveRefusal {
     Expired,
     #[error("another sign-in with this address already took over the account; ask the operator")]
     AlreadyUsed,
-    #[error("this sign-in already has another account that is in use; ask the operator")]
-    AccountInUse,
+    #[error("this account is suspended or was removed; ask the operator")]
+    Blocked,
+    #[error("this sign-in cannot be told apart from another person's; ask the operator")]
+    SubjectTaken,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -103,6 +140,20 @@ struct Approval {
     to_issuer: String,
     expires_at: i64,
 }
+
+/// Whether link `l` of principal `p` is of no use to its person: it or the
+/// account is not active, or every membership ended. Somebody who was ever in a
+/// Team is judged by Teams, because that is where people are suspended.
+const BLOCKED: &str = "(l.status<>'active' OR p.status<>'active' OR (
+    NOT EXISTS(SELECT 1 FROM platform_administrators a
+      WHERE a.principal_id=p.principal_id AND a.status='active')
+    AND CASE WHEN EXISTS(SELECT 1 FROM team_memberships m WHERE m.principal_id=p.principal_id)
+      THEN NOT EXISTS(SELECT 1 FROM team_memberships m
+        WHERE m.principal_id=p.principal_id AND m.status='active')
+      ELSE EXISTS(SELECT 1 FROM project_memberships m WHERE m.principal_id=p.principal_id)
+        AND NOT EXISTS(SELECT 1 FROM project_memberships m
+          WHERE m.principal_id=p.principal_id AND m.status='active')
+      END))";
 
 /// Holds for approval `a` until a later run says something else about the same
 /// source link.
@@ -127,6 +178,7 @@ struct SourceLink {
     issuer: String,
     subject: String,
     active: bool,
+    blocked: bool,
     updated_at: i64,
 }
 
@@ -161,6 +213,15 @@ impl AccessStore {
             .await
     }
 
+    /// Why this person must not sign in, whoever admitted them.
+    pub(crate) async fn sign_in_refusal(
+        &self,
+        identity: VerifiedIdentity,
+    ) -> AccessStoreResult<Option<MoveRefusal>> {
+        self.with_connection(move |connection| sign_in_refusal(connection, &identity))
+            .await
+    }
+
     /// The subject a moved person signed in with first. What Labby filed under
     /// that subject alone stays theirs.
     pub(crate) async fn first_subject(
@@ -174,13 +235,13 @@ impl AccessStore {
 
 fn source_links(connection: &Connection, to_issuer: &str) -> AccessStoreResult<Vec<SourceLink>> {
     let mut statement = connection
-        .prepare(
+        .prepare(&format!(
             "SELECT l.link_id,l.principal_id,p.organization_id,l.issuer,l.subject,
-                    l.status='active' AND p.status='active',l.updated_at
+                    l.status='active' AND p.status='active',{BLOCKED},l.updated_at
              FROM principal_links l JOIN principals p ON p.principal_id=l.principal_id
              WHERE l.link_kind='external' AND l.issuer<>?1 AND p.kind='user'
-             ORDER BY l.principal_id,l.link_id",
-        )
+             ORDER BY l.principal_id,l.link_id"
+        ))
         .map_err(map_sqlite_error)?;
     statement
         .query_map([to_issuer], |row| {
@@ -191,7 +252,8 @@ fn source_links(connection: &Connection, to_issuer: &str) -> AccessStoreResult<V
                 issuer: row.get(3)?,
                 subject: row.get(4)?,
                 active: row.get(5)?,
-                updated_at: row.get(6)?,
+                blocked: row.get(6)?,
+                updated_at: row.get(7)?,
             })
         })
         .map_err(map_sqlite_error)?
@@ -207,72 +269,51 @@ fn approve(
     let transaction = connection
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(map_sqlite_error)?;
+    let mut plan = MovePlan::default();
+    // First, so that everything below sees the accounts as they should be.
+    take_back(&transaction, request, &mut plan)?;
     let links = source_links(&transaction, &request.to_issuer)?;
     let settled = settled_principals(&transaction, &request.to_issuer)?;
-    let is_overridden = |principal: &str| {
-        request.skipped.iter().any(|skipped| skipped == principal)
-            || request.named.iter().any(|(named, _)| named == principal)
-    };
-    let mut plan = MovePlan::default();
-    // One source link for each address, so one sign-in gets one account.
-    let mut chosen: BTreeMap<String, (&SourceLink, i64)> = BTreeMap::new();
-    for person in &request.known {
-        let Some(link) = links
-            .iter()
-            .find(|link| link.issuer == person.issuer && link.subject == person.subject)
-        else {
-            if !has_link(&transaction, &person.issuer, &person.subject)? {
-                plan.without_account.push(normalize_email(&person.email));
-            }
-            continue;
-        };
-        if is_overridden(&link.principal_id) || settled.contains(&link.principal_id) {
-            continue;
-        }
-        choose(
-            &mut chosen,
-            &mut plan,
-            &person.email,
-            link,
-            person.verified_at,
-        );
-    }
-    for (principal, email) in &request.named {
-        match latest_link(&links, principal) {
-            Some(link) => choose(&mut chosen, &mut plan, email, link, i64::MAX),
-            None => plan.unknown_principals.push(principal.clone()),
-        }
-    }
-    for principal in &request.skipped {
-        if latest_link(&links, principal).is_none() {
-            plan.unknown_principals.push(principal.clone());
-        }
-    }
+    let decided = decided_principals(&transaction, &request.to_issuer)?;
+    let is_settled =
+        |principal: &str| settled.contains(principal) || decided.contains_key(principal);
+    let chosen = choose_links(&transaction, request, &links, &mut plan, &is_settled)?;
+    plan.approved_earlier = decided
+        .iter()
+        .filter(|(principal, allowed)| {
+            **allowed && !settled.contains(*principal) && !request.overrides(principal)
+        })
+        .map(|(principal, _)| principal.clone())
+        .collect();
     if request.complete {
-        let approved = approved_principals(&transaction, &request.to_issuer)?;
-        for link in &links {
-            if !is_overridden(&link.principal_id)
-                && !approved.contains(&link.principal_id)
-                && !settled.contains(&link.principal_id)
-                && !chosen
+        let principals: BTreeSet<_> = links.iter().map(|link| &link.principal_id).collect();
+        for principal in principals {
+            let accounted_for = request.overrides(principal)
+                || is_settled(principal)
+                || chosen
                     .values()
-                    .any(|(moved, _)| moved.principal_id == link.principal_id)
-                && !plan
+                    .any(|(link, _)| link.principal_id == *principal)
+                || plan
                     .conflicts
                     .values()
-                    .any(|principals| principals.contains(&link.principal_id))
-                && !plan.without_address.contains(&link.principal_id)
-            {
-                plan.without_address.push(link.principal_id.clone());
+                    .any(|claims| claims.contains(principal));
+            if accounted_for {
+                continue;
+            }
+            if latest_link(&links, principal).is_some_and(|link| link.blocked) {
+                plan.blocked_without_address.push(principal.clone());
+            } else {
+                plan.without_address.push(principal.clone());
             }
         }
     }
     plan.moves = chosen
         .iter()
-        .map(|(email, (link, _))| PlannedMove {
+        .map(|(email, (link, verified_at))| PlannedMove {
             principal_id: link.principal_id.clone(),
             email: email.clone(),
-            blocked: !link.active,
+            blocked: link.blocked,
+            verified_at: *verified_at,
         })
         .collect();
     if !apply || plan.is_blocked() {
@@ -287,7 +328,7 @@ fn approve(
     let skipped = links.iter().filter(|link| {
         // Everything an earlier run said about this account, whichever of its
         // links it was about, unless this run approves that link again.
-        is_overridden(&link.principal_id)
+        request.overrides(&link.principal_id)
             && !chosen
                 .values()
                 .any(|(moved, _)| moved.link_id == link.link_id)
@@ -302,13 +343,198 @@ fn approve(
     Ok(plan)
 }
 
+/// One source link for each address, so one sign-in gets one account. The date
+/// is when the old login vouched for the address; none for the operator's word.
+type Chosen<'a> = BTreeMap<String, (&'a SourceLink, Option<i64>)>;
+
+fn choose_links<'a>(
+    transaction: &Transaction<'_>,
+    request: &MoveRequest,
+    links: &'a [SourceLink],
+    plan: &mut MovePlan,
+    is_settled: &dyn Fn(&str) -> bool,
+) -> AccessStoreResult<Chosen<'a>> {
+    let mut chosen = Chosen::new();
+    for person in &request.known {
+        let Some(link) = links
+            .iter()
+            .find(|link| link.issuer == person.issuer && link.subject == person.subject)
+        else {
+            if link_of(transaction, &person.issuer, &person.subject)?.is_none() {
+                plan.without_account.push(normalize_email(&person.email));
+            }
+            continue;
+        };
+        if !request.overrides(&link.principal_id) && !is_settled(&link.principal_id) {
+            choose(
+                &mut chosen,
+                plan,
+                &person.email,
+                link,
+                Some(person.verified_at),
+            );
+        }
+    }
+    // The address was also somebody's who has no account: whose is it now?
+    for email in &plan.without_account {
+        if let Some((link, _)) = chosen.remove(email) {
+            plan.conflicts
+                .insert(email.clone(), vec![link.principal_id.clone()]);
+        }
+    }
+    for (principal, email) in &request.named {
+        match latest_link(links, principal) {
+            Some(link) => choose(&mut chosen, plan, email, link, None),
+            None => plan.unknown_principals.push(principal.clone()),
+        }
+    }
+    for principal in &request.skipped {
+        if latest_link(links, principal).is_none() {
+            plan.unknown_principals.push(principal.clone());
+        }
+    }
+    let mut rivals = Vec::new();
+    for (email, (link, _)) in &chosen {
+        if let Some(rival) = approved_for_other(transaction, request, email, link)? {
+            rivals.push((email.clone(), link.principal_id.clone(), rival));
+        }
+        for person in &request.arrived {
+            if normalize_email(&person.email) != *email {
+                continue;
+            }
+            match link_of(transaction, &person.issuer, &person.subject)? {
+                Some((_, principal)) if principal == link.principal_id => {}
+                Some((link_id, principal))
+                    if !is_replaceable(transaction, &link_id, &principal, link)? =>
+                {
+                    rivals.push((email.clone(), link.principal_id.clone(), principal));
+                }
+                _ => plan.signed_out.push(person.subject.clone()),
+            }
+        }
+    }
+    for (email, principal, rival) in rivals {
+        chosen.remove(&email);
+        let claims = plan
+            .conflicts
+            .entry(email)
+            .or_insert_with(|| vec![principal]);
+        if !claims.contains(&rival) {
+            claims.push(rival);
+        }
+    }
+    Ok(chosen)
+}
+
+/// Another account that an earlier run gave this address to, unless this run
+/// decides about that account as well.
+fn approved_for_other(
+    transaction: &Transaction<'_>,
+    request: &MoveRequest,
+    email: &str,
+    link: &SourceLink,
+) -> AccessStoreResult<Option<String>> {
+    let fingerprint = person_fingerprint(&request.to_issuer, email);
+    let Some((approval_id, approval)) = approval_in_force(transaction, &fingerprint)? else {
+        return Ok(None);
+    };
+    if approval.expires_at <= unix_now(transaction)? && !is_used(transaction, &approval_id)? {
+        return Ok(None);
+    }
+    let principal: String = transaction
+        .query_row(
+            "SELECT principal_id FROM principal_links WHERE link_id=?1",
+            [&approval.source_link_id],
+            |row| row.get(0),
+        )
+        .map_err(map_sqlite_error)?;
+    Ok(Some(principal)
+        .filter(|principal| *principal != link.principal_id && !request.overrides(principal)))
+}
+
+/// Undo what earlier moves gave to the wrong person: links of an account this
+/// run leaves behind, or gives to another address.
+fn take_back(
+    transaction: &Transaction<'_>,
+    request: &MoveRequest,
+    plan: &mut MovePlan,
+) -> AccessStoreResult<()> {
+    let mut statement = transaction
+        .prepare(
+            "SELECT l.link_id,l.subject,a.event_id,a.target_fingerprint
+             FROM access_audit a
+             JOIN principal_links s ON s.link_id=a.metadata_json->>'$.source_link_id'
+             JOIN principal_links l ON l.link_id=a.metadata_json->>'$.link_id'
+             WHERE a.action=?1 AND l.issuer=?2 AND l.principal_id=?3 AND s.principal_id=?3
+             ORDER BY a.metadata_json->>'$.run' DESC",
+        )
+        .map_err(map_sqlite_error)?;
+    let decisions = request
+        .named
+        .iter()
+        .map(|(principal, email)| {
+            let person = person_fingerprint(&request.to_issuer, email);
+            (principal, Some(person))
+        })
+        .chain(request.skipped.iter().map(|principal| (principal, None)));
+    for (principal, person) in decisions {
+        let uses: Vec<(String, String, String, String)> = statement
+            .query_map([USE, &request.to_issuer, principal], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+            })
+            .map_err(map_sqlite_error)?
+            .collect::<rusqlite::Result<_>>()
+            .map_err(map_sqlite_error)?;
+        let mut seen = BTreeSet::new();
+        for (link_id, subject, use_id, used_by) in uses {
+            // The latest use says whose link it is by now.
+            if !seen.insert(link_id.clone()) || person.as_ref() == Some(&used_by) {
+                continue;
+            }
+            // The account that automatic admission had made for this sign-in.
+            let replaced = link_id
+                .strip_prefix(ADMITTED_LINK)
+                .map(|id| format!("{ADMITTED_PRINCIPAL}{id}"));
+            if link_id == moved_link_id(&use_id) {
+                transaction
+                    .execute("DELETE FROM principal_links WHERE link_id=?1", [&link_id])
+                    .map_err(map_sqlite_error)?;
+            } else if let Some(replaced) = replaced.filter(|replaced| replaced != principal) {
+                transaction
+                    .execute(
+                        "UPDATE principal_links SET principal_id=?1,status='active',
+                            link_generation=link_generation+1,updated_at=unixepoch()
+                         WHERE link_id=?2",
+                        [&replaced, &link_id],
+                    )
+                    .map_err(map_sqlite_error)?;
+                transaction
+                    .execute(
+                        "UPDATE principals SET status='active',updated_at=unixepoch()
+                         WHERE principal_id=?1",
+                        [&replaced],
+                    )
+                    .map_err(map_sqlite_error)?;
+            } else {
+                // A sign-in this person had before any move.
+                continue;
+            }
+            plan.signed_out.push(subject);
+            if !plan.taken_back.contains(principal) {
+                plan.taken_back.push(principal.clone());
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Pick `link` for `email`, or note that two accounts claim the address.
 fn choose<'a>(
-    chosen: &mut BTreeMap<String, (&'a SourceLink, i64)>,
+    chosen: &mut Chosen<'a>,
     plan: &mut MovePlan,
     email: &str,
     link: &'a SourceLink,
-    verified_at: i64,
+    verified_at: Option<i64>,
 ) {
     let email = normalize_email(email);
     if let Some(principals) = plan.conflicts.get_mut(&email) {
@@ -343,7 +569,7 @@ fn latest_link<'a>(links: &'a [SourceLink], principal: &str) -> Option<&'a Sourc
 fn settled_principals(
     transaction: &Transaction<'_>,
     issuer: &str,
-) -> AccessStoreResult<Vec<String>> {
+) -> AccessStoreResult<BTreeSet<String>> {
     let mut statement = transaction
         .prepare(
             "SELECT principal_id FROM principal_links WHERE link_kind='external' AND issuer=?1",
@@ -356,34 +582,44 @@ fn settled_principals(
         .map_err(map_sqlite_error)
 }
 
-/// Principals an earlier run approved for `issuer`, while that still counts.
-fn approved_principals(
+/// What an earlier run decided about principals for `issuer`, while that still
+/// counts: `true` when it approved a move, `false` when it left them behind.
+fn decided_principals(
     transaction: &Transaction<'_>,
     issuer: &str,
-) -> AccessStoreResult<Vec<String>> {
+) -> AccessStoreResult<BTreeMap<String, bool>> {
     let mut statement = transaction
         .prepare(&format!(
-            "SELECT l.principal_id FROM access_audit a
-             JOIN principal_links l ON l.link_id=a.metadata_json->>'$.source_link_id'
-             WHERE a.action=?1 AND a.decision='allow' AND a.metadata_json->>'$.to_issuer'=?2
-               AND a.metadata_json->>'$.expires_at'>unixepoch() AND {LATEST}"
+            "SELECT principal_id,max(allowed AND current) FROM (
+               SELECT l.principal_id,a.decision='allow' AS allowed,
+                      a.metadata_json->>'$.expires_at'>unixepoch() AS current
+               FROM access_audit a
+               JOIN principal_links l ON l.link_id=a.metadata_json->>'$.source_link_id'
+               WHERE a.action=?1 AND a.metadata_json->>'$.to_issuer'=?2 AND {LATEST})
+             GROUP BY principal_id HAVING max(allowed AND current) OR NOT max(allowed)"
         ))
         .map_err(map_sqlite_error)?;
     statement
-        .query_map([APPROVE, issuer], |row| row.get(0))
+        .query_map([APPROVE, issuer], |row| Ok((row.get(0)?, row.get(1)?)))
         .map_err(map_sqlite_error)?
         .collect::<rusqlite::Result<_>>()
         .map_err(map_sqlite_error)
 }
 
-fn has_link(transaction: &Transaction<'_>, issuer: &str, subject: &str) -> AccessStoreResult<bool> {
+/// The link and principal of one sign-in.
+fn link_of(
+    transaction: &Transaction<'_>,
+    issuer: &str,
+    subject: &str,
+) -> AccessStoreResult<Option<(String, String)>> {
     transaction
         .query_row(
-            "SELECT EXISTS(SELECT 1 FROM principal_links
-             WHERE link_kind='external' AND issuer=?1 AND subject=?2)",
+            "SELECT link_id,principal_id FROM principal_links
+             WHERE link_kind='external' AND issuer=?1 AND subject=?2",
             [issuer, subject],
-            |row| row.get(0),
+            |row| Ok((row.get(0)?, row.get(1)?)),
         )
+        .optional()
         .map_err(map_sqlite_error)
 }
 
@@ -475,10 +711,10 @@ fn from_json<T: serde::de::DeserializeOwned>(metadata: &str) -> AccessStoreResul
 /// The approval in force for an address: its latest one that no later run
 /// replaced for the same source link.
 fn approval_in_force(
-    transaction: &Transaction<'_>,
+    connection: &Connection,
     fingerprint: &str,
 ) -> AccessStoreResult<Option<(String, Approval)>> {
-    transaction
+    connection
         .query_row(
             &format!(
                 "SELECT a.event_id,a.metadata_json FROM access_audit a
@@ -492,6 +728,25 @@ fn approval_in_force(
         .map_err(map_sqlite_error)?
         .map(|(event_id, metadata)| Ok((event_id, from_json(&metadata)?)))
         .transpose()
+}
+
+fn use_id(approval_id: &str) -> String {
+    approval_id.replacen("prepare", "consume", 1)
+}
+
+/// The link that using an approval creates.
+fn moved_link_id(use_id: &str) -> String {
+    use_id.replacen("-consume", "", 1)
+}
+
+fn is_used(transaction: &Transaction<'_>, approval_id: &str) -> AccessStoreResult<bool> {
+    transaction
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM access_audit WHERE event_id=?1)",
+            [use_id(approval_id)],
+            |row| row.get(0),
+        )
+        .map_err(map_sqlite_error)
 }
 
 fn use_approval(
@@ -513,42 +768,29 @@ fn use_approval(
         .into_iter()
         .find(|link| link.link_id == approval.source_link_id)
         .ok_or(AccessStoreError::MalformedVocabulary)?;
-    let existing: Option<(String, String)> = transaction
-        .query_row(
-            "SELECT link_id,principal_id FROM principal_links
-             WHERE link_kind='external' AND issuer=?1 AND subject=?2",
-            [issuer, subject],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        )
-        .optional()
-        .map_err(map_sqlite_error)?;
-    let use_id = approval_id.replacen("prepare", "consume", 1);
-    let used: bool = transaction
-        .query_row(
-            "SELECT EXISTS(SELECT 1 FROM access_audit WHERE event_id=?1)",
-            [&use_id],
-            |row| row.get(0),
-        )
-        .map_err(map_sqlite_error)?;
-    let (link_id, outcome) = match existing {
-        Some((_, principal)) if principal == source.principal_id && used => {
-            return Ok(MoveOutcome::AlreadyLinked);
-        }
+    let existing = link_of(&transaction, issuer, subject)?;
+    let used = is_used(&transaction, &approval_id)?;
+    let usable = !used && approval.expires_at > unix_now(&transaction)?;
+    let use_id = use_id(&approval_id);
+    // Whoever has a sign-in here already is never turned away over an approval.
+    let (link_id, work_of, outcome) = match existing {
         Some((link_id, principal)) if principal == source.principal_id => {
-            (link_id, MoveOutcome::AlreadyLinked)
-        }
-        _ if used => return Ok(MoveOutcome::Refused(MoveRefusal::AlreadyUsed)),
-        _ if approval.expires_at <= unix_now(&transaction)? => {
-            return Ok(MoveOutcome::Refused(MoveRefusal::Expired));
+            if used {
+                return Ok(MoveOutcome::AlreadyLinked);
+            }
+            (link_id.clone(), link_id, MoveOutcome::AlreadyLinked)
         }
         Some((link_id, principal)) => {
-            if !take_over_link(&transaction, &link_id, &principal, &source)? {
-                return Ok(MoveOutcome::Refused(MoveRefusal::AccountInUse));
+            if !usable || !is_replaceable(&transaction, &link_id, &principal, &source)? {
+                return Ok(MoveOutcome::KeptOwnAccount);
             }
-            (link_id, MoveOutcome::Linked)
+            take_over_link(&transaction, &link_id, &principal, &source)?;
+            (link_id, source.link_id.clone(), MoveOutcome::Linked)
         }
+        None if used => return Ok(MoveOutcome::Refused(MoveRefusal::AlreadyUsed)),
+        None if !usable => return Ok(MoveOutcome::Refused(MoveRefusal::Expired)),
         None => {
-            let link_id = approval_id.replacen("-prepare", "", 1);
+            let link_id = moved_link_id(&use_id);
             transaction
                 .execute(
                     "INSERT INTO principal_links(link_id,principal_id,link_kind,issuer,subject,
@@ -558,11 +800,10 @@ fn use_approval(
                     [&link_id, issuer, subject, &source.link_id],
                 )
                 .map_err(map_sqlite_error)?;
-            (link_id, MoveOutcome::Linked)
+            (link_id, source.link_id.clone(), MoveOutcome::Linked)
         }
     };
-    let first_link_id =
-        first_link(&transaction, &source.link_id)?.unwrap_or_else(|| source.link_id.clone());
+    let first_link_id = first_link(&transaction, &work_of)?.unwrap_or(work_of);
     let metadata = Use {
         run: approval.run,
         source_link_id: source.link_id.clone(),
@@ -583,33 +824,79 @@ fn use_approval(
     Ok(outcome)
 }
 
-/// Point the link of an account that automatic admission made for this person
-/// at the approved one, and retire that account. `false` when it is any other
-/// account, or one that someone already changed or relies on.
-fn take_over_link(
+/// Whether the account behind a sign-in may give way to the approved one: only
+/// one that automatic admission made for it, that nobody changed or relies on,
+/// and whose person loses nothing.
+fn is_replaceable(
     transaction: &Transaction<'_>,
     link_id: &str,
     principal: &str,
     source: &SourceLink,
 ) -> AccessStoreResult<bool> {
-    let replaceable: bool = transaction
+    let untouched: bool = transaction
         .query_row(
-            "SELECT p.principal_id LIKE 'team-member-%' AND l.link_id LIKE 'team-link-%'
+            &format!(
+                "SELECT p.principal_id LIKE '{ADMITTED_PRINCIPAL}%' AND l.link_id LIKE '{ADMITTED_LINK}%'
                 AND p.status='active' AND l.status='active'
                 AND (SELECT count(*) FROM principal_links WHERE principal_id=p.principal_id)=1
                 AND NOT EXISTS(SELECT 1 FROM team_memberships m
                   WHERE m.principal_id=p.principal_id AND (m.role='owner' OR m.status<>'active'))
                 AND NOT EXISTS(SELECT 1 FROM project_memberships m
                   WHERE m.principal_id=p.principal_id AND (m.role='owner' OR m.status<>'active'))
+                AND (NOT EXISTS(SELECT 1 FROM platform_administrators a WHERE a.principal_id=p.principal_id)
+                  OR EXISTS(SELECT 1 FROM platform_administrators a
+                    WHERE a.principal_id=?3 AND a.status='active'))
              FROM principals p JOIN principal_links l ON l.principal_id=p.principal_id
-             WHERE p.principal_id=?1 AND l.link_id=?2",
-            [principal, link_id],
+             WHERE p.principal_id=?1 AND l.link_id=?2"
+            ),
+            [principal, link_id, &source.principal_id],
             |row| row.get(0),
         )
         .map_err(map_sqlite_error)?;
-    if !replaceable {
-        return Ok(false);
+    Ok(untouched && !owns_something(transaction, principal)?)
+}
+
+/// Whether any table names the principal beyond what admission itself writes.
+/// The tables are asked for, so a new kind of property counts from the start.
+fn owns_something(transaction: &Transaction<'_>, principal: &str) -> AccessStoreResult<bool> {
+    let mut statement = transaction
+        .prepare(
+            "SELECT t.name,c.name FROM sqlite_schema t JOIN pragma_table_info(t.name) c
+             WHERE t.type='table'
+               AND (c.name='owner_id' OR c.name GLOB '*principal_id' OR c.name GLOB '*_by')
+               AND t.name NOT IN ('principals','principal_links','principal_epochs',
+                 'team_memberships','project_memberships','project_membership_epochs',
+                 'platform_administrators','access_audit')",
+        )
+        .map_err(map_sqlite_error)?;
+    let columns: Vec<(String, String)> = statement
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+        .map_err(map_sqlite_error)?
+        .collect::<rusqlite::Result<_>>()
+        .map_err(map_sqlite_error)?;
+    for (table, column) in columns {
+        let named: bool = transaction
+            .query_row(
+                &format!("SELECT EXISTS(SELECT 1 FROM \"{table}\" WHERE \"{column}\"=?1)"),
+                [principal],
+                |row| row.get(0),
+            )
+            .map_err(map_sqlite_error)?;
+        if named {
+            return Ok(true);
+        }
     }
+    Ok(false)
+}
+
+/// Point the link of a replaceable account at the approved one, and retire that
+/// account.
+fn take_over_link(
+    transaction: &Transaction<'_>,
+    link_id: &str,
+    principal: &str,
+    source: &SourceLink,
+) -> AccessStoreResult<()> {
     transaction
         .execute(
             "UPDATE principal_links SET principal_id=?1,link_generation=link_generation+1,
@@ -624,16 +911,19 @@ fn take_over_link(
             [principal],
         )
         .map_err(map_sqlite_error)?;
-    Ok(true)
+    Ok(())
 }
 
-/// The link a moved link goes back to, through every move.
+/// The link a moved link goes back to, through every move. A move counts while
+/// both links are still of one person, so one that was taken back does not.
 fn first_link(connection: &Connection, link_id: &str) -> AccessStoreResult<Option<String>> {
     connection
         .query_row(
-            "SELECT metadata_json FROM access_audit
-             WHERE action=?1 AND metadata_json->>'$.link_id'=?2
-             ORDER BY metadata_json->>'$.run' LIMIT 1",
+            "SELECT a.metadata_json FROM access_audit a
+             JOIN principal_links l ON l.link_id=a.metadata_json->>'$.link_id'
+             JOIN principal_links s ON s.link_id=a.metadata_json->>'$.source_link_id'
+             WHERE a.action=?1 AND l.link_id=?2 AND s.principal_id=l.principal_id
+             ORDER BY a.metadata_json->>'$.run' LIMIT 1",
             [USE, link_id],
             |row| row.get::<_, String>(0),
         )
@@ -641,6 +931,59 @@ fn first_link(connection: &Connection, link_id: &str) -> AccessStoreResult<Optio
         .map_err(map_sqlite_error)?
         .map(|metadata| Ok(from_json::<Use>(&metadata)?.first_link_id))
         .transpose()
+}
+
+fn sign_in_refusal(
+    connection: &Connection,
+    identity: &VerifiedIdentity,
+) -> AccessStoreResult<Option<MoveRefusal>> {
+    let PrincipalLink::External { issuer, subject } = identity.principal_link() else {
+        return Ok(None);
+    };
+    let blocked: Option<bool> = connection
+        .query_row(
+            &format!(
+                "SELECT {BLOCKED} FROM principal_links l
+                 JOIN principals p ON p.principal_id=l.principal_id
+                 WHERE l.link_kind='external' AND l.issuer=?1 AND l.subject=?2"
+            ),
+            [issuer, subject],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(map_sqlite_error)?;
+    if let Some(blocked) = blocked {
+        return Ok(blocked.then_some(MoveRefusal::Blocked));
+    }
+    let taken: bool = connection
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM principal_links WHERE link_kind='external' AND subject=?1)",
+            [subject],
+            |row| row.get(0),
+        )
+        .map_err(map_sqlite_error)?;
+    Ok(taken.then_some(MoveRefusal::SubjectTaken))
+}
+
+/// The old sign-in of the account approved for a person, whether or not they
+/// have picked it up.
+pub(super) fn approved_sign_in(
+    connection: &Connection,
+    issuer: &str,
+    email: &str,
+) -> AccessStoreResult<Option<(String, String)>> {
+    let Some((_, approval)) = approval_in_force(connection, &person_fingerprint(issuer, email))?
+    else {
+        return Ok(None);
+    };
+    connection
+        .query_row(
+            "SELECT issuer,subject FROM principal_links WHERE link_id=?1",
+            [&approval.source_link_id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()
+        .map_err(map_sqlite_error)
 }
 
 fn first_subject(
@@ -702,6 +1045,7 @@ mod tests {
         MoveRequest {
             to_issuer: NEW.into(),
             known,
+            arrived: Vec::new(),
             named: Vec::new(),
             skipped: Vec::new(),
             complete: true,
@@ -852,6 +1196,7 @@ mod tests {
                 principal_id: "bootstrap-owner".into(),
                 email: "owner@corp.example".into(),
                 blocked: false,
+                verified_at: Some(1),
             }]
         );
     }
@@ -865,7 +1210,19 @@ mod tests {
             .approve_identity_moves(everyone(Vec::new()), true)
             .await
             .unwrap();
-        assert_eq!(again, MovePlan::default());
+        assert_eq!(
+            again,
+            MovePlan {
+                approved_earlier: vec!["bootstrap-owner".into(), member.clone()],
+                ..MovePlan::default()
+            }
+        );
+        // Nor does a run that still knows them change what was decided.
+        let known_again = store
+            .approve_identity_moves(everyone(vec![known("ana-old", "ana@corp.example")]), true)
+            .await
+            .unwrap();
+        assert_eq!(known_again, again);
         assert_eq!(
             sign_in(&store, "owner-new", "owner@corp.example").await,
             MoveOutcome::Linked
@@ -904,6 +1261,9 @@ mod tests {
         for block in [
             "UPDATE principals SET status='suspended' WHERE principal_id LIKE 'team-member-%'",
             "UPDATE principal_links SET status='revoked' WHERE link_id LIKE 'team-link-%'",
+            // How the Team page suspends and removes people.
+            "UPDATE team_memberships SET status='suspended' WHERE principal_id LIKE 'team-member-%'",
+            "UPDATE team_memberships SET status='revoked',revoked_at=1 WHERE principal_id LIKE 'team-member-%'",
         ] {
             for before_approval in [true, false] {
                 let (_directory, store, _) = fixture().await;
@@ -926,8 +1286,11 @@ mod tests {
                     sign_in(&store, "ana-new", "ana@corp.example").await,
                     MoveOutcome::Linked
                 );
-                assert!(join(&store, at(NEW, "ana-new")).await.is_err(), "{block}");
-                assert!(principal(&store, at(NEW, "ana-new")).await.is_err());
+                assert_eq!(
+                    store.sign_in_refusal(at(NEW, "ana-new")).await.unwrap(),
+                    Some(MoveRefusal::Blocked),
+                    "{block}"
+                );
                 assert_eq!(count(&store, "principals").await, 2);
             }
         }
@@ -971,11 +1334,11 @@ mod tests {
     #[tokio::test]
     async fn an_approval_works_for_one_sign_in_only() {
         let (_directory, store, _) = approved().await;
-        let (left, right) = tokio::join!(
+        let outcomes: [_; 2] = tokio::join!(
             store.use_identity_move(at(NEW, "ana-new"), "ana@corp.example".into()),
             store.use_identity_move(at(NEW, "ana-new"), "ana@corp.example".into())
-        );
-        let outcomes = [left, right];
+        )
+        .into();
         assert_eq!(
             outcomes
                 .iter()
@@ -1000,11 +1363,19 @@ mod tests {
             ("", MoveOutcome::Linked),
             (
                 "UPDATE team_memberships SET role='owner' WHERE principal_id LIKE 'team-member-%' AND role='member' AND principal_id IN (SELECT principal_id FROM principal_links WHERE subject='ana-new')",
-                MoveOutcome::Refused(MoveRefusal::AccountInUse),
+                MoveOutcome::KeptOwnAccount,
             ),
             (
                 "UPDATE principals SET status='suspended' WHERE principal_id IN (SELECT principal_id FROM principal_links WHERE subject='ana-new')",
-                MoveOutcome::Refused(MoveRefusal::AccountInUse),
+                MoveOutcome::KeptOwnAccount,
+            ),
+            (
+                "INSERT INTO platform_administrators SELECT principal_id,'active',1,principal_id,1,1,NULL FROM principal_links WHERE subject='ana-new'",
+                MoveOutcome::KeptOwnAccount,
+            ),
+            (
+                "INSERT INTO dev_container_owner_quotas SELECT 'personal',principal_id,1,1,1 FROM principal_links WHERE subject='ana-new'",
+                MoveOutcome::KeptOwnAccount,
             ),
         ] {
             let (_directory, store, _) = fixture().await;
@@ -1044,7 +1415,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             sign_in(&store, "owner-new", "both@corp.example").await,
-            MoveOutcome::Refused(MoveRefusal::AccountInUse)
+            MoveOutcome::KeptOwnAccount
         );
         assert_eq!(
             principal(&store, at(NEW, "owner-new")).await.unwrap(),
@@ -1129,14 +1500,8 @@ mod tests {
         let mut skip = everyone(Vec::new());
         skip.complete = false;
         skip.skipped = vec![member];
-        assert!(
-            store
-                .approve_identity_moves(skip, true)
-                .await
-                .unwrap()
-                .moves
-                .is_empty()
-        );
+        let plan = store.approve_identity_moves(skip, true).await.unwrap();
+        assert_eq!(plan.moves, []);
         assert_eq!(
             sign_in(&store, "ana-new", "ana@corp.example").await,
             MoveOutcome::NotExpected
@@ -1198,5 +1563,355 @@ mod tests {
             .unwrap();
         assert_eq!(back, MovePlan::default());
         assert_eq!(first(browser("ana-old")).await, None);
+    }
+
+    /// Suspended or removed, and nothing says at which address. Left alone they
+    /// would come back as somebody new.
+    #[tokio::test]
+    async fn a_blocked_person_without_an_address_stops_the_move() {
+        let (_directory, store, _) = fixture().await;
+        let ana = join(&store, browser("ana-old")).await.unwrap();
+        store
+            .execute_test_statement(
+                "UPDATE team_memberships SET status='suspended' WHERE principal_id LIKE 'team-member-%'",
+            )
+            .await
+            .unwrap();
+        let request = || everyone(vec![known("owner-subject", "owner@corp.example")]);
+        let plan = store.approve_identity_moves(request(), true).await.unwrap();
+        assert!(plan.is_blocked());
+        assert_eq!(plan.blocked_without_address, [ana.clone()]);
+        assert!(plan.without_address.is_empty());
+        assert_eq!(
+            sign_in(&store, "owner-new", "owner@corp.example").await,
+            MoveOutcome::NotExpected
+        );
+        for settle in [true, false] {
+            let mut request = request();
+            if settle {
+                request.skipped = vec![ana.clone()];
+            }
+            // A later run does not ask again.
+            let plan = store.approve_identity_moves(request, true).await.unwrap();
+            assert!(!plan.is_blocked(), "{plan:?}");
+        }
+    }
+
+    /// Being out of one Team is not being out of Labby.
+    #[tokio::test]
+    async fn only_people_without_any_active_membership_are_refused() {
+        let (_directory, store, _) = fixture().await;
+        join(&store, browser("ana")).await.unwrap();
+        let refusal = async || store.sign_in_refusal(browser("ana")).await.unwrap();
+        assert_eq!(refusal().await, None);
+        for (change, expected) in [
+            (
+                "UPDATE team_memberships SET status='suspended' WHERE principal_id LIKE 'team-member-%'",
+                Some(MoveRefusal::Blocked),
+            ),
+            (
+                "INSERT INTO platform_administrators SELECT principal_id,'active',1,principal_id,1,1,NULL FROM principal_links WHERE subject='ana'",
+                None,
+            ),
+            (
+                "UPDATE platform_administrators SET status='suspended' WHERE principal_id LIKE 'team-member-%'",
+                Some(MoveRefusal::Blocked),
+            ),
+            (
+                "UPDATE team_memberships SET status='active' WHERE principal_id LIKE 'team-member-%'",
+                None,
+            ),
+        ] {
+            store.execute_test_statement(change).await.unwrap();
+            assert_eq!(refusal().await, expected, "{change}");
+        }
+        // Somebody new is no concern of this.
+        assert_eq!(
+            store.sign_in_refusal(at(NEW, "somebody")).await.unwrap(),
+            None
+        );
+    }
+
+    /// Agent accounts are filed under the bare subject, so the same one from
+    /// another login would open somebody else's.
+    #[tokio::test]
+    async fn a_subject_that_belongs_to_somebody_at_another_login_is_refused() {
+        let (_directory, store, _) = fixture().await;
+        assert_eq!(
+            store
+                .sign_in_refusal(at(NEW, "owner-subject"))
+                .await
+                .unwrap(),
+            Some(MoveRefusal::SubjectTaken)
+        );
+        // Unless it is that somebody.
+        store
+            .approve_identity_moves(
+                everyone(vec![known("owner-subject", "owner@corp.example")]),
+                true,
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            sign_in(&store, "owner-subject", "owner@corp.example").await,
+            MoveOutcome::Linked
+        );
+        assert_eq!(
+            store
+                .sign_in_refusal(at(NEW, "owner-subject"))
+                .await
+                .unwrap(),
+            None
+        );
+    }
+
+    /// Removing an allowed person has to reach the account waiting for them.
+    #[tokio::test]
+    async fn removing_someone_reaches_the_account_they_have_not_picked_up_yet() {
+        for signed_in in [false, true] {
+            let (_directory, store, _) = approved().await;
+            if signed_in {
+                sign_in(&store, "ana-new", "ana@corp.example").await;
+            }
+            let outcome = store
+                .revoke_moving(NEW.into(), "Ana@corp.example".into(), "fp".into())
+                .await
+                .unwrap();
+            assert!(outcome.team_membership && outcome.project_membership);
+            sign_in(&store, "ana-new", "ana@corp.example").await;
+            assert_eq!(
+                store.sign_in_refusal(at(NEW, "ana-new")).await.unwrap(),
+                Some(MoveRefusal::Blocked)
+            );
+            let nobody = store
+                .revoke_moving(NEW.into(), "guest@corp.example".into(), "fp".into())
+                .await
+                .unwrap();
+            assert!(!nobody.revoked_anything());
+        }
+    }
+
+    /// A wrong address gave the account to somebody else, who is signed in.
+    #[tokio::test]
+    async fn a_used_wrong_approval_can_be_put_right() {
+        for joined_before in [false, true] {
+            let (_directory, store, _) = fixture().await;
+            let ana = join(&store, browser("ana-old")).await.unwrap();
+            let own = if joined_before {
+                Some(join(&store, at(NEW, "ben-new")).await.unwrap())
+            } else {
+                None
+            };
+            store
+                .approve_identity_moves(only_named(&ana, "ben@corp.example"), true)
+                .await
+                .unwrap();
+            assert_eq!(
+                sign_in(&store, "ben-new", "ben@corp.example").await,
+                MoveOutcome::Linked
+            );
+            assert_eq!(principal(&store, at(NEW, "ben-new")).await.unwrap(), ana);
+
+            let right = || only_named(&ana, "ana@corp.example");
+            let dry = store.approve_identity_moves(right(), false).await.unwrap();
+            assert_eq!(dry.taken_back, [ana.clone()]);
+            assert_eq!(principal(&store, at(NEW, "ben-new")).await.unwrap(), ana);
+            let plan = store.approve_identity_moves(right(), true).await.unwrap();
+            assert_eq!(plan, dry);
+            assert_eq!(plan.signed_out, ["ben-new"]);
+
+            assert_eq!(
+                sign_in(&store, "ana-new", "ana@corp.example").await,
+                MoveOutcome::Linked
+            );
+            assert_eq!(principal(&store, at(NEW, "ana-new")).await.unwrap(), ana);
+            // The other person gets what was theirs and nothing of hers.
+            assert_eq!(
+                sign_in(&store, "ben-new", "ben@corp.example").await,
+                MoveOutcome::NotExpected
+            );
+            assert_eq!(
+                store.sign_in_refusal(at(NEW, "ben-new")).await.unwrap(),
+                None
+            );
+            let ben = join(&store, at(NEW, "ben-new")).await.unwrap();
+            assert_ne!(ben, ana);
+            if let Some(own) = own {
+                assert_eq!(ben, own);
+            }
+            assert_eq!(store.first_subject(at(NEW, "ben-new")).await.unwrap(), None);
+            // Running it once more finds nothing left to put right.
+            let again = store.approve_identity_moves(right(), true).await.unwrap();
+            assert!(again.taken_back.is_empty(), "{again:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn leaving_someone_behind_takes_back_what_a_move_gave() {
+        let (_directory, store, member) = approved().await;
+        sign_in(&store, "ana-new", "ana@corp.example").await;
+        let skip = MoveRequest {
+            skipped: vec![member.clone()],
+            complete: false,
+            ..everyone(Vec::new())
+        };
+        let plan = store.approve_identity_moves(skip, true).await.unwrap();
+        assert_eq!(plan.taken_back, [member.clone()]);
+        assert_ne!(join(&store, at(NEW, "ana-new")).await.unwrap(), member);
+        assert_eq!(principal(&store, browser("ana-old")).await.unwrap(), member);
+    }
+
+    /// A sign-in a person already had at that login is theirs, whatever address
+    /// an approval named.
+    #[tokio::test]
+    async fn going_back_to_an_earlier_login_never_costs_the_link_there() {
+        let (_directory, store, member) = approved().await;
+        sign_in(&store, "ana-new", "ana@corp.example").await;
+        let back = |email: &str| MoveRequest {
+            to_issuer: OLD.into(),
+            ..only_named(&member, email)
+        };
+        for email in ["ana@corp.example", "other@corp.example"] {
+            let plan = store
+                .approve_identity_moves(back(email), true)
+                .await
+                .unwrap();
+            assert!(plan.taken_back.is_empty(), "{plan:?}");
+            assert_eq!(
+                store
+                    .use_identity_move(browser("ana-old"), email.into())
+                    .await
+                    .unwrap(),
+                MoveOutcome::AlreadyLinked
+            );
+            assert_eq!(principal(&store, browser("ana-old")).await.unwrap(), member);
+            assert_eq!(
+                store
+                    .first_subject(browser("ana-old"))
+                    .await
+                    .unwrap()
+                    .as_deref()
+                    .unwrap_or("ana-old"),
+                "ana-old"
+            );
+        }
+    }
+
+    /// Someone who has two separate sign-ins filed work under each.
+    #[tokio::test]
+    async fn an_approval_for_a_known_sign_in_changes_nothing_about_its_work() {
+        let (_directory, store, member) = approved().await;
+        store
+            .execute_test_statement(
+                "INSERT INTO principal_links SELECT 'second',principal_id,'external','https://login.example.test','ana-own',NULL,'active',1,1,1,1 FROM principal_links WHERE subject='ana-old'",
+            )
+            .await
+            .unwrap();
+        store
+            .approve_identity_moves(only_named(&member, "ana@corp.example"), true)
+            .await
+            .unwrap();
+        assert_eq!(
+            sign_in(&store, "ana-own", "ana@corp.example").await,
+            MoveOutcome::AlreadyLinked
+        );
+        let first = store.first_subject(at(NEW, "ana-own")).await.unwrap();
+        assert_eq!(first.as_deref().unwrap_or("ana-own"), "ana-own");
+    }
+
+    /// The address moved on to a new colleague, who never got an account.
+    #[tokio::test]
+    async fn an_address_two_people_had_is_never_guessed() {
+        let (_directory, store, _) = fixture().await;
+        let request = || {
+            everyone(vec![
+                known("owner-subject", "shared@corp.example"),
+                known("without-account", "shared@corp.example"),
+            ])
+        };
+        let plan = store.approve_identity_moves(request(), true).await.unwrap();
+        assert!(plan.is_blocked());
+        assert_eq!(plan.conflicts["shared@corp.example"], ["bootstrap-owner"]);
+        let mut named = request();
+        named.named = vec![("bootstrap-owner".into(), "shared@corp.example".into())];
+        let plan = store.approve_identity_moves(named, true).await.unwrap();
+        assert!(!plan.is_blocked());
+        assert_eq!(plan.moves[0].verified_at, None);
+    }
+
+    /// One run after another must not quietly hand an address to someone else.
+    #[tokio::test]
+    async fn an_address_an_earlier_run_gave_away_is_a_conflict() {
+        for used in [false, true] {
+            let (_directory, store, member) = approved().await;
+            if used {
+                sign_in(&store, "ana-new", "ana@corp.example").await;
+            }
+            let plan = store
+                .approve_identity_moves(only_named("bootstrap-owner", "ana@corp.example"), true)
+                .await
+                .unwrap();
+            assert_eq!(
+                plan.conflicts["ana@corp.example"],
+                ["bootstrap-owner".to_owned(), member.clone()]
+            );
+            let mut settled = only_named("bootstrap-owner", "ana@corp.example");
+            settled.skipped = vec![member];
+            let plan = store.approve_identity_moves(settled, true).await.unwrap();
+            assert!(!plan.is_blocked(), "{plan:?}");
+        }
+    }
+
+    /// People who are signed in already keep what they have until their next
+    /// sign-in, so that has to come.
+    #[tokio::test]
+    async fn people_who_already_arrived_are_signed_out_or_reported() {
+        let (_directory, store, _) = fixture().await;
+        let ana = join(&store, browser("ana-old")).await.unwrap();
+        join(&store, at(NEW, "ana-new")).await.unwrap();
+        let request = || MoveRequest {
+            arrived: vec![KnownPerson {
+                issuer: NEW.into(),
+                ..known("ana-new", "ana@corp.example")
+            }],
+            ..only_named(&ana, "ana@corp.example")
+        };
+        let plan = store
+            .approve_identity_moves(request(), false)
+            .await
+            .unwrap();
+        assert!(!plan.is_blocked());
+        assert_eq!(plan.signed_out, ["ana-new"]);
+        store
+            .execute_test_statement(
+                "UPDATE team_memberships SET role='owner' WHERE principal_id IN (SELECT principal_id FROM principal_links WHERE subject='ana-new')",
+            )
+            .await
+            .unwrap();
+        let plan = store.approve_identity_moves(request(), true).await.unwrap();
+        assert!(plan.is_blocked());
+        assert_eq!(plan.conflicts["ana@corp.example"].len(), 2);
+    }
+
+    /// What an approval says never locks out someone who has an account.
+    #[tokio::test]
+    async fn an_established_person_is_let_in_as_themselves() {
+        let (_directory, store, member) = approved().await;
+        let own = join(&store, at(NEW, "ben-new")).await.unwrap();
+        expire(&store).await;
+        assert_eq!(
+            sign_in(&store, "ben-new", "ana@corp.example").await,
+            MoveOutcome::KeptOwnAccount
+        );
+        store
+            .approve_identity_moves(only_named(&member, "ana@corp.example"), true)
+            .await
+            .unwrap();
+        sign_in(&store, "ana-new", "ana@corp.example").await;
+        assert_eq!(
+            sign_in(&store, "ben-new", "ana@corp.example").await,
+            MoveOutcome::KeptOwnAccount
+        );
+        assert_eq!(principal(&store, at(NEW, "ben-new")).await.unwrap(), own);
     }
 }

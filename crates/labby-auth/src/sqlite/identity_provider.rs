@@ -181,24 +181,30 @@ impl SqliteStore {
         .await
     }
 
-    /// Everyone the bound provider vouched for, with their latest address.
+    /// Everyone the bound provider vouched for, with the address it last proved.
+    /// A Google credential tells only about people who have no such proof: its
+    /// date is that of its last renewal, when nobody asked for the address.
     pub async fn known_inbound_identities(&self) -> Result<Vec<KnownInboundIdentity>, AuthError> {
         self.with_conn(|conn| {
             let mut statement = conn
                 .prepare(
-                    "SELECT issuer, subject, email, MAX(verified_at) FROM (
+                    "WITH proven AS (
                        SELECT identity_issuer AS issuer, subject, email, verified_at
                          FROM inbound_verified_identities
                         WHERE provider_generation =
-                          (SELECT generation FROM inbound_identity_provider WHERE singleton = 1)
-                       UNION ALL
-                       SELECT bound.issuer, credential.subject, credential.email,
-                              credential.updated_at
-                         FROM google_provider_credentials AS credential
-                         JOIN inbound_identity_provider AS bound
-                           ON bound.singleton = 1 AND bound.provider = 'google'
-                        WHERE TRIM(COALESCE(credential.email, '')) <> '')
-                     GROUP BY issuer, subject ORDER BY issuer, subject",
+                          (SELECT generation FROM inbound_identity_provider WHERE singleton = 1))
+                     SELECT issuer, subject, email, verified_at FROM proven
+                     UNION ALL
+                     SELECT bound.issuer, credential.subject, credential.email,
+                            credential.updated_at
+                       FROM google_provider_credentials AS credential
+                       JOIN inbound_identity_provider AS bound
+                         ON bound.singleton = 1 AND bound.provider = 'google'
+                      WHERE TRIM(COALESCE(credential.email, '')) <> ''
+                        AND NOT EXISTS (SELECT 1 FROM proven
+                          WHERE proven.issuer = bound.issuer
+                            AND proven.subject = credential.subject)
+                     ORDER BY issuer, subject",
                 )
                 .map_err(sqlite_error)?;
             statement

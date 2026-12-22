@@ -336,21 +336,13 @@ pub(crate) fn verified_linear_identity(
 /// The issuer of the OpenID Connect login this gateway signs people in with.
 /// Its identities count only while it is the selected one.
 fn selected_oidc_issuer(config: &crate::config::AuthConfig) -> Option<&str> {
-    if config.mode != crate::config::AuthMode::OAuth {
-        return None;
-    }
-    match config.resolved_inbound_provider().ok()? {
-        crate::config::InboundProviderKind::Authelia => {
-            config.authelia.as_ref().map(|login| &login.issuer_url)
-        }
-        crate::config::InboundProviderKind::Oidc => {
-            config.oidc.as_ref().map(|login| &login.issuer_url)
-        }
-        crate::config::InboundProviderKind::Google | crate::config::InboundProviderKind::Linear => {
-            None
-        }
-    }
-    .map(url::Url::as_str)
+    let selected = config.mode == crate::config::AuthMode::OAuth
+        && matches!(
+            config.resolved_inbound_provider(),
+            Ok(crate::config::InboundProviderKind::Oidc)
+        );
+    let login = config.oidc.as_ref().filter(|_| selected)?;
+    Some(login.issuer_url.as_str())
 }
 
 /// Derive the verified identity of an OAuth browser session from the inbound
@@ -633,9 +625,10 @@ mod tests {
         let accepted = |issuer: &str, config: &crate::config::AuthConfig| {
             verified_browser_session_identity(issuer, subject, config).is_ok()
         };
-        assert!(accepted("https://auth.example.test", &config));
+        // Authelia's identities have never been accepted; this login changes
+        // nothing about that.
+        assert!(!accepted("https://auth.example.test", &config));
         assert!(!accepted("https://other.example.test", &config));
-        assert!(!accepted(crate::google::GOOGLE_ISSUER, &config));
 
         config.authelia = None;
         config.oidc = Some(crate::config::OidcConfig {

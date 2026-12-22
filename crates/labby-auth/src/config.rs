@@ -712,9 +712,6 @@ impl AuthConfig {
         }
     }
 
-    /// Return the concrete validated provider configuration selected for this
-    /// process. This is the closed runtime dispatch boundary used by later
-    /// provider implementations.
     /// The issuer that identities from the selected provider carry.
     pub fn inbound_issuer(&self) -> Result<String, AuthError> {
         Ok(match self.selected_inbound_provider()? {
@@ -729,6 +726,9 @@ impl AuthConfig {
         })
     }
 
+    /// Return the concrete validated provider configuration selected for this
+    /// process. This is the closed runtime dispatch boundary used by later
+    /// provider implementations.
     pub fn selected_inbound_provider(&self) -> Result<InboundProvider, AuthError> {
         match self.resolved_inbound_provider()? {
             InboundProviderKind::Google => Ok(InboundProvider::Google(self.google.clone())),

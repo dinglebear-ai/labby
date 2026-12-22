@@ -132,6 +132,7 @@ pub(crate) struct OidcVerifier {
     request_permits: Arc<Semaphore>,
     /// Token-endpoint client authentication method. See [`TokenAuthMethod`].
     token_auth_method: TokenAuthMethod,
+    skip_unusable_keys: bool,
 }
 
 impl OidcVerifier {
@@ -155,6 +156,7 @@ impl OidcVerifier {
             last_forced_refresh: Arc::new(Mutex::new(None)),
             request_permits: Arc::new(Semaphore::new(16)),
             token_auth_method: TokenAuthMethod::ClientSecretPost,
+            skip_unusable_keys: false,
         }
     }
 
@@ -164,6 +166,14 @@ impl OidcVerifier {
     #[must_use]
     pub(crate) fn with_token_auth_method(mut self, method: TokenAuthMethod) -> Self {
         self.token_auth_method = method;
+        self
+    }
+
+    /// Skip published keys that this verifier could never use, instead of
+    /// refusing the whole document. For logins that are not the operator's own.
+    #[must_use]
+    pub(crate) fn with_unusable_keys_skipped(mut self, skip: bool) -> Self {
+        self.skip_unusable_keys = skip;
         self
     }
 
@@ -454,8 +464,23 @@ impl OidcVerifier {
             AuthError::Storage(format!("{} jwks endpoint error: {error}", self.provider_id))
         })?;
         trace.finish(status);
-        let jwks =
-            crate::provider_http::bounded_json::<Jwks>(response, "OIDC JWKS document").await?;
+        let what = "OIDC JWKS document";
+        let jwks = if self.skip_unusable_keys {
+            let mut document =
+                crate::provider_http::bounded_json::<serde_json::Value>(response, what).await?;
+            if let Some(keys) = document
+                .get_mut("keys")
+                .and_then(|keys| keys.as_array_mut())
+            {
+                keys.retain(|key| {
+                    key["kty"] == "RSA" && (key["use"].is_null() || key["use"] == "sig")
+                });
+            }
+            serde_json::from_value(document)
+                .map_err(|error| AuthError::Decode(format!("decode {what}: {error}")))?
+        } else {
+            crate::provider_http::bounded_json::<Jwks>(response, what).await?
+        };
         validate_jwks(self.provider_id, &jwks)?;
 
         *self.jwks_cache.write().await = Some(CachedJwks {

@@ -815,7 +815,10 @@ async fn admitted_identity(
                 state
                     .config
                     .scope_allowed(state.inbound_provider.kind(), &email, scope);
-            if scope_allowed && state.is_email_authorized(&email).await? {
+            if scope_allowed
+                && state.is_email_authorized(&email).await?
+                && crate::authorize::renewal_passes_sign_in_gate(state, subject, &email).await?
+            {
                 return Ok((email, verified_at));
             }
             "provider subject is no longer authorized"
