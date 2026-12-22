@@ -182,6 +182,8 @@ bridge (MIT). Every state change goes through the `ahp` crate's reducers.
 | `chat/responsePart` `systemNotification`, the update under `_meta.acp.compaction` | `compaction_update`, once per status change |
 | `chat/usage` `_meta.context` | `usage_update` |
 | `session/titleChanged` | `session_info_update` title |
+| the `completions` command, for a message that starts with `/` | `available_commands_update`; each item inserts the command and carries it whole under its attachment's `_meta.acpCommand`. The list is kept across an idle stop, and the update still reaches clients under `_meta.acp` |
+| `session/metaChanged` `_meta.acpSuggestions` | `prompt_suggestions_update` (the host advertises `session.promptSuggestions`): up to 8 suggestions of up to 8 KiB each, kept until the agent replaces them or starts again |
 | the session config: `mode`, and each config option under its id, all `sessionMutable` | the `modes` and `configOptions` of the agent's session result |
 | `session/configChanged` from a client | `session/set_mode` or `session/set_config_option`, one at a time; a value the agent does not list is rejected, and a change it refuses or does not answer in 30 seconds goes back to its value, with the reason under `_meta.acp`. A message sent after a change waits for it, and is not sent if the change fails |
 | `createSession` `config` | the same calls, before the session is ready; each value that did not take is under `_meta.refusedConfig` with why |

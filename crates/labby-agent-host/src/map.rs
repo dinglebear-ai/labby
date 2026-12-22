@@ -27,6 +27,7 @@
 
 pub(crate) mod config;
 mod elicitation;
+pub(crate) mod offers;
 mod prompt;
 mod turns;
 
@@ -36,6 +37,7 @@ use std::time::Duration;
 
 use ahp::reducers::apply_action_to_chat;
 use ahp_types::actions::StateAction;
+use ahp_types::commands::CompletionItem;
 use ahp_types::state::{ChatState, PendingMessageKind, ResponsePart};
 use serde_json::{Map, Value, json};
 use tokio::sync::oneshot;
@@ -138,6 +140,8 @@ struct Live {
     /// The settings changed ahead of the waiting turn that did not take, each
     /// with why.
     refused: BTreeMap<String, String>,
+    /// The slash commands the agent last listed.
+    commands: Vec<Value>,
     /// The host has the agent's session result. An option list or a mode the
     /// agent sends before that is newer than the result.
     attached: bool,
@@ -170,14 +174,15 @@ impl Live {
             .collect()
     }
 
-    /// The adapter is gone: what it was asked goes with it. The chat and the
-    /// settings it last confirmed stay known. Returns the confirmed value of
+    /// The adapter is gone: what it was asked goes with it. The chat, its
+    /// commands and the settings it last confirmed stay known. Returns the confirmed value of
     /// each setting whose change was lost.
     fn stop(&mut self) -> Map<String, Value> {
         let lost = self.pending_keys();
         *self = Self {
             chat: self.chat.take(),
             config: std::mem::take(&mut self.config),
+            commands: std::mem::take(&mut self.commands),
             ..Self::default()
         };
         self.config
@@ -706,6 +711,15 @@ impl AcpMapper {
                 session,
                 json!({"method": "session/update", "params": params}),
             );
+            return;
+        }
+        // The commands also pass through below, for clients that show them all.
+        if text(update, "sessionUpdate") == Some("available_commands_update") {
+            let commands = offers::commands(update);
+            self.with(session, |live| live.commands = commands);
+        }
+        if text(update, "sessionUpdate") == Some("prompt_suggestions_update") {
+            suggest(dispatcher, session, offers::suggestions(update));
             return;
         }
         if text(update, "sessionUpdate") == Some("notice") {
@@ -1514,6 +1528,29 @@ pub(crate) fn pass_through(dispatcher: &Dispatcher, session: &SessionId, acp: Va
     }
 }
 
+/// Replace the prompts the agent suggests, under their own `_meta` key so the
+/// next passthrough leaves them there.
+pub(crate) fn suggest(dispatcher: &Dispatcher, session: &SessionId, suggestions: Vec<Value>) {
+    let uri = dispatcher.session_uri(session);
+    let shown = dispatcher
+        .session_state(&uri)
+        .and_then(|state| state.meta)
+        .and_then(|meta| meta.get(offers::SUGGESTIONS_KEY).cloned());
+    let suggestions = (!suggestions.is_empty()).then_some(Value::Array(suggestions));
+    if shown == suggestions {
+        return;
+    }
+    let changed = dispatcher.update_meta(&uri, |meta| {
+        match suggestions {
+            Some(list) => meta.insert(offers::SUGGESTIONS_KEY.to_owned(), list),
+            None => meta.remove(offers::SUGGESTIONS_KEY),
+        };
+    });
+    if let Err(error) = changed {
+        tracing::debug!(surface = "agent_host", error, "prompt suggestions skipped");
+    }
+}
+
 impl<P> Mapper<P> for AcpMapper
 where
     P: ProviderRuntime + Clone + 'static,
@@ -1639,6 +1676,13 @@ where
             live.config = config::values(&result);
         });
         result
+    }
+
+    fn completions(&self, session: &SessionId, input: &str, offset: usize) -> Vec<CompletionItem> {
+        self.lock()
+            .get(session)
+            .map(|live| offers::completions(&live.commands, input, offset))
+            .unwrap_or_default()
     }
 
     async fn apply_config(

@@ -429,6 +429,7 @@ impl Core {
             "serverSeq": self.seq,
             "serverInfo": {"name": "labby-agent-host", "version": env!("CARGO_PKG_VERSION")},
             "snapshots": snapshots,
+            "completionTriggerCharacters": ["/"],
         }))
     }
 
@@ -1294,6 +1295,13 @@ impl Core {
                 .then(|| channel.to_owned()),
             Kind::Chat => self.chats.get(channel).map(|c| c.session.clone()),
         }
+    }
+
+    /// The session `channel` is, or is a chat of, when `conn` may see it.
+    pub(super) fn visible_session(&self, conn: ConnId, channel: &str) -> Option<SessionId> {
+        self.visible_inc(conn, channel)?;
+        let uri = self.session_of(channel)?;
+        session_id_of(&uri).map(SessionId::new)
     }
 
     pub(super) fn enqueue(&self, session: &str, job: Job) {

@@ -874,6 +874,7 @@ fn initialize_params() -> Result<Value> {
     // Boolean config options, compactions and plan updates map to AHP too.
     capabilities["session"]["configOptions"] = json!({"boolean": {}});
     capabilities["session"]["compaction"] = json!({});
+    capabilities["session"]["promptSuggestions"] = json!({});
     capabilities["plan"] = json!({});
     Ok(params)
 }

@@ -27,6 +27,7 @@ mod state;
 use std::future::Future;
 
 use ahp_types::actions::StateAction;
+use ahp_types::commands::CompletionItem;
 
 pub use owners::Limits;
 pub use server::{Connection, Connector, Dispatcher, Host, agent_info, default_agents};
@@ -107,6 +108,17 @@ pub trait Mapper<P>: Send + Sync + 'static {
         result: serde_json::Value,
     ) -> serde_json::Value {
         result
+    }
+
+    /// What completes the message a client is typing on one of the session's
+    /// channels, at `offset` in UTF-16 units.
+    fn completions(
+        &self,
+        _session: &SessionId,
+        _input: &str,
+        _offset: usize,
+    ) -> Vec<CompletionItem> {
+        Vec::new()
     }
 
     /// Set session config values on a just-started agent, one after another,

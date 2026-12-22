@@ -2714,3 +2714,183 @@ async fn a_setting_another_one_resets_is_set_again() {
     assert_eq!(f.setting("effort"), "high");
     assert_eq!(f.setting("model"), "small");
 }
+
+/// The insert text and range of each completion for `text` at `offset`.
+async fn completed(f: &mut Fixture, channel: &str, text: &str, offset: i64) -> Vec<Value> {
+    let answer = f
+        .call(
+            "completions",
+            json!({"channel": channel, "kind": "userMessage", "text": text, "offset": offset}),
+        )
+        .await;
+    let items = answer["result"]["items"].as_array();
+    assert!(items.is_some(), "{answer}");
+    items
+        .into_iter()
+        .flatten()
+        .map(|item| json!([item["insertText"], item["rangeStart"], item["rangeEnd"]]))
+        .collect()
+}
+
+#[tokio::test]
+async fn the_agents_commands_complete_a_leading_slash() {
+    let mut f = Fixture::new().await;
+    let chat = f.chat.clone();
+    assert_eq!(completed(&mut f, &chat, "/", 1).await, Vec::<Value>::new());
+    f.update(
+        json!({"sessionUpdate": "available_commands_update", "availableCommands": [
+            {"name": "web", "description": "Search", "input": {"hint": "query"}},
+            {"name": "Review", "description": "Review the diff"},
+            {"name": "preview", "description": "Open a preview"},
+            {"description": "nameless"},
+        ]}),
+    )
+    .await;
+    // The whole list, on the chat and on its session.
+    let all = [
+        json!(["/web ", 0, 1]),
+        json!(["/Review ", 0, 1]),
+        json!(["/preview ", 0, 1]),
+    ];
+    assert_eq!(completed(&mut f, &chat, "/", 1).await, all);
+    assert_eq!(completed(&mut f, "ahp-session:/s1", "/", 1).await, all);
+    // Names that start with the text come first, whatever their case.
+    assert_eq!(
+        completed(&mut f, &chat, "/re", 3).await,
+        [json!(["/Review ", 0, 3]), json!(["/preview ", 0, 3])]
+    );
+    // Only what is before the cursor narrows the list; the whole word goes.
+    assert_eq!(
+        completed(&mut f, &chat, "/wexyz now", 3).await,
+        [json!(["/web", 0, 6])]
+    );
+    // Not in the input, before the slash, or anywhere but the start.
+    for (text, offset) in [("/web cats", 7), ("/web", 0), ("see /web", 8), ("", 0)] {
+        assert_eq!(
+            completed(&mut f, &chat, text, offset).await,
+            Vec::<Value>::new(),
+            "{text}"
+        );
+    }
+    let answer = f
+        .call(
+            "completions",
+            json!({"channel": chat, "kind": "userMessage", "text": "/w", "offset": 2}),
+        )
+        .await;
+    let attachment = &answer["result"]["items"][0]["attachment"];
+    assert_eq!(attachment["label"], "/web");
+    assert_eq!(attachment["_meta"]["acpCommand"]["input"]["hint"], "query");
+    // The list still passes through, and a new one replaces it.
+    assert_eq!(
+        f.acp_meta()["params"]["update"]["availableCommands"][0]["name"],
+        "web"
+    );
+    f.update(json!({"sessionUpdate": "available_commands_update", "availableCommands": []}))
+        .await;
+    assert_eq!(completed(&mut f, &chat, "/", 1).await, Vec::<Value>::new());
+}
+
+#[tokio::test]
+async fn a_message_with_a_completed_command_sends_only_its_text() {
+    let mut f = Fixture::new().await;
+    f.adapter
+        .answer("session/prompt", json!({"stopReason": "end_turn"}));
+    f.dispatch(json!({
+        "type": "chat/turnStarted",
+        "turnId": "t1",
+        "startedAt": "2026-12-22T00:00:00Z",
+        "message": {
+            "text": "/web cats",
+            "origin": {"kind": "user"},
+            "attachments": [{"type": "simple", "label": "/web", "displayKind": "command", "_meta": {"acpCommand": {"name": "web"}}}],
+        },
+    }))
+    .await;
+    f.eventually(|f| f.adapter.calls("session/prompt").len() == 1)
+        .await;
+    assert_eq!(
+        f.adapter.calls("session/prompt")[0]["prompt"],
+        json!([{"type": "text", "text": "/web cats"}])
+    );
+}
+
+#[tokio::test]
+async fn completions_refuse_a_bad_offset_and_an_unknown_channel() {
+    let mut f = Fixture::new().await;
+    for (channel, text, offset, code) in [
+        ("ahp-session:/s1", "/w", 3, -32602),
+        ("ahp-session:/s1", "/w", -1, -32602),
+        ("ahp-session:/other", "/w", 2, -32008),
+        ("ahp-root://", "/w", 2, -32008),
+    ] {
+        let answer = f
+            .call(
+                "completions",
+                json!({"channel": channel, "kind": "userMessage", "text": text, "offset": offset}),
+            )
+            .await;
+        assert_eq!(answer["error"]["code"], code, "{answer}");
+    }
+}
+
+#[tokio::test]
+async fn prompt_suggestions_stay_until_the_agent_replaces_them() {
+    let f = Fixture::new().await;
+    let shown = |f: &Fixture| {
+        f.host
+            .dispatcher()
+            .session_state("ahp-session:/s1")
+            .and_then(|state| state.meta)
+            .and_then(|meta| meta.get("acpSuggestions").cloned())
+    };
+    let ask = |text: &str| json!({"prompt": [{"type": "text", "text": text}]});
+    f.update(
+        json!({"sessionUpdate": "prompt_suggestions_update", "suggestions": [
+            ask("Run the tests"), {"prompt": []}, ask(&"x".repeat(9_000)), ask("Commit"),
+        ]}),
+    )
+    .await;
+    assert_eq!(
+        shown(&f),
+        Some(json!([ask("Run the tests"), ask("Commit")]))
+    );
+    // Something else that passes through leaves them.
+    f.update(json!({"sessionUpdate": "some_future_update"}))
+        .await;
+    assert_eq!(
+        f.acp_meta()["params"]["update"]["sessionUpdate"],
+        "some_future_update"
+    );
+    assert_eq!(
+        shown(&f),
+        Some(json!([ask("Run the tests"), ask("Commit")]))
+    );
+    f.update(json!({"sessionUpdate": "prompt_suggestions_update", "suggestions": []}))
+        .await;
+    assert_eq!(shown(&f), None);
+}
+
+#[tokio::test]
+async fn a_restarted_agent_starts_with_no_suggestions() {
+    let mut f = Fixture::restored().await;
+    f.adapter
+        .answer("session/prompt", json!({"stopReason": "end_turn"}));
+    let shown = |f: &Fixture| {
+        f.host
+            .dispatcher()
+            .session_state("ahp-session:/s1")
+            .and_then(|state| state.meta)
+            .is_some_and(|meta| meta.contains_key("acpSuggestions"))
+    };
+    f.update(
+        json!({"sessionUpdate": "prompt_suggestions_update", "suggestions": [
+            {"prompt": [{"type": "text", "text": "Commit"}]},
+        ]}),
+    )
+    .await;
+    assert!(shown(&f));
+    f.start_turn("t1").await;
+    f.eventually(|f| f.adapter.calls("start").len() == 1).await;
+    assert!(!shown(&f));
+}

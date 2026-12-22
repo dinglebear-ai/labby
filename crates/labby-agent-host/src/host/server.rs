@@ -7,8 +7,8 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 
 use ahp_types::actions::StateAction;
 use ahp_types::commands::{
-    CreateChatParams, CreateSessionParams, InitializeParams, ReconnectParams,
-    ResolveSessionConfigParams, ResolveSessionConfigResult,
+    CompletionItemKind, CompletionsParams, CreateChatParams, CreateSessionParams, InitializeParams,
+    ReconnectParams, ResolveSessionConfigParams, ResolveSessionConfigResult,
 };
 use ahp_types::errors::{ahp_error_codes as ahp_codes, json_rpc_error_codes as rpc_codes};
 use ahp_types::state::{AgentInfo, ChatState, SessionState};
@@ -551,6 +551,7 @@ where
             raw["limit"].as_i64(),
             raw["cursor"].as_str(),
         ),
+        "completions" => completions(inner, conn, raw),
         // This host sends whole chats, so there is never an earlier page.
         "fetchTurns" if raw.get("cursor").is_none_or(Value::is_null) => Ok(json!({})),
         "fetchTurns" => Err(rpc_error(
@@ -562,6 +563,41 @@ where
             format!("method not supported: {method}"),
         )),
     }
+}
+
+/// The agent's commands for what a client is typing, on a session or one of
+/// its chats.
+fn completions<S, P, A, M>(
+    inner: &Arc<Inner<S, P, A, M>>,
+    conn: ConnId,
+    raw: &Value,
+) -> Result<Value, RpcError>
+where
+    S: SessionStore + 'static,
+    P: ProviderRuntime + 'static,
+    A: AccountResolver + 'static,
+    M: Mapper<P>,
+{
+    let p: CompletionsParams = params(raw)?;
+    let offset = usize::try_from(p.offset)
+        .ok()
+        .filter(|offset| *offset <= p.text.encode_utf16().count())
+        .ok_or_else(|| rpc_error(rpc_codes::INVALID_PARAMS, "offset is outside the text"))?;
+    let session = inner
+        .dispatcher
+        .lock()
+        .visible_session(conn, &p.channel)
+        .ok_or_else(|| {
+            rpc_error(
+                ahp_codes::NOT_FOUND,
+                format!("channel not found: {}", p.channel),
+            )
+        })?;
+    let items = match p.kind {
+        CompletionItemKind::UserMessage => inner.mapper.completions(&session, &p.text, offset),
+        CompletionItemKind::Unknown(_) => Vec::new(),
+    };
+    Ok(json!({"items": items}))
 }
 
 fn create_session<S, P, A, M>(
@@ -1543,6 +1579,8 @@ where
     A: AccountResolver + 'static,
     M: Mapper<P>,
 {
+    // A new run of the agent starts with no suggestions.
+    crate::map::suggest(&inner.dispatcher, id, Vec::new());
     let cwd = match directories.first() {
         Some(cwd) => cwd.clone(),
         None => {
