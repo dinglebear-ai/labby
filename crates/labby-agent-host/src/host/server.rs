@@ -1,6 +1,7 @@
 //! The host's connections, JSON-RPC commands, per-session queues, the
 //! provider event pump and the idle reaper.
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
@@ -85,9 +86,15 @@ impl Dispatcher {
 
     /// Replace a session's config: its schema and values. AHP has no action
     /// for a schema, so subscribers see it on their next subscribe; the values
-    /// go out as `session/configChanged` from the caller.
-    pub fn set_session_config(&self, uri: &str, config: ahp_types::state::SessionConfigState) {
-        self.lock().set_session_config(uri, config);
+    /// go out as `session/configChanged` from the caller. `pending` names keys
+    /// whose value the agent has not confirmed.
+    pub fn set_session_config(
+        &self,
+        uri: &str,
+        config: ahp_types::state::SessionConfigState,
+        pending: &HashSet<String>,
+    ) {
+        self.lock().set_session_config(uri, config, pending);
     }
 
     /// Change a session's `_meta` in one step and send it to its subscribers.
@@ -1653,14 +1660,14 @@ where
     // and the values it reports are the ones a refused change goes back to.
     let result = inner.mapper.session_attached(&id, started.result);
     match crate::map::config::session_config(&result) {
-        Some(config) => core.set_session_config(uri, config),
+        Some(config) => core.set_session_config(uri, config, &HashSet::new()),
         // An agent that offers no settings now leaves none from before.
         None if core
             .sessions
             .get(uri)
             .is_some_and(|entry| entry.state.config.is_some()) =>
         {
-            core.set_session_config(uri, crate::map::config::empty());
+            core.set_session_config(uri, crate::map::config::empty(), &HashSet::new());
         }
         None => {}
     }

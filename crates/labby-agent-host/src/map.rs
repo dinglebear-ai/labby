@@ -1982,7 +1982,7 @@ fn refresh_config_options(
             config.values.insert(key, value);
         }
     }
-    dispatcher.set_session_config(&uri, config);
+    dispatcher.set_session_config(&uri, config, pending);
     let changed = dispatcher.update_meta(&uri, |meta| {
         meta.insert("acpSession".to_owned(), result);
     });

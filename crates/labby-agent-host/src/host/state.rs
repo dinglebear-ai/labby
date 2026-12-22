@@ -94,6 +94,17 @@ pub(super) struct SessionEntry {
     jobs: mpsc::UnboundedSender<Job>,
 }
 
+impl SessionEntry {
+    /// When the session last changed: its newest chat change, else its creation.
+    fn modified_at(&self) -> &str {
+        self.state
+            .chats
+            .iter()
+            .map(|chat| chat.modified_at.as_str())
+            .fold(&self.created_at, |newest, at| newest.max(at))
+    }
+}
+
 struct ChatEntry {
     inc: u64,
     session: String,
@@ -1464,7 +1475,7 @@ impl Core {
             return Value::Null;
         };
         let state = &entry.state;
-        let mut modified = entry.created_at.clone();
+        let modified = entry.modified_at().to_owned();
         let mut chats = Vec::new();
         let mut contributor: Option<(bool, &str, u32, Option<&String>)> = None;
         for chat in &state.chats {
@@ -1473,9 +1484,6 @@ impl Core {
                 "title": chat.title,
                 "status": chat.status,
             }));
-            if chat.modified_at > modified {
-                modified.clone_from(&chat.modified_at);
-            }
             let is_default = state.default_chat.as_deref() == Some(chat.resource.as_str());
             let newer = contributor.is_none_or(|(default, at, _, _)| {
                 !default && (is_default || chat.modified_at.as_str() > at)
@@ -1832,14 +1840,23 @@ impl Core {
     /// Set the session config the agent's session result describes. AHP has
     /// no action that sets a schema, so it lands in the state before the
     /// session is ready, and subscribers see it in their snapshot. It is kept
-    /// for a restart too.
+    /// for a restart too, where a key in `pending` (a client's change the agent
+    /// has not answered) stays as it was: the agent may still refuse it.
     pub(super) fn set_session_config(
         &mut self,
         uri: &str,
-        config: ahp_types::state::SessionConfigState,
+        mut config: ahp_types::state::SessionConfigState,
+        pending: &HashSet<String>,
     ) {
         if let Some(entry) = self.sessions.get_mut(uri) {
             entry.state.config = Some(config.clone());
+            for key in pending {
+                let kept = entry.extras.config.as_ref();
+                match kept.and_then(|kept| kept.values.get(key)).cloned() {
+                    Some(value) => config.values.insert(key.clone(), value),
+                    None => config.values.remove(key),
+                };
+            }
             if entry.extras.config.as_ref() != Some(&config) {
                 entry.extras.config = Some(config);
                 self.enqueue(uri, Job::PersistExtras);
@@ -1858,7 +1875,7 @@ impl Core {
         self.sessions
             .values()
             .filter(|entry| entry.owner == *owner && entry.provider == provider)
-            .filter_map(|entry| Some((entry.last_activity, entry.state.config.as_ref()?)))
+            .filter_map(|entry| Some((entry.modified_at(), entry.state.config.as_ref()?)))
             .filter(|(_, config)| !config.schema.properties.is_empty())
             .max_by_key(|(at, _)| *at)
             .map(|(_, config)| config.schema.properties.clone())
