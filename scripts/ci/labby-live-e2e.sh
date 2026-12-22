@@ -82,8 +82,9 @@ adopt_cleanup_helpers() {
     if ! current_start="$(ps -o lstart= -p "$pid" 2>/dev/null)"; then
       # A group can finish between the inventory snapshot and leader probe.
       # A fresh successful empty observation grants no signaling authority.
-      inventory="$(ps -axo pid=,pgid=)" || { cleanup=1; continue; }
-      member="$(printf '%s\n' "$inventory" | awk -v group="$pid" '$2 == group { print $1; exit }')"
+      # A zombie member has exited too; it only waits for init to collect it.
+      inventory="$(ps -axo pid=,pgid=,stat=)" || { cleanup=1; continue; }
+      member="$(printf '%s\n' "$inventory" | awk -v group="$pid" '$2 == group && $3 !~ /^Z/ { print $1; exit }')"
       [ -z "$member" ] || cleanup=1
       continue
     fi
