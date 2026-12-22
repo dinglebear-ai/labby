@@ -121,11 +121,12 @@ vouched for the user:
   still passes admission. If the upstream has ended the grant, or no longer
   answers for that user, the 24-hour limit applies and the user signs in again.
   If it does not answer at all, refreshes past the limit issue nothing and fail
-  with a retryable `temporarily_unavailable` (HTTP 429); after an hour of trying
-  the user is asked to sign in. The shared gateway credential belongs to the
-  last admin who signed in, so with several admins on one gateway the others
-  still sign in again after 24 hours. The Unraid Notification Worker ends a
-  grant 30 days after the sign-in that made it.
+  with a retryable `temporarily_unavailable` (HTTP 429). After an hour of trying
+  the user is asked to sign in; a gap of four hours or a gateway restart starts
+  that hour again. An upstream can also end a grant on its own schedule, and the
+  user then signs in again. The shared gateway credential belongs to the last
+  admin who signed in, so with several admins on one gateway the others still
+  sign in again after 24 hours.
 - A direct Linear application leaves no grant to ask with, so another
   interactive sign-in is required after at most 24 hours.
 - Browser sessions always end after at most 24 hours.
