@@ -412,6 +412,7 @@ pub(crate) fn entry_to_upstream(
         socket_path: None,
         headers: Default::default(),
         headers_env: Default::default(),
+        agent_host_url: None,
         bearer_token_env: None,
         proxy_resources: true,
         proxy_prompts: true,

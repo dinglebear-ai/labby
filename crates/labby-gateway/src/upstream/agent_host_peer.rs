@@ -37,7 +37,8 @@ fn invalid(message: String) -> ToolError {
 /// `wss` by the upstream's scheme. A path ending in `/mcp` keeps what comes
 /// before it, a reverse-proxy prefix (`/labby-a/mcp` → `/labby-a/v1/agent-host`).
 /// Any other path is a protected route (`/mcp/team-skills`), and the peer's
-/// agent host is at its origin root.
+/// agent host is at its origin root. A protected route behind a proxy prefix
+/// does not say where the prefix ends; that link sets `agent_host_url`.
 pub fn agent_host_url(mcp_url: &str) -> Result<url::Url, ToolError> {
     let mut url = url::Url::parse(mcp_url).map_err(|error| {
         invalid(format!(
@@ -101,7 +102,16 @@ fn peer_request_with(
     };
     let token = bearer(env_name)?;
     let headers = custom_headers(config).map_err(|error| invalid(error.to_string()))?;
-    let mut request = agent_host_url(mcp_url)?
+    // Checked again here, and dialled as parsed: this request carries the
+    // link's bearer token.
+    let address = match config
+        .configured_agent_host()
+        .map_err(|error| invalid(error.to_string()))?
+    {
+        Some(configured) => configured,
+        None => agent_host_url(mcp_url)?,
+    };
+    let mut request = address
         .as_str()
         .into_client_request()
         .map_err(|error| ToolError::Sdk {
@@ -234,6 +244,52 @@ mod tests {
         assert_eq!(headers["x-proxy-key"], "made-up-proxy-key");
         assert_eq!(headers["authorization"], "Bearer made-up-link-token");
         assert!(headers["authorization"].is_sensitive());
+    }
+
+    #[test]
+    fn peer_request_uses_the_configured_address_behind_a_proxy_prefix() {
+        let mut config = linked(&[], &[]);
+        config.url = Some("https://proxy.example/labby-b/mcp/team-skills".to_string());
+        let address = |config: &UpstreamConfig| {
+            peer_request_with(
+                config,
+                |_| Ok("made-up-link-token".to_string()),
+                |_| Ok(HashMap::new()),
+            )
+            .unwrap()
+            .uri()
+            .to_string()
+        };
+        assert_eq!(address(&config), "wss://proxy.example/v1/agent-host");
+        for configured in [
+            "wss://proxy.example/labby-b/v1/agent-host",
+            "WSS://Proxy.example:443/labby-b/v1/agent-host",
+        ] {
+            config.agent_host_url = Some(configured.to_string());
+            assert_eq!(
+                address(&config),
+                "wss://proxy.example/labby-b/v1/agent-host"
+            );
+        }
+    }
+
+    #[test]
+    fn peer_request_never_sends_the_token_to_another_host_or_prefix() {
+        let mut config = linked(&[], &[]);
+        config.url = Some("https://proxy.example/labby-b/mcp/team-skills".to_string());
+        for configured in [
+            "wss://other.example/labby-b/v1/agent-host",
+            "wss://proxy.example/labby-c/v1/agent-host",
+        ] {
+            config.agent_host_url = Some(configured.to_string());
+            let error = peer_request_with(
+                &config,
+                |_| Ok("made-up-link-token".to_string()),
+                |_| Ok(HashMap::new()),
+            )
+            .unwrap_err();
+            assert!(error.to_string().contains("agent_host_url"), "{error}");
+        }
     }
 
     #[test]

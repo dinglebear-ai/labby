@@ -69,6 +69,10 @@ pub struct GatewayConfigView {
     pub enabled: bool,
     #[serde(default)]
     pub url: Option<String>,
+    /// Configured agent host address of a linked Labby; absent when the
+    /// relay works it out from `url`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_host_url: Option<String>,
     #[serde(default)]
     pub command: Option<String>,
     #[serde(default)]

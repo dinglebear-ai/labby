@@ -91,7 +91,9 @@ The limits are fixed in code:
   (the scheme is not compared). A reverse proxy that rewrites `Host` must pass
   the original one through.
 - **`agent_host_peer_refused` (HTTP 401, 403 or 404)**: the linked Labby has no
-  agent host, or the link token lacks `lab:admin` there. The relay sends the
+  agent host, or the link token lacks `lab:admin` there. A 404 can also mean the
+  link is a protected route behind a proxy prefix with no `agent_host_url`; see
+  [Linked Labbys](#linked-labbys). The relay sends the
   bearer token from `bearer_token_env` and the link's `headers` and
   `headers_env`; it does not check the link's `enabled` setting.
 
@@ -103,7 +105,21 @@ opens that Labby's `/v1/agent-host` with the link's own bearer token and copies 
 frames both ways, unchanged. A link URL ending in `/mcp` keeps what
 comes before it, so `https://proxy/labby-a/mcp` relays to
 `wss://proxy/labby-a/v1/agent-host`. Any other path is taken as a protected route, so
-`https://labby/mcp/team-skills` relays to `wss://labby/v1/agent-host`. The peer checks its own scopes, owners and limits, so the
+`https://labby/mcp/team-skills` relays to `wss://labby/v1/agent-host`. A protected
+route behind a proxy prefix (`https://proxy/labby-b/mcp/team-skills`) doesn't say where
+the prefix ends, so set the address on that upstream:
+
+```toml
+agent_host_url = "wss://proxy/labby-b/v1/agent-host"
+```
+
+It replaces the worked-out address. Because the relay sends the link token there, it must
+have the same host, port and security as `url`, and a path of `PREFIX/v1/agent-host` where
+`url` is under `PREFIX/`. Set it in `config.toml`, in `gateway.add`'s `spec`, or with
+`gateway.update`'s `patch.agent_host_url` (`null` removes it). When `gateway.update` moves
+`url` to another Labby, an address that no longer fits is removed.
+
+The peer checks its own scopes, owners and limits, so the
 link token needs `lab:admin` there. The peer sees only the link token, so every caller
 relayed through one link is the same owner there: they share that owner's sessions and
 accounts on the peer. Only an upstream that named itself `labby` when the

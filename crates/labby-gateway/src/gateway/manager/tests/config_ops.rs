@@ -139,6 +139,7 @@ async fn add_with_bearer_token_value_writes_env_and_references_generated_env_var
                 socket_path: None,
                 headers: Default::default(),
                 headers_env: Default::default(),
+                agent_host_url: None,
                 bearer_token_env: None,
                 command: None,
                 args: Vec::new(),
