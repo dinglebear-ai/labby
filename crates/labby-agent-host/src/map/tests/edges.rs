@@ -513,3 +513,79 @@ async fn a_question_withdrawn_during_a_replay_is_not_asked_after_it() {
     f.notify(HISTORY_LOADED_METHOD, json!({})).await;
     assert!(f.chat_state().active_turn.is_none());
 }
+
+#[tokio::test]
+async fn work_an_idle_agent_starts_after_a_stop_shows() {
+    let mut f = Fixture::new().await;
+    agent_is(&f, "running").await;
+    agent_is(&f, "idle").await;
+    f.update(says("one more thing")).await;
+    let turn = active(&f.chat_state());
+    f.dispatch(json!({"type": "chat/turnCancelled", "turnId": turn, "duration": 1}))
+        .await;
+    f.eventually(|f| f.adapter.calls("session/cancel").len() == 1)
+        .await;
+    agent_is(&f, "running").await;
+    f.update(says("something new")).await;
+    let turn = f.chat_state().active_turn.expect("the new work's turn");
+    assert_eq!(markdown(&turn.response_parts), "something new");
+}
+
+#[tokio::test]
+async fn a_failed_load_of_a_working_agent_leaves_no_turn_open() {
+    let f = Fixture::restored().await;
+    f.notify(HISTORY_STARTED_METHOD, json!({})).await;
+    agent_is(&f, "running").await;
+    f.notify(HISTORY_LOADED_METHOD, json!({"failed": true}))
+        .await;
+    assert!(f.chat_state().active_turn.is_none());
+}
+
+/// End work with a token count over and over while sessions start: a starting
+/// one takes the mapper's lock while it holds the host's.
+fn ends_beside_starting_sessions(subagent: bool) {
+    let (done, finished) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let f = Fixture::new().await;
+            let (dispatcher, sessions) = (f.host.dispatcher(), f.mapper.sessions.clone());
+            let starts = std::thread::spawn(move || {
+                for _ in 0..20_000 {
+                    dispatcher
+                        .update_meta("ahp-session:/s1", |_| drop(sessions.lock()))
+                        .ok();
+                }
+            });
+            let mut idle = json!({"state": "idle", "usage": {"inputTokens": 1}});
+            while !starts.is_finished() {
+                if subagent {
+                    announce(&f, "sub-1", running()).await;
+                    from_child(&f, "sub-1", says("busy")).await;
+                    announce(&f, "sub-1", json!({"state": idle})).await;
+                } else {
+                    agent_is(&f, "running").await;
+                    idle["sessionId"] = json!("acp-s1");
+                    f.notify(crate::provider::AGENT_STATE_METHOD, idle.clone())
+                        .await;
+                }
+            }
+            starts.join().unwrap();
+        });
+        done.send(()).unwrap();
+    });
+    assert_eq!(finished.recv_timeout(Duration::from_secs(30)), Ok(()));
+}
+
+#[test]
+fn an_agents_own_work_ends_beside_starting_sessions() {
+    ends_beside_starting_sessions(false);
+}
+
+#[test]
+fn a_subagents_work_ends_beside_starting_sessions() {
+    ends_beside_starting_sessions(true);
+}
