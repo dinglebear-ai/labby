@@ -741,43 +741,39 @@ pub fn build_integrated_trusted_host_route_descriptors() -> Vec<RouteDescriptor>
 }
 
 pub(crate) fn oauth_protocol_descriptors() -> Vec<RouteDescriptor> {
-    [
-        labby_auth::config::InboundProviderKind::Google,
-        labby_auth::config::InboundProviderKind::Authelia,
-        labby_auth::config::InboundProviderKind::Linear,
-    ]
-    .into_iter()
-    .flat_map(oauth_protocol_descriptors_for_provider)
-    .fold(Vec::new(), |mut routes, route| {
-        if !routes.iter().any(|existing: &RouteDescriptor| {
-            existing.method == route.method && existing.path == route.path
-        }) {
-            routes.push(route);
-        }
-        routes
-    })
-    .into_iter()
-    .chain({
-        #[cfg(feature = "gateway")]
-        {
-            Some(
-                RouteDescriptor::new(
-                    "GET",
-                    "/.well-known/oauth-protected-resource/{*route}",
-                    "protected_route_resource_metadata",
-                    "oauth",
-                    RouteAuth::OAuthProtocol,
+    labby_auth::config::InboundProviderKind::ALL
+        .into_iter()
+        .flat_map(oauth_protocol_descriptors_for_provider)
+        .fold(Vec::new(), |mut routes, route| {
+            if !routes.iter().any(|existing: &RouteDescriptor| {
+                existing.method == route.method && existing.path == route.path
+            }) {
+                routes.push(route);
+            }
+            routes
+        })
+        .into_iter()
+        .chain({
+            #[cfg(feature = "gateway")]
+            {
+                Some(
+                    RouteDescriptor::new(
+                        "GET",
+                        "/.well-known/oauth-protected-resource/{*route}",
+                        "protected_route_resource_metadata",
+                        "oauth",
+                        RouteAuth::OAuthProtocol,
+                    )
+                    .feature("gateway")
+                    .when("mounted only when OAuth is configured"),
                 )
-                .feature("gateway")
-                .when("mounted only when OAuth is configured"),
-            )
-        }
-        #[cfg(not(feature = "gateway"))]
-        {
-            None
-        }
-    })
-    .collect()
+            }
+            #[cfg(not(feature = "gateway"))]
+            {
+                None
+            }
+        })
+        .collect()
 }
 
 pub(crate) fn oauth_protocol_descriptors_for_provider(
@@ -823,8 +819,9 @@ pub(crate) fn oauth_protocol_routes_for_provider(
                     labby_auth::config::InboundProviderKind::Google => {
                         "mounted only when OAuth is configured with the Google provider"
                     }
-                    labby_auth::config::InboundProviderKind::Authelia => {
-                        "mounted only when OAuth is configured with the Authelia provider"
+                    labby_auth::config::InboundProviderKind::Authelia
+                    | labby_auth::config::InboundProviderKind::Oidc => {
+                        "mounted only when OAuth is configured with the Authelia or OIDC provider"
                     }
                     labby_auth::config::InboundProviderKind::Linear => {
                         "mounted only when OAuth is configured with the Linear provider"

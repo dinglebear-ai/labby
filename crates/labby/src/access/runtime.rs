@@ -349,6 +349,44 @@ impl AccessRuntime {
         }
     }
 
+    /// Give someone who proved `email` at the current login the account the
+    /// operator approved for them.
+    pub(crate) async fn use_identity_move(
+        &self,
+        identity: labby_auth::VerifiedIdentity,
+        email: String,
+    ) -> Result<super::identity_move::MoveOutcome, AccessRuntimeError> {
+        let store = match self.store().await {
+            Ok(store) => store,
+            // No accounts yet, so none to move to.
+            Err(AccessRuntimeError::SetupRequired(_)) => {
+                return Ok(super::identity_move::MoveOutcome::NotExpected);
+            }
+            Err(error) => return Err(error),
+        };
+        let _writer = self.acquire_writer(ALLOWLIST_ADMISSION_DEADLINE).await?;
+        store
+            .use_identity_move(identity, email)
+            .await
+            .map_err(|_| AccessRuntimeError::LifecycleUnavailable)
+    }
+
+    /// The subject a person who moved to another login first signed in with.
+    pub(crate) async fn first_subject(
+        &self,
+        identity: labby_auth::VerifiedIdentity,
+    ) -> Result<Option<String>, AccessRuntimeError> {
+        let store = match self.store().await {
+            Ok(store) => store,
+            Err(AccessRuntimeError::SetupRequired(_)) => return Ok(None),
+            Err(error) => return Err(error),
+        };
+        store
+            .first_subject(identity)
+            .await
+            .map_err(|_| AccessRuntimeError::LifecycleUnavailable)
+    }
+
     async fn security_store(&self) -> Result<AccessStore, AccessRuntimeError> {
         match &*self.state.lock().await {
             RuntimeState::Ready { store, .. } => Ok(store.clone()),

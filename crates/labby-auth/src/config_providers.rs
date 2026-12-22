@@ -31,6 +31,60 @@ pub enum InboundProviderKind {
     Google,
     Authelia,
     Linear,
+    /// Any OpenID Connect issuer, as a public client (PKCE, no secret).
+    Oidc,
+}
+
+impl InboundProviderKind {
+    pub const ALL: [Self; 4] = [Self::Google, Self::Authelia, Self::Linear, Self::Oidc];
+
+    /// The value `{PREFIX}_AUTH_PROVIDER` selects this provider with.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Google => "google",
+            Self::Authelia => "authelia",
+            Self::Linear => "linear",
+            Self::Oidc => "oidc",
+        }
+    }
+
+    /// Whether Labby keeps the verified identity itself and renews sign-ins
+    /// from it, instead of from a provider credential.
+    #[cfg(feature = "http-axum")]
+    pub(crate) const fn keeps_verified_identity(self) -> bool {
+        matches!(self, Self::Authelia | Self::Linear | Self::Oidc)
+    }
+
+    /// Whether the domain of the verified email address stands for the
+    /// organization. Google asserts its own hosted domain instead.
+    #[cfg(feature = "http-axum")]
+    pub(crate) const fn admits_by_email_domain(self) -> bool {
+        matches!(self, Self::Authelia | Self::Oidc)
+    }
+
+    /// Whether only configured administrators may be granted `:admin` scopes.
+    #[cfg(feature = "http-axum")]
+    pub(crate) const fn reserves_admin_scope(self) -> bool {
+        matches!(self, Self::Linear | Self::Oidc)
+    }
+}
+
+/// Public-client registration at an OpenID Connect issuer. There is no secret:
+/// PKCE and the nonce bind each sign-in.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OidcConfig {
+    pub issuer_url: Url,
+    pub client_id: String,
+}
+
+impl std::fmt::Debug for OidcConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("OidcConfig")
+            .field("issuer_origin", &origin_label(&self.issuer_url))
+            .field("client_id", &self.client_id)
+            .finish()
+    }
 }
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]

@@ -199,6 +199,18 @@ LABBY_LINEAR_WORKSPACE_ID=2a5332a8-b7a7-465e-aaae-fc59f8e65566
 LABBY_AUTH_ADMIN_EMAIL=admin@example.com
 ```
 
+OpenID Connect alternative ([who gets in and what the login must offer](OAUTH.md#openid-connect-login)):
+
+```env
+LABBY_AUTH_MODE=oauth
+LABBY_AUTH_PROVIDER=oidc
+LABBY_PUBLIC_URL=https://lab.example.com
+LABBY_OIDC_ISSUER_URL=https://login.example.com
+LABBY_OIDC_CLIENT_ID=labby
+LABBY_AUTH_ADMIN_EMAIL=admin@example.com
+LABBY_AUTH_ALLOWED_EMAIL_DOMAINS=example.com
+```
+
 Optional auth overrides:
 
 ```env
@@ -223,11 +235,11 @@ Rules:
 
 - `LABBY_AUTH_MODE` defaults to `bearer`
 - bearer mode keeps using `LABBY_MCP_HTTP_TOKEN`
-- oauth mode requires `LABBY_PUBLIC_URL`, `LABBY_AUTH_ADMIN_EMAIL`, and exactly one complete Google or Authelia provider configuration
+- oauth mode requires `LABBY_PUBLIC_URL`, `LABBY_AUTH_ADMIN_EMAIL`, and exactly one complete provider configuration
 - Authelia support is open beta and pinned in CI to 4.39.10. Register only the exact `/auth/oidc/callback`, `client_secret_basic`, authorization code flow, and PKCE S256 with `openid email profile`; do not grant `offline_access`.
 - `LABBY_AUTH_ADMIN_EMAIL` is the provider-neutral administrator email, or a comma-separated list of them (for example `owner@example.com,second-admin@example.com`); startup fails closed if it is empty under oauth mode so no identity can authenticate without explicit permission. Only browser sessions whose verified email is in this list receive the configured static-token scopes (default `lab:read lab:admin`). The list is also editable in the web UI under **Settings → Authentication → Administrators** (`setup` action `settings.env.update`); only the operator — a listed administrator's browser session, a loopback caller, or an operator transport credential — may save it; an empty or malformed list is refused on every setup write path (`settings.env.update`, `draft.set`, `draft.commit`); and the change applies after restart. Because the process environment takes precedence over `.env`, a variable the service manager sets cannot be changed from Settings: `settings.state` reports the effective value with `overridden_by_env`, the UI shows it read-only, and `settings.env.update` refuses the write.
 - The SQLite-backed allowlist admits additional users. It is admission, not an administrative grant: other allowlisted browser sessions receive the static-token scopes with each `<prefix>:admin` lowered to `<prefix>` (default `lab:read lab`). Grant administrative reach with `access.platform_admin.grant`; see [Browser session scopes](./OAUTH.md#browser-session-scopes-and-domain-admission).
-- `LABBY_AUTH_ALLOWED_EMAIL_DOMAINS` admits verified identities in the configured domains, but the match differs by provider and by surface. At the login callback, Google matches the provider-asserted `hd` (hosted domain) claim and Authelia matches the domain of the verified email claim. After login, the per-request browser-session re-check honors the domain list only for Authelia, and project-bound MCP team auto-provision matches the email address suffix for both providers. This inconsistency is an open issue; see the [per-surface table](./OAUTH.md#domain-allowlist-behavior-by-provider-and-surface). Empty (the default) disables domain-based access.
+- `LABBY_AUTH_ALLOWED_EMAIL_DOMAINS` admits verified identities in the configured domains, but the match differs by provider and by surface. At the login callback, Google matches the provider-asserted `hd` (hosted domain) claim; Authelia and `oidc` match the domain of the verified email claim. After login, the per-request browser-session re-check honors the domain list only for Authelia and `oidc`, and project-bound MCP team auto-provision matches the email address suffix for all three. This inconsistency is an open issue; see the [per-surface table](./OAUTH.md#domain-allowlist-behavior-by-provider-and-surface). Empty (the default) disables domain-based access.
 - `LABBY_GOOGLE_CALLBACK_URL` optionally sends the browser callback to a webapp host that differs from the stable OAuth issuer in `LABBY_PUBLIC_URL`
 - `LABBY_AUTH_CODEX_ISSUER_COMPATIBILITY=true` is an explicit temporary workaround for [openai/codex#34684](https://github.com/openai/codex/issues/34684); it disables RFC 9207 response-issuer advertisement and emission and should be removed after affected Codex clients are fixed
 - the old external issuer variables (`LABBY_OAUTH_ISSUER`, `LABBY_OAUTH_AUDIENCE`, `LABBY_OAUTH_CLIENT_ID`) are no longer used

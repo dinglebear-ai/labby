@@ -230,9 +230,9 @@ delivery remain outside that schema; the migration suite pins the current table 
 
 ## Owner identity link
 
-Owner-link adds one more external identity to the existing owner Principal. It
-is the only identity-linking operation; other Principals cannot be linked or
-merged.
+Owner-link adds one more external identity to the existing owner Principal. To
+take everybody to another login, use an [identity move](#identity-move). There
+is no other way to link or merge Principals.
 
 1. With the gateway stopped, approve the specific identity offline:
    `labby auth owner link --approval-file <file>`. The protected JSON
@@ -246,6 +246,32 @@ verified email equals `LABBY_AUTH_ADMIN_EMAIL`
 (`crates/labby/src/api/services/owner_link.rs`). Approval and consumption are
 recorded as audit events, and consumption and linking commit in one
 transaction.
+
+## Identity move
+
+`labby auth identity move` lets people keep their Principals when the gateway
+[changes to another login](../runtime/OAUTH.md#changing-the-login). It runs
+offline only and is not an HTTP or MCP action. Two steps are audited:
+
+- `access.identity_move.prepare` is the operator's approval: this Principal's
+  link, for the fingerprint of one new issuer plus one normalized address, for
+  30 days. A later run replaces what an earlier one said about the same link. A
+  skipped Principal gets a deny row, which withdraws its earlier approval.
+- `access.identity_move.consume` is its one use. At sign-in, before any session,
+  code or account exists, a verified address with an approval adds the new
+  issuer and subject as a link of the approved Principal, in one transaction.
+  From then on the subject identifies the person and the address no longer
+  matters.
+
+A used or expired approval refuses the sign-in. So does an identity that already
+has another account, with one exception: an account that automatic admission made
+for it (`team-member-…`), still active, with that one link and owning nothing,
+gives its link up and is disabled. A disabled or suspended person's new link is
+disabled too.
+
+Agent accounts and chats are filed under the first subject a Principal signed in
+with. The agent host looks that up, so they stay in place after any number of
+moves.
 
 ## Owner recovery
 

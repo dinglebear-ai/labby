@@ -32,6 +32,11 @@ pub enum AuthCommand {
         #[command(subcommand)]
         command: OwnerCommand,
     },
+    /// Move people to another login while the gateway is stopped.
+    Identity {
+        #[command(subcommand)]
+        command: IdentityCommand,
+    },
     /// Operate OAuth callback relays and their registry.
     Relay(oauth::OauthArgs),
     /// Manage credentials shared across upstreams and dependent grants.
@@ -46,6 +51,17 @@ pub enum AuthCommand {
 pub enum OwnerCommand {
     /// Approve the protected identity-link manifest. Does not perform a login.
     Link(setup::OwnerLinkPrepareArgs),
+}
+
+#[derive(Debug, Subcommand)]
+pub enum IdentityCommand {
+    /// Let everyone keep their account at the login the settings now select.
+    ///
+    /// Run it with the gateway stopped, after changing the login settings and
+    /// before starting again. It shows who would move; --confirm approves it
+    /// and signs everyone out. Each person is then recognized once, by the
+    /// address the new login verified, within 30 days.
+    Move(setup::IdentityMoveArgs),
 }
 
 #[cfg(feature = "gateway")]
@@ -77,6 +93,9 @@ impl AuthArgs {
             AuthCommand::Owner {
                 command: OwnerCommand::Link(args),
             } => setup_action(setup::SetupCommand::OwnerLinkPrepare(args)),
+            AuthCommand::Identity {
+                command: IdentityCommand::Move(args),
+            } => setup_action(setup::SetupCommand::IdentityMove(args)),
             AuthCommand::Relay(args) => super::Command::Oauth(args),
             #[cfg(feature = "gateway")]
             AuthCommand::Provider {

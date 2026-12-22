@@ -32,6 +32,9 @@ pub(crate) enum TokenAuthMethod {
     /// `client_id`/`client_secret` via HTTP Basic `Authorization` header
     /// (RFC 6749 §2.3.1's default/recommended method; Authelia's default).
     ClientSecretBasic,
+    /// A public client: `client_id` in the POST body and no secret (RFC 6749
+    /// §3.2.1). PKCE proves who started the sign-in.
+    PublicClient,
 }
 
 const DEFAULT_JWKS_TTL: Duration = Duration::from_hours(1);
@@ -184,6 +187,7 @@ impl OidcVerifier {
                 form.push(("client_id", client_id));
                 form.push(("client_secret", client_secret));
             }
+            TokenAuthMethod::PublicClient => form.push(("client_id", client_id)),
             TokenAuthMethod::ClientSecretBasic => {
                 request = request.basic_auth(client_id, Some(client_secret));
             }

@@ -15,6 +15,13 @@ as an inbound identity provider. Labby remains the OAuth authorization server
 seen by MCP clients. Google and Authelia authenticate the human; neither becomes
 the issuer of Labby access tokens.
 
+Two later providers use the same boundaries and are documented where operators
+need them: [Linear](../runtime/OAUTH.md#linear) and the general
+[OpenID Connect login](../runtime/OAUTH.md#openid-connect-login). The latter is
+one operator-selected issuer used as a public client. It shares the Authelia
+profile below except for the client secret, the private-origin exception and
+discovery at startup, and it refuses everybody that no access policy names.
+
 ## Boundaries
 
 - Inbound login lives in `labby-auth` and is distinct from outbound MCP OAuth in

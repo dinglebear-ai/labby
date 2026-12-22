@@ -49,7 +49,9 @@ pub struct AuthRouteSpec {
 pub fn auth_route_specs(provider: crate::config::InboundProviderKind) -> Vec<AuthRouteSpec> {
     let callback = match provider {
         crate::config::InboundProviderKind::Google => "/auth/google/callback",
-        crate::config::InboundProviderKind::Authelia => "/auth/oidc/callback",
+        crate::config::InboundProviderKind::Authelia | crate::config::InboundProviderKind::Oidc => {
+            crate::config::AUTHELIA_CALLBACK_PATH
+        }
         crate::config::InboundProviderKind::Linear => crate::config::LINEAR_CALLBACK_PATH,
     };
     vec![
@@ -321,11 +323,7 @@ fn status_error_kind(status: StatusCode) -> Option<&'static str> {
 }
 
 fn auth_dispatch_action(path: &str) -> &'static str {
-    for provider in [
-        crate::config::InboundProviderKind::Google,
-        crate::config::InboundProviderKind::Authelia,
-        crate::config::InboundProviderKind::Linear,
-    ] {
+    for provider in crate::config::InboundProviderKind::ALL {
         for spec in auth_route_specs(provider) {
             let matched = path == spec.path
                 || (spec.id == AuthRouteId::AuthorizationServerMetadataPath

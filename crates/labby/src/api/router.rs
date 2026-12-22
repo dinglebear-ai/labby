@@ -905,6 +905,9 @@ pub(crate) fn build_router_with_external_auth(
         );
     }
     let auth_state = auth_state.map(Arc::new);
+    if let Some(auth) = &auth_state {
+        crate::api::sign_in_gate::install(auth, Arc::clone(&state.access_runtime));
+    }
     #[cfg(feature = "gateway")]
     if let Some(auth) = &auth_state {
         // Refuse agent session tokens from an earlier process from the first
@@ -5966,6 +5969,27 @@ mod tests {
             .await
             .expect("bootstrap access authority");
         (directory, AppState::new().with_access_runtime(runtime))
+    }
+
+    /// Without the gate, people arriving from a new login would be given fresh
+    /// accounts instead of their own.
+    #[tokio::test]
+    async fn router_asks_the_access_store_about_every_sign_in() {
+        struct Anyone;
+        impl labby_auth::state::SignInGate for Anyone {
+            fn admit<'a>(
+                &'a self,
+                _: &'a labby_auth::VerifiedIdentity,
+                _: &'a str,
+            ) -> std::pin::Pin<
+                Box<dyn Future<Output = Result<(), labby_auth::error::AuthError>> + Send + 'a>,
+            > {
+                Box::pin(async { Ok(()) })
+            }
+        }
+        let auth = test_lab_auth_state().await;
+        let _app = build_router(AppState::new(), None, Some(auth.clone()), None, &[]);
+        assert!(!auth.set_sign_in_gate(Arc::new(Anyone)), "no gate was set");
     }
 
     async fn test_lab_auth_state() -> labby_auth::state::AuthState {
