@@ -209,8 +209,11 @@ ACP v2 is a draft, so the host offers it only with `acp_v2 = true` under
 `[agent_host]` (see [Configuration](../runtime/CONFIG.md#supported-sections)).
 Off, the host sends what it sent before v2. On, it offers version 2 first. An
 agent that answers with an error or with version 1, as the official Claude and
-Codex adapters do, is stopped and started again with a version 1 `initialize`,
-and is not offered v2 again until Labby restarts.
+Codex adapters do, is stopped and started again with a version 1 `initialize`.
+It is not offered v2 again until Labby restarts, its `agentInfo` changes or it no
+longer starts with version 1. An agent that exits on the offer, or does not
+answer it in 60 seconds, also gets version 1, with a warning in Labby's log, and
+is offered v2 again the next time it starts. Any other version is an error.
 
 `provider/v2.rs` translates a v2 connection to the v1 messages in the table
 above, so both versions share one mapper. What differs:
@@ -220,8 +223,8 @@ above, so both versions share one mapper. What differs:
 | `state_update` | ends a turn: a prompt's on the `idle` that follows its work, with that update's stop reason, usage and error, and one the agent started by itself without the 15-second wait. `running` also opens a turn for such work. A repeated state changes nothing. After `unknown` the 15-second wait applies |
 | `session/resume` with `replayFrom` `start` | opens an existing session, always with its history, which ends at `replay_complete` |
 | messages by id | text goes on in the part that shows the message. AHP can only add to a part, so a message that is rewritten shows again below |
-| `tool_call_content_chunk`, `terminal_update`, `terminal_output_chunk` | the call's content as it grows, text and terminal output up to 80,000 bytes each |
-| a `diff` | a new file as an edit, any other patch as its text, and one without a patch as the paths it changed |
+| `tool_call_content_chunk`, `terminal_update`, `terminal_output_chunk` | the call's content as it grows, text and terminal output up to 19,900 characters each |
+| a `diff` | a new file as an edit, any other patch as its text. Without a patch, the old and new text Happier puts in `_meta.happier`, else the paths it changed |
 | `session/request_permission` | its title and description go on the confirmation. One about a command or about no tool call shows as a call of its own, which its answer ends |
 | `$/cancel_request` for an open question | the host answers it as cancelled and closes the question; the turn goes on |
 | config options | as in v1, by `configId`. v2 has no modes: a mode is an option. An option that is neither a select nor a boolean is left out |
@@ -349,9 +352,9 @@ drops the session list but not the agents' own history.
   logging it.
 - **Protocol pins.** AHP is pinned to 1.1.0 and serves only its stable root,
   session and chat channels; terminal, changeset, canvas, annotation and
-  automation channels are not served. ACP is on protocol v1, and on the v2 draft where
-  that is [turned on](#acp-v2); the host stops an adapter that picks any other
-  version.
+  automation channels are not served. ACP is on protocol v1, and on the v2
+  draft where that is [turned on](#acp-v2); the host stops an adapter that picks
+  any other version.
 - **Capabilities first.** The host calls `session/load`, `session/resume`,
   `session/close` and `session/list` only when the adapter advertised them,
   gives Labby's HTTP MCP endpoint and a client's HTTP and SSE MCP servers

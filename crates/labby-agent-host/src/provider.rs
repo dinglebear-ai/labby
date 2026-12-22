@@ -111,6 +111,15 @@ impl Drop for SpawnGuard {
     }
 }
 
+/// What became of an agent started with one ACP version.
+enum Launch {
+    Ready(Arc<AdapterProcess>),
+    /// It answered that it does not speak v2: an error, or version 1.
+    Refused,
+    /// It stopped, or did not answer in time.
+    Broken(AgentHostError),
+}
+
 /// Removes a pre-registered route unless the open succeeds, including when the
 /// caller drops the start future mid-load.
 struct RouteGuard<'a> {
@@ -309,8 +318,9 @@ pub struct AcpProviderRuntime {
     /// Whether each provider's agent keeps an archive, as it last said when it
     /// started, so one that keeps none is not started to be asked again.
     archives: Mutex<HashMap<ProviderKind, bool>>,
-    /// Providers whose agent turned ACP v2 down, so it is not offered again.
-    v1_only: Mutex<HashSet<ProviderKind>>,
+    /// Providers whose agent turned ACP v2 down, so it is not offered again,
+    /// with the `agentInfo` it had: another one means that it was updated.
+    v1_only: Mutex<HashMap<ProviderKind, Value>>,
     /// Set by [`AcpProviderRuntime::shutdown`]; no process starts after it.
     stopped: AtomicBool,
 }
@@ -482,34 +492,51 @@ impl AcpProviderRuntime {
     }
 
     /// Start an agent: with ACP v2 when that is on and the agent speaks it,
-    /// else with version 1. An agent that turned v2 down is started afresh,
-    /// since the two versions' `initialize` differ.
+    /// else with version 1. An agent that turned v2 down, or broke on it, is
+    /// started afresh, since the two versions' `initialize` differ. Only one
+    /// that turned it down is not asked again.
     async fn spawn(&self, key: &ProcessKey) -> Result<Arc<AdapterProcess>> {
-        let offer = self.config.acp_v2 && !lock(&self.v1_only).contains(&key.provider);
-        if offer && let Some(process) = self.launch(key, ProtocolVersion::V2).await? {
-            return Ok(process);
+        let v2 = self.config.acp_v2;
+        let mut refused = false;
+        if v2 && !lock(&self.v1_only).contains_key(&key.provider) {
+            match self.launch(key, ProtocolVersion::V2).await? {
+                Launch::Ready(process) => return Ok(process),
+                Launch::Refused => refused = true,
+                Launch::Broken(error) => tracing::warn!(
+                    provider = key.provider.as_str(),
+                    %error,
+                    "agent failed on the ACP v2 offer; trying version 1"
+                ),
+            }
         }
-        let process = self
-            .launch(key, ProtocolVersion::V1)
-            .await?
-            .ok_or_else(|| AgentHostError::Provider("no ACP version in common".into()))?;
-        if offer {
-            tracing::info!(
-                provider = key.provider.as_str(),
-                "agent does not speak ACP v2; using version 1"
-            );
-            lock(&self.v1_only).insert(key.provider);
+        let started = match self.launch(key, ProtocolVersion::V1).await {
+            Ok(Launch::Ready(process)) => Ok(process),
+            Ok(Launch::Refused) => Err(AgentHostError::Provider("no ACP version in common".into())),
+            Ok(Launch::Broken(error)) | Err(error) => Err(error),
+        };
+        if v2 {
+            let info = started
+                .as_ref()
+                .ok()
+                .and_then(|process| process.initialize_result())
+                .map(|result| result["agentInfo"].clone());
+            let mut v1_only = lock(&self.v1_only);
+            if refused && let Some(info) = info {
+                tracing::info!(
+                    provider = key.provider.as_str(),
+                    "agent does not speak ACP v2; using version 1"
+                );
+                v1_only.insert(key.provider, info);
+            } else if v1_only.get(&key.provider) != info.as_ref() {
+                // It was updated, or does not start with version 1 any more.
+                v1_only.remove(&key.provider);
+            }
         }
-        Ok(process)
+        started
     }
 
-    /// Start an agent and initialise it with this version. `None` when it was
-    /// offered v2 and turned it down, by an error or by choosing version 1.
-    async fn launch(
-        &self,
-        key: &ProcessKey,
-        version: ProtocolVersion,
-    ) -> Result<Option<Arc<AdapterProcess>>> {
+    /// Start an agent and initialise it with this version.
+    async fn launch(&self, key: &ProcessKey, version: ProtocolVersion) -> Result<Launch> {
         let spec = self.config.launch(key.provider).ok_or_else(|| {
             AgentHostError::NotFound(format!(
                 "provider {} is not configured",
@@ -544,9 +571,11 @@ impl AcpProviderRuntime {
                 }
                 lock(&self.archives).insert(key.provider, process.advertises(ARCHIVE_CAPABILITY));
                 guard.disarm();
-                return Ok(Some(process));
+                return Ok(Launch::Ready(process));
             }
-            Ok(Ok(result)) if v2 && result.get("protocolVersion") == Some(&json!(1)) => Ok(None),
+            Ok(Ok(result)) if v2 && result.get("protocolVersion") == Some(&json!(1)) => {
+                Ok(Launch::Refused)
+            }
             // ACP: a client that does not support the version the agent
             // chose closes the connection.
             Ok(Ok(result)) => Err(AgentHostError::Provider(format!(
@@ -558,16 +587,17 @@ impl AcpProviderRuntime {
             // It answered with an error, as one does that has no v2.
             Ok(Err(AgentHostError::Provider(error))) if v2 => {
                 tracing::debug!(error, "agent refused the ACP v2 initialize");
-                Ok(None)
+                Ok(Launch::Refused)
             }
-            Ok(Err(error)) => Err(error),
-            Err(_) => Err(AgentHostError::Provider(format!(
+            Ok(Err(error)) => Ok(Launch::Broken(error)),
+            Err(_) => Ok(Launch::Broken(AgentHostError::Provider(format!(
                 "{} adapter did not answer initialize in time",
                 key.provider.as_str()
-            ))),
+            )))),
         };
-        guard.disarm();
+        // Also when this future is dropped here, the adapter is stopped.
         process.shutdown(self.config.shutdown_grace).await;
+        guard.disarm();
         outcome
     }
 

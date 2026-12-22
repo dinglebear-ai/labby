@@ -6,7 +6,8 @@ JSON string per line), and behaves as the JSON profile in MOCK_ACP_PROFILE
 says:
 
 - "initialize": the initialize result (default: ACP v1, no capabilities);
-- "only_v1": when true, any other protocol version is refused with an error;
+- "only_v1": what any other protocol version gets: true for an error, "exit"
+  for none because the agent stops, "silent" for none ever;
 - "prompt_requests": agent-to-client requests sent during session/prompt,
   each {"method", "params"}; their ids are strings, so the host must echo a
   non-integer id;
@@ -88,6 +89,11 @@ def handle(message):
     if request_id is None:
         return  # A notification: never answered.
     if method == "initialize" and profile.get("only_v1") and params.get("protocolVersion") != 1:
+        if profile["only_v1"] == "exit":
+            sys.exit(1)
+        if profile["only_v1"] == "silent":
+            print("not a protocol message", flush=True)
+            return
         send({"jsonrpc": "2.0", "id": request_id,
               "error": {"code": -32022, "message": "Unsupported protocol version"}})
     elif method == "initialize":

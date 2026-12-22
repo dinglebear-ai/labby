@@ -704,6 +704,97 @@ fn a_setup_answer_without_commands_adds_no_update() {
     assert!(answer["configOptions"][0].get("configId").is_none());
 }
 
+/// A runtime that offers v2 to one agent named `helper`, and what reads the
+/// versions that agent was offered.
+fn offering(
+    dir: &std::path::Path,
+    profile: &Value,
+) -> (
+    AcpProviderRuntime,
+    impl Fn() -> Vec<i64> + use<>,
+    mpsc::Receiver<ProviderEvent>,
+) {
+    let (spec, transcript) = scripted_agent(dir, MOCK_AGENT, profile);
+    let config = ProviderConfig {
+        custom: BTreeMap::from([("helper".to_owned(), spec)]),
+        initialize_timeout: Duration::from_secs(3),
+        shutdown_grace: Duration::from_millis(500),
+        acp_v2: true,
+        ..ProviderConfig::default()
+    };
+    let versions = move || {
+        let lines = std::fs::read_to_string(&transcript).unwrap_or_default();
+        lines
+            .lines()
+            .map(|line| serde_json::from_str::<String>(line).unwrap())
+            .map(|line| serde_json::from_str::<Value>(&line).unwrap())
+            .filter(|message| message["method"] == "initialize")
+            .filter_map(|message| message["params"]["protocolVersion"].as_i64())
+            .collect()
+    };
+    let (sink, events) = mpsc::channel(64);
+    (AcpProviderRuntime::new(config, sink), versions, events)
+}
+
+/// An agent that breaks on the offer instead of refusing it still has v1. It
+/// said nothing about v2, so it is offered again.
+#[tokio::test]
+async fn an_agent_that_breaks_on_the_v2_offer_is_served_with_v1() {
+    for breaks in ["exit", "silent"] {
+        let dir = tempfile::tempdir().unwrap();
+        let (runtime, versions, _events) = offering(dir.path(), &json!({"only_v1": breaks}));
+        runtime.start(start("h1", None)).await.unwrap();
+        assert_eq!(versions(), [2, 1], "{breaks}");
+        runtime.close(&SessionId::new("h1")).await.unwrap();
+        runtime.start(start("h2", None)).await.unwrap();
+        assert_eq!(versions(), [2, 1, 2, 1], "{breaks}");
+        runtime.shutdown().await;
+    }
+}
+
+#[tokio::test]
+async fn a_version_nobody_offered_fails_and_says_so() {
+    let dir = tempfile::tempdir().unwrap();
+    let (runtime, versions, _events) =
+        offering(dir.path(), &json!({"initialize": {"protocolVersion": 3}}));
+    let error = runtime.start(start("h1", None)).await.unwrap_err();
+    assert!(error.to_string().contains("version 3"), "{error}");
+    assert_eq!(versions(), [2]);
+}
+
+/// An agent updated under a running Labby gets the offer again, also when it
+/// has dropped version 1.
+#[tokio::test]
+async fn an_updated_agent_is_offered_v2_again() {
+    let updated = MOCK_AGENT.replace(
+        r#""agentCapabilities": {}}"#,
+        r#""agentCapabilities": {}, "agentInfo": {"name": "mock", "version": "2"}}"#,
+    );
+    assert_ne!(updated, MOCK_AGENT);
+    let dir = tempfile::tempdir().unwrap();
+    let (runtime, versions, _events) = offering(dir.path(), &json!({}));
+    let script = dir.path().join("mock_acp_agent.py");
+    let restart = async |session: &str| {
+        let started = runtime.start(start(session, None)).await;
+        if started.is_ok() {
+            runtime.close(&SessionId::new(session)).await.unwrap();
+        }
+        started.is_ok()
+    };
+    assert!(restart("h1").await);
+    assert!(restart("h2").await);
+    assert_eq!(versions(), [2, 1, 1]);
+    std::fs::write(&script, updated).unwrap();
+    assert!(restart("h3").await);
+    assert!(restart("h4").await);
+    assert_eq!(versions(), [2, 1, 1, 1, 2, 1]);
+    std::fs::write(&script, MOCK_V2_AGENT).unwrap();
+    assert!(!restart("h5").await, "it no longer speaks version 1");
+    assert!(restart("h6").await);
+    assert_eq!(versions(), [2, 1, 1, 1, 2, 1, 1, 2]);
+    runtime.shutdown().await;
+}
+
 /// Interop with a real ACP v2 agent: `LABBY_TEST_ACP_V2_AGENT` names a script
 /// for `node` that serves one on stdio and asks one permission in its turn.
 /// Without the script or `node` there is nothing to check.
