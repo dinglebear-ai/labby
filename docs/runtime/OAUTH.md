@@ -110,11 +110,24 @@ The Linear access token is transient and no Linear refresh token is stored.
 Labby rechecks its local email policy at browser admission and refresh; removing
 a user locally revokes their browser and refresh access, while an already
 issued access token may remain usable for its configured lifetime. Changes in
-Linear membership are not pushed to Labby: another interactive sign-in is
-required after at most 24 hours for browser sessions and refresh authorization
-(or sooner if the Labby refresh TTL is shorter). An access token minted just
-before that deadline may remain usable until it expires. To promptly offboard a
-user, also remove their Labby admission.
+Linear membership are not pushed to Labby, so a sign-in counts for at most 24
+hours (or the Labby refresh TTL, if that is shorter) from the last time Linear
+vouched for the user:
+
+- Through an MCP upstream, a client's refresh asks again once half that time has
+  passed. Labby calls `get_user` with a grant the user's own sign-in left, and
+  extends the sign-in only when the answer names the same user and their email
+  still passes admission. If the upstream has ended the grant, or no longer
+  answers for that user, the 24-hour limit applies and the user signs in again.
+  If it does not answer at all, refreshes past the limit fail with a retryable
+  `server_error` and issue nothing until it does. The Unraid Notification Worker
+  ends a grant 30 days after the sign-in that made it.
+- A direct Linear application leaves no grant to ask with, so another
+  interactive sign-in is required after at most 24 hours.
+- Browser sessions always end after at most 24 hours.
+
+An access token minted just before that deadline may remain usable until it
+expires. To promptly offboard a user, also remove their Labby admission.
 
 This feature does not provision a gateway or authorize Linear tools. Add and
 authorize the Linear MCP upstream separately using the desired user scope.
