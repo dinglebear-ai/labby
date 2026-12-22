@@ -141,6 +141,14 @@ export class PhoenixAgentHost {
     return this.mirror.root.agents.filter((agent) => !ACCOUNT_PROVIDERS.has(agent.provider) || providers.includes(agent.provider))
   }
 
+  /**
+   * Whether the caller has an account for one of the host's own agents. A
+   * configured agent alone does not move Phoenix off the Codex App Server.
+   */
+  async hasAccountAgent(): Promise<boolean> {
+    return (await this.usableAgents()).some((agent) => ACCOUNT_PROVIDERS.has(agent.provider))
+  }
+
   /** Notified after every applied snapshot or action. */
   onChange(listener: () => void): () => void {
     this.listeners.add(listener)
@@ -485,12 +493,16 @@ export function phoenixAgentHost(identity = ''): PhoenixAgentHost {
 const AGENT_HOST_WAIT_MS = 4_000
 
 /**
- * The agent host when this caller can reach it and it offers an agent,
- * otherwise the Codex App Server Phoenix used before.
+ * The agent host when this caller can reach it and has an account for one of
+ * its agents, otherwise the Codex App Server Phoenix used before. When that is
+ * not available, an agent that brings its own login is enough.
  */
 export async function resolvePhoenixBackend(signal?: AbortSignal, host: PhoenixAgentHost = phoenixAgentHost()): Promise<{ api: PhoenixBackend; host?: PhoenixAgentHost; status: PhoenixStatus }> {
   const timeout = new Promise<undefined>((resolve) => setTimeout(() => resolve(undefined), AGENT_HOST_WAIT_MS))
   const status = await Promise.race([host.status().catch(() => undefined), timeout])
-  if (status?.available) return { api: host, host, status }
-  return { api: phoenixApi, status: await phoenixApi.status(signal) }
+  if (status?.available && await host.hasAccountAgent()) return { api: host, host, status }
+  if (!status?.available) return { api: phoenixApi, status: await phoenixApi.status(signal) }
+  const codex = await phoenixApi.status(signal).catch(() => undefined)
+  if (codex?.available) return { api: phoenixApi, status: codex }
+  return { api: host, host, status }
 }
