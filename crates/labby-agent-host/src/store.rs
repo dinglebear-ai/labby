@@ -182,6 +182,12 @@ impl SessionStore for SqliteSessionStore {
 
     async fn put_extras(&self, session_id: &SessionId, extras: &SessionExtras) -> Result<()> {
         let id = session_id.as_str().to_owned();
+        if self.sealer.is_none() && !extras.is_empty() {
+            tracing::warn!(
+                surface = "agent_host",
+                "no key to seal with, so a restart loses a session's MCP servers, instructions, settings and archive state"
+            );
+        }
         let sealed = match &self.sealer {
             Some(sealer) if !extras.is_empty() => Some(sealer.seal(
                 format!("{EXTRAS_AAD}{id}").as_bytes(),

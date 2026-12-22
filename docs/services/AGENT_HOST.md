@@ -180,15 +180,18 @@ bridge (MIT). Every state change goes through the `ahp` crate's reducers.
 | `chat/toolCallStart`, `chat/toolCallReady`, `chat/toolCallContentChanged`, `chat/toolCallComplete` | `tool_call`, `tool_call_update` |
 | a synthetic `plan` tool call | `plan`, and `plan_update` item lists and `plan_removed` (markdown plans pass through) |
 | `chat/responsePart` `systemNotification`, the update under `_meta.acp.compaction` | `compaction_update`, once per status change |
-| `chat/usage` `_meta.context` | `usage_update` |
+| `chat/usage` `_meta.context`, `_meta.cost`, `_meta.cumulativeUsage` | `usage_update` |
+| `chat/usage` token counts and `model` | `token_usage` (the host advertises `session.tokenUsage`), added up over the turn, in a subagent's chat for its own calls. `_meta.tokenUsage` lists every count by model. The prompt answer's `usage` then adds nothing. Usage reported between turns passes through |
+| `session/metaChanged` `_meta.acpCursors` | `cursor_update` (the host advertises `session.cursors`): the last 64 positions some method takes, each with its `cursorId`, `chat`, `capabilities` and `anchor`, and the `turnId` that holds the anchored message or tool call when the host knows it. A replay replaces them. The host offers no fork yet, so this only lists them |
+| `session/metaChanged` `_meta.acp` with `method` `session/status` | the answer to `session/status`, asked before a session is loaded or resumed when the agent advertises `sessionCapabilities.status`: `open` when the agent has it in memory, for anyone, else `saved`. A session the agent no longer has fails to start with that reason |
 | `session/titleChanged` | `session_info_update` title |
 | the `completions` command, for a message that starts with `/` | `available_commands_update`; each item inserts the command and carries it whole under its attachment's `_meta.acpCommand`. The list is kept across an idle stop, and the update still reaches clients under `_meta.acp` |
 | `session/metaChanged` `_meta.acpSuggestions` | `prompt_suggestions_update` (the host advertises `session.promptSuggestions`): up to 8 suggestions of up to 8 KiB each, kept until the agent replaces them or starts again |
-| `session/isArchivedChanged` from a client | `session/archive` or `session/unarchive`, when the agent advertises `sessionCapabilities.archive`. ACP's archive ends a session's work, so it is sent once the session's agent is stopped, by the idle stop when it still runs; starting the session again sends `session/unarchive` first. A refusal reaches clients under `_meta.acp`. The host keeps the flag itself, across restarts, for every agent |
-| `session/chatAdded`, a read-only worker chat | `subagent_update` (the host advertises `subagents`), up to 1024 subagents a session. The subagent's own updates, approvals and questions go to its chat, where a client can answer them, and its `idle` state ends its turn. The tool call that names it gets a `subagent` result linking the chat. `chat/turnCancelled` in its chat sends `session/cancel` for the subagent alone, and is refused unless the agent advertises `capabilities.cancel` for it. Working directories outside the session's, which AHP does not allow a chat, reach clients only under `_meta.acp` |
+| `session/isArchivedChanged` from a client | `session/archive` or `session/unarchive`, when the agent advertises `sessionCapabilities.archive`. ACP's archive ends a session's work, so one that still runs is archived when it stops: by the idle stop, or after its agent exits or fails to start. Starting the session again sends `session/unarchive` first. The host keeps the flag itself, across restarts, for every agent, with whether the agent has been told, and tells it after a restart if not. A refusal reaches clients under `_meta.acp`, and setting the flag again tries again |
+| `session/chatAdded`, a read-only worker chat | `subagent_update` (the host advertises `subagents`), up to 1024 subagents a session. The subagent's own updates, approvals and questions go to its chat, where a client can answer them, and its `idle` state ends its turn. A client cannot dispose of the chat. The tool call that names it gets a `subagent` result linking the chat. `chat/turnCancelled` in its chat sends `session/cancel` for the subagent alone, and is refused unless the agent advertises `capabilities.cancel` for it. Working directories outside the session's, which AHP does not allow a chat, reach clients only under `_meta.acp` |
 | `chat/backgroundWorkSet`, `chat/backgroundWorkRemoved` | a subagent that still works after its owner's turn ended; the session's agent is not stopped as idle meanwhile |
-| a user message with origin `agent` in a subagent's chat | `session_message` and `session_message_chunk` sent to the subagent; those it sends pass through |
-| a turn with no message from a client | output or a question the agent sends with no prompt open. ACP does not say when such work ends, so the turn ends after 15 seconds without output, unless a tool still runs or a question is open |
+| a user message with origin `agent` in a subagent's chat | `session_message` and `session_message_chunk` sent to the subagent, once no tool or question of the turn before is open; those it sends pass through |
+| a turn with no message from a client | output or a question the agent sends with no prompt open. ACP does not say when such work ends, so the turn ends after 15 seconds without output, unless a question is open or a tool still runs, for up to 30 minutes without output. After a client stops such a turn, the agent's output is dropped until it has been quiet for 15 seconds. A late update to a tool call of an ended turn passes through |
 | the session config: `mode`, and each config option under its id, all `sessionMutable` | the `modes` and `configOptions` of the agent's session result |
 | `session/configChanged` from a client | `session/set_mode` or `session/set_config_option`, one at a time; a value the agent does not list is rejected, and a change it refuses or does not answer in 30 seconds goes back to its value, with the reason under `_meta.acp`. A message sent after a change waits for it, and is not sent if the change fails |
 | `createSession` `config` | the same calls, before the session is ready; each value that did not take is under `_meta.refusedConfig` with why |
@@ -197,11 +200,8 @@ bridge (MIT). Every state change goes through the `ahp` crate's reducers.
 | `chat/turnsLoaded` | the replay of `session/load`, between the provider's `_labby/history_started` and `_labby/history_loaded` |
 | `session/metaChanged` `_meta.acp` | everything else, including URL elicitations and any other agent request, which stays open for a client |
 
-Three newer ACP pieces are left out on purpose. The host does not advertise
-`session.cursors`: on ACP v1 a cursor only serves `session/fork`, and the host
-offers no AHP forks yet. ACP moved `session/rewind` to v2 on 2026-12-16, so
-`chat/truncated` stays refused. The host has no use for `session/status`: it
-starts an agent when a session needs one.
+One newer ACP piece is left out on purpose: ACP moved `session/rewind` to v2 on
+2026-12-16, so `chat/truncated` stays refused.
 
 ## Starting a session
 

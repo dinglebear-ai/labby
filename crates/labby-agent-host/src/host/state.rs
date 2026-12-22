@@ -812,6 +812,8 @@ impl Core {
             if let Some(entry) = self.sessions.get_mut(&uri) {
                 entry.extras = extras;
             }
+            // Its agent stopped with an earlier Labby, before it was told.
+            self.settle_archive(&uri);
             queues.push((uri, jobs));
         }
         queues
@@ -984,6 +986,13 @@ impl Core {
     pub(super) fn dispose_chat(&mut self, conn: ConnId, uri: &str) -> Result<(), RpcError> {
         if kind_of(uri) != Some(Kind::Chat) || self.visible_inc(conn, uri).is_none() {
             return Err(not_found(uri));
+        }
+        if self.chats[uri].state.interactivity == Some(ChatInteractivity::ReadOnly) {
+            // Its questions would have nowhere to go.
+            return Err(rpc_error(
+                rpc_codes::INVALID_PARAMS,
+                "the agent owns this subagent's chat",
+            ));
         }
         let session = self.chats[uri].session.clone();
         if let Some(turn) = self.chats[uri].state.active_turn.as_ref() {
@@ -1283,11 +1292,13 @@ impl Core {
                 }
                 if let StateAction::SessionIsArchivedChanged(change) = action
                     && let Some(entry) = self.sessions.get_mut(channel)
-                    && entry.extras.archived != change.is_archived
                 {
-                    entry.extras.archived = change.is_archived;
-                    self.enqueue(channel, Job::PersistExtras);
-                    self.enqueue(channel, Job::Archive);
+                    if entry.extras.archived != change.is_archived {
+                        entry.extras.archived = change.is_archived;
+                        self.enqueue(channel, Job::PersistExtras);
+                    }
+                    // Also for the same value again, which retries.
+                    self.settle_archive(channel);
                 }
                 self.publish_summary(channel);
             }
@@ -1627,6 +1638,28 @@ impl Core {
         true
     }
 
+    /// Tell a stopped session's agent that its clients archived or unarchived
+    /// it, if it does not know yet. ACP's archive ends a session's work, so
+    /// one that still runs is archived once it has stopped.
+    pub(super) fn settle_archive(&mut self, uri: &str) {
+        let due = self.sessions.get(uri).is_some_and(|entry| {
+            !entry.attached && entry.extras.archived != entry.extras.agent_archived
+        });
+        if due {
+            self.enqueue(uri, Job::Archive);
+        }
+    }
+
+    /// The agent has the session in its archive now, or no longer.
+    pub(super) fn agent_archived(&mut self, uri: &str, archived: bool) {
+        if let Some(entry) = self.sessions.get_mut(uri)
+            && entry.extras.agent_archived != archived
+        {
+            entry.extras.agent_archived = archived;
+            self.enqueue(uri, Job::PersistExtras);
+        }
+    }
+
     /// An adapter that was being stopped has stopped.
     pub(super) fn stopped(&mut self) {
         self.stopping = self.stopping.saturating_sub(1);
@@ -1852,6 +1885,7 @@ impl Core {
             }));
             self.commit_internal(&chat_uri, next);
         }
+        self.settle_archive(uri);
     }
 
     /// Sessions whose adapter has been idle longer than the limit: attached,

@@ -143,6 +143,9 @@ const ARCHIVE_CAPABILITY: &str = "/sessionCapabilities/archive";
 /// How long an agent may take to archive or unarchive a session.
 const ARCHIVE_TIMEOUT: Duration = Duration::from_secs(10);
 
+/// How long an agent may take to say whether it has a session.
+const STATUS_TIMEOUT: Duration = Duration::from_secs(5);
+
 /// How the runtime starts adapters.
 #[derive(Debug, Clone)]
 pub struct ProviderConfig {
@@ -611,6 +614,8 @@ impl AcpProviderRuntime {
             session_id: &request.session_id,
             armed: true,
         };
+        self.check_status(process, request, provider_session_id)
+            .await?;
         // ACP: take a session out of the archive before going on with it.
         if process.advertises(ARCHIVE_CAPABILITY)
             && let Err(error) = archive(process, provider_session_id, false).await
@@ -643,6 +648,49 @@ impl AcpProviderRuntime {
         let result = result?;
         route.keep();
         Ok((provider_session_id.clone(), result))
+    }
+
+    /// Ask an agent that can say so whether it still has the session, so one
+    /// it has lost is named as lost, and clients learn whether something else
+    /// has it open. Asking changes nothing, and no answer is no obstacle.
+    async fn check_status(
+        &self,
+        process: &AdapterProcess,
+        request: &StartSession,
+        provider_session_id: &str,
+    ) -> Result<()> {
+        if !process.advertises("/sessionCapabilities/status") {
+            return Ok(());
+        }
+        let asked = process.request(
+            "session/status",
+            json!({ "sessionId": provider_session_id }),
+            Follow::Nothing,
+        );
+        let mut answer = match tokio::time::timeout(STATUS_TIMEOUT, asked).await {
+            Ok(Ok(answer)) => answer,
+            Ok(Err(AgentHostError::Provider(error))) if is_unknown_session(&error) => {
+                return Err(AgentHostError::NotFound(format!(
+                    "the {} agent no longer has this session",
+                    process.provider().as_str()
+                )));
+            }
+            Ok(Err(error)) => {
+                tracing::debug!(%error, "adapter session/status failed");
+                return Ok(());
+            }
+            Err(_) => {
+                tracing::debug!("adapter session/status timed out");
+                return Ok(());
+            }
+        };
+        if answer.get("status").and_then(Value::as_str) != Some("open") && answer.is_object() {
+            // ACP: a status this host does not know counts as saved.
+            answer["status"] = json!("saved");
+        }
+        self.history_marker(&request.session_id, "session/status", answer)
+            .await;
+        Ok(())
     }
 
     async fn history_marker(&self, session_id: &SessionId, method: &str, params: Value) {
@@ -792,10 +840,14 @@ impl ProviderRuntime for AcpProviderRuntime {
     async fn notify(&self, session_id: &SessionId, method: &str, params: Value) -> Result<()> {
         let (process, provider_session_id) = self.entry(session_id)?;
         // `params` can name one of the session's subagents instead.
-        let target = rpc::session_id_of(&params)
-            .filter(|id| process.routes(id, session_id))
-            .unwrap_or(&provider_session_id)
-            .to_owned();
+        let target = match rpc::session_id_of(&params) {
+            Some(id) if !process.routes(id, session_id) => {
+                return Err(AgentHostError::NotFound(format!(
+                    "agent session {id} is not one of {session_id}'s"
+                )));
+            }
+            named => named.unwrap_or(&provider_session_id).to_owned(),
+        };
         process
             .notify(method, &rpc::with_session_id(params, &target))
             .await?;
@@ -821,50 +873,11 @@ impl ProviderRuntime for AcpProviderRuntime {
     }
 
     async fn close(&self, session_id: &SessionId) -> Result<()> {
-        let (process, provider_session_id) = {
-            let mut sessions = lock(&self.sessions);
-            let entry = sessions
-                .get_mut(session_id)
-                .filter(|entry| !entry.closing)
-                .ok_or_else(|| AgentHostError::NotFound(format!("agent session {session_id}")))?;
-            entry.closing = true;
-            (
-                Arc::clone(&entry.process),
-                entry.provider_session_id.clone(),
-            )
-        };
-        let reservation = CloseReservation {
-            sessions: &self.sessions,
-            session_id,
-            process: &process,
-            provider_session_id: &provider_session_id,
-        };
-        if process.is_alive() {
-            // Stop any running turn even when the adapter can't close sessions.
-            let cancel = json!({ "sessionId": provider_session_id });
-            if let Err(error) = process.notify("session/cancel", &cancel).await {
-                tracing::debug!(%error, "adapter session/cancel failed");
-            }
-            self.settle_open_requests(&process, session_id).await;
-            if process.advertises("/sessionCapabilities/close") {
-                let params = json!({ "sessionId": provider_session_id });
-                let closing = process.request("session/close", params, Follow::Nothing);
-                match tokio::time::timeout(self.config.shutdown_grace, closing).await {
-                    Ok(Ok(_)) => {}
-                    Ok(Err(error)) => tracing::debug!(%error, "adapter session/close failed"),
-                    Err(_) => tracing::debug!("adapter session/close timed out"),
-                }
-            }
-        }
-        // Requests that arrived after the first settlement: unroute first so
-        // no more can, then settle what is left.
-        process.unregister(&provider_session_id, session_id);
-        if process.is_alive() {
-            self.settle_open_requests(&process, session_id).await;
-        }
-        drop(reservation);
-        self.stop_if_idle(&process).await;
-        Ok(())
+        self.close_with(session_id, false).await.map(drop)
+    }
+
+    async fn close_archived(&self, session_id: &SessionId) -> Result<bool> {
+        self.close_with(session_id, true).await
     }
 
     async fn set_archived(
@@ -896,6 +909,70 @@ impl ProviderRuntime for AcpProviderRuntime {
         lock(&self.instructions).remove(session_id);
         lock(&self.instructed).remove(session_id);
     }
+}
+
+impl AcpProviderRuntime {
+    /// Close a session, and archive it with its agent first if asked to.
+    /// Returns whether the agent archived it.
+    async fn close_with(&self, session_id: &SessionId, archived: bool) -> Result<bool> {
+        let (process, provider_session_id) = {
+            let mut sessions = lock(&self.sessions);
+            let entry = sessions
+                .get_mut(session_id)
+                .filter(|entry| !entry.closing)
+                .ok_or_else(|| AgentHostError::NotFound(format!("agent session {session_id}")))?;
+            entry.closing = true;
+            (
+                Arc::clone(&entry.process),
+                entry.provider_session_id.clone(),
+            )
+        };
+        let reservation = CloseReservation {
+            sessions: &self.sessions,
+            session_id,
+            process: &process,
+            provider_session_id: &provider_session_id,
+        };
+        let mut kept = false;
+        if process.is_alive() {
+            // Stop any running turn even when the adapter can't close sessions.
+            let cancel = json!({ "sessionId": provider_session_id });
+            if let Err(error) = process.notify("session/cancel", &cancel).await {
+                tracing::debug!(%error, "adapter session/cancel failed");
+            }
+            self.settle_open_requests(&process, session_id).await;
+            if archived && process.advertises(ARCHIVE_CAPABILITY) {
+                // ACP: archiving an open session closes it too.
+                match archive(&process, &provider_session_id, true).await {
+                    Ok(()) => kept = true,
+                    Err(error) => tracing::debug!(%error, "adapter session/archive failed"),
+                }
+            }
+            if !kept && process.advertises("/sessionCapabilities/close") {
+                let params = json!({ "sessionId": provider_session_id });
+                let closing = process.request("session/close", params, Follow::Nothing);
+                match tokio::time::timeout(self.config.shutdown_grace, closing).await {
+                    Ok(Ok(_)) => {}
+                    Ok(Err(error)) => tracing::debug!(%error, "adapter session/close failed"),
+                    Err(_) => tracing::debug!("adapter session/close timed out"),
+                }
+            }
+        }
+        // Requests that arrived after the first settlement: unroute first so
+        // no more can, then settle what is left.
+        process.unregister(&provider_session_id, session_id);
+        if process.is_alive() {
+            self.settle_open_requests(&process, session_id).await;
+        }
+        drop(reservation);
+        self.stop_if_idle(&process).await;
+        Ok(kept)
+    }
+}
+
+/// Whether an agent's error is ACP's "resource not found".
+fn is_unknown_session(error: &str) -> bool {
+    serde_json::from_str::<Value>(error).is_ok_and(|error| error["code"] == -32002)
 }
 
 /// ACP `session/archive` and `session/unarchive`, which only an agent with
@@ -949,6 +1026,8 @@ fn initialize_params() -> Result<Value> {
     capabilities["session"]["configOptions"] = json!({"boolean": {}});
     capabilities["session"]["compaction"] = json!({});
     capabilities["session"]["promptSuggestions"] = json!({});
+    capabilities["session"]["tokenUsage"] = json!({});
+    capabilities["session"]["cursors"] = json!({});
     capabilities["plan"] = json!({});
     // Each subagent is shown as a chat of its own.
     capabilities["subagents"] = json!({});

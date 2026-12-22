@@ -522,6 +522,13 @@ impl AdapterProcess {
         true
     }
 
+    /// Whether a host session's history is still being replayed.
+    fn is_replaying(&self, session_id: &SessionId) -> bool {
+        lock(&self.pending)
+            .values()
+            .any(|pending| matches!(&pending.follow, Follow::Replay(id) if id == session_id))
+    }
+
     /// Hold the process open while an operation is in flight; see
     /// [`AdapterProcess::is_idle`].
     /// `None` when the process is dead or already retiring.
@@ -989,8 +996,10 @@ async fn read_stdout(
                     )
                     .await;
                     // The turn a stopped subagent asked in is over, so nobody
-                    // can answer what it left open.
+                    // can answer what it left open. A replayed stop is an old
+                    // one, and says nothing of what it asks now.
                     if let Some((child, Some("idle"))) = subagent
+                        && !process.is_replaying(&session_id)
                         && process.routes(child, &session_id)
                     {
                         process

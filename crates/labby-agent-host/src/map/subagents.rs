@@ -8,6 +8,7 @@
 use std::collections::HashMap;
 
 use serde_json::{Value, json};
+use tokio::time::Instant;
 
 use super::turns::{ChatMapper, field, iso, now_ms, sessions_named, text};
 use super::{AcpMapper, History, Lane, Live, pass_through, prompt_usage};
@@ -52,6 +53,11 @@ impl Child {
             text(&self.state, "state"),
             Some("running" | "requires_action")
         )
+    }
+
+    /// Whether the agent says that it no longer knows what it does.
+    pub(super) fn is_lost(&self) -> bool {
+        text(&self.state, "state") == Some("unknown")
     }
 
     fn title(&self) -> &str {
@@ -136,11 +142,11 @@ impl Children {
     fn announce(&mut self, id: &str, parent: Option<&str>, replayed: bool) {
         let chat = self.chats.remove(id).unwrap_or_else(new_chat_uri);
         let mut lane = Lane {
-            mapper: Some(ChatMapper::child(id)),
+            mapper: Some(ChatMapper::child(id, true)),
             ..Lane::default()
         };
         if replayed {
-            lane.history = Some(History::new(ChatMapper::child(id)));
+            lane.history = Some(History::new(ChatMapper::child(id, false)));
         }
         self.list.push(Child {
             id: id.to_owned(),
@@ -364,15 +370,18 @@ impl AcpMapper {
                 Some("running" | "requires_action") => {
                     if !was_working {
                         child.working_since = now_ms();
+                        // New work, so not what a client stopped.
+                        mapper.unsilence();
                     }
                     // The message that started the work shows at once.
-                    child.lane.mapper().open_pending_user()
+                    mapper.open_pending_user()
                 }
                 Some("idle") => {
                     let usage = field(state, "usage");
                     let mut actions = Vec::new();
                     if let Some(turn) = mapper.active_turn_id().filter(|_| usage.is_object()) {
-                        let usage = prompt_usage(dispatcher, chat.as_deref(), turn, usage);
+                        let counted = mapper.is_counted();
+                        let usage = prompt_usage(dispatcher, chat.as_deref(), turn, usage, counted);
                         actions.push(json!({"type": "chat/usage", "turnId": turn, "usage": usage}));
                     }
                     actions.extend(close_idle(mapper, state));
@@ -384,25 +393,21 @@ impl AcpMapper {
                 None | Some("unknown") => {
                     // The agent no longer knows, so the chat must not go on
                     // showing work, unless it still waits for an answer.
-                    let asks = !child.lane.parked.is_empty() || !child.lane.forms.is_empty();
+                    let asks = child.lane.asks();
                     let mapper = child.lane.mapper();
+                    mapper.unsilence();
                     if asks || mapper.active_turn_id().is_none() {
                         return Vec::new();
                     }
-                    let lost = json!({
-                        "sessionUpdate": "notice",
-                        "severity": "warning",
-                        "title": "The agent lost track of this subagent, which may still be working.",
-                    });
-                    let mut actions = mapper.map(&lost, now_ms()).unwrap_or_default();
-                    actions.extend(mapper.close_active("end_turn", now_ms(), None));
-                    actions
+                    close_lost(mapper)
                 }
                 // A state from a newer ACP says nothing about the work's end.
                 Some(_) => Vec::new(),
             }
         });
         self.publish_in(dispatcher, session, Some(id), actions);
+        // One lost with a question open ends once that is answered.
+        self.watch_quiet(session, Some(id), self.quiet_after);
     }
 
     /// The replay is over: show the subagents it named, with their turns.
@@ -477,14 +482,21 @@ impl AcpMapper {
         id: &str,
         turn_id: &str,
     ) {
-        let actions = self.with(context.session, |live| {
+        let (actions, cancel) = self.with(context.session, |live| {
             let Some(child) = live.children.get_mut(id) else {
-                return Vec::new();
+                return (Vec::new(), false);
             };
             child.lane.drop_turn(turn_id);
-            child.lane.mapper().end_local(turn_id, now_ms())
+            child.lane.heard = Some(Instant::now());
+            let actions = child.lane.mapper().end_local(turn_id, now_ms());
+            (actions, child.cancel)
         });
         self.publish_in(context.dispatcher, context.session, Some(id), actions);
+        self.watch_quiet(context.session, Some(id), self.quiet_after);
+        if !cancel {
+            // ACP: only a subagent that offers it takes a cancel.
+            return;
+        }
         if let Err(error) = context
             .provider
             .notify(context.session, "session/cancel", json!({"sessionId": id}))
@@ -497,6 +509,18 @@ impl AcpMapper {
             );
         }
     }
+}
+
+/// End the turn of a child the agent no longer knows about, saying so.
+pub(super) fn close_lost(mapper: &mut ChatMapper) -> Vec<Value> {
+    let lost = json!({
+        "sessionUpdate": "notice",
+        "severity": "warning",
+        "title": "The agent lost track of this subagent, which may still be working.",
+    });
+    let mut actions = mapper.map(&lost, now_ms()).unwrap_or_default();
+    actions.extend(mapper.close_active("end_turn", now_ms(), None));
+    actions
 }
 
 /// End a child's turn as its `idle` state says it ended. That state is the

@@ -26,6 +26,7 @@
 //! `turns.ts`, `elicitation.ts`, `prompt.ts` and `replay.ts`.
 
 pub(crate) mod config;
+mod cursors;
 mod elicitation;
 pub(crate) mod offers;
 mod prompt;
@@ -48,8 +49,9 @@ use crate::host::{Dispatcher, MapContext, Mapper};
 use crate::provider::{HISTORY_LOADED_METHOD, HISTORY_STARTED_METHOD, REQUEST_SETTLED_METHOD};
 use crate::{ProviderEvent, ProviderEventSink, ProviderRuntime, SessionId};
 
+use cursors::Cursors;
 use elicitation::{Folded, FormPlan};
-use subagents::Children;
+use subagents::{Child, Children, close_lost};
 use turns::{ChatMapper, field, now_ms, text};
 
 /// The answer to a prompt the mapper sent, which it delivers to itself
@@ -70,6 +72,14 @@ const CONFIG_TIMEOUT: Duration = Duration::from_secs(30);
 /// How long a turn the agent started by itself goes without output before it
 /// counts as over. ACP has no message that says so.
 const QUIET_AFTER: Duration = Duration::from_secs(15);
+
+/// How long an unfinished tool call keeps such a turn open without output. A
+/// quiet tool can take long, but one whose end the agent never reports must
+/// not lock the chat for good.
+const STUCK_AFTER: Duration = Duration::from_mins(30);
+
+/// Most requests held until a replay is over.
+const MAX_HELD_REQUESTS: usize = 64;
 
 /// A permission request waiting for a client's confirmation.
 #[derive(Debug)]
@@ -98,6 +108,15 @@ struct Deferred {
     started_ms: i64,
     existing_parts: usize,
     blocks: Vec<Value>,
+}
+
+/// A request a subagent made while the session's history was replaying. Its
+/// chat only shows once that is over.
+#[derive(Debug)]
+struct HeldRequest {
+    request_id: Value,
+    method: String,
+    params: Value,
 }
 
 /// A settings change sent to the agent and not yet answered.
@@ -160,6 +179,11 @@ impl Lane {
         self.mapper.get_or_insert_with(|| ChatMapper::new(false))
     }
 
+    /// Whether a question waits for a client's answer.
+    fn asks(&self) -> bool {
+        !self.parked.is_empty() || !self.forms.is_empty()
+    }
+
     /// Forget the requests of a turn that ended.
     fn drop_turn(&mut self, turn_id: &str) {
         self.parked.retain(|_, parked| parked.turn_id != turn_id);
@@ -175,6 +199,11 @@ struct Live {
     agent_id: Option<String>,
     /// The subagents the agent announced.
     children: Children,
+    held_requests: Vec<HeldRequest>,
+    /// The positions the agent can act at. They outlive the agent process.
+    cursors: Cursors,
+    /// Those from before a replay that announces them again.
+    replaced_cursors: Cursors,
     /// The chat the session's turns run in.
     chat: Option<String>,
     /// A turn a client cancelled, until the agent answers its prompt.
@@ -229,16 +258,24 @@ impl Live {
             .map(str::to_owned)
     }
 
-    /// Whether the conversation's open turn has no other sign of its end than
-    /// going quiet.
+    /// Whether the conversation's open turn, or the silence after one a client
+    /// stopped, has no other sign of its end than going quiet.
     fn unreported(&mut self, child: Option<&str>) -> bool {
         match child {
             None => {
+                // Silence after a cancelled prompt ends with its answer.
+                let cancelled = self.cancelled.is_some();
                 let mapper = self.root.mapper();
-                mapper.active_turn_id().is_some() && mapper.active_prompt_id().is_none()
+                if mapper.active_turn_id().is_some() {
+                    mapper.active_prompt_id().is_none()
+                } else {
+                    mapper.is_silenced() && !cancelled
+                }
             }
             Some(id) => self.children.get_mut(id).is_some_and(|child| {
-                !child.is_working() && child.lane.mapper().active_turn_id().is_some()
+                let working = child.is_working();
+                let mapper = child.lane.mapper();
+                !working && (mapper.active_turn_id().is_some() || mapper.is_silenced())
             }),
         }
     }
@@ -267,6 +304,7 @@ impl Live {
             config: std::mem::take(&mut self.config),
             commands: std::mem::take(&mut self.commands),
             children: self.children.stopped(),
+            cursors: std::mem::take(&mut self.cursors),
             ..Self::default()
         };
         self.config
@@ -285,6 +323,7 @@ pub struct AcpMapper {
     sessions: Arc<Mutex<HashMap<SessionId, Live>>>,
     config_timeout: Duration,
     quiet_after: Duration,
+    stuck_after: Duration,
 }
 
 impl std::fmt::Debug for AcpMapper {
@@ -303,6 +342,7 @@ impl AcpMapper {
             sessions: Arc::default(),
             config_timeout: CONFIG_TIMEOUT,
             quiet_after: QUIET_AFTER,
+            stuck_after: STUCK_AFTER,
         }
     }
 
@@ -330,17 +370,18 @@ impl AcpMapper {
     }
 
     /// [`Self::publish`], with chat actions going to the chat of the subagent
-    /// `child` names.
+    /// `child` names. Returns whether all of them applied.
     fn publish_in(
         &self,
         dispatcher: &Dispatcher,
         session: &SessionId,
         child: Option<&str>,
         actions: Vec<Value>,
-    ) {
+    ) -> bool {
         if actions.is_empty() {
-            return;
+            return true;
         }
+        let mut applied = true;
         let chat = match child {
             None => self.chat_of(dispatcher, session),
             Some(id) => self.with(session, |live| {
@@ -362,6 +403,7 @@ impl AcpMapper {
             match (channel, parsed) {
                 (Some(channel), Ok(action)) => {
                     if let Err(error) = dispatcher.dispatch(channel, action) {
+                        applied = false;
                         tracing::debug!(
                             surface = "agent_host",
                             kind,
@@ -370,9 +412,13 @@ impl AcpMapper {
                         );
                     }
                 }
-                _ => pass_through(dispatcher, session, json!({"unmapped": raw})),
+                _ => {
+                    applied = false;
+                    pass_through(dispatcher, session, json!({"unmapped": raw}));
+                }
             }
         }
+        applied
     }
 
     async fn start_turn<P>(
@@ -545,10 +591,11 @@ impl AcpMapper {
                 live.mapper().active_turn_id().map(str::to_owned)
             })
             .unwrap_or_else(|| turn_id.to_owned());
+        let counted = self.with(session, |live| live.mapper().is_counted());
         let usage = result
             .get("usage")
             .filter(|usage| usage.is_object())
-            .map(|usage| prompt_usage(dispatcher, chat.as_deref(), &visible, usage));
+            .map(|usage| prompt_usage(dispatcher, chat.as_deref(), &visible, usage, counted));
         let actions = self.with(session, |live| {
             if live.cancelled.as_deref() == Some(turn_id) {
                 live.cancelled = None;
@@ -795,6 +842,17 @@ impl AcpMapper {
             self.subagent_update(dispatcher, session, child.as_deref(), params);
             return;
         }
+        if text(update, "sessionUpdate") == Some("cursor_update") {
+            let shown = self.cursor_update(dispatcher, session, child.as_deref(), update);
+            if !shown || update.get("_meta").is_some() || params.get("_meta").is_some() {
+                pass_through(
+                    dispatcher,
+                    session,
+                    json!({"method": "session/update", "params": params}),
+                );
+            }
+            return;
+        }
         if let Some(child) = &child {
             // A subagent's title, settings and commands are not the session's,
             // so they pass through.
@@ -834,6 +892,13 @@ impl AcpMapper {
         }
         if text(update, "sessionUpdate") == Some("prompt_suggestions_update") {
             suggest(dispatcher, session, offers::suggestions(update));
+            if update.get("_meta").is_some() || params.get("_meta").is_some() {
+                pass_through(
+                    dispatcher,
+                    session,
+                    json!({"method": "session/update", "params": params}),
+                );
+            }
             return;
         }
         if text(update, "sessionUpdate") == Some("notice") {
@@ -853,6 +918,9 @@ impl AcpMapper {
     ) {
         let update = field(params, "update");
         let now = now_ms();
+        if child.is_none() && self.with(session, |live| live.mapper().opens_turn(update)) {
+            self.open_waiting(dispatcher, session);
+        }
         let origins = self.with(session, |live| live.refer(child, params));
         for id in origins {
             self.show_child(dispatcher, session, &id);
@@ -1271,12 +1339,18 @@ impl AcpMapper {
         let Some(history) = self.with(session, |live| live.root.history.take()) else {
             return;
         };
+        self.with(session, |live| {
+            let replaced = std::mem::take(&mut live.replaced_cursors);
+            if failed {
+                live.cursors = replaced;
+            }
+        });
         self.finish_children(dispatcher, session, failed);
-        if failed {
+        if !failed {
             // A load that failed partway shows no half-replayed history.
-            return;
+            self.load_turns(dispatcher, session, None, history.finish());
         }
-        self.load_turns(dispatcher, session, None, history.finish());
+        self.show_cursors(dispatcher, session);
     }
 
     /// Show replayed turns in a chat with none yet. One that has some was
@@ -1309,17 +1383,10 @@ impl AcpMapper {
     /// answered.
     fn open_for_request(&self, dispatcher: &Dispatcher, session: &SessionId, child: Option<&str>) {
         if child.is_none() {
-            let busy = self
-                .chat_of(dispatcher, session)
-                .and_then(|chat| dispatcher.chat_state(&chat))
-                .is_none_or(|state| state.active_turn.is_some());
-            // A turn a client just started has yet to reach the agent.
-            if busy {
-                return;
-            }
+            self.open_waiting(dispatcher, session);
         }
         let actions = self.with(session, |live| {
-            if child.is_none() && (live.cancelled.is_some() || live.deferred.is_some()) {
+            if child.is_none() && live.cancelled.is_some() {
                 return Vec::new();
             }
             live.lane(child).map_or_else(Vec::new, |lane| {
@@ -1329,6 +1396,30 @@ impl AcpMapper {
         });
         self.publish_in(dispatcher, session, child, actions);
         self.watch_quiet(session, child, self.quiet_after);
+    }
+
+    /// What the agent sends while a turn a client started still waits for its
+    /// prompt to go out shows in that turn, since a turn of its own would
+    /// replace it.
+    fn open_waiting(&self, dispatcher: &Dispatcher, session: &SessionId) {
+        let Some(turn) = self
+            .chat_of(dispatcher, session)
+            .and_then(|chat| dispatcher.chat_state(&chat))
+            .and_then(|state| state.active_turn)
+        else {
+            return;
+        };
+        let actions = self.with(session, |live| {
+            if live.root.history.is_some()
+                || live.cancelled.is_some()
+                || live.mapper().active_turn_id().is_some()
+            {
+                return Vec::new();
+            }
+            live.mapper()
+                .begin_local(&turn.id, now_ms(), turn.response_parts.len())
+        });
+        self.publish(dispatcher, session, actions);
     }
 
     /// Check later whether a turn the agent started by itself went quiet.
@@ -1357,11 +1448,15 @@ impl AcpMapper {
     }
 
     /// End a turn the agent started by itself once it has been quiet, with no
-    /// tool running and no question open.
+    /// tool running and no question open, and hear the agent again after a
+    /// client stopped one.
     fn end_quiet(&self, dispatcher: &Dispatcher, session: &SessionId, child: Option<&str>) {
         let limit = self.quiet_after;
         let outcome = self.with(session, |live| {
             let unreported = live.unreported(child);
+            let lost = child
+                .and_then(|id| live.children.get(id))
+                .is_some_and(Child::is_lost);
             let lane = live.lane(child)?;
             lane.watched = false;
             if !unreported {
@@ -1371,15 +1466,105 @@ impl AcpMapper {
             if quiet < limit {
                 return Some(Err(limit.saturating_sub(quiet)));
             }
-            if lane.mapper().split_waits() || !lane.parked.is_empty() {
+            if lane.asks() || (lane.mapper().split_waits() && !lost && quiet < self.stuck_after) {
                 return Some(Err(limit));
             }
-            Some(Ok(lane.mapper().close_active("end_turn", now_ms(), None)))
+            lane.mapper().unsilence();
+            Some(Ok(if lost && lane.mapper().active_turn_id().is_some() {
+                close_lost(lane.mapper())
+            } else {
+                lane.mapper().close_active("end_turn", now_ms(), None)
+            }))
         });
         match outcome {
-            Some(Ok(actions)) => self.publish_in(dispatcher, session, child, actions),
+            Some(Ok(actions)) => {
+                self.publish_in(dispatcher, session, child, actions);
+            }
             Some(Err(left)) => self.watch_quiet(session, child, left),
             None => {}
+        }
+    }
+
+    /// The agent asked for something: show it in the chat it is about.
+    async fn agent_request<P: ProviderRuntime>(
+        &self,
+        context: &MapContext<'_, P>,
+        request_id: Value,
+        method: String,
+        params: Value,
+    ) {
+        let (dispatcher, session) = (context.dispatcher, context.session);
+        let child = self.with(session, |live| live.child_of(&params));
+        let child = child.as_deref();
+        let hold = self.with(session, |live| {
+            child.is_some()
+                && live.held_requests.len() < MAX_HELD_REQUESTS
+                && live.lane(child).is_some_and(|lane| lane.history.is_some())
+        });
+        if hold {
+            self.with(session, |live| {
+                live.held_requests.push(HeldRequest {
+                    request_id,
+                    method,
+                    params,
+                });
+            });
+            return;
+        }
+        let asks = matches!(
+            method.as_str(),
+            "session/request_permission" | "elicitation/create"
+        );
+        let cancelled = asks
+            && self.with(session, |live| match child {
+                None => live.cancelled.is_some(),
+                Some(id) => live
+                    .children
+                    .get_mut(id)
+                    .is_some_and(|child| child.lane.mapper().is_silenced()),
+            });
+        let form = method != "elicitation/create" || text(&params, "mode") == Some("form");
+        if asks && form && !cancelled {
+            self.open_for_request(dispatcher, session, child);
+        }
+        let shown = match method.as_str() {
+            "session/request_permission" => {
+                self.permission(dispatcher, session, child, &request_id, &params)
+            }
+            "elicitation/create" => {
+                self.elicitation(dispatcher, session, child, &request_id, &params)
+            }
+            _ => false,
+        };
+        let late = !shown && cancelled;
+        if late {
+            // Sent before the agent saw the cancel, after the runtime
+            // settled what was open: ACP has the client answer it as
+            // cancelled, or the cancelled prompt never ends.
+            let answer = crate::provider::cancelled_answer(&method);
+            let settled = crate::provider::settled_params(&request_id, &method, &answer);
+            match context.provider.respond(session, request_id, answer).await {
+                Ok(()) => pass_through(
+                    dispatcher,
+                    session,
+                    json!({"method": REQUEST_SETTLED_METHOD, "params": settled}),
+                ),
+                // NotFound: the runtime settled it already. Anything else
+                // leaves the cancelled prompt waiting on the agent.
+                Err(error) => tracing::warn!(
+                    surface = "agent_host",
+                    session = %session,
+                    method = %method,
+                    kind = error.kind(),
+                    "could not answer a request that reached a cancelled turn"
+                ),
+            }
+        } else if !shown {
+            pass_through(
+                dispatcher,
+                session,
+                json!({"method": method, "params": params, "requestId": request_id}),
+            );
         }
     }
 
@@ -1392,17 +1577,18 @@ impl AcpMapper {
         params: &Value,
     ) -> bool {
         let tool_call = field(params, "toolCall");
+        let call_id = text(tool_call, "toolCallId").unwrap_or_default();
         let options: Vec<Value> = field(params, "options")
             .as_array()
             .cloned()
             .unwrap_or_default();
         let actions = self.with(session, |live| {
             let lane = live.lane(child)?;
-            let tool_call_id = text(tool_call, "toolCallId")?.to_owned();
+            text(tool_call, "toolCallId")?;
             let turn_id = lane.mapper().active_turn_id()?.to_owned();
             let shown = prompt::confirmation_options(&options);
             lane.parked.insert(
-                tool_call_id,
+                call_id.to_owned(),
                 Parked {
                     turn_id,
                     request_id: request_id.clone(),
@@ -1414,8 +1600,14 @@ impl AcpMapper {
         let Some(actions) = actions else {
             return false;
         };
-        self.publish_in(dispatcher, session, child, actions);
-        true
+        let shown = self.publish_in(dispatcher, session, child, actions);
+        if !shown {
+            // Nobody can answer what no chat shows.
+            self.with(session, |live| {
+                live.lane(child).map(|lane| lane.parked.remove(call_id))
+            });
+        }
+        shown
     }
 
     fn elicitation(
@@ -1458,18 +1650,27 @@ impl AcpMapper {
         let Some(request) = request else {
             return false;
         };
-        self.publish_in(
+        let shown = self.publish_in(
             dispatcher,
             session,
             child,
             vec![json!({"type": "chat/inputRequested", "request": request})],
         );
-        true
+        if !shown {
+            let flushed = self.with(session, |live| {
+                let lane = live.lane(child)?;
+                lane.forms.remove(&id)?;
+                Some(lane.mapper().note_form(false))
+            });
+            self.publish_in(dispatcher, session, child, flushed.unwrap_or_default());
+        }
+        shown
     }
 
     /// The runtime answered a request itself, so no client can any more.
     fn request_settled(&self, dispatcher: &Dispatcher, session: &SessionId, id: &Value) {
         let flushed = self.with(session, |live| {
+            live.held_requests.retain(|held| held.request_id != *id);
             let children = live
                 .children
                 .iter_mut()
@@ -1509,6 +1710,7 @@ impl AcpMapper {
         let mut flushed = Vec::new();
         let decided = self.with(context.session, |live| {
             let lane = live.lane(child)?;
+            lane.heard = Some(Instant::now());
             let (key, form) = lane
                 .forms
                 .iter_mut()
@@ -1558,12 +1760,14 @@ impl AcpMapper {
                     );
                 }
             }
-            Some(Err(request)) => self.publish_in(
-                context.dispatcher,
-                context.session,
-                child,
-                vec![json!({"type": "chat/inputRequested", "request": request})],
-            ),
+            Some(Err(request)) => {
+                self.publish_in(
+                    context.dispatcher,
+                    context.session,
+                    child,
+                    vec![json!({"type": "chat/inputRequested", "request": request})],
+                );
+            }
             None => {}
         }
     }
@@ -1588,6 +1792,7 @@ impl AcpMapper {
             {
                 return None;
             }
+            lane.heard = Some(Instant::now());
             let flushed = lane.mapper().note_confirmed(tool_call_id);
             lane.parked
                 .remove(tool_call_id)
@@ -1666,21 +1871,26 @@ fn prompt_usage(
     chat: Option<&str>,
     turn_id: &str,
     usage: &Value,
+    counted: bool,
 ) -> Value {
-    let mut meta = chat
+    let shown = chat
         .and_then(|chat| dispatcher.chat_state(chat))
         .and_then(|state| state.active_turn)
         .filter(|turn| turn.id == turn_id)
-        .and_then(|turn| turn.usage)
-        .and_then(|usage| usage.meta)
+        .and_then(|turn| turn.usage);
+    let mut meta = shown
+        .as_ref()
+        .and_then(|usage| usage.meta.clone())
         .unwrap_or_default();
     meta.insert("acp".to_owned(), usage.clone());
+    if counted {
+        // The model calls' own counts stand.
+        let mut info = serde_json::to_value(shown).unwrap_or_default();
+        info["_meta"] = json!(meta);
+        return info;
+    }
     let mut info = json!({"_meta": meta});
-    for (from, to) in [
-        ("inputTokens", "inputTokens"),
-        ("outputTokens", "outputTokens"),
-        ("cachedReadTokens", "cacheReadTokens"),
-    ] {
+    for (from, to) in turns::TOKEN_COUNTS {
         if let Some(count) = usage.get(from).filter(|count| count.is_number()) {
             info[to] = count.clone();
         }
@@ -1787,26 +1997,36 @@ pub(crate) fn pass_through(dispatcher: &Dispatcher, session: &SessionId, acp: Va
     }
 }
 
-/// Replace the prompts the agent suggests, under their own `_meta` key so the
-/// next passthrough leaves them there.
+/// Replace the prompts the agent suggests.
 pub(crate) fn suggest(dispatcher: &Dispatcher, session: &SessionId, suggestions: Vec<Value>) {
+    let suggestions = (!suggestions.is_empty()).then_some(Value::Array(suggestions));
+    set_meta(dispatcher, session, offers::SUGGESTIONS_KEY, suggestions);
+}
+
+/// Set or remove a session `_meta` key of the host's own, which the next
+/// passthrough leaves there.
+fn set_meta(dispatcher: &Dispatcher, session: &SessionId, key: &str, value: Option<Value>) {
     let uri = dispatcher.session_uri(session);
     let shown = dispatcher
         .session_state(&uri)
         .and_then(|state| state.meta)
-        .and_then(|meta| meta.get(offers::SUGGESTIONS_KEY).cloned());
-    let suggestions = (!suggestions.is_empty()).then_some(Value::Array(suggestions));
-    if shown == suggestions {
+        .and_then(|meta| meta.get(key).cloned());
+    if shown == value {
         return;
     }
     let changed = dispatcher.update_meta(&uri, |meta| {
-        match suggestions {
-            Some(list) => meta.insert(offers::SUGGESTIONS_KEY.to_owned(), list),
-            None => meta.remove(offers::SUGGESTIONS_KEY),
+        match value {
+            Some(value) => meta.insert(key.to_owned(), value),
+            None => meta.remove(key),
         };
     });
     if let Err(error) = changed {
-        tracing::debug!(surface = "agent_host", error, "prompt suggestions skipped");
+        tracing::debug!(
+            surface = "agent_host",
+            error,
+            key,
+            "session metadata skipped"
+        );
     }
 }
 
@@ -1855,7 +2075,7 @@ where
                         // Its prompt was never sent.
                         live.deferred = None;
                         live.refused.clear();
-                        return Vec::new();
+                        return live.mapper().end_local(&cancelled.turn_id, now_ms());
                     }
                     if live.mapper().active_turn_id() != Some(cancelled.turn_id.as_str()) {
                         return Vec::new();
@@ -1864,9 +2084,11 @@ where
                     // first, whose answer carries that turn's id.
                     // A turn the agent started by itself has no prompt to settle.
                     live.cancelled = live.mapper().active_prompt_id().map(str::to_owned);
+                    live.root.heard = Some(Instant::now());
                     live.mapper().end_local(&cancelled.turn_id, now_ms())
                 });
                 self.publish(context.dispatcher, context.session, actions);
+                self.watch_quiet(context.session, None, self.quiet_after);
                 if let Err(error) = context
                     .provider
                     .notify(context.session, "session/cancel", json!({}))
@@ -1999,11 +2221,31 @@ where
             ProviderEvent::Notification { method, params, .. } => match method.as_str() {
                 HISTORY_STARTED_METHOD => self.with(session, |live| {
                     live.root.history = Some(History::new(ChatMapper::new(true)));
+                    live.replaced_cursors = std::mem::take(&mut live.cursors);
                 }),
                 QUIET_METHOD => self.end_quiet(dispatcher, session, text(&params, "child")),
                 HISTORY_LOADED_METHOD => {
                     let failed = params.get("failed").and_then(Value::as_bool) == Some(true);
                     self.finish_history(dispatcher, session, failed);
+                    let held = self.with(session, |live| std::mem::take(&mut live.held_requests));
+                    for HeldRequest {
+                        request_id,
+                        method,
+                        params,
+                    } in held
+                    {
+                        if failed {
+                            // The adapter session it belongs to never opened.
+                            pass_through(
+                                dispatcher,
+                                session,
+                                json!({"method": method, "params": params, "requestId": request_id}),
+                            );
+                        } else {
+                            self.agent_request(&context, request_id, method, params)
+                                .await;
+                        }
+                    }
                 }
                 PROMPT_RESULT_METHOD => {
                     self.prompt_result(context.provider, dispatcher, session, &params)
@@ -2032,63 +2274,8 @@ where
                 params,
                 ..
             } => {
-                let child = self.with(session, |live| live.child_of(&params));
-                let child = child.as_deref();
-                let asks = matches!(
-                    method.as_str(),
-                    "session/request_permission" | "elicitation/create"
-                );
-                let cancelled = asks
-                    && self.with(session, |live| match child {
-                        None => live.cancelled.is_some(),
-                        Some(id) => live
-                            .children
-                            .get_mut(id)
-                            .is_some_and(|child| child.lane.mapper().is_silenced()),
-                    });
-                let form = method != "elicitation/create" || text(&params, "mode") == Some("form");
-                if asks && form && !cancelled {
-                    self.open_for_request(dispatcher, session, child);
-                }
-                let shown = match method.as_str() {
-                    "session/request_permission" => {
-                        self.permission(dispatcher, session, child, &request_id, &params)
-                    }
-                    "elicitation/create" => {
-                        self.elicitation(dispatcher, session, child, &request_id, &params)
-                    }
-                    _ => false,
-                };
-                let late = !shown && cancelled;
-                if late {
-                    // Sent before the agent saw the cancel, after the runtime
-                    // settled what was open: ACP has the client answer it as
-                    // cancelled, or the cancelled prompt never ends.
-                    let answer = crate::provider::cancelled_answer(&method);
-                    let settled = crate::provider::settled_params(&request_id, &method, &answer);
-                    match context.provider.respond(session, request_id, answer).await {
-                        Ok(()) => pass_through(
-                            dispatcher,
-                            session,
-                            json!({"method": REQUEST_SETTLED_METHOD, "params": settled}),
-                        ),
-                        // NotFound: the runtime settled it already. Anything else
-                        // leaves the cancelled prompt waiting on the agent.
-                        Err(error) => tracing::warn!(
-                            surface = "agent_host",
-                            session = %session,
-                            method = %method,
-                            kind = error.kind(),
-                            "could not answer a request that reached a cancelled turn"
-                        ),
-                    }
-                } else if !shown {
-                    pass_through(
-                        dispatcher,
-                        session,
-                        json!({"method": method, "params": params, "requestId": request_id}),
-                    );
-                }
+                self.agent_request(&context, request_id, method, params)
+                    .await;
             }
             ProviderEvent::Exited { reason, .. } => {
                 // The host ends the running turn; a resumed adapter starts over.

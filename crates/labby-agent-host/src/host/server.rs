@@ -1001,12 +1001,12 @@ async fn keep_extras<S, P, A, M>(
         tracing::warn!(
             surface = "agent_host",
             kind = error.kind(),
-            "could not keep a session's MCP servers, instructions and settings"
+            "could not keep a session's MCP servers, instructions, settings and archive state"
         );
         crate::map::pass_through(
             &inner.dispatcher,
             session,
-            json!({"method": "createSession", "error": "this session's MCP servers, instructions and settings could not be saved, so a Labby restart loses them"}),
+            json!({"method": "createSession", "error": "this session's MCP servers, instructions, settings and archive state could not be saved, so a Labby restart loses them"}),
         );
     }
 }
@@ -1196,7 +1196,18 @@ async fn run_session<S, P, A, M>(
                 if !inner.dispatcher.lock().begin_detach(&uri) {
                     continue;
                 }
-                if let Err(error) = inner.provider.close(&session).await {
+                let archived = inner
+                    .dispatcher
+                    .lock()
+                    .sessions
+                    .get(&uri)
+                    .is_some_and(|entry| entry.extras.archived);
+                let closed = if archived {
+                    inner.provider.close_archived(&session).await
+                } else {
+                    inner.provider.close(&session).await.map(|()| false)
+                };
+                if let Err(error) = &closed {
                     tracing::debug!(
                         surface = "agent_host",
                         kind = error.kind(),
@@ -1205,16 +1216,12 @@ async fn run_session<S, P, A, M>(
                 }
                 inner.mapper.session_detached(&session);
                 inner.revoke_mcp(&session);
-                let archived = {
-                    let mut core = inner.dispatcher.lock();
-                    core.stopped();
-                    core.sessions
-                        .get(&uri)
-                        .is_some_and(|entry| entry.extras.archived)
-                };
-                if archived {
-                    sync_archive(&inner, &uri).await;
+                let mut core = inner.dispatcher.lock();
+                core.stopped();
+                if closed.unwrap_or(false) {
+                    core.agent_archived(&uri, true);
                 }
+                core.settle_archive(&uri);
             }
             Job::Archive => sync_archive(&inner, &uri).await,
             Job::Action { channel, action } => {
@@ -1233,8 +1240,7 @@ async fn run_session<S, P, A, M>(
 }
 
 /// Archive or unarchive a stopped session with its agent, as its clients did
-/// here. ACP's archive ends a session's work, so one that still runs keeps
-/// going and is archived once the reaper has stopped it.
+/// here. One whose agent knows already, or that runs again, is left alone.
 async fn sync_archive<S, P, A, M>(inner: &Arc<Inner<S, P, A, M>>, uri: &str)
 where
     S: SessionStore + 'static,
@@ -1245,7 +1251,11 @@ where
     let (record, archived) = {
         let core = inner.dispatcher.lock();
         match core.sessions.get(uri) {
-            Some(entry) if !entry.attached => (entry.record.clone(), entry.extras.archived),
+            Some(entry)
+                if !entry.attached && entry.extras.archived != entry.extras.agent_archived =>
+            {
+                (entry.record.clone(), entry.extras.archived)
+            }
             _ => return,
         }
     };
@@ -1265,6 +1275,10 @@ where
             .await
     }
     .await;
+    if result.is_ok() {
+        // Also from an agent that keeps no archive: there is no more to tell.
+        inner.dispatcher.lock().agent_archived(uri, archived);
+    }
     if let Err(error) = result {
         tracing::warn!(
             surface = "agent_host",
@@ -1355,6 +1369,8 @@ where
             false
         }
         Err(message) => {
+            // The start may have taken it out of the agent's archive.
+            inner.dispatcher.lock().settle_archive(uri);
             let turn_id = match action {
                 StateAction::ChatTurnStarted(start) => Some(&start.turn_id),
                 StateAction::ChatTurnResume(resume) => Some(&resume.turn_id),
@@ -1541,6 +1557,13 @@ where
             entry.extras.clone(),
         )
     };
+    let mut extras = extras;
+    if resume.is_some() && std::mem::take(&mut extras.agent_archived) {
+        // Starting a session takes it out of the agent's archive. Kept now,
+        // so a Labby that stops halfway archives it again.
+        inner.dispatcher.lock().agent_archived(uri, false);
+        keep_extras(inner, &id, &extras).await;
+    }
     let kept = (!extras.is_empty()).then(|| extras.clone());
     let outcome = launch(
         inner,
