@@ -103,7 +103,8 @@ struct OwnerRefs(Arc<str>);
 
 impl OwnerRefs {
     /// One owner's code as `viewer` sees it. It is the same on all of that
-    /// owner's files, and differs between viewers so they cannot match people up.
+    /// owner's files, and differs between viewers so codes cannot be compared
+    /// directly between them.
     fn owner_ref(&self, viewer: &str, owner: &str) -> String {
         let mut mac = Hmac::<Sha256>::new_from_slice(self.0.as_bytes())
             .expect("HMAC accepts keys of any length");
@@ -1367,6 +1368,7 @@ mod tests {
         assert!(!code.contains("principal"));
         let other_stash = OwnerRefs("01J00000000000000000000001".into());
         assert_ne!(code, other_stash.owner_ref("viewer", "principal-owner"));
+        assert_ne!(code, refs.owner_ref("viewer", "principal-other"));
         assert_ne!(refs.owner_ref("ab", "c"), refs.owner_ref("a", "bc"));
     }
 

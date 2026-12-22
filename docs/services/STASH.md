@@ -79,9 +79,12 @@ URI therefore works for owner and grantee. It stays bound to that one object
 until deletion; rename and move preserve it, and a later upload never reuses or retargets it.
 Owner and shared files with equal display names remain unambiguous.
 
-Every returned file also carries `owner_ref`, so a caller can tell which files
-belong to the same owner without learning who that is. It is an HMAC of the
-caller's scope and the file's owner, keyed by the Stash's private `snapshot-id`:
+List, search, metadata, save, rename, move, and `stash.read_text` (in `file`)
+return `owner_ref` with each file, so a caller can tell which files belong to
+the same owner without learning who that is. An upload answer and MCP
+`resources/list` do not carry it; read it with `stash.metadata`. It is an HMAC of
+the caller's scope and the file's owner, keyed by the Stash's private
+`snapshot-id`:
 
 - one owner's files always have the same `owner_ref` for one caller, across
   restarts and matching restores, and two owners' files never share one;
@@ -89,6 +92,9 @@ caller's scope and the file's owner, keyed by the Stash's private `snapshot-id`:
 - the same owner has a different code for each caller, and for the caller's
   Personal and Team views, so compare codes only within one scope;
 - it is not a principal ID, and no action accepts it.
+
+Treat `snapshot-id` and its copy inside `metadata.sqlite3` as secrets. Anyone who
+has the value can check a guessed principal ID against an `owner_ref`.
 
 Anyone can share a file into any folder name, so a client that groups shared
 files by folder or filename must group them by `owner_ref` too.
