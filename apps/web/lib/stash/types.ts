@@ -8,6 +8,7 @@ export interface StashFile {
   created_at: number
   updated_at: number
   owned: boolean
+  owner_ref?: string
 }
 
 export interface StashPage {
