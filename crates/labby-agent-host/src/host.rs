@@ -32,7 +32,8 @@ use ahp_types::commands::CompletionItem;
 pub use owners::Limits;
 pub use server::{Connection, Connector, Dispatcher, Host, agent_info, default_agents};
 
-pub(crate) use dispatchable::file_uri;
+pub(crate) use dispatchable::{file_uri, new_chat_uri};
+pub(crate) use state::WorkerChat;
 
 use crate::{AccountId, ProviderEvent, SessionId};
 

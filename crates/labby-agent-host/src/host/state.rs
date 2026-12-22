@@ -17,8 +17,8 @@ use ahp::reducers::{
 use ahp_types::actions::StateAction;
 use ahp_types::errors::{ahp_error_codes as ahp_codes, json_rpc_error_codes as rpc_codes};
 use ahp_types::state::{
-    AgentInfo, ChatState, ResponsePart, RootState, SessionLifecycle, SessionState, SessionSummary,
-    ToolCallState,
+    AgentInfo, ChatInteractivity, ChatState, ResponsePart, RootState, SessionLifecycle,
+    SessionState, SessionSummary, ToolCallState,
 };
 use serde_json::{Map, Value, json};
 use tokio::sync::mpsc;
@@ -99,6 +99,19 @@ struct ChatEntry {
     session: String,
     state: ChatState,
     subs: HashSet<ConnId>,
+    /// For a subagent's chat, whether the agent lets a client stop its turn.
+    cancellable: bool,
+}
+
+/// What a subagent's chat shows beside its turns.
+#[derive(Debug)]
+pub(crate) struct WorkerChat {
+    pub(crate) title: String,
+    /// The AHP origin naming the tool call that started it.
+    pub(crate) origin: Option<Value>,
+    /// Its own working directories as URIs, `None` for its session's.
+    pub(crate) working_directories: Option<Vec<String>>,
+    pub(crate) cancellable: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -656,6 +669,7 @@ impl Core {
                 session: uri.to_owned(),
                 state: chat,
                 subs: HashSet::new(),
+                cancellable: false,
             },
         );
         self.sessions.insert(
@@ -946,6 +960,7 @@ impl Core {
                 session: session_uri.to_owned(),
                 state: chat,
                 subs: HashSet::new(),
+                cancellable: false,
             },
         );
         self.commit_internal(
@@ -1102,6 +1117,7 @@ impl Core {
                 root: &self.root,
                 session,
                 chat,
+                cancellable: self.chats.get(channel).is_some_and(|c| c.cancellable),
             };
             dispatchable::validate(kind, &env, &parsed)
         };
@@ -1678,6 +1694,53 @@ impl Core {
         )
     }
 
+    /// Bring a subagent's chat up to date, adding it to the session first when
+    /// `add` is set. One a client disposed since stays gone.
+    pub(super) fn set_worker_chat(
+        &mut self,
+        session: &str,
+        uri: &str,
+        worker: WorkerChat,
+        add: bool,
+    ) {
+        if !self.sessions.contains_key(session) {
+            return;
+        }
+        let added = add && !self.chats.contains_key(uri);
+        if added {
+            let entry = ChatEntry {
+                inc: self.next_inc(),
+                session: session.to_owned(),
+                state: empty_chat(uri, &now()),
+                subs: HashSet::new(),
+                cancellable: false,
+            };
+            self.chats.insert(uri.to_owned(), entry);
+        }
+        let Some(entry) = self.chats.get_mut(uri) else {
+            return;
+        };
+        entry.cancellable = worker.cancellable;
+        // AHP has no chat action for these: subscribers of the session see
+        // them in its catalog, and the chat's own in their next snapshot.
+        let chat = &mut entry.state;
+        chat.title = worker.title;
+        chat.interactivity = Some(ChatInteractivity::ReadOnly);
+        chat.working_directories = worker.working_directories;
+        chat.origin = worker
+            .origin
+            .and_then(|origin| serde_json::from_value(origin).ok());
+        if added {
+            let summary = chat_summary(chat);
+            self.commit_internal(
+                session,
+                action(json!({"type": "session/chatAdded", "summary": summary})),
+            );
+        } else {
+            self.sync_chat(uri);
+        }
+    }
+
     /// Apply actions to a chat with no turn running, all or none.
     pub(super) fn dispatch_if_idle(&mut self, chat: &str, actions: Vec<StateAction>) -> bool {
         let idle = self.chats.get(chat).is_some_and(|entry| {
@@ -1751,6 +1814,25 @@ impl Core {
             .map(|c| c.resource.clone())
             .collect();
         for chat_uri in chats {
+            let Some(chat) = self.chats.get_mut(&chat_uri) else {
+                continue;
+            };
+            chat.cancellable = false;
+            // No agent is left to resume a subagent's turn with.
+            let resumable = chat.state.interactivity != Some(ChatInteractivity::ReadOnly);
+            let work: Vec<String> = chat
+                .state
+                .background_work
+                .iter()
+                .flatten()
+                .filter_map(|work| Some(to_value(work)["id"].as_str()?.to_owned()))
+                .collect();
+            for id in work {
+                self.commit_internal(
+                    &chat_uri,
+                    action(json!({"type": "chat/backgroundWorkRemoved", "id": id})),
+                );
+            }
             let Some(turn) = self
                 .chats
                 .get(&chat_uri)
@@ -1765,7 +1847,7 @@ impl Core {
                 "part": {
                     "kind": "error",
                     "error": {"errorType": "providerExited", "message": reason},
-                    "resumable": true,
+                    "resumable": resumable,
                 },
             }));
             self.commit_internal(&chat_uri, next);
@@ -1784,9 +1866,11 @@ impl Core {
             && s.subs.is_empty()
             && s.last_activity.elapsed() >= timeout
             && s.state.chats.iter().all(|c| {
-                self.chats
-                    .get(&c.resource)
-                    .is_none_or(|chat| chat.state.active_turn.is_none() && chat.subs.is_empty())
+                self.chats.get(&c.resource).is_none_or(|chat| {
+                    chat.state.active_turn.is_none()
+                        && chat.subs.is_empty()
+                        && chat.state.background_work.iter().flatten().next().is_none()
+                })
             })
     }
 

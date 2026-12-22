@@ -8,7 +8,9 @@ use ahp_types::state::{ChatState, ResponsePart, ToolCallState, TurnState};
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
 
-use super::{AcpMapper, CONFIG_RESULT_METHOD, PROMPT_RESULT_METHOD, STEER_RESULT_METHOD};
+use super::{
+    AcpMapper, CONFIG_RESULT_METHOD, PROMPT_RESULT_METHOD, QUIET_METHOD, STEER_RESULT_METHOD,
+};
 use crate::host::{Connection, Host, Limits, MapContext, Mapper};
 use crate::provider::{HISTORY_LOADED_METHOD, HISTORY_STARTED_METHOD};
 use crate::{
@@ -2893,4 +2895,462 @@ async fn a_restarted_agent_starts_with_no_suggestions() {
     f.start_turn("t1").await;
     f.eventually(|f| f.adapter.calls("start").len() == 1).await;
     assert!(!shown(&f));
+}
+
+/// Announce subagent `id` of the session, or change what is said of it.
+async fn announce(f: &Fixture, id: &str, fields: Value) {
+    let mut update = json!({"sessionUpdate": "subagent_update", "sessionId": id});
+    update
+        .as_object_mut()
+        .unwrap()
+        .extend(fields.as_object().unwrap().clone());
+    f.update(update).await;
+}
+
+/// Feed an update of subagent `id` itself.
+async fn from_child(f: &Fixture, id: &str, update: Value) {
+    f.notify("session/update", json!({"sessionId": id, "update": update}))
+        .await;
+}
+
+/// The chats of the session but its first.
+fn workers(f: &Fixture) -> Vec<ChatState> {
+    let dispatcher = f.host.dispatcher();
+    let session = dispatcher.session_state("ahp-session:/s1").unwrap();
+    session
+        .chats
+        .iter()
+        .filter(|chat| chat.resource != f.chat)
+        .map(|chat| dispatcher.chat_state(&chat.resource).unwrap())
+        .collect()
+}
+
+fn worker(f: &Fixture) -> ChatState {
+    let mut found = workers(f);
+    assert_eq!(found.len(), 1);
+    found.remove(0)
+}
+
+fn background(f: &Fixture) -> Vec<Value> {
+    f.chat_state()
+        .background_work
+        .iter()
+        .flatten()
+        .map(|work| serde_json::to_value(work).unwrap())
+        .collect()
+}
+
+fn says(text: &str) -> Value {
+    json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": text}})
+}
+
+fn told(id: &str, text: &str) -> Value {
+    json!({
+        "sessionUpdate": "session_message",
+        "messageId": id,
+        "senderSessionId": "acp-s1",
+        "recipientSessionId": "sub-1",
+        "content": [{"type": "text", "text": text}],
+    })
+}
+
+fn markdown(parts: &[ResponsePart]) -> String {
+    parts
+        .iter()
+        .filter_map(|part| match part {
+            ResponsePart::Markdown(part) => Some(part.content.as_str()),
+            _ => None,
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn a_subagent_works_in_a_read_only_chat_of_its_own() {
+    let mut f = Fixture::new().await;
+    f.adapter.hold_prompts();
+    f.start_turn("t1").await;
+    f.update(json!({
+        "sessionUpdate": "tool_call", "toolCallId": "call-1", "title": "Task",
+        "status": "in_progress", "rawInput": {},
+    }))
+    .await;
+    announce(
+        &f,
+        "sub-1",
+        json!({"title": "Investigator", "description": "Looks"}),
+    )
+    .await;
+    f.update(json!({
+        "sessionUpdate": "tool_call_update", "toolCallId": "call-1",
+        "content": [{"type": "session", "sessionId": "sub-1"}],
+    }))
+    .await;
+    from_child(&f, "sub-1", told("m1", "Find the bug.")).await;
+    announce(&f, "sub-1", json!({"state": {"state": "running"}})).await;
+
+    let chat = worker(&f);
+    let shown = serde_json::to_value(&chat).unwrap();
+    assert_eq!(shown["title"], "Investigator");
+    assert_eq!(shown["interactivity"], "read-only");
+    assert_eq!(
+        shown["origin"],
+        json!({"kind": "tool", "chat": f.chat, "toolCallId": "call-1"})
+    );
+    let turn = chat.active_turn.unwrap();
+    assert_eq!(turn.message.text, "Find the bug.");
+    assert_eq!(
+        serde_json::to_value(&turn.message).unwrap()["origin"]["kind"],
+        "agent"
+    );
+
+    // The same tool call id in both is two calls, and the text stays apart.
+    from_child(&f, "sub-1", says("On it")).await;
+    from_child(
+        &f,
+        "sub-1",
+        json!({"sessionUpdate": "tool_call", "toolCallId": "call-1", "title": "grep", "status": "completed"}),
+    )
+    .await;
+    from_child(
+        &f,
+        "sub-1",
+        json!({"sessionUpdate": "session_info_update", "title": "Not the session"}),
+    )
+    .await;
+    announce(
+        &f,
+        "sub-1",
+        json!({"state": {"state": "idle", "stopReason": "end_turn"}}),
+    )
+    .await;
+    let chat = worker(&f);
+    assert!(chat.active_turn.is_none());
+    assert_eq!(chat.turns.len(), 1);
+    assert_eq!(chat.turns[0].state, TurnState::Complete);
+    assert_eq!(markdown(&chat.turns[0].response_parts), "On it");
+
+    let session = f
+        .host
+        .dispatcher()
+        .session_state("ahp-session:/s1")
+        .unwrap();
+    assert_ne!(session.title, "Not the session");
+    let own = f.chat_state().active_turn.unwrap();
+    let own = serde_json::to_value(&own.response_parts).unwrap();
+    assert_eq!(own.as_array().unwrap().len(), 1);
+    assert_eq!(
+        own[0]["toolCall"]["content"],
+        json!([{"type": "subagent", "resource": chat.resource, "title": "Investigator", "description": "Looks"}])
+    );
+    assert!(background(&f).is_empty(), "it stopped inside the turn");
+}
+
+#[tokio::test]
+async fn a_message_to_a_subagent_shows_whole_and_one_from_it_opens_no_turn() {
+    let f = Fixture::new().await;
+    announce(&f, "sub-1", json!({})).await;
+    let chunk = |id: &str, text: &str| json!({"sessionUpdate": "session_message_chunk", "messageId": id, "content": {"type": "text", "text": text}});
+    let mut head = told("m1", "");
+    head.as_object_mut().unwrap().remove("content");
+    from_child(&f, "sub-1", head).await;
+    from_child(&f, "sub-1", chunk("m1", "Look ")).await;
+    from_child(&f, "sub-1", chunk("m1", "here")).await;
+    from_child(&f, "sub-1", says("ok")).await;
+    from_child(
+        &f,
+        "sub-1",
+        json!({"sessionUpdate": "session_message", "messageId": "m2", "senderSessionId": "sub-1",
+            "recipientSessionId": "acp-s1", "content": [{"type": "text", "text": "Done"}]}),
+    )
+    .await;
+    from_child(&f, "sub-1", chunk("m2", " and dusted")).await;
+    let chat = worker(&f);
+    assert_eq!(chat.title, "Subagent");
+    assert_eq!(chat.turns.len(), 0);
+    assert_eq!(chat.active_turn.unwrap().message.text, "Look here");
+    // The next message ends that exchange and starts another.
+    from_child(&f, "sub-1", told("m3", "Now this")).await;
+    announce(&f, "sub-1", json!({"state": {"state": "running"}})).await;
+    let chat = worker(&f);
+    assert_eq!(chat.turns.len(), 1);
+    assert_eq!(chat.active_turn.unwrap().message.text, "Now this");
+}
+
+#[tokio::test]
+async fn a_subagent_that_outlives_the_turn_is_background_work() {
+    let mut f = Fixture::new().await;
+    f.adapter.hold_prompts();
+    f.start_turn("t1").await;
+    announce(
+        &f,
+        "sub-1",
+        json!({"title": "Slow", "state": {"state": "running"}}),
+    )
+    .await;
+    assert_eq!(background(&f).len(), 0);
+    f.adapter.release_prompt();
+    f.feed_answer(PROMPT_RESULT_METHOD).await;
+    let work = background(&f);
+    assert_eq!(work.len(), 1);
+    assert_eq!(work[0]["kind"], "subagent");
+    assert_eq!(work[0]["label"], "Slow");
+    assert_eq!(work[0]["chat"], json!(worker(&f).resource));
+
+    announce(
+        &f,
+        "sub-1",
+        json!({"state": {"state": "idle", "stopReason": "error", "error": {"code": -32000, "message": "Out of quota"}}}),
+    )
+    .await;
+    assert_eq!(background(&f).len(), 0);
+    // A failure with no output still shows.
+    let chat = worker(&f);
+    assert_eq!(chat.turns.len(), 1);
+    assert_eq!(chat.turns[0].state, TurnState::Error);
+    let turn = serde_json::to_value(&chat.turns[0]).unwrap();
+    assert!(turn.to_string().contains("Out of quota"), "{turn}");
+}
+
+#[tokio::test]
+async fn a_subagents_questions_are_asked_and_answered_in_its_chat() {
+    let mut f = Fixture::new().await;
+    announce(&f, "sub-1", json!({"state": {"state": "running"}})).await;
+    f.ask(
+        7,
+        "session/request_permission",
+        json!({"sessionId": "sub-1", "toolCall": {"toolCallId": "c", "title": "Run"},
+            "options": [{"optionId": "yes", "name": "Allow", "kind": "allow_once"}]}),
+    )
+    .await;
+    let chat = worker(&f);
+    let turn = chat.active_turn.unwrap();
+    assert!(f.chat_state().active_turn.is_none());
+    f.dispatch_on(
+        &chat.resource,
+        json!({"type": "chat/toolCallConfirmed", "turnId": turn.id, "toolCallId": "c",
+            "approved": true, "confirmed": "user-action", "selectedOptionId": "yes"}),
+    )
+    .await;
+    f.eventually(|f| f.adapter.calls("respond").len() == 1)
+        .await;
+    assert_eq!(
+        f.adapter.calls("respond")[0],
+        json!({"id": 7, "outcome": {"outcome": {"outcome": "selected", "optionId": "yes"}}})
+    );
+}
+
+#[tokio::test]
+async fn a_client_can_stop_only_a_subagent_that_allows_it_and_never_prompt_one() {
+    let mut f = Fixture::new().await;
+    announce(&f, "sub-1", json!({"state": {"state": "running"}})).await;
+    from_child(&f, "sub-1", says("busy")).await;
+    let chat = worker(&f);
+    let turn = chat.active_turn.unwrap().id;
+    let stop = json!({"type": "chat/turnCancelled", "turnId": turn, "duration": 1});
+    f.dispatch_on(&chat.resource, stop.clone()).await;
+    f.dispatch_on(
+        &chat.resource,
+        json!({"type": "chat/pendingMessageSet", "kind": "queued", "id": "q",
+            "message": {"text": "hi", "origin": {"kind": "user"}}}),
+    )
+    .await;
+    // Answered after both, so they were judged.
+    f.call("listSessions", json!({"channel": "ahp-root://"}))
+        .await;
+    let held = worker(&f);
+    assert_eq!(held.active_turn.unwrap().id, turn);
+    assert!(held.queued_messages.is_none());
+
+    announce(&f, "sub-1", json!({"capabilities": {"cancel": {}}})).await;
+    f.dispatch_on(&chat.resource, stop).await;
+    f.eventually(|f| f.adapter.calls("session/cancel").len() == 1)
+        .await;
+    assert_eq!(
+        f.adapter.calls("session/cancel")[0],
+        json!({"sessionId": "sub-1"})
+    );
+    // What it still sends for that work is dropped, until it is told more.
+    from_child(&f, "sub-1", says("late")).await;
+    announce(
+        &f,
+        "sub-1",
+        json!({"state": {"state": "idle", "stopReason": "cancelled"}}),
+    )
+    .await;
+    let chat = worker(&f);
+    assert_eq!(chat.turns.len(), 1);
+    assert_eq!(chat.turns[0].state, TurnState::Cancelled);
+    from_child(&f, "sub-1", told("m9", "Again")).await;
+    from_child(&f, "sub-1", says("yes")).await;
+    assert_eq!(worker(&f).active_turn.unwrap().message.text, "Again");
+}
+
+#[tokio::test]
+async fn a_subagent_of_a_subagent_shows_under_the_one_that_owns_it() {
+    let f = Fixture::new().await;
+    announce(&f, "sub-1", json!({"title": "One"})).await;
+    from_child(
+        &f,
+        "sub-1",
+        json!({"sessionUpdate": "subagent_update", "sessionId": "sub-2", "title": "Two", "state": {"state": "running"}}),
+    )
+    .await;
+    // Neither a second owner nor the session as its own child changes that.
+    announce(&f, "sub-2", json!({"title": "Stolen"})).await;
+    from_child(
+        &f,
+        "sub-2",
+        json!({"sessionUpdate": "subagent_update", "sessionId": "acp-s1", "title": "Loop"}),
+    )
+    .await;
+    let found = workers(&f);
+    let titles: Vec<&str> = found.iter().map(|chat| chat.title.as_str()).collect();
+    assert_eq!(titles, ["One", "Two"]);
+    let work = serde_json::to_value(&found[0].background_work).unwrap();
+    assert_eq!(work[0]["chat"], json!(found[1].resource));
+    assert_eq!(background(&f).len(), 0);
+    f.update(says("still the session")).await;
+    assert!(f.chat_state().active_turn.is_some());
+}
+
+#[tokio::test]
+async fn a_subagent_the_agent_lost_no_longer_shows_as_working() {
+    let f = Fixture::new().await;
+    announce(&f, "sub-1", json!({"state": {"state": "running"}})).await;
+    from_child(&f, "sub-1", says("busy")).await;
+    assert_eq!(background(&f).len(), 1);
+    announce(&f, "sub-1", json!({"state": {"state": "unknown"}})).await;
+    assert_eq!(background(&f).len(), 0);
+    let chat = worker(&f);
+    assert!(chat.active_turn.is_none());
+    let turn = serde_json::to_value(&chat.turns[0]).unwrap();
+    assert!(turn.to_string().contains("lost track"), "{turn}");
+}
+
+#[tokio::test]
+async fn replayed_subagents_show_their_history_and_nothing_as_working() {
+    let mut f = Fixture::restored().await;
+    f.notify(HISTORY_STARTED_METHOD, json!({})).await;
+    announce(
+        &f,
+        "sub-1",
+        json!({"title": "Old", "capabilities": {"cancel": {}}, "state": {"state": "running"}}),
+    )
+    .await;
+    from_child(&f, "sub-1", told("m1", "First")).await;
+    from_child(&f, "sub-1", says("one")).await;
+    assert!(
+        workers(&f).is_empty(),
+        "nothing shows before the load is over"
+    );
+    f.notify(HISTORY_LOADED_METHOD, json!({})).await;
+    let chat = worker(&f);
+    assert_eq!(chat.title, "Old");
+    assert_eq!(chat.turns.len(), 1);
+    assert_eq!(chat.turns[0].message.text, "First");
+    assert!(chat.active_turn.is_none());
+    assert_eq!(background(&f).len(), 0);
+
+    // Reported again after the load, it is current.
+    announce(&f, "sub-1", json!({"state": {"state": "running"}})).await;
+    assert_eq!(background(&f).len(), 1);
+    from_child(&f, "sub-1", says("two")).await;
+    let turn = worker(&f).active_turn.unwrap().id;
+    f.dispatch_on(
+        &chat.resource,
+        json!({"type": "chat/turnCancelled", "turnId": turn, "duration": 1}),
+    )
+    .await;
+    f.call("listSessions", json!({"channel": "ahp-root://"}))
+        .await;
+    assert!(
+        worker(&f).active_turn.is_some(),
+        "the old capability is gone"
+    );
+}
+
+#[tokio::test]
+async fn a_failed_load_shows_no_subagents() {
+    let f = Fixture::restored().await;
+    f.notify(HISTORY_STARTED_METHOD, json!({})).await;
+    announce(&f, "sub-1", json!({})).await;
+    f.notify(HISTORY_LOADED_METHOD, json!({"failed": true}))
+        .await;
+    assert_eq!(workers(&f).len(), 0);
+}
+
+#[tokio::test]
+async fn an_agent_that_stops_leaves_no_subagent_working_and_reuses_its_chat() {
+    let mut f = Fixture::new().await;
+    f.pump();
+    f.adapter.answer("start", Value::Null);
+    let events = f.mapper.events.clone();
+    let send = |method: &str, params: Value| ProviderEvent::Notification {
+        session_id: SessionId::new("s1"),
+        method: method.to_owned(),
+        params,
+    };
+    let running = json!({"sessionId": "acp-s1", "update": {"sessionUpdate": "subagent_update",
+        "sessionId": "sub-1", "title": "One", "state": {"state": "running"}}});
+    events
+        .send(send("session/update", running.clone()))
+        .await
+        .unwrap();
+    events
+        .send(send(
+            "session/update",
+            json!({"sessionId": "sub-1", "update": says("busy")}),
+        ))
+        .await
+        .unwrap();
+    f.eventually(|f| background(f).len() == 1 && worker(f).active_turn.is_some())
+        .await;
+    events
+        .send(ProviderEvent::Exited {
+            session_id: SessionId::new("s1"),
+            reason: "gone".into(),
+        })
+        .await
+        .unwrap();
+    f.eventually(|f| background(f).is_empty() && worker(f).active_turn.is_none())
+        .await;
+    let before = worker(&f);
+    let turn = serde_json::to_value(&before.turns[0]).unwrap();
+    assert!(!turn.to_string().contains("\"resumable\":true"), "{turn}");
+    events.send(send("session/update", running)).await.unwrap();
+    f.eventually(|f| background(f).len() == 1).await;
+    assert_eq!(worker(&f).resource, before.resource);
+    assert_eq!(worker(&f).turns.len(), 1);
+}
+
+#[tokio::test]
+async fn work_the_agent_starts_after_its_answer_ends_once_quiet() {
+    let mut f = Fixture::new().await;
+    f.mapper.quiet_after = Duration::from_millis(50);
+    f.update(json!({"sessionUpdate": "tool_call", "toolCallId": "c", "title": "Run", "status": "in_progress"}))
+        .await;
+    assert!(f.chat_state().active_turn.is_some());
+    f.feed_answer(QUIET_METHOD).await;
+    assert!(f.chat_state().active_turn.is_some(), "a tool still runs");
+    f.update(
+        json!({"sessionUpdate": "tool_call_update", "toolCallId": "c", "status": "completed"}),
+    )
+    .await;
+    // The first check can come too soon after the tool's end.
+    for _ in 0..3 {
+        if f.chat_state().active_turn.is_some() {
+            f.feed_answer(QUIET_METHOD).await;
+        }
+    }
+    assert!(f.chat_state().active_turn.is_none());
+    assert_eq!(f.chat_state().turns[0].state, TurnState::Complete);
+
+    // A question with no prompt running is asked all the same.
+    f.ask(
+        8,
+        "session/request_permission",
+        json!({"sessionId": "acp-s1", "toolCall": {"toolCallId": "d", "title": "Run"}, "options": []}),
+    )
+    .await;
+    assert!(f.chat_state().active_turn.is_some());
 }

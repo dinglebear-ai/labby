@@ -104,6 +104,17 @@ impl Dispatcher {
         self.lock().dispatch_if_idle(chat, actions)
     }
 
+    /// Add a subagent's chat to a session when `add` is set, or update it.
+    pub(crate) fn set_worker_chat(
+        &self,
+        session: &str,
+        chat: &str,
+        worker: super::state::WorkerChat,
+        add: bool,
+    ) {
+        self.lock().set_worker_chat(session, chat, worker, add);
+    }
+
     /// Remember settings the agent confirmed; a restarted agent is set back
     /// to them.
     pub fn keep_settings(&self, uri: &str, settings: &serde_json::Map<String, Value>) {

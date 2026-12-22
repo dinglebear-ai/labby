@@ -161,6 +161,18 @@ pub(super) struct ChatMapper {
     /// User text of a replayed turn not yet opened, so a message sent as
     /// several chunks stays one message.
     pending_user: Option<(String, i64)>,
+    /// Who sent it, as an AHP message origin.
+    pending_from: &'static str,
+    /// The agent's session id of a subagent's conversation. Messages from
+    /// other sessions open its turns, as a user's do in a replay.
+    child: Option<String>,
+    /// The last message from another session, by its id here.
+    received: Option<String>,
+    /// The last message sent to another session, by its id here.
+    sent: Option<String>,
+    /// AHP content for the sessions the next update's tool call names, by ACP
+    /// session id.
+    pub(super) links: HashMap<String, Value>,
     /// Counter for ids of turns nobody announced.
     orphans: u64,
     /// Form requests of the open turn still waiting for an answer.
@@ -197,11 +209,31 @@ impl ChatMapper {
             unmapped: false,
             replay,
             pending_user: None,
+            pending_from: "user",
+            child: None,
+            received: None,
+            sent: None,
+            links: HashMap::new(),
             orphans: 0,
             open_forms: 0,
             compactions: HashMap::new(),
             notices: Vec::new(),
         }
+    }
+
+    /// A mapper for a subagent's conversation, live or replayed.
+    pub(super) fn child(id: &str) -> Self {
+        Self {
+            child: Some(id.to_owned()),
+            ..Self::new(true)
+        }
+    }
+
+    /// Open a turn the agent starts by itself, if none is open.
+    pub(super) fn open_turn(&mut self, at: i64) -> Vec<Value> {
+        let mut actions = self.open_pending_user();
+        self.ensure_turn(&mut actions, at);
+        actions
     }
 
     pub(super) fn active_turn_id(&self) -> Option<&str> {
@@ -261,6 +293,9 @@ impl ChatMapper {
                 "plan" | "plan_update" => return None,
                 _ => {}
             }
+        }
+        if self.child.is_some() && matches!(kind, "session_message" | "session_message_chunk") {
+            return self.session_message(update, at);
         }
         let mut actions = Vec::new();
         if kind != "user_message_chunk" {
@@ -375,6 +410,10 @@ impl ChatMapper {
     /// whatever runs next.
     pub(super) fn unsilence(&mut self) {
         self.silenced = false;
+    }
+
+    pub(super) fn is_silenced(&self) -> bool {
+        self.silenced
     }
 
     /// Drop what the agent sends until [`Self::unsilence`], as after a cancel.
@@ -522,7 +561,7 @@ impl ChatMapper {
     /// Whether ending the turn now would strand something in it: an open
     /// question, or a tool call still running, whose later updates must
     /// land on the call they belong to.
-    fn split_waits(&self) -> bool {
+    pub(super) fn split_waits(&self) -> bool {
         self.turn.as_ref().is_some_and(|turn| {
             let plan = plan_id(&turn.id);
             self.open_forms > 0
@@ -566,13 +605,14 @@ impl ChatMapper {
     }
 
     /// Opens the replayed user turn whose text was held, if any.
-    fn open_pending_user(&mut self) -> Vec<Value> {
+    pub(super) fn open_pending_user(&mut self) -> Vec<Value> {
         let Some((body, at)) = self.pending_user.take() else {
             return Vec::new();
         };
         self.orphans += 1;
         let id = format!("user-{at}-{}", self.orphans);
-        self.start(&id, at, &message_of(&body, "user"), None)
+        let from = self.pending_from;
+        self.start(&id, at, &message_of(&body, from), None)
     }
 
     fn user_chunk(&mut self, update: &Value, at: i64) -> Option<Vec<Value>> {
@@ -590,9 +630,56 @@ impl ChatMapper {
         };
         match &mut self.pending_user {
             Some((held, _)) => held.push_str(body),
-            None => self.pending_user = Some((body.to_owned(), at)),
+            None => {
+                self.pending_user = Some((body.to_owned(), at));
+                self.pending_from = "user";
+            }
         }
         Some(Vec::new())
+    }
+
+    /// A message between sessions, whole or as one more chunk. One the
+    /// subagent received opens its next turn; one it sent passes through.
+    fn session_message(&mut self, update: &Value, at: i64) -> Option<Vec<Value>> {
+        let id = text(update, "messageId")?;
+        let own = self.child.as_deref();
+        let recipient = text(update, "recipientSessionId");
+        if text(update, "senderSessionId").is_some_and(|sender| Some(sender) == own)
+            || recipient.is_some_and(|recipient| Some(recipient) != own)
+        {
+            self.sent = Some(id.to_owned());
+        }
+        if self.sent.as_deref() == Some(id) {
+            return None;
+        }
+        let whole = text(update, "sessionUpdate") == Some("session_message");
+        let content = field(update, "content");
+        let blocks = match content {
+            Value::Array(blocks) => blocks.as_slice(),
+            Value::Object(_) => std::slice::from_ref(content),
+            _ => &[],
+        };
+        let body: String = blocks
+            .iter()
+            .filter_map(|block| text(block, "text"))
+            .collect();
+        self.unmapped |= blocks.iter().any(|block| text(block, "text").is_none());
+        if self.received.as_deref() == Some(id) {
+            // Once the subagent has answered it, a change to it passes through.
+            let (held, _) = self.pending_user.as_mut()?;
+            if !whole {
+                held.push_str(&body);
+            } else if update.get("content").is_some() {
+                *held = body;
+            }
+            return Some(Vec::new());
+        }
+        let actions = self.open_pending_user();
+        self.received = Some(id.to_owned());
+        self.pending_user = Some((body, at));
+        self.pending_from = "agent";
+        self.silenced = false;
+        Some(actions)
     }
 
     fn agent_chunk(&mut self, kind: PartKind, update: &Value, at: i64) -> Option<Vec<Value>> {
@@ -659,7 +746,14 @@ impl ChatMapper {
             call.input = Some(input.clone());
         }
         // A content list, even an empty one, replaces the call's content.
-        let blocks = content_blocks(update);
+        let mut blocks = content_blocks(update);
+        for named in sessions_named(update) {
+            match self.links.get(named) {
+                Some(link) => blocks.push(link.clone()),
+                // One this host does not know, such as one from old history.
+                None => self.unmapped = true,
+            }
+        }
         if update.get("content").is_some_and(Value::is_array) {
             call.content = blocks.clone();
         }
@@ -1128,6 +1222,16 @@ fn resource_block(inner: &Value) -> Option<Value> {
         }
         _ => None,
     }
+}
+
+/// The sessions a tool call's content links to.
+pub(super) fn sessions_named(update: &Value) -> impl Iterator<Item = &str> {
+    field(update, "content")
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|entry| text(entry, "type") == Some("session"))
+        .filter_map(|entry| text(entry, "sessionId"))
 }
 
 pub(super) fn content_blocks(update: &Value) -> Vec<Value> {
