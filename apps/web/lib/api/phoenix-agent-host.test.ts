@@ -182,6 +182,11 @@ test('a configured agent that brings its own login needs no account', async () =
   ])
   const noAccounts = new PhoenixAgentHost(async () => host.client, async () => [])
   assert.equal((await noAccounts.status()).available, true)
+  // It does not count as an account, so Phoenix keeps the Codex App Server.
+  assert.equal(await noAccounts.hasAccountAgent(), false)
+  const withClaude = new PhoenixAgentHost(async () => host.client, async () => ['claude'])
+  await withClaude.status()
+  assert.equal(await withClaude.hasAccountAgent(), true)
 })
 
 test('the context report from the host feeds the context meter', async () => {

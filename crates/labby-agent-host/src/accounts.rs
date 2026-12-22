@@ -380,8 +380,15 @@ impl AccountResolver for Accounts {
     ) -> Result<AccountLaunch> {
         // A custom agent brings its own login: it runs under no Labby account.
         if !provider.has_accounts() {
+            let own = AccountId::new(format!("{}:own-login", provider.as_str()));
+            if let Some(requested) = requested.filter(|requested| **requested != own) {
+                return Err(AgentHostError::InvalidRequest(format!(
+                    "{} brings its own login, so it cannot run under account {requested}",
+                    provider.as_str()
+                )));
+            }
             return Ok(AccountLaunch {
-                account_id: AccountId::new(format!("{}:own-login", provider.as_str())),
+                account_id: own,
                 env: BTreeMap::new(),
             });
         }

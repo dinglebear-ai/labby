@@ -864,9 +864,9 @@ fn initialize_request() -> InitializeRequest {
         ))
 }
 
-/// `initialize` as sent. ACP schema 1.38's newer client capabilities, which
-/// the Rust schema crate predates, are set on the JSON, for the updates the
-/// mapper shows: notices, boolean config options, compactions and plans.
+/// `initialize` as sent. The client capabilities for the updates the mapper
+/// shows (notices, boolean config options, compactions and plans) are set on
+/// the JSON, so they need none of the schema crate's unstable features.
 fn initialize_params() -> Result<Value> {
     let mut params = serde_json::to_value(initialize_request())?;
     let capabilities = &mut params["clientCapabilities"];
