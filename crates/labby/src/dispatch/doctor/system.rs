@@ -1405,13 +1405,20 @@ fn auth_finding(check: &str, severity: Severity, message: impl Into<String>) -> 
 /// bearer-mode install with no provider (unset, or the empty value `labby setup` writes) is fine,
 /// and an unrecognised one is a warning there rather than a failure.
 fn provider_finding(is_oauth: bool, setting: Option<&str>) -> Finding {
-    const INVALID: &str = "LABBY_AUTH_PROVIDER is invalid; expected google, authelia, or linear";
+    const INVALID: &str =
+        "LABBY_AUTH_PROVIDER is invalid; expected google, authelia, linear, or oidc";
     match setting {
-        Some(provider @ ("google" | "authelia" | "linear")) => auth_finding(
-            "auth:provider",
-            Severity::Ok,
-            format!("selected inbound provider: {provider}"),
-        ),
+        Some(provider)
+            if labby_auth::config::InboundProviderKind::ALL
+                .iter()
+                .any(|kind| kind.as_str() == provider) =>
+        {
+            auth_finding(
+                "auth:provider",
+                Severity::Ok,
+                format!("selected inbound provider: {provider}"),
+            )
+        }
         None if is_oauth => auth_finding(
             "auth:provider",
             Severity::Ok,
@@ -1495,11 +1502,7 @@ pub fn run_auth_checks_with_config(
         Some(config) => config
             .inbound_provider
             .or_else(|| config.resolved_inbound_provider().ok())
-            .map(|provider| match provider {
-                labby_auth::config::InboundProviderKind::Google => "google".to_string(),
-                labby_auth::config::InboundProviderKind::Authelia => "authelia".to_string(),
-                labby_auth::config::InboundProviderKind::Linear => "linear".to_string(),
-            }),
+            .map(|provider| provider.as_str().to_string()),
         None => std::env::var("LABBY_AUTH_PROVIDER")
             .ok()
             .map(|value| value.trim().to_lowercase())
@@ -1560,6 +1563,7 @@ pub fn run_auth_checks_with_config(
             && config.google.client_secret.is_empty()
             && config.authelia.is_none()
             && config.linear.is_none()
+            && config.oidc.is_none()
     });
     let config_fingerprint = config
         .filter(|_| !bearer_without_provider)
@@ -1780,6 +1784,32 @@ pub fn run_auth_checks_with_config(
         ] {
             let (severity, message) =
                 oauth_required_env(value, is_oauth && provider == "authelia", ok, fail, warn);
+            findings.push(auth_finding(id, severity, message));
+        }
+    }
+
+    if provider == "oidc" {
+        let oidc = config.and_then(|config| config.oidc.as_ref());
+        for (id, value, key) in [
+            (
+                "auth:oidc-issuer",
+                oidc.map(|config| config.issuer_url.to_string()),
+                "LABBY_OIDC_ISSUER_URL",
+            ),
+            (
+                "auth:oidc-client-id",
+                oidc.map(|config| config.client_id.clone()),
+                "LABBY_OIDC_CLIENT_ID",
+            ),
+        ] {
+            let value = value.unwrap_or_else(|| std::env::var(key).unwrap_or_default());
+            let (severity, message) = oauth_required_env(
+                &value,
+                is_oauth,
+                format!("{key} is set"),
+                &format!("{key} is required for OIDC sign-in"),
+                &format!("{key} is only required for OIDC sign-in"),
+            );
             findings.push(auth_finding(id, severity, message));
         }
     }
@@ -2241,7 +2271,7 @@ mod auth_tests {
         assert!(matches!(severity, Severity::Warn), "{message}");
         assert_eq!(
             message,
-            "LABBY_AUTH_PROVIDER is invalid; expected google, authelia, or linear; unused while OAuth is not enabled, but OAuth would refuse it"
+            "LABBY_AUTH_PROVIDER is invalid; expected google, authelia, linear, or oidc; unused while OAuth is not enabled, but OAuth would refuse it"
         );
         let (severity, message) = case(false, Some("linear"));
         assert!(matches!(severity, Severity::Ok));
@@ -2252,7 +2282,7 @@ mod auth_tests {
             assert!(matches!(severity, Severity::Fail), "{setting:?}: {message}");
             assert_eq!(
                 message,
-                "LABBY_AUTH_PROVIDER is invalid; expected google, authelia, or linear"
+                "LABBY_AUTH_PROVIDER is invalid; expected google, authelia, linear, or oidc"
             );
         }
         let (severity, message) = case(true, None);
@@ -2261,6 +2291,58 @@ mod auth_tests {
         let (severity, message) = case(true, Some("authelia"));
         assert!(matches!(severity, Severity::Ok));
         assert_eq!(message, "selected inbound provider: authelia");
+    }
+
+    #[test]
+    fn oidc_sign_in_is_reported_with_the_settings_it_needs() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut config = authelia_test_config(dir.path());
+        config.authelia = None;
+        config.inbound_provider = Some(labby_auth::config::InboundProviderKind::Oidc);
+        let report = |config: &labby_auth::config::AuthConfig| {
+            run_auth_checks_with_config(Some(config))
+                .into_iter()
+                .filter(|finding| {
+                    finding.check == "auth:provider" || finding.check.starts_with("auth:oidc-")
+                })
+                .map(|finding| {
+                    (
+                        finding.check,
+                        matches!(finding.severity, Severity::Ok),
+                        finding.message,
+                    )
+                })
+                .collect::<Vec<_>>()
+        };
+        let row = |check: &str, ok, message: &str| (check.to_string(), ok, message.to_string());
+        assert_eq!(
+            report(&config),
+            [
+                row("auth:provider", true, "selected inbound provider: oidc"),
+                row(
+                    "auth:oidc-issuer",
+                    false,
+                    "LABBY_OIDC_ISSUER_URL is required for OIDC sign-in"
+                ),
+                row(
+                    "auth:oidc-client-id",
+                    false,
+                    "LABBY_OIDC_CLIENT_ID is required for OIDC sign-in"
+                ),
+            ]
+        );
+        config.oidc = Some(labby_auth::config::OidcConfig {
+            issuer_url: "https://login.example.com".parse().unwrap(),
+            client_id: "labby".into(),
+        });
+        assert_eq!(
+            report(&config),
+            [
+                row("auth:provider", true, "selected inbound provider: oidc"),
+                row("auth:oidc-issuer", true, "LABBY_OIDC_ISSUER_URL is set"),
+                row("auth:oidc-client-id", true, "LABBY_OIDC_CLIENT_ID is set"),
+            ]
+        );
     }
 
     #[test]

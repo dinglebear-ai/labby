@@ -192,9 +192,11 @@ fn build_env_reference(services: &[ServiceDoc]) -> Vec<EnvDoc> {
         auth_env("LABBY_AUTH_DESKTOP_ORIGIN", false, false, "https://lab.example.com", "Trusted Control Plane origin for desktop browser-session handoff; defaults to public URL origin"),
         auth_env("LABBY_GOOGLE_CLIENT_ID", true, false, "google-client-id", "Google OAuth client identifier; required when OAuth mode selects Google"),
         auth_env("LABBY_GOOGLE_CLIENT_SECRET", true, true, "<labby_google_client_secret>", "Google OAuth client secret; required when OAuth mode selects Google"),
-        auth_env("LABBY_AUTH_PROVIDER", false, false, "authelia", "Inbound identity provider: google, authelia, or linear; inferred from credentials when omitted, with exactly one provider configured"),
+        auth_env("LABBY_AUTH_PROVIDER", false, false, "authelia", "Inbound identity provider: google, authelia, linear, or oidc; google, authelia, or linear is inferred from credentials when omitted, with exactly one provider configured"),
         auth_env("LABBY_LINEAR_CLIENT_ID", true, false, "linear-client-id", "Linear OAuth application client ID; required when OAuth mode selects Linear"),
         auth_env("LABBY_LINEAR_WORKSPACE_ID", true, false, "2a5332a8-b7a7-465e-aaae-fc59f8e65566", "Exact Linear workspace UUID; required when OAuth mode selects Linear"),
+        auth_env("LABBY_OIDC_ISSUER_URL", true, false, "https://login.example.com", "Exact OpenID Connect issuer URL; required when OAuth mode selects OIDC (oidc)"),
+        auth_env("LABBY_OIDC_CLIENT_ID", true, false, "labby", "Public OpenID Connect client identifier, used with PKCE and no secret; required when OAuth mode selects OIDC (oidc)"),
         auth_env("LABBY_AUTHELIA_ISSUER_URL", true, false, "https://auth.example.com", "Exact Authelia OIDC issuer URL; required when OAuth mode selects Authelia"),
         auth_env("LABBY_AUTHELIA_CLIENT_ID", true, false, "labby", "Authelia confidential OIDC client identifier; required when OAuth mode selects Authelia"),
         auth_env("LABBY_AUTHELIA_CLIENT_SECRET", true, true, "<labby_authelia_client_secret>", "Authelia confidential OIDC client secret; required when OAuth mode selects Authelia"),
@@ -202,7 +204,7 @@ fn build_env_reference(services: &[ServiceDoc]) -> Vec<EnvDoc> {
         auth_env("LABBY_AUTHELIA_CA_CERT_PATH", false, false, "/etc/labby/authelia-ca.pem", "PEM CA certificate trusted only for the exact Authelia issuer origin"),
         auth_env("LABBY_AUTH_ADMIN_EMAIL", true, false, "admin@example.com", "Administrator email, or comma-separated emails, required in oauth mode"),
         auth_env("LABBY_AUTH_ALLOWED_REDIRECT_URIS", false, false, "https://chatgpt.com/connector/oauth/*", "Comma-separated exact or wildcard OAuth redirect allowlist"),
-        auth_env("LABBY_AUTH_ALLOWED_EMAIL_DOMAINS", false, false, "example.com", "Comma-separated admission-domain allowlist: Google Workspace hosted domains or verified Authelia email domains"),
+        auth_env("LABBY_AUTH_ALLOWED_EMAIL_DOMAINS", false, false, "example.com", "Comma-separated admission-domain allowlist: Google Workspace hosted domains, or verified Authelia or OIDC email domains"),
         auth_env("LABBY_AUTH_VIEWER_EMAIL_DOMAINS", false, false, "example.com", "Exact verified-email domains admitted as browser Viewers without administrative OAuth scopes"),
         auth_env("LABBY_AUTH_SQLITE_PATH", false, false, "$LABBY_HOME/auth.db", "OAuth authorization-state SQLite database path"),
         auth_env("LABBY_AUTH_KEY_PATH", false, true, "$LABBY_HOME/auth-jwt.pem", "OAuth JWT signing-key path"),
@@ -964,7 +966,7 @@ mod tests {
         assert!(
             domains
                 .description
-                .contains("verified Authelia email domains")
+                .contains("verified Authelia or OIDC email domains")
         );
         assert!(!domains.required);
         assert!(!domains.secret);
@@ -981,6 +983,8 @@ mod tests {
             ("LABBY_AUTHELIA_CLIENT_SECRET", "Authelia"),
             ("LABBY_LINEAR_CLIENT_ID", "Linear"),
             ("LABBY_LINEAR_WORKSPACE_ID", "Linear"),
+            ("LABBY_OIDC_ISSUER_URL", "OIDC"),
+            ("LABBY_OIDC_CLIENT_ID", "OIDC"),
         ] {
             let var = vars.iter().find(|var| var.env_var == name).expect(name);
             assert!(var.required, "{name} is required for its selected provider");
@@ -1233,6 +1237,8 @@ mod tests {
                 "LABBY_GOOGLE_SCOPES",
                 "LABBY_LINEAR_CLIENT_ID",
                 "LABBY_LINEAR_WORKSPACE_ID",
+                "LABBY_OIDC_CLIENT_ID",
+                "LABBY_OIDC_ISSUER_URL",
                 "LABBY_MCP_HTTP_TOKEN",
                 "LABBY_PUBLIC_URL",
                 "LABBY_TOKEN_ENCRYPTION_KEY",

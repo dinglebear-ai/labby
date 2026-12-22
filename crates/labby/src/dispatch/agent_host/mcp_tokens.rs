@@ -39,10 +39,19 @@ pub struct AgentMcpTokens {
 
 #[derive(Default)]
 struct Tokens {
-    /// Scopes of each owner's latest OAuth connection to the agent host.
-    owners: HashMap<OwnerId, Vec<String>>,
+    /// Each owner's latest OAuth connection to the agent host.
+    owners: HashMap<OwnerId, SignIn>,
     /// Live token ids, by session.
     live: HashMap<SessionId, String>,
+}
+
+/// What an agent's token takes over from its owner's.
+#[derive(Clone)]
+struct SignIn {
+    /// Who the owner is signed in as now, which after a move to another login
+    /// is not the subject their accounts are filed under.
+    subject: String,
+    scopes: Vec<String>,
 }
 
 impl std::fmt::Debug for AgentMcpTokens {
@@ -79,18 +88,23 @@ impl AgentMcpTokens {
         tokens
     }
 
-    /// An owner reached the agent host: with `oauth` (a Labby OAuth token)
-    /// their agents get `scopes` minus `lab:admin`; otherwise they get none.
-    pub fn connected(&self, owner: &OwnerId, oauth: bool, scopes: &[String]) {
+    /// An owner reached the agent host, signed in as `subject`: with `oauth` (a
+    /// Labby OAuth token) their agents get `scopes` minus `lab:admin`;
+    /// otherwise they get none.
+    pub fn connected(&self, owner: &OwnerId, subject: &str, oauth: bool, scopes: &[String]) {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         if oauth {
-            state.owners.insert(owner.clone(), agent_scopes(scopes));
+            let sign_in = SignIn {
+                subject: subject.to_owned(),
+                scopes: agent_scopes(scopes),
+            };
+            state.owners.insert(owner.clone(), sign_in);
         } else {
             state.owners.remove(owner);
         }
     }
 
-    fn mint(&self, owner: &OwnerId, scopes: &[String]) -> Result<(String, String, String), String> {
+    fn mint(&self, sign_in: &SignIn) -> Result<(String, String, String), String> {
         let config = &self.auth.config;
         let issuer = config
             .public_url
@@ -108,13 +122,13 @@ impl AgentMcpTokens {
             .signing_keys
             .issue_access_token(&AccessClaims {
                 iss: issuer,
-                sub: owner.as_str().to_owned(),
+                sub: sign_in.subject.clone(),
                 aud: audience.clone(),
                 exp: as_usize(now.saturating_add(TOKEN_TTL_SECS))?,
                 nbf: None,
                 iat: as_usize(now)?,
                 jti: jti.clone(),
-                scope: scopes.join(" "),
+                scope: sign_in.scopes.join(" "),
                 azp: AGENT_CLIENT_ID.to_owned(),
                 identity_issuer: None,
                 identity_credential_id: None,
@@ -138,7 +152,7 @@ fn agent_scopes(scopes: &[String]) -> Vec<String> {
 
 impl McpTokens for AgentMcpTokens {
     fn issue(&self, owner: &OwnerId, session: &SessionId) -> Result<McpEndpoint, String> {
-        let scopes = self
+        let sign_in = self
             .state
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -146,10 +160,10 @@ impl McpTokens for AgentMcpTokens {
             .get(owner)
             .cloned()
             .ok_or("Labby gives agents its tools only when you sign in with a Labby OAuth token")?;
-        if scopes.is_empty() {
+        if sign_in.scopes.is_empty() {
             return Err("your sign-in has no scope an agent may keep".to_owned());
         }
-        let (jti, token, url) = self.mint(owner, &scopes)?;
+        let (jti, token, url) = self.mint(&sign_in)?;
         self.state
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -227,7 +241,9 @@ mod tests {
 
         // No OAuth connection yet: no token, and a reason.
         assert!(tokens.issue(&owner, &session).is_err());
-        tokens.connected(&owner, true, &["lab:admin".into(), "lab:read".into()]);
+        // The subject differs from the owner once they moved to another login.
+        let scopes = ["lab:admin".into(), "lab:read".into()];
+        tokens.connected(&owner, "current-subject", true, &scopes);
         let endpoint = tokens.issue(&owner, &session).unwrap();
         let audience = labby_auth::metadata::canonical_resource_url(&auth);
         let issuer = auth
@@ -246,7 +262,7 @@ mod tests {
                 &issuer,
             )
             .unwrap();
-        assert_eq!(claims.sub, "owner-test");
+        assert_eq!(claims.sub, "current-subject");
         assert_eq!(claims.scope, "lab:read");
         assert_eq!(claims.azp, AGENT_CLIENT_ID);
         assert!(tokens.admits(&claims));
@@ -272,7 +288,7 @@ mod tests {
         assert!(tokens.admits(&other));
 
         // An owner who signs in another way loses agent tokens.
-        tokens.connected(&owner, false, &["lab:read".into()]);
+        tokens.connected(&owner, "current-subject", false, &["lab:read".into()]);
         assert!(tokens.issue(&owner, &session).is_err());
     }
 }

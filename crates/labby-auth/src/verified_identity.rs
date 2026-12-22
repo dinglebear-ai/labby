@@ -333,13 +333,34 @@ pub(crate) fn verified_linear_identity(
     )
 }
 
+/// The issuer of the OpenID Connect login this gateway signs people in with.
+/// Its identities count only while it is the selected one.
+fn selected_oidc_issuer(config: &crate::config::AuthConfig) -> Option<&str> {
+    if config.mode != crate::config::AuthMode::OAuth {
+        return None;
+    }
+    match config.resolved_inbound_provider().ok()? {
+        crate::config::InboundProviderKind::Authelia => {
+            config.authelia.as_ref().map(|login| &login.issuer_url)
+        }
+        crate::config::InboundProviderKind::Oidc => {
+            config.oidc.as_ref().map(|login| &login.issuer_url)
+        }
+        crate::config::InboundProviderKind::Google | crate::config::InboundProviderKind::Linear => {
+            None
+        }
+    }
+    .map(url::Url::as_str)
+}
+
 /// Derive the verified identity of an OAuth browser session from the inbound
 /// provider issuer it is bound to and its subject.
 ///
 /// The one derivation for every browser-session path (the auth middleware,
 /// `/auth/session`, and viewer-domain authority), so one human maps to one
 /// principal however the request arrives. Linear sessions are checked against
-/// the configured workspace; other providers use the built-in issuer registry.
+/// the configured workspace, OpenID Connect sessions against the selected
+/// issuer; Google uses the built-in issuer registry.
 pub fn verified_browser_session_identity(
     identity_issuer: &str,
     subject: &str,
@@ -351,6 +372,14 @@ pub fn verified_browser_session_identity(
             "browser-session",
             subject,
             config,
+        )
+    } else if let Some(issuer) = selected_oidc_issuer(config) {
+        VerifiedIdentity::external_from_allowed_issuers(
+            Authenticator::BrowserSession,
+            "browser-session",
+            identity_issuer,
+            subject,
+            [issuer],
         )
     } else {
         VerifiedIdentity::external(
@@ -385,7 +414,8 @@ pub fn verified_identity_from_access_claims(
                 config
                     .enterprise_issuers
                     .iter()
-                    .map(|issuer| issuer.issuer.as_str()),
+                    .map(|issuer| issuer.issuer.as_str())
+                    .chain(selected_oidc_issuer(config)),
             ),
         ),
         (None, Some(credential_id)) => VerifiedIdentity::local_credential_with_issuer(
@@ -582,6 +612,42 @@ mod tests {
             )
             .unwrap()
         );
+    }
+
+    /// Only the login that is selected right now vouches for its identities.
+    #[test]
+    fn openid_connect_identity_requires_the_selected_issuer() {
+        let subject = "login-subject";
+        let mut config = crate::config::AuthConfig {
+            mode: crate::config::AuthMode::OAuth,
+            inbound_provider: Some(crate::config::InboundProviderKind::Authelia),
+            authelia: Some(crate::config::AutheliaConfig {
+                issuer_url: "https://auth.example.test/".parse().unwrap(),
+                client_id: "labby".into(),
+                client_secret: "test-secret".into(),
+                trusted_private_origin: None,
+                ca_certificate_path: None,
+            }),
+            ..Default::default()
+        };
+        let accepted = |issuer: &str, config: &crate::config::AuthConfig| {
+            verified_browser_session_identity(issuer, subject, config).is_ok()
+        };
+        assert!(accepted("https://auth.example.test", &config));
+        assert!(!accepted("https://other.example.test", &config));
+        assert!(!accepted(crate::google::GOOGLE_ISSUER, &config));
+
+        config.authelia = None;
+        config.oidc = Some(crate::config::OidcConfig {
+            issuer_url: "https://login.example.test".parse().unwrap(),
+            client_id: "labby".into(),
+        });
+        config.inbound_provider = None;
+        assert!(!accepted("https://login.example.test", &config));
+        config.inbound_provider = Some(crate::config::InboundProviderKind::Oidc);
+        assert!(accepted("https://login.example.test", &config));
+        config.mode = crate::config::AuthMode::Bearer;
+        assert!(!accepted("https://login.example.test", &config));
     }
 
     #[test]

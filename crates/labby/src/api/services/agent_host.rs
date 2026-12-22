@@ -25,6 +25,9 @@ use futures::{SinkExt as _, StreamExt as _};
 use labby_agent_host::OwnerId;
 use labby_agent_host::host::Connection;
 
+use labby_auth::VerifiedIdentity;
+
+use crate::access::AccessRuntime;
 use crate::api::ActionRequest;
 use crate::api::error::ApiError;
 use crate::api::oauth::AuthContext;
@@ -90,10 +93,41 @@ fn require_admin(auth: Option<Extension<AuthContext>>) -> Result<AuthContext, Ap
         })
 }
 
+/// Whose accounts and chats the caller gets. They are filed under the subject
+/// the person first signed in with, so they follow them to another login.
+async fn agent_owner(
+    access: &AccessRuntime,
+    subject: &str,
+    identity: Option<VerifiedIdentity>,
+) -> Result<OwnerId, ApiError> {
+    let Some(identity) = identity else {
+        return Ok(OwnerId::new(subject));
+    };
+    match access.first_subject(identity).await {
+        Ok(first) => Ok(OwnerId::new(first.as_deref().unwrap_or(subject))),
+        // Guessing would show a moved person an empty agent host and file new
+        // accounts where they will not find them.
+        Err(error) => {
+            tracing::warn!(
+                surface = "api",
+                service = accounts::SERVICE,
+                error = %error,
+                "could not look up whose agent accounts these are"
+            );
+            Err(ApiError::new(ToolError::Sdk {
+                sdk_kind: "service_unavailable".to_string(),
+                message: "accounts are unavailable right now; try again".to_string(),
+            }))
+        }
+    }
+}
+
 async fn handle_action(
+    State(state): State<AppState>,
     peer: Option<Extension<ConnectInfo<SocketAddr>>>,
     headers: HeaderMap,
     auth: Option<Extension<AuthContext>>,
+    identity: Option<Extension<VerifiedIdentity>>,
     Json(request): Json<ActionRequest>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let auth = require_admin(auth)?;
@@ -102,7 +136,8 @@ async fn handle_action(
         Some(&auth),
         peer.map(|Extension(ConnectInfo(address))| address),
     );
-    let owner = OwnerId::new(auth.sub.clone());
+    let identity = identity.map(|Extension(identity)| identity);
+    let owner = agent_owner(&state.access_runtime, &auth.sub, identity).await?;
     handle_action_with_meta(
         accounts::SERVICE,
         "api",
@@ -139,6 +174,7 @@ async fn upgrade(
     State(state): State<AppState>,
     headers: HeaderMap,
     auth: Option<Extension<AuthContext>>,
+    identity: Option<Extension<VerifiedIdentity>>,
     client: Option<Extension<labby_auth::auth_context::AuthorizedClientId>>,
     upgrade: WebSocketUpgrade,
 ) -> Result<Response, ApiError> {
@@ -154,11 +190,12 @@ async fn upgrade(
         accounts::installation_host(&state.config.agent_host, state.oauth_state.as_ref())
             .await
             .map_err(ApiError::new)?;
-    let owner = OwnerId::new(auth.sub);
+    let identity = identity.map(|Extension(identity)| identity);
+    let owner = agent_owner(&state.access_runtime, &auth.sub, identity).await?;
     if let Some(tokens) = tokens {
         // A Labby OAuth token is the one sign-in an agent's token can stand in
         // for; the agent's own token never gets here, having no `lab:admin`.
-        tokens.connected(&owner, client.is_some(), &auth.scopes);
+        tokens.connected(&owner, &auth.sub, client.is_some(), &auth.scopes);
     }
     let connection = connector(owner);
     Ok(upgrade
@@ -260,6 +297,56 @@ mod tests {
             );
         }
         map
+    }
+
+    /// Claude and Codex accounts and chats follow a person to another login.
+    #[tokio::test]
+    async fn a_moved_person_keeps_their_agent_accounts_and_chats() {
+        use crate::access::identity_move::{KnownPerson, MoveOutcome, MoveRequest};
+        use crate::access::test_support::{browser, fixture, signed_in_at};
+
+        let issuer = "https://login.example.test";
+        let moved = signed_in_at(issuer, "owner-new");
+        let (directory, store, _) = fixture().await;
+        store
+            .approve_identity_moves(
+                MoveRequest {
+                    to_issuer: issuer.into(),
+                    known: vec![KnownPerson {
+                        issuer: "https://accounts.google.com".into(),
+                        subject: "owner-subject".into(),
+                        email: "owner@corp.example".into(),
+                        verified_at: 1,
+                    }],
+                    named: Vec::new(),
+                    skipped: Vec::new(),
+                    complete: true,
+                },
+                true,
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            store
+                .use_identity_move(moved.clone(), "owner@corp.example".into())
+                .await
+                .unwrap(),
+            MoveOutcome::Linked
+        );
+        drop(store);
+        let access = AccessRuntime::initialize(directory.path().join("access.db")).await;
+        let owner = async |subject: &'static str, identity| {
+            agent_owner(&access, subject, identity).await.unwrap()
+        };
+        assert_eq!(
+            owner("owner-new", Some(moved)).await,
+            OwnerId::new("owner-subject")
+        );
+        assert_eq!(
+            owner("owner-subject", Some(browser("owner-subject"))).await,
+            OwnerId::new("owner-subject")
+        );
+        assert_eq!(owner("static", None).await, OwnerId::new("static"));
     }
 
     #[test]

@@ -12,7 +12,8 @@ Labby supports two HTTP auth modes:
   Preserve the existing static bearer-token flow with `LABBY_MCP_HTTP_TOKEN`.
 - `LABBY_AUTH_MODE=oauth`
   Run Labby's authorization server with exactly one inbound human identity
-  provider: Google (stable), Authelia OpenID Connect (open beta), or Linear (explicit configuration). Labby
+  provider: Google (stable), Authelia OpenID Connect (open beta), Linear (explicit configuration), or any
+  other [OpenID Connect login](#openid-connect-login) (explicit configuration). Labby
   issues its own JWT access tokens and exposes JWKS plus RFC 9728 metadata.
 
 The first-run setup layer exposes three operator-facing topologies on top of those two runtime modes:
@@ -23,7 +24,7 @@ The first-run setup layer exposes three operator-facing topologies on top of tho
 | OAuth only | `--auth oauth --oauth google|authelia` | `LABBY_AUTH_MODE=oauth` with no static bearer |
 | OAuth + bearer | `--auth both --oauth google|authelia` | `LABBY_AUTH_MODE=oauth` plus a generated static bearer break-glass credential |
 
-Existing setup calls that specify `--oauth google|authelia` but omit `--auth` resolve to OAuth + bearer for backwards compatibility. OAuth selects exactly one inbound provider; Google, Authelia, and Linear cannot be active together on one instance.
+Existing setup calls that specify `--oauth google|authelia` but omit `--auth` resolve to OAuth + bearer for backwards compatibility. OAuth selects exactly one inbound provider; no two providers can be active together on one instance.
 
 This document covers mode selection, startup behavior, registration and token flow, JWT validation, and operator-facing constraints.
 For the complete generated route/auth matrix, see
@@ -43,10 +44,12 @@ OAuth mode is configured through env vars and/or `config.toml`. Env vars take pr
 | `LABBY_PUBLIC_URL` | oauth mode | Public base URL for metadata and JWT issuer/audience. It also supplies the Google callback base unless `LABBY_GOOGLE_CALLBACK_URL` is set. Path-prefixed deployments are supported. |
 | `LABBY_GOOGLE_CLIENT_ID` | Google provider | Google OAuth client ID. |
 | `LABBY_GOOGLE_CLIENT_SECRET` | Google provider | Google OAuth client secret. |
-| `LABBY_AUTH_PROVIDER` | no | Select exactly one inbound provider: `google`, `authelia`, or `linear`. Legacy Google-only configuration remains valid. |
+| `LABBY_AUTH_PROVIDER` | no | Select exactly one inbound provider: `google`, `authelia`, `linear`, or `oidc`. Legacy Google-only configuration remains valid. |
 | `LABBY_LINEAR_CLIENT_ID` | Linear, unless `LABBY_LINEAR_MCP_UPSTREAM` is set | Client ID of the Linear OAuth app configured for PKCE. `labby doctor` does not ask for it when sign-in goes through an MCP upstream. |
 | `LABBY_LINEAR_WORKSPACE_ID` | Linear | Exact UUID of the Linear workspace allowed to sign in. |
 | `LABBY_LINEAR_MCP_UPSTREAM` | Linear | Name of a gateway upstream to sign in through instead of a Linear OAuth app. |
+| `LABBY_OIDC_ISSUER_URL` | `oidc` | Exact HTTPS issuer URL of an [OpenID Connect login](#openid-connect-login), as its discovery document states it. |
+| `LABBY_OIDC_CLIENT_ID` | `oidc` | Public client ID at that login. There is no client secret. |
 | `LABBY_AUTHELIA_ISSUER_URL` | Authelia | Exact OIDC issuer URL. Discovery, token, and JWKS endpoints must remain on this origin. |
 | `LABBY_AUTHELIA_CLIENT_ID` | Authelia | Confidential OIDC client ID. |
 | `LABBY_AUTHELIA_CLIENT_SECRET` | Authelia | Confidential OIDC client secret; Labby uses `client_secret_basic`. |
@@ -57,7 +60,7 @@ OAuth mode is configured through env vars and/or `config.toml`. Env vars take pr
 | `LABBY_AUTH_ENABLE_DYNAMIC_REGISTRATION` | no | Enable public RFC 7591 registration. Defaults to `true`; set `false` (or `auth.enable_dynamic_registration = false`) to require CIMD or preregistered clients. Registration grants no user authority; redirect checks, rate limits, PKCE, and access policy still apply. |
 | `LABBY_AUTH_ALLOWED_REDIRECT_URIS` | no | Comma-separated redirect URI patterns allowed for dynamic client registration. When unset, Labby seeds common ChatGPT/Claude callback patterns. Set it explicitly to replace those defaults; use `https://*` only when the operator intentionally trusts any HTTPS DCR callback. Loopback/native-app callbacks are accepted by the auth layer. |
 | `LABBY_AUTH_ADMIN_EMAIL` | oauth mode | Verified email address of an administrator, or a comma-separated list of them. Entries are trimmed, lowercased, and deduplicated at startup; startup fails closed if the list is empty or an entry is not a single address. Only these identities' browser sessions receive the configured static-token scopes (default `lab:read lab:admin`). Additional users come from the SQLite-backed allowlist and are admitted without admin scope; see [Browser session scopes](#browser-session-scopes-and-domain-admission). |
-| `LABBY_AUTH_ALLOWED_EMAIL_DOMAINS` | no | Comma-separated domains admitted in addition to `LABBY_AUTH_ADMIN_EMAIL` and the SQLite-backed allowlist. Entries are trimmed, stripped of a leading `@`, and lowercased. `email_verified` is enforced first. At the login callback, Google matches the provider-asserted `hd` claim and Authelia matches the exact domain of its verified email claim. Later checks differ by provider and surface; see [Domain allowlist behavior](#domain-allowlist-behavior-by-provider-and-surface). Empty (the default) disables domain-based access. |
+| `LABBY_AUTH_ALLOWED_EMAIL_DOMAINS` | no | Comma-separated domains admitted in addition to `LABBY_AUTH_ADMIN_EMAIL` and the SQLite-backed allowlist. Entries are trimmed, stripped of a leading `@`, and lowercased. `email_verified` is enforced first. At the login callback, Google matches the provider-asserted `hd` claim; Authelia and `oidc` match the exact domain of the verified email claim. With `oidc`, each entry must be one exact domain or startup fails. Later checks differ by provider and surface; see [Domain allowlist behavior](#domain-allowlist-behavior-by-provider-and-surface). Empty (the default) disables domain-based access. |
 | `LABBY_AUTH_VIEWER_EMAIL_DOMAINS` | no | Separate, default-off browser Viewer admission policy. Matches the exact domain of a provider-verified email address, not a hosted-domain claim. Overrides `auth.viewer_email_domains`; requires an explicit host-configured `auth.viewer_project_id`. Does not grant admin or execution scope. See [automatic Viewer membership](../services/ACCESS.md#automatic-viewer-membership). |
 | `LABBY_GOOGLE_CALLBACK_URL` | no | Absolute Google OAuth callback URL. Use this when the browser webapp host differs from the OAuth issuer; when unset, Labby derives the callback from `LABBY_PUBLIC_URL` and `LABBY_GOOGLE_CALLBACK_PATH`. |
 | `LABBY_GOOGLE_CALLBACK_PATH` | no | Callback path appended to `LABBY_PUBLIC_URL`. Defaults to `/auth/google/callback`. |
@@ -136,6 +139,80 @@ expires. To promptly offboard a user, also remove their Labby admission.
 
 This feature does not provision a gateway or authorize Linear tools. Add and
 authorize the Linear MCP upstream separately using the desired user scope.
+
+### OpenID Connect login
+
+`LABBY_AUTH_PROVIDER=oidc` signs people in at any OpenID Connect issuer that
+accepts a public client: authorization code flow, S256 PKCE and a nonce, and no
+client secret. It is never inferred. Settings for it without that selection
+stop the gateway at startup.
+
+Set `LABBY_AUTH_MODE=oauth`, `LABBY_AUTH_PROVIDER=oidc`,
+`LABBY_OIDC_ISSUER_URL` and `LABBY_OIDC_CLIENT_ID`, alongside the normal admin
+email and encryption key. The TOML equivalents under `[auth]` are
+`provider = "oidc"`, `oidc_issuer_url` and `oidc_client_id`. Settings of a
+provider that is not selected are ignored. Register the exact callback
+`https://<labby-host>/auth/oidc/callback` if the login keeps a list. The
+interactive setup CLI does not provision this provider.
+
+**Who gets in.** Such a login may let anybody create an account, so signing in
+there proves nothing by itself. Labby admits a person only when the login says
+their email address is verified and the address is an administrator, is on the
+allowlist, or has a domain in `LABBY_AUTH_ALLOWED_EMAIL_DOMAINS`. An empty
+policy, an unverified address and an address that is not one plain
+`name@domain` are all refused. Only administrators can be granted the `:admin`
+scope. If the access store cannot be read, sign-ins are refused until it can.
+
+**What the login must offer.** Its discovery document lives at the issuer URL
+plus `/.well-known/openid-configuration` and names that same issuer. Every
+endpoint is on the issuer's origin. ID tokens are signed with RS256 and carry
+`iss`, `sub`, `aud`, `exp`, `nonce`, `email` and `email_verified`. A login that
+fails any of these is refused, for example one whose endpoints are on another
+host. Private-network issuers are not supported.
+
+The gateway starts while the login is down: it asks for the discovery document
+at the first sign-in, and again every hour. `labby doctor auth --live` asks for
+it right away. Renewal works [as for Authelia](#authelia-open-beta): Labby
+keeps no token of the login and rotates its own refresh token against the local
+policy, so closing an account at the login counts from the next interactive
+sign-in. To offboard somebody promptly, remove their Labby access too.
+
+### Changing the login
+
+People, their Teams and their agent accounts are tied to who they are at one
+login. Moving to another login makes everybody a stranger, unless the operator
+approves the move:
+
+1. Stop every Labby process and back up `~/.labby`.
+2. Change the login settings. For Authelia or `oidc`, check them with
+   `labby doctor auth --live`.
+3. Run `labby auth identity move`. It changes nothing yet. It lists who would
+   move, by the address the old login verified, and who would not:
+   - `without_address`: an account whose address is unknown, such as one nobody
+     has used since its last sign-in ran out. Name it with
+     `--person PRINCIPAL=EMAIL`, or the person starts with a new account.
+   - `conflicts`: one address, several accounts. Pick one with `--person`, or
+     leave accounts behind with `--skip PRINCIPAL`.
+   - `without_account`: an address that has signed in but has no account to
+     keep. Nothing to do.
+4. Run it again with `--confirm`. This approves the moves and ends every
+   sign-in, which the gateway requires before it starts with another login.
+5. Start Labby. Everybody signs in once at the new login.
+
+An approval is for one address at one login, works once, and lasts 30 days. The
+first person to arrive with that verified address gets the account: its Teams,
+Projects and roles, and its Claude and Codex accounts and chats. A second
+sign-in with the address, or a late one, is refused rather than given an empty
+account. Suspended people stay suspended. To repeat, correct or extend an
+approval, stop the gateway and run the command again; the latest run counts,
+and it ends no sign-ins once the new login is in use.
+
+Ending the sign-ins also drops the addresses the old login verified. After
+`--confirm`, or once the gateway has started with the new login, only `--person`
+can approve somebody else.
+
+What does not move: OAuth connections a person made to upstream servers under
+their own name have to be connected again.
 
 ### Authelia open beta
 
@@ -357,7 +434,7 @@ admission kind:
 | Admission kind | Scopes (default config) |
 | --- | --- |
 | Verified email equals `LABBY_AUTH_ADMIN_EMAIL` | the configured static-token scopes (`lab:read lab:admin`) |
-| Any other allowlisted identity, or an Authelia domain-allowlisted identity | the static-token scopes with each `<prefix>:admin` lowered to `<prefix>` (`lab:read lab`) |
+| Any other allowlisted identity, or an Authelia or `oidc` domain-allowlisted identity | the static-token scopes with each `<prefix>:admin` lowered to `<prefix>` (`lab:read lab`) |
 | Admitted only by the Viewer domain policy | `lab:read` |
 
 Durable authority is separate: an allowlisted identity is also provisioned
@@ -389,7 +466,7 @@ Consequences for operators:
 `LABBY_AUTH_ALLOWED_EMAIL_DOMAINS` is evaluated in three places, and they do
 not agree today:
 
-| Check | Google | Authelia |
+| Check | Google | Authelia, `oidc` |
 | --- | --- | --- |
 | Login callback (`crates/labby-auth/src/authorize.rs`, `check_email_allowlist`) | matches the provider `hd` claim | matches the verified email domain |
 | Browser-session re-check on each authenticated request (`middleware.rs`, `sqlite.rs` `find_authorized_bound_browser_session`) | domain list is not passed; a domain-only session is not authorized. Unless the Viewer domain policy matches, the identity is revoked and the request returns `401` | matches the email address suffix |
@@ -581,7 +658,8 @@ Flow summary:
 3. Labby stores the request state, generates PKCE data, and redirects to the
    selected provider.
 4. The selected provider redirects back to its exclusive callback:
-   `/auth/google/callback` for Google `/auth/oidc/callback` for Authelia, or `/auth/linear/callback` for Linear.
+   `/auth/google/callback` for Google, `/auth/oidc/callback` for Authelia and
+   `oidc`, or `/auth/linear/callback` for Linear.
 5. Labby enforces the merged allowlist: `LABBY_AUTH_ADMIN_EMAIL`, configured
    Workspace domains, and the current SQLite-backed allowed-user list managed
    through settings. The id_token's `email_verified` claim is required —
@@ -593,7 +671,7 @@ Flow summary:
    local code.
 7. The client exchanges that local code at `/token` for a Labby access token.
    Google may also yield a renewable Labby grant when it granted upstream
-   offline access; Authelia renewal is local-policy-only.
+   offline access; Authelia and `oidc` renewal is local-policy-only.
 
 Google access and refresh tokens remain server-side only.
 
@@ -1627,8 +1705,9 @@ An invalid configured key aborts the restart rather than replacing it.
 
 Provider cutover is a stop-the-world maintenance operation. Stop every Labby
 process that can write the shared auth database, run `labby doctor auth --live`
-with the target Authelia configuration, and take a SQLite backup before the
-first new binary starts. Provider discovery completes before the v15 migration,
+with the target Authelia or `oidc` configuration, and take a SQLite backup
+before the first new binary starts. [Changing the login](#changing-the-login)
+has the steps that let people keep their accounts. Provider discovery completes before the v15 migration,
 but once v15 commits, older writers must remain stopped. Verify the durable state
 after startup with:
 

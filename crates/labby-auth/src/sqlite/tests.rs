@@ -2081,7 +2081,7 @@ async fn v15_backfills_google_and_provider_switch_revokes_old_generation() {
     assert!(
         startup_mismatch
             .to_string()
-            .contains("authenticated admin endpoint")
+            .contains("labby auth identity move")
     );
     assert_eq!(store.inbound_provider_state().await.unwrap(), legacy);
     assert!(
@@ -3672,4 +3672,72 @@ async fn clearing_upstream_identity_removes_only_its_pending_states() {
             .as_deref(),
         Some("alice")
     );
+}
+
+/// Moving to another login: who was here is still known, and once every
+/// sign-in ended the next start may bind the database to the new provider.
+#[tokio::test]
+async fn ending_all_sign_ins_keeps_who_was_known_and_frees_the_provider() {
+    let store = temp_store().await;
+    let google = "https://accounts.google.com";
+    store
+        .activate_inbound_provider("google", google, "google", 100)
+        .await
+        .unwrap();
+    store
+        .upsert_verified_inbound_identity(google, "browser-person", "Ana@Corp.example", 200)
+        .await
+        .unwrap();
+    // Google client sign-ins are only recorded with their credential.
+    store
+        .with_conn(|connection| {
+            connection
+                .execute_batch(
+                    "INSERT INTO google_provider_credentials
+                       (subject, email, client_id, granted_scopes_json, access_token, refresh_token,
+                        generation, created_at, updated_at)
+                     VALUES ('client-person', 'Ben@corp.example', 'c', '[]', 'a', 'r', 1, 300, 300),
+                            ('browser-person', 'old@corp.example', 'c', '[]', 'a', 'r', 1, 50, 50),
+                            ('no-address', NULL, 'c', '[]', 'a', 'r', 1, 300, 300);",
+                )
+                .map_err(sqlite_error)
+        })
+        .await
+        .unwrap();
+    store.insert_auth_code(sample_code()).await.unwrap();
+    assert!(
+        store
+            .activate_inbound_provider_checked("oidc", "https://login.example", "oidc", None, 400)
+            .await
+            .is_err()
+    );
+
+    let known = store.known_inbound_identities().await.unwrap();
+    let known: Vec<_> = known
+        .iter()
+        .map(|person| {
+            (
+                person.issuer.as_str(),
+                person.subject.as_str(),
+                person.email.as_str(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        known,
+        [
+            (google, "browser-person", "ana@corp.example"),
+            (google, "client-person", "ben@corp.example"),
+        ]
+    );
+
+    assert_eq!(store.end_all_sign_ins().await.unwrap(), 1);
+    assert_eq!(store.known_inbound_identities().await.unwrap().len(), 2);
+    let switched = store
+        .activate_inbound_provider_checked("oidc", "https://login.example", "oidc", None, 400)
+        .await
+        .unwrap();
+    assert_eq!(switched.generation, 2);
+    // Google's leftover credentials say nothing about the new login's people.
+    assert!(store.known_inbound_identities().await.unwrap().is_empty());
 }

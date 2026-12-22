@@ -361,13 +361,10 @@ fn validate_google_callback(
     config: &labby_auth::config::AuthConfig,
     issuer: &url::Url,
 ) -> Result<()> {
-    if matches!(
-        config.inbound_provider,
-        Some(
-            labby_auth::config::InboundProviderKind::Authelia
-                | labby_auth::config::InboundProviderKind::Linear
-        )
-    ) {
+    if config
+        .inbound_provider
+        .is_some_and(|provider| provider != labby_auth::config::InboundProviderKind::Google)
+    {
         return Ok(());
     }
     let mut callback = issuer.clone();
@@ -482,6 +479,21 @@ mod tests {
         config.google.callback_url = None;
         config.google.callback_path = "/legacy/callback".to_string();
         assert!(super::validate_google_callback(&config, &issuer).is_err());
+    }
+
+    #[test]
+    fn funnel_leaves_the_google_callback_alone_when_another_login_is_selected() {
+        let issuer = url::Url::parse("https://node.example.ts.net:8443/").unwrap();
+        let mut config = labby_auth::config::AuthConfig::default();
+        config.google.callback_path = "/legacy/callback".to_string();
+        for provider in labby_auth::config::InboundProviderKind::ALL {
+            config.inbound_provider = Some(provider);
+            assert_eq!(
+                super::validate_google_callback(&config, &issuer).is_ok(),
+                provider != labby_auth::config::InboundProviderKind::Google,
+                "{provider:?}"
+            );
+        }
     }
 
     #[test]

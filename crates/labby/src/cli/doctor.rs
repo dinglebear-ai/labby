@@ -205,6 +205,8 @@ async fn run_auth(
         ("auth:authelia-issuer", "Authelia credentials"),
         ("auth:authelia-client-id", "Authelia credentials"),
         ("auth:authelia-client-secret", "Authelia credentials"),
+        ("auth:oidc-issuer", "OIDC sign-in"),
+        ("auth:oidc-client-id", "OIDC sign-in"),
         ("auth:token-encryption-key", "Credential encryption"),
         ("auth:sqlite-path", "Auth store"),
         ("auth:key-path", "Auth store"),
@@ -476,6 +478,31 @@ mod tests {
             finding.severity,
             crate::dispatch::doctor::Severity::Warn
         ));
+    }
+
+    /// The login is somebody else's service, so a wrong issuer has to show
+    /// here rather than at the first sign-in.
+    #[tokio::test]
+    async fn live_probe_asks_an_openid_connect_login() {
+        let config = labby_auth::config::AuthConfig {
+            public_url: Some("https://lab.example.test".parse().unwrap()),
+            inbound_provider: Some(labby_auth::config::InboundProviderKind::Oidc),
+            oidc: Some(labby_auth::config::OidcConfig {
+                issuer_url: "https://login.invalid".parse().unwrap(),
+                client_id: "labby".into(),
+            }),
+            ..Default::default()
+        };
+        let finding = crate::dispatch::doctor::provider::live_probe(Some(&config)).await;
+        assert!(matches!(
+            finding.severity,
+            crate::dispatch::doctor::Severity::Fail
+        ));
+        assert!(
+            !finding.message.contains("config_error"),
+            "{}",
+            finding.message
+        );
     }
 
     #[test]
