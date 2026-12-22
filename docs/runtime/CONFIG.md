@@ -596,6 +596,8 @@ request path and `Host` authority; a custom `Authorization` header is rejected s
 credentials stay in `bearer_token_env` or `[upstream.oauth]`. For separate HTTP
 service credentials, `[upstream.headers_env]` maps header names to environment
 variable names; see [environment-backed headers](../services/UPSTREAM.md#environment-backed-http-headers).
+`agent_host_url` is only for a link to another Labby through a protected route behind a
+proxy prefix; see [Linked Labbys](../services/AGENT_HOST.md#linked-labbys).
 Stdio secrets such as API keys use `[upstream.secret_env]`, which maps child
 variable names to credential-file keys. `labby server add|set --env NAME` reads
 each value from standard input and stores it in `$LABBY_HOME/.env`; see

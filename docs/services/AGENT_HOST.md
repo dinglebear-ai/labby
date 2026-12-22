@@ -103,7 +103,19 @@ opens that Labby's `/v1/agent-host` with the link's own bearer token and copies 
 frames both ways, unchanged. A link URL ending in `/mcp` keeps what
 comes before it, so `https://proxy/labby-a/mcp` relays to
 `wss://proxy/labby-a/v1/agent-host`. Any other path is taken as a protected route, so
-`https://labby/mcp/team-skills` relays to `wss://labby/v1/agent-host`. The peer checks its own scopes, owners and limits, so the
+`https://labby/mcp/team-skills` relays to `wss://labby/v1/agent-host`. A protected
+route behind a proxy prefix (`https://proxy/labby-b/mcp/team-skills`) doesn't say where
+the prefix ends, so set the address on that upstream:
+
+```toml
+agent_host_url = "wss://proxy/labby-b/v1/agent-host"
+```
+
+It replaces the worked-out address and must have the same host, port and security as
+`url`, because the relay sends the link token there. `gateway.update` sets it with
+`patch.agent_host_url`; `null` removes it.
+
+The peer checks its own scopes, owners and limits, so the
 link token needs `lab:admin` there. The peer sees only the link token, so every caller
 relayed through one link is the same owner there: they share that owner's sessions and
 accounts on the peer. Only an upstream that named itself `labby` when the

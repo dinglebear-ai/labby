@@ -136,6 +136,7 @@ fn sample_config() -> GatewayConfig {
                 socket_path: None,
                 headers: Default::default(),
                 headers_env: Default::default(),
+                agent_host_url: None,
                 bearer_token_env: None,
                 command: None,
                 args: Vec::new(),
@@ -164,6 +165,7 @@ fn sample_config() -> GatewayConfig {
                 socket_path: None,
                 headers: Default::default(),
                 headers_env: Default::default(),
+                agent_host_url: None,
                 bearer_token_env: None,
                 command: Some("node".to_string()),
                 args: vec!["server.js".to_string()],
@@ -396,6 +398,7 @@ url = "https://old.example.com/mcp"
             socket_path: None,
             headers: Default::default(),
             headers_env: Default::default(),
+            agent_host_url: None,
             bearer_token_env: None,
             command: None,
             args: Vec::new(),
@@ -471,6 +474,7 @@ fn insert_upstream_adds_new_gateway_entry() {
             socket_path: None,
             headers: Default::default(),
             headers_env: Default::default(),
+            agent_host_url: None,
             bearer_token_env: Some("C_TOKEN".to_string()),
             command: None,
             args: Vec::new(),
@@ -523,6 +527,25 @@ fn update_upstream_replaces_named_upstream_only() {
     assert_eq!(a.url.as_deref(), Some("http://127.0.0.1:9001"));
     assert_eq!(b.command.as_deref(), Some("node"));
     assert!(b.proxy_resources);
+}
+
+#[test]
+fn update_upstream_sets_checks_and_clears_the_agent_host_url() {
+    let mut cfg = sample_config();
+    let mut set = |address: serde_json::Value| {
+        let patch = serde_json::from_value(serde_json::json!({ "agent_host_url": address }))
+            .expect("patch");
+        update_upstream(&mut cfg, "a", patch)?;
+        Ok::<_, ToolError>(cfg.upstream[0].agent_host_url.clone())
+    };
+    let address = "ws://127.0.0.1:9001/labby-b/v1/agent-host";
+    assert_eq!(set(address.into()).unwrap().as_deref(), Some(address));
+    assert_eq!(set(serde_json::Value::Null).unwrap(), None);
+    let error = set("ws://other.example/v1/agent-host".into()).unwrap_err();
+    assert!(
+        matches!(&error, ToolError::InvalidParam { param, .. } if param == "agent_host_url"),
+        "{error}"
+    );
 }
 
 #[test]
@@ -1077,6 +1100,7 @@ fn insert_upstream_clears_matching_import_tombstone() {
             socket_path: None,
             headers: Default::default(),
             headers_env: Default::default(),
+            agent_host_url: None,
             bearer_token_env: None,
             command: None,
             args: Vec::new(),
@@ -1131,6 +1155,7 @@ fn insert_upstream_clears_import_tombstone_by_source_identity_after_rename() {
             socket_path: None,
             headers: Default::default(),
             headers_env: Default::default(),
+            agent_host_url: None,
             bearer_token_env: None,
             command: None,
             args: Vec::new(),
@@ -1176,6 +1201,7 @@ fn insert_upstream_keeps_same_name_tombstone_from_different_source() {
             socket_path: None,
             headers: Default::default(),
             headers_env: Default::default(),
+            agent_host_url: None,
             bearer_token_env: None,
             command: None,
             args: Vec::new(),
@@ -1379,6 +1405,7 @@ fn insert_upstream_rejects_duplicate_names() {
             socket_path: None,
             headers: Default::default(),
             headers_env: Default::default(),
+            agent_host_url: None,
             bearer_token_env: None,
             command: None,
             args: Vec::new(),
@@ -1418,6 +1445,7 @@ fn write_gateway_config_rejects_both_url_and_command() {
             socket_path: None,
             headers: Default::default(),
             headers_env: Default::default(),
+            agent_host_url: None,
             bearer_token_env: None,
             command: Some("node".to_string()),
             args: Vec::new(),
@@ -1458,6 +1486,7 @@ fn write_gateway_config_rejects_missing_transport_selector() {
             socket_path: None,
             headers: Default::default(),
             headers_env: Default::default(),
+            agent_host_url: None,
             bearer_token_env: None,
             command: None,
             args: Vec::new(),
@@ -1499,6 +1528,7 @@ fn write_gateway_config_reports_socket_path_for_invalid_unix_transport() {
             socket_path: None,
             headers: Default::default(),
             headers_env: Default::default(),
+            agent_host_url: None,
             bearer_token_env: None,
             command: None,
             args: Vec::new(),
@@ -1544,6 +1574,7 @@ fn write_gateway_config_reports_headers_for_invalid_authorization_header() {
             socket_path: None,
             headers,
             headers_env: Default::default(),
+            agent_host_url: None,
             bearer_token_env: None,
             command: None,
             args: Vec::new(),
@@ -1586,6 +1617,7 @@ fn insert_upstream_rejects_non_http_scheme() {
             socket_path: None,
             headers: Default::default(),
             headers_env: Default::default(),
+            agent_host_url: None,
             bearer_token_env: None,
             command: None,
             args: Vec::new(),
@@ -1624,6 +1656,7 @@ fn insert_upstream_rejects_bind_all_address() {
             socket_path: None,
             headers: Default::default(),
             headers_env: Default::default(),
+            agent_host_url: None,
             bearer_token_env: None,
             command: None,
             args: Vec::new(),
@@ -1662,6 +1695,7 @@ fn insert_upstream_rejects_raw_bearer_token_values_in_bearer_token_env() {
             socket_path: None,
             headers: Default::default(),
             headers_env: Default::default(),
+            agent_host_url: None,
             bearer_token_env: Some("Bearer ghp_secret".to_string()),
             command: None,
             args: Vec::new(),
@@ -1701,6 +1735,7 @@ fn insert_upstream_rejects_name_over_128_chars() {
             socket_path: None,
             headers: Default::default(),
             headers_env: Default::default(),
+            agent_host_url: None,
             bearer_token_env: None,
             command: None,
             args: Vec::new(),
@@ -1739,6 +1774,7 @@ fn insert_upstream_rejects_invalid_chars_in_name() {
             socket_path: None,
             headers: Default::default(),
             headers_env: Default::default(),
+            agent_host_url: None,
             bearer_token_env: None,
             command: None,
             args: Vec::new(),
@@ -1778,6 +1814,7 @@ fn insert_upstream_rejects_bidi_override_in_name() {
             socket_path: None,
             headers: Default::default(),
             headers_env: Default::default(),
+            agent_host_url: None,
             bearer_token_env: None,
             command: None,
             args: Vec::new(),
@@ -1825,6 +1862,7 @@ fn insert_upstream_accepts_valid_names() {
                 socket_path: None,
                 headers: Default::default(),
                 headers_env: Default::default(),
+                agent_host_url: None,
                 bearer_token_env: None,
                 command: None,
                 args: Vec::new(),
@@ -1933,6 +1971,7 @@ fn stdio_upstream(command: &str, args: &[&str], env_pairs: &[(&str, &str)]) -> U
         socket_path: None,
         headers: Default::default(),
         headers_env: Default::default(),
+        agent_host_url: None,
         bearer_token_env: None,
         command: Some(command.to_string()),
         args: args.iter().map(|s| (*s).to_string()).collect(),
