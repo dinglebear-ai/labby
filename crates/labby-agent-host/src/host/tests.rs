@@ -139,7 +139,7 @@ impl ProviderRuntime for Provider {
                 .resume
                 .clone()
                 .unwrap_or_else(|| format!("acp-{}", request.session_id)),
-            result: Value::Null,
+            result: modes_result(&request.session_id),
         })
     }
     async fn request(&self, _: &SessionId, _: &str, _: Value) -> Result<Value> {
@@ -652,6 +652,141 @@ async fn idle_adapters_are_reaped_and_resumed() {
     assert_eq!(
         provider.calls().last().unwrap(),
         r#"start s1 /tmp/work Some("acp-s1") default"#
+    );
+}
+
+/// An agent whose session has modes, for the config tests.
+fn modes_result(session_id: &SessionId) -> Value {
+    if session_id.as_str().starts_with("modes") {
+        json!({"modes": {"currentModeId": "ask", "availableModes": [
+            {"id": "ask", "name": "Ask"}, {"id": "code", "name": "Code"},
+        ]}})
+    } else {
+        Value::Null
+    }
+}
+
+#[tokio::test]
+async fn a_config_change_restarts_a_reaped_agent() {
+    let limits = Limits {
+        idle_timeout: Duration::ZERO,
+        reap_interval: Duration::from_millis(20),
+        ..Limits::default()
+    };
+    let (host, _, provider, _) = host(limits);
+    let _reaper = host.run_reaper();
+    let mut alice = Client::new(&host, "alice");
+    alice.initialize("c1").await;
+    ready_session(&mut alice, "ahp-session:/modes1").await;
+    let snapshot = alice
+        .call("subscribe", json!({"channel": "ahp-session:/modes1"}))
+        .await;
+    assert_eq!(
+        snapshot["result"]["snapshot"]["state"]["config"]["values"]["mode"], "ask",
+        "{snapshot}"
+    );
+    alice
+        .send(json!({"jsonrpc": "2.0", "method": "unsubscribe", "params": {"channel": "ahp-session:/modes1"}}))
+        .await;
+    let starts = |provider: &Provider| {
+        provider
+            .calls()
+            .iter()
+            .filter(|call| call.starts_with("start modes1"))
+            .count()
+    };
+    for _ in 0..100 {
+        if provider.calls().contains(&"close modes1".to_owned()) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(provider.calls().contains(&"close modes1".to_owned()));
+    alice
+        .call("subscribe", json!({"channel": "ahp-session:/modes1"}))
+        .await;
+    alice
+        .dispatch(
+            "ahp-session:/modes1",
+            1,
+            json!({"type": "session/configChanged", "config": {"mode": "code"}}),
+        )
+        .await;
+    for _ in 0..100 {
+        if starts(&provider) == 2 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(starts(&provider), 2, "{:?}", provider.calls());
+}
+
+#[tokio::test]
+async fn a_config_change_whose_agent_cannot_restart_says_why_and_reaches_the_mapper() {
+    let limits = Limits {
+        idle_timeout: Duration::ZERO,
+        reap_interval: Duration::from_millis(20),
+        ..Limits::default()
+    };
+    let (host, _, provider, recorder) = host(limits);
+    let _reaper = host.run_reaper();
+    let mut alice = Client::new(&host, "alice");
+    alice.initialize("c1").await;
+    ready_session(&mut alice, "ahp-session:/modes2").await;
+    alice
+        .send(json!({"jsonrpc": "2.0", "method": "unsubscribe", "params": {"channel": "ahp-session:/modes2"}}))
+        .await;
+    for _ in 0..100 {
+        if provider.calls().contains(&"close modes2".to_owned()) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    provider.fail_next_resume("acp-modes2");
+    alice
+        .call("subscribe", json!({"channel": "ahp-session:/modes2"}))
+        .await;
+    alice
+        .dispatch(
+            "ahp-session:/modes2",
+            1,
+            json!({"type": "session/configChanged", "config": {"mode": "code"}}),
+        )
+        .await;
+    // The mapper gets the change, and with no agent it refuses it.
+    let refused = alice
+        .wait(|m| {
+            action_of(m, "session/metaChanged")
+                && m["params"]["action"]["_meta"]["acp"]["method"] == "session/configChanged"
+        })
+        .await;
+    assert!(
+        refused["params"]["action"]["_meta"]["acp"]["error"]
+            .as_str()
+            .is_some_and(|error| error.contains("refused")),
+        "{refused}"
+    );
+    for _ in 0..100 {
+        if recorder
+            .0
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|kind| kind == "session/configChanged")
+        {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(
+        recorder
+            .0
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|kind| kind == "session/configChanged"),
+        "{:?}",
+        recorder.0.lock().unwrap()
     );
 }
 
@@ -1227,6 +1362,29 @@ async fn a_resume_disposed_while_starting_is_not_resumed_until_its_adapter_close
     assert_eq!(refused["error"]["code"], -32011, "{refused}");
     assert_eq!(resume_starts(&provider), 1);
     gate.add_permits(1);
+}
+
+#[tokio::test]
+async fn an_unconfigured_agent_name_is_refused_and_not_kept() {
+    let (host, _, _, _) = host(Limits::default());
+    let mut alice = Client::new(&host, "alice");
+    alice.initialize("c1").await;
+    let resolved = alice
+        .call(
+            "resolveSessionConfig",
+            json!({"channel": "ahp-root://", "provider": "never-configured-a"}),
+        )
+        .await;
+    assert!(resolved.get("error").is_some(), "{resolved}");
+    let created = alice
+        .call(
+            "createSession",
+            json!({"channel": "ahp-session:/x1", "provider": "never-configured-b", "workingDirectories": ["file:///tmp/work"]}),
+        )
+        .await;
+    assert!(created.get("error").is_some(), "{created}");
+    assert!(!crate::types::is_interned("never-configured-a"));
+    assert!(!crate::types::is_interned("never-configured-b"));
 }
 
 #[tokio::test]

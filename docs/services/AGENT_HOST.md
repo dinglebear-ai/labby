@@ -20,7 +20,8 @@ for browsers). The first connection starts the installation's host: its
 session index in `<root>/agent-host/sessions.sqlite3`, the owner's accounts,
 and the adapters `[agent_host]` configures (see
 [Configuration](../runtime/CONFIG.md#supported-sections)). An adapter that
-speaks ACP can stand in for a provider's official one this way. The service
+speaks ACP can stand in for a provider's official one this way, and any other
+ACP agent can join as its own provider under its own name. The service
 is absent from the generated catalogs for now.
 
 ## Availability
@@ -177,9 +178,15 @@ bridge (MIT). Every state change goes through the `ahp` crate's reducers.
 | `chat/inputRequested`, answered by `chat/inputCompleted` | `elicitation/create` forms; an answer that misses a required field or a limit is asked again with the drafts kept |
 | `chat/responsePart`, `chat/delta`, `chat/reasoning` | `agent_message_chunk`, `agent_thought_chunk` |
 | `chat/toolCallStart`, `chat/toolCallReady`, `chat/toolCallContentChanged`, `chat/toolCallComplete` | `tool_call`, `tool_call_update` |
-| a synthetic `plan` tool call | `plan` |
+| a synthetic `plan` tool call | `plan`, and `plan_update` item lists and `plan_removed` (markdown plans pass through) |
+| `chat/responsePart` `systemNotification`, the update under `_meta.acp.compaction` | `compaction_update`, once per status change |
 | `chat/usage` `_meta.context` | `usage_update` |
 | `session/titleChanged` | `session_info_update` title |
+| the session config: `mode`, and each config option under its id, all `sessionMutable` | the `modes` and `configOptions` of the agent's session result |
+| `session/configChanged` from a client | `session/set_mode` or `session/set_config_option`, one at a time; a value the agent does not list is rejected, and a change it refuses or does not answer in 30 seconds goes back to its value, with the reason under `_meta.acp`. A message sent after a change waits for it, and is not sent if the change fails |
+| `createSession` `config` | the same calls, before the session is ready; each value that did not take is under `_meta.refusedConfig` with why |
+| `session/configChanged` from the host | `current_mode_update`, `config_option_update`; the latter lists every option, so it also replaces the config schema and `_meta.acpSession.configOptions` |
+| `chat/responsePart` `systemNotification`, severity under `_meta.acp.notice` | `notice` (the host advertises `session.notices`); between turns it shows as a short turn of its own |
 | `chat/turnsLoaded` | the replay of `session/load`, between the provider's `_labby/history_started` and `_labby/history_loaded` |
 | `session/metaChanged` `_meta.acp` | everything else, including URL elicitations and any other agent request, which stays open for a client |
 
@@ -235,8 +242,26 @@ signs for the session's owner:
   that need a verified identity refuse it.
 
 A restored session's history loads when its next turn reattaches the agent,
-not when a client opens it. Session config (mode, model) has no AHP schema
-yet, so `session/configChanged` is refused until the host offers one.
+not when a client opens it. AHP has no action that sets a config schema, so
+the session config lands in the session's state before it is ready and reaches
+clients in their snapshot. A client that subscribed before `session/ready` (or,
+for a restored session, before its first turn reattached the agent) gets the
+schema by subscribing again; the agent's modes and options also reach it at once
+under `_meta.acpSession`. A config change on a session whose agent was stopped
+starts the agent again to apply it; if the agent cannot start, the reason
+reaches `_meta.acp` and the change goes back to the agent's value.
+
+A restarted agent is set back to the settings it had last confirmed before its
+next message goes out. If it no longer takes one, that message is not sent and
+the turn's error says which setting changed. A setting the agent had already
+stopped offering is forgotten. All of a start's settings share one 30 second
+limit, since Stop waits behind them.
+
+An agent under its own `[agent_host.<name>]` runs with its own login, which
+every admin of this Labby shares. Naming an account for one is refused. The
+session index is at version 3 since these agents exist, and an older Labby
+refuses to open it: to go back, move `agent-host/sessions.sqlite3` aside, which
+drops the session list but not the agents' own history.
 
 ## Contract
 

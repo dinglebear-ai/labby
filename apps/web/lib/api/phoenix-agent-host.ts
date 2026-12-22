@@ -17,6 +17,9 @@ const IN_PROGRESS = 8
 /** What the agent host connection needs from Microsoft's client; tests pass a stand-in. */
 export type AgentHostClient = Pick<AhpClient, 'initialize' | 'subscribe' | 'unsubscribe' | 'dispatch' | 'request' | 'shutdown' | 'connectionState'>
 export type AgentHostOpener = () => Promise<AgentHostClient>
+/** Labby's own providers, which run under the caller's Labby accounts (labby-agent-host `ProviderKind::has_accounts`). */
+const ACCOUNT_PROVIDERS = new Set(['claude', 'codex'])
+
 /** The providers the caller has an agent host account for. */
 export type AgentHostAccounts = () => Promise<string[]>
 
@@ -127,11 +130,23 @@ export class PhoenixAgentHost {
 
   constructor(private readonly open: AgentHostOpener = openBrowserClient, private readonly accounts: AgentHostAccounts = listAccountProviders) {}
 
-  /** The host's agents this caller has an account for, in the host's order. */
+  /**
+   * The host's agents this caller can run, in the host's order: Claude and
+   * Codex with one of the caller's accounts, and any other configured agent,
+   * which brings its own login.
+   */
   private async usableAgents() {
     this.providers ??= this.accounts().catch(() => [])
     const providers = await this.providers
-    return this.mirror.root.agents.filter((agent) => providers.includes(agent.provider))
+    return this.mirror.root.agents.filter((agent) => !ACCOUNT_PROVIDERS.has(agent.provider) || providers.includes(agent.provider))
+  }
+
+  /**
+   * Whether the caller has an account for one of the host's own agents. A
+   * configured agent alone does not move Phoenix off the Codex App Server.
+   */
+  async hasAccountAgent(): Promise<boolean> {
+    return (await this.usableAgents()).some((agent) => ACCOUNT_PROVIDERS.has(agent.provider))
   }
 
   /** Notified after every applied snapshot or action. */
@@ -478,12 +493,16 @@ export function phoenixAgentHost(identity = ''): PhoenixAgentHost {
 const AGENT_HOST_WAIT_MS = 4_000
 
 /**
- * The agent host when this caller can reach it and it offers an agent,
- * otherwise the Codex App Server Phoenix used before.
+ * The agent host when this caller can reach it and has an account for one of
+ * its agents, otherwise the Codex App Server Phoenix used before. When that is
+ * not available, an agent that brings its own login is enough.
  */
 export async function resolvePhoenixBackend(signal?: AbortSignal, host: PhoenixAgentHost = phoenixAgentHost()): Promise<{ api: PhoenixBackend; host?: PhoenixAgentHost; status: PhoenixStatus }> {
   const timeout = new Promise<undefined>((resolve) => setTimeout(() => resolve(undefined), AGENT_HOST_WAIT_MS))
   const status = await Promise.race([host.status().catch(() => undefined), timeout])
-  if (status?.available) return { api: host, host, status }
-  return { api: phoenixApi, status: await phoenixApi.status(signal) }
+  if (status?.available && await host.hasAccountAgent()) return { api: host, host, status }
+  if (!status?.available) return { api: phoenixApi, status: await phoenixApi.status(signal) }
+  const codex = await phoenixApi.status(signal).catch(() => undefined)
+  if (codex?.available) return { api: phoenixApi, status: codex }
+  return { api: host, host, status }
 }

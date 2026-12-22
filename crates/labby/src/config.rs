@@ -2092,10 +2092,10 @@ pub struct WorkspacePreferences {
     pub root: Option<PathBuf>,
 }
 
-/// The ACP adapters the agent host starts. Each one left out runs the
-/// official adapter (`claude-agent-acp`, `codex-acp`) from `PATH`.
+/// The ACP adapters the agent host starts. Claude and Codex left out run
+/// the official adapter (`claude-agent-acp`, `codex-acp`) from `PATH`; any
+/// other `[agent_host.<name>]` table adds an ACP agent under that name.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct AgentHostPreferences {
     /// Launch for Claude sessions.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2103,6 +2103,34 @@ pub struct AgentHostPreferences {
     /// Launch for Codex sessions.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub codex: Option<labby_agent_host::provider::LaunchSpec>,
+    /// Other ACP agents, by provider name. They bring their own login.
+    #[serde(flatten)]
+    pub agents: BTreeMap<labby_agent_host::ProviderKind, CustomAgentPreferences>,
+}
+
+/// One more ACP agent for the agent host.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CustomAgentPreferences {
+    /// Name clients show; the provider name when left out.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "labby_agent_host::provider::not_blank"
+    )]
+    pub label: Option<String>,
+    /// One line on what the agent is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    /// Program name or path.
+    #[serde(deserialize_with = "labby_agent_host::provider::not_blank")]
+    pub command: String,
+    /// Arguments, passed as given.
+    #[serde(default)]
+    pub args: Vec<String>,
+    /// Extra environment for the agent, on top of the allowlist.
+    #[serde(default)]
+    pub env: BTreeMap<String, String>,
 }
 
 /// Durable storage preferences for the principal-scoped File Stash.
@@ -3840,6 +3868,32 @@ oauth = { mode = "authorization_code_pkce", registration = { strategy = "dynamic
             toml::from_str::<LabConfig>("[agent_host.codex]\ncommand = \"x\"\nflags = []\n")
                 .is_err()
         );
+    }
+
+    #[test]
+    fn agent_host_declares_other_acp_agents_by_name() {
+        let cfg = parse_normalized_config(
+            "[agent_host.happier]\nlabel = \"Happier\"\ncommand = \"happier\"\nargs = [\"acp\"]\n",
+        );
+        let (name, agent) = cfg.agent_host.agents.iter().next().expect("one agent");
+        assert_eq!(name.as_str(), "happier");
+        assert!(!name.has_accounts());
+        assert_eq!(agent.label.as_deref(), Some("Happier"));
+        assert_eq!(
+            (agent.command.as_str(), agent.args.as_slice()),
+            ("happier", &["acp".to_owned()][..])
+        );
+        // A bad name, a stray field or a table with no command is refused.
+        for bad in [
+            "[agent_host.Happier]\ncommand = \"x\"\n",
+            "[agent_host.happier]\ncommand = \"x\"\nflags = []\n",
+            "[agent_host.happier]\nlabel = \"x\"\n",
+            "[agent_host.happier]\ncommand = \"\"\n",
+            "[agent_host.happier]\ncommand = \"x\"\nlabel = \" \"\n",
+            "[agent_host.codex]\ncommand = \" \"\n",
+        ] {
+            assert!(toml::from_str::<LabConfig>(bad).is_err(), "{bad}");
+        }
     }
 
     #[test]

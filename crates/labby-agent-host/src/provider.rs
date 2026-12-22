@@ -62,7 +62,7 @@ use tokio::sync::OnceCell;
 
 pub use process::{
     HISTORY_LOADED_METHOD, HISTORY_STARTED_METHOD, LaunchSpec, OUTPUT_METHOD,
-    REQUEST_SETTLED_METHOD, STDERR_METHOD, STRAY_RESPONSE_METHOD,
+    REQUEST_SETTLED_METHOD, STDERR_METHOD, STRAY_RESPONSE_METHOD, not_blank,
 };
 
 /// Notification method telling clients the session's instructions went at
@@ -141,6 +141,8 @@ pub struct ProviderConfig {
     pub claude: LaunchSpec,
     /// `codex-acp` launch.
     pub codex: LaunchSpec,
+    /// Launches of the other ACP agents, by provider name.
+    pub custom: BTreeMap<String, LaunchSpec>,
     /// How long an adapter may take to answer `initialize`.
     pub initialize_timeout: Duration,
     /// How long a stopping adapter gets before its process group is killed.
@@ -152,6 +154,7 @@ impl Default for ProviderConfig {
         Self {
             claude: LaunchSpec::new("claude-agent-acp"),
             codex: LaunchSpec::new("codex-acp"),
+            custom: BTreeMap::new(),
             initialize_timeout: Duration::from_secs(60),
             shutdown_grace: Duration::from_secs(3),
         }
@@ -159,13 +162,25 @@ impl Default for ProviderConfig {
 }
 
 impl ProviderConfig {
-    /// The launch for one provider.
+    /// The launch for one provider, if it is configured.
     #[must_use]
-    pub const fn launch(&self, provider: ProviderKind) -> &LaunchSpec {
+    pub fn launch(&self, provider: ProviderKind) -> Option<&LaunchSpec> {
         match provider {
-            ProviderKind::Claude => &self.claude,
-            ProviderKind::Codex => &self.codex,
+            ProviderKind::Claude => Some(&self.claude),
+            ProviderKind::Codex => Some(&self.codex),
+            ProviderKind::Custom(_) => self.custom.get(provider.as_str()),
         }
+    }
+
+    /// Every configured provider: Claude, Codex, then the custom agents.
+    pub fn providers(&self) -> impl Iterator<Item = ProviderKind> + '_ {
+        [ProviderKind::Claude, ProviderKind::Codex]
+            .into_iter()
+            .chain(
+                self.custom
+                    .keys()
+                    .filter_map(|name| ProviderKind::from_name(name).ok()),
+            )
     }
 }
 
@@ -304,16 +319,16 @@ impl AcpProviderRuntime {
     /// Whether each provider's adapter command can be found.
     #[must_use]
     pub fn health(&self) -> Vec<ProviderHealth> {
-        [ProviderKind::Claude, ProviderKind::Codex]
-            .into_iter()
-            .map(|provider| {
-                let command = self.config.launch(provider).command.clone();
+        self.config
+            .providers()
+            .filter_map(|provider| {
+                let command = self.config.launch(provider)?.command.clone();
                 let resolved = process::find_command(&command);
-                ProviderHealth {
+                Some(ProviderHealth {
                     provider,
                     command,
                     resolved,
-                }
+                })
             })
             .collect()
     }
@@ -438,14 +453,19 @@ impl AcpProviderRuntime {
     }
 
     async fn spawn(&self, key: &ProcessKey) -> Result<Arc<AdapterProcess>> {
-        let spec = self.config.launch(key.provider);
+        let spec = self.config.launch(key.provider).ok_or_else(|| {
+            AgentHostError::NotFound(format!(
+                "provider {} is not configured",
+                key.provider.as_str()
+            ))
+        })?;
         let process = AdapterProcess::spawn(key.provider, spec, &key.env, self.events.clone())?;
         // Stops the adapter if this future is dropped before initialize answers.
         let guard = SpawnGuard {
             process: Some(Arc::clone(&process)),
             grace: self.config.shutdown_grace,
         };
-        let initialize = serde_json::to_value(initialize_request())?;
+        let initialize = initialize_params()?;
         let timeout = self.config.initialize_timeout;
         let answer =
             tokio::time::timeout(timeout, process.request("initialize", initialize, None)).await;
@@ -842,6 +862,20 @@ fn initialize_request() -> InitializeRequest {
             "labby-agent-host",
             env!("CARGO_PKG_VERSION"),
         ))
+}
+
+/// `initialize` as sent. The client capabilities for the updates the mapper
+/// shows (notices, boolean config options, compactions and plans) are set on
+/// the JSON, so they need none of the schema crate's unstable features.
+fn initialize_params() -> Result<Value> {
+    let mut params = serde_json::to_value(initialize_request())?;
+    let capabilities = &mut params["clientCapabilities"];
+    capabilities["session"]["notices"] = json!({});
+    // Boolean config options, compactions and plan updates map to AHP too.
+    capabilities["session"]["configOptions"] = json!({"boolean": {}});
+    capabilities["session"]["compaction"] = json!({});
+    capabilities["plan"] = json!({});
+    Ok(params)
 }
 
 /// Split an account's launch into the process key and the per-session env.

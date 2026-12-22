@@ -25,17 +25,21 @@
 //! Magnuson, <https://github.com/smagnuso/hydra-ahp>): `src/bridge/mapping.ts`,
 //! `turns.ts`, `elicitation.ts`, `prompt.ts` and `replay.ts`.
 
+pub(crate) mod config;
 mod elicitation;
 mod prompt;
 mod turns;
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
 
 use ahp::reducers::apply_action_to_chat;
 use ahp_types::actions::StateAction;
 use ahp_types::state::{ChatState, PendingMessageKind, ResponsePart};
 use serde_json::{Map, Value, json};
+use tokio::sync::oneshot;
+use tokio::time::Instant;
 
 use crate::host::{Dispatcher, MapContext, Mapper};
 use crate::provider::{HISTORY_LOADED_METHOD, HISTORY_STARTED_METHOD, REQUEST_SETTLED_METHOD};
@@ -49,6 +53,12 @@ use turns::{ChatMapper, field, now_ms, text};
 pub const PROMPT_RESULT_METHOD: &str = "_labby/prompt_result";
 /// The answer to a steering request the mapper sent, delivered the same way.
 pub const STEER_RESULT_METHOD: &str = "_labby/steer_result";
+/// The answer to a settings change the mapper sent, delivered the same way.
+pub const CONFIG_RESULT_METHOD: &str = "_labby/config_result";
+
+/// How long an agent may take to answer a settings change before the change
+/// counts as refused.
+const CONFIG_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// A permission request waiting for a client's confirmation.
 #[derive(Debug)]
@@ -79,6 +89,16 @@ struct Deferred {
     blocks: Vec<Value>,
 }
 
+/// A settings change sent to the agent and not yet answered.
+#[derive(Debug)]
+struct Change {
+    id: String,
+    key: String,
+    value: Value,
+    /// Who waits for the answer, for one set on a just-started agent.
+    done: Option<oneshot::Sender<Result<(), String>>>,
+}
+
 /// A `session/load` replay being folded into turns.
 struct History {
     mapper: ChatMapper,
@@ -92,8 +112,9 @@ struct Live {
     chat: Option<String>,
     /// A turn a client cancelled, until the agent answers its prompt.
     cancelled: Option<String>,
-    /// A turn started before that answer came: its prompt waits for it, so
-    /// the cancelled turn's last output cannot land in it.
+    /// A turn started before that answer came, or before the agent took the
+    /// settings changed ahead of it: its prompt waits, so the cancelled turn's
+    /// last output cannot land in it and it runs under those settings.
     deferred: Option<Deferred>,
     /// By tool call id.
     parked: HashMap<String, Parked>,
@@ -104,6 +125,24 @@ struct Live {
     /// id with the text sent and the prompt it went beside, so one is never
     /// sent twice to the same prompt and an edit still is.
     steering: HashMap<String, (Value, Option<String>)>,
+    /// Session config values the agent last confirmed.
+    config: Map<String, Value>,
+    /// The settings change the agent is working on. They go one at a time, so
+    /// a session's last change is the one that stays.
+    changing: Option<Change>,
+    /// Settings changes waiting for it, oldest first, one per key.
+    changes: VecDeque<(String, Value)>,
+    /// Changes counted as refused because the agent was slow. A late answer
+    /// still says what the agent has now.
+    overdue: HashMap<String, (String, Value)>,
+    /// The settings changed ahead of the waiting turn that did not take, each
+    /// with why.
+    refused: BTreeMap<String, String>,
+    /// The host has the agent's session result. An option list or a mode the
+    /// agent sends before that is newer than the result.
+    attached: bool,
+    early_options: Option<Value>,
+    early_mode: Option<Value>,
 }
 
 impl Live {
@@ -116,6 +155,37 @@ impl Live {
         self.parked.retain(|_, parked| parked.turn_id != turn_id);
         self.forms.retain(|_, form| form.turn_id != turn_id);
     }
+
+    /// Whether a settings change is with the agent or waiting to go.
+    fn is_changing(&self) -> bool {
+        self.changing.is_some() || !self.changes.is_empty()
+    }
+
+    /// Settings a client changed that the agent has not answered for yet.
+    fn pending_keys(&self) -> HashSet<String> {
+        self.changing
+            .iter()
+            .map(|change| change.key.clone())
+            .chain(self.changes.iter().map(|(key, _)| key.clone()))
+            .collect()
+    }
+
+    /// The adapter is gone: what it was asked goes with it. The chat and the
+    /// settings it last confirmed stay known. Returns the confirmed value of
+    /// each setting whose change was lost.
+    fn stop(&mut self) -> Map<String, Value> {
+        let lost = self.pending_keys();
+        *self = Self {
+            chat: self.chat.take(),
+            config: std::mem::take(&mut self.config),
+            ..Self::default()
+        };
+        self.config
+            .iter()
+            .filter(|(key, _)| lost.contains(*key))
+            .map(|(key, value)| (key.clone(), value.clone()))
+            .collect()
+    }
 }
 
 /// The typed ACP-to-AHP mapper. Hand the same [`ProviderEventSink`] to the
@@ -124,6 +194,7 @@ impl Live {
 pub struct AcpMapper {
     events: ProviderEventSink,
     sessions: Arc<Mutex<HashMap<SessionId, Live>>>,
+    config_timeout: Duration,
 }
 
 impl std::fmt::Debug for AcpMapper {
@@ -140,6 +211,7 @@ impl AcpMapper {
         Self {
             events,
             sessions: Arc::default(),
+            config_timeout: CONFIG_TIMEOUT,
         }
     }
 
@@ -220,7 +292,7 @@ impl AcpMapper {
                     }
                     (actions, None)
                 }
-                Ok(blocks) if live.cancelled.is_some() => {
+                Ok(blocks) if live.cancelled.is_some() || live.is_changing() => {
                     live.deferred = Some(Deferred {
                         turn_id: turn_id.to_owned(),
                         started_ms: now,
@@ -258,6 +330,7 @@ impl AcpMapper {
             json!({"prompt": blocks}),
             PROMPT_RESULT_METHOD,
             json!({"turnId": turn_id}),
+            None,
         )
         .await;
     }
@@ -265,7 +338,9 @@ impl AcpMapper {
     /// Send a request off the session's queue and deliver its answer to the
     /// mapper as `answer_method`, with `tag`'s fields and `result` or `error`.
     /// Returns once the request is queued to the adapter (or waiting in line
-    /// for room), so a later cancel cannot overtake it.
+    /// for room), so a later cancel cannot overtake it. A request that takes
+    /// longer than `limit` is answered with `timedOut` and an error; its own
+    /// answer still follows, marked `late`.
     async fn spawn_request<P>(
         &self,
         provider: &P,
@@ -274,26 +349,48 @@ impl AcpMapper {
         params: Value,
         answer_method: &'static str,
         mut tag: Value,
+        limit: Option<Duration>,
     ) where
         P: ProviderRuntime + Clone + 'static,
     {
         let provider = provider.clone();
         let session = session.clone();
         let events = self.events.clone();
-        let (queued, on_queue) = tokio::sync::oneshot::channel();
+        let (queued, on_queue) = oneshot::channel();
         tokio::spawn(async move {
             let request = provider.request(&session, method, params);
             tokio::pin!(request);
             let mut queued = Some(queued);
             // The first poll writes the frame; the rest only waits for the answer.
-            let outcome = std::future::poll_fn(|cx| {
+            let mut answered = std::future::poll_fn(|cx| {
                 let poll = request.as_mut().poll(cx);
                 if let Some(queued) = queued.take() {
                     queued.send(()).ok();
                 }
                 poll
-            })
-            .await;
+            });
+            let in_time = match limit {
+                Some(limit) => tokio::time::timeout(limit, &mut answered).await.ok(),
+                None => Some((&mut answered).await),
+            };
+            let outcome = match in_time {
+                Some(outcome) => outcome,
+                None => {
+                    let mut overdue = tag.clone();
+                    overdue["timedOut"] = json!(true);
+                    overdue["error"] = json!(NO_ANSWER);
+                    let answer = ProviderEvent::Notification {
+                        session_id: session.clone(),
+                        method: answer_method.to_owned(),
+                        params: overdue,
+                    };
+                    if events.send(answer).await.is_err() {
+                        return;
+                    }
+                    tag["late"] = json!(true);
+                    answered.await
+                }
+            };
             match outcome {
                 Ok(result) => tag["result"] = result,
                 Err(error) => {
@@ -348,14 +445,7 @@ impl AcpMapper {
             if live.cancelled.as_deref() == Some(turn_id) {
                 live.cancelled = None;
                 live.mapper().unsilence();
-                // The cancelled prompt settled, so a turn waiting on it starts.
-                let deferred = live.deferred.take()?;
-                let actions = live.mapper().begin_local(
-                    &deferred.turn_id,
-                    deferred.started_ms,
-                    deferred.existing_parts,
-                );
-                return Some((actions, Some(deferred)));
+                return Some((Vec::new(), true));
             }
             if live.mapper().active_origin_id() != Some(turn_id) {
                 return None;
@@ -375,24 +465,15 @@ impl AcpMapper {
             if let Some(active) = active {
                 live.drop_turn(&active);
             }
-            Some((actions, None))
+            Some((actions, false))
         });
-        let Some((actions, deferred)) = actions else {
+        let Some((actions, settled)) = actions else {
             return;
         };
         self.publish(dispatcher, session, actions);
-        if let Some(deferred) = deferred {
-            self.send_prompt(provider, session, &deferred.turn_id, deferred.blocks)
-                .await;
-            // A steer sent while the turn waited goes out behind its prompt.
-            if let Some(chat) = chat.as_deref() {
-                let context = MapContext {
-                    provider,
-                    dispatcher,
-                    session,
-                };
-                self.send_waiting_steer(&context, chat).await;
-            }
+        if settled {
+            // The cancelled prompt settled, so a turn waiting on it starts.
+            self.start_deferred(provider, dispatcher, session).await;
             return;
         }
         // The rest of the answer, such as its `_meta`, still reaches clients.
@@ -408,6 +489,58 @@ impl AcpMapper {
         }
     }
 
+    /// Send the turn that waited for a cancelled prompt or a settings change,
+    /// once neither is left.
+    async fn start_deferred<P>(&self, provider: &P, dispatcher: &Dispatcher, session: &SessionId)
+    where
+        P: ProviderRuntime + Clone + 'static,
+    {
+        let started = self.with(session, |live| {
+            if live.cancelled.is_some() || live.is_changing() {
+                return None;
+            }
+            let refused = std::mem::take(&mut live.refused);
+            let deferred = live.deferred.take()?;
+            let mut actions = live.mapper().begin_local(
+                &deferred.turn_id,
+                deferred.started_ms,
+                deferred.existing_parts,
+            );
+            if !refused.is_empty() {
+                // It would run under settings the person had just changed.
+                let refused: Vec<String> = refused
+                    .iter()
+                    .map(|(key, why)| format!("{key} ({why})"))
+                    .collect();
+                let refused = refused.join(", ");
+                let error = format!(
+                    "Your message was not sent, because a settings change before it failed: {refused}. Check the settings, then send it again."
+                );
+                actions.extend(live.mapper().close_active("error", now_ms(), Some(&error)));
+                return Some((actions, None));
+            }
+            Some((actions, Some(deferred)))
+        });
+        let Some((actions, deferred)) = started else {
+            return;
+        };
+        self.publish(dispatcher, session, actions);
+        let Some(deferred) = deferred else {
+            return;
+        };
+        self.send_prompt(provider, session, &deferred.turn_id, deferred.blocks)
+            .await;
+        // A steer sent while the turn waited goes out behind its prompt.
+        if let Some(chat) = self.chat_of(dispatcher, session) {
+            let context = MapContext {
+                provider,
+                dispatcher,
+                session,
+            };
+            self.send_waiting_steer(&context, &chat).await;
+        }
+    }
+
     async fn steer<P>(&self, context: &MapContext<'_, P>, chat: &str, id: &str, message: &Value)
     where
         P: ProviderRuntime + Clone + 'static,
@@ -419,8 +552,8 @@ impl AcpMapper {
             )
         });
         if deferred {
-            // A turn waits for a cancel to settle; the steer stays pending and
-            // is sent once that turn's prompt goes out.
+            // A turn waits for a cancel or a settings change to settle; the
+            // steer stays pending and is sent once that turn's prompt goes out.
             return;
         }
         let starting = context
@@ -463,6 +596,7 @@ impl AcpMapper {
                     json!({"prompt": blocks}),
                     STEER_RESULT_METHOD,
                     json!({"pendingId": id, "message": message, "origin": origin}),
+                    None,
                 )
                 .await
             }
@@ -552,6 +686,31 @@ impl AcpMapper {
             self.session_info(dispatcher, session, params);
             return;
         }
+        if let Some(values) = config::update_values(update) {
+            let pending = self.with(session, |live| {
+                if !live.attached && live.history.is_none() {
+                    match update.get("configOptions") {
+                        Some(options) => live.early_options = Some(options.clone()),
+                        None => live.early_mode = update.get("currentModeId").cloned(),
+                    }
+                }
+                live.pending_keys()
+            });
+            if text(update, "sessionUpdate") == Some("config_option_update") {
+                self.options_listed(dispatcher, session, update, &pending);
+            }
+            self.config_confirmed(dispatcher, session, values);
+            // The update's other fields (new choices, names) still reach clients.
+            pass_through(
+                dispatcher,
+                session,
+                json!({"method": "session/update", "params": params}),
+            );
+            return;
+        }
+        if text(update, "sessionUpdate") == Some("notice") {
+            self.idle_notice(dispatcher, session, update);
+        }
         let now = now_ms();
         let (mapped, unmapped) = self.with(session, |live| match &mut live.history {
             Some(history) => {
@@ -590,6 +749,349 @@ impl AcpMapper {
                 json!({"method": "session/update", "params": params}),
             ),
         }
+    }
+
+    /// A notice with no turn running shows as a short turn of its own, which
+    /// ends at once. One that arrives while a turn waits to start shows in
+    /// that turn.
+    fn idle_notice(&self, dispatcher: &Dispatcher, session: &SessionId, update: &Value) {
+        let quiet = self.with(session, |live| {
+            live.history.is_none() && live.mapper().active_turn_id().is_none()
+        });
+        let Some(part) = turns::notice_part(update).filter(|_| quiet) else {
+            return;
+        };
+        let Some(chat) = self.chat_of(dispatcher, session) else {
+            return;
+        };
+        let turn_id = format!("notice-{}", uuid::Uuid::new_v4());
+        let actions = [
+            json!({
+                "type": "chat/turnStarted",
+                "turnId": turn_id,
+                "startedAt": turns::iso(now_ms()),
+                "message": turns::message_of("", "agent"),
+            }),
+            json!({"type": "chat/responsePart", "turnId": turn_id, "part": part}),
+            json!({"type": "chat/turnComplete", "turnId": turn_id, "duration": 0}),
+        ];
+        let actions: Result<Vec<StateAction>, _> =
+            actions.into_iter().map(serde_json::from_value).collect();
+        let Ok(actions) = actions else {
+            return;
+        };
+        if !dispatcher.dispatch_if_idle(&chat, actions) {
+            self.with(session, |live| live.mapper().hold_notice(part));
+        }
+    }
+
+    /// The agent reported config values: they become the session's, except
+    /// where a client's newer change is still on its way to the agent. The ones
+    /// that changed are what a restarted agent goes back to.
+    fn config_confirmed(
+        &self,
+        dispatcher: &Dispatcher,
+        session: &SessionId,
+        mut values: Map<String, Value>,
+    ) {
+        let changed = self.with(session, |live| {
+            let changed: Map<String, Value> = values
+                .iter()
+                .filter(|(key, value)| live.attached && live.config.get(*key) != Some(*value))
+                .map(|(key, value)| (key.clone(), value.clone()))
+                .collect();
+            live.config.extend(values.clone());
+            for key in live.pending_keys() {
+                values.remove(&key);
+            }
+            changed
+        });
+        if !changed.is_empty() {
+            dispatcher.keep_settings(&dispatcher.session_uri(session), &changed);
+        }
+        if values.is_empty() {
+            return;
+        }
+        self.publish(
+            dispatcher,
+            session,
+            vec![json!({"type": "session/configChanged", "config": values})],
+        );
+    }
+
+    /// Send a client's config change to the agent, off the session's queue so
+    /// a slow agent never holds up a cancel or an approval.
+    async fn change_config<P>(&self, context: &MapContext<'_, P>, change: &Map<String, Value>)
+    where
+        P: ProviderRuntime + Clone + 'static,
+    {
+        self.with(context.session, |live| {
+            for (key, value) in in_order(change) {
+                live.changes.retain(|(waiting, _)| *waiting != key);
+                live.changes.push_back((key, value));
+            }
+        });
+        self.next_change(context.provider, context.dispatcher, context.session)
+            .await;
+    }
+
+    /// Send the next waiting settings change unless one is with the agent.
+    async fn next_change<P>(&self, provider: &P, dispatcher: &Dispatcher, session: &SessionId)
+    where
+        P: ProviderRuntime + Clone + 'static,
+    {
+        let result = agent_result(dispatcher, session);
+        let next = self.with(session, |live| {
+            if live.changing.is_some() {
+                return None;
+            }
+            let (key, value) = live.changes.pop_front()?;
+            let id = uuid::Uuid::new_v4().to_string();
+            let (method, params) = config::set_request(&result, &key, &value);
+            let tag = json!({"id": id, "method": method});
+            live.changing = Some(Change {
+                id,
+                key,
+                value,
+                done: None,
+            });
+            Some((method, params, tag))
+        });
+        if let Some((method, params, tag)) = next {
+            self.spawn_request(
+                provider,
+                session,
+                method,
+                params,
+                CONFIG_RESULT_METHOD,
+                tag,
+                Some(self.config_timeout),
+            )
+            .await;
+        }
+    }
+
+    /// The agent answered a settings change, or took too long.
+    async fn config_result<P>(
+        &self,
+        provider: &P,
+        dispatcher: &Dispatcher,
+        session: &SessionId,
+        params: &Value,
+    ) where
+        P: ProviderRuntime + Clone + 'static,
+    {
+        let Some(id) = text(params, "id") else {
+            return;
+        };
+        let error = text(params, "error");
+        let result = field(params, "result");
+        if params.get("late").is_some() {
+            // It was shown as refused, but the agent has taken it. A newer
+            // change to the same setting still shows, and goes back to this
+            // value if the agent refuses it.
+            let late = self.with(session, |live| {
+                live.overdue.remove(id).filter(|_| error.is_none())
+            });
+            if let Some((key, value)) = late {
+                self.change_taken(dispatcher, session, &key, &value, result);
+            }
+            return;
+        }
+        let change = self.with(session, |live| {
+            let change = live.changing.take_if(|change| change.id == id)?;
+            live.overdue.retain(|_, (key, _)| *key != change.key);
+            if params.get("timedOut").is_some() {
+                live.overdue
+                    .insert(id.to_owned(), (change.key.clone(), change.value.clone()));
+            }
+            match error {
+                Some(error) if live.deferred.is_some() => {
+                    live.refused.insert(change.key.clone(), error.to_owned());
+                }
+                // A newer change to the same setting took after all.
+                None => {
+                    live.refused.remove(&change.key);
+                }
+                Some(_) => {}
+            }
+            Some(change)
+        });
+        // An adapter that stopped meanwhile was settled then.
+        let Some(Change {
+            key, value, done, ..
+        }) = change
+        else {
+            return;
+        };
+        match error {
+            None => self.change_taken(dispatcher, session, &key, &value, result),
+            Some(error) => {
+                let method = text(params, "method").unwrap_or_default();
+                self.change_refused(dispatcher, session, &key, method, error);
+            }
+        }
+        if let Some(done) = done {
+            // A start that was given up on no longer waits.
+            done.send(error.map_or(Ok(()), |error| Err(error.to_owned())))
+                .ok();
+        }
+        self.next_change(provider, dispatcher, session).await;
+        self.start_deferred(provider, dispatcher, session).await;
+    }
+
+    /// The agent listed its options: they become the session's, and a setting
+    /// it no longer has is not one a restarted agent goes back to.
+    fn options_listed(
+        &self,
+        dispatcher: &Dispatcher,
+        session: &SessionId,
+        update: &Value,
+        pending: &HashSet<String>,
+    ) {
+        if !field(update, "configOptions").is_array() {
+            return;
+        }
+        refresh_config_options(dispatcher, session, update, pending);
+        let uri = dispatcher.session_uri(session);
+        let offered = dispatcher
+            .session_state(&uri)
+            .and_then(|state| state.config)
+            .map(|config| config.schema.properties)
+            .unwrap_or_default();
+        let running = self.with(session, |live| {
+            if live.attached {
+                live.config.retain(|key, _| offered.contains_key(key));
+            }
+            live.attached
+        });
+        // What an agent lists while it starts can still grow.
+        if running {
+            dispatcher.forget_settings(&uri, |key| !offered.contains_key(key));
+        }
+    }
+
+    /// The agent took a settings change: its answer lists every option it has
+    /// now, which can include new ones.
+    fn change_taken(
+        &self,
+        dispatcher: &Dispatcher,
+        session: &SessionId,
+        key: &str,
+        value: &Value,
+        answer: &Value,
+    ) {
+        let pending = self.with(session, |live| live.pending_keys());
+        self.options_listed(dispatcher, session, answer, &pending);
+        let mut confirmed = config::values(answer);
+        confirmed
+            .entry(key.to_owned())
+            .or_insert_with(|| value.clone());
+        self.config_confirmed(dispatcher, session, confirmed);
+    }
+
+    /// The agent refused a settings change: the setting goes back to the value
+    /// it last confirmed, and the refusal reaches clients.
+    fn change_refused(
+        &self,
+        dispatcher: &Dispatcher,
+        session: &SessionId,
+        key: &str,
+        method: &str,
+        error: &str,
+    ) {
+        let (previous, newer) = self.with(session, |live| {
+            (
+                live.config.get(key).cloned(),
+                live.pending_keys().contains(key),
+            )
+        });
+        let previous = previous
+            .or_else(|| config::values(&agent_result(dispatcher, session)).remove(key))
+            .filter(|_| !newer);
+        if let Some(previous) = previous {
+            self.publish(
+                dispatcher,
+                session,
+                vec![json!({"type": "session/configChanged", "config": {key: previous}})],
+            );
+        } else if !newer {
+            // The agent never said what it has, so neither does the session.
+            let mut values = dispatcher
+                .session_state(&dispatcher.session_uri(session))
+                .and_then(|state| state.config)
+                .map(|config| config.values)
+                .unwrap_or_default();
+            values.remove(key);
+            self.publish(
+                dispatcher,
+                session,
+                vec![json!({"type": "session/configChanged", "config": values, "replace": true})],
+            );
+        }
+        pass_through(
+            dispatcher,
+            session,
+            json!({"method": method, "configId": key, "error": error}),
+        );
+    }
+
+    /// Set one value on a just-started agent and wait for its answer, until
+    /// `deadline`. The answer comes in line with what the agent sends, so an
+    /// update it sent before the change cannot undo it.
+    async fn set_now<P>(
+        &self,
+        context: &MapContext<'_, P>,
+        key: &str,
+        value: &Value,
+        deadline: Instant,
+    ) -> Result<(), String>
+    where
+        P: ProviderRuntime + Clone + 'static,
+    {
+        let (dispatcher, session) = (context.dispatcher, context.session);
+        let config = dispatcher
+            .session_state(&dispatcher.session_uri(session))
+            .and_then(|state| state.config)
+            .unwrap_or_else(config::empty);
+        if !config.schema.properties.contains_key(key) {
+            return Err(NOT_OFFERED.to_owned());
+        }
+        if let Some(why) = config::refusal(&config, key, value) {
+            return Err(why);
+        }
+        if self.with(session, |live| live.config.get(key) == Some(value)) {
+            return Ok(());
+        }
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(NO_ANSWER.to_owned());
+        }
+        let (method, params) = config::set_request(&agent_result(dispatcher, session), key, value);
+        let id = uuid::Uuid::new_v4().to_string();
+        let (done, answered) = oneshot::channel();
+        self.with(session, |live| {
+            live.changing = Some(Change {
+                id: id.clone(),
+                key: key.to_owned(),
+                value: value.clone(),
+                done: Some(done),
+            });
+        });
+        self.spawn_request(
+            context.provider,
+            session,
+            method,
+            params,
+            CONFIG_RESULT_METHOD,
+            json!({"id": id, "method": method}),
+            Some(left),
+        )
+        .await;
+        // The sender goes when the agent stops.
+        answered
+            .await
+            .unwrap_or_else(|_| Err("the agent stopped".to_owned()))
     }
 
     /// ACP's session info: the title becomes the session's, and every other
@@ -841,6 +1343,31 @@ impl AcpMapper {
     }
 }
 
+/// Why a setting the agent does not list is refused.
+const NOT_OFFERED: &str = "the agent has no such setting";
+/// Why a setting the agent was too slow to take is refused.
+const NO_ANSWER: &str = "the agent did not answer in time";
+
+/// A change's settings in the order they go to the agent: the mode last, since
+/// changing another setting, such as the model, can reset it.
+fn in_order(change: &Map<String, Value>) -> Vec<(String, Value)> {
+    let mut ordered: Vec<(String, Value)> = change
+        .iter()
+        .map(|(key, value)| (key.clone(), value.clone()))
+        .collect();
+    ordered.sort_by_key(|(key, _)| key == config::MODE_KEY);
+    ordered
+}
+
+/// The agent's session result as clients have it, with its current options.
+fn agent_result(dispatcher: &Dispatcher, session: &SessionId) -> Value {
+    dispatcher
+        .session_state(&dispatcher.session_uri(session))
+        .and_then(|state| state.meta)
+        .and_then(|mut meta| meta.remove("acpSession"))
+        .unwrap_or(Value::Null)
+}
+
 /// A split released after a client edited its steering message must not
 /// consume the edit: the newer text stays pending for its own answer.
 fn keep_newer_steer(dispatcher: &Dispatcher, chat: Option<&str>, started: &mut Value) {
@@ -918,19 +1445,67 @@ fn as_drafts(answers: &Map<String, Value>) -> Map<String, Value> {
         .collect()
 }
 
+/// A `config_option_update` lists every option the agent has now: it becomes
+/// the agent's result under `_meta.acpSession`, which later changes are sent
+/// by, and the session config schema, so new options and choices can be set.
+/// A `session/set_config_option` answer lists them too. `pending` names keys a
+/// client changed that the agent has not answered yet: they keep the value the
+/// state has.
+fn refresh_config_options(
+    dispatcher: &Dispatcher,
+    session: &SessionId,
+    update: &Value,
+    pending: &HashSet<String>,
+) {
+    let Some(options) = update
+        .get("configOptions")
+        .filter(|options| options.is_array())
+    else {
+        return;
+    };
+    let uri = dispatcher.session_uri(session);
+    let current = dispatcher
+        .session_state(&uri)
+        .and_then(|state| state.config)
+        .map(|config| config.values)
+        .unwrap_or_default();
+    let mut result = agent_result(dispatcher, session);
+    if !result.is_object() {
+        result = json!({});
+    }
+    result["configOptions"] = options.clone();
+    // With no options and no modes left, the session has no settings. The
+    // stored result holds the starting mode; a value the update does not list
+    // (the mode, once changed) stays as last confirmed, and so does one still
+    // waiting on the agent.
+    let mut config = config::session_config(&result).unwrap_or_else(config::empty);
+    let listed = config::values(update);
+    for (key, value) in current {
+        let keep = !listed.contains_key(&key) || pending.contains(&key);
+        if keep && config.schema.properties.contains_key(&key) {
+            config.values.insert(key, value);
+        }
+    }
+    dispatcher.set_session_config(&uri, config);
+    let changed = dispatcher.update_meta(&uri, |meta| {
+        meta.insert("acpSession".to_owned(), result);
+    });
+    if let Err(error) = changed {
+        tracing::debug!(
+            surface = "agent_host",
+            error,
+            "config options refresh skipped"
+        );
+    }
+}
+
 /// Send an adapter message to clients verbatim, as the session's
 /// `_meta.acp`.
 pub(crate) fn pass_through(dispatcher: &Dispatcher, session: &SessionId, acp: Value) {
-    let uri = dispatcher.session_uri(session);
-    let mut meta = dispatcher
-        .session_state(&uri)
-        .and_then(|state| state.meta)
-        .unwrap_or_default();
-    meta.insert("acp".to_owned(), acp);
-    let changed = StateAction::SessionMetaChanged(ahp_types::actions::SessionMetaChangedAction {
-        meta: Some(meta),
+    let changed = dispatcher.update_meta(&dispatcher.session_uri(session), |meta| {
+        meta.insert("acp".to_owned(), acp);
     });
-    if let Err(error) = dispatcher.dispatch(&uri, changed) {
+    if let Err(error) = changed {
         tracing::debug!(
             surface = "agent_host",
             error,
@@ -977,6 +1552,7 @@ where
                     {
                         // Its prompt was never sent.
                         live.deferred = None;
+                        live.refused.clear();
                         return Vec::new();
                     }
                     if live.mapper().active_turn_id() != Some(cancelled.turn_id.as_str()) {
@@ -984,7 +1560,8 @@ where
                     }
                     // A steer split leaves the agent on the prompt it started
                     // first, whose answer carries that turn's id.
-                    live.cancelled = live.mapper().active_origin_id().map(str::to_owned);
+                    // A turn the agent started by itself has no prompt to settle.
+                    live.cancelled = live.mapper().active_prompt_id().map(str::to_owned);
                     live.mapper().end_local(&cancelled.turn_id, now_ms())
                 });
                 self.publish(context.dispatcher, context.session, actions);
@@ -1020,6 +1597,9 @@ where
                 self.answer_form(&context, channel, &completed.request_id, &response, answers)
                     .await;
             }
+            StateAction::SessionConfigChanged(change) => {
+                self.change_config(&context, &change.config).await;
+            }
             StateAction::ChatPendingMessageSet(pending)
                 if pending.kind == PendingMessageKind::Steering =>
             {
@@ -1036,13 +1616,70 @@ where
 
     fn session_detached(&self, session: &SessionId) {
         // The closed adapter answers nothing it was asked, so no cancel,
-        // deferred turn or question waits on it; the chat stays known.
+        // deferred turn or question waits on it.
         if let Some(live) = self.lock().get_mut(session) {
-            *live = Live {
-                chat: live.chat.take(),
-                ..Live::default()
-            };
+            live.stop();
         }
+    }
+
+    fn session_attached(&self, session: &SessionId, mut result: Value) -> Value {
+        self.with(session, |live| {
+            live.attached = true;
+            if let Some(options) = live.early_options.take() {
+                if !result.is_object() {
+                    result = json!({});
+                }
+                result["configOptions"] = options;
+            }
+            if let Some(mode) = live.early_mode.take()
+                && let Some(modes) = result.get_mut("modes").filter(|modes| modes.is_object())
+            {
+                modes["currentModeId"] = mode;
+            }
+            live.config = config::values(&result);
+        });
+        result
+    }
+
+    async fn apply_config(
+        &self,
+        context: MapContext<'_, P>,
+        config: &Map<String, Value>,
+    ) -> Vec<(String, String)> {
+        // One limit for them all: Stop and every other action wait behind this.
+        let deadline = Instant::now() + self.config_timeout;
+        let mut refused = Vec::new();
+        let mut set = Vec::new();
+        let mut waiting = in_order(config);
+        // Twice, since one setting can bring another or reset it, as a model
+        // does with its effort levels.
+        for last in [false, true] {
+            for (key, value) in std::mem::take(&mut waiting) {
+                match self.set_now(&context, &key, &value, deadline).await {
+                    Ok(()) => set.push((key, value)),
+                    Err(why) if why == NOT_OFFERED && !last => waiting.push((key, value)),
+                    Err(why) => refused.push((key, why)),
+                }
+            }
+            let kept = self.with(context.session, |live| live.config.clone());
+            let (stayed, moved): (Vec<_>, Vec<_>) = std::mem::take(&mut set)
+                .into_iter()
+                .partition(|(key, value)| kept.get(key) == Some(value));
+            set = stayed;
+            if last {
+                refused.extend(moved.into_iter().map(|(key, _)| {
+                    let now = kept.get(&key).map_or_else(
+                        || NOT_OFFERED.to_owned(),
+                        |now| format!("the agent set it to {now} instead"),
+                    );
+                    (key, now)
+                }));
+            } else {
+                waiting.extend(moved);
+                waiting.sort_by_key(|(key, _)| key == config::MODE_KEY);
+            }
+        }
+        refused
     }
 
     async fn provider_event(&self, context: MapContext<'_, P>, event: ProviderEvent) {
@@ -1064,6 +1701,10 @@ where
                         .await;
                 }
                 STEER_RESULT_METHOD => self.steer_result(dispatcher, session, &params),
+                CONFIG_RESULT_METHOD => {
+                    self.config_result(context.provider, dispatcher, session, &params)
+                        .await;
+                }
                 "session/update" => self.session_update(dispatcher, session, &params),
                 _ => {
                     if method == REQUEST_SETTLED_METHOD {
@@ -1140,7 +1781,18 @@ where
             }
             ProviderEvent::Exited { reason, .. } => {
                 // The host ends the running turn; a resumed adapter starts over.
-                self.lock().remove(session);
+                let lost = self
+                    .lock()
+                    .get_mut(session)
+                    .map(Live::stop)
+                    .unwrap_or_default();
+                if !lost.is_empty() {
+                    self.publish(
+                        dispatcher,
+                        session,
+                        vec![json!({"type": "session/configChanged", "config": lost})],
+                    );
+                }
                 pass_through(dispatcher, session, json!({"exited": reason}));
             }
         }

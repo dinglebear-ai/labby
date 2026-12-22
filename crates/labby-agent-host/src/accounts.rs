@@ -266,6 +266,8 @@ impl Accounts {
                 )
                 .await
             }
+            // The store holds no accounts for custom agents.
+            ProviderKind::Custom(_) => (false, "custom agents bring their own login".into()),
         };
         Ok(AccountHealth {
             account_id: account.clone(),
@@ -376,6 +378,20 @@ impl AccountResolver for Accounts {
         provider: ProviderKind,
         requested: Option<&AccountId>,
     ) -> Result<AccountLaunch> {
+        // A custom agent brings its own login: it runs under no Labby account.
+        if !provider.has_accounts() {
+            let own = AccountId::new(format!("{}:own-login", provider.as_str()));
+            if let Some(requested) = requested.filter(|requested| **requested != own) {
+                return Err(AgentHostError::InvalidRequest(format!(
+                    "{} brings its own login, so it cannot run under account {requested}",
+                    provider.as_str()
+                )));
+            }
+            return Ok(AccountLaunch {
+                account_id: own,
+                env: BTreeMap::new(),
+            });
+        }
         let record = if let Some(requested) = requested {
             self.owned(owner, requested).await?
         } else {
@@ -404,6 +420,7 @@ impl AccountResolver for Accounts {
             ProviderKind::Claude => {
                 env.insert(CLAUDE_TOKEN_ENV.to_owned(), self.claude_token(&record)?);
             }
+            ProviderKind::Custom(_) => {}
             ProviderKind::Codex => {
                 let home = codex::home(&self.codex_root, &record.account.id)?;
                 env.insert(

@@ -88,7 +88,8 @@ pub(super) struct SessionEntry {
     pub(super) last_activity: Instant,
     /// The session's index row, once stored.
     pub(super) record: Option<SessionRecord>,
-    /// What the client added at `createSession`; memory only.
+    /// What the client added at `createSession`, and the settings a restarted
+    /// agent goes back to.
     pub(super) extras: SessionExtras,
     jobs: mpsc::UnboundedSender<Job>,
 }
@@ -145,6 +146,9 @@ pub(super) struct Core {
     /// Bumped on every disposal, so a restore can tell its listing is stale.
     pub(super) disposals: u64,
 }
+
+/// Most settings kept for a session's next start.
+const MAX_KEPT_SETTINGS: usize = 256;
 
 pub(super) fn now() -> String {
     jiff::Timestamp::now().to_string()
@@ -1628,6 +1632,88 @@ impl Core {
             if record.is_some() {
                 entry.record = record;
             }
+        }
+    }
+
+    /// Change a session's `_meta` and send it, with no other change between
+    /// the read and the write.
+    pub(super) fn update_meta(
+        &mut self,
+        uri: &str,
+        change: impl FnOnce(&mut Map<String, Value>),
+    ) -> Result<u64, String> {
+        let mut meta = self
+            .sessions
+            .get(uri)
+            .ok_or("unknown channel")?
+            .state
+            .meta
+            .clone()
+            .unwrap_or_default();
+        change(&mut meta);
+        self.dispatch_server(
+            uri,
+            StateAction::SessionMetaChanged(ahp_types::actions::SessionMetaChangedAction {
+                meta: Some(meta),
+            }),
+        )
+    }
+
+    /// Apply actions to a chat with no turn running, all or none.
+    pub(super) fn dispatch_if_idle(&mut self, chat: &str, actions: Vec<StateAction>) -> bool {
+        let idle = self.chats.get(chat).is_some_and(|entry| {
+            entry.state.active_turn.is_none()
+                && self
+                    .sessions
+                    .get(&entry.session)
+                    .is_some_and(|s| s.state.lifecycle == SessionLifecycle::Ready)
+        });
+        if idle {
+            for action in actions {
+                if let Err(error) = self.dispatch_server(chat, action) {
+                    tracing::debug!(surface = "agent_host", error, "idle action skipped");
+                }
+            }
+        }
+        idle
+    }
+
+    /// Remember settings the agent confirmed, for its next start.
+    pub(super) fn keep_settings(&mut self, uri: &str, settings: &Map<String, Value>) {
+        if let Some(entry) = self.sessions.get_mut(uri) {
+            for (key, value) in settings {
+                if entry.extras.settings.len() < MAX_KEPT_SETTINGS
+                    || entry.extras.settings.contains_key(key)
+                {
+                    entry.extras.settings.insert(key.clone(), value.clone());
+                }
+            }
+            self.enqueue(uri, Job::PersistExtras);
+        }
+    }
+
+    /// Stop keeping the settings `gone` picks for the agent's next start.
+    pub(super) fn forget_settings(&mut self, uri: &str, gone: impl Fn(&str) -> bool) {
+        let Some(entry) = self.sessions.get_mut(uri) else {
+            return;
+        };
+        let before = entry.extras.settings.len();
+        entry.extras.settings.retain(|key, _| !gone(key));
+        if entry.extras.settings.len() != before {
+            self.enqueue(uri, Job::PersistExtras);
+        }
+    }
+
+    /// Set the session config the agent's session result describes. AHP has
+    /// no action that sets a schema, so it lands in the state before the
+    /// session is ready, and subscribers see it in their snapshot.
+    pub(super) fn set_session_config(
+        &mut self,
+        uri: &str,
+        config: ahp_types::state::SessionConfigState,
+    ) {
+        if let Some(entry) = self.sessions.get_mut(uri) {
+            entry.state.config = Some(config);
         }
     }
 

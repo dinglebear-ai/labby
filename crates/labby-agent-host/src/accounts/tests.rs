@@ -423,3 +423,44 @@ fn opening_an_initialized_file_twice_keeps_one_schema() {
     store::migrate(&mut first).unwrap();
     store::migrate(&mut second).unwrap();
 }
+
+#[tokio::test]
+async fn custom_agents_bring_their_own_login() {
+    let (_dir, accounts) = fixture();
+    let jake = owner("user-jake");
+    let happier = ProviderKind::from_name("happier").unwrap();
+    // No account is needed, and a stored id from an earlier start resolves the same way.
+    for requested in [None, Some(AccountId::new("happier:own-login"))] {
+        let launch = accounts
+            .resolve(&jake, happier, requested.as_ref())
+            .await
+            .unwrap();
+        assert_eq!(launch.account_id.as_str(), "happier:own-login");
+        assert!(launch.env.is_empty());
+    }
+    assert!(
+        accounts
+            .session_config_property(&jake, happier)
+            .await
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[test]
+fn provider_names_round_trip_and_refuse_bad_names() {
+    let happier = ProviderKind::from_name("happier").unwrap();
+    assert_eq!(happier, ProviderKind::from_name("happier").unwrap());
+    assert_eq!(
+        serde_json::to_value(happier).unwrap(),
+        serde_json::json!("happier")
+    );
+    assert_eq!(
+        serde_json::from_value::<ProviderKind>(serde_json::json!("codex")).unwrap(),
+        ProviderKind::Codex
+    );
+    assert!(!happier.has_accounts() && ProviderKind::Claude.has_accounts());
+    for bad in ["", "Happier", "1st", "has space", "a/b", &"x".repeat(33)] {
+        assert!(ProviderKind::from_name(bad).is_err(), "{bad:?}");
+    }
+}

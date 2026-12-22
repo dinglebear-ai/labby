@@ -49,6 +49,7 @@ impl Mock {
         let config = ProviderConfig {
             claude: spec.clone(),
             codex: spec,
+            custom: Default::default(),
             initialize_timeout: Duration::from_secs(10),
             shutdown_grace: Duration::from_millis(500),
         };
