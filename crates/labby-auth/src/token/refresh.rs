@@ -366,7 +366,7 @@ pub(super) async fn refresh_token_grant(
         // instead of immediately turning ordinary concurrency into
         // `invalid_grant`. This wait holds no mutex and therefore cannot form a
         // provider-I/O convoy.
-        if let Some(response) = await_cached_refresh_response(
+        if let Some(response) = join_claimed_refresh(
             &state,
             &client_id,
             &refresh_token,
@@ -830,42 +830,34 @@ async fn admitted_identity(
     Err(AuthError::OauthNeedsReauth(refusal.into()))
 }
 
-/// What asking the provider about a user again, without them, came to.
-enum Reverified {
-    /// It vouched for the user, and the stored identity says so.
-    Yes,
-    /// It cannot vouch for this user, so only their own sign-in can.
-    No,
-    /// It did not answer this time.
-    NoAnswer,
-}
-
+/// Ask the provider about the user again, without them, and record a yes.
+/// `false`: it did not answer, so nothing is known either way. `overdue`: the
+/// last yes is too old to issue anything on.
 async fn reverify_with_provider(
     state: &AuthState,
     binding: &crate::types::ProviderBinding,
     subject: &str,
-) -> Result<Reverified, AuthError> {
+    overdue: bool,
+) -> Result<bool, AuthError> {
     #[cfg(feature = "upstream-oauth-rmcp")]
     if let crate::oauth_provider::InboundProviderRuntime::Linear(linear) = &*state.inbound_provider
     {
         use crate::linear_mcp::Recheck;
-        let asked_at = now_unix();
-        return Ok(match linear.recheck_user(state, subject).await {
-            Recheck::SameUser { email } => {
+        match linear.recheck_user(state, subject, overdue).await {
+            Recheck::SameUser { email, asked_at } => {
                 state
                     .store
                     .reverify_inbound_identity(subject, &email, asked_at, binding)
                     .await?;
                 info!(subject_id = %fingerprint(subject), "Linear vouched for a signed-in user again");
-                Reverified::Yes
             }
-            Recheck::NoGrant => Reverified::No,
-            Recheck::NoAnswer => Reverified::NoAnswer,
-        });
+            Recheck::NoGrant => {}
+            Recheck::NoAnswer => return Ok(false),
+        }
     }
     #[cfg(not(feature = "upstream-oauth-rmcp"))]
-    let _ = (state, binding, subject);
-    Ok(Reverified::No)
+    let _ = (state, binding, subject, overdue);
+    Ok(true)
 }
 
 /// Whether the provider can be asked about a signed-in user without them.
@@ -902,20 +894,18 @@ async fn complete_local_policy_refresh(
     // costs anyone a refresh.
     let half = i64::try_from(identity_ttl.as_secs() / 2).unwrap_or(i64::MAX);
     if now_unix().saturating_sub(verified_at) >= half {
-        match reverify_with_provider(state, &provider_binding, &stored.subject).await? {
-            // Read back: the email can have changed, and a revocation that
-            // landed meanwhile must win.
-            Reverified::Yes => {
-                (_, verified_at) =
-                    admitted_identity(state, &provider_binding, &stored.subject, &stored.scope)
-                        .await?;
-            }
-            Reverified::NoAnswer if identity_deadline(verified_at)? <= now_unix() => {
-                return Err(AuthError::Network(
-                    "the identity provider did not answer; try again".into(),
-                ));
-            }
-            Reverified::No | Reverified::NoAnswer => {}
+        let overdue = identity_deadline(verified_at)? <= now_unix();
+        let answered =
+            reverify_with_provider(state, &provider_binding, &stored.subject, overdue).await?;
+        // Read back whatever the answer: meanwhile the email can have changed,
+        // the user can have signed in again, or an admin can have revoked them.
+        (_, verified_at) =
+            admitted_identity(state, &provider_binding, &stored.subject, &stored.scope).await?;
+        if !answered && identity_deadline(verified_at)? <= now_unix() {
+            return Err(AuthError::RateLimited {
+                message: "the identity provider did not answer; try again".into(),
+                retry_after_ms: 15_000,
+            });
         }
     }
     let now = now_unix();

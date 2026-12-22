@@ -2,6 +2,7 @@
 //! All identities and tokens here are made up.
 
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
@@ -34,6 +35,8 @@ struct Answers {
     refresh_failure: Option<(u16, &'static str)>,
     /// `get_user` fails when false.
     lookup: bool,
+    /// How long `get_user` takes.
+    delay: Duration,
     refreshes: usize,
     lookups: usize,
 }
@@ -41,7 +44,8 @@ struct Answers {
 struct Fixture {
     state: AuthState,
     answers: Arc<Mutex<Answers>>,
-    _worker: MockServer,
+    manager: Arc<Mutex<Option<UpstreamOauthManager>>>,
+    worker: MockServer,
 }
 
 impl Fixture {
@@ -53,6 +57,7 @@ impl Fixture {
             email: EMAIL,
             refresh_failure: None,
             lookup: true,
+            delay: Duration::ZERO,
             refreshes: 0,
             lookups: 0,
         }));
@@ -118,7 +123,8 @@ impl Fixture {
         let fixture = Self {
             state,
             answers,
-            _worker: worker,
+            manager: Arc::default(),
+            worker,
         };
         fixture.add_refresh_token("refresh-0", scope).await;
         fixture
@@ -126,28 +132,61 @@ impl Fixture {
 
     /// Give the auth state the gateway's manager for `linear-qa`.
     fn with_gateway(self) -> Self {
+        self.restart_gateway();
+        let manager = Arc::clone(&self.manager);
+        assert!(
+            self.state
+                .set_upstream_oauth_managers(Arc::new(move |name, _subject| {
+                    let found = manager.lock().unwrap().clone();
+                    Box::pin(async move { Ok(found.filter(|_| name == "linear-qa")) })
+                }))
+        );
+        self
+    }
+
+    /// A new manager, which has forgotten recent failures.
+    fn restart_gateway(&self) {
         let upstream = serde_json::from_value(serde_json::json!({
             "name": "linear-qa",
-            "url": format!("{}/mcp", self._worker.uri()),
+            "url": format!("{}/mcp", self.worker.uri()),
             "oauth": {
                 "mode": "authorization_code_pkce",
                 "registration": {"strategy": "dynamic"},
             },
         }))
         .unwrap();
-        let manager = UpstreamOauthManager::new(
+        *self.manager.lock().unwrap() = Some(UpstreamOauthManager::new(
             self.state.store.clone(),
             test_key(),
             upstream,
             "https://labby.example/auth/upstream/callback".into(),
-        );
-        assert!(
-            self.state
-                .set_upstream_oauth_managers(Arc::new(move |name| {
-                    (name == "linear-qa").then(|| manager.clone())
-                }))
-        );
-        self
+        ));
+    }
+
+    /// Let `by` pass for the rechecks made so far.
+    async fn wait(&self, by: Duration) {
+        let InboundProviderRuntime::Linear(linear) = &*self.state.inbound_provider else {
+            unreachable!()
+        };
+        linear.mcp.as_ref().unwrap().age_rechecks(by).await;
+    }
+
+    async fn sign_in_again(&self) {
+        self.verified_ago(0).await;
+    }
+
+    /// Record that Linear last vouched for the user `age` seconds ago.
+    async fn verified_ago(&self, age: i64) {
+        self.state
+            .store
+            .upsert_verified_inbound_identity(
+                LINEAR_ISSUER,
+                &subject(USER),
+                EMAIL,
+                now_unix() - age,
+            )
+            .await
+            .unwrap();
     }
 
     async fn add_refresh_token(&self, token: &str, scope: &str) {
@@ -223,6 +262,13 @@ fn reauth() -> (StatusCode, String) {
     (StatusCode::UNAUTHORIZED, "oauth_needs_reauth".to_string())
 }
 
+fn try_again() -> (StatusCode, String) {
+    (
+        StatusCode::TOO_MANY_REQUESTS,
+        "temporarily_unavailable".to_string(),
+    )
+}
+
 /// A Notification Worker stand-in that renews grants and answers `get_user`.
 async fn worker(answers: Arc<Mutex<Answers>>) -> MockServer {
     let server = MockServer::start().await;
@@ -296,7 +342,12 @@ async fn worker(answers: Arc<Mutex<Answers>>) -> MockServer {
                 }
                 _ => return ResponseTemplate::new(202),
             };
-            ResponseTemplate::new(200).set_body_json(
+            let delay = if body["method"] == "tools/call" {
+                answers.delay
+            } else {
+                Duration::ZERO
+            };
+            ResponseTemplate::new(200).set_delay(delay).set_body_json(
                 serde_json::json!({"jsonrpc": "2.0", "id": body["id"], "result": result}),
             )
         })
@@ -407,22 +458,118 @@ async fn an_outage_neither_extends_nor_ends_a_sign_in() {
         // Past it no token is issued, and the refresh token waits for the answer.
         let old = Fixture::signed_in(DAY + HOUR, "lab").await.with_gateway();
         old.answer(outage);
-        assert_eq!(
-            old.refresh("refresh-0").await.unwrap_err(),
-            (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "server_error".to_string()
-            )
-        );
+        for _ in 0..3 {
+            assert_eq!(old.refresh("refresh-0").await.unwrap_err(), try_again());
+        }
+        let lookups = old.answers.lock().unwrap().lookups;
+        assert!(lookups <= 1, "retries share an answer: {lookups}");
         assert!(old.holds("refresh-0").await);
         old.answer(|answers| {
             answers.lookup = true;
             answers.refresh_failure = None;
         });
-        // The gateway holds a failed renewal for a while before it tries again.
-        if old.answers.lock().unwrap().lookups > 0 {
-            old.refresh("refresh-0").await.unwrap();
-        }
+        old.restart_gateway();
+        old.wait(Duration::from_secs(16)).await;
+        old.refresh("refresh-0").await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn an_outage_with_no_end_asks_the_user_to_sign_in() {
+    let fixture = Fixture::signed_in(DAY + HOUR, "lab").await.with_gateway();
+    fixture.answer(|answers| answers.lookup = false);
+    assert_eq!(fixture.refresh("refresh-0").await.unwrap_err(), try_again());
+    fixture.wait(Duration::from_mins(59)).await;
+    assert_eq!(fixture.refresh("refresh-0").await.unwrap_err(), try_again());
+    fixture.wait(Duration::from_mins(2)).await;
+    assert_eq!(fixture.refresh("refresh-0").await.unwrap_err(), reauth());
+}
+
+#[tokio::test]
+async fn an_outage_counts_only_while_it_keeps_the_user_out() {
+    let fixture = Fixture::signed_in(20 * HOUR, "lab").await.with_gateway();
+    fixture.answer(|answers| answers.lookup = false);
+    let token = fixture.refresh("refresh-0").await.unwrap().refresh_token;
+    let token = token.unwrap();
+    // Linear stays down until the sign-in is past its 24 hours.
+    fixture.wait(Duration::from_mins(50)).await;
+    fixture.verified_ago(DAY + HOUR).await;
+    assert_eq!(fixture.refresh(&token).await.unwrap_err(), try_again());
+    fixture.wait(Duration::from_mins(50)).await;
+    assert_eq!(fixture.refresh(&token).await.unwrap_err(), try_again());
+    // The laptop sleeps, and wakes to one more failure.
+    fixture.wait(Duration::from_hours(6)).await;
+    assert_eq!(fixture.refresh(&token).await.unwrap_err(), try_again());
+    assert!(fixture.holds(&token).await);
+}
+
+#[tokio::test]
+async fn removing_a_user_ends_their_refresh_tokens() {
+    let fixture = Fixture::signed_in(HOUR, "lab").await;
+    fixture
+        .state
+        .store
+        .remove_allowed_user(EMAIL)
+        .await
+        .unwrap();
+    assert!(!fixture.holds("refresh-0").await);
+    assert_eq!(fixture.verified().await, None);
+}
+
+#[tokio::test]
+async fn a_second_refresh_during_a_slow_recheck_gets_the_first_ones_tokens() {
+    let fixture = Fixture::signed_in(DAY + HOUR, "lab").await.with_gateway();
+    // Longer than a request waits for an ordinary rotation.
+    fixture.answer(|answers| answers.delay = Duration::from_secs(3));
+    let (first, second) = tokio::join!(fixture.refresh("refresh-0"), fixture.refresh("refresh-0"));
+    assert_eq!(first.unwrap().refresh_token, second.unwrap().refresh_token);
+    assert_eq!(fixture.answers.lock().unwrap().lookups, 1);
+}
+
+#[tokio::test]
+async fn a_claim_left_by_a_stopped_gateway_does_not_end_the_sign_in() {
+    let fixture = Fixture::signed_in(HOUR, "lab").await;
+    fixture
+        .state
+        .store
+        .claim_bound_refresh_token("refresh-0", "stopped-gateway", now_unix() + 2)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(fixture.refresh("refresh-0").await.unwrap_err(), try_again());
+    fixture.refresh("refresh-0").await.unwrap();
+}
+
+#[tokio::test]
+async fn a_new_sign_in_or_a_revocation_during_a_recheck_wins() {
+    for revoked in [false, true] {
+        let fixture = Fixture::signed_in(DAY + HOUR, "lab lab:admin")
+            .await
+            .with_gateway();
+        fixture.answer(|answers| {
+            answers.delay = Duration::from_secs(1);
+            if !revoked {
+                answers.user = OTHER_USER;
+            }
+        });
+        let meanwhile = async {
+            while fixture.answers.lock().unwrap().lookups == 0 {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            if revoked {
+                fixture
+                    .state
+                    .store
+                    .revoke_inbound_identity(LINEAR_ISSUER, &subject(USER))
+                    .await
+                    .unwrap();
+            } else {
+                fixture.sign_in_again().await;
+            }
+        };
+        let (refreshed, ()) = tokio::join!(fixture.refresh("refresh-0"), meanwhile);
+        assert_eq!(refreshed.is_err(), revoked);
+        assert_eq!(fixture.verified().await.is_none(), revoked);
     }
 }
 
