@@ -281,11 +281,25 @@ pub trait AccessTokenCheck: Send + Sync {
     fn admits(&self, claims: &crate::jwt::AccessClaims) -> bool;
 }
 
-/// Finds the gateway's live OAuth manager for a named upstream, or `None` when
-/// the gateway has no such OAuth upstream (any more).
+/// Finds the gateway's live OAuth manager for an upstream and the subject whose
+/// credential it will use. `None`: the gateway has no such OAuth upstream.
 #[cfg(feature = "upstream-oauth-rmcp")]
-pub type UpstreamOauthManagerLookup =
-    Arc<dyn Fn(&str) -> Option<crate::upstream::manager::UpstreamOauthManager> + Send + Sync>;
+pub type UpstreamOauthManagerLookup = Arc<
+    dyn Fn(
+            String,
+            String,
+        ) -> std::pin::Pin<
+            Box<
+                dyn Future<
+                        Output = Result<
+                            Option<crate::upstream::manager::UpstreamOauthManager>,
+                            AuthError,
+                        >,
+                    > + Send,
+            >,
+        > + Send
+        + Sync,
+>;
 
 #[derive(Clone)]
 pub struct AuthState {
@@ -356,13 +370,8 @@ impl AuthState {
     }
 
     #[cfg(all(feature = "upstream-oauth-rmcp", feature = "http-axum"))]
-    pub(crate) fn upstream_oauth_manager(
-        &self,
-        upstream: &str,
-    ) -> Option<crate::upstream::manager::UpstreamOauthManager> {
-        self.upstream_oauth_managers
-            .get()
-            .and_then(|lookup| lookup(upstream))
+    pub(crate) fn upstream_oauth_managers(&self) -> Option<&UpstreamOauthManagerLookup> {
+        self.upstream_oauth_managers.get()
     }
 
     /// Whether a verified access token is still live.

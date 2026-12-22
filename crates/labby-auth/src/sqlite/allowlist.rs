@@ -116,6 +116,8 @@ impl SqliteStore {
                     .prepare(
                         "SELECT subject FROM browser_sessions WHERE email = ?1 COLLATE NOCASE
                          UNION SELECT subject FROM google_provider_credentials
+                         WHERE email = ?1 COLLATE NOCASE
+                         UNION SELECT subject FROM inbound_verified_identities
                          WHERE email = ?1 COLLATE NOCASE",
                     )
                     .map_err(sqlite_error)?;
@@ -145,6 +147,13 @@ impl SqliteStore {
             let revoked_provider_credentials = transaction
                 .execute(
                     "DELETE FROM google_provider_credentials WHERE subject IN
+                     (SELECT value FROM json_each(?1))",
+                    params![encoded_subjects],
+                )
+                .map_err(sqlite_error)?;
+            transaction
+                .execute(
+                    "DELETE FROM inbound_verified_identities WHERE subject IN
                      (SELECT value FROM json_each(?1))",
                     params![encoded_subjects],
                 )

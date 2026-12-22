@@ -141,23 +141,11 @@ mod client {
             Ok(url)
         }
 
-        /// The gateway's manager for the upstream this provider signs in
-        /// through. A direct Linear app has none and keeps no grant.
-        #[cfg(feature = "upstream-oauth-rmcp")]
-        fn grant_manager(
-            &self,
-            state: &crate::state::AuthState,
-        ) -> Option<(
-            &crate::linear_mcp::McpLogin,
-            crate::upstream::manager::UpstreamOauthManager,
-        )> {
-            let mcp = self.mcp.as_deref()?;
-            Some((mcp, state.upstream_oauth_manager(mcp.upstream())?))
-        }
-
+        /// Whether a sign-in left a grant that can answer about its user later.
+        /// A direct Linear app keeps none.
         #[cfg(feature = "upstream-oauth-rmcp")]
         pub(crate) fn can_recheck(&self, state: &crate::state::AuthState) -> bool {
-            self.grant_manager(state).is_some()
+            self.mcp.is_some() && state.upstream_oauth_managers().is_some()
         }
 
         /// Ask Linear about `subject` again, through a grant their sign-ins left.
@@ -166,12 +154,14 @@ mod client {
             &self,
             state: &crate::state::AuthState,
             subject: &str,
+            overdue: bool,
         ) -> crate::linear_mcp::Recheck {
-            match self.grant_manager(state) {
-                Some((mcp, manager)) => {
-                    mcp.recheck_user(&manager, self.workspace_id, subject).await
+            match (self.mcp.as_deref(), state.upstream_oauth_managers()) {
+                (Some(mcp), Some(managers)) => {
+                    mcp.recheck_user(managers, self.workspace_id, subject, overdue)
+                        .await
                 }
-                None => crate::linear_mcp::Recheck::NoGrant,
+                _ => crate::linear_mcp::Recheck::NoGrant,
             }
         }
 

@@ -72,6 +72,7 @@ impl SqliteStore {
     /// Record that the provider vouched for `subject` again at `verified_at`.
     /// Changes only an identity that is still there and was proven earlier, so
     /// it can neither bring back a revoked one nor undo a newer sign-in.
+    #[cfg(all(feature = "upstream-oauth-rmcp", feature = "http-axum"))]
     pub(crate) async fn reverify_inbound_identity(
         &self,
         subject: &str,

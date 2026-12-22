@@ -106,7 +106,8 @@ Labby's own admission passes, the upstream grant is stored encrypted for the
 gateway. Grants from `lab:admin` sign-ins become the shared gateway credential.
 Other users get their own grant. A rejected sign-in stores nothing.
 
-The Linear access token is transient and no Linear refresh token is stored.
+A direct Linear application's access token is transient, and Labby stores no
+refresh token for it.
 Labby rechecks its local email policy at browser admission and refresh; removing
 a user locally revokes their browser and refresh access, while an already
 issued access token may remain usable for its configured lifetime. Changes in
@@ -119,9 +120,13 @@ vouched for the user:
   extends the sign-in only when the answer names the same user and their email
   still passes admission. If the upstream has ended the grant, or no longer
   answers for that user, the 24-hour limit applies and the user signs in again.
-  If it does not answer at all, refreshes past the limit fail with a retryable
-  `server_error` and issue nothing until it does. The Unraid Notification Worker
-  ends a grant 30 days after the sign-in that made it.
+  If it does not answer at all, refreshes past the limit issue nothing and fail
+  with a retryable `temporarily_unavailable` (HTTP 429). After an hour of trying
+  the user is asked to sign in; a gap of four hours or a gateway restart starts
+  that hour again. An upstream can also end a grant on its own schedule, and the
+  user then signs in again. The shared gateway credential belongs to the last
+  admin who signed in, so with several admins on one gateway the others still
+  sign in again after 24 hours.
 - A direct Linear application leaves no grant to ask with, so another
   interactive sign-in is required after at most 24 hours.
 - Browser sessions always end after at most 24 hours.

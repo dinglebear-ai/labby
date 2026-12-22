@@ -3,7 +3,7 @@
 //! that the gateway uses for that user's MCP calls.
 
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use rmcp_client as rmcp;
 use serde::Deserialize;
@@ -16,13 +16,25 @@ use crate::google::AuthorizeUrlRequest;
 use crate::oauth_provider::{ProviderExchange, UpstreamGrant};
 use crate::provider_http::bounded_json;
 use crate::sqlite::SqliteStore;
+use crate::state::UpstreamOauthManagerLookup;
 use crate::upstream::encryption::EncryptionKey;
-use crate::upstream::manager::UpstreamOauthManager;
 use crate::upstream::types::OauthError;
 
 /// A recheck runs inside a token refresh, so it must end well before the
 /// client gives up on that request.
 const RECHECK_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Refreshes that come this soon after a recheck use its result.
+const RECHECK_REUSE: Duration = Duration::from_secs(15);
+
+/// Some failures never end, such as a grant the upstream cannot renew or a
+/// credential that no longer decrypts. A user who keeps trying this long after
+/// their sign-in ran out is asked to sign in, which is what repairs those.
+const RECHECK_OUTAGE_LIMIT: Duration = Duration::from_hours(1);
+
+/// A pause this long between tries is no outage: a laptop can sleep between
+/// two. Longer than the hour after which an idle client renews next.
+const RECHECK_PAUSE: Duration = Duration::from_hours(4);
 
 /// The shared credential that admin sessions use.
 const GATEWAY_SUBJECT: &str = "gateway";
@@ -35,6 +47,17 @@ pub(crate) struct McpLogin {
     key: EncryptionKey,
     http: reqwest::Client,
     client: Arc<tokio::sync::OnceCell<Registration>>,
+    /// The latest recheck of each signed-in subject. Its lock is held while
+    /// asking, so a user's clients share one question.
+    rechecks: Arc<dashmap::DashMap<String, Arc<tokio::sync::Mutex<LastRecheck>>>>,
+}
+
+#[derive(Debug, Default)]
+struct LastRecheck {
+    result: Option<(Instant, Recheck)>,
+    /// When the current run of unanswered rechecks began, counting only those
+    /// that kept the user out.
+    unanswered_since: Option<Instant>,
 }
 
 #[derive(Clone, Debug)]
@@ -78,9 +101,10 @@ impl LinearUser {
 }
 
 /// What the stored upstream grants say about a user who signed in with one.
+#[derive(Clone, Debug)]
 pub(crate) enum Recheck {
-    /// Linear still answers for this user, now with this email.
-    SameUser { email: String },
+    /// Asked at this time, Linear still named this user, with this email.
+    SameUser { email: String, asked_at: i64 },
     /// There is no usable grant for this user: only they can sign in again.
     NoGrant,
     /// The upstream or Linear did not answer, which says nothing either way.
@@ -112,11 +136,8 @@ impl McpLogin {
             key,
             http,
             client: Arc::new(tokio::sync::OnceCell::new()),
+            rechecks: Arc::default(),
         }
-    }
-
-    pub(crate) fn upstream(&self) -> &str {
-        &self.upstream
     }
 
     // Endpoints must stay on the upstream's own origin so the metadata
@@ -318,56 +339,110 @@ impl McpLogin {
     }
 
     /// Ask Linear again about a signed-in user, without them, through a grant
-    /// their sign-ins left. The upstream renews a grant only while its user is
-    /// still in the workspace. `manager` must be the gateway's own, because
-    /// each grant's refresh token rotates.
+    /// their sign-ins left. `managers` must be the gateway's own, because each
+    /// grant's refresh token rotates. `overdue`: the sign-in counts for nothing
+    /// until Linear answers.
     pub(crate) async fn recheck_user(
         &self,
-        manager: &UpstreamOauthManager,
+        managers: &UpstreamOauthManagerLookup,
+        workspace_id: Uuid,
+        subject: &str,
+        overdue: bool,
+    ) -> Recheck {
+        let last = Arc::clone(&self.rechecks.entry(subject.to_string()).or_default());
+        let mut last = last.lock().await;
+        if let Some((at, result)) = &last.result
+            && at.elapsed() < RECHECK_REUSE
+        {
+            return result.clone();
+        }
+        let asked = Instant::now();
+        let mut result = tokio::time::timeout(
+            RECHECK_TIMEOUT,
+            self.ask_about(managers, workspace_id, subject),
+        )
+        .await
+        .unwrap_or_else(|_| {
+            tracing::warn!(upstream = %self.upstream, kind = "timeout", "no answer about a signed-in Linear user");
+            Recheck::NoAnswer
+        });
+        let resumed = last
+            .result
+            .as_ref()
+            .is_some_and(|(at, _)| at.elapsed() >= RECHECK_PAUSE);
+        if !overdue || resumed || !matches!(result, Recheck::NoAnswer) {
+            last.unanswered_since = None;
+        }
+        if overdue && matches!(result, Recheck::NoAnswer) {
+            let since = *last.unanswered_since.get_or_insert(asked);
+            if since.elapsed() >= RECHECK_OUTAGE_LIMIT {
+                tracing::warn!(upstream = %self.upstream, "still no answer about a signed-in Linear user; only a new sign-in can prove them");
+                result = Recheck::NoGrant;
+            }
+        }
+        last.result = Some((Instant::now(), result.clone()));
+        result
+    }
+
+    /// Make every stored recheck `by` older.
+    #[cfg(test)]
+    pub(crate) async fn age_rechecks(&self, by: Duration) {
+        for last in self.rechecks.iter() {
+            let mut last = last.lock().await;
+            let last = &mut *last;
+            if let Some((at, _)) = &mut last.result {
+                *at = at.checked_sub(by).unwrap();
+            }
+            if let Some(since) = &mut last.unanswered_since {
+                *since = since.checked_sub(by).unwrap();
+            }
+        }
+    }
+
+    async fn ask_about(
+        &self,
+        managers: &UpstreamOauthManagerLookup,
         workspace_id: Uuid,
         subject: &str,
     ) -> Recheck {
-        let config = manager.upstream_config();
-        if config.name != self.upstream
-            || config.url.as_deref().and_then(|url| Url::parse(url).ok()) != Some(self.url.clone())
-        {
-            return Recheck::NoGrant;
-        }
+        let asked_at = crate::util::now_unix();
+        let mut outcome = Recheck::NoGrant;
         // One user can hold both: an admin session leaves the shared grant, any
         // other their own. Either proves them, because the answer must name them.
-        let check = async {
-            let mut outcome = Recheck::NoGrant;
-            for credential in [subject, GATEWAY_SUBJECT] {
-                match self.grant_user(manager, credential).await {
-                    Ok(Some(user)) if user.subject(workspace_id) == subject => {
-                        if let Ok(email) = user.verified_email() {
-                            return Recheck::SameUser { email };
-                        }
-                    }
-                    Ok(_) => {}
-                    Err(kind) => {
-                        tracing::warn!(upstream = %self.upstream, kind, shared = credential == GATEWAY_SUBJECT, "no answer about a signed-in Linear user");
-                        outcome = Recheck::NoAnswer;
+        for credential in [subject, GATEWAY_SUBJECT] {
+            match self.grant_user(managers, credential).await {
+                Ok(Some(user)) if user.subject(workspace_id) == subject => {
+                    if let Ok(email) = user.verified_email() {
+                        return Recheck::SameUser { email, asked_at };
                     }
                 }
+                Ok(_) => {}
+                Err(kind) => {
+                    tracing::warn!(upstream = %self.upstream, kind, shared = credential == GATEWAY_SUBJECT, "no answer about a signed-in Linear user");
+                    outcome = Recheck::NoAnswer;
+                }
             }
-            outcome
-        };
-        tokio::time::timeout(RECHECK_TIMEOUT, check)
-            .await
-            .unwrap_or_else(|_| {
-                tracing::warn!(upstream = %self.upstream, kind = "timeout", "no answer about a signed-in Linear user");
-                Recheck::NoAnswer
-            })
+        }
+        outcome
     }
 
     /// The user a stored grant belongs to, `None` when there is no usable
     /// grant, or the error's kind when the upstream or Linear did not answer.
     async fn grant_user(
         &self,
-        manager: &UpstreamOauthManager,
+        managers: &UpstreamOauthManagerLookup,
         credential: &str,
     ) -> Result<Option<LinearUser>, &'static str> {
+        let Some(manager) = managers(self.upstream.clone(), credential.to_string())
+            .await
+            .map_err(|error| error.kind())?
+        else {
+            return Ok(None);
+        };
+        let url = manager.upstream_config().url.as_deref();
+        if url.and_then(|url| Url::parse(url).ok()).as_ref() != Some(&self.url) {
+            return Ok(None);
+        }
         let token = async {
             // Renewing first tells a grant the upstream ended from one it
             // could not renew just now.
