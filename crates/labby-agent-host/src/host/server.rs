@@ -1004,7 +1004,7 @@ async fn keep_extras<S, P, A, M>(
         tracing::warn!(
             surface = "agent_host",
             kind = error.kind(),
-            "could not keep a session's MCP servers, instructions, settings and archive state"
+            "could not keep a session's MCP servers, instructions, settings, offered choices and archive state"
         );
         crate::map::pass_through(
             &inner.dispatcher,

@@ -1463,6 +1463,89 @@ async fn resolve_session_config_lists_what_the_owners_last_session_offers() {
 }
 
 #[tokio::test]
+async fn a_restored_session_still_lists_its_settings() {
+    let (host, store, provider, _) = host(Limits::default());
+    let mut alice = Client::new(&host, "alice");
+    alice.initialize("c1").await;
+    ready_session(&mut alice, "ahp-session:/modes1").await;
+    // The agent confirmed a change after it had listed its modes.
+    host.dispatcher().keep_settings(
+        "ahp-session:/modes1",
+        json!({"mode": "code", "gone": "x"}).as_object().unwrap(),
+    );
+    let kept = || {
+        store
+            .1
+            .lock()
+            .unwrap()
+            .get(&SessionId::new("modes1"))
+            .cloned()
+            .unwrap_or_default()
+    };
+    for _ in 0..100 {
+        if kept().config.is_some() && !kept().settings.is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+
+    let restarted = Host::new(
+        Limits::default(),
+        store.clone(),
+        provider.clone(),
+        Accounts,
+        Recorder::default(),
+    );
+    let mut again = Client::new(&restarted, "alice");
+    again.initialize("c2").await;
+    let snapshot = again
+        .call("subscribe", json!({"channel": "ahp-session:/modes1"}))
+        .await;
+    let config = &snapshot["result"]["snapshot"]["state"]["config"];
+    assert_eq!(
+        config["schema"]["properties"]["mode"]["enum"],
+        json!(["ask", "code"]),
+        "{snapshot}"
+    );
+    assert_eq!(config["values"], json!({"mode": "code"}));
+    // So a new session is offered them too, before any agent runs.
+    let resolved = again
+        .call(
+            "resolveSessionConfig",
+            json!({"channel": "ahp-root://", "provider": "claude"}),
+        )
+        .await;
+    assert_eq!(
+        resolved["result"]["schema"]["properties"]["mode"]["enum"],
+        json!(["ask", "code"])
+    );
+
+    // A change to the restored session starts its agent again.
+    let starts = |provider: &Provider| {
+        provider
+            .calls()
+            .iter()
+            .filter(|call| call.starts_with("start modes1"))
+            .count()
+    };
+    assert_eq!(starts(&provider), 1);
+    again
+        .dispatch(
+            "ahp-session:/modes1",
+            1,
+            json!({"type": "session/configChanged", "config": {"mode": "ask"}}),
+        )
+        .await;
+    for _ in 0..100 {
+        if starts(&provider) == 2 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(starts(&provider), 2, "{:?}", provider.calls());
+}
+
+#[tokio::test]
 async fn resolve_session_config_offers_the_account_pick() {
     let (host, _, _, _) = host(Limits::default());
     let mut alice = Client::new(&host, "alice");

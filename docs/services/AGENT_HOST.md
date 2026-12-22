@@ -230,7 +230,7 @@ Extras that cannot be read back reach clients under `_meta.acp`
 `values.account` is the client's pick when it is one of them, else the default.
 An agent lists its modes, models and options only once a session runs, so the
 schema has those of the owner's most recently used session of that agent, and
-none when no session of theirs has started since Labby did. Another folder,
+none when no session of theirs has run. Another folder,
 account or model can offer others: starting values go in `createSession`'s
 `config` unchanged, `resolveSessionConfig` echoes them, and the new session's
 own config and `_meta.refusedConfig` say what took.
@@ -260,9 +260,11 @@ signs for the session's owner:
 A restored session's history loads when its next turn reattaches the agent,
 not when a client opens it. AHP has no action that sets a config schema, so
 the session config lands in the session's state before it is ready and reaches
-clients in their snapshot. A client that subscribed before `session/ready` (or,
-for a restored session, before its first turn reattached the agent) gets the
-schema by subscribing again; the agent's modes and options also reach it at once
+clients in their snapshot. It is kept with the session's extras, so a restored
+session shows what its agent last listed and takes changes before its first
+turn. A client that subscribed before `session/ready` (or before a restarted
+agent listed other choices) gets the new schema by subscribing again; the
+agent's modes and options also reach it at once
 under `_meta.acpSession`. A config change on a session whose agent was stopped
 starts the agent again to apply it; if the agent cannot start, the reason
 reaches `_meta.acp` and the change goes back to the agent's value.

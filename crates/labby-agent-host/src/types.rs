@@ -284,6 +284,9 @@ pub struct SessionExtras {
     /// Session settings that differ from what the agent started with, as it
     /// last confirmed them. A restarted agent is set back to them.
     pub settings: serde_json::Map<String, Value>,
+    /// The session config the agent last listed, so that a client sees what a
+    /// restored session offers before its agent runs again.
+    pub config: Option<ahp_types::state::SessionConfigState>,
     /// A client archived the session.
     pub archived: bool,
     /// The agent keeps the session in its own archive, as far as the host
@@ -298,6 +301,7 @@ impl SessionExtras {
         self.mcp_servers.is_empty()
             && self.system_prompt.is_none()
             && self.settings.is_empty()
+            && self.config.is_none()
             && !self.archived
             && !self.agent_archived
     }
@@ -311,6 +315,7 @@ impl fmt::Debug for SessionExtras {
             .field("system_prompt", &self.system_prompt.is_some())
             .field("instructions_delivered", &self.instructions_delivered)
             .field("settings", &self.settings.len())
+            .field("config", &self.config.is_some())
             .field("archived", &self.archived)
             .field("agent_archived", &self.agent_archived)
             .finish()

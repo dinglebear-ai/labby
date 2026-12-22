@@ -810,6 +810,16 @@ impl Core {
                 Some(record),
             );
             if let Some(entry) = self.sessions.get_mut(&uri) {
+                // What the agent listed last time, with what it has confirmed
+                // since; its next start says what it offers now.
+                entry.state.config = extras.config.clone().map(|mut config| {
+                    for (key, value) in &extras.settings {
+                        if config.schema.properties.contains_key(key) {
+                            config.values.insert(key.clone(), value.clone());
+                        }
+                    }
+                    config
+                });
                 entry.extras = extras;
             }
             // Its agent stopped with an earlier Labby, before it was told.
@@ -1821,14 +1831,19 @@ impl Core {
 
     /// Set the session config the agent's session result describes. AHP has
     /// no action that sets a schema, so it lands in the state before the
-    /// session is ready, and subscribers see it in their snapshot.
+    /// session is ready, and subscribers see it in their snapshot. It is kept
+    /// for a restart too.
     pub(super) fn set_session_config(
         &mut self,
         uri: &str,
         config: ahp_types::state::SessionConfigState,
     ) {
         if let Some(entry) = self.sessions.get_mut(uri) {
-            entry.state.config = Some(config);
+            entry.state.config = Some(config.clone());
+            if entry.extras.config.as_ref() != Some(&config) {
+                entry.extras.config = Some(config);
+                self.enqueue(uri, Job::PersistExtras);
+            }
         }
     }
 
