@@ -102,6 +102,9 @@ pub trait Mapper<P>: Send + Sync + 'static {
     /// requests in flight is gone with it.
     fn session_detached(&self, _session: &SessionId) {}
 
+    /// The host ended a turn itself, before its prompt went out.
+    fn turn_failed(&self, _session: &SessionId, _turn_id: &str) {}
+
     /// The session's adapter (re)started with this session result, whose
     /// config values replace any kept from an earlier run. Returns the result
     /// with any setting the agent has changed since it answered.

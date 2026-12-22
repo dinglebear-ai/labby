@@ -178,7 +178,9 @@ fn a_system_prompt_goes_to_the_agent_or_into_the_first_prompt() {
 #[test]
 fn initialize_advertises_questions_notices_and_acp_v1() {
     let request = initialize_params().unwrap();
-    assert!(request["clientCapabilities"]["session"]["promptSuggestions"].is_object());
+    for reported in ["promptSuggestions", "tokenUsage", "cursors", "compaction"] {
+        assert!(request["clientCapabilities"]["session"][reported].is_object());
+    }
     assert!(request["clientCapabilities"]["session"]["notices"].is_object());
     assert!(request["clientCapabilities"]["session"]["configOptions"]["boolean"].is_object());
     assert!(request["clientCapabilities"]["session"]["compaction"].is_object());
@@ -249,7 +251,7 @@ while IFS= read -r line; do
   id=$(id_of "$line"); method=$(method_of "$line")
   case "$method" in
     initialize)
-      ok "$id" "{\"protocolVersion\":1,\"agentCapabilities\":{\"loadSession\":true,\"mcpCapabilities\":{\"http\":true},\"sessionCapabilities\":{\"close\":{},\"list\":{}${LABBY_FAKE_ARCHIVE:+,\"archive\":{\}}}},\"_meta\":{\"pid\":$$,\"codexHome\":\"${CODEX_HOME:-}\",\"cwd\":\"$PWD\"}}" ;;
+      ok "$id" "{\"protocolVersion\":1,\"agentCapabilities\":{\"loadSession\":true,\"mcpCapabilities\":{\"http\":true},\"sessionCapabilities\":{\"close\":{},\"list\":{}${LABBY_FAKE_ARCHIVE:+,\"archive\":{\},\"status\":{\}}}},\"_meta\":{\"pid\":$$,\"codexHome\":\"${CODEX_HOME:-}\",\"cwd\":\"$PWD\"}}" ;;
     session/new)
       n=$((n+1))
       ok "$id" "{\"sessionId\":\"s-$n\"}"
@@ -257,6 +259,12 @@ while IFS= read -r line; do
     session/load)
       sid=$(sid_of "$line")
       printf '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"%s","update":{"sessionUpdate":"user_message_chunk"}}}\n' "$sid"
+      if [ "$sid" = "s-busy" ]; then
+        sub='"update":{"sessionUpdate":"subagent_update","sessionId":"s-busy-sub"'
+        printf '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s-busy",%s}}}\n' "$sub"
+        printf '{"jsonrpc":"2.0","id":921,"method":"session/request_permission","params":{"sessionId":"s-busy-sub","options":[]}}\n'
+        printf '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s-busy",%s,"state":{"state":"idle"}}}}\n' "$sub"
+      fi
       ok "$id" '{}' ;;
     session/prompt)
       sid=$(sid_of "$line"); turn=$id
@@ -275,7 +283,16 @@ while IFS= read -r line; do
       if [ -z "${LABBY_FAKE_ARCHIVE:-}" ]; then echo "unasked $method" >&2; exit 4; fi
       sid=$(sid_of "$line"); echo "$method $sid" >> "$LABBY_FAKE_ARCHIVE"
       if [ "$sid" = "s-refuse" ]; then printf '{"jsonrpc":"2.0","id":%s,"error":{"code":-32002,"message":"no such session"}}\n' "$id"; else ok "$id" '{}'; fi ;;
-    session/close|session/set_mode) ok "$id" '{}' ;;
+    session/status)
+      sid=$(sid_of "$line"); echo "$method $sid" >> "$LABBY_FAKE_ARCHIVE"
+      case "$sid" in
+        s-lost) printf '{"jsonrpc":"2.0","id":%s,"error":{"code":-32002,"message":"Resource not found"}}\n' "$id" ;;
+        s-new) ok "$id" '{"status":"hibernating"}' ;;
+        *) ok "$id" '{"status":"open"}' ;;
+      esac ;;
+    session/close|session/set_mode)
+      if [ -n "${LABBY_FAKE_ARCHIVE:-}" ]; then echo "$method $(sid_of "$line")" >> "$LABBY_FAKE_ARCHIVE"; fi
+      ok "$id" '{}' ;;
     session/cancel)
       printf '{"jsonrpc":"2.0","method":"_test/cancelled","params":{"sessionId":"%s"}}\n' "$(sid_of "$line")" ;;
     session/list)
@@ -1239,8 +1256,88 @@ async fn a_closed_session_is_archived_and_a_resume_takes_it_out_again() {
         .unwrap();
     assert_eq!(
         std::fs::read_to_string(&log).unwrap(),
-        "session/archive s-7\nsession/archive s-refuse\nsession/unarchive s-8\nsession/unarchive s-7\n"
+        "session/archive s-7\nsession/archive s-refuse\nsession/unarchive s-8\nsession/status s-7\nsession/unarchive s-7\n"
     );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn an_archived_session_is_archived_by_the_agent_that_runs_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let log = dir.path().join("archive.log");
+    let env = BTreeMap::from([(
+        "LABBY_FAKE_ARCHIVE".to_owned(),
+        log.to_string_lossy().into_owned(),
+    )]);
+    let h = harness_with_env(env);
+    let rt = &h.runtime;
+    let started = |id: &str, resume: Option<&str>| {
+        let mut request = start_request(id, ProviderKind::Codex, launch("x", &[]));
+        request.resume = resume.map(str::to_owned);
+        rt.start(request)
+    };
+    started("h1", None).await.unwrap();
+    started("h2", Some("s-refuse")).await.unwrap();
+    assert!(rt.close_archived(&SessionId::new("h1")).await.unwrap());
+    // One the agent does not archive is closed all the same.
+    assert!(!rt.close_archived(&SessionId::new("h2")).await.unwrap());
+    let log = std::fs::read_to_string(&log).unwrap();
+    assert_eq!(
+        log.lines().skip(2).collect::<Vec<_>>(),
+        [
+            "session/archive s-1",
+            "session/archive s-refuse",
+            "session/close s-refuse"
+        ]
+    );
+    assert!(lock(&rt.sessions).is_empty());
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn an_agent_is_asked_whether_it_still_has_a_session() {
+    let dir = tempfile::tempdir().unwrap();
+    let env = BTreeMap::from([(
+        "LABBY_FAKE_ARCHIVE".to_owned(),
+        dir.path().join("log").to_string_lossy().into_owned(),
+    )]);
+    let mut h = harness_with_env(env);
+    let mut request = start_request("h1", ProviderKind::Codex, launch("x", &[]));
+    request.resume = Some("s-lost".into());
+    let lost = h.runtime.start(request.clone()).await;
+    assert!(
+        matches!(&lost, Err(AgentHostError::NotFound(why)) if why.contains("no longer has")),
+        "{lost:?}"
+    );
+    // A status this host does not know counts as saved, and starts it too.
+    for (id, status) in [("s-7", "open"), ("s-new", "saved")] {
+        request.session_id = SessionId::new(id);
+        request.resume = Some(id.into());
+        h.runtime.start(request.clone()).await.unwrap();
+        let said = wait_for(&mut h.events, |event| {
+            is_notification(event, "session/status")
+        })
+        .await;
+        assert!(
+            matches!(&said, ProviderEvent::Notification { params, .. } if params["status"] == status),
+            "{said:?}"
+        );
+    }
+}
+
+/// The replay says how old work ended, not that the question asked now has.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_replayed_stop_leaves_a_subagents_new_question_open() {
+    let h = harness();
+    let mut request = start_request("h1", ProviderKind::Codex, launch("x", &[]));
+    request.resume = Some("s-busy".into());
+    h.runtime.start(request).await.unwrap();
+    let session = SessionId::new("h1");
+    let process = Arc::clone(&lock(&h.runtime.sessions)[&session].process);
+    let open = process.open_requests(&session);
+    assert_eq!(open.len(), 1);
+    assert_eq!(open[0].id, 921);
 }
 
 #[cfg(unix)]
@@ -1302,12 +1399,21 @@ async fn a_subagents_messages_reach_its_owners_session_and_its_questions_are_its
     let process = Arc::clone(&lock(&h.runtime.sessions)[&session].process);
     assert_eq!(process.open_requests(&session).len(), 1);
 
-    // An id of the session's own subagent goes out as given; any other does not.
-    for (named, sent) in [("s-1-sub", "s-1-sub"), ("s-9", "s-1")] {
+    // An id that is not one of the session's subagents stops nothing, least of
+    // all the session itself.
+    let refused = h
+        .runtime
+        .notify(&session, "session/cancel", json!({"sessionId": "s-9"}))
+        .await;
+    assert!(matches!(refused, Err(AgentHostError::NotFound(_))));
+    for (named, sent) in [
+        (json!({"sessionId": "s-1-sub"}), "s-1-sub"),
+        (json!({}), "s-1"),
+    ] {
         // Without a settled request in between: the subagent's stays open
         // only until it is stopped itself.
         h.runtime
-            .notify(&session, "session/cancel", json!({"sessionId": named}))
+            .notify(&session, "session/cancel", named)
             .await
             .unwrap();
         let seen = wait_for(&mut h.events, |event| {

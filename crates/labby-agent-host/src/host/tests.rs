@@ -164,6 +164,17 @@ impl ProviderRuntime for Provider {
         }
         Ok(())
     }
+    async fn close_archived(&self, session_id: &SessionId) -> Result<bool> {
+        self.close(session_id).await?;
+        let known = session_id.as_str().starts_with("live");
+        if known {
+            self.0
+                .lock()
+                .unwrap()
+                .push(format!("archived live {session_id}"));
+        }
+        Ok(known)
+    }
     fn forget(&self, session_id: &SessionId) {
         self.0.lock().unwrap().push(format!("forget {session_id}"));
     }
@@ -179,6 +190,10 @@ impl ProviderRuntime for Provider {
             .lock()
             .unwrap()
             .push(format!("archive {id} {archived} {account}"));
+        // An agent that takes a while, as one that must be started does.
+        if id.starts_with("acp-slow") {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
         if self.1.fail_once.lock().unwrap().remove(id) {
             return Err(crate::AgentHostError::Provider("no such session".into()));
         }
@@ -1405,6 +1420,222 @@ async fn an_unconfigured_agent_name_is_refused_and_not_kept() {
 }
 
 #[tokio::test]
+async fn resolve_session_config_lists_what_the_owners_last_session_offers() {
+    let (host, _, _, _) = host(Limits::default());
+    let mut alice = Client::new(&host, "alice");
+    alice.initialize("c1").await;
+    let mut bob = Client::new(&host, "bob");
+    bob.initialize("c2").await;
+    let asked = |provider: &str| json!({"channel": "ahp-root://", "provider": provider, "config": {"mode": "gone"}});
+
+    let before = alice.call("resolveSessionConfig", asked("claude")).await;
+    assert!(
+        before["result"]["schema"]["properties"]["mode"].is_null(),
+        "{before}"
+    );
+
+    ready_session(&mut alice, "ahp-session:/modes1").await;
+    let after = alice.call("resolveSessionConfig", asked("claude")).await;
+    let result = &after["result"];
+    assert_eq!(
+        result["schema"]["properties"]["mode"]["enum"],
+        json!(["ask", "code"]),
+        "{after}"
+    );
+    assert_eq!(
+        result["schema"]["properties"]["account"]["enum"],
+        json!(["personal", "work"])
+    );
+    // The client's own value comes back as it was, and nothing is filled in.
+    assert_eq!(
+        result["values"],
+        json!({"mode": "gone", "account": "personal"})
+    );
+
+    // Neither another agent nor another owner is told of it.
+    let codex = alice.call("resolveSessionConfig", asked("codex")).await;
+    assert_eq!(codex["result"]["schema"]["properties"], json!({}));
+    let other = bob.call("resolveSessionConfig", asked("claude")).await;
+    assert!(
+        other["result"]["schema"]["properties"]["mode"].is_null(),
+        "{other}"
+    );
+}
+
+#[tokio::test]
+async fn a_restored_session_still_lists_its_settings() {
+    let (host, store, provider, _) = host(Limits::default());
+    let mut alice = Client::new(&host, "alice");
+    alice.initialize("c1").await;
+    ready_session(&mut alice, "ahp-session:/modes1").await;
+    // The agent confirmed a change after it had listed its modes.
+    host.dispatcher().keep_settings(
+        "ahp-session:/modes1",
+        json!({"mode": "code", "gone": "x"}).as_object().unwrap(),
+    );
+    let kept = || {
+        store
+            .1
+            .lock()
+            .unwrap()
+            .get(&SessionId::new("modes1"))
+            .cloned()
+            .unwrap_or_default()
+    };
+    for _ in 0..100 {
+        if kept().config.is_some() && !kept().settings.is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+
+    let restarted = Host::new(
+        Limits::default(),
+        store.clone(),
+        provider.clone(),
+        Accounts,
+        Recorder::default(),
+    );
+    let mut again = Client::new(&restarted, "alice");
+    again.initialize("c2").await;
+    let snapshot = again
+        .call("subscribe", json!({"channel": "ahp-session:/modes1"}))
+        .await;
+    let config = &snapshot["result"]["snapshot"]["state"]["config"];
+    assert_eq!(
+        config["schema"]["properties"]["mode"]["enum"],
+        json!(["ask", "code"]),
+        "{snapshot}"
+    );
+    assert_eq!(config["values"], json!({"mode": "code"}));
+    // So a new session is offered them too, before any agent runs.
+    let resolved = again
+        .call(
+            "resolveSessionConfig",
+            json!({"channel": "ahp-root://", "provider": "claude"}),
+        )
+        .await;
+    assert_eq!(
+        resolved["result"]["schema"]["properties"]["mode"]["enum"],
+        json!(["ask", "code"])
+    );
+
+    // A change to the restored session starts its agent again.
+    let starts = |provider: &Provider| {
+        provider
+            .calls()
+            .iter()
+            .filter(|call| call.starts_with("start modes1"))
+            .count()
+    };
+    assert_eq!(starts(&provider), 1);
+    again
+        .dispatch(
+            "ahp-session:/modes1",
+            1,
+            json!({"type": "session/configChanged", "config": {"mode": "ask"}}),
+        )
+        .await;
+    for _ in 0..100 {
+        if starts(&provider) == 2 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(starts(&provider), 2, "{:?}", provider.calls());
+}
+
+#[tokio::test]
+async fn after_a_restart_the_newest_sessions_settings_are_offered() {
+    let (host, store, provider, _) = host(Limits::default());
+    let mut alice = Client::new(&host, "alice");
+    alice.initialize("c1").await;
+    ready_session(&mut alice, "ahp-session:/modes-new").await;
+    let newest = SessionId::new("modes-new");
+    let extras = |id: &SessionId| store.1.lock().unwrap().get(id).cloned().unwrap_or_default();
+    for _ in 0..100 {
+        if extras(&newest)
+            .config
+            .is_some_and(|config| config.schema.properties.contains_key("mode"))
+        {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    // Older sessions, whose agent listed other modes then.
+    let record = store.0.lock().unwrap()[&newest].clone();
+    for n in 0..8 {
+        let mut old = record.clone();
+        old.id = SessionId::new(format!("old{n}"));
+        old.created_at = "2026-01-01T00:00:00Z".parse().unwrap();
+        old.updated_at = "2026-01-02T00:00:00Z".parse().unwrap();
+        let mut offered = extras(&newest);
+        let modes = offered
+            .config
+            .as_mut()
+            .unwrap()
+            .schema
+            .properties
+            .get_mut("mode");
+        modes.unwrap().r#enum = Some(vec![json!("stale")]);
+        store.1.lock().unwrap().insert(old.id.clone(), offered);
+        store.0.lock().unwrap().insert(old.id.clone(), old);
+    }
+
+    let restarted = Host::new(
+        Limits::default(),
+        store.clone(),
+        provider,
+        Accounts,
+        Recorder::default(),
+    );
+    let mut again = Client::new(&restarted, "alice");
+    again.initialize("c2").await;
+    let resolved = again
+        .call(
+            "resolveSessionConfig",
+            json!({"channel": "ahp-root://", "provider": "claude"}),
+        )
+        .await;
+    assert_eq!(
+        resolved["result"]["schema"]["properties"]["mode"]["enum"],
+        json!(["ask", "code"])
+    );
+}
+
+#[tokio::test]
+async fn a_change_the_agent_has_not_answered_is_not_kept_for_a_restart() {
+    let (host, store, _, _) = host(Limits::default());
+    let mut alice = Client::new(&host, "alice");
+    alice.initialize("c1").await;
+    ready_session(&mut alice, "ahp-session:/modes1").await;
+    let dispatcher = host.dispatcher();
+    let uri = "ahp-session:/modes1";
+    let mut config = dispatcher.session_state(uri).unwrap().config.unwrap();
+    let before = config.values["mode"].clone();
+    config.values.insert("mode".into(), json!("code"));
+    config.values.insert("fresh".into(), json!("on"));
+    let pending = ["mode".to_owned()].into();
+    dispatcher.set_session_config(uri, config, &pending);
+    let state = dispatcher.session_state(uri).unwrap();
+    assert_eq!(state.config.unwrap().values["mode"], "code");
+    let kept = || {
+        let extras = store.1.lock().unwrap();
+        let config = extras.get(&SessionId::new("modes1"))?.config.clone();
+        config.map(|config| config.values)
+    };
+    for _ in 0..100 {
+        if kept().is_some_and(|values| values.contains_key("fresh")) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(before, "ask");
+    assert_eq!(kept().unwrap()["mode"], "ask");
+    assert_eq!(kept().unwrap()["fresh"], "on");
+}
+
+#[tokio::test]
 async fn resolve_session_config_offers_the_account_pick() {
     let (host, _, _, _) = host(Limits::default());
     let mut alice = Client::new(&host, "alice");
@@ -1740,3 +1971,5 @@ async fn archiving_follows_the_session_to_its_stopped_agent_and_survives_a_resta
         1
     );
 }
+
+mod archive;

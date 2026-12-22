@@ -284,8 +284,14 @@ pub struct SessionExtras {
     /// Session settings that differ from what the agent started with, as it
     /// last confirmed them. A restarted agent is set back to them.
     pub settings: serde_json::Map<String, Value>,
+    /// The session config the agent last listed, so that a client sees what a
+    /// restored session offers before its agent runs again.
+    pub config: Option<ahp_types::state::SessionConfigState>,
     /// A client archived the session.
     pub archived: bool,
+    /// The agent keeps the session in its own archive, as far as the host
+    /// knows. While it differs from `archived` the agent has yet to be told.
+    pub agent_archived: bool,
 }
 
 impl SessionExtras {
@@ -295,7 +301,9 @@ impl SessionExtras {
         self.mcp_servers.is_empty()
             && self.system_prompt.is_none()
             && self.settings.is_empty()
+            && self.config.is_none()
             && !self.archived
+            && !self.agent_archived
     }
 }
 
@@ -307,7 +315,9 @@ impl fmt::Debug for SessionExtras {
             .field("system_prompt", &self.system_prompt.is_some())
             .field("instructions_delivered", &self.instructions_delivered)
             .field("settings", &self.settings.len())
+            .field("config", &self.config.is_some())
             .field("archived", &self.archived)
+            .field("agent_archived", &self.agent_archived)
             .finish()
     }
 }
@@ -395,6 +405,13 @@ pub trait ProviderRuntime: Send + Sync {
     /// Stop a session; the adapter exits when it has no sessions left.
     fn close(&self, session_id: &SessionId) -> impl Future<Output = Result<()>> + Send;
 
+    /// [`ProviderRuntime::close`] a session its clients archived, and archive
+    /// it with the agent on the way. `false` when the agent has not archived
+    /// it, so that [`ProviderRuntime::set_archived`] is still to be called.
+    fn close_archived(&self, session_id: &SessionId) -> impl Future<Output = Result<bool>> + Send {
+        async move { self.close(session_id).await.map(|()| false) }
+    }
+
     /// The session was disposed, not only closed while idle: forget anything
     /// kept for its next start.
     fn forget(&self, _session_id: &SessionId) {}
@@ -447,6 +464,10 @@ impl<T: ProviderRuntime + ?Sized> ProviderRuntime for std::sync::Arc<T> {
 
     fn close(&self, session_id: &SessionId) -> impl Future<Output = Result<()>> + Send {
         (**self).close(session_id)
+    }
+
+    fn close_archived(&self, session_id: &SessionId) -> impl Future<Output = Result<bool>> + Send {
+        (**self).close_archived(session_id)
     }
 
     fn forget(&self, session_id: &SessionId) {

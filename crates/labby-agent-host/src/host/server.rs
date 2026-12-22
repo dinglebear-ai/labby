@@ -1,6 +1,7 @@
 //! The host's connections, JSON-RPC commands, per-session queues, the
 //! provider event pump and the idle reaper.
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
@@ -85,9 +86,15 @@ impl Dispatcher {
 
     /// Replace a session's config: its schema and values. AHP has no action
     /// for a schema, so subscribers see it on their next subscribe; the values
-    /// go out as `session/configChanged` from the caller.
-    pub fn set_session_config(&self, uri: &str, config: ahp_types::state::SessionConfigState) {
-        self.lock().set_session_config(uri, config);
+    /// go out as `session/configChanged` from the caller. `pending` names keys
+    /// whose value the agent has not confirmed.
+    pub fn set_session_config(
+        &self,
+        uri: &str,
+        config: ahp_types::state::SessionConfigState,
+        pending: &HashSet<String>,
+    ) {
+        self.lock().set_session_config(uri, config, pending);
     }
 
     /// Change a session's `_meta` in one step and send it to its subscribers.
@@ -691,10 +698,11 @@ where
 }
 
 /// AHP `resolveSessionConfig`: what a new session can be configured with
-/// before it starts. Only the account is known then; the agent's own modes,
-/// models and options arrive in the session's config once it is ready, and a
-/// starting value for them goes in `createSession`'s `config` as is, so the
-/// client's other values come back unchanged.
+/// before it starts. The account is known then. The agent's own modes, models
+/// and options are those the owner's last session of that agent listed, if
+/// any: another folder, account or model can offer others, so a starting value
+/// for them goes in `createSession`'s `config` as is, and the client's values
+/// come back unchanged.
 async fn resolve_session_config<S, P, A, M>(
     inner: &Arc<Inner<S, P, A, M>>,
     conn: ConnId,
@@ -738,8 +746,10 @@ where
             )
         })?;
     let mut values = p.config.unwrap_or_default();
-    let mut properties = std::collections::HashMap::new();
+    let mut properties = inner.dispatcher.lock().offered_settings(&owner, provider);
     let key = crate::accounts::ACCOUNT_CONFIG_KEY;
+    // An agent's own option of that name never stands for the account.
+    properties.remove(key);
     if let Some(account) = account {
         let allowed = |value: &Value| {
             account
@@ -1001,12 +1011,12 @@ async fn keep_extras<S, P, A, M>(
         tracing::warn!(
             surface = "agent_host",
             kind = error.kind(),
-            "could not keep a session's MCP servers, instructions and settings"
+            "could not keep a session's MCP servers, instructions, settings, offered choices and archive state"
         );
         crate::map::pass_through(
             &inner.dispatcher,
             session,
-            json!({"method": "createSession", "error": "this session's MCP servers, instructions and settings could not be saved, so a Labby restart loses them"}),
+            json!({"method": "createSession", "error": "this session's MCP servers, instructions, settings and archive state could not be saved, so a Labby restart loses them"}),
         );
     }
 }
@@ -1196,7 +1206,18 @@ async fn run_session<S, P, A, M>(
                 if !inner.dispatcher.lock().begin_detach(&uri) {
                     continue;
                 }
-                if let Err(error) = inner.provider.close(&session).await {
+                let archived = inner
+                    .dispatcher
+                    .lock()
+                    .sessions
+                    .get(&uri)
+                    .is_some_and(|entry| entry.extras.archived);
+                let closed = if archived {
+                    inner.provider.close_archived(&session).await
+                } else {
+                    inner.provider.close(&session).await.map(|()| false)
+                };
+                if let Err(error) = &closed {
                     tracing::debug!(
                         surface = "agent_host",
                         kind = error.kind(),
@@ -1205,16 +1226,12 @@ async fn run_session<S, P, A, M>(
                 }
                 inner.mapper.session_detached(&session);
                 inner.revoke_mcp(&session);
-                let archived = {
-                    let mut core = inner.dispatcher.lock();
-                    core.stopped();
-                    core.sessions
-                        .get(&uri)
-                        .is_some_and(|entry| entry.extras.archived)
-                };
-                if archived {
-                    sync_archive(&inner, &uri).await;
+                let mut core = inner.dispatcher.lock();
+                core.stopped();
+                if closed.unwrap_or(false) {
+                    core.agent_archived(&uri, true);
                 }
+                core.settle_archive(&uri);
             }
             Job::Archive => sync_archive(&inner, &uri).await,
             Job::Action { channel, action } => {
@@ -1233,8 +1250,7 @@ async fn run_session<S, P, A, M>(
 }
 
 /// Archive or unarchive a stopped session with its agent, as its clients did
-/// here. ACP's archive ends a session's work, so one that still runs keeps
-/// going and is archived once the reaper has stopped it.
+/// here. One whose agent knows already, or that runs again, is left alone.
 async fn sync_archive<S, P, A, M>(inner: &Arc<Inner<S, P, A, M>>, uri: &str)
 where
     S: SessionStore + 'static,
@@ -1245,7 +1261,11 @@ where
     let (record, archived) = {
         let core = inner.dispatcher.lock();
         match core.sessions.get(uri) {
-            Some(entry) if !entry.attached => (entry.record.clone(), entry.extras.archived),
+            Some(entry)
+                if !entry.attached && entry.extras.archived != entry.extras.agent_archived =>
+            {
+                (entry.record.clone(), entry.extras.archived)
+            }
             _ => return,
         }
     };
@@ -1265,6 +1285,13 @@ where
             .await
     }
     .await;
+    if result.is_ok() {
+        // Also from an agent that keeps no archive: there is no more to tell.
+        let mut core = inner.dispatcher.lock();
+        core.agent_archived(uri, archived);
+        // A client may have changed its mind meanwhile.
+        core.settle_archive(uri);
+    }
     if let Err(error) = result {
         tracing::warn!(
             surface = "agent_host",
@@ -1345,6 +1372,7 @@ where
             };
             fail_turn(
                 inner,
+                uri,
                 channel,
                 turn_id,
                 "settingsLost",
@@ -1355,13 +1383,22 @@ where
             false
         }
         Err(message) => {
+            // The start may have taken it out of the agent's archive.
+            inner.dispatcher.lock().settle_archive(uri);
             let turn_id = match action {
                 StateAction::ChatTurnStarted(start) => Some(&start.turn_id),
                 StateAction::ChatTurnResume(resume) => Some(&resume.turn_id),
                 _ => None,
             };
             if let Some(turn_id) = turn_id {
-                fail_turn(inner, channel, turn_id, "providerUnavailable", &message);
+                fail_turn(
+                    inner,
+                    uri,
+                    channel,
+                    turn_id,
+                    "providerUnavailable",
+                    &message,
+                );
             }
             // A config change was already applied to the state. Say why the
             // agent did not start, then let the mapper send it on: with no
@@ -1384,11 +1421,16 @@ where
 /// from.
 fn fail_turn<S, P, A, M>(
     inner: &Arc<Inner<S, P, A, M>>,
+    uri: &str,
     channel: &str,
     turn_id: &str,
     kind: &str,
     message: &str,
-) {
+) where
+    P: ProviderRuntime,
+    M: Mapper<P>,
+{
+    let session = SessionId::new(session_id_of(uri).unwrap_or(uri));
     let failed = serde_json::from_value(json!({
         "type": "chat/error",
         "turnId": turn_id,
@@ -1398,6 +1440,7 @@ fn fail_turn<S, P, A, M>(
     if let Ok(failed) = failed {
         drop(inner.dispatcher.dispatch(channel, failed));
     }
+    inner.mapper.turn_failed(&session, turn_id);
 }
 
 /// Set a restarted agent back to the settings it had confirmed before it
@@ -1541,6 +1584,13 @@ where
             entry.extras.clone(),
         )
     };
+    let mut extras = extras;
+    if resume.is_some() && std::mem::take(&mut extras.agent_archived) {
+        // Starting a session takes it out of the agent's archive. Kept now,
+        // so a Labby that stops halfway archives it again.
+        inner.dispatcher.lock().agent_archived(uri, false);
+        keep_extras(inner, &id, &extras).await;
+    }
     let kept = (!extras.is_empty()).then(|| extras.clone());
     let outcome = launch(
         inner,
@@ -1610,14 +1660,14 @@ where
     // and the values it reports are the ones a refused change goes back to.
     let result = inner.mapper.session_attached(&id, started.result);
     match crate::map::config::session_config(&result) {
-        Some(config) => core.set_session_config(uri, config),
+        Some(config) => core.set_session_config(uri, config, &HashSet::new()),
         // An agent that offers no settings now leaves none from before.
         None if core
             .sessions
             .get(uri)
             .is_some_and(|entry| entry.state.config.is_some()) =>
         {
-            core.set_session_config(uri, crate::map::config::empty());
+            core.set_session_config(uri, crate::map::config::empty(), &HashSet::new());
         }
         None => {}
     }

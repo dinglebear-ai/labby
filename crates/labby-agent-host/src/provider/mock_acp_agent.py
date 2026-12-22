@@ -91,12 +91,16 @@ def handle(message):
     elif method == "session/new":
         sessions += 1
         ok(request_id, {**session, "sessionId": f"s-{sessions}"})
+    elif method == "session/set_mode" and params.get("modeId") in profile.get("refuse_modes", []):
+        send({"jsonrpc": "2.0", "id": request_id, "error": {"code": -32000, "message": "not now"}})
     elif method in ("session/load", "session/resume", "session/close", "session/set_mode"):
         ok(request_id, {})
     elif method == "session/set_config_option" and "configOptions" in session:
         for option in session["configOptions"]:
             if option["id"] == params.get("configId"):
-                option["currentValue"] = params.get("value")
+                value = params.get("value")
+                # An agent can settle on another value than the one asked for.
+                option["currentValue"] = profile.get("settles_on", {}).get(str(value), value)
         ok(request_id, {"configOptions": session["configOptions"]})
     elif method == "session/list":
         ok(request_id, {"sessions": []})

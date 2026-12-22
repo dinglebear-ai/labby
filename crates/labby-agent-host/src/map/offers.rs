@@ -51,7 +51,7 @@ pub(super) fn suggestions(update: &Value) -> Vec<Value> {
         .filter(|suggestion| {
             field(suggestion, "prompt")
                 .as_array()
-                .is_some_and(|blocks| !blocks.is_empty())
+                .is_some_and(|blocks| blocks.iter().any(says_something))
                 && suggestion.to_string().len() <= MAX_SUGGESTION_BYTES
         })
         .take(MAX_SUGGESTIONS)
@@ -66,6 +66,12 @@ pub(super) fn suggestions(update: &Value) -> Vec<Value> {
         );
     }
     usable
+}
+
+/// Whether a prompt block is more than blank text.
+fn says_something(block: &Value) -> bool {
+    text(block, "type") != Some("text")
+        || text(block, "text").is_some_and(|text| !text.trim().is_empty())
 }
 
 /// The commands that complete `input` at `offset`, in UTF-16 units. ACP takes

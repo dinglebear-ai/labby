@@ -783,7 +783,11 @@ impl CustomAgent {
     }
 
     fn setting(&self, key: &str) -> Option<Value> {
-        let state = self.dispatcher.session_state(Self::SESSION)?;
+        Self::setting_of(&self.dispatcher, key)
+    }
+
+    fn setting_of(dispatcher: &crate::host::Dispatcher, key: &str) -> Option<Value> {
+        let state = dispatcher.session_state(Self::SESSION)?;
         state.config?.values.get(key).cloned()
     }
 
@@ -803,13 +807,17 @@ fn agent_with_settings() -> Value {
         "session": {
             "modes": {"currentModeId": "ask", "availableModes": [
                 {"id": "ask", "name": "Ask"}, {"id": "code", "name": "Code"},
+                {"id": "locked", "name": "Locked"},
             ]},
             "configOptions": [
                 {"id": "model", "name": "Model", "type": "select", "currentValue": "small",
-                    "options": [{"value": "small", "name": "Small"}, {"value": "large", "name": "Large"}]},
+                    "options": [{"value": "small", "name": "Small"}, {"value": "large", "name": "Large"},
+                        {"value": "largest", "name": "Largest"}]},
                 {"id": "fast", "name": "Fast", "type": "boolean", "currentValue": false},
             ],
         },
+        "refuse_modes": ["locked"],
+        "settles_on": {"large": "largest"},
         "prompt_notifications": [
             {"method": "session/update", "params": {"update": {
                 "sessionUpdate": "tool_call", "toolCallId": "c1", "title": "Look around", "status": "completed",
@@ -836,6 +844,11 @@ async fn sets_only_a_mode_the_agent_lists() {
         [json!({"sessionId": "s-1", "modeId": "code"})]
     );
     assert_eq!(agent.setting("mode"), Some(json!("code")));
+    // The agent has the last word: a mode it refuses goes back.
+    assert_eq!(agent.set(json!({"mode": "locked"})).await, None);
+    eventually(|| agent.sent("session/set_mode").len() == 2).await;
+    let dispatcher = agent.dispatcher.clone();
+    eventually(|| CustomAgent::setting_of(&dispatcher, "mode") == Some(json!("code"))).await;
     agent.runtime.shutdown().await;
 }
 
@@ -866,7 +879,9 @@ async fn sets_only_a_value_the_option_takes() {
             json!({"sessionId": "s-1", "configId": "fast", "type": "boolean", "value": true}),
         ]
     );
-    assert_eq!(agent.setting("model"), Some(json!("large")));
+    // It shows what the agent settled on, not what was asked for.
+    let dispatcher = agent.dispatcher.clone();
+    eventually(|| CustomAgent::setting_of(&dispatcher, "model") == Some(json!("largest"))).await;
     assert_eq!(agent.setting("fast"), Some(json!(true)));
     agent.runtime.shutdown().await;
 }

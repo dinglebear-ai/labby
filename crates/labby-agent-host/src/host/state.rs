@@ -94,6 +94,17 @@ pub(super) struct SessionEntry {
     jobs: mpsc::UnboundedSender<Job>,
 }
 
+impl SessionEntry {
+    /// When the session last changed: its newest chat change, else its creation.
+    fn modified_at(&self) -> &str {
+        self.state
+            .chats
+            .iter()
+            .map(|chat| chat.modified_at.as_str())
+            .fold(&self.created_at, |newest, at| newest.max(at))
+    }
+}
+
 struct ChatEntry {
     inc: u64,
     session: String,
@@ -810,8 +821,20 @@ impl Core {
                 Some(record),
             );
             if let Some(entry) = self.sessions.get_mut(&uri) {
+                // What the agent listed last time, with what it has confirmed
+                // since; its next start says what it offers now.
+                entry.state.config = extras.config.clone().map(|mut config| {
+                    for (key, value) in &extras.settings {
+                        if config.schema.properties.contains_key(key) {
+                            config.values.insert(key.clone(), value.clone());
+                        }
+                    }
+                    config
+                });
                 entry.extras = extras;
             }
+            // Its agent stopped with an earlier Labby, before it was told.
+            self.settle_archive(&uri);
             queues.push((uri, jobs));
         }
         queues
@@ -984,6 +1007,13 @@ impl Core {
     pub(super) fn dispose_chat(&mut self, conn: ConnId, uri: &str) -> Result<(), RpcError> {
         if kind_of(uri) != Some(Kind::Chat) || self.visible_inc(conn, uri).is_none() {
             return Err(not_found(uri));
+        }
+        if self.chats[uri].state.interactivity == Some(ChatInteractivity::ReadOnly) {
+            // Its questions would have nowhere to go.
+            return Err(rpc_error(
+                rpc_codes::INVALID_PARAMS,
+                "the agent owns this subagent's chat",
+            ));
         }
         let session = self.chats[uri].session.clone();
         if let Some(turn) = self.chats[uri].state.active_turn.as_ref() {
@@ -1283,11 +1313,13 @@ impl Core {
                 }
                 if let StateAction::SessionIsArchivedChanged(change) = action
                     && let Some(entry) = self.sessions.get_mut(channel)
-                    && entry.extras.archived != change.is_archived
                 {
-                    entry.extras.archived = change.is_archived;
-                    self.enqueue(channel, Job::PersistExtras);
-                    self.enqueue(channel, Job::Archive);
+                    if entry.extras.archived != change.is_archived {
+                        entry.extras.archived = change.is_archived;
+                        self.enqueue(channel, Job::PersistExtras);
+                    }
+                    // Also for the same value again, which retries.
+                    self.settle_archive(channel);
                 }
                 self.publish_summary(channel);
             }
@@ -1443,7 +1475,7 @@ impl Core {
             return Value::Null;
         };
         let state = &entry.state;
-        let mut modified = entry.created_at.clone();
+        let modified = entry.modified_at().to_owned();
         let mut chats = Vec::new();
         let mut contributor: Option<(bool, &str, u32, Option<&String>)> = None;
         for chat in &state.chats {
@@ -1452,9 +1484,6 @@ impl Core {
                 "title": chat.title,
                 "status": chat.status,
             }));
-            if chat.modified_at > modified {
-                modified.clone_from(&chat.modified_at);
-            }
             let is_default = state.default_chat.as_deref() == Some(chat.resource.as_str());
             let newer = contributor.is_none_or(|(default, at, _, _)| {
                 !default && (is_default || chat.modified_at.as_str() > at)
@@ -1627,6 +1656,28 @@ impl Core {
         true
     }
 
+    /// Tell a stopped session's agent that its clients archived or unarchived
+    /// it, if it does not know yet. ACP's archive ends a session's work, so
+    /// one that still runs is archived once it has stopped.
+    pub(super) fn settle_archive(&mut self, uri: &str) {
+        let due = self.sessions.get(uri).is_some_and(|entry| {
+            !entry.attached && entry.extras.archived != entry.extras.agent_archived
+        });
+        if due {
+            self.enqueue(uri, Job::Archive);
+        }
+    }
+
+    /// The agent has the session in its archive now, or no longer.
+    pub(super) fn agent_archived(&mut self, uri: &str, archived: bool) {
+        if let Some(entry) = self.sessions.get_mut(uri)
+            && entry.extras.agent_archived != archived
+        {
+            entry.extras.agent_archived = archived;
+            self.enqueue(uri, Job::PersistExtras);
+        }
+    }
+
     /// An adapter that was being stopped has stopped.
     pub(super) fn stopped(&mut self) {
         self.stopping = self.stopping.saturating_sub(1);
@@ -1788,15 +1839,47 @@ impl Core {
 
     /// Set the session config the agent's session result describes. AHP has
     /// no action that sets a schema, so it lands in the state before the
-    /// session is ready, and subscribers see it in their snapshot.
+    /// session is ready, and subscribers see it in their snapshot. It is kept
+    /// for a restart too, where a key in `pending` (a client's change the agent
+    /// has not answered) stays as it was: the agent may still refuse it.
     pub(super) fn set_session_config(
         &mut self,
         uri: &str,
-        config: ahp_types::state::SessionConfigState,
+        mut config: ahp_types::state::SessionConfigState,
+        pending: &HashSet<String>,
     ) {
         if let Some(entry) = self.sessions.get_mut(uri) {
-            entry.state.config = Some(config);
+            entry.state.config = Some(config.clone());
+            for key in pending {
+                let kept = entry.extras.config.as_ref();
+                match kept.and_then(|kept| kept.values.get(key)).cloned() {
+                    Some(value) => config.values.insert(key.clone(), value),
+                    None => config.values.remove(key),
+                };
+            }
+            if entry.extras.config.as_ref() != Some(&config) {
+                entry.extras.config = Some(config);
+                self.enqueue(uri, Job::PersistExtras);
+            }
         }
+    }
+
+    /// The settings the owner's most recently used session of `provider`
+    /// offers: the agent lists its modes, models and options only once a
+    /// session runs. Empty when the owner has none whose agent said so.
+    pub(super) fn offered_settings(
+        &self,
+        owner: &OwnerId,
+        provider: ProviderKind,
+    ) -> HashMap<String, ahp_types::state::SessionConfigPropertySchema> {
+        self.sessions
+            .values()
+            .filter(|entry| entry.owner == *owner && entry.provider == provider)
+            .filter_map(|entry| Some((entry.modified_at(), entry.state.config.as_ref()?)))
+            .filter(|(_, config)| !config.schema.properties.is_empty())
+            .max_by_key(|(at, _)| *at)
+            .map(|(_, config)| config.schema.properties.clone())
+            .unwrap_or_default()
     }
 
     /// The session's adapter ended: end its active turns with an error, since
@@ -1852,6 +1935,7 @@ impl Core {
             }));
             self.commit_internal(&chat_uri, next);
         }
+        self.settle_archive(uri);
     }
 
     /// Sessions whose adapter has been idle longer than the limit: attached,
