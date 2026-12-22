@@ -132,6 +132,25 @@ async fn assert_dead(pid: u32) {
     panic!("owned process survived cleanup");
 }
 
+/// A killed descendant is reparented, so the platform's init reaps it, not the
+/// bridge. Until then a signal probe still finds the zombie, which can no longer
+/// run. The bridge's own child must be reaped, so `assert_dead` stays strict.
+async fn assert_descendant_dead(pid: u32) {
+    for _ in 0..100 {
+        let output = std::process::Command::new("ps")
+            .args(["-o", "stat=", "-p", &pid.to_string()])
+            .output()
+            .expect("ps reports the descendant's state");
+        let state = String::from_utf8(output.stdout).expect("process state is UTF-8");
+        let state = state.trim();
+        if state.is_empty() || state.starts_with('Z') {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("owned descendant survived cleanup");
+}
+
 #[tokio::test]
 async fn cancellation_during_startup_kills_process_group() {
     let output = tempfile::tempdir().unwrap();
@@ -190,7 +209,7 @@ async fn drop_kills_owned_descendant() {
     let descendant = pid_from(&descendant_file).await;
     drop(bridge);
     assert_dead(pid).await;
-    assert_dead(descendant).await;
+    assert_descendant_dead(descendant).await;
 }
 
 #[tokio::test]
@@ -242,7 +261,7 @@ async fn cancelling_stop_cleans_descendants_while_bridge_is_retained() {
             .await
             .is_err()
     );
-    assert_dead(descendant).await;
+    assert_descendant_dead(descendant).await;
     bridge.stop().await.unwrap();
     assert_eq!(bridge.status(), BridgeStatus::Stopped);
 }
