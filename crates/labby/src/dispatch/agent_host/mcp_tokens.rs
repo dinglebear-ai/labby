@@ -300,7 +300,12 @@ mod tests {
         tokens.connected(&owner, "current-subject", false, &["lab:read".into()]);
         assert!(tokens.issue(&owner, &session).is_ok());
         let browser_only = OwnerId::new("owner-browser");
-        tokens.connected(&browser_only, "browser-subject", false, &["lab:read".into()]);
+        tokens.connected(
+            &browser_only,
+            "browser-subject",
+            false,
+            &["lab:read".into()],
+        );
         assert!(tokens.issue(&browser_only, &SessionId::new("s2")).is_err());
 
         // Forgetting who an owner signs in as ends their tokens and no one
