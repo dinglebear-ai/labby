@@ -429,13 +429,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(report.plan.taken_back, ["bootstrap-owner"]);
-        assert!(
-            sign_ins
-                .known_inbound_identities()
-                .await
-                .unwrap()
-                .is_empty()
-        );
+        assert_eq!(sign_ins.known_inbound_identities().await.unwrap().len(), 0);
     }
 
     /// The gateway binds sign-ins to the client id as well.
