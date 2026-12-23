@@ -502,22 +502,22 @@ test('compact actions retain labels, responsive targets, and working menus', { c
   t.after(async () => { await browser.close() })
 
   const page = await browser.newPage({ viewport: { width: 390, height: 844 } })
-  await page.goto(`${baseUrl}/library/`, { waitUntil: 'networkidle' })
-  const exportButton = page.getByRole('button', { name: 'Export loaded library metadata', exact: true })
-  await assert.doesNotReject(() => exportButton.waitFor())
-  const exportBox = await exportButton.boundingBox()
-  assert.ok(exportBox && exportBox.width >= 44 && exportBox.height >= 44, `mobile export icon retains a 44px touch target, got ${JSON.stringify(exportBox)}`)
+  await page.goto(`${baseUrl}/skills/`, { waitUntil: 'networkidle' })
+  const viewsButton = page.getByRole('button', { name: 'More skill views', exact: true })
+  await assert.doesNotReject(() => viewsButton.waitFor())
+  const viewsBox = await viewsButton.boundingBox()
+  assert.ok(viewsBox && viewsBox.width >= 44 && viewsBox.height >= 44, `mobile icon button retains a 44px touch target, got ${JSON.stringify(viewsBox)}`)
 
-  // Phones keep the kind filter chips inline in the toolbar, labelled and operable.
-  const allArtifacts = page.locator('[data-library-page] .orbit-toolbar').getByRole('group', { name: 'Filter' }).getByRole('button', { name: /^All/ })
-  await assert.doesNotReject(() => allArtifacts.waitFor())
-  assert.notEqual(await allArtifacts.evaluate((element) => getComputedStyle(element).fontSize), '0px')
-  assert.equal(await allArtifacts.getAttribute('aria-pressed'), 'true')
-  const chipBox = await allArtifacts.boundingBox()
-  assert.ok(chipBox && chipBox.width >= 24 && chipBox.height >= 24, `expected an operable kind chip, got ${JSON.stringify(chipBox)}`)
+  // Phones keep the state filter chips inline in the toolbar, labelled and operable.
+  const allSkills = page.locator('[data-catalog-page="skills"] .orbit-toolbar').getByRole('group', { name: 'Filter' }).getByRole('button', { name: /^All/ })
+  await assert.doesNotReject(() => allSkills.waitFor())
+  assert.notEqual(await allSkills.evaluate((element) => getComputedStyle(element).fontSize), '0px')
+  assert.equal(await allSkills.getAttribute('aria-pressed'), 'true')
+  const chipBox = await allSkills.boundingBox()
+  assert.ok(chipBox && chipBox.width >= 24 && chipBox.height >= 24, `expected an operable state chip, got ${JSON.stringify(chipBox)}`)
 
   // The sheet's page pills are text-only links and keep a visible label.
-  const textOnly = page.getByRole('navigation', { name: 'Catalog pages', exact: true }).getByRole('link', { name: 'Artifacts', exact: true })
+  const textOnly = page.getByRole('navigation', { name: 'Catalog pages', exact: true }).getByRole('link', { name: 'Skills', exact: true })
   assert.notEqual(await textOnly.evaluate((element) => getComputedStyle(element).fontSize), '0px')
   assert.equal(await textOnly.getAttribute('aria-current'), 'page')
 

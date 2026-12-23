@@ -688,6 +688,36 @@ pub struct ArtifactPreferences {
     pub private_hosts: Option<BTreeMap<String, BTreeSet<std::net::IpAddr>>>,
 }
 
+/// Most exact addresses one Artifact source or private-host grant may list.
+pub(crate) const MAX_ARTIFACT_PINNED_ADDRESSES: usize = 32;
+const MAX_ARTIFACT_PRIVATE_HOSTS: usize = 16;
+
+impl LabConfig {
+    /// Private-address grants from `[artifacts.private_hosts]`, or from the
+    /// retired `[depot.private_hosts]` table when the new one is absent. An
+    /// empty new table revokes every grant.
+    pub(crate) fn artifact_private_hosts(
+        &self,
+    ) -> std::result::Result<&BTreeMap<String, BTreeSet<std::net::IpAddr>>, &'static str> {
+        let hosts = self
+            .artifacts
+            .private_hosts
+            .as_ref()
+            .unwrap_or(&self.depot.private_hosts);
+        if hosts.len() > MAX_ARTIFACT_PRIVATE_HOSTS
+            || hosts.iter().any(|(host, addresses)| {
+                host.is_empty()
+                    || host.len() > 253
+                    || addresses.is_empty()
+                    || addresses.len() > MAX_ARTIFACT_PINNED_ADDRESSES
+            })
+        {
+            return Err("invalid Artifact private host policy");
+        }
+        Ok(hosts)
+    }
+}
+
 /// Leftover `[depot]` table from releases with a built-in Depot client.
 ///
 /// Every key is ignored except `private_hosts`, which repository sources used

@@ -848,7 +848,9 @@ async fn run_server(
         crate::skills::git_sources::spawn(&config.skills, move || on_source_change());
         crate::skills::watch::spawn(move || notify_skills());
     }
-    crate::dispatch::artifact_sources::private_hosts(config).map_err(anyhow::Error::msg)?;
+    config
+        .artifact_private_hosts()
+        .map_err(anyhow::Error::msg)?;
     #[cfg(feature = "gateway")]
     let gateway_manager = build_gateway_runtime(
         config,

@@ -252,8 +252,10 @@ fn host_is_non_loopback(value: &str) -> bool {
         "127.0.0.1" | "::1" | "localhost"
     )
 }
+
 fn private_host_policy_check(config: &LabConfig) -> Result<()> {
-    crate::dispatch::artifact_sources::private_hosts(config)
+    config
+        .artifact_private_hosts()
         .map(drop)
         .map_err(anyhow::Error::msg)
         .context("validate Artifact private hosts")

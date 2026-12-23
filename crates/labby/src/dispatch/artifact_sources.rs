@@ -16,10 +16,10 @@ use std::net::IpAddr;
 #[cfg(test)]
 use labby_runtime::artifacts::ArtifactError;
 
-use crate::config::{ArtifactPreferences, ArtifactSourceConfig, ArtifactSourceKind, LabConfig};
-
-const MAX_PINNED_ADDRESSES: usize = 32;
-const MAX_PRIVATE_HOSTS: usize = 16;
+use crate::config::{
+    ArtifactPreferences, ArtifactSourceConfig, ArtifactSourceKind, LabConfig,
+    MAX_ARTIFACT_PINNED_ADDRESSES as MAX_PINNED_ADDRESSES,
+};
 
 /// Exact private addresses the host granted, by endpoint host name.
 pub(crate) type PrivateHosts = BTreeMap<String, BTreeSet<IpAddr>>;
@@ -114,32 +114,10 @@ impl HostArtifactSources<'_> {
     }
 }
 
-/// Private-address grants from `[artifacts.private_hosts]`, or from the retired
-/// `[depot.private_hosts]` table when the new one is absent. An empty new table
-/// revokes every grant.
-pub(crate) fn private_hosts(config: &LabConfig) -> Result<&PrivateHosts, &'static str> {
-    let hosts = config
-        .artifacts
-        .private_hosts
-        .as_ref()
-        .unwrap_or(&config.depot.private_hosts);
-    if hosts.len() > MAX_PRIVATE_HOSTS
-        || hosts.iter().any(|(host, addresses)| {
-            host.is_empty()
-                || host.len() > 253
-                || addresses.is_empty()
-                || addresses.len() > MAX_PINNED_ADDRESSES
-        })
-    {
-        return Err("invalid Artifact private host policy");
-    }
-    Ok(hosts)
-}
-
 /// Admit the host's sources under its private-address grants. An invalid grant
 /// table grants nothing.
 pub(crate) fn admit_host_sources(config: &LabConfig) -> HostArtifactSources<'_> {
-    match private_hosts(config) {
+    match config.artifact_private_hosts() {
         Ok(hosts) => admit_sources(&config.artifacts, hosts),
         Err(_) => admit_sources(&config.artifacts, &PrivateHosts::new()),
     }
@@ -353,14 +331,14 @@ pinned_addresses = ["10.1.0.8"]
     fn an_empty_private_hosts_table_revokes_the_retired_grants() {
         let retired = "[depot.private_hosts]\n\"repo.example.com\" = [\"10.1.0.8\"]\n";
         let absent: LabConfig = toml::from_str(retired).unwrap();
-        assert_eq!(private_hosts(&absent).unwrap().len(), 1);
+        assert_eq!(absent.artifact_private_hosts().unwrap().len(), 1);
 
         let cleared: LabConfig =
             toml::from_str(&format!("{retired}[artifacts.private_hosts]\n")).unwrap();
-        assert_eq!(private_hosts(&cleared).unwrap().len(), 0);
+        assert_eq!(cleared.artifact_private_hosts().unwrap().len(), 0);
         // A host config write keeps the empty table, so the revocation survives.
         let rewritten: LabConfig = toml::from_str(&toml::to_string(&cleared).unwrap()).unwrap();
-        assert_eq!(private_hosts(&rewritten).unwrap().len(), 0);
+        assert_eq!(rewritten.artifact_private_hosts().unwrap().len(), 0);
     }
 
     #[test]
@@ -380,7 +358,7 @@ pinned_addresses = ["10.1.0.8"]
             .as_mut()
             .unwrap()
             .insert("empty.example.com".to_owned(), BTreeSet::new());
-        assert!(private_hosts(&config).is_err());
+        assert!(config.artifact_private_hosts().is_err());
         assert_eq!(ids(&admit_host_sources(&config)), ["open"]);
     }
 }
