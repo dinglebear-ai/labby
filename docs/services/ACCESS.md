@@ -138,13 +138,15 @@ Until the owner has finished setup, accounts that are not listed in
 `LABBY_AUTH_ADMIN_EMAIL` see "No access yet" with a note that names that setting
 but not the addresses in it. To let another account finish setup, change the
 setting, restart Labby and reload the page. Where people sign in only with a
-token, the note says to run `labby setup` on the host and restart Labby.
+token, the note says to run `labby doctor` on the host, finish an offline bootstrap
+if one is pending or else run `labby setup`, and restart Labby.
 
 A listed administrator sees this page instead of the setup form while an
 [offline bootstrap](../guides/LOCAL_ACCESS_BOOTSTRAP.md) is pending, or when the
 access store was unavailable as Labby started. Run `labby doctor`, fix what it
 reports and restart Labby. In the second case people who already had access see
-this page too. A store that is locked, damaged, insecure, read-only or from a
+this page too, as long as they are still signed in; an `oidc` login refuses new
+sign-ins until the store is back. A store that is locked, damaged, insecure, read-only or from a
 newer Labby gives an error instead of this page.
 
 Once Labby is set up, "No access yet" appears for an identity that signed in but

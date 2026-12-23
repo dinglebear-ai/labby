@@ -53,11 +53,11 @@ const NO_ACCESS_REMEDIATION: Record<OwnerSetupScreenProps['authorityState'], str
 const ADMIN_BLOCKED_REMEDIATION =
   'You are signed in as an administrator, but setup cannot be finished on this page right now. Run labby doctor ' +
   'on the machine that runs Labby. If it finds nothing wrong, restart Labby.'
-// Without an account sign-in, setup happens on the host. The same steps as the
-// server's ACCESS_SETUP_OPERATOR_GUIDANCE.
+// Without an account sign-in, setup happens on the host, as the server's
+// ACCESS_SETUP_OPERATOR_GUIDANCE says. `labby doctor` tells a pending bootstrap.
 const TOKEN_ONLY_REMEDIATION =
-  'You are signed in, but this Labby is not ready for use yet. Ask its operator to run labby setup on the machine ' +
-  'that runs Labby and then restart it. If you had access here before, ask the operator to run labby doctor.'
+  'You are signed in, but this Labby is not ready for use yet. Ask its operator to run labby doctor on the machine ' +
+  'that runs Labby. If a bootstrap is pending, finish that; otherwise run labby setup and then restart Labby.'
 
 function noAccessMessage({
   authorityState,
