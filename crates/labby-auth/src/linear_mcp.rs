@@ -100,6 +100,12 @@ impl LinearUser {
     }
 }
 
+/// Whether the upstream answered 401 and asked for another bearer token.
+fn token_rejected(error: &(dyn std::error::Error + 'static)) -> bool {
+    std::iter::successors(Some(error), |error| error.source())
+        .any(|error| error.is::<rmcp::transport::streamable_http_client::AuthRequiredError>())
+}
+
 /// What the stored upstream grants say about a user who signed in with one.
 #[derive(Clone, Debug)]
 pub(crate) enum Recheck {
@@ -297,24 +303,37 @@ impl McpLogin {
         })
     }
 
+    /// The user `access_token` belongs to. `InvalidAccessToken` only when the
+    /// upstream answered 401 with a bearer challenge.
     async fn current_user(&self, access_token: &str) -> Result<LinearUser, AuthError> {
         use rmcp::ServiceExt;
         use rmcp::model::CallToolRequestParams;
         use rmcp::transport::StreamableHttpClientTransport;
         use rmcp::transport::streamable_http_client::StreamableHttpClientTransportConfig;
 
-        let failed = |_| AuthError::AuthFailed("Linear MCP did not verify the identity".into());
+        let failed = |rejected: bool| {
+            if rejected {
+                AuthError::InvalidAccessToken
+            } else {
+                AuthError::AuthFailed("Linear MCP did not verify the identity".into())
+            }
+        };
         let mut config = StreamableHttpClientTransportConfig::with_uri(self.url.to_string());
         config.auth_header = Some(access_token.to_string());
         let transport = StreamableHttpClientTransport::with_client(self.http.clone(), config);
         let call = async {
-            let client = ().serve(transport).await.map_err(|_| ())?;
+            let client = ().serve(transport).await.map_err(|error| match error {
+                rmcp::service::ClientInitializeError::TransportError { error, .. } => {
+                    token_rejected(&error)
+                }
+                _ => false,
+            })?;
             let mut arguments = serde_json::Map::new();
             arguments.insert("query".into(), "me".into());
             let result = client
                 .call_tool(CallToolRequestParams::new("get_user").with_arguments(arguments))
                 .await
-                .map_err(|_| ());
+                .map_err(|error| token_rejected(&error));
             client.cancel().await.ok();
             result
         };
@@ -323,7 +342,7 @@ impl McpLogin {
             .map_err(|_| AuthError::Network("Linear MCP identity lookup timed out".into()))?
             .map_err(failed)?;
         if result.is_error == Some(true) {
-            return Err(failed(()));
+            return Err(failed(false));
         }
         if let Some(value) = result.structured_content {
             if let Ok(user) = serde_json::from_value(value) {
@@ -335,7 +354,7 @@ impl McpLogin {
             .iter()
             .filter_map(|content| content.as_text())
             .find_map(|text| serde_json::from_str(&text.text).ok())
-            .ok_or_else(|| failed(()))
+            .ok_or_else(|| failed(false))
     }
 
     /// Ask Linear again about a signed-in user, without them, through a grant
@@ -443,18 +462,25 @@ impl McpLogin {
         if url.and_then(|url| Url::parse(url).ok()).as_ref() != Some(&self.url) {
             return Ok(None);
         }
-        let token = async {
+        let asked = async {
             // Renewing first tells a grant the upstream ended from one it
             // could not renew just now.
-            manager.refresh_auth_client_if_due(credential).await?;
-            manager.access_token_for_subject(credential).await
+            let renewed = manager.refresh_auth_client_if_due(credential).await?;
+            let token = manager.access_token_for_subject(credential).await?;
+            let user = self.current_user(&token).await;
+            if renewed || !matches!(user, Err(AuthError::InvalidAccessToken)) {
+                return Ok(user);
+            }
+            // The upstream dropped a token that has not expired. Renewing tells
+            // whether it dropped the grant as well.
+            manager
+                .refresh_rejected_auth_client(credential, &token)
+                .await?;
+            let token = manager.access_token_for_subject(credential).await?;
+            Ok(self.current_user(&token).await)
         };
-        match token.await {
-            Ok(token) => self
-                .current_user(&token)
-                .await
-                .map(Some)
-                .map_err(|error| error.kind()),
+        match asked.await {
+            Ok(user) => user.map(Some).map_err(|error| error.kind()),
             Err(OauthError::NeedsReauth(_)) => Ok(None),
             Err(error) => Err(error.kind()),
         }
