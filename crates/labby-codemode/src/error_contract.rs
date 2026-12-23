@@ -273,9 +273,11 @@ Upstream transport error:
         let cause = sanitize_error_text(&cause.into(), MAX_TRANSPORT_CAUSE_CHARS);
         let recovery = recovery_for_kind(&kind, &safety, None);
         // `queue_saturated` closes the local concurrency gate before dispatch,
-        // so the call never reached the upstream regardless of the tool's
-        // hints.
-        let side_effects = if kind == "queue_saturated" || safety.read_only_hint == Some(true) {
+        // and `rate_limited` is a connect that a 429 refused or held, so the
+        // call never reached the upstream regardless of the tool's hints.
+        let side_effects = if matches!(kind.as_str(), "queue_saturated" | "rate_limited")
+            || safety.read_only_hint == Some(true)
+        {
             CodeModeSideEffectRisk::NoneExpected
         } else {
             CodeModeSideEffectRisk::Possible

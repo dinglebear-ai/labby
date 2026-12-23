@@ -42,8 +42,9 @@ impl UpstreamPool {
     /// result is returned in [`UpstreamRestart::reconnect`] rather than as this
     /// function's error: by then the old connection is already gone and the
     /// hook's output still has to reach the caller. This function fails only
-    /// when the transaction cannot run, because the upstream is disabled or
-    /// its configuration changed before the connect gate was acquired.
+    /// when the transaction cannot run, because the upstream is disabled, its
+    /// configuration changed before the connect gate was acquired, or a 429
+    /// holds new connects to it.
     pub async fn restart_upstream<C, F>(
         &self,
         config: &UpstreamConfig,
@@ -66,6 +67,11 @@ impl UpstreamPool {
             self.lazy_connect_gate_is_current(&config.name, &gate).await,
             "upstream configuration changed before restart"
         );
+        // Held after a 429: the replacement could not connect, so keep the
+        // connection there is.
+        let hold_subject = config.oauth.as_ref().and(oauth_subject).unwrap_or("");
+        self.begin_held_connect(&config.name, hold_subject)
+            .map_err(anyhow::Error::msg)?;
         if config.oauth.is_some()
             && let Some(subject) = oauth_subject
         {
@@ -89,6 +95,26 @@ impl UpstreamPool {
             self.refresh_capability_caches_after_connect(config).await;
         }
         Ok(UpstreamRestart { between, reconnect })
+    }
+
+    /// Leave ERROR, why a restart of CONFIG did not reconnect, as MESSAGE on the
+    /// shared connection's `last_error`. A 429 says why the server is down but
+    /// is not a circuit-breaker failure.
+    pub async fn record_restart_failure(
+        &self,
+        config: &UpstreamConfig,
+        error: &str,
+        message: String,
+    ) {
+        if Self::connect_rate_limit_applies(config, error) {
+            let mut catalog = self.catalog_health_write(&config.name).await;
+            if let Some(entry) = catalog.get_mut(&config.name) {
+                entry.set_last_error_for(UpstreamCapability::Tools, Some(message));
+            }
+        } else {
+            self.record_failure_for(&config.name, UpstreamCapability::Tools, message)
+                .await;
+        }
     }
 
     pub(super) async fn lazy_connect_gate_is_current(
@@ -364,6 +390,38 @@ mod gate_release_tests {
         );
         let restarted = restart.await.expect("restart task").expect("restart");
         restarted.reconnect.expect("the replacement connects");
+    }
+
+    /// While a 429 holds connects, a restart could not bring the upstream
+    /// back, so it fails before it stops anything.
+    #[tokio::test]
+    async fn a_held_restart_keeps_the_live_connection() {
+        let pool = super::super::testsupport::catalog_pool_with_server(
+            "held-restart",
+            super::super::testsupport::StaticCatalogServer::default(),
+        )
+        .await;
+        let mut config = test_upstream_config();
+        config.name = "held-restart".into();
+        config.url = Some("http://127.0.0.1:1/mcp".into());
+        pool.rate_limit_holds
+            .record(&config.name, "", "HTTP 429; retry after 40 s");
+        let hook_ran = std::sync::atomic::AtomicBool::new(false);
+
+        let error = pool
+            .restart_upstream(&config, None, None, || async {
+                hook_ran.store(true, std::sync::atomic::Ordering::SeqCst);
+            })
+            .await
+            .expect_err("held");
+
+        assert!(
+            super::super::rate_limit::is_rate_limited(&error.to_string()),
+            "{error}"
+        );
+        assert!(!hook_ran.load(std::sync::atomic::Ordering::SeqCst));
+        assert!(pool.connections.read().await.contains_key("held-restart"));
+        assert_eq!(pool.upstream_tool_last_error("held-restart").await, None);
     }
 }
 

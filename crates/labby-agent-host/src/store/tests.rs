@@ -154,11 +154,25 @@ async fn finds_the_host_session_running_an_agent_session_of_any_owner() {
     let session = record("s1", "owner-a", 0);
     store.put_session(&session).await.unwrap();
     assert_eq!(
-        store.find_by_provider_session("adapter-1").await.unwrap(),
+        store
+            .find_by_provider_session(ProviderKind::Codex, "adapter-1")
+            .await
+            .unwrap(),
         Some(session)
     );
     assert_eq!(
-        store.find_by_provider_session("adapter-2").await.unwrap(),
+        store
+            .find_by_provider_session(ProviderKind::Codex, "adapter-2")
+            .await
+            .unwrap(),
+        None
+    );
+    // Another provider's session with the same id is another session.
+    assert_eq!(
+        store
+            .find_by_provider_session(ProviderKind::Claude, "adapter-1")
+            .await
+            .unwrap(),
         None
     );
 }

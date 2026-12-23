@@ -391,7 +391,16 @@ async fn a_turn_that_fails_before_its_prompt_locks_nothing() {
         assert_eq!(markdown(&turn.response_parts), "by myself");
         f.dispatch(json!({"type": "chat/turnCancelled", "turnId": turn.id, "duration": 1}))
             .await;
-        f.start_turn("t2").await;
+        if stopped {
+            // Nobody has been told of the lost setting yet, so this one says it.
+            f.dispatch(start("t2")).await;
+            f.eventually(|f| f.chat_state().turns.iter().any(|turn| turn.id == "t2"))
+                .await;
+            let told = serde_json::to_string(&f.chat_state().turns).unwrap();
+            assert!(told.contains("could not go back"), "{told}");
+            assert_eq!(f.adapter.calls("session/prompt").len(), 0);
+        }
+        f.start_turn("t3").await;
     }
 }
 

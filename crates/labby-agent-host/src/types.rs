@@ -346,6 +346,8 @@ pub struct StartedSession {
     /// The adapter's `session/new` or `session/resume` result, verbatim
     /// (modes, models, config options).
     pub result: Value,
+    /// Whether the adapter can open the session again after it stops.
+    pub reopens: bool,
 }
 
 /// Something an adapter sent the host, kept as raw ACP JSON-RPC parts.
@@ -385,6 +387,21 @@ pub enum ProviderEvent {
 /// host applies backpressure instead of dropping events.
 pub type ProviderEventSink = tokio::sync::mpsc::Sender<ProviderEvent>;
 
+/// Holds back what an adapter sent after an answer until this is dropped, so
+/// whoever turns the answer into an event can keep the two in order.
+#[derive(Debug, Default)]
+pub struct Turnstile {
+    _open: Option<tokio::sync::oneshot::Sender<()>>,
+}
+
+impl Turnstile {
+    /// One that holds nothing back once the receiver sees it dropped.
+    pub(crate) fn new() -> (Self, tokio::sync::oneshot::Receiver<()>) {
+        let (open, opened) = tokio::sync::oneshot::channel();
+        (Self { _open: Some(open) }, opened)
+    }
+}
+
 /// Drives ACP adapters. Implemented by the provider runtime; the host and
 /// mapper call it. Requests and notifications are raw ACP so that the mapper
 /// owns every translation.
@@ -400,6 +417,19 @@ pub trait ProviderRuntime: Send + Sync {
         method: &str,
         params: Value,
     ) -> impl Future<Output = Result<Value>> + Send;
+
+    /// [`Self::request`], for a caller that puts the answer in line with the
+    /// adapter's events. What the adapter sent after it waits for the
+    /// [`Turnstile`], so drop that once the answer is in line.
+    fn request_in_order(
+        &self,
+        session_id: &SessionId,
+        method: &str,
+        params: Value,
+    ) -> impl Future<Output = (Result<Value>, Turnstile)> + Send {
+        let answer = self.request(session_id, method, params);
+        async move { (answer.await, Turnstile::default()) }
+    }
 
     /// Send an ACP notification for a session (for example `session/cancel`).
     fn notify(
@@ -502,6 +532,15 @@ impl<T: ProviderRuntime + ?Sized> ProviderRuntime for std::sync::Arc<T> {
         (**self).request(session_id, method, params)
     }
 
+    fn request_in_order(
+        &self,
+        session_id: &SessionId,
+        method: &str,
+        params: Value,
+    ) -> impl Future<Output = (Result<Value>, Turnstile)> + Send {
+        (**self).request_in_order(session_id, method, params)
+    }
+
     fn notify(
         &self,
         session_id: &SessionId,
@@ -594,10 +633,12 @@ pub trait SessionStore: Send + Sync {
     /// Remove a session from the index.
     fn delete_session(&self, session_id: &SessionId) -> impl Future<Output = Result<()>> + Send;
 
-    /// The host session, of any owner, that runs the agent session
-    /// `provider_session_id`, if the index holds one.
+    /// The host session, of any owner, that runs this provider's agent session
+    /// `provider_session_id`, if the index holds one. Two providers can use
+    /// the same id.
     fn find_by_provider_session(
         &self,
+        provider: ProviderKind,
         provider_session_id: &str,
     ) -> impl Future<Output = Result<Option<SessionRecord>>> + Send;
 

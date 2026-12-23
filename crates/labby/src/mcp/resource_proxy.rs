@@ -49,7 +49,12 @@ use crate::mcp::server::LabMcpServer;
 fn classified_resource_fetch_error(
     uri: &str,
     error: &CapabilityCallError,
-) -> (LoggingLevel, &'static str, &'static str, ErrorData) {
+) -> (
+    LoggingLevel,
+    &'static str,
+    std::borrow::Cow<'static, str>,
+    ErrorData,
+) {
     let (kind, summary) = classify_resource_fetch_failure(error);
     if let Some(upstream) = crate::mcp::upstream::upstream_rpc_error(error) {
         let upstream = if kind == "not_found" {
@@ -71,12 +76,8 @@ fn classified_resource_fetch_error(
         "cancelled" | "response_too_large" => LoggingLevel::Warning,
         _ => LoggingLevel::Error,
     };
-    (
-        level,
-        kind,
-        summary,
-        resource_fetch_classified(uri, kind, summary),
-    )
+    let rendered = resource_fetch_classified(uri, kind, &summary);
+    (level, kind, summary, rendered)
 }
 
 impl LabMcpServer {
@@ -445,7 +446,7 @@ impl LabMcpServer {
                     resource_uri = redact_resource_uri_for_logging(&uri),
                     elapsed_ms,
                     kind,
-                    failure_summary = summary,
+                    failure_summary = summary.as_ref(),
                     "resource proxy failed"
                 );
                 self.trace_dispatch_outcome(
@@ -647,7 +648,7 @@ impl LabMcpServer {
                     resource_uri = redact_resource_uri_for_logging(&uri),
                     elapsed_ms,
                     kind,
-                    failure_summary = summary,
+                    failure_summary = summary.as_ref(),
                     "ui resource proxy failed"
                 );
                 (
@@ -769,7 +770,7 @@ impl LabMcpServer {
                     resource_uri = redact_resource_uri_for_logging(&uri),
                     elapsed_ms,
                     kind,
-                    failure_summary = summary,
+                    failure_summary = summary.as_ref(),
                     "subject-scoped resource proxy failed"
                 );
                 self.trace_dispatch_outcome(

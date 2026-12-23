@@ -312,14 +312,20 @@ broken peer. Labby keeps a live connection and its catalog, and holds new
 connects for that `(upstream, subject)`: while the hold lasts, a caller that
 needs a new connection fails at once with `<upstream> is rate limiting this
 gateway (HTTP 429 Too Many Requests); retry after N s`, which Code Mode reports
-as kind `rate_limited`. The wait is the upstream's `Retry-After` delay-seconds
-(at most 15 minutes), otherwise 15 seconds doubling to 5 minutes. A successful
-connect or a changed upstream definition clears the hold. The values are not
-configurable ([`pool/rate_limit.rs`](../../crates/labby-gateway/src/upstream/pool/rate_limit.rs)).
+as kind `rate_limited`. A relayed tool, prompt, resource or extension request
+and an Events call report the same kind and message to the MCP client, and a
+task request that has to reconnect the message; a held request was never sent.
+`gateway.mcp.restart` fails with kind `rate_limited` while the connection it
+would replace (the caller's own on an OAuth upstream) is held, and leaves a live
+connection in place.
+The wait is the upstream's `Retry-After` delay-seconds (at most 15 minutes),
+otherwise 15 seconds doubling to 5 minutes. A successful connect or a changed
+upstream definition clears the hold. The values are not configurable
+([`pool/rate_limit.rs`](../../crates/labby-gateway/src/upstream/pool/rate_limit.rs)).
 
 A 429 on a pooled call, on lazy connect, on a relay connect, on a heartbeat,
-on an Events call or on a pooled extension request records the hold and does
-not count toward the [circuit breaker](#circuit-breaker). Legacy
+on a restart, on an Events call or on a pooled extension request records the
+hold and does not count toward the [circuit breaker](#circuit-breaker). Legacy
 `resources/subscribe` stops at the first 429. The heartbeat still sends its
 `tools/list` during a hold, and a relayed extension request records no breaker
 result and no hold.

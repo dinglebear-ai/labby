@@ -812,3 +812,22 @@ async fn bridge_matches_direct_extension_routing() {
         assert_eq!(error.code, ErrorCode::METHOD_NOT_FOUND, "{label}");
     }
 }
+
+#[test]
+fn a_held_extension_request_reports_rate_limited_with_the_wait() {
+    let error = super::extension_call_error(
+        A,
+        "foo/echo",
+        &crate::dispatch::upstream::pool::CapabilityCallError::RateLimited {
+            message:
+                "ext-a is rate limiting this gateway (HTTP 429 Too Many Requests); retry after 40 s"
+                    .to_owned(),
+        },
+    );
+    assert_eq!(error.code, ErrorCode::INTERNAL_ERROR);
+    assert_eq!(
+        error.data,
+        Some(json!({"upstream": A, "method": "foo/echo", "kind": "rate_limited"}))
+    );
+    assert!(error.message.contains("retry after 40 s"), "{error:?}");
+}

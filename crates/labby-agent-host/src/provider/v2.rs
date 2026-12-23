@@ -25,7 +25,7 @@ use serde_json::{Map, Value, json};
 use tokio::sync::oneshot;
 
 use super::process::HISTORY_LOADED_METHOD;
-use crate::{AgentHostError, Result};
+use crate::{AgentHostError, Result, Turnstile};
 
 /// Notification method for a change in what a v2 agent's foreground does:
 /// `state` is `running`, `idle` or `unknown`, and an `idle` one says how the
@@ -57,7 +57,7 @@ const MAX_TEXT: usize = 19_900;
 /// Most user message ids kept from one stretch of work.
 const MAX_MESSAGES: usize = 256;
 
-type Reply = oneshot::Sender<std::result::Result<Value, Value>>;
+pub(super) type Reply = oneshot::Sender<(std::result::Result<Value, Value>, Turnstile)>;
 
 /// A message for the event channel: a notification's method and params.
 pub(super) type Notice = (String, Value);
@@ -356,7 +356,8 @@ impl Translator {
     pub(super) fn prompt_taken(&mut self, session_id: &str, result: &Value, reply: Reply) {
         let Some(session) = self.sessions.get_mut(session_id) else {
             // Closed since the prompt was sent.
-            let _receiver_gone = reply.send(Ok(json!({"stopReason": "cancelled"})));
+            let _receiver_gone =
+                reply.send((Ok(json!({"stopReason": "cancelled"})), Turnstile::default()));
             return;
         };
         let message_id = text(result, "messageId").map(str::to_owned);
@@ -376,7 +377,7 @@ impl Translator {
         };
         match over {
             Some(outcome) => {
-                let _receiver_gone = reply.send(Ok(outcome));
+                let _receiver_gone = reply.send((Ok(outcome), Turnstile::default()));
             }
             None => session.held.push(reply),
         }
@@ -497,7 +498,7 @@ impl Session {
     /// Answer every prompt held for the work that ended.
     fn settle(&mut self, outcome: &Value) {
         for reply in self.held.drain(..) {
-            let _receiver_gone = reply.send(Ok(outcome.clone()));
+            let _receiver_gone = reply.send((Ok(outcome.clone()), Turnstile::default()));
         }
     }
 

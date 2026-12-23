@@ -11,6 +11,7 @@ use super::conformance_tests::{
 };
 use super::v2::{Asked, Translator, setup};
 use super::*;
+use crate::Turnstile;
 use crate::{OwnerId, ProviderEvent};
 
 const MOCK_V2_AGENT: &str = include_str!("mock_acp_v2_agent.py");
@@ -495,7 +496,7 @@ fn prompt(v2: &mut Translator) {
     assert_eq!(asked, Asked::Prompt("s".to_owned()));
 }
 
-type Answer = oneshot::Receiver<std::result::Result<Value, Value>>;
+type Answer = oneshot::Receiver<(std::result::Result<Value, Value>, Turnstile)>;
 
 fn taken(v2: &mut Translator, message: &str) -> Answer {
     let (reply, answer) = oneshot::channel();
@@ -518,7 +519,7 @@ fn a_repeated_or_first_idle_completes_nothing() {
     assert!(answer.try_recv().is_err());
     assert_eq!(agent_state(&mut v2, "idle").len(), 1);
     assert_eq!(
-        answer.try_recv().unwrap(),
+        answer.try_recv().unwrap().0,
         Ok(json!({"stopReason": "end_turn"}))
     );
     assert_eq!(agent_state(&mut v2, "idle"), Vec::<Value>::new());
@@ -549,16 +550,16 @@ fn a_cancel_settles_a_prompt_that_started_nothing() {
     prompt(&mut v2);
     let mut before = taken(&mut v2, "u1");
     v2.cancel("s");
-    assert_eq!(before.try_recv().unwrap(), cancelled);
+    assert_eq!(before.try_recv().unwrap().0, cancelled);
     // The answer can also cross the cancel.
     prompt(&mut v2);
     v2.cancel("s");
-    assert_eq!(taken(&mut v2, "u2").try_recv().unwrap(), cancelled);
+    assert_eq!(taken(&mut v2, "u2").try_recv().unwrap().0, cancelled);
     // A closed session leaves no caller waiting.
     prompt(&mut v2);
     let mut open = taken(&mut v2, "u3");
     v2.retain(|_| false);
-    assert_eq!(open.try_recv().unwrap(), cancelled);
+    assert_eq!(open.try_recv().unwrap().0, cancelled);
 }
 
 #[test]
@@ -865,7 +866,7 @@ fn a_prompt_sent_after_a_cancel_outlives_the_cancelled_work() {
         assert!(answer.try_recv().is_err(), "early: {early}");
         agent_state(&mut v2, "running");
         agent_stops(&mut v2, "end_turn");
-        assert_eq!(answer.try_recv().unwrap(), done, "early: {early}");
+        assert_eq!(answer.try_recv().unwrap().0, done, "early: {early}");
     }
 }
 
@@ -1186,7 +1187,7 @@ fn an_idle_that_ends_nothing_still_ends_a_cancel() {
     agent_state(&mut v2, "running");
     agent_stops(&mut v2, "cancelled");
     assert_eq!(
-        second.try_recv().unwrap(),
+        second.try_recv().unwrap().0,
         Ok(json!({"stopReason": "cancelled"}))
     );
 }
@@ -1197,7 +1198,7 @@ fn a_prompt_taken_after_its_session_closed_is_answered() {
     prompt(&mut v2);
     v2.retain(|_| false);
     assert_eq!(
-        taken(&mut v2, "u1").try_recv().unwrap(),
+        taken(&mut v2, "u1").try_recv().unwrap().0,
         Ok(json!({"stopReason": "cancelled"}))
     );
 }

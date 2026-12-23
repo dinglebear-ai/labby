@@ -341,6 +341,10 @@ pub enum SkillProviderError {
     Integrity { reason: &'static str },
     #[error("skill provider is unavailable: {reason}")]
     Unavailable { reason: String },
+    /// Not sent: the provider's upstream asked for fewer requests (HTTP 429).
+    /// `message` names the wait.
+    #[error("{message}")]
+    RateLimited { message: String },
     #[error("skill provider failed: {reason}")]
     Provider { reason: String },
 }

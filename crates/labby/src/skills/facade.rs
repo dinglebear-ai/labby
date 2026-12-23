@@ -1509,6 +1509,7 @@ fn provider_error_with_failure_kind(
         SkillProviderError::DeadlineExceeded => "timeout",
         SkillProviderError::LimitExceeded { .. } => "response_too_large",
         SkillProviderError::Integrity { .. } => labby_runtime::skills::KIND_SKILL_DIGEST_MISMATCH,
+        SkillProviderError::RateLimited { .. } => "rate_limited",
         SkillProviderError::Unavailable { .. } | SkillProviderError::Provider { .. } => {
             provider_failure_kind
         }
@@ -1797,6 +1798,12 @@ mod tests {
                 AgentErrorOrigin::Budget,
             ),
             (E::DeadlineExceeded, AgentErrorOrigin::UpstreamTransport),
+            (
+                E::RateLimited {
+                    message: "alpha is rate limiting this gateway; retry after 40 s".into(),
+                },
+                AgentErrorOrigin::Budget,
+            ),
             (
                 E::Unavailable {
                     reason: "offline".into(),

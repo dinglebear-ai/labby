@@ -341,3 +341,42 @@ async fn task_definition_queue_timeout_does_not_poison_upstream_health() {
     pool.close_task_companions("test.complete").await;
     downstream.cancel().await.unwrap();
 }
+
+/// A task request that has to reconnect while a 429 holds connects is told
+/// the wait, and sends nothing.
+#[tokio::test]
+async fn held_task_reconnect_reports_the_wait() {
+    let http = MockServer::start().await;
+    let (pool, _server, downstream, key) = task_pool().await;
+    install_definition(&pool, format!("{}/mcp", http.uri()));
+    let store = pool.task_route_store.as_ref().unwrap();
+    let warm = register(&pool, &key).await;
+    let mut cold = store.get(&warm).await.unwrap().unwrap();
+    cold.public_task_id = super::mint_task_handle();
+    let cold_id = cold.public_task_id.clone();
+    pool.rate_limit_holds.record(
+        &cold.upstream_name,
+        cold.oauth_subject.as_deref().unwrap_or(""),
+        "HTTP 429; retry after 40 s",
+    );
+    store.insert(cold).await.unwrap();
+
+    let error = pool
+        .get_task_routed(
+            GetTaskParams::new(cold_id),
+            Some("alice"),
+            &TaskRouteAuthorization::root(),
+            downstream.peer().clone(),
+        )
+        .await
+        .expect_err("held");
+
+    assert!(
+        error.contains("is rate limiting this gateway (HTTP 429"),
+        "{error}"
+    );
+    assert!(error.contains("retry after"), "{error}");
+    assert_eq!(http.received_requests().await.unwrap().len(), 0);
+    pool.close_task_companions("test.complete").await;
+    downstream.cancel().await.unwrap();
+}

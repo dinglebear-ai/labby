@@ -662,6 +662,15 @@ impl ChatMapper {
         self.past
     }
 
+    /// What is left once the agent is gone: what it remembers, and the notices
+    /// the next turn shows.
+    pub(super) fn stopped(mut self) -> Self {
+        let mut next = Self::new(false);
+        next.notices = std::mem::take(&mut self.notices);
+        next.follow(self.into_past());
+        next
+    }
+
     /// Remember also what an earlier mapper of the chat did.
     pub(super) fn follow(&mut self, before: Past) {
         let now = std::mem::replace(&mut self.past, before);

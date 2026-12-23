@@ -188,7 +188,9 @@ runtime `last_error`, and the action still completes with the view reporting
 `connected: false` and that `last_error`, exactly as `gateway.test` reports a
 failed probe. The action fails only when the transaction cannot run: the
 upstream is unknown or disabled, the gateway runtime is not initialized, the
-configuration changed under the connect gate, or the process cleanup failed.
+configuration changed under the connect gate, an HTTP 429
+[holds new connects](./UPSTREAM.md#rate-limits-http-429) (kind `rate_limited`;
+nothing is stopped), or the process cleanup failed.
 
 On Linux, cleanup snapshots registered runtime ownership after scanning
 processes. It excludes another live upstream's PID, process group, and
@@ -801,7 +803,8 @@ in a warning, and not cached, so the next run retries them; every non-OAuth
 upstream that did connect is cached even when the budget cut the pass short. If
 nothing was served from cache and nothing connected, the run fails with
 `upstream_connect_error` naming the failed and unfinished upstreams rather than
-executing against an empty proxy. Tool calls still resolve the target upstream
+executing against an empty proxy, or with `rate_limited` when that run probed
+every one of them and each answered HTTP 429. Tool calls still resolve the target upstream
 live, so a stale cache can only change which `codemode.*` helpers are offered,
 never what a call executes.
 

@@ -295,6 +295,20 @@ fn is_start_time(started_at: &str) -> bool {
         .is_ok_and(|start| start.checked_add(CENTURY).is_ok())
 }
 
+/// The chat's last turn, when it ended with an error it can be resumed from.
+pub(super) fn resumable_turn(chat: &ChatState) -> Option<&str> {
+    chat.turns
+        .last()
+        .filter(|turn| {
+            turn.state == TurnState::Error
+                && matches!(
+                    turn.response_parts.last(),
+                    Some(ResponsePart::Error(part)) if part.resumable == Some(true)
+                )
+        })
+        .map(|turn| turn.id.as_str())
+}
+
 fn validate_chat(env: &Env<'_>, chat: &ChatState, action: &StateAction) -> Option<String> {
     let active = chat.active_turn.as_ref();
     if chat.interactivity == Some(ChatInteractivity::ReadOnly) {
@@ -352,14 +366,7 @@ fn validate_chat(env: &Env<'_>, chat: &ChatState, action: &StateAction) -> Optio
             if active.is_some() {
                 return Some("a turn is already in progress".to_owned());
             }
-            let resumable = chat.turns.last().is_some_and(|turn| {
-                turn.id == resume.turn_id
-                    && turn.state == TurnState::Error
-                    && matches!(
-                        turn.response_parts.last(),
-                        Some(ResponsePart::Error(part)) if part.resumable == Some(true)
-                    )
-            });
+            let resumable = resumable_turn(chat) == Some(resume.turn_id.as_str());
             (!resumable).then(|| format!("turn {} is not a resumable errored turn", resume.turn_id))
         }
         StateAction::ChatToolCallConfirmed(confirm) => {
@@ -522,7 +529,7 @@ pub(super) fn effective_kind(message: &PendingMessage) -> PendingMessageKind {
     message.kind.unwrap_or(PendingMessageKind::Queued)
 }
 
-fn pending<'a>(
+pub(super) fn pending<'a>(
     chat: &'a ChatState,
     id: &str,
     kind: Option<&PendingMessageKind>,

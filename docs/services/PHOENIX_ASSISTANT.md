@@ -8,7 +8,8 @@ updated: 2026-12-23
 
 Phoenix is the conversational surface inside Labby's web UI. When the caller
 can open Labby's agent host (`/v1/agent-host`, see [Agent host](AGENT_HOST.md)),
-Phoenix is an AHP client of it: it starts Claude or Codex sessions there,
+Phoenix is an AHP client of it: it starts sessions of Claude, Codex or any
+other configured agent there,
 mirrors their state with the protocol's own reducers, and shows each tool
 approval for the operator to answer, since the host never approves by itself. An
 agent's question can only be declined there so far. A link that the agent asks to
@@ -21,7 +22,8 @@ watching a session when it leaves it, so the host can stop idle adapters.
 Phoenix uses the agent host only when it answers within 4 seconds and the
 caller has an account for at least one of its agents. Otherwise (unreachable,
 refused, slow, or no account) Phoenix falls back to that provider without
-showing the reason. A dropped connection is reopened with a new client id and
+showing the reason. When that provider is not available either, a reachable
+host with a configured agent that brings its own login is used. A dropped connection is reopened with a new client id and
 fresh snapshots, not AHP reconnect replay, and a turn being sent when it drops
 fails.
 

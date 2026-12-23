@@ -1,5 +1,7 @@
 //! The mapper against a real host and a scripted adapter.
 
+mod restarts;
+
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -11,7 +13,7 @@ use tokio::sync::mpsc;
 use super::{
     AcpMapper, CONFIG_RESULT_METHOD, PROMPT_RESULT_METHOD, QUIET_METHOD, STEER_RESULT_METHOD,
 };
-use crate::host::{Connection, Host, Limits, MapContext, Mapper};
+use crate::host::{Connection, Host, Limits, MapContext, Mapper, Unset};
 use crate::provider::{HISTORY_LOADED_METHOD, HISTORY_STARTED_METHOD};
 use crate::{
     AccountId, AccountLaunch, AccountResolver, OwnerId, ProviderEvent, ProviderKind,
@@ -44,13 +46,17 @@ impl SessionStore for Store {
         self.0.lock().unwrap().remove(id);
         Ok(())
     }
-    async fn find_by_provider_session(&self, id: &str) -> Result<Option<SessionRecord>> {
+    async fn find_by_provider_session(
+        &self,
+        provider: ProviderKind,
+        id: &str,
+    ) -> Result<Option<SessionRecord>> {
         Ok(self
             .0
             .lock()
             .unwrap()
             .values()
-            .find(|r| r.provider_session_id.as_deref() == Some(id))
+            .find(|r| r.provider == provider && r.provider_session_id.as_deref() == Some(id))
             .cloned())
     }
 }
@@ -147,6 +153,7 @@ impl ProviderRuntime for Adapter {
         Ok(StartedSession {
             provider_session_id: format!("acp-{}", request.session_id),
             result: result.unwrap_or(Value::Null),
+            reopens: true,
         })
     }
     async fn request(&self, _: &SessionId, method: &str, params: Value) -> Result<Value> {
@@ -991,20 +998,32 @@ async fn a_resumed_turn_prompts_again_and_keeps_its_parts() {
 
 #[tokio::test]
 async fn a_cancel_sent_right_after_a_turn_reaches_the_agent_after_its_prompt() {
-    let mut f = Fixture::new().await;
+    let f = Fixture::new().await;
     f.adapter.hold_prompts();
-    f.dispatch(json!({
-        "type": "chat/turnStarted", "turnId": "t1", "startedAt": "2026-12-19T00:00:00Z",
-        "message": {"text": "hi", "origin": {"kind": "user"}},
-    }))
-    .await;
-    f.dispatch(json!({"type": "chat/turnCancelled", "turnId": "t1", "duration": 1}))
-        .await;
-    f.eventually(|f| !f.adapter.calls("session/cancel").is_empty())
-        .await;
-    let order = f.adapter.order();
-    let at = |m: &str| order.iter().position(|x| x == m).unwrap();
-    assert!(at("session/prompt") < at("session/cancel"), "{order:?}");
+    let dispatcher = f.host.dispatcher();
+    // Straight to the mapper: the host drops a turn stopped before its turn
+    // came, and then no prompt goes out at all.
+    for action in [
+        json!({"type": "chat/turnStarted", "turnId": "t1", "startedAt": "2026-12-19T00:00:00Z",
+            "message": {"text": "hi", "origin": {"kind": "user"}}}),
+        json!({"type": "chat/turnCancelled", "turnId": "t1", "duration": 1}),
+    ] {
+        let context = MapContext {
+            provider: &f.adapter,
+            dispatcher: &dispatcher,
+            session: &f.session,
+        };
+        let action = serde_json::from_value(action).unwrap();
+        f.mapper.client_action(context, &f.chat, &action).await;
+    }
+    assert_eq!(
+        f.adapter
+            .order()
+            .into_iter()
+            .filter(|call| call != "start")
+            .collect::<Vec<_>>(),
+        ["session/prompt", "session/cancel"]
+    );
 }
 
 #[tokio::test]
@@ -1917,6 +1936,8 @@ async fn an_edited_steering_message_still_reaches_the_agent() {
     f.adapter.hold_prompts();
     f.start_turn("t1").await;
     f.dispatch(pending("steering", "p1", "stop at 3")).await;
+    f.eventually(|f| f.adapter.calls("_session/steering").len() == 1)
+        .await;
     f.dispatch(pending("steering", "p1", "stop at 4")).await;
     f.eventually(|f| f.adapter.calls("_session/steering").len() == 2)
         .await;
@@ -2606,6 +2627,42 @@ async fn a_refused_change_goes_back_to_what_a_late_answer_took() {
 }
 
 #[tokio::test]
+async fn a_late_answer_counts_also_after_a_newer_change_took() {
+    let mut f = Fixture::started_with(agent_with_modes()).await;
+    f.adapter.hold_config(true);
+    let mut asked = Vec::new();
+    for (mode, answer) in [
+        (
+            "plan",
+            json!({"timedOut": true, "error": "the agent did not answer in time"}),
+        ),
+        ("auto", json!({"result": {}})),
+    ] {
+        f.dispatch_on(
+            "ahp-session:/s1",
+            json!({"type": "session/configChanged", "config": {"mode": mode}}),
+        )
+        .await;
+        f.eventually(|f| f.adapter.calls("session/set_mode").len() == asked.len() + 1)
+            .await;
+        let id = f.mapper.with(&f.session, |live| {
+            live.changing.as_ref().unwrap().id.clone()
+        });
+        let mut answer = answer;
+        answer["id"] = json!(id);
+        answer["method"] = json!("session/set_mode");
+        f.notify(CONFIG_RESULT_METHOD, answer).await;
+        asked.push(id);
+    }
+    assert_eq!(f.setting("mode"), "auto");
+    // The agent got round to the first one last, so that is what it has.
+    let late = json!({"id": asked[0], "method": "session/set_mode", "late": true, "result": {}});
+    f.notify(CONFIG_RESULT_METHOD, late).await;
+    assert_eq!(f.setting("mode"), "plan");
+    assert_eq!(kept(&f)["mode"], "plan");
+}
+
+#[tokio::test]
 async fn a_refused_setting_the_agent_gave_no_value_for_shows_none() {
     let mut fast = json!({"id": "fast", "name": "Fast", "type": "boolean"});
     let mut f = Fixture::started_with(json!({"configOptions": [fast.clone()]})).await;
@@ -2703,7 +2760,14 @@ async fn starting_settings_share_one_time_limit_and_end_with_the_agent() {
         f.mapper.apply_config(context(), one.as_object().unwrap()),
         stop
     );
-    assert_eq!(refused, [("b".to_owned(), "the agent stopped".to_owned())]);
+    assert_eq!(
+        refused,
+        [Unset {
+            key: "b".to_owned(),
+            why: "the agent stopped".to_owned(),
+            refused: false,
+        }]
+    );
 }
 
 #[tokio::test]

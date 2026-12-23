@@ -317,7 +317,14 @@ impl UpstreamPool {
                         connect_timeout.as_secs()
                     ),
                 })?
-                .map_err(|error| classified_schema_error(&config.name, &error.to_string()))?;
+                .map_err(|error| {
+                    let message = error.to_string();
+                    self.rate_limited_connect_error(config, subject, &message)
+                        .map_or_else(
+                            || classified_schema_error(&config.name, &message),
+                            |limited| capability_schema_error(&config.name, &limited),
+                        )
+                })?;
 
         let event = UpstreamRequestLog::tools_list(&config.name, true)
             .with_transport(upstream_transport(config));
@@ -1336,6 +1343,7 @@ fn capability_schema_error(upstream: &str, error: &CapabilityCallError) -> ToolE
     let sdk_kind = match error {
         CapabilityCallError::Timeout { .. } => "timeout",
         CapabilityCallError::QueueSaturated { .. } => "queue_saturated",
+        CapabilityCallError::RateLimited { .. } => "rate_limited",
         CapabilityCallError::ResponseTooLarge { .. } => "response_too_large",
         CapabilityCallError::Protocol { .. } => "decode_error",
         CapabilityCallError::Cancelled { .. } => "cancelled",

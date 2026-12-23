@@ -159,7 +159,7 @@ impl Drop for RouteGuard<'_> {
 use crate::{
     AccountId, AccountLaunch, AgentHostError, ForkPoint, McpEndpoint, ProviderEvent,
     ProviderEventSink, ProviderKind, ProviderRuntime, Result, SessionId, StartSession,
-    StartedSession,
+    StartedSession, Turnstile,
 };
 
 /// Claude account variables that select a login per session, not a process.
@@ -852,6 +852,64 @@ impl AcpProviderRuntime {
             tracing::debug!("provider event sink closed");
         }
     }
+
+    /// Send a session's request; the outer error is one that never got to the
+    /// adapter or lost it.
+    async fn ask(
+        &self,
+        session_id: &SessionId,
+        method: &str,
+        mut params: Value,
+    ) -> Result<(Result<Value>, Turnstile)> {
+        let (process, provider_session_id) = self.entry(session_id)?;
+        let turn = params
+            .as_object_mut()
+            .and_then(|params| params.remove(MARK))
+            .and_then(|mark| Some(mark.get("turn")?.as_str()?.to_owned()));
+        let mut instructions = None;
+        let mut follow = Follow::Nothing;
+        if method == "session/prompt" {
+            check_prompt_content(&process, &params)?;
+            instructions = lock(&self.instructions).remove(session_id);
+            if let Some(text) = &instructions {
+                if let Some(prompt) = params.get_mut("prompt").and_then(Value::as_array_mut) {
+                    prompt.insert(0, json!({ "type": "text", "text": text }));
+                }
+                // Known before the answer, since the agent can go back to
+                // before this prompt as soon as it is done with it.
+                lock(&self.instructed).insert(session_id.clone(), (text.clone(), turn.clone()));
+            }
+            if let Some(turn) = turn {
+                follow = Follow::Prompt(session_id.clone(), turn);
+            }
+        }
+        let answer = process
+            .request_in_order(
+                method,
+                rpc::with_session_id(params, &provider_session_id),
+                follow,
+            )
+            .await;
+        if let Some(text) = instructions {
+            if !matches!(answer, Ok((Ok(_), _))) {
+                // Not delivered: the next prompt carries them.
+                lock(&self.instructed).remove(session_id);
+                lock(&self.instructions)
+                    .entry(session_id.clone())
+                    .or_insert(text);
+            } else if lock(&self.instructed).contains_key(session_id) {
+                let notice = ProviderEvent::Notification {
+                    session_id: session_id.clone(),
+                    method: INSTRUCTIONS_IN_PROMPT_METHOD.to_owned(),
+                    params: json!({ "chars": text.chars().count() }),
+                };
+                if self.events.send(notice).await.is_err() {
+                    tracing::debug!("provider event sink closed");
+                }
+            }
+        }
+        answer
+    }
 }
 
 impl ProviderRuntime for AcpProviderRuntime {
@@ -959,6 +1017,8 @@ impl ProviderRuntime for AcpProviderRuntime {
                 return Ok(StartedSession {
                     provider_session_id,
                     result,
+                    reopens: process.advertises("/loadSession")
+                        || process.advertises("/sessionCapabilities/resume"),
                 });
             }
         }
@@ -972,55 +1032,18 @@ impl ProviderRuntime for AcpProviderRuntime {
     }
 
     async fn request(&self, session_id: &SessionId, method: &str, params: Value) -> Result<Value> {
-        let (process, provider_session_id) = self.entry(session_id)?;
-        let mut params = params;
-        let turn = params
-            .as_object_mut()
-            .and_then(|params| params.remove(MARK))
-            .and_then(|mark| Some(mark.get("turn")?.as_str()?.to_owned()));
-        let mut instructions = None;
-        let mut follow = Follow::Nothing;
-        if method == "session/prompt" {
-            check_prompt_content(&process, &params)?;
-            instructions = lock(&self.instructions).remove(session_id);
-            if let Some(text) = &instructions {
-                if let Some(prompt) = params.get_mut("prompt").and_then(Value::as_array_mut) {
-                    prompt.insert(0, json!({ "type": "text", "text": text }));
-                }
-                // Known before the answer, since the agent can go back to
-                // before this prompt as soon as it is done with it.
-                lock(&self.instructed).insert(session_id.clone(), (text.clone(), turn.clone()));
-            }
-            if let Some(turn) = turn {
-                follow = Follow::Prompt(session_id.clone(), turn);
-            }
-        }
-        let answer = process
-            .request(
-                method,
-                rpc::with_session_id(params, &provider_session_id),
-                follow,
-            )
-            .await;
-        if let Some(text) = instructions {
-            if answer.is_err() {
-                // Not delivered: the next prompt carries them.
-                lock(&self.instructed).remove(session_id);
-                lock(&self.instructions)
-                    .entry(session_id.clone())
-                    .or_insert(text);
-            } else if lock(&self.instructed).contains_key(session_id) {
-                let notice = ProviderEvent::Notification {
-                    session_id: session_id.clone(),
-                    method: INSTRUCTIONS_IN_PROMPT_METHOD.to_owned(),
-                    params: json!({ "chars": text.chars().count() }),
-                };
-                if self.events.send(notice).await.is_err() {
-                    tracing::debug!("provider event sink closed");
-                }
-            }
-        }
-        answer
+        self.ask(session_id, method, params).await?.0
+    }
+
+    async fn request_in_order(
+        &self,
+        session_id: &SessionId,
+        method: &str,
+        params: Value,
+    ) -> (Result<Value>, Turnstile) {
+        self.ask(session_id, method, params)
+            .await
+            .unwrap_or_else(|error| (Err(error), Turnstile::default()))
     }
 
     async fn notify(&self, session_id: &SessionId, method: &str, params: Value) -> Result<()> {

@@ -829,26 +829,20 @@ impl CodeModeHost for GatewayManager {
                         "prompt upstream `{upstream}` requires a caller OAuth subject"
                     ),
                 })?;
-            pool.subject_scoped_get_prompt(&config, subject, params)
+            pool.subject_scoped_get_prompt_typed(&config, subject, params)
                 .await
-                .map_err(|message| ToolError::Sdk {
-                    sdk_kind: "upstream_error".to_string(),
-                    message,
-                })?
+                .map_err(prompt_fetch_error)?
         } else {
             let owner = runtime_owner(caller, surface);
             self.ensure_upstream_tool_runtime_ready(upstream, Some(&owner), None)
                 .await?;
-            pool.get_prompt(upstream, params)
+            pool.get_prompt_typed(upstream, params)
                 .await
                 .ok_or_else(|| ToolError::Sdk {
                     sdk_kind: "not_found".to_string(),
                     message: format!("prompt `{prompt}` was not found"),
                 })?
-                .map_err(|message| ToolError::Sdk {
-                    sdk_kind: "upstream_error".to_string(),
-                    message,
-                })?
+                .map_err(prompt_fetch_error)?
         };
 
         serde_json::to_value(result).map_err(|error| {
@@ -2093,6 +2087,20 @@ fn native_call_error(
         )
 }
 
+/// A failed prompt fetch. One held after a 429 was never sent, and its own
+/// kind says so.
+fn prompt_fetch_error(error: CapabilityCallError) -> ToolError {
+    let sdk_kind = if matches!(error, CapabilityCallError::RateLimited { .. }) {
+        "rate_limited"
+    } else {
+        "upstream_error"
+    };
+    ToolError::Sdk {
+        sdk_kind: sdk_kind.to_string(),
+        message: error.to_string(),
+    }
+}
+
 fn contract_changed_call_error(id: &str) -> CodeModeCallError {
     CodeModeCallError::new(
         "contract_changed",
@@ -2358,6 +2366,7 @@ fn code_mode_capability_error_info(error: &CapabilityCallError) -> (&'static str
         // Local gateway concurrency gate, not an upstream rate limit — matches
         // the `queue_saturated` outcome the pool already logs/records.
         CapabilityCallError::QueueSaturated { message } => ("queue_saturated", message.clone()),
+        CapabilityCallError::RateLimited { message } => ("rate_limited", message.clone()),
         CapabilityCallError::ResponseTooLarge { message } => {
             ("response_too_large", message.clone())
         }
@@ -3600,6 +3609,38 @@ mod tests {
         let (kind, _message) = code_mode_capability_error_info(&err);
 
         assert_eq!(kind, "queue_saturated");
+    }
+
+    /// A held call was never sent, so it says neither that the tool may have
+    /// started nor that side effects are possible.
+    #[test]
+    fn a_held_call_reports_rate_limited_without_side_effects() {
+        let error = map_checked_call_error(
+            CheckedToolCallError::Capability(CapabilityCallError::RateLimited {
+                message: "alpha is rate limiting this gateway (HTTP 429 Too Many Requests); \
+                          retry after 40 s"
+                    .to_string(),
+            }),
+            "alpha::write",
+        );
+
+        assert_eq!(error.kind(), "rate_limited");
+        assert_eq!(error.side_effects, CodeModeSideEffectRisk::NoneExpected);
+        assert!(!error.message.contains("may have started"), "{error:?}");
+        assert!(error.message.contains("retry after 40 s"), "{error:?}");
+    }
+
+    #[test]
+    fn a_held_prompt_fetch_reports_rate_limited() {
+        let error = prompt_fetch_error(CapabilityCallError::RateLimited {
+            message: "alpha is rate limiting this gateway; retry after 40 s".to_string(),
+        });
+        assert_eq!(error.kind(), "rate_limited");
+        assert!(error.to_string().contains("retry after 40 s"), "{error:?}");
+        let error = prompt_fetch_error(CapabilityCallError::Other {
+            message: "closed".to_string(),
+        });
+        assert_eq!(error.kind(), "upstream_error");
     }
 
     #[test]

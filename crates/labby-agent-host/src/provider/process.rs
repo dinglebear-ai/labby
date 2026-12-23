@@ -26,6 +26,7 @@ use super::rpc::{self, Incoming};
 use super::v2::{self, Asked, Translator};
 use crate::{
     AgentHostError, OwnerId, ProviderEvent, ProviderEventSink, ProviderKind, Result, SessionId,
+    Turnstile,
 };
 
 /// How long an exited adapter's remaining output may take to read.
@@ -136,7 +137,7 @@ where
 type Pending = HashMap<u64, PendingRequest>;
 
 struct PendingRequest {
-    reply: oneshot::Sender<std::result::Result<Value, Value>>,
+    reply: v2::Reply,
     follow: Follow,
     /// What it asked, on an ACP v2 connection.
     asked: Asked,
@@ -395,6 +396,16 @@ impl AdapterProcess {
         params: Value,
         follow: Follow,
     ) -> Result<Value> {
+        self.request_in_order(method, params, follow).await?.0
+    }
+
+    /// [`Self::request`], with what holds back the adapter's next lines.
+    pub(super) async fn request_in_order(
+        &self,
+        method: &str,
+        params: Value,
+        follow: Follow,
+    ) -> Result<(Result<Value>, Turnstile)> {
         let stdio = self.advertises("/mcpCapabilities/stdio");
         let (method, params, asked) = match lock(&self.v2).as_mut() {
             Some(v2) => v2.request(method, params, stdio)?,
@@ -425,10 +436,11 @@ impl AdapterProcess {
         self.write(rpc::request_line(id, method, &params)).await?;
         unsent.sent();
         match answer.await {
-            Ok(Ok(result)) => Ok(result),
-            Ok(Err(mut error)) => {
+            Ok((Ok(result), turnstile)) => Ok((Ok(result), turnstile)),
+            Ok((Err(mut error), turnstile)) => {
                 redact_value(&mut error);
-                Err(AgentHostError::Provider(error.to_string()))
+                let error = AgentHostError::Provider(error.to_string());
+                Ok((Err(error), turnstile))
             }
             Err(_) => Err(AgentHostError::ProviderExited(format!(
                 "{} adapter exited before answering {method}",
@@ -1037,7 +1049,12 @@ async fn read_stdout(
                         });
                     }
                     (_, outcome) => {
-                        let _receiver_gone = pending.reply.send(outcome);
+                        let (turnstile, opened) = Turnstile::new();
+                        // An asker that is gone, now or before it looks at the
+                        // answer, drops the turnstile with it.
+                        if pending.reply.send((outcome, turnstile)).is_ok() {
+                            let _dropped = opened.await;
+                        }
                     }
                 }
             }

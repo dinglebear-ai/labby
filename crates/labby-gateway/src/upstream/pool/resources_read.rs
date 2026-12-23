@@ -449,13 +449,16 @@ impl UpstreamPool {
             return None;
         }
 
-        let peer = self
+        let Some(peer) = self
             .acquire_peer(
                 upstream_name,
                 UpstreamCapability::Resources,
                 "resource.read",
             )
-            .await?;
+            .await
+        else {
+            return self.held_pool_error(upstream_name).map(Err);
+        };
 
         let redacted_uri = redact_resource_uri_for_logging(normalize_uri);
         let event = UpstreamRequestLog::resource(upstream_name, redacted_uri, false);
@@ -626,9 +629,10 @@ impl UpstreamPool {
                     None,
                     None,
                 );
-                return Err(CapabilityCallError::Other {
-                    message: error.to_string(),
-                });
+                let message = error.to_string();
+                return Err(self
+                    .rate_limited_connect_error(config, subject, &message)
+                    .unwrap_or(CapabilityCallError::Other { message }));
             }
         };
         if !peer_declares_resources(&peer) {

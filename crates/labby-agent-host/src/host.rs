@@ -60,6 +60,9 @@ enum Job {
     },
     /// A client cut the session's history: have the agent go back with it.
     Rewind(Rewind),
+    /// Every message accepted before one was held back has had its turn in the
+    /// queue, so the ones after it were sent knowing why.
+    EndHold,
     /// The idle reaper stopped the adapter; the next turn resumes it.
     Detach,
     /// Write the session's title and working directories to the index.
@@ -103,6 +106,18 @@ pub struct MapContext<'a, P> {
     pub dispatcher: &'a Dispatcher,
     /// The host session.
     pub session: &'a SessionId,
+}
+
+/// A setting that a just-started agent does not have at the value asked for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Unset {
+    /// The session config property.
+    pub key: String,
+    /// Why, for the person.
+    pub why: String,
+    /// The agent will not take it. `false` when it stopped or was too slow to
+    /// say, so its next start can ask again.
+    pub refused: bool,
 }
 
 /// Translates between AHP actions and ACP messages. The host calls it on a
@@ -175,16 +190,19 @@ pub trait Mapper<P>: Send + Sync + 'static {
     }
 
     /// Set session config values on a just-started agent, one after another,
-    /// before anything else reaches it. Returns the ones that did not take,
-    /// each with why.
+    /// before anything else reaches it. Returns the ones that did not take.
     fn apply_config(
         &self,
         _context: MapContext<'_, P>,
         config: &serde_json::Map<String, serde_json::Value>,
-    ) -> impl Future<Output = Vec<(String, String)>> + Send {
+    ) -> impl Future<Output = Vec<Unset>> + Send {
         let refused = config
             .keys()
-            .map(|key| (key.clone(), "the agent has no such setting".to_owned()))
+            .map(|key| Unset {
+                key: key.clone(),
+                why: "the agent has no such setting".to_owned(),
+                refused: true,
+            })
             .collect();
         std::future::ready(refused)
     }

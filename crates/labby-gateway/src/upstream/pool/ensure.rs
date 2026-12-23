@@ -307,9 +307,9 @@ impl UpstreamPool {
 
             // Held after a 429: keep whatever connection there is and send
             // nothing until the hold ends.
-            if let Some(wait) = self.rate_limit_holds.remaining(&config.name, "") {
-                anyhow::bail!(super::rate_limit::held_message(&config.name, wait));
-            }
+            let hold_epoch = self
+                .begin_held_connect(&config.name, "")
+                .map_err(anyhow::Error::msg)?;
 
             self.ensure_lazy_upstream_entry(config).await;
             let stale_connection = self.remove_connection_binding(&config.name).await;
@@ -323,7 +323,6 @@ impl UpstreamPool {
             let subject = config.oauth.as_ref().and(oauth_subject);
             let runtime_owner = runtime_owner.or(self.runtime_owner.as_ref());
             let discovery_timeout = upstream_discovery_timeout(config, self.request_timeout);
-            let hold_epoch = self.rate_limit_holds.epoch(&config.name);
             let connect_result = tokio::time::timeout(
                 discovery_timeout,
                 connect_upstream_with_client(
@@ -342,17 +341,12 @@ impl UpstreamPool {
             .await;
             let (conn, tools) = match connect_result {
                 Ok(Ok(connected)) => {
-                    self.rate_limit_holds
-                        .clear_if_current(&config.name, "", hold_epoch);
+                    self.settle_held_connect(config, "", hold_epoch, None);
                     connected
                 }
                 Ok(Err(error)) => {
                     let error_text = error.to_string();
-                    // A 429 is the upstream asking for fewer requests, not a
-                    // circuit-breaker failure.
-                    if Self::connect_rate_limit_applies(config, &error_text) {
-                        self.hold_after_connect_rate_limit(config, "", &error_text, hold_epoch);
-                    } else {
+                    if self.settle_held_connect(config, "", hold_epoch, Some(&error_text)) {
                         self.record_failure_for(
                             &config.name,
                             UpstreamCapability::Tools,

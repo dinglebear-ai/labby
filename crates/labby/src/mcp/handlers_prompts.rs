@@ -90,8 +90,10 @@ fn prompt_error_context(
 }
 
 #[cfg(feature = "gateway")]
-fn classify_prompt_fetch_failure(error: &CapabilityCallError) -> (&'static str, &'static str) {
-    match error {
+fn classify_prompt_fetch_failure(
+    error: &CapabilityCallError,
+) -> (&'static str, std::borrow::Cow<'static, str>) {
+    let (kind, summary) = match error {
         CapabilityCallError::ResponseTooLarge { .. } => {
             ("response_too_large", "response exceeded the gateway cap")
         }
@@ -99,10 +101,15 @@ fn classify_prompt_fetch_failure(error: &CapabilityCallError) -> (&'static str, 
             "queue_saturated",
             "could not be admitted to the gateway queue",
         ),
+        // The gateway's own message: it names the wait.
+        CapabilityCallError::RateLimited { message } => {
+            return ("rate_limited", format!("was not fetched: {message}").into());
+        }
         CapabilityCallError::Timeout { .. } => ("timeout", "fetch timed out"),
         CapabilityCallError::Cancelled { .. } => ("cancelled", "fetch was cancelled"),
         _ => ("upstream_error", "upstream fetch failed"),
-    }
+    };
+    (kind, summary.into())
 }
 
 impl LabMcpServer {
@@ -758,7 +765,7 @@ impl LabMcpServer {
                         upstream = %upstream_name,
                         elapsed_ms,
                         kind,
-                        failure_summary = summary,
+                        failure_summary = summary.as_ref(),
                         "prompt proxy failed"
                     );
                     self.trace_dispatch_outcome(
@@ -774,8 +781,11 @@ impl LabMcpServer {
                     if let Some(upstream) = passthrough {
                         Err(upstream)
                     } else {
-                        let error_context =
-                            prompt_error_context(&prompt_name, Some(&upstream_name), Some(summary));
+                        let error_context = prompt_error_context(
+                            &prompt_name,
+                            Some(&upstream_name),
+                            Some(summary.as_ref()),
+                        );
                         Err(internal_agent_error(
                             kind,
                             format!(
@@ -928,7 +938,7 @@ impl LabMcpServer {
                             upstream = %config.name,
                             elapsed_ms,
                             kind,
-                            failure_summary = summary,
+                            failure_summary = summary.as_ref(),
                             "subject-scoped prompt proxy failed"
                         );
                         self.trace_dispatch_outcome(
@@ -944,9 +954,18 @@ impl LabMcpServer {
                         if let Some(upstream) = passthrough {
                             return Err(upstream);
                         }
-                        let error_context =
-                            prompt_error_context(&prompt_name, Some(&config.name), Some(summary));
-                        Err(invalid_params_agent_error(
+                        let error_context = prompt_error_context(
+                            &prompt_name,
+                            Some(&config.name),
+                            Some(summary.as_ref()),
+                        );
+                        // A held fetch is no fault of the caller's parameters.
+                        let agent_error = if kind == "rate_limited" {
+                            internal_agent_error
+                        } else {
+                            invalid_params_agent_error
+                        };
+                        Err(agent_error(
                             kind,
                             format!(
                                 "Upstream `{}` failed while fetching prompt `{prompt_name}`.",
@@ -1071,6 +1090,13 @@ mod tests {
         ] {
             assert_eq!(classify_prompt_fetch_failure(&error).0, expected_kind);
         }
+        let (kind, summary) = classify_prompt_fetch_failure(&CapabilityCallError::RateLimited {
+            message:
+                "alpha is rate limiting this gateway (HTTP 429 Too Many Requests); retry after 40 s"
+                    .into(),
+        });
+        assert_eq!(kind, "rate_limited");
+        assert!(summary.contains("retry after 40 s"), "{summary}");
     }
 
     fn prompt_test_server(route_scope: McpRouteScope) -> LabMcpServer {

@@ -103,9 +103,12 @@ impl UpstreamPool {
                 ),
             }));
         }
-        let peer = self
+        let Some(peer) = self
             .acquire_peer(upstream_name, capability, "completion.complete")
-            .await?;
+            .await
+        else {
+            return self.held_pool_error(upstream_name).map(Err);
+        };
         let event = UpstreamRequestLog::completion(upstream_name, &reference, false);
         log_upstream_request_start(event);
         let timeout_ms = self.request_timeout.as_millis();
@@ -143,7 +146,9 @@ impl UpstreamPool {
                 message: "completion queue unavailable".into(),
             }));
         };
-        let observed = self.observe_connection_catalog_entry(upstream).await?;
+        let Some(observed) = self.observe_connection_catalog_entry(upstream).await else {
+            return self.held_pool_error(upstream).map(Err);
+        };
         let native_name = match (&params.r#ref, generation) {
             (Reference::Prompt(prompt), CompletionCatalogGeneration::Prompt(_)) => {
                 prompt.name.as_str()
@@ -252,9 +257,10 @@ impl UpstreamPool {
                     None,
                     None,
                 );
-                return Err(CapabilityCallError::Transport {
-                    message: error.to_string(),
-                });
+                let message = error.to_string();
+                return Err(self
+                    .rate_limited_connect_error(config, subject, &message)
+                    .unwrap_or(CapabilityCallError::Transport { message }));
             }
         };
         let timeout_ms = self.request_timeout.as_millis();
