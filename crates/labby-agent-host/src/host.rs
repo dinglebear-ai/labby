@@ -28,6 +28,7 @@ use std::future::Future;
 
 use ahp_types::actions::StateAction;
 use ahp_types::commands::CompletionItem;
+use ahp_types::state::Turn;
 
 pub use owners::Limits;
 pub use server::{Connection, Connector, Dispatcher, Host, agent_info, default_agents};
@@ -57,6 +58,8 @@ enum Job {
         channel: String,
         action: Box<StateAction>,
     },
+    /// A client cut the session's history: have the agent go back with it.
+    Rewind(Rewind),
     /// The idle reaper stopped the adapter; the next turn resumes it.
     Detach,
     /// Write the session's title and working directories to the index.
@@ -67,6 +70,25 @@ enum Job {
     Archive,
     /// Tell the agent the title a client gave the session.
     Rename,
+}
+
+/// A client's `chat/truncated`, already applied to the chat.
+#[derive(Debug, Clone)]
+pub struct Rewind {
+    /// The chat's URI.
+    pub chat: String,
+    /// The agent's cursor for the point it goes back to.
+    pub cursor_id: String,
+    /// The last turn that stayed, if any did.
+    pub kept: Option<String>,
+    /// The turns that went, to put back if the agent does not go back.
+    pub removed: Vec<Turn>,
+}
+
+impl Rewind {
+    pub(crate) fn removed_ids(&self) -> Vec<String> {
+        self.removed.iter().map(|turn| turn.id.clone()).collect()
+    }
 }
 
 /// What a [`Mapper`] works with: the provider runtime, a handle that
@@ -98,6 +120,18 @@ pub trait Mapper<P>: Send + Sync + 'static {
         context: MapContext<'_, P>,
         event: ProviderEvent,
     ) -> impl Future<Output = ()> + Send;
+
+    /// A client cut the session's history at a point its agent offered. The
+    /// mapper has the agent go back there, and puts the turns back if it does
+    /// not. `attached` says why no agent runs for it, if none does.
+    fn rewind(
+        &self,
+        _context: MapContext<'_, P>,
+        _rewind: Rewind,
+        _attached: Result<(), String>,
+    ) -> impl Future<Output = ()> + Send {
+        std::future::ready(())
+    }
 
     /// The session was disposed; forget anything kept for it.
     fn session_disposed(&self, _session: &SessionId) {}

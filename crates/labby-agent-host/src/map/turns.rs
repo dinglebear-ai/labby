@@ -148,7 +148,22 @@ struct TurnContext {
     counted: bool,
 }
 
+/// A message of the conversation, by the agent's id for it.
+#[derive(Debug)]
+struct Noted {
+    id: String,
+    /// The turn that shows it.
+    turn: String,
+    /// It is the user's, and nothing in that turn came before it.
+    opens: bool,
+}
+
 impl TurnContext {
+    /// Whether it shows nothing of the agent's.
+    fn is_empty(&self) -> bool {
+        self.offset == 0 && self.parts.is_empty() && self.calls.is_empty()
+    }
+
     fn open(id: String, started_ms: i64) -> Self {
         Self {
             plan: format!("{id}:plan"),
@@ -226,7 +241,10 @@ pub(super) struct ChatMapper {
     left_calls: VecDeque<String>,
     /// The turn that shows each message, by the agent's id for it, newest
     /// last. A message can go on over several updates.
-    messages: VecDeque<(String, String)>,
+    messages: VecDeque<Noted>,
+    /// The turn a client stopped last, while what the agent still sends for it
+    /// is dropped.
+    stopped: Option<String>,
     /// The last message from another session, by its id here.
     received: Option<String>,
     /// The last message sent to another session, by its id here.
@@ -277,6 +295,7 @@ impl ChatMapper {
             live_child: false,
             left_calls: VecDeque::new(),
             messages: VecDeque::new(),
+            stopped: None,
             received: None,
             sent: None,
             links: HashMap::new(),
@@ -358,9 +377,9 @@ impl ChatMapper {
                 },
             }
         }
-        for (_, shown_in) in &mut self.messages {
-            if *shown_in == was {
-                to.clone_into(shown_in);
+        for noted in &mut self.messages {
+            if noted.turn == was {
+                to.clone_into(&mut noted.turn);
             }
         }
         turn.was = Some(was);
@@ -400,8 +419,9 @@ impl ChatMapper {
     /// The actions for one update, or `None` when it has no AHP mapping and
     /// should be passed through.
     pub(super) fn map(&mut self, update: &Value, at: i64) -> Option<Vec<Value>> {
-        let mut actions = self.map_update(update, at)?;
+        let mapped = self.map_update(update, at);
         self.note_message(update);
+        let mut actions = mapped?;
         if !self.deferred_steer.is_empty() && !(self.turn.is_some() && self.split_waits()) {
             actions.extend(self.split_held(at));
         }
@@ -410,49 +430,66 @@ impl ChatMapper {
 
     /// Remember which turn shows the message an update is part of.
     fn note_message(&mut self, update: &Value) {
-        let chunk = matches!(
-            text(update, "sessionUpdate"),
-            Some("agent_message_chunk" | "agent_thought_chunk")
-        );
-        let (Some(id), Some(turn)) = (text(update, "messageId").filter(|_| chunk), &self.turn)
-        else {
+        let user = match text(update, "sessionUpdate") {
+            Some("agent_message_chunk" | "agent_thought_chunk") => false,
+            // A replayed one opens its turn later, which notes it.
+            Some("user_message_chunk") if !self.replay => true,
+            _ => return,
+        };
+        let turn = match &self.turn {
+            Some(turn) => Some(&turn.id),
+            // The agent took the prompt of a turn a client has stopped since.
+            None => self.stopped.as_ref().filter(|_| user && self.silenced),
+        };
+        let (Some(id), Some(turn)) = (text(update, "messageId"), turn.cloned()) else {
             return;
         };
-        let turn = turn.id.clone();
-        self.remember(id.to_owned(), turn);
+        if user && self.messages.iter().any(|noted| noted.id == id) {
+            return;
+        }
+        let opens = user
+            && self.messages.iter().all(|noted| noted.turn != turn)
+            && self.turn.as_ref().is_none_or(TurnContext::is_empty);
+        self.remember(id.to_owned(), turn, opens);
     }
 
-    fn remember(&mut self, message: String, turn: String) {
-        if self
-            .messages
-            .back()
-            .is_some_and(|(last, _)| *last == message)
-        {
+    fn remember(&mut self, id: String, turn: String, opens: bool) {
+        if self.messages.back().is_some_and(|last| last.id == id) {
             return;
         }
         if self.messages.len() >= MAX_MESSAGES {
             self.messages.pop_front();
         }
-        self.messages.push_back((message, turn));
+        self.messages.push_back(Noted { id, turn, opens });
+    }
+
+    /// The open turn, once the agent has said something in it or for it. One
+    /// it has not heard of yet is none.
+    pub(super) fn active_heard(&self) -> Option<&str> {
+        let turn = self.turn.as_ref()?;
+        let heard = !turn.is_empty() || self.messages.iter().any(|noted| noted.turn == turn.id);
+        heard.then_some(&turn.id)
     }
 
     /// The turn that shows what a cursor's anchor names, when it is one the
-    /// mapper can tell.
-    pub(super) fn turn_of(&self, anchor: &Value) -> Option<String> {
+    /// mapper can tell, and whether the cursor is right before that turn.
+    pub(super) fn place_of(&self, anchor: &Value) -> Option<(String, bool)> {
         if text(anchor, "type") == Some("tool_call") {
             let id = text(anchor, "toolCallId")?;
             return self
                 .turn
                 .as_ref()
                 .filter(|turn| turn.calls.contains_key(id))
-                .map(|turn| turn.id.clone());
+                .map(|turn| (turn.id.clone(), false));
         }
         let id = text(anchor, "messageId")?;
+        let before = text(anchor, "type") == Some("user_message")
+            && text(anchor, "position") == Some("before");
         self.messages
             .iter()
             .rev()
-            .find(|(message, _)| message == id)
-            .map(|(_, turn)| turn.clone())
+            .find(|noted| noted.id == id)
+            .map(|noted| (noted.turn.clone(), before && noted.opens))
     }
 
     fn map_update(&mut self, update: &Value, at: i64) -> Option<Vec<Value>> {
@@ -629,6 +666,7 @@ impl ChatMapper {
             }
         }
         self.silenced = true;
+        self.stopped = Some(turn_id.to_owned());
         actions
     }
 
@@ -859,7 +897,7 @@ impl ChatMapper {
         self.orphans += 1;
         let id = format!("user-{at}-{}", self.orphans);
         if let Some(message) = self.pending_id.take() {
-            self.remember(message, id.clone());
+            self.remember(message, id.clone(), true);
         }
         let message = message_of(&body, self.pending_from);
         if self.live_child && (self.split_waits() || !self.deferred_steer.is_empty()) {

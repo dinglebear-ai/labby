@@ -1525,6 +1525,8 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 
 #[cfg(all(test, unix))]
 mod conformance_tests;
+#[cfg(test)]
+mod rewind_tests;
 #[cfg(all(test, unix))]
 mod session_tests;
 #[cfg(test)]

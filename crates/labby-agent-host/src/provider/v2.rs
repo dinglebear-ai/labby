@@ -8,7 +8,8 @@
 //! - what the agent's foreground is doing goes to the mapper as
 //!   [`AGENT_STATE_METHOD`], and a `session/prompt` answer is held until the
 //!   work it started has ended, which is when a v1 agent answers it;
-//! - the message a chunk belongs to, under [`MARK`];
+//! - the message a chunk belongs to, and that a cursor is of v2, under
+//!   [`MARK`];
 //! - the title and description of a permission request, which stay on it.
 //!
 //! An update with no v1 form goes on as the agent sent it, so nothing is
@@ -79,7 +80,7 @@ pub(super) fn initialize_params() -> Result<Value> {
     let mut params = serde_json::to_value(InitializeRequest::new(ProtocolVersion::V2, info))?;
     params["capabilities"] = json!({
         "elicitation": {"form": {}, "url": {}},
-        "session": {"promptSuggestions": {}},
+        "session": {"promptSuggestions": {}, "rewind": {}},
     });
     Ok(params)
 }
@@ -461,6 +462,12 @@ impl Translator {
                     "planId": update["plan"]["planId"],
                 });
                 vec![gone, update]
+            }
+            // Only v2 has `session/rewind`, whatever a cursor says.
+            "cursor_update" => {
+                let mut update = update;
+                update[MARK] = json!({"rewind": true});
+                vec![update]
             }
             "config_option_update" => {
                 let mut update = update;

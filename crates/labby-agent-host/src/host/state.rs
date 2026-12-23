@@ -27,7 +27,7 @@ use super::dispatchable::{
     self, Env, Kind, client_owner, effective_kind, kind_of, session_id_of, tool_call_id_of, type_of,
 };
 use super::replay::{DedupeWindow, ReplayRing};
-use super::{Job, Limits};
+use super::{Job, Limits, Rewind};
 use crate::{AccountId, ForkPoint, OwnerId, ProviderKind, SessionExtras, SessionId, SessionRecord};
 
 /// Bits of `status` that carry activity rather than flags.
@@ -95,6 +95,8 @@ pub(super) struct SessionEntry {
     renamed: Option<String>,
     /// The agent is being told one.
     renaming: bool,
+    /// Its agent is going back to where a client cut the history.
+    rewinding: bool,
     jobs: mpsc::UnboundedSender<Job>,
 }
 
@@ -715,6 +717,7 @@ impl Core {
                 extras: SessionExtras::default(),
                 renamed: None,
                 renaming: false,
+                rewinding: false,
                 jobs,
             },
         );
@@ -1273,6 +1276,10 @@ impl Core {
                 session,
                 chat,
                 cancellable: self.chats.get(channel).is_some_and(|c| c.cancellable),
+                rewinding: self
+                    .session_of(channel)
+                    .and_then(|uri| self.sessions.get(&uri))
+                    .is_some_and(|entry| entry.rewinding),
             };
             dispatchable::validate(kind, &env, &parsed)
         };
@@ -1280,6 +1287,7 @@ impl Core {
             self.reject(conn, channel, canon, &origin, &reason);
             return;
         }
+        let rewind = self.rewind_of(channel, &parsed);
         match self.commit(
             channel,
             parsed,
@@ -1293,8 +1301,45 @@ impl Core {
                 {
                     record.dedupe.add(client_seq, dedupe_key, seq);
                 }
+                if let Some(rewind) = rewind
+                    && let Some(uri) = self.session_of(channel)
+                    && let Some(entry) = self.sessions.get_mut(&uri)
+                {
+                    entry.rewinding = true;
+                    self.enqueue(&uri, Job::Rewind(rewind));
+                }
             }
             Err(reason) => self.reject(conn, channel, canon, &origin, &reason),
+        }
+    }
+
+    /// What a client's `chat/truncated` asks of the agent, read before it cuts
+    /// the chat.
+    fn rewind_of(&self, channel: &str, action: &StateAction) -> Option<Rewind> {
+        let StateAction::ChatTruncated(cut) = action else {
+            return None;
+        };
+        let chat = self.chats.get(channel)?;
+        let session = &self.sessions.get(&chat.session)?.state;
+        let kept = cut.turn_id.clone();
+        let cursor_id = dispatchable::rewind_point(session, channel, kept.as_deref())?;
+        let turns = &chat.state.turns;
+        let after = match &kept {
+            None => 0,
+            Some(kept) => turns.iter().position(|turn| turn.id == *kept)? + 1,
+        };
+        Some(Rewind {
+            chat: channel.to_owned(),
+            cursor_id: cursor_id.to_owned(),
+            kept,
+            removed: turns[after..].to_vec(),
+        })
+    }
+
+    /// The agent went back to where a client cut the history, or did not.
+    pub(super) fn rewind_over(&mut self, uri: &str) {
+        if let Some(entry) = self.sessions.get_mut(uri) {
+            entry.rewinding = false;
         }
     }
 
@@ -1791,7 +1836,7 @@ impl Core {
             return false;
         };
         entry.detaching = false;
-        if !idle {
+        if !idle || entry.rewinding {
             return false;
         }
         entry.attached = false;
@@ -1952,6 +1997,23 @@ impl Core {
             }
         }
         idle
+    }
+
+    /// Apply the actions `edit` makes from a chat's state, with nothing in
+    /// between.
+    pub(super) fn edit_chat(
+        &mut self,
+        chat: &str,
+        edit: impl FnOnce(&ChatState) -> Vec<StateAction>,
+    ) {
+        let Some(entry) = self.chats.get(chat) else {
+            return;
+        };
+        for action in edit(&entry.state) {
+            if let Err(error) = self.dispatch_server(chat, action) {
+                tracing::warn!(surface = "agent_host", error, "chat edit skipped");
+            }
+        }
     }
 
     /// Remember settings the agent confirmed, for its next start.
@@ -2133,6 +2195,24 @@ impl Core {
                 .chain(state.turns.iter().map(|turn| &turn.id))
                 .any(|id| id == turn_id)
         })
+    }
+
+    /// The turn above `turn_id` in a chat: `None` when the chat does not show
+    /// `turn_id`, and `Some(None)` when it is the first.
+    pub(super) fn turn_before(&self, chat: &str, turn_id: &str) -> Option<Option<String>> {
+        let state = &self.chats.get(chat)?.state;
+        let at = match state.turns.iter().position(|turn| turn.id == turn_id) {
+            Some(at) => at,
+            None => {
+                state
+                    .active_turn
+                    .as_ref()
+                    .filter(|turn| turn.id == turn_id)?;
+                state.turns.len()
+            }
+        };
+        let above = at.checked_sub(1).and_then(|above| state.turns.get(above));
+        Some(above.map(|turn| turn.id.clone()))
     }
 
     pub(super) fn chat_state(&self, uri: &str) -> Option<ChatState> {

@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 
-use ahp_types::actions::StateAction;
+use ahp_types::actions::{ChatTruncatedAction, StateAction};
 use ahp_types::commands::{
     CompletionItemKind, CompletionsParams, CreateChatParams, CreateSessionParams, InitializeParams,
     ReconnectParams, ResolveSessionConfigParams, ResolveSessionConfigResult,
@@ -86,6 +86,23 @@ impl Dispatcher {
     /// Whether a chat shows a turn, running or ended.
     pub(crate) fn has_turn(&self, chat: &str, turn_id: &str) -> bool {
         self.lock().has_turn(chat, turn_id)
+    }
+
+    /// The turn above `turn_id` in a chat: `None` when the chat does not show
+    /// `turn_id`, and `Some(None)` when it is the first.
+    pub(crate) fn turn_before(&self, chat: &str, turn_id: &str) -> Option<Option<String>> {
+        self.lock().turn_before(chat, turn_id)
+    }
+
+    /// Apply the actions `edit` makes from a chat's state, with nothing in
+    /// between.
+    pub(crate) fn edit_chat(&self, chat: &str, edit: impl FnOnce(&ChatState) -> Vec<StateAction>) {
+        self.lock().edit_chat(chat, edit);
+    }
+
+    /// The agent answered a [`Rewind`](super::Rewind), so another may follow.
+    pub fn rewind_over(&self, uri: &str) {
+        self.lock().rewind_over(uri);
     }
 
     /// A copy of a chat's state.
@@ -1346,8 +1363,25 @@ async fn run_session<S, P, A, M>(
                     tokio::spawn(rename(Arc::clone(&inner), uri.clone(), due));
                 }
             }
+            Job::Rewind(rewind) => {
+                let cut = StateAction::ChatTruncated(ChatTruncatedAction {
+                    turn_id: rewind.kept.clone(),
+                });
+                let attached = ensure_attached(&inner, &uri, &rewind.chat, &cut).await;
+                let context = MapContext {
+                    provider: &inner.provider,
+                    dispatcher: &inner.dispatcher,
+                    session: &session,
+                };
+                inner.mapper.rewind(context, rewind, attached).await;
+            }
+            // The agent hears of it through its own job.
+            Job::Action { action, .. } if matches!(*action, StateAction::ChatTruncated(_)) => {}
             Job::Action { channel, action } => {
-                if !ensure_attached(&inner, &uri, &channel, &action).await {
+                if ensure_attached(&inner, &uri, &channel, &action)
+                    .await
+                    .is_err()
+                {
                     continue;
                 }
                 let context = MapContext {
@@ -1521,13 +1555,14 @@ where
 }
 
 /// Resume a restored or reaped session before the mapper sees an action for
-/// it. A turn that cannot reach an agent ends with an error.
+/// it, or say why that failed. A turn that cannot reach an agent ends with an
+/// error.
 async fn ensure_attached<S, P, A, M>(
     inner: &Arc<Inner<S, P, A, M>>,
     uri: &str,
     channel: &str,
     action: &StateAction,
-) -> bool
+) -> Result<(), String>
 where
     S: SessionStore + 'static,
     P: ProviderRuntime + 'static,
@@ -1537,17 +1572,19 @@ where
     let record = {
         let core = inner.dispatcher.lock();
         match core.sessions.get(uri) {
-            None => return false,
-            Some(entry) if entry.attached => return true,
-            // Only a turn needs an agent; local state changes such as a draft
-            // or a read mark must not start one.
+            None => return Err("the session is gone".to_owned()),
+            Some(entry) if entry.attached => return Ok(()),
+            // Only a turn needs an agent, or going back to an earlier one; local
+            // state changes such as a draft or a read mark must not start one.
             // A steering message with no turn running starts one, and so does a
             // config change on a session whose agent was stopped, since only the
             // agent can apply it. A session still being created has no record.
             Some(entry)
                 if !matches!(
                     action,
-                    StateAction::ChatTurnStarted(_) | StateAction::ChatTurnResume(_)
+                    StateAction::ChatTurnStarted(_)
+                        | StateAction::ChatTurnResume(_)
+                        | StateAction::ChatTruncated(_)
                 ) && !matches!(
                     action,
                     StateAction::ChatPendingMessageSet(pending)
@@ -1555,7 +1592,7 @@ where
                 ) && !(matches!(action, StateAction::SessionConfigChanged(_))
                     && entry.record.is_some()) =>
             {
-                return true;
+                return Ok(());
             }
             Some(entry) => entry.record.clone(),
         }
@@ -1570,7 +1607,7 @@ where
                 _ => serde_json::Map::new(),
             };
             let Some(lost) = restore_settings(inner, uri, &changing).await else {
-                return true;
+                return Ok(());
             };
             // The agent runs with settings the person did not choose, perhaps
             // one that lets it do more: show that before it does anything.
@@ -1584,10 +1621,13 @@ where
             );
             let Some(turn_id) = turn else {
                 steer_failed(inner, uri, action, &why);
-                return matches!(action, StateAction::SessionConfigChanged(_));
+                return match action {
+                    StateAction::SessionConfigChanged(_) => Ok(()),
+                    _ => Err(lost),
+                };
             };
             fail_turn(inner, uri, channel, turn_id, SETTINGS_LOST, &why);
-            false
+            Err(lost)
         }
         Err(message) => {
             // The start may have taken it out of the agent's archive.
@@ -1611,9 +1651,9 @@ where
                     &session,
                     json!({"method": "session/configChanged", "error": message}),
                 );
-                return true;
+                return Ok(());
             }
-            false
+            Err(message)
         }
     }
 }

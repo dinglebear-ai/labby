@@ -30,6 +30,7 @@ mod cursors;
 mod elicitation;
 pub(crate) mod offers;
 mod prompt;
+mod rewind;
 mod subagents;
 mod turns;
 
@@ -47,7 +48,7 @@ use serde_json::{Map, Value, json};
 use tokio::sync::oneshot;
 use tokio::time::Instant;
 
-use crate::host::{Dispatcher, MapContext, Mapper};
+use crate::host::{Dispatcher, MapContext, Mapper, Rewind};
 use crate::provider::{
     AGENT_STATE_METHOD, AUTH_STATUS_METHOD, HISTORY_LOADED_METHOD, HISTORY_STARTED_METHOD, MARK,
     OFFERS_METHOD, QUOTA_STATUS_METHOD, REQUEST_SETTLED_METHOD,
@@ -56,6 +57,8 @@ use crate::{ProviderEvent, ProviderEventSink, ProviderRuntime, SessionId};
 
 use cursors::Cursors;
 use elicitation::{Folded, FormPlan};
+pub use rewind::REWIND_RESULT_METHOD;
+use rewind::Rewinding;
 use subagents::{Child, Children, close_lost};
 use turns::{ChatMapper, Shown, field, now_ms, text};
 
@@ -219,7 +222,7 @@ struct Live {
     /// A turn a client cancelled, until the agent answers its prompt.
     cancelled: Option<String>,
     /// A turn started before that answer came, or before the agent took the
-    /// settings changed ahead of it: its prompt waits, so the cancelled turn's
+    /// settings changed ahead of it or went back to an earlier point: its prompt waits, so the cancelled turn's
     /// last output cannot land in it and it runs under those settings.
     deferred: Option<Deferred>,
     /// Steering messages sent to the agent and not yet answered, by pending
@@ -231,6 +234,9 @@ struct Live {
     /// The settings change the agent is working on. They go one at a time, so
     /// a session's last change is the one that stays.
     changing: Option<Change>,
+    /// The agent is going back to where a client cut the chat, so no message
+    /// may reach it before it answered.
+    rewinding: Option<Rewinding>,
     /// Settings changes waiting for it, oldest first, one per key.
     changes: VecDeque<(String, Value)>,
     /// Changes counted as refused because the agent was slow. A late answer
@@ -300,6 +306,11 @@ impl Live {
         self.changing.is_some() || !self.changes.is_empty()
     }
 
+    /// Whether a new prompt has to wait for something the agent still does.
+    fn holds_prompts(&self) -> bool {
+        self.cancelled.is_some() || self.is_changing() || self.rewinding.is_some()
+    }
+
     /// Settings a client changed that the agent has not answered for yet.
     fn pending_keys(&self) -> HashSet<String> {
         self.changing
@@ -325,6 +336,8 @@ impl Live {
             shown_before: self.shown_before || self.shown,
             children: self.children.stopped(),
             cursors: std::mem::take(&mut self.cursors),
+            // Its request is answered with the exit, which puts the turns back.
+            rewinding: self.rewinding.take(),
             ..Self::default()
         };
         self.config
@@ -512,7 +525,7 @@ impl AcpMapper {
                     }
                     (actions, None)
                 }
-                Ok(blocks) if live.cancelled.is_some() || live.is_changing() => {
+                Ok(blocks) if live.holds_prompts() => {
                     live.deferred = Some(Deferred {
                         turn_id: turn_id.to_owned(),
                         started_ms: now,
@@ -790,7 +803,7 @@ impl AcpMapper {
         P: ProviderRuntime + Clone + 'static,
     {
         let started = self.with(session, |live| {
-            if live.cancelled.is_some() || live.is_changing() {
+            if live.holds_prompts() {
                 return None;
             }
             let refused = std::mem::take(&mut live.refused);
@@ -1010,9 +1023,13 @@ impl AcpMapper {
                 pass_through(
                     dispatcher,
                     session,
-                    json!({"method": "session/update", "params": params}),
+                    json!({"method": "session/update", "params": without_mark(params)}),
                 );
             }
+            return;
+        }
+        if text(update, "sessionUpdate") == Some("session_rewound") {
+            self.session_rewound(dispatcher, session, child.as_deref(), params);
             return;
         }
         if let Some(child) = &child {
@@ -1511,6 +1528,7 @@ impl AcpMapper {
         };
         self.with(session, |live| {
             let replaced = std::mem::take(&mut live.replaced_cursors);
+            live.cursors.place_like(&replaced);
             if failed {
                 live.cursors = replaced;
                 // The session never opened, so its agent reports no end of it.
@@ -2479,6 +2497,15 @@ where
         }
     }
 
+    async fn rewind(
+        &self,
+        context: MapContext<'_, P>,
+        rewind: Rewind,
+        attached: Result<(), String>,
+    ) {
+        self.ask_rewind(&context, rewind, attached).await;
+    }
+
     fn session_disposed(&self, session: &SessionId) {
         self.lock().remove(session);
     }
@@ -2616,6 +2643,10 @@ impl AcpMapper {
                 }
                 PROMPT_RESULT_METHOD => {
                     self.prompt_result(context.provider, dispatcher, session, &params)
+                        .await;
+                }
+                REWIND_RESULT_METHOD => {
+                    self.rewind_result(context.provider, dispatcher, session, &params)
                         .await;
                 }
                 STEER_RESULT_METHOD => self.steer_result(dispatcher, session, &params),

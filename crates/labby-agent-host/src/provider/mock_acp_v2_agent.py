@@ -8,7 +8,8 @@ profile in MOCK_ACP_PROFILE. It speaks version 2 only:
 - "setup": more members of the session/new and session/resume results; its
   "configOptions" are what session/set_config_option changes and answers;
 - "started", "resumed", "prompt": the steps it takes after it answered
-  session/new, before it answers session/resume, and for each session/prompt.
+  session/new, before it answers session/resume, and for each session/prompt;
+- "prompts": a list of such steps per prompt, used up before "prompt".
 - "on": for any method, {"steps": [...], "result": {...}} or with "error".
 
 A step is a list whose first item names it:
@@ -19,7 +20,9 @@ A step is a list whose first item names it:
 - ["answer", messageId]: answer the prompt;
 - ["refuse", error]: answer it with an error;
 - ["wait", id]: read until the host answered that request;
-- ["wait_for", method]: read until the host sent that method.
+- ["wait_for", method]: read until the host sent that method;
+- ["sleep", seconds]: do nothing for a while;
+- ["exit"]: end the process.
 
 Standard library only.
 """
@@ -27,6 +30,7 @@ Standard library only.
 import json
 import os
 import sys
+import time
 
 profile = json.loads(os.environ.get("MOCK_ACP_PROFILE", "{}"))
 transcript = open(os.environ["MOCK_ACP_TRANSCRIPT"], "a", encoding="utf-8")
@@ -72,6 +76,10 @@ def take(steps, session_id, prompt_id=None):
         elif name == "wait_for":
             while args[0] not in seen:
                 handle(read())
+        elif name == "sleep":
+            time.sleep(args[0])
+        elif name == "exit":
+            sys.exit(1)
 
 
 def handle(message):
@@ -107,7 +115,8 @@ def handle(message):
                 option["currentValue"] = params["value"]
         send({"id": request_id, "result": {"configOptions": setup["configOptions"]}})
     elif method == "session/prompt":
-        take(profile.get("prompt", []), params["sessionId"], request_id)
+        scripts = profile.get("prompts")
+        take(scripts.pop(0) if scripts else profile.get("prompt", []), params["sessionId"], request_id)
     elif method == "session/close":
         send({"id": request_id, "result": {}})
     else:
