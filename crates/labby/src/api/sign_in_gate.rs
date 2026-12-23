@@ -44,7 +44,7 @@ impl IdentityMoveGate {
     ) -> Result<Option<MoveRefusal>, AccessRuntimeError> {
         match self
             .access
-            .use_identity_move(identity.clone(), email)
+            .use_identity_move(identity.clone(), email.clone())
             .await?
         {
             MoveOutcome::NotExpected | MoveOutcome::AlreadyLinked => {}
@@ -61,7 +61,7 @@ impl IdentityMoveGate {
             MoveOutcome::Refused(refusal) => return Ok(Some(refusal)),
         }
         if self.needs_store {
-            self.access.sign_in_refusal(identity).await
+            self.access.sign_in_refusal(identity, email).await
         } else {
             Ok(None)
         }
@@ -70,6 +70,15 @@ impl IdentityMoveGate {
     async fn check(&self, identity: VerifiedIdentity, email: String) -> Result<(), AuthError> {
         match self.refusal(identity, email).await {
             Ok(None) => Ok(()),
+            Ok(Some(refusal @ MoveRefusal::Busy)) => Err(AuthError::Server(refusal.to_string())),
+            Ok(Some(refusal @ MoveRefusal::Undecided)) => {
+                tracing::warn!(
+                    surface = "api",
+                    service = "auth",
+                    "a new person was refused because suspended accounts of the earlier login are undecided; run `labby auth identity move`"
+                );
+                Err(AuthError::Server(refusal.to_string()))
+            }
             Ok(Some(refusal)) => Err(AuthError::AuthFailed(refusal.to_string())),
             Err(error) => {
                 tracing::warn!(
@@ -127,7 +136,6 @@ mod tests {
                     named: Vec::new(),
                     skipped: Vec::new(),
                     arrived: Vec::new(),
-                    complete: true,
                 },
                 true,
             )
@@ -215,6 +223,64 @@ mod tests {
                 "{answer:?}"
             );
         }
+    }
+
+    /// Only the operator can settle this, so nobody's grants end over it, and
+    /// strangers do not hear about it.
+    #[tokio::test]
+    async fn undecided_accounts_end_nobodys_sign_in() {
+        let (directory, store, _) = fixture().await;
+        store
+            .provision_allowlisted(
+                crate::access::test_support::browser("ana-old"),
+                crate::access::AllowedUserRole::Member,
+                crate::access::AllowlistAdmission::ConfiguredAdminEmail,
+            )
+            .await
+            .unwrap();
+        store
+            .execute_test_statement(
+                "UPDATE team_memberships SET status='suspended' WHERE principal_id LIKE 'team-member-%'",
+            )
+            .await
+            .unwrap();
+        drop(store);
+        let access = AccessRuntime::initialize(directory.path().join("access.db")).await;
+        let refused = gate(access, true)
+            .admit(&arriving("new"), "new@corp.example")
+            .await
+            .unwrap_err();
+        assert!(matches!(refused, AuthError::Server(_)), "{refused:?}");
+        assert!(!refused.to_string().contains("suspended"), "{refused}");
+    }
+
+    /// Nobody else is kept waiting by whoever holds the writer. Somebody whose
+    /// account waits for them has to come back, at any login: let in without it
+    /// they would get a new one.
+    #[tokio::test]
+    async fn only_people_with_an_account_waiting_need_the_writer() {
+        let (directory, store, _) = fixture().await;
+        approve_owner(&store).await;
+        drop(store);
+        for needs_store in [true, false] {
+            let access = AccessRuntime::initialize(directory.path().join("access.db")).await;
+            let gate = gate(access, needs_store);
+            let writer = gate.access.acquire_bootstrap_writer().await.unwrap();
+            gate.admit(&arriving("stranger"), "stranger@corp.example")
+                .await
+                .unwrap();
+            let refused = gate
+                .admit(&arriving("owner-new"), "owner@corp.example")
+                .await
+                .unwrap_err();
+            assert!(matches!(refused, AuthError::Server(_)), "{refused:?}");
+            drop(writer);
+        }
+        let access = AccessRuntime::initialize(directory.path().join("access.db")).await;
+        gate(access, true)
+            .admit(&arriving("owner-new"), "owner@corp.example")
+            .await
+            .unwrap();
     }
 
     /// The very first owner signs in before there is a store.

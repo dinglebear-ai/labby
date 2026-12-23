@@ -255,7 +255,8 @@ offline only and is not an HTTP or MCP action. Two steps are audited:
 
 - `access.identity_move.prepare` is the operator's approval: this Principal's
   link, for the fingerprint of one new issuer plus one normalized address, for
-  30 days. It holds until a later run names or skips that Principal. A skipped
+  30 days. It holds until a later run skips that Principal or names it with
+  another address. A skipped
   Principal gets a deny row, which withdraws its earlier approval. A run that
   gives a Principal to another address, or skips it, also removes the link that
   the earlier approval created, or gives a link that was taken over back to its
@@ -269,25 +270,35 @@ offline only and is not an HTTP or MCP action. Two steps are audited:
 An identity without an account is refused when its approval is used or expired.
 An identity that already has another account keeps it, and a warning is logged,
 with one exception: an account that automatic admission made for it
-(`team-member-…`), still active, with that one link, that nothing else in the
-access store names, gives its link up and is disabled. A new link copies the
-status of the old one, so a disabled link stays disabled.
+(`team-member-…`) gives its link up and is disabled, if the operator skipped it
+or if its person loses nothing by that: it is active, has that one link, only the
+memberships that admission gave it, and nothing else in the access store names
+it. A new link copies the status of the old one, so a disabled link stays
+disabled.
 
 With an [OpenID Connect login](../runtime/OAUTH.md#openid-connect-login) the
 access store has the last word at sign-in and at every renewal: a disabled link
 or Principal, somebody whose every Team membership is suspended or ended (Project
 memberships, for somebody never in a Team), an identity whose subject belongs to
 a link of another issuer, and a store that cannot be read are all refused. An
-active platform administrator needs no membership. The other providers let the
+active platform administrator needs no membership. Somebody without a link is
+also refused when their address belongs to a refused Principal
+(`access.sign_in.address` rows hold its fingerprint) that the operator did not
+skip, and as long as a refused Principal of an earlier login has no link here and
+was in no confirmed run (an approval, a deny or an `access.identity_move.list`
+row, which says that its address was unknown). The last of these does not end a
+grant at renewal; it only delays it. The
+other providers let the
 sign-in through when the store cannot be read, and leave suspension to the checks
 on each request.
 
-Removing an allowed address also revokes the allowlist grants of the Principal approved
-for it, whether or not that person has signed in at the new login yet.
+Removing an allowed address also revokes the allowlist grants of the Principal
+whose approval for that address waits to be used.
 
 Agent accounts and chats are filed under the first subject a Principal signed in
 with. The agent host looks that up, so they stay in place after any number of
-moves.
+moves. While the access store cannot be read, it answers people who signed in
+with `service_unavailable`, at every login, rather than show them somebody new.
 
 ## Owner recovery
 

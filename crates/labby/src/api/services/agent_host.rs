@@ -100,7 +100,13 @@ async fn agent_owner(
     subject: &str,
     identity: Option<VerifiedIdentity>,
 ) -> Result<OwnerId, ApiError> {
-    let Some(identity) = identity else {
+    let signs_in = |identity: &VerifiedIdentity| {
+        matches!(
+            identity.principal_link(),
+            labby_auth::PrincipalLink::External { .. }
+        )
+    };
+    let Some(identity) = identity.filter(signs_in) else {
         return Ok(OwnerId::new(subject));
     };
     match access.first_subject(identity).await {
@@ -333,6 +339,19 @@ mod tests {
         assert_eq!(refused.error.kind(), "service_unavailable");
     }
 
+    /// A bearer token has no login it could move from, so it needs no lookup.
+    #[tokio::test]
+    async fn only_people_who_sign_in_are_looked_up() {
+        let access = AccessRuntime::blocked_for_test(crate::access::AccessBlockedReason::Locked);
+        let machine = VerifiedIdentity::local_credential(
+            labby_auth::Authenticator::StaticBearer,
+            "static-bearer",
+        )
+        .unwrap();
+        let owner = agent_owner(&access, "static-bearer", Some(machine)).await;
+        assert_eq!(owner.unwrap(), OwnerId::new("static-bearer"));
+    }
+
     /// Claude and Codex accounts and chats follow a person to another login.
     #[tokio::test]
     async fn a_moved_person_keeps_their_agent_accounts_and_chats() {
@@ -355,7 +374,6 @@ mod tests {
                     named: Vec::new(),
                     skipped: Vec::new(),
                     arrived: Vec::new(),
-                    complete: true,
                 },
                 true,
             )

@@ -214,7 +214,12 @@ async fn keys_of_other_kinds_do_not_get_in_the_way() {
     keys["keys"].as_array_mut().unwrap().extend([
         json!({"kty": "EC", "crv": "P-256", "kid": "ec", "use": "sig", "x": "eA", "y": "eQ"}),
         json!({"kty": "RSA", "kid": "encryption", "use": "enc", "n": "AQAB", "e": "AQAB"}),
+        json!({"kty": "RSA", "n": "AQAB", "e": "AQAB"}),
+        json!({"kty": "RSA", "kid": "weak", "use": "sig", "n": "AQAB", "e": "AQAB"}),
+        json!({"kty": "RSA", "kid": "wrap", "key_ops": ["wrapKey"], "n": "AQAB", "e": "AQAB"}),
     ]);
+    let twice = keys["keys"][0].clone();
+    keys["keys"].as_array_mut().unwrap().push(twice);
     login.server.reset().await;
     let (_, tokens) = mock_public_login(&crate::util::oauth_provider_nonce(STATE), json!({})).await;
     let token = reqwest::Client::new()
@@ -234,9 +239,33 @@ async fn keys_of_other_kinds_do_not_get_in_the_way() {
     login.browser().await.unwrap();
 }
 
+/// Anyone can start a sign-in, so why one failed at the login is for the log.
+#[tokio::test]
+async fn trouble_at_the_login_is_not_explained_to_the_public() {
+    use wiremock::matchers::path;
+    for broken in ["/token", "/jwks"] {
+        let (discovered, server) = mock_public_login("nonce", json!({})).await;
+        wiremock::Mock::given(path(broken))
+            .respond_with(wiremock::ResponseTemplate::new(500))
+            .with_priority(1)
+            .mount(&server)
+            .await;
+        let error = OidcProvider::discovered(discovered)
+            .exchange_code("code", "verifier", "nonce")
+            .await
+            .unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "the sign-in service cannot be used right now; try again later",
+            "{broken}"
+        );
+    }
+}
+
 struct Login {
     state: AuthState,
     server: MockServer,
+    gate: Arc<Gate>,
 }
 
 impl Login {
@@ -255,10 +284,7 @@ impl Login {
         });
         config.admin_emails = vec!["admin@corp.example".into()];
         config.allowed_email_domains = vec!["corp.example".into()];
-        Self {
-            state: with_config(&base, config, discovered).await,
-            server,
-        }
+        Self::with_config(&base, config, discovered, server).await
     }
 
     /// Finish an MCP client's sign-in; the query of its redirect.
@@ -389,21 +415,36 @@ impl Login {
             mock_public_login(&crate::util::oauth_provider_nonce(STATE), json!({})).await;
         let mut config = (*self.state.config).clone();
         change(&mut config);
+        Self::with_config(&self.state, config, discovered, server).await
+    }
+
+    async fn with_config(
+        base: &AuthState,
+        config: AuthConfig,
+        discovered: crate::authelia::AutheliaProvider,
+        server: MockServer,
+    ) -> Self {
+        let provider = InboundProviderRuntime::Oidc(Box::new(OidcProvider::discovered(discovered)));
+        let state = with_provider(base, config, "oidc", provider).await;
+        let gate = Arc::new(Gate::default());
+        assert!(state.set_sign_in_gate(gate.clone()));
         Self {
-            state: with_config(&self.state, config, discovered).await,
+            state,
             server,
+            gate,
         }
     }
 }
 
-async fn with_config(
+async fn with_provider(
     base: &AuthState,
     config: AuthConfig,
-    discovered: crate::authelia::AutheliaProvider,
+    kind: &str,
+    provider: InboundProviderRuntime,
 ) -> AuthState {
     let generation = base
         .store
-        .activate_inbound_provider("oidc", PUBLIC_LOGIN_ISSUER, "oidc-test", now_unix())
+        .activate_inbound_provider(kind, PUBLIC_LOGIN_ISSUER, "test", now_unix())
         .await
         .unwrap()
         .generation;
@@ -411,7 +452,7 @@ async fn with_config(
         config,
         base.store.clone(),
         (*base.signing_keys).clone(),
-        InboundProviderRuntime::Oidc(Box::new(OidcProvider::discovered(discovered))),
+        provider,
         generation,
     )
 }
@@ -510,7 +551,15 @@ async fn only_a_verified_company_address_gets_in() {
         let login = Login::answering(claims).await;
         let redirect = login.oauth("lab").await;
         assert!(!redirect.contains_key("code"), "{who} got a code");
-        assert!(redirect.contains_key("error"), "{who} got no error");
+        // A person who is refused need not try again. A token that cannot
+        // be read as one for this gateway is the login's mistake.
+        let mistakes = ["a text verified claim", "another client"];
+        let error = if mistakes.contains(&who) {
+            "server_error"
+        } else {
+            "access_denied"
+        };
+        assert_eq!(redirect["error"], error, "{who}");
         login.browser().await.expect_err(who);
         assert_eq!(
             login
@@ -696,10 +745,56 @@ impl Gate {
 
 impl Login {
     fn gated(&self) -> Arc<Gate> {
-        let gate = Arc::new(Gate::default());
-        assert!(self.state.set_sign_in_gate(gate.clone()));
-        gate
+        self.gate.clone()
     }
+}
+
+/// Suspended people are known only behind the gate, so a gateway that forgot to
+/// install it must not take that for "nobody is suspended".
+#[tokio::test]
+async fn without_a_gate_nobody_gets_in() {
+    let mut login = Login::answering(json!({})).await;
+    let provider = (*login.state.inbound_provider).clone();
+    let config = (*login.state.config).clone();
+    let code = login.oauth("lab").await["code"].clone();
+    let token = login.redeem(&code).await.refresh_token.unwrap();
+    login.state = with_provider(&login.state, config, "oidc", provider).await;
+    assert_eq!(login.oauth("lab").await["error"], "server_error");
+    login.browser().await.unwrap_err();
+    assert_ne!(login.refresh(&token).await.0, StatusCode::OK);
+}
+
+/// The other providers came first, and a gate must not turn their people away.
+#[tokio::test]
+async fn an_authelia_sign_in_reaches_the_gate_and_gets_in() {
+    let mut login = Login::answering(json!({})).await;
+    let (authelia, server) =
+        mock_public_login(&crate::util::oauth_provider_nonce(STATE), json!({})).await;
+    let mut config = (*login.state.config).clone();
+    config.inbound_provider = Some(InboundProviderKind::Authelia);
+    config.oidc = None;
+    config.authelia = Some(crate::config::AutheliaConfig {
+        issuer_url: Url::parse(PUBLIC_LOGIN_ISSUER).unwrap(),
+        client_id: "client-id".into(),
+        client_secret: "secret".into(),
+        trusted_private_origin: None,
+        ca_certificate_path: None,
+    });
+    let provider = InboundProviderRuntime::Authelia(Box::new(authelia));
+    login.state = with_provider(&login.state, config, "authelia", provider).await;
+    login.server = server;
+    assert!(login.state.set_sign_in_gate(login.gate.clone()));
+    assert!(login.oauth("lab").await.contains_key("code"));
+    login.browser().await.unwrap();
+    let asked = login.gate.asked.lock().unwrap();
+    assert_eq!(asked.len(), 2);
+    assert_eq!(
+        asked[0].0,
+        crate::PrincipalLink::External {
+            issuer: PUBLIC_LOGIN_ISSUER.into(),
+            subject: SUBJECT.into(),
+        }
+    );
 }
 
 #[tokio::test]

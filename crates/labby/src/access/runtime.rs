@@ -365,25 +365,50 @@ impl AccessRuntime {
         identity: labby_auth::VerifiedIdentity,
         email: String,
     ) -> Result<super::identity_move::MoveOutcome, AccessRuntimeError> {
+        use super::identity_move::{MoveOutcome, MoveRefusal};
         let store = match self.store().await {
             Ok(store) => store,
             // No accounts yet, so none to move to.
             Err(AccessRuntimeError::SetupRequired(_)) => {
-                return Ok(super::identity_move::MoveOutcome::NotExpected);
+                return Ok(MoveOutcome::NotExpected);
             }
             Err(error) => return Err(error),
         };
-        let _writer = self.acquire_writer(ALLOWLIST_ADMISSION_DEADLINE).await?;
-        store
-            .use_identity_move(identity, email)
+        let failed = |_| AccessRuntimeError::LifecycleUnavailable;
+        let waits = store
+            .identity_move_waits(identity.clone(), email.clone())
             .await
-            .map_err(|_| AccessRuntimeError::LifecycleUnavailable)
+            .map_err(failed)?;
+        if !waits {
+            // Only says what happened to the account that was approved.
+            return store
+                .use_identity_move(identity, email)
+                .await
+                .map_err(failed);
+        }
+        // Letting them in without it would give them another account.
+        let busy = MoveOutcome::Refused(MoveRefusal::Busy);
+        let _writer = match self.acquire_writer(ALLOWLIST_ADMISSION_DEADLINE).await {
+            Ok(writer) => writer,
+            Err(error) => {
+                tracing::warn!(%error, "an approved identity move has to wait for another change");
+                return Ok(busy);
+            }
+        };
+        match store.use_identity_move(identity, email).await {
+            Ok(outcome) => Ok(outcome),
+            Err(error) => {
+                tracing::error!(%error, "an approved identity move could not be stored");
+                Ok(busy)
+            }
+        }
     }
 
     /// Why this person must not sign in, whoever admitted them.
     pub(crate) async fn sign_in_refusal(
         &self,
         identity: labby_auth::VerifiedIdentity,
+        email: String,
     ) -> Result<Option<super::identity_move::MoveRefusal>, AccessRuntimeError> {
         let store = match self.store().await {
             Ok(store) => store,
@@ -391,7 +416,7 @@ impl AccessRuntime {
             Err(error) => return Err(error),
         };
         store
-            .sign_in_refusal(identity)
+            .sign_in_refusal(identity, email)
             .await
             .map_err(|_| AccessRuntimeError::LifecycleUnavailable)
     }
