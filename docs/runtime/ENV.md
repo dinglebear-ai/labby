@@ -1,7 +1,7 @@
 ---
 title: "Environment Variables"
 created: "2026-07-30"
-updated: "2026-09-29"
+updated: "2026-12-23"
 ---
 
 # Environment Variables

@@ -1,7 +1,7 @@
 ---
 title: "Architecture"
 created: "2026-07-30"
-updated: "2026-10-20"
+updated: "2026-12-23"
 ---
 
 # Architecture

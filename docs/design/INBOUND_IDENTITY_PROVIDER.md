@@ -1,7 +1,7 @@
 ---
 title: "Inbound Identity Provider Contract"
 created: "2026-09-05"
-updated: "2026-09-05"
+updated: "2026-12-23"
 ---
 
 # Inbound Identity Provider Contract
@@ -17,10 +17,9 @@ the issuer of Labby access tokens.
 
 Two later providers use the same boundaries and are documented where operators
 need them: [Linear](../runtime/OAUTH.md#linear) and the general
-[OpenID Connect login](../runtime/OAUTH.md#openid-connect-login). The latter is
-one operator-selected issuer used as a public client. It shares the Authelia
-profile below except for the client secret, the private-origin exception and
-discovery at startup, and it refuses everybody that no access policy names.
+[OpenID Connect login](../runtime/OAUTH.md#openid-connect-login), one
+operator-selected issuer used as a public client. That page says how it differs
+from the Authelia profile below. The rest of this document is version 1.
 
 ## Boundaries
 
@@ -28,7 +27,7 @@ discovery at startup, and it refuses everybody that no access policy names.
   `labby-auth/src/upstream/` and the public callback relay in
   `crates/labby/src/oauth/`.
 - Version 1 permits exactly one active inbound provider per Labby instance:
-  Google or Authelia. It has no provider picker or generic OIDC plugin system.
+  then Google or Authelia. It has no provider picker or OIDC plugin system.
 - Provider configuration is read and validated at startup. Hot reload is not
   supported.
 - Labby JWT `iss` remains Labby's configured public issuer. The external IdP's
@@ -36,7 +35,7 @@ discovery at startup, and it refuses everybody that no access policy names.
 
 ## Configuration And Compatibility
 
-The provider is a closed enum, `Google | Authelia`. Existing Google-only
+The provider is a closed enum, in version 1 `Google | Authelia`. Existing Google-only
 configuration continues to select Google with the same callback, scopes,
 hosted-domain behavior, provider credential broker, and consent-forcing rules.
 An explicit provider selection takes precedence over legacy inference. A

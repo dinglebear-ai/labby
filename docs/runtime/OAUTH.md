@@ -1,7 +1,7 @@
 ---
 title: "HTTP Auth Modes"
 created: "2026-07-30"
-updated: "2026-09-29"
+updated: "2026-12-23"
 ---
 
 # HTTP Auth Modes
@@ -144,8 +144,8 @@ authorize the Linear MCP upstream separately using the desired user scope.
 
 `LABBY_AUTH_PROVIDER=oidc` signs people in at any OpenID Connect issuer that
 accepts a public client: authorization code flow, S256 PKCE and a nonce, and no
-client secret. It is never inferred. Settings for it without that selection
-stop the gateway at startup.
+client secret. It is never inferred. Settings for it without any
+`LABBY_AUTH_PROVIDER` stop the gateway at startup.
 
 Set `LABBY_AUTH_MODE=oauth`, `LABBY_AUTH_PROVIDER=oidc`,
 `LABBY_OIDC_ISSUER_URL` and `LABBY_OIDC_CLIENT_ID`, alongside the normal admin
@@ -218,8 +218,9 @@ login. Moving to another login makes everybody a stranger, unless the operator
 approves the move:
 
 1. Stop every Labby process and back up `~/.labby`.
-2. Change the login settings. For Authelia or `oidc`, check them with
-   `labby doctor auth --live`. The access policy applies to the addresses people
+2. Change the login settings. For `oidc`, check them with
+   `labby doctor auth --live`. People cannot be moved to Authelia: its sign-ins
+   have no account in Labby, so the command refuses that. The access policy applies to the addresses people
    have at the new login, so check the administrators, the allowlist and the
    allowed domains too.
 3. Run `labby auth identity move`. It changes nothing yet. It lists who would
@@ -262,8 +263,8 @@ then. If the wrong person already got the account, the run takes it back
 (`taken_back`) and ends that person's sign-ins; everybody else stays signed in.
 Skipping a suspended account does not do that, because its sign-in is what keeps
 its person out; name whose account it is instead.
-An access token or a pairing credential they already hold works until it expires,
-at most one hour and one day by default. Naming somebody who already signed in at
+An access token they already hold works until it expires, one hour by default,
+and a [Tailcat](../guides/TAILCAT_BROWSER.md) enrollment for one day. Naming somebody who already signed in at
 the new login ends their sign-ins too, and they have the account from their next
 sign-in. If a person's account at the login was replaced, skip them first and
 then name them again.
@@ -279,6 +280,9 @@ What does not move, because it is kept under the old sign-in:
   notices, and open sessions of the Phoenix interface.
 - Agent accounts somebody added at the new login before their move was approved.
   They are hidden once the account is theirs.
+
+Another client ID at the same login moves nobody, but it needs the same command
+with `--confirm`, because it ends every sign-in too.
 
 This is about a different login. Pointing the Linear login at another workspace
 is not a move, and people there are new.
@@ -331,11 +335,14 @@ private CA additionally requires `LABBY_AUTHELIA_CA_CERT_PATH`. Neither option
 is a general SSRF or TLS bypass.
 
 Changing provider kind, issuer, client ID, or fixed callback creates a new
-provider generation. Restart every Labby process against the same configuration
-and database; stale processes fail closed at callback/token publication. Trust
+provider generation. The gateway refuses to start with it while anybody is
+still signed in; for any provider but Authelia,
+[Changing the login](#changing-the-login) ends the sign-ins. Restart every
+Labby process against the same configuration and database; stale processes fail closed at callback/token publication. Trust
 origin, CA path, and policy changes also require an all-process restart even
 when the identity generation is unchanged. To roll back, restore the previous
-complete provider configuration and restart all processes. Users authenticate
+complete provider configuration; going back to another login once people have
+signed in is a change of login as well. Users authenticate
 again after a provider-generation switch; identity state is never silently
 reused across generations.
 
@@ -475,7 +482,8 @@ When OAuth mode is configured, `labby serve` performs these steps at startup:
    quarantined and rotated on first startup after upgrade.
 4. Construct only the selected provider. Explicit Google uses its fixed Google
    callback; Authelia performs bounded discovery and uses the fixed
-   `/auth/oidc/callback`.
+   `/auth/oidc/callback`; `oidc` uses `/login` and is not contacted until the
+   first sign-in.
 
 Startup fails closed if any of those steps fail.
 
@@ -1780,8 +1788,10 @@ Provider cutover is a stop-the-world maintenance operation. Stop every Labby
 process that can write the shared auth database, run `labby doctor auth --live`
 with the target Authelia or `oidc` configuration, and take a SQLite backup
 before the first new binary starts. [Changing the login](#changing-the-login)
-has the steps that let people keep their accounts. Provider discovery completes before the v15 migration,
-but once v15 commits, older writers must remain stopped. Verify the durable state
+has the steps that let people keep their accounts at a login other than
+Authelia. Authelia discovery completes before the v15 migration; `oidc` is not
+checked at startup, so for it the live check is the only one. Once v15 commits,
+older writers must remain stopped. Verify the durable state
 after startup with:
 
 ```sql

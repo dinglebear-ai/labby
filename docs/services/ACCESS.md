@@ -163,9 +163,9 @@ read retries.
 Labby keys each Principal on the identity provider's issuer plus subject. A
 different Google account is a different Principal, even for the same person.
 It signs in as `unprovisioned` and must be onboarded with the steps above like
-any teammate, with its own Team memberships. Principals cannot be merged. The
-only identity-linking operation is the owner's
-[owner identity link](#owner-identity-link).
+any teammate, with its own Team memberships. Principals cannot be merged. Only an
+[owner identity link](#owner-identity-link) and an
+[identity move](#identity-move) add an identity to an existing Principal.
 
 ## Owner bootstrap
 
@@ -266,11 +266,12 @@ transaction.
 
 `labby auth identity move` lets people keep their Principals when the gateway
 [changes to another login](../runtime/OAUTH.md#changing-the-login). It runs
-offline only and is not an HTTP or MCP action. Two steps are audited:
+offline only, is not an HTTP or MCP action, and refuses Authelia as the new
+login, whose identities have no Principal. Four audit events belong to it:
 
 - `access.identity_move.prepare` is the operator's approval: this Principal's
   link, for the fingerprint of one new issuer plus one normalized address, for
-  30 days. It holds until a later run skips that Principal or names it with
+  30 days. What a run says about one issuer leaves approvals for others alone. It holds until a later run skips that Principal or names it with
   another address. A skipped
   Principal gets a deny row, which withdraws its earlier approval. A run that
   gives a Principal to another address, or skips one that is not refused at
@@ -282,6 +283,10 @@ offline only and is not an HTTP or MCP action. Two steps are audited:
   issuer and subject as a link of the approved Principal, in one transaction.
   From then on the subject identifies the person and the address no longer
   matters.
+- `access.identity_move.list` says that a confirmed run left this Principal
+  without an approval, because its address was unknown.
+- `access.sign_in.address` keeps the fingerprint of the address somebody signed
+  in with, so that a suspended person is known by it.
 
 An identity without an account is refused when its approval is used or expired.
 An identity that already has another account keeps it, and a warning is logged,
@@ -303,7 +308,7 @@ also refused when their address belongs to a refused Principal
 fingerprint) that the operator did not
 skip, and as long as a refused Principal of an earlier login has no link here and
 was in no confirmed run (an approval, a deny or an `access.identity_move.list`
-row, which says that its address was unknown). The last of these does not end a
+row). The last of these does not end a
 grant at renewal; it only delays it. The
 other providers let the
 sign-in through when the store cannot be read, and leave suspension to the checks

@@ -1,7 +1,7 @@
 ---
 title: "Reverse Proxy Deployment"
 created: "2026-07-30"
-updated: "2026-12-18"
+updated: "2026-12-23"
 ---
 
 # Reverse Proxy Deployment
