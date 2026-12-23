@@ -106,16 +106,14 @@ evaluation remain plain modules and data. Supervised processes are reserved for
 persistent state, concurrent work, or fault isolation. External polling is
 centralized and broadcasts tenant-scoped events; it does not run per LiveView.
 
-## Web and native clients
+## Web clients
 
 LiveView is the application architecture. JavaScript hooks or client islands
 remain appropriate for editors, terminals, large trees, graph visualization,
 streaming viewers, drag-and-drop authoring, and other browser-native widgets.
 
-Responsive browser delivery is the first mobile surface. Tauri 2 may provide a
-thin desktop/mobile shell around the same application. Remote content receives
-no native capability by default; every IPC command and origin is explicitly
-allowlisted and narrowly scoped.
+Responsive browser delivery is the mobile surface. There is no desktop or
+mobile app.
 
 ## Hard gates
 

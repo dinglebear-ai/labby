@@ -139,7 +139,7 @@ live tailnet, deployment, or production authentication configuration.
 `just module-reachability`, which runs `cargo test -p xtask module_reachability`.
 It checks module declarations/path attachments for files under `crates/*/src`,
 including directories lacking an owning module. It does not inspect separate
-Rust trees such as the Tauri workspace and is not a CLI subcommand.
+Rust trees such as `tools/verification` and is not a CLI subcommand.
 
 Focused crate checks are `cargo nextest run -p xtask` and
 `cargo clippy -p xtask --all-targets -- -D warnings`. CLI tests cover proxy help,

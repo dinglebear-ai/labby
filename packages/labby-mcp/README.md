@@ -155,10 +155,9 @@ platform asset, prepare a verified GitHub CLI, verify the archive's attestation 
 Labby repository, `release.yml`, exact tag, and hosted-runner policy, verify its checksum, and install `labby` onto the
 user PATH. The shell installer then runs `labby setup`, which
 asks whether this machine should run a server or connect to an existing one.
-Server setup configures authentication and a managed native service. Client setup saves the explicit gateway URL
-and configures browser sign-in or a bearer token. Desktop installation is optional
-and off by default; if the published desktop package is unavailable, setup reports
-that and still completes.
+Server setup configures authentication and a managed native service. Client
+setup saves the explicit gateway URL and configures browser sign-in or a bearer
+token.
 For Labby's supported ChatGPT web connection, configure the server in OAuth mode
 and expose it through a publicly reachable HTTPS `LABBY_PUBLIC_URL`; bearer-only
 mode is for local/CLI clients and is not the supported ChatGPT web path. The web

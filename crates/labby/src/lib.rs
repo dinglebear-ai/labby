@@ -36,7 +36,6 @@ pub mod cli;
 mod cli_mcp;
 pub(crate) mod composition;
 pub mod config;
-pub(crate) mod desktop_install;
 #[allow(unreachable_pub)]
 pub mod dispatch;
 #[allow(unreachable_pub)]

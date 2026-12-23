@@ -184,8 +184,7 @@ fn linux_build_preflight_installs_nothing_when_prerequisites_are_present() {
     // This replaces a test that pinned `libxdo-dev` being probed through
     // `dpkg-query` rather than pkg-config (libxdo ships no `xdo.pc`, so
     // `pkg-config --exists xdo` always fails and forced a reinstall every
-    // time). That probe is gone because the package is gone: desktop
-    // dependencies now belong to the one job that builds a GUI. The property
+    // time). That probe is gone because the package is gone. The property
     // worth keeping is the general one — present prerequisites mean no apt.
     let action =
         fs::read_to_string(repo_root().join(".github/actions/setup-rust-kache/action.yml"))
@@ -264,9 +263,7 @@ fn shared_rust_setup_does_not_require_desktop_packages() {
     // exist on every image behind the `ci-pool-rust` label. That pool mixes
     // runner images, and `libwebkit2gtk-4.1-dev` is absent on Ubuntu focal —
     // when a job landed there, apt exited 100 and the job died in setup before
-    // compiling anything. Desktop dependencies belong to the single job that
-    // builds a GUI, which installs them itself and legitimately requires
-    // webkit2gtk 4.1 for Tauri v2.
+    // compiling anything. No job builds a GUI, so none of these belong here.
     let action =
         fs::read_to_string(repo_root().join(".github/actions/setup-rust-kache/action.yml"))
             .expect("read setup-rust-kache action");
@@ -293,8 +290,7 @@ fn shared_rust_setup_does_not_require_desktop_packages() {
         assert!(
             !packages.contains(desktop),
             "shared Rust setup must stay portable across runner images, but its \
-             package list contains the desktop dependency `{desktop}`; install it \
-             in the job that needs a GUI instead"
+             package list contains the desktop dependency `{desktop}`"
         );
     }
 }
@@ -615,14 +611,6 @@ fn explicit_policy_files_route_to_the_right_checks() {
 }
 
 #[test]
-fn desktop_changes_route_to_dedicated_checks() {
-    let out = classify("pull_request", &["apps/tauri/src/index.js"]);
-    assert_eq!(out["desktop"], "true");
-    assert_eq!(out["rust_compile"], "false");
-    assert_eq!(out["web"], "false");
-}
-
-#[test]
 fn browser_extension_and_shared_protocol_changes_route_to_dedicated_checks() {
     for path in [
         "apps/chrome/manifest.json",
@@ -649,8 +637,6 @@ fn every_javascript_dependency_graph_change_routes_to_advisory_checks() {
         "apps/chrome/package-lock.json",
         "apps/web/package.json",
         "apps/web/pnpm-lock.yaml",
-        "apps/tauri/package.json",
-        "apps/tauri/pnpm-lock.yaml",
         ".config/agent-clis/package.json",
         ".config/agent-clis/package-lock.json",
         "packages/labby-mcp/package.json",
@@ -680,7 +666,7 @@ fn ci_workflow_and_action_changes_enable_everything() {
 #[test]
 fn secondary_workflow_changes_enable_only_their_own_categories() {
     // Non-ci.yml workflow files enable the workflow gate (actionlint,
-    // mcp-conformance) without re-running the full Rust/web/desktop suites.
+    // mcp-conformance) without re-running the full Rust/web suites.
     for path in [
         "tools/verification/conformance/expected-failures-dated.yaml",
         "tools/verification/conformance/expected-failures-extensions.yaml",
@@ -692,7 +678,6 @@ fn secondary_workflow_changes_enable_only_their_own_categories() {
         assert_eq!(out["rust_compile"], "false", "{path}");
         assert_eq!(out["rust_test"], "false", "{path}");
         assert_eq!(out["web"], "false", "{path}");
-        assert_eq!(out["desktop"], "false", "{path}");
         assert_eq!(out["release"], "false", "{path}");
     }
 }
@@ -1052,8 +1037,6 @@ fn ci_workflow_uses_changed_path_classifier_and_stable_gate() {
         "gateway-admin-browser",
         "codemode-runner-smoke",
         "mcp-regressions",
-        "desktop-web",
-        "desktop-rust",
     ] {
         assert!(
             workflow.contains(&format!("- {required}"))
@@ -1763,7 +1746,7 @@ fn ci_contract_runs_inside_a_gating_job() {
 const STALE_CLASSIFIER: &str = r#"import argparse
 from pathlib import Path
 
-keys = "all docs docs_check workflow rust_compile rust_test web desktop npm security release".split()
+keys = "all docs docs_check workflow rust_compile rust_test web npm security release".split()
 parser = argparse.ArgumentParser()
 parser.add_argument("--event", required=True)
 parser.add_argument("--output", type=Path, required=True)
@@ -1945,19 +1928,19 @@ fn classify_step_unions_the_branch_classifier_but_never_lets_it_narrow() {
                 r#"args.output.write_text("".join(f"{key}=false\n" for key in keys))"#,
                 r#"args.output.write_text("".join(f"{key}=false\n" for key in keys) + "unraid=false\nrust_test=true\n")"#,
             )
-            .replace("unraid/labby.plg", "apps/tauri/index.html"),
+            .replace("unraid/labby.plg", "packages/labby-mcp/index.js"),
     )
     .expect("write trusted classifier");
     // The branch knows a mapping the base commit does not, and also tries to
     // switch the workspace test suite off.
-    write_branch_classifier(root, "desktop=true\nrust_test=false\nweb=false\n");
+    write_branch_classifier(root, "npm=true\nrust_test=false\nweb=false\n");
 
     let run = run_classify_step(root, &classify_step_script(), &trusted);
     assert!(run.succeeded, "classify step failed:\n{}", run.log);
 
     let outputs = &run.outputs;
     assert!(
-        outputs.lines().any(|line| line == "desktop=true"),
+        outputs.lines().any(|line| line == "npm=true"),
         "a category the branch classifier routes to must run even when the base commit's mapping predates it, got:\n{outputs}"
     );
     assert!(
@@ -1969,7 +1952,7 @@ fn classify_step_unions_the_branch_classifier_but_never_lets_it_narrow() {
         "keys both classifiers call false must stay false, got:\n{outputs}"
     );
     assert!(
-        run.log.contains("routing broadened") && run.log.contains("desktop"),
+        run.log.contains("routing broadened") && run.log.contains("npm"),
         "broadening must be annotated on the run, got:\n{}",
         run.log
     );

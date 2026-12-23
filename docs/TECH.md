@@ -61,7 +61,6 @@ setup and WAL switch run under its `<db>.lock` file, because SQLite ignores
 | TTY detection | `is-terminal` |
 | progress | `indicatif` |
 | web app | Next.js 16, React 19, Tailwind CSS 4 |
-| desktop control plane | Tauri 2 shell hosting the canonical Gateway Admin web UI |
 
 Labby does **not** currently ship a Ratatui TUI. Historical plugin-manager TUI
 references are retired rather than treated as a supported surface.

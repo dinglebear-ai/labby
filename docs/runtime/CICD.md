@@ -106,7 +106,7 @@ Independent policy, repository-contract, protected-docs and unconditional
 verification workflows also run.
 That classifier maps the changed file list into stable routing categories:
 `all`, `docs`, `docs_check`, `workflow`, `rust_compile`, `rust_test`, `web`,
-`browser_extension`, `desktop`, `npm`, `security`,
+`browser_extension`, `npm`, `security`,
 `javascript_advisories`, `release`, `unraid`, and `verification`. Scheduled and manual runs enable every category so periodic/manual
 validation stays broad.
 
@@ -309,8 +309,6 @@ jobs when their changed-path category is enabled:
 | Lint | `rust_compile` | warm `labby` lib/bins first (which warms normal gateway dependencies), lint extracted workspace all-targets, then run `cargo clippy -p labby --all-features --all-targets --locked -- -D warnings` at unchanged Cargo concurrency |
 | Deny | `security` | `cargo deny check` on pushes, nightly, and dispatch; on pull requests `check bans licenses sources` plus `check advisories` compared against the base commit by `scripts/ci/cargo_deny_advisory_delta.py` |
 | JavaScript advisories | `javascript_advisories` | lockfile-aware `npm audit`/`pnpm audit` across every committed JavaScript dependency graph, with a checked, expiring exception policy; on pull requests a failing audit is rerun with `--baseline-root` against the base commit so only introduced advisories and audit errors block |
-| Labby desktop shell | `desktop` | frozen install and static loader build |
-| Labby desktop Tauri | `desktop` | required Linux tests and independent lockfile audit |
 | Live E2E | separate push-to-main, weekly, or manual workflow | hermetic browser/product shards and evidence uploads run beside required CI; pull requests do not run it, and a manual dispatch on a branch qualifies one before merge |
 | Rust coverage | separate nightly or manual workflow | LCOV run with project and critical auth/gateway/dispatch/config floors; its own workflow reports failures without delaying the main CI run that triggers Release Please |
 | CodeQL | separate advanced-setup workflow | `actions`, `go`, `javascript-typescript`, and `python` on every pull request and main push; `rust` on main pushes, weekly, and manual dispatch only. Default setup must stay disabled because GitHub rejects advanced-setup uploads while it is enabled |
@@ -612,9 +610,6 @@ the installed binary.
    required MCP publisher credential, asserts OIDC publication readiness, and
    resolves the published x86_64/macOS N-1 baselines and the ARM64 published
    or source-bootstrap baseline before starting frontend or native builds.
-   The advisory desktop bundle starts after preflight in parallel with the
-   CLI builds and upgrade qualification; promotion still waits for its result
-   so any successful desktop asset enters the release manifest.
 4. Each platform archive is built, smoke-tested, and attested in its build job.
    The N-1 matrix verifies that exact archive attestation before extraction,
    checks the archive sidecar, and records an archive-to-extracted-binary digest

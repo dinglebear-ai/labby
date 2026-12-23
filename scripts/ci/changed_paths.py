@@ -21,7 +21,6 @@ OUTPUT_KEYS = [
     "rust_test",
     "web",
     "browser_extension",
-    "desktop",
     "npm",
     "security",
     "javascript_advisories",
@@ -354,7 +353,6 @@ def classify(event: str, paths: list[str]) -> dict[str, bool]:
             "crates/labby/src/dispatch/browser/",
         ),
     )
-    desktop = any_match(paths, lambda p: starts(p, "apps/tauri/"))
     npm = any_match(paths, lambda p: starts(p, "packages/labby-mcp/") or p == "server.json")
     # The M3 model consumes only core/scenario from the isolated toolkit.
     # Their sources and inherited manifest/lints affect product compilation;
@@ -442,7 +440,6 @@ def classify(event: str, paths: list[str]) -> dict[str, bool]:
         "rust_test": rust_test,
         "web": web,
         "browser_extension": browser_extension,
-        "desktop": desktop,
         "npm": npm,
         "security": security,
         "javascript_advisories": javascript_advisories,

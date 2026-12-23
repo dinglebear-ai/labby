@@ -160,9 +160,6 @@ pub struct EnterpriseIssuerConfig {
 pub struct AuthConfig {
     pub mode: AuthMode,
     pub public_url: Option<Url>,
-    /// Explicit trusted Control Plane origin for desktop session handoff.
-    /// Defaults to the public issuer origin; never inferred from request headers.
-    pub desktop_origin: Option<Url>,
     pub sqlite_path: PathBuf,
     pub key_path: PathBuf,
     pub bootstrap_secret: Option<String>,
@@ -266,7 +263,6 @@ impl Default for AuthConfig {
         Self {
             mode: AuthMode::Bearer,
             public_url: None,
-            desktop_origin: None,
             sqlite_path: base_dir.join(DEFAULT_AUTH_DB_NAME),
             key_path: base_dir.join(DEFAULT_KEY_NAME),
             bootstrap_secret: None,
@@ -540,7 +536,6 @@ impl AuthConfig {
         }
         if matches!(self.mode, AuthMode::OAuth) {
             self.validate_oauth_public_url()?;
-            self.validate_desktop_origin()?;
             self.resolved_inbound_provider()?;
             if self.admin_emails.is_empty() {
                 return Err(AuthError::Config(format!(
@@ -567,30 +562,6 @@ impl AuthConfig {
         }
 
         Ok(())
-    }
-
-    /// Validate before constructing issuer metadata or opening runtime stores.
-    fn validate_desktop_origin(&self) -> Result<(), AuthError> {
-        if let Some(url) = &self.desktop_origin
-            && (url.host().is_none()
-                || (url.scheme() != "https" && !is_loopback_http_url(url))
-                || !url.username().is_empty()
-                || url.password().is_some()
-                || url.path() != "/"
-                || url.query().is_some()
-                || url.fragment().is_some())
-        {
-            return Err(AuthError::Config(format!(
-                "{}_AUTH_DESKTOP_ORIGIN must be an HTTPS origin without credentials, path, query or fragment (HTTP loopback is allowed)",
-                self.env_prefix
-            )));
-        }
-        Ok(())
-    }
-
-    #[cfg(feature = "http-axum")]
-    pub(crate) fn desktop_origin(&self) -> Option<&Url> {
-        self.desktop_origin.as_ref().or(self.public_url.as_ref())
     }
 
     pub(crate) fn validate_oauth_public_url(&self) -> Result<(), AuthError> {
@@ -1059,7 +1030,6 @@ impl AuthConfigBuilder {
         let config = AuthConfig {
             mode,
             public_url: read_url(&vars, &key_public_url)?,
-            desktop_origin: read_url(&vars, &env_key(&prefix, "AUTH_DESKTOP_ORIGIN"))?,
             sqlite_path: read_path(&vars, &key_db)
                 .unwrap_or_else(|| base_dir.join(DEFAULT_AUTH_DB_NAME)),
             key_path: read_path(&vars, &key_keypath)
@@ -1442,31 +1412,6 @@ mod tests {
     fn bearer_mode_preserves_existing_http_token_behavior() {
         let cfg = AuthModeConfig::from_sources(fake_env_with("LAB_AUTH_MODE", "bearer")).unwrap();
         assert!(matches!(cfg.mode, AuthMode::Bearer));
-    }
-
-    #[test]
-    fn desktop_origin_rejects_unsafe_or_non_origin_urls() {
-        let mut config = AuthConfig::default();
-        for value in [
-            "http://remote.example",
-            "https://user:pass@example.com",
-            "https://example.com/path",
-            "https://example.com/?x=1",
-            "https://example.com/#fragment",
-            "file:///tmp/test",
-        ] {
-            config.desktop_origin = Some(value.parse().unwrap());
-            assert!(config.validate_desktop_origin().is_err(), "{value}");
-        }
-        for value in [
-            "https://desktop.example",
-            "http://localhost:8765",
-            "http://127.0.0.1:8765",
-            "http://[::1]:8765",
-        ] {
-            config.desktop_origin = Some(value.parse().unwrap());
-            assert!(config.validate_desktop_origin().is_ok(), "{value}");
-        }
     }
 
     #[test]

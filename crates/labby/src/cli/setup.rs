@@ -51,7 +51,7 @@ pub struct SetupArgs {
     pub role: Option<SetupRoleArg>,
 
     /// Connect ChatGPT to local Microsandbox sandboxes through Google OAuth and Tailscale Funnel.
-    #[arg(long, conflicts_with_all = ["role", "deployment", "provision", "config_only", "desktop", "clients", "apply_plan", "bootstrap_static_owner"])]
+    #[arg(long, conflicts_with_all = ["role", "deployment", "provision", "config_only", "clients", "apply_plan", "bootstrap_static_owner"])]
     pub chatgpt: bool,
 
     /// Ask about deployment, listen address, port, and authentication instead of using local defaults.
@@ -59,7 +59,7 @@ pub struct SetupArgs {
     pub advanced: bool,
 
     /// Prepare server authentication in LABBY_HOME without installing or starting a service.
-    #[arg(long, requires = "role", conflicts_with_all = ["provision", "deployment", "desktop", "apply_plan", "bootstrap_static_owner"])]
+    #[arg(long, requires = "role", conflicts_with_all = ["provision", "deployment", "apply_plan", "bootstrap_static_owner"])]
     pub config_only: bool,
 
     /// Install a managed server explicitly as a native service.
@@ -94,12 +94,9 @@ pub struct SetupArgs {
     #[arg(long, value_enum, value_delimiter = ',')]
     pub clients: Vec<client_registration::ClientArg>,
 
-    /// Install the Labby desktop app when a published package is available for this platform.
-    #[arg(long, conflicts_with = "no_desktop")]
-    pub desktop: bool,
-
-    /// Do not install the Labby desktop app.
-    #[arg(long, conflicts_with = "desktop")]
+    /// Accepted and ignored. Installers and scripts written for releases that
+    /// offered a desktop app still pass it.
+    #[arg(long, hide = true)]
     pub no_desktop: bool,
 
     /// Internal setup-plan handoff used for privilege elevation.

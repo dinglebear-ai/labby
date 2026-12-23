@@ -107,12 +107,11 @@ class ProductDocsCrateReadmeTests(unittest.TestCase):
         verification = self.make_crate(
             "tools/verification/crates/example", "# Verification package\n"
         )
-        desktop = self.make_crate("apps/tauri/src-tauri", "# Desktop package\n")
         no_manifest = self.root / "crates/not-a-package/README.md"
         no_manifest.parent.mkdir()
         no_manifest.write_text("# Other notes\n", encoding="utf-8")
         inventory = MODULE.canonical_docs()
-        for path in (nested, verification, desktop, no_manifest):
+        for path in (nested, verification, no_manifest):
             with self.subTest(path=path.relative_to(self.root)):
                 self.assertNotIn(path, inventory)
 

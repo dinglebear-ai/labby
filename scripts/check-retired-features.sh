@@ -44,6 +44,10 @@ forbidden_paths=(
   packages/labby-tailcat-browser
   packages/labby-microsandbox
   tools/tailcat-bridge
+  apps/tauri
+  crates/labby/src/desktop_install.rs
+  crates/labby-auth/src/authorize/desktop_handoff.rs
+  .github/workflows/build-desktop.yml
 )
 
 for path in "${forbidden_paths[@]}"; do

@@ -430,11 +430,3 @@ runtime-current:
 # Compile check for the lean gateway-only slice (base services excluded).
 check-gateway-slice:
     RUSTFLAGS="" cargo check -p labby --no-default-features --features gateway --all-targets
-
-# Launch the Labby desktop Control Plane shell in dev mode.
-desktop-dev:
-    cd apps/tauri && pnpm tauri dev
-
-# Build the Labby desktop Control Plane shell release bundle.
-desktop-build:
-    cd apps/tauri && pnpm tauri build

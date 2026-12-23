@@ -126,7 +126,7 @@ pub(crate) const SECURITY_INVARIANTS: &[SecurityInvariant] = &[
 ];
 
 // Reviewed union: three multi-user service routes,
-// four desktop handoff routes, owner-link consume, the GET/POST Depot publish
+// owner-link consume, the GET/POST Depot publish
 // pair, native CLI metadata, and the handler-authenticated
 // POST /auth/bearer-session exchange, and the admin-only GET /v1/notifications
 // inbox route and POST /v1/notifications/agent publication, the caller-authenticated

@@ -33,7 +33,6 @@
 #   LABBY_SETUP_PUBLIC_URL public browser/OAuth URL
 #   LABBY_SETUP_AUTH      bearer|oauth|both
 #   LABBY_SETUP_OAUTH     none|google|authelia
-#   LABBY_SETUP_DESKTOP   1 install desktop, 0 skip it
 #   LABBY_SETUP_NO_BROWSER 1 avoid opening a browser
 
 set -eu
@@ -691,9 +690,8 @@ run_first_run_setup() {
         [ -z "$SETUP_AUTH" ] || set -- "$@" --auth "$SETUP_AUTH"
         [ -z "$SETUP_OAUTH" ] || set -- "$@" --oauth "$SETUP_OAUTH"
         case "$SETUP_DESKTOP" in
-            1|true|yes) set -- "$@" --desktop ;;
-            0|false|no|'') set -- "$@" --no-desktop ;;
-            *) fail "LABBY_SETUP_DESKTOP must be 1/0, true/false, or yes/no" ;;
+            ''|0|false|no) ;;
+            *) printf '%s\n' 'Ignoring LABBY_SETUP_DESKTOP: Labby no longer ships a desktop app.' >&2 ;;
         esac
         [ "$SETUP_NO_BROWSER" != "1" ] || set -- "$@" --no-browser
         "$setup_binary" "$@"
