@@ -135,21 +135,10 @@ fn atomic_action_tool_name(service: &RegisteredService, action: &ActionSpec) -> 
 }
 
 #[cfg(feature = "skills")]
-fn skill_action_schema(allowed_actions: Option<&[String]>) -> Arc<Map<String, Value>> {
+fn skill_action_schema() -> Arc<Map<String, Value>> {
     static MANAGEMENT: LazyLock<Arc<Map<String, Value>>> =
         LazyLock::new(|| action_enum_schema(&crate::dispatch::artifacts::ACTIONS));
-    let Some(allowed) = allowed_actions else {
-        return Arc::clone(&MANAGEMENT);
-    };
-    let actions = crate::dispatch::artifacts::ACTIONS
-        .iter()
-        .filter(|action| {
-            matches!(action.name, "help" | "schema")
-                || allowed.iter().any(|allowed| allowed == action.name)
-        })
-        .copied()
-        .collect::<Vec<_>>();
-    action_enum_schema(&actions)
+    Arc::clone(&MANAGEMENT)
 }
 
 #[cfg(feature = "skills")]
@@ -244,16 +233,15 @@ pub(crate) enum PermanentToolId {
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub(crate) enum SkillLibraryDescriptorMode<'a> {
+pub(crate) enum SkillLibraryDescriptorMode {
     #[default]
     Hidden,
     Management {
         app_visible: bool,
-        allowed_actions: Option<&'a [String]>,
     },
 }
 
-impl SkillLibraryDescriptorMode<'_> {
+impl SkillLibraryDescriptorMode {
     pub(super) fn exposes_service(self, service: &str) -> bool {
         service != "artifacts" || matches!(self, Self::Management { .. })
     }
@@ -521,7 +509,7 @@ impl PermanentToolRegistry {
         &self,
         service: &RegisteredService,
         admin_apps_visible: bool,
-        skill_library_mode: SkillLibraryDescriptorMode<'_>,
+        skill_library_mode: SkillLibraryDescriptorMode,
     ) -> Tool {
         #[cfg(feature = "skills")]
         if service.name == "artifacts" {
@@ -576,21 +564,12 @@ impl PermanentToolRegistry {
     pub(crate) fn skill_library_tool(
         &self,
         service: &RegisteredService,
-        mode: SkillLibraryDescriptorMode<'_>,
+        mode: SkillLibraryDescriptorMode,
     ) -> Tool {
         debug_assert_eq!(service.name, "artifacts");
-        let allowed_actions = match mode {
-            SkillLibraryDescriptorMode::Management {
-                allowed_actions, ..
-            } => allowed_actions,
-            SkillLibraryDescriptorMode::Hidden => None,
-        };
         let app_visible = matches!(
             mode,
-            SkillLibraryDescriptorMode::Management {
-                app_visible: true,
-                ..
-            }
+            SkillLibraryDescriptorMode::Management { app_visible: true }
         );
         let annotations = ToolAnnotations::new()
             .read_only(false)
@@ -600,18 +579,16 @@ impl PermanentToolRegistry {
         let tool = Tool::new(
             service.name,
             skill_library_tool_description(service.description, app_visible),
-            skill_action_schema(allowed_actions),
+            skill_action_schema(),
         )
         .with_annotations(annotations)
         .with_raw_output_schema(dispatch_envelope_output_schema());
         let tool = match mode {
-            SkillLibraryDescriptorMode::Management {
-                app_visible: true, ..
-            } => tool.with_meta(skill_library_tool_meta(service.name)),
+            SkillLibraryDescriptorMode::Management { app_visible: true } => {
+                tool.with_meta(skill_library_tool_meta(service.name))
+            }
             SkillLibraryDescriptorMode::Hidden
-            | SkillLibraryDescriptorMode::Management {
-                app_visible: false, ..
-            } => tool,
+            | SkillLibraryDescriptorMode::Management { app_visible: false } => tool,
         };
         native_tool_with_security(tool)
     }
@@ -1335,20 +1312,14 @@ mod tests {
         let artifacts = service("artifacts");
         let tool = permanent.skill_library_tool(
             &artifacts,
-            SkillLibraryDescriptorMode::Management {
-                app_visible: true,
-                allowed_actions: None,
-            },
+            SkillLibraryDescriptorMode::Management { app_visible: true },
         );
         assert_eq!(
             tool,
             permanent.builtin_service_tool(
                 &artifacts,
                 false,
-                SkillLibraryDescriptorMode::Management {
-                    app_visible: true,
-                    allowed_actions: None,
-                },
+                SkillLibraryDescriptorMode::Management { app_visible: true },
             ),
             "every service-advertisement path must reuse the canonical Skill Library builder"
         );
@@ -1393,10 +1364,7 @@ mod tests {
 
         let hidden_app = permanent.skill_library_tool(
             &artifacts,
-            SkillLibraryDescriptorMode::Management {
-                app_visible: false,
-                allowed_actions: None,
-            },
+            SkillLibraryDescriptorMode::Management { app_visible: false },
         );
         assert!(
             hidden_app

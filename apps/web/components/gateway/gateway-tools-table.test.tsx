@@ -12,9 +12,8 @@ test('gateway tools table renders dense operational rows and exposure state', ()
         {
           gatewayId: 'gw_1',
           gatewayName: 'Lab Core',
-          source: 'in_process',
-          sourceFacet: 'lab',
-          transport: 'in_process',
+          source: 'custom_gateway',
+          transport: 'http',
           toolName: 'unifi',
           description: 'UniFi Network Application local API',
           exposed: true,

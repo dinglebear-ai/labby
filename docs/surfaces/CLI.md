@@ -32,7 +32,7 @@ Help and completion work without a running gateway, a valid configuration file, 
 | --- | --- |
 | `context` | Save and select non-secret connection destinations in the existing host configuration. |
 | `gateway` | Selected Labby daemon: status, reload, sessions, URLs, and usage. |
-| `server` | Upstream MCP server configuration, testing, lifecycle, discovery/import, quarantine, and per-upstream authentication. |
+| `server` | Upstream MCP server configuration, testing, lifecycle, discovery/import, and per-upstream authentication. |
 | `route` | Protected MCP route configuration; `replace` is a full replacement operation. |
 | `loadout` | Reusable capability selections; `set` patches only supplied fields. |
 | `auth` | Operator login, offline bootstrap, owner linking, callback relays, and explicitly separate shared-provider revocation. |

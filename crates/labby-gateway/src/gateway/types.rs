@@ -602,12 +602,6 @@ pub struct ServiceConfigView {
 }
 
 #[derive(Debug, Clone, Default, Serialize, JsonSchema, Deserialize)]
-pub struct VirtualServerMcpPolicyView {
-    #[serde(default)]
-    pub allowed_actions: Vec<String>,
-}
-
-#[derive(Debug, Clone, Default, Serialize, JsonSchema, Deserialize)]
 pub struct ServiceActionView {
     pub name: String,
     pub description: String,

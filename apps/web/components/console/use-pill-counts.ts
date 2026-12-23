@@ -11,7 +11,6 @@ type Queues = {
   attention: number
   pairings?: ReadonlyArray<{ status: string }>
   pendingImports?: readonly unknown[]
-  quarantined?: readonly unknown[]
   jobs?: ReadonlyArray<{ status: string }>
   artifacts?: ReadonlyArray<Pick<DepotArtifact, 'license'>>
 }
@@ -22,7 +21,6 @@ export function pillCounts(queues: Queues): Partial<Record<string, number>> {
     Attention: queues.attention,
     ...(queues.pairings ? { Requests: queues.pairings.filter((pairing) => pairing.status === 'pending').length } : {}),
     ...(queues.pendingImports ? { Imports: queues.pendingImports.length } : {}),
-    ...(queues.quarantined ? { Virtual: queues.quarantined.length } : {}),
     ...(queues.jobs ? { Jobs: queues.jobs.filter((job) => job.status === 'failed').length } : {}),
     ...(queues.artifacts ? { Publishing: queues.artifacts.filter(artifactNeedsReview).length } : {}),
   }
@@ -38,14 +36,12 @@ export function usePillCounts(space: SpaceId | null, attention: number): Partial
   // The browser and depot clients load only when their space is showing, keeping them out of every page's first load.
   const pairings = useSWR(space === 'home' ? 'orbit-pill-requests' : null, () => import('@/lib/api/browser-client').then(({ browserApi }) => browserApi.pairings()), POLL)
   const pendingImports = useSWR(space === 'gateway' ? 'orbit-pill-imports' : null, () => gatewayAction<unknown[]>('gateway.import_pending.list', {}), POLL)
-  const quarantined = useSWR(space === 'gateway' ? 'orbit-pill-quarantine' : null, () => gatewayAction<unknown[]>('gateway.virtual_server.quarantine.list', {}), POLL)
   const jobs = useSWR(space === 'catalog' ? 'orbit-pill-jobs' : null, () => import('@/lib/api/depot-client').then(({ depotIngestJobs }) => depotIngestJobs(100)), POLL)
   const artifacts = useSWR(space === 'catalog' ? 'orbit-pill-publishing' : null, () => import('@/lib/api/depot-client').then(({ depotCall }) => depotCall<{ result: { artifacts: DepotArtifact[] } }>('depot.artifacts.list', { limit: 200 })), POLL)
   return pillCounts({
     attention,
     pairings: pairings.data,
     pendingImports: Array.isArray(pendingImports.data) ? pendingImports.data : undefined,
-    quarantined: Array.isArray(quarantined.data) ? quarantined.data : undefined,
     jobs: jobs.data,
     artifacts: artifacts.data?.result.artifacts,
   })

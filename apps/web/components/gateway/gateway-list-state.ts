@@ -3,7 +3,6 @@ import { describeGatewayOperationalState } from '@/lib/gateway-operational-state
 
 export type GatewayPrimaryLens = 'enabled' | 'configured' | 'healthy' | 'disconnected' | 'attention'
 export type GatewayStatusFacet = 'configured' | 'healthy' | 'disconnected' | 'enabled' | 'disabled'
-export type GatewaySourceFacet = 'lab' | 'custom'
 export type GatewayTransportFacet = 'stdio' | 'http'
 export type ToolsExposureFilter = 'all' | 'exposed' | 'hidden'
 
@@ -11,7 +10,6 @@ export interface GatewayFilterState {
   primaryLens: GatewayPrimaryLens
   search: string
   status: GatewayStatusFacet[]
-  source: GatewaySourceFacet[]
   transport: GatewayTransportFacet[]
 }
 
@@ -19,7 +17,6 @@ export interface ToolFilterState {
   search: string
   gatewayIds: string[]
   exposure: ToolsExposureFilter
-  source: GatewaySourceFacet[]
   transport: GatewayTransportFacet[]
 }
 
@@ -27,16 +24,11 @@ export interface ToolInventoryRow {
   gatewayId: string
   gatewayName: string
   source: string
-  sourceFacet: GatewaySourceFacet
   transport: Gateway['transport']
   toolName: string
   description: string
   exposed: boolean
   searchText?: string
-}
-
-export function gatewaySourceFacet(gateway: Pick<Gateway, 'source'>): GatewaySourceFacet {
-  return gateway.source === 'in_process' ? 'lab' : 'custom'
 }
 
 export function matchesOrFacet<T extends string>(selected: T[], actual: T): boolean {
@@ -71,14 +63,12 @@ function toolMatchesSearch(tool: DiscoveredTool, gateway: Gateway, search: strin
 export function aggregateToolsFromGateways(gateways: Gateway[]): ToolInventoryRow[] {
   return gateways.flatMap((gateway) => {
     const source = gateway.source ?? 'custom'
-    const sourceFacet = gatewaySourceFacet(gateway)
     return gateway.discovery.tools.map((tool) => {
       const description = tool.description ?? ''
       return {
         gatewayId: gateway.id,
         gatewayName: gateway.name,
         source,
-        sourceFacet,
         transport: gateway.transport,
         toolName: tool.name,
         description,
@@ -127,7 +117,6 @@ export function filterGateways(gateways: Gateway[], state: GatewayFilterState): 
     }
 
     if (!matchesGatewayStatusFacet(gateway, state.status)) return false
-    if (!matchesOrFacet(state.source, gatewaySourceFacet(gateway))) return false
     if (!matchesOrFacet(state.transport, gateway.transport)) return false
 
     return true
@@ -144,7 +133,6 @@ export function filterTools(rows: ToolInventoryRow[], state: ToolFilterState): T
     if (state.gatewayIds.length > 0 && !state.gatewayIds.includes(row.gatewayId)) return false
     if (state.exposure === 'exposed' && !row.exposed) return false
     if (state.exposure === 'hidden' && row.exposed) return false
-    if (!matchesOrFacet(state.source, row.sourceFacet)) return false
     if (!matchesOrFacet(state.transport, row.transport)) return false
 
     return true

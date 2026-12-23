@@ -41,8 +41,8 @@ test('buildExposurePolicyFromDraft maps all selected tools to expose_all', () =>
 
 test('buildExposurePolicyFromDraft maps no selected tools to a real empty allowlist', () => {
   // Not the EXPOSE_NONE_PATTERN sentinel any more: an empty `expose_tools`
-  // array now persists as expose-none, so the magic string is only an
-  // encoding detail of the virtual-server wire format. bead lab-sc8ba.
+  // array now persists as expose-none, so the magic string is only read back
+  // from legacy configs. bead lab-sc8ba.
   assert.deepEqual(
     buildExposurePolicyFromDraft(['alpha', 'beta'], []),
     { mode: 'allowlist', patterns: [] },

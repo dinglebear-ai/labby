@@ -16,7 +16,7 @@ function buildGateway(overrides: Partial<Gateway> = {}): Gateway {
     id: 'gw_default',
     name: 'Gateway Default',
     transport: 'stdio',
-    source: 'in_process',
+    source: 'custom_gateway',
     configured: true,
     enabled: true,
     config: {
@@ -50,7 +50,7 @@ const configuredHealthyGateway = buildGateway({
   id: 'gw_lab',
   name: 'Lab Gateway',
   transport: 'stdio',
-  source: 'in_process',
+  source: 'custom_gateway',
   discovery: {
     tools: [
       { name: 'gateway', description: 'Manage gateways', exposed: true, matched_by: null },
@@ -101,7 +101,6 @@ test('configured primary lens returns configured gateways before secondary filte
     primaryLens: 'configured',
     search: '',
     status: [],
-    source: [],
     transport: [],
   })
 
@@ -125,7 +124,6 @@ test('tools filters combine search with gateway and exposure filters', () => {
     search: 'uni',
     gatewayIds: ['gw_lab'],
     exposure: 'exposed',
-    source: [],
     transport: [],
   })
 
@@ -146,7 +144,6 @@ test('disconnected primary lens excludes disabled gateways', () => {
     primaryLens: 'disconnected',
     search: '',
     status: [],
-    source: [],
     transport: [],
   })
 
@@ -158,7 +155,6 @@ test('enabled primary lens (the default view) hides disabled gateways when no st
     primaryLens: 'enabled',
     search: '',
     status: [],
-    source: [],
     transport: [],
   })
 
@@ -171,7 +167,6 @@ test('the Disabled status facet surfaces disabled gateways even while the Enable
     primaryLens: 'enabled',
     search: '',
     status: ['disabled'],
-    source: [],
     transport: [],
   })
 
@@ -194,7 +189,7 @@ test('attention lens includes enabled unhealthy, warning, and stale-runtime serv
   assert.deepEqual(
     filterGateways(
       [healthy, unhealthy, warning, staleRuntime, warming, disabled],
-      { primaryLens: 'attention', search: '', status: [], source: [], transport: [] },
+      { primaryLens: 'attention', search: '', status: [], transport: [] },
     ).map((gateway) => gateway.id),
     ['unhealthy', 'warning', 'stale-runtime'],
   )

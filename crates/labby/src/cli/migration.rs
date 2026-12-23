@@ -40,7 +40,6 @@ pub const MOVED: &[(&str, &str)] = &[
     ("gateway add", "server add"),
     ("gateway remove", "server remove"),
     ("gateway pending", "server pending"),
-    ("gateway quarantine", "server quarantine"),
     ("gateway discover", "server discover"),
     ("gateway import", "server import"),
     ("setup host-service", "host service"),

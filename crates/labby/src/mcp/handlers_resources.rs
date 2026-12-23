@@ -998,7 +998,7 @@ impl LabMcpServer {
             && self.route_scope.exposes_skills()
             && code_mode_read_scope_allowed(auth)
             && self.route_scope.allows_service("artifacts")
-            && self.service_visible_on_mcp("skills").await
+            && self.service_visible_on_mcp("skills")
         {
             for resource in skill_library_app_resources() {
                 resources.accept(resource);
@@ -1040,9 +1040,7 @@ impl LabMcpServer {
         #[cfg(feature = "gateway")]
         if !resources.finished()
             && admin_app_resources_visible(auth)
-            && self
-                .gateway_status_app_available_on_mcp_with(mcp_apps_config)
-                .await
+            && self.gateway_status_app_available_on_mcp_with(mcp_apps_config)
         {
             for resource in gateway_status_app_resources() {
                 resources.accept(resource);
@@ -1057,7 +1055,7 @@ impl LabMcpServer {
             && mcp_apps_config.settings
             && admin_app_resources_visible(auth)
             && self.route_scope.allows_service("setup")
-            && self.service_visible_on_mcp("setup").await
+            && self.service_visible_on_mcp("setup")
         {
             for resource in settings_app().listed_resources() {
                 resources.accept(resource);
@@ -1071,7 +1069,7 @@ impl LabMcpServer {
             && server_logs_app_enabled
             && admin_app_resources_visible(auth)
             && self.route_scope.allows_service(SERVER_LOGS_TOOL_NAME)
-            && self.service_visible_on_mcp(SERVER_LOGS_TOOL_NAME).await
+            && self.service_visible_on_mcp(SERVER_LOGS_TOOL_NAME)
         {
             for resource in server_logs_app_resources() {
                 resources.accept(resource);
@@ -1084,9 +1082,7 @@ impl LabMcpServer {
         #[cfg(feature = "gateway")]
         if !resources.finished()
             && admin_app_resources_visible(auth)
-            && self
-                .add_server_app_available_on_mcp_with(mcp_apps_config)
-                .await
+            && self.add_server_app_available_on_mcp_with(mcp_apps_config)
         {
             for resource in add_server_app_resources() {
                 resources.accept(resource);
@@ -1099,7 +1095,7 @@ impl LabMcpServer {
         if !resources.finished() {
             for svc in self.registry.services() {
                 if self.route_scope.allows_service(svc.name)
-                    && self.service_visible_on_mcp(svc.name).await
+                    && self.service_visible_on_mcp(svc.name)
                 {
                     let uri = format!("lab://{}/actions", svc.name);
                     let name = format!("{}/actions", svc.name);
@@ -1425,7 +1421,7 @@ impl LabMcpServer {
         }
 
         let mut templates = CatalogSnapshotCollector::new(page_collector);
-        if self.file_stash_resources_visible(&context).await
+        if self.file_stash_resources_visible(&context)
             && crate::mcp::context::resolve_caller_authorization(
                 auth,
                 self.absent_auth_trust(),
@@ -1571,7 +1567,7 @@ impl LabMcpServer {
             "dispatch start"
         );
         if uri.starts_with("stash://") {
-            if !self.file_stash_resources_visible(&context).await {
+            if !self.file_stash_resources_visible(&context) {
                 return Err(unknown_resource_error(&uri, false));
             }
             return self.read_file_stash_resource(&uri, &context).await;
@@ -1966,7 +1962,7 @@ impl LabMcpServer {
                 return Err(route_scope_resource_error(&uri, service, &message));
             }
 
-            let json = Ok(self.service_actions_json(service).await?);
+            let json = Ok(self.service_actions_json(service)?);
             return self
                 .read_local_json_resource(json, &uri, &subject, start, &context)
                 .await
@@ -2024,7 +2020,7 @@ impl LabMcpServer {
 
         // Local branch: lab://catalog + lab://<svc>/actions.
         let json = if uri == "lab://catalog" {
-            self.catalog_json().await
+            self.catalog_json()
         } else {
             return Err(unknown_resource_error(uri.as_ref(), false));
         };
@@ -2152,7 +2148,7 @@ impl LabMcpServer {
     ) -> Result<ReadResourceResult, ErrorData> {
         if !self.route_scope.exposes_skills()
             || !self.route_scope.allows_service("artifacts")
-            || !self.service_visible_on_mcp("skills").await
+            || !self.service_visible_on_mcp("skills")
         {
             return Err(unknown_resource_error(uri, true));
         }
@@ -2305,8 +2301,7 @@ impl LabMcpServer {
                 )
                 .await);
         }
-        if !self.route_scope.allows_service("setup") || !self.service_visible_on_mcp("setup").await
-        {
+        if !self.route_scope.allows_service("setup") || !self.service_visible_on_mcp("setup") {
             let elapsed_ms = start.elapsed().as_millis();
             tracing::warn!(
                 surface = "mcp",
@@ -2483,7 +2478,7 @@ impl LabMcpServer {
                 .await);
         }
         if !self.route_scope.allows_service(SERVER_LOGS_TOOL_NAME)
-            || !self.service_visible_on_mcp(SERVER_LOGS_TOOL_NAME).await
+            || !self.service_visible_on_mcp(SERVER_LOGS_TOOL_NAME)
         {
             return Err(unknown_resource_error(uri, true));
         }

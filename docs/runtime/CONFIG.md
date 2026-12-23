@@ -123,7 +123,7 @@ resolved credentials changed.
 | `upstream_request_timeout_ms`, `upstream_relay_timeout_ms` | `[public_urls]`, `[proxy]`, `[workspace]` |
 | `[code_mode]`, `[mcp_apps]` | `[log]` other than `filter`, `[local_logs]` |
 | `[gateway]`, including `upstream_max_response_bytes`, `upstream_stderr_level` and `upstream_discovery_concurrency` | `[services]` other than `built_in_upstream_apis_enabled` |
-| `[[virtual_servers]]`, loadouts and protected routes not bound to a gateway subset | `[[openapi.specs]]`, `[depot]`, `[artifacts]`, `gateway_import_mode` |
+| Loadouts and protected routes not bound to a gateway subset | `[[openapi.specs]]`, `[depot]`, `[artifacts]`, `gateway_import_mode` |
 | `[log].filter`, unless `LABBY_LOG` or `--log` set the filter | Gateway-subset protected routes and the loadouts they mount |
 | `[services].built_in_upstream_apis_enabled` | Credentials overridden by the external process environment |
 
@@ -172,7 +172,6 @@ environment is an external override and stays authoritative until restart.
 - `[services]`: supported per-service preference overrides.
 - `[[upstream]]`: proxied MCP upstreams.
 - `[[protected_mcp_routes]]`: route-scoped OAuth resource servers.
-- `[[virtual_servers]]`: virtual servers backed by registered Labby services.
 - `[public_urls]`: canonical external URLs.
 - `[[artifacts.sources]]`: server-owned exact Artifact acquisition
   connections used by durable Skill Library imports.
@@ -189,8 +188,14 @@ environment is an external override and stays authoritative until restart.
   the host starts, on the first agent-host connection, so a change needs a
   restart.
 
-Top-level gateway timeouts, import mode, tombstones, pending imports, and
-quarantined virtual servers are serialized alongside those sections.
+Top-level gateway timeouts, import mode, tombstones, and pending imports are
+serialized alongside those sections.
+
+Labby no longer has virtual servers. Leftover `[[virtual_servers]]` and
+`[[quarantined_virtual_servers]]` entries are ignored and stay in the file. The
+one exception is a `[[virtual_servers]]` entry that hid a built-in service, or
+some of its surfaces or actions: Labby refuses to load the file until you delete
+the entry, because ignoring it would expose what it hid.
 
 ## Git skill sources
 

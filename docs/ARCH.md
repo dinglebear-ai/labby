@@ -82,7 +82,7 @@ and TypeScript descriptor generation. Hosts inject tools through `CodeModeHost`.
 ### `crates/labby-gateway`
 
 `labby-gateway` is the reusable gateway runtime. It owns upstream MCP proxy
-pools, discovery/import orchestration, virtual servers, protected routes,
+pools, discovery/import orchestration, protected routes,
 gateway OAuth lifecycle, manager state, the Code Mode host adapter, its own
 `action`/`params` dispatch helpers, and the stdio spawn-guard/SSRF security
 checks. Its public direct-stdio connector gives the product proxy the same

@@ -652,9 +652,6 @@ fn dedicated_contract(key: &str) -> Option<(&'static str, &'static str)> {
         key if key.starts_with("gateway:gateway.service_config.") => {
             Some(("requires_configured_external_builtin_api", "invalid_param"))
         }
-        key if key.starts_with("gateway:gateway.virtual_server.") => {
-            Some(("requires_migration_created_virtual_server", "not_found"))
-        }
         "setup:settings.config.update" | "setup:settings.env.update" => {
             Some(("typed_compare_and_swap_contract_probed", "invalid_param"))
         }

@@ -1,6 +1,5 @@
 //! Read-only inspection surface: `list`, `get`, `status`, `test`, discovered
-//! tool/resource/prompt views, surface gating checks, and client config export.
-
+//! tool/resource/prompt views, and client config export.
 use crate::gateway::SHARED_GATEWAY_OAUTH_SUBJECT;
 use crate::gateway::params::GatewayEnrichmentScope;
 use crate::gateway::projection::*;
@@ -9,15 +8,11 @@ use crate::gateway::types::{
     McpClientTransportType,
 };
 use crate::gateway::view_models::ServerView;
-use crate::upstream::pool::in_process_upstream_name;
 use futures::FutureExt;
 use labby_runtime::error::ToolError;
 use labby_runtime::gateway_config::UpstreamConfig;
 
 use super::GatewayManager;
-use super::virtual_servers::find_virtual_server;
-
-const WARNING_UNKNOWN_SERVICE: &str = "unknown_service";
 
 async fn await_fleet_refresh(
     task: &mut tokio::task::JoinHandle<Result<(), &'static str>>,
@@ -41,43 +36,6 @@ async fn await_fleet_refresh(
             );
             Ok(())
         }
-    }
-}
-
-fn find_virtual_server_for_service<'a>(
-    virtual_servers: &'a [labby_runtime::gateway_config::VirtualServerConfig],
-    service: &str,
-) -> Option<&'a labby_runtime::gateway_config::VirtualServerConfig> {
-    virtual_servers
-        .iter()
-        .find(|server| server.service == service || server.id == service)
-}
-
-/// Effective MCP exposure for a registered built-in service. Absence remains
-/// distinct from an explicitly hidden virtual server; non-empty allowlists
-/// retain the implicit `help` and `schema` compatibility actions.
-pub(super) enum McpServicePolicy<'a> {
-    Absent,
-    Hidden,
-    Unrestricted,
-    Allowlisted(&'a [String]),
-}
-
-pub(super) fn mcp_service_policy_for_config<'a>(
-    virtual_servers: &'a [labby_runtime::gateway_config::VirtualServerConfig],
-    service: &str,
-) -> McpServicePolicy<'a> {
-    let Some(server) = find_virtual_server_for_service(virtual_servers, service) else {
-        return McpServicePolicy::Absent;
-    };
-    if !server.enabled || !server.surfaces.mcp {
-        return McpServicePolicy::Hidden;
-    }
-    match server.mcp_policy.as_ref() {
-        Some(policy) if !policy.allowed_actions.is_empty() => {
-            McpServicePolicy::Allowlisted(&policy.allowed_actions)
-        }
-        _ => McpServicePolicy::Unrestricted,
     }
 }
 
@@ -224,37 +182,14 @@ impl GatewayManager {
         // Inspection must remain side-effect free. Project whatever the runtime
         // has already observed; callers that need fresh discovery use the
         // explicit status refresh or per-upstream test/reload actions.
-        let mut views = Vec::with_capacity(cfg.upstream.len() + cfg.virtual_servers.len());
+        let mut views = Vec::with_capacity(cfg.upstream.len());
         for upstream in &cfg.upstream {
             views.push(
                 scoped_server_view(pool.as_deref(), upstream, scope.oauth_subject.as_deref()).await,
             );
         }
-        for virtual_server in &cfg.virtual_servers {
-            let peer_name = in_process_upstream_name(&virtual_server.service);
-            let summary = upstream_summary(pool.as_deref(), &peer_name).await;
-            let last_error = operator_visible_upstream_error(match pool.as_deref() {
-                Some(pool) => pool.upstream_last_error(&peer_name).await,
-                None => None,
-            });
-            views.push(server_view_from_virtual_server(
-                virtual_server,
-                summary,
-                last_error,
-                None,
-                self.builtin_service_registry().as_ref(),
-            ));
-        }
         if let Some(visible) = scope.route_visible_upstreams.as_ref() {
-            views.retain(|view| view.source == "custom_gateway" && visible.contains(&view.id));
-        }
-        let unknown_service_count = degraded_server_warning_count(&views, WARNING_UNKNOWN_SERVICE);
-        if unknown_service_count > 0 {
-            tracing::warn!(
-                action = "gateway.list",
-                unknown_service_count,
-                "gateway list returned degraded rows with unknown services"
-            );
+            views.retain(|view| visible.contains(&view.id));
         }
         Ok(views)
     }
@@ -281,24 +216,15 @@ impl GatewayManager {
     pub async fn get_server(&self, id: &str) -> Result<ServerView, ToolError> {
         let (cfg, pool) = self.published_config_and_pool().await;
 
-        if let Some(upstream) = cfg.upstream.iter().find(|upstream| upstream.name == id) {
-            return Ok(server_view_from_upstream(pool.as_deref(), upstream).await);
-        }
-
-        let virtual_server = find_virtual_server(&cfg, id)?;
-        let peer_name = in_process_upstream_name(&virtual_server.service);
-        let summary = upstream_summary(pool.as_deref(), &peer_name).await;
-        let last_error = operator_visible_upstream_error(match pool.as_deref() {
-            Some(pool) => pool.upstream_last_error(&peer_name).await,
-            None => None,
-        });
-        Ok(server_view_from_virtual_server(
-            virtual_server,
-            summary,
-            last_error,
-            None,
-            self.builtin_service_registry().as_ref(),
-        ))
+        let upstream = cfg
+            .upstream
+            .iter()
+            .find(|upstream| upstream.name == id)
+            .ok_or_else(|| ToolError::Sdk {
+                sdk_kind: "not_found".to_string(),
+                message: format!("server `{id}` not found"),
+            })?;
+        Ok(server_view_from_upstream(pool.as_deref(), upstream).await)
     }
 
     pub async fn get(&self, name: &str) -> Result<GatewayView, ToolError> {
@@ -343,57 +269,6 @@ impl GatewayManager {
             enrichment_suggestion: None,
             enrichment_suggestion_error: None,
         })
-    }
-
-    pub async fn surface_enabled_for_service(&self, service: &str, surface: &str) -> bool {
-        let registered = self.registered_service_meta(service).is_some();
-        if surface != "mcp" && !registered {
-            return true;
-        }
-        let cfg = self.config.read().await;
-        let Some(virtual_server) = find_virtual_server_for_service(&cfg.virtual_servers, service)
-        else {
-            return surface != "mcp" || !registered;
-        };
-
-        if !virtual_server.enabled {
-            return false;
-        }
-
-        match surface {
-            "cli" => virtual_server.surfaces.cli,
-            "api" => virtual_server.surfaces.api,
-            "mcp" => virtual_server.surfaces.mcp,
-            "webui" => virtual_server.surfaces.webui,
-            _ => false,
-        }
-    }
-
-    pub async fn allowed_mcp_actions_for_service(&self, service: &str) -> Option<Vec<String>> {
-        let cfg = self.config.read().await;
-        match mcp_service_policy_for_config(&cfg.virtual_servers, service) {
-            McpServicePolicy::Absent => None,
-            McpServicePolicy::Hidden => Some(Vec::new()),
-            McpServicePolicy::Unrestricted => None,
-            McpServicePolicy::Allowlisted(actions) => {
-                let mut allowed = vec!["help".to_string(), "schema".to_string()];
-                allowed.extend(actions.iter().cloned());
-                Some(allowed)
-            }
-        }
-    }
-
-    pub async fn mcp_action_allowed_for_service(&self, service: &str, action: &str) -> bool {
-        let cfg = self.config.read().await;
-        match mcp_service_policy_for_config(&cfg.virtual_servers, service) {
-            McpServicePolicy::Absent => true,
-            McpServicePolicy::Hidden => false,
-            McpServicePolicy::Unrestricted => true,
-            McpServicePolicy::Allowlisted(actions) => {
-                matches!(action, "help" | "schema")
-                    || actions.iter().any(|allowed| allowed == action)
-            }
-        }
     }
 
     pub async fn status(&self, name: Option<&str>) -> Result<Vec<GatewayRuntimeView>, ToolError> {

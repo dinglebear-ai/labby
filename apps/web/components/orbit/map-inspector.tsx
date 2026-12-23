@@ -32,7 +32,6 @@ import { useFleetMapData } from './use-fleet-map-data'
 
 /** How a server authenticates upstream, from its config. */
 export function serverAuthLabel(gateway: Pick<Gateway, 'transport' | 'config'>): { badge: string; field: string } {
-  if (gateway.transport === 'in_process') return { badge: 'Built-in', field: 'Built into Labby' }
   if (gateway.config.oauth_enabled) return { badge: 'OAuth', field: 'OAuth' }
   if (gateway.config.bearer_token_env) return { badge: 'Bearer', field: `Bearer token · ${gateway.config.bearer_token_env}` }
   if (gateway.transport === 'stdio') return { badge: 'Local', field: 'Local process' }
@@ -40,8 +39,7 @@ export function serverAuthLabel(gateway: Pick<Gateway, 'transport' | 'config'>):
 }
 
 /** Where the server came from: an imported client config or the console. */
-export function serverOriginLabel(gateway: Pick<Gateway, 'config' | 'source' | 'transport'>): string {
-  if (gateway.transport === 'in_process') return 'Built into Labby'
+export function serverOriginLabel(gateway: Pick<Gateway, 'config' | 'source'>): string {
   const imported = gateway.config.imported_from
   if (imported) return `Imported from ${imported.client}`
   return gateway.source && gateway.source !== 'config' ? gateway.source : 'Added in console'
@@ -140,16 +138,16 @@ export function ServerInspector({ id, onClose }: { id: string; onClose: () => vo
       const result = await testGateway(gateway.id)
       return result.success ? `${gateway.name} answered${typeof result.latency_ms === 'number' ? ` in ${formatLatency(result.latency_ms)}` : ''}` : result.message
     }) },
-    ...(gateway.transport === 'in_process' ? [] : [{ label: 'Restart process', icon: RotateCcw, action: 'gateway.mcp.restart', busy: busy === 'gateway.mcp.restart', run: () => void run('gateway.mcp.restart', async () => {
+    { label: 'Restart process', icon: RotateCcw, action: 'gateway.mcp.restart', busy: busy === 'gateway.mcp.restart', run: () => void run('gateway.mcp.restart', async () => {
       await reloadGateway(gateway.id)
       return `Restarted ${gateway.name}`
-    }) }]),
+    }) },
     { label: 'Enrich descriptions', icon: WandSparkles, action: 'gateway.enrich.preview', busy: busy === 'gateway.enrich.preview', run: () => void run('gateway.enrich.preview', async () => {
       const preview = await gatewayAction<{ proposals?: unknown[] }>('gateway.enrich.preview', { upstreams: [gateway.name] })
       const count = preview.proposals?.length ?? 0
       return count ? `${count} ${count === 1 ? 'description' : 'descriptions'} ready` : 'No descriptions to improve'
     }) },
-    ...(gateway.transport === 'in_process' ? [] : [{ label: 'Remove server', icon: Trash2, action: 'gateway.remove', danger: true, run: () => setRemoving(true) }]),
+    { label: 'Remove server', icon: Trash2, action: 'gateway.remove', danger: true, run: () => setRemoving(true) },
   ]
 
   return (
@@ -159,7 +157,7 @@ export function ServerInspector({ id, onClose }: { id: string; onClose: () => vo
         tone="protocol"
         title={gateway.name}
         mono
-        meta={`${gateway.transport === 'in_process' ? 'built-in' : gateway.transport} · ${status.exposed_tool_count} of ${status.discovered_tool_count} tools exposed`}
+        meta={`${gateway.transport} · ${status.exposed_tool_count} of ${status.discovered_tool_count} tools exposed`}
         badges={[{ tone, label: operational.label === 'Healthy' ? 'Connected' : operational.label }, { tone: 'neutral', label: auth.badge }]}
         big={u && u.calls ? formatLatency(u.p95Ms) : '—'}
         bigTone={operational.kind === 'healthy' ? 'accent' : 'warn'}
@@ -175,7 +173,7 @@ export function ServerInspector({ id, onClose }: { id: string; onClose: () => vo
         ]}
         list={{ title: 'Most-called tools', rows: (u?.top ?? []).map((tool) => ({ a: tool.tool, b: tool.calls.toLocaleString() })), empty: 'No calls in 24 h.' }}
         actions={actions}
-        secondary={gateway.transport === 'in_process' ? undefined : { label: 'Edit', run: () => setEditing(true) }}
+        secondary={{ label: 'Edit', run: () => setEditing(true) }}
         primary={{ label: 'Open server', href: `/gateway?id=${encodeURIComponent(gateway.id)}` }}
         onClose={onClose}
       />

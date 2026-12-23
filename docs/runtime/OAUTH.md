@@ -1450,7 +1450,7 @@ upstream they create does not exist yet, so there is nothing to check a name
 against — and they may create an upstream the route does not expose. Alongside
 them the gateway-global mutation surface — `gateway.reload`,
 `gateway.protected_route.*`,
-`gateway.loadout.*`, `gateway.virtual_server.*`, `gateway.service_config.set`,
+`gateway.loadout.*`, `gateway.service_config.set`,
 `gateway.code_mode.set`, `gateway.discover`, and `gateway.import` with
 `all: true` — is not bounded by the route's upstream allowlist. That exemption
 does not grant mutation authority: the token's transport scope is a ceiling,

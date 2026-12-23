@@ -171,51 +171,6 @@ test('gateway table presents a readable label while preserving the configured id
 })
 
 
-test('gateway table exposes stale service removal for unknown in-process services', () => {
-  const staleService: Gateway = {
-    ...gateway,
-    id: 'stale-registry',
-    name: 'missing-service',
-    transport: 'in_process',
-    source: 'in_process',
-    status: {
-      ...gateway.status,
-      healthy: false,
-      connected: false,
-      discovered_tool_count: 0,
-      exposed_tool_count: 0,
-      discovered_resource_count: 0,
-      exposed_resource_count: 0,
-      discovered_prompt_count: 0,
-      exposed_prompt_count: 0,
-    },
-    warnings: [
-      {
-        code: 'unknown_service',
-        message: 'service `missing-service` is not registered in this lab binary',
-        timestamp: '2026-04-25T12:00:00Z',
-      },
-    ],
-  }
-
-  const markup = renderToStaticMarkup(
-    React.createElement(GatewayTable, {
-      gateways: [staleService],
-      density: 'comfortable',
-      onEdit: () => {},
-      onTest: () => {},
-      onReload: () => {},
-      onCleanup: () => {},
-      onClearCleanupHistory: () => {},
-      onToggleEnabled: () => {},
-      onDelete: () => {},
-    }),
-  )
-
-  assert.match(markup, /Remove stale service/)
-  assert.doesNotMatch(markup, /Remove gateway/)
-})
-
 test('catalog warming stays connected and renders as discovering rather than needs attention', () => {
   const warming = {
     ...gateway,

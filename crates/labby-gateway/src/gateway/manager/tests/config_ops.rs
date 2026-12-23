@@ -4,7 +4,6 @@ use std::collections::BTreeSet;
 
 use crate::gateway::config::load_gateway_config;
 use crate::gateway::config_mutation::read_env_values;
-use labby_runtime::gateway_config::{VirtualServerConfig, VirtualServerSurfacesConfig};
 
 use super::*;
 
@@ -822,36 +821,16 @@ async fn batch_add_returns_successful_views_and_preserves_errors() {
     assert_eq!(outcome.errors[0].0, "bad name");
 }
 
-// Re-fixtured post-gateway-pivot: the virtual server is backed by the kept
-// `deploy` service rather than retired service env fixtures. Asserts a concurrent root
-// config mutation and a virtual-server surface mutation both persist.
+// A concurrent root config mutation and an upstream mutation both persist.
 #[tokio::test]
-async fn concurrent_root_and_virtual_server_mutations_both_persist() {
+async fn concurrent_root_and_upstream_mutations_both_persist() {
     let dir = tempfile::tempdir().expect("tempdir");
     let path = dir.path().join("config.toml");
-    let manager = GatewayManager::new(path.clone(), GatewayRuntimeHandle::default())
-        .with_builtin_service_registry(deploy_known_registry());
-    manager
-        .seed_config_unchecked_for_tests(GatewayConfig {
-            virtual_servers: vec![VirtualServerConfig {
-                id: "deploy".to_string(),
-                service: "deploy".to_string(),
-                enabled: true,
-                surfaces: VirtualServerSurfacesConfig {
-                    cli: false,
-                    api: false,
-                    mcp: false,
-                    webui: false,
-                },
-                mcp_policy: None,
-            }],
-            ..GatewayConfig::default()
-        })
-        .await;
+    let manager = GatewayManager::new(path.clone(), GatewayRuntimeHandle::default());
 
     let root = manager.clone();
-    let virtual_server = manager.clone();
-    let (root_result, virtual_result) = tokio::join!(
+    let upstream = manager.clone();
+    let (root_result, upstream_result) = tokio::join!(
         root.set_code_mode_config(
             CodeModeConfig {
                 enabled: true,
@@ -860,20 +839,15 @@ async fn concurrent_root_and_virtual_server_mutations_both_persist() {
             None,
             None,
         ),
-        virtual_server.set_virtual_server_surface("deploy", "mcp", true),
+        upstream.add(fixture_stdio_upstream("alpha"), None, None, None),
     );
 
     root_result.expect("set root code mode config");
-    virtual_result.expect("set virtual server surface");
+    upstream_result.expect("add upstream");
 
     let persisted = load_gateway_config(&path).expect("load persisted config");
     assert!(persisted.code_mode.enabled);
-    let gateway_alpha = persisted
-        .virtual_servers
-        .iter()
-        .find(|server| server.id == "deploy")
-        .expect("gateway_alpha virtual server persisted");
-    assert!(gateway_alpha.surfaces.mcp);
+    assert!(persisted.upstream.iter().any(|item| item.name == "alpha"));
 }
 
 #[tokio::test]

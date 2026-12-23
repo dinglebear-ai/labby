@@ -107,27 +107,6 @@ where
     let params = req.params;
     let request_id = meta.request_id;
 
-    #[cfg(feature = "gateway")]
-    {
-        if let Some(manager) = crate::dispatch::gateway::current_gateway_manager() {
-            if !manager.surface_enabled_for_service(service, surface).await {
-                tracing::warn!(
-                    surface = surface,
-                    service,
-                    action,
-                    request_id,
-                    kind = "not_found",
-                    "service rejected by gateway surface policy"
-                );
-                return Err(ApiError::new(ToolError::Sdk {
-                    sdk_kind: "not_found".to_string(),
-                    message: format!("service `{service}` is not enabled on the {surface} surface"),
-                })
-                .with_service_action(service, &action));
-            }
-        }
-    }
-
     // Gate: unknown actions are rejected here, not silently forwarded.
     // "help" and "schema" are built-in actions intercepted inside dispatch(); they bypass
     // the catalog gate since they don't appear in ACTIONS.

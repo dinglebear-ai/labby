@@ -236,7 +236,7 @@ impl LabMcpServer {
             .is_some_and(|name| matches!(name, "run-action" | "service-discover"));
         if local_prompt {
             let completion = complete_prompt_arg(
-                &self.visible_catalog().await,
+                &self.visible_catalog(),
                 prompt_name.as_deref().expect("known local prompt"),
                 &request.argument.name,
                 &request.argument.value,

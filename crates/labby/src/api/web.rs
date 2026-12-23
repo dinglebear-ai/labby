@@ -129,7 +129,6 @@ fn is_web_navigation(path: &str) -> bool {
         "/traces",
         "/uploads",
         "/usage",
-        "/virtual-servers",
     ];
 
     // Preserve the root route: stripping its only slash would turn it into an

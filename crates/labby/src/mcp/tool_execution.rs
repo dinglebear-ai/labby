@@ -366,7 +366,7 @@ mod tests {
     use labby_runtime::gateway_config::{
         GatewayConfig, GatewayLoadoutConfig, ProtectedGatewaySubsetTarget, ProtectedMcpRouteConfig,
         ProtectedMcpRouteTarget, UpstreamConfig, UpstreamOauthConfig, UpstreamOauthMode,
-        UpstreamOauthRegistration, VirtualServerConfig, VirtualServerSurfacesConfig,
+        UpstreamOauthRegistration,
     };
     use rmcp::model::{
         BooleanSchema, CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock,
@@ -690,16 +690,6 @@ mod tests {
                         ..ProtectedGatewaySubsetTarget::default()
                     },
                 )),
-            }],
-            virtual_servers: vec![VirtualServerConfig {
-                id: "gateway".into(),
-                service: "gateway".into(),
-                enabled: true,
-                surfaces: VirtualServerSurfacesConfig {
-                    mcp: true,
-                    ..VirtualServerSurfacesConfig::default()
-                },
-                mcp_policy: None,
             }],
             ..GatewayConfig::default()
         }

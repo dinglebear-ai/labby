@@ -14,7 +14,6 @@
 //! | `persist` | env-file path + bearer-token persistence |
 //! | `imports` | discovery import orchestration + tombstones |
 //! | `import_matchers` | pure import/tombstone matching helpers |
-//! | `virtual_servers` | virtual-server CRUD + quarantine restore |
 //! | `protected_routes` | protected MCP route CRUD + live resolver |
 //! | `oauth_resources` | upstream OAuth manager/cache reconciliation |
 //! | `views` | `list`/`get`/`status`/`test` and discovery inspection views |
@@ -113,7 +112,6 @@ mod snippet_receipts;
 mod tests;
 mod usage;
 mod views;
-mod virtual_servers;
 
 // `BatchAddOutcome`, `GatewayCatalogSnapshot`, and `diff_catalogs` keep the
 // monolith's public `manager::` paths; they currently have no callers outside
@@ -360,7 +358,6 @@ impl GatewayManager {
             action = "gateway.config.write",
             phase = "start",
             upstream_count = cfg.upstream.len(),
-            virtual_server_count = cfg.virtual_servers.len(),
             "gateway reconcile"
         );
         // Persistence (TOML render with foreign-key preservation + atomic write)

@@ -547,12 +547,8 @@ mod tests {
         router::{build_router_with_bearer, build_router_with_external_auth},
         state::AppState,
     };
-    use crate::config::{
-        LabConfig, UpstreamConfig, VirtualServerConfig, VirtualServerSurfacesConfig,
-    };
-    use crate::dispatch::gateway::config_store::{
-        load_gateway_config, test_gateway_manager, write_gateway_config,
-    };
+    use crate::config::{LabConfig, UpstreamConfig};
+    use crate::dispatch::gateway::config_store::{load_gateway_config, test_gateway_manager};
     use crate::dispatch::gateway::manager::{GatewayManager, GatewayRuntimeHandle};
     use crate::registry::build_default_registry;
 
@@ -1560,83 +1556,6 @@ mod tests {
             let payload: serde_json::Value = serde_json::from_slice(&body).expect("json");
             assert_eq!(payload["kind"], "forbidden", "{action}");
         }
-    }
-
-    #[tokio::test]
-    async fn gateway_list_returns_stale_virtual_server_warning() {
-        let manager = test_manager();
-        manager
-            .seed_config_unchecked_for_tests(
-                LabConfig {
-                    virtual_servers: vec![VirtualServerConfig {
-                        id: "stale-service".to_string(),
-                        service: "missing-service".to_string(),
-                        enabled: true,
-                        surfaces: VirtualServerSurfacesConfig {
-                            mcp: true,
-                            ..VirtualServerSurfacesConfig::default()
-                        },
-                        mcp_policy: None,
-                    }],
-                    ..LabConfig::default()
-                }
-                .to_gateway_config(),
-            )
-            .await;
-
-        let response =
-            post_gateway_as_admin(manager, json!({"action":"gateway.list","params":{}})).await;
-
-        assert_eq!(response.status(), StatusCode::OK);
-        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
-            .await
-            .expect("body");
-        let payload: serde_json::Value = serde_json::from_slice(&body).expect("json");
-        assert_eq!(payload[0]["id"], "stale-service");
-        assert_eq!(payload[0]["warnings"][0]["code"], "unknown_service");
-    }
-
-    #[tokio::test]
-    async fn gateway_reload_quarantines_stale_virtual_server_before_list() {
-        let (manager, path) = test_manager_with_path();
-        write_gateway_config(
-            &path,
-            &LabConfig {
-                virtual_servers: vec![VirtualServerConfig {
-                    id: "stale-service".to_string(),
-                    service: "missing-service".to_string(),
-                    enabled: true,
-                    surfaces: VirtualServerSurfacesConfig {
-                        mcp: true,
-                        ..VirtualServerSurfacesConfig::default()
-                    },
-                    mcp_policy: None,
-                }],
-                ..LabConfig::default()
-            },
-        )
-        .expect("write config");
-        let app = test_app_with_auth_context(manager.clone(), admin_auth_context()).await;
-
-        let reloaded = post_gateway(
-            app.clone(),
-            json!({"action":"gateway.reload","params":{"confirm":true}}),
-        )
-        .await;
-        assert_eq!(reloaded.status(), StatusCode::OK);
-
-        let listed = post_gateway(app, json!({"action":"gateway.list","params":{}})).await;
-        assert_eq!(listed.status(), StatusCode::OK);
-        let body = axum::body::to_bytes(listed.into_body(), usize::MAX)
-            .await
-            .expect("body");
-        let payload: serde_json::Value = serde_json::from_slice(&body).expect("json");
-        assert_eq!(payload.as_array().expect("array").len(), 0);
-
-        let migrated = load_gateway_config(&path).expect("load migrated config");
-        assert_eq!(migrated.virtual_servers, Vec::<VirtualServerConfig>::new());
-        assert_eq!(migrated.quarantined_virtual_servers.len(), 1);
-        assert_eq!(migrated.quarantined_virtual_servers[0].id, "stale-service");
     }
 
     #[tokio::test]

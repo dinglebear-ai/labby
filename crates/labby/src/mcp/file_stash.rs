@@ -51,7 +51,7 @@ impl LabMcpServer {
             == Some(crate::registry::DispatchCapability::CallerBound)
     }
 
-    pub(super) async fn file_stash_resources_visible(
+    pub(super) fn file_stash_resources_visible(
         &self,
         context: &RequestContext<RoleServer>,
     ) -> bool {
@@ -69,10 +69,7 @@ impl LabMcpServer {
         let _ = context;
         self.file_stash_caller_bound()
             && self.route_scope.exposes_resources()
-            && self.service_visible_on_mcp("stash").await
-            && self
-                .action_allowed_on_mcp("stash", "stash.resources.read")
-                .await
+            && self.service_visible_on_mcp("stash")
     }
 
     /// Transport authority ceiling for the caller. Absent auth is trusted as
@@ -269,9 +266,7 @@ impl LabMcpServer {
             None,
             false,
             async {
-                if !self.file_stash_resources_visible(context).await
-                    || !self.action_allowed_on_mcp("stash", "stash.list").await
-                {
+                if !self.file_stash_resources_visible(context) {
                     return Ok(Vec::new());
                 }
                 let principal = {
@@ -641,12 +636,7 @@ mod tests {
         #[cfg(feature = "gateway")]
         {
             let mut unavailable = context_for(4, identity.clone());
-            assert!(
-                running
-                    .service()
-                    .file_stash_resources_visible(&unavailable)
-                    .await
-            );
+            assert!(running.service().file_stash_resources_visible(&unavailable));
             unavailable
                 .extensions
                 .get_mut::<axum::http::request::Parts>()
