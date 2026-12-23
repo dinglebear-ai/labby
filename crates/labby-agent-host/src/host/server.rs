@@ -660,8 +660,10 @@ where
 }
 
 /// AHP `resolveSessionConfig`: what a new session can be configured with
-/// before it starts. Only the account can be set: the client's other values
-/// come back unchanged, but `createSession` reports them as not applied.
+/// before it starts. Only the account is known then; the agent's own modes,
+/// models and options arrive in the session's config once it is ready, and a
+/// starting value for them goes in `createSession`'s `config` as is, so the
+/// client's other values come back unchanged.
 async fn resolve_session_config<S, P, A, M>(
     inner: &Arc<Inner<S, P, A, M>>,
     conn: ConnId,

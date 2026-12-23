@@ -208,9 +208,9 @@ Extras that cannot be read back reach clients under `_meta.acp`
 `resolveSessionConfig` answers before a session starts. Only the account is
 known then: `schema.properties.account` lists the owner's accounts for the
 provider, and `values.account` is the client's pick when it is one of them,
-else the default. Only `account` can be set: any other value comes back in
-`values` unchanged, but `createSession` reports it as not applied (see the
-table above).
+else the default. The agent's own modes, models and options appear in the
+session's config once it is ready; starting values for them go in
+`createSession`'s `config` unchanged, so `resolveSessionConfig` echoes them.
 
 ## Labby's MCP endpoint for agents
 
