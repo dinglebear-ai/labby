@@ -19,8 +19,6 @@ pub(crate) const ARTIFACTS_UNAVAILABLE: &str = "artifacts_unavailable";
 pub(crate) const ACCESS_UNAVAILABLE: &str = "access_unavailable";
 /// File Stash was selected but its persistence runtime could not become usable.
 pub(crate) const FILE_STASH_UNAVAILABLE: &str = "file_stash_unavailable";
-/// Workspace filesystem browsing is configured but its root is invalid.
-pub(crate) const WORKSPACE_UNAVAILABLE: &str = "workspace_unavailable";
 /// Configured public OAuth callback relay state failed to load.
 pub(crate) const OAUTH_RELAY_UNAVAILABLE: &str = "oauth_relay_unavailable";
 /// Actor-key derivation failed, so privacy-preserving actor correlation is disabled.

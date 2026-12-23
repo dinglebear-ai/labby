@@ -128,12 +128,6 @@
 # Override with LABBY_WEB_UI_AUTH_DISABLED=true.
 # disable_auth = false                    # default: false
 
-# ── Workspace ────────────────────────────────────────────────────────────────
-
-[workspace]
-# Root directory for the supported filesystem browser.
-# No env var override; config-file only.
-# root = "~/.labby/workspace"              # default: ~/.labby/workspace
 
 # ── Gateway Spawn Guard ───────────────────────────────────────────────────────
 #

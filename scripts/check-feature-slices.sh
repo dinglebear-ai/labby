@@ -30,7 +30,6 @@ labby_product_features=(
   "codemode-microsandbox"
   "gateway-host"
   "integrated-gateway"
-  "fs"
   "skills"
   "all"
   "openapi-mcp"

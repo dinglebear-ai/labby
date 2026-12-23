@@ -11,7 +11,6 @@ This directory documents Labby's current first-party product services. The gener
 | `artifact_publish` | [ARTIFACT_PUBLISH.md](./ARTIFACT_PUBLISH.md) |
 | Depot provider discovery and configuration | [DEPOT_PROVIDERS.md](./DEPOT_PROVIDERS.md) |
 | `doctor` | [DOCTOR.md](./DOCTOR.md) |
-| `fs` | [FILESYSTEM.md](./FILESYSTEM.md) |
 | `gateway` | [GATEWAY.md](./GATEWAY.md) |
 | gateway upstream runtime | [UPSTREAM.md](./UPSTREAM.md) |
 | `lab_admin` | [LAB_ADMIN.md](./LAB_ADMIN.md) |

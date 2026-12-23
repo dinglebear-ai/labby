@@ -120,7 +120,7 @@ resolved credentials changed.
 | Applies on reload | Needs a restart |
 | --- | --- |
 | `[[upstream]]`, pending and tombstoned imports | `[mcp]`, `[api]`, `[web]`, `[auth]`, `[admin]`, `[oauth]` |
-| `upstream_request_timeout_ms`, `upstream_relay_timeout_ms` | `[public_urls]`, `[proxy]`, `[workspace]` |
+| `upstream_request_timeout_ms`, `upstream_relay_timeout_ms` | `[public_urls]`, `[proxy]` |
 | `[code_mode]`, `[mcp_apps]` | `[log]` other than `filter`, `[local_logs]` |
 | `[gateway]`, including `upstream_max_response_bytes`, `upstream_stderr_level` and `upstream_discovery_concurrency` | `[services]` other than `built_in_upstream_apis_enabled` |
 | Loadouts and protected routes not bound to a gateway subset | `[[openapi.specs]]`, `[depot]`, `[artifacts]`, `gateway_import_mode` |
@@ -151,8 +151,6 @@ environment is an external override and stays authoritative until restart.
   child-environment inheritance, and shutdown preference.
 - `[api]`: CORS preferences and the explicit trusted-forwarded-authority opt-in.
 - `[web]`: exported asset location and development-only auth bypass.
-- `[workspace]`: root for the optional filesystem browser. Default:
-  `~/.labby/workspace`.
 - `[gateway]`: upstream recovery, stdio spawn guard, and extra allowed commands.
 - `[code_mode]`: sandbox execution and result-envelope limits, plus
   `task_promotion` (default `true`) and `task_after_ms` (default `2000`) for

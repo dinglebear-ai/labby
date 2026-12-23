@@ -5,7 +5,5 @@
 //! specific to the MCP surface and cannot be represented by shared dispatch
 //! alone.
 
-#[cfg(feature = "fs")]
-pub mod fs;
 #[cfg(feature = "gateway")]
 pub mod snippets;

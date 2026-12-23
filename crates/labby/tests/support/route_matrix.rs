@@ -298,7 +298,6 @@ fn classify(route: &RouteDescriptor) -> RequestClass {
 
 fn feature_is_compiled(feature: &str) -> bool {
     (feature == "gateway" && cfg!(feature = "gateway"))
-        || (feature == "fs" && cfg!(feature = "fs"))
         || (feature == "skills" && cfg!(feature = "skills"))
         || (feature == "lab-admin" && cfg!(feature = "lab-admin"))
         || (feature == "api-docs" && cfg!(feature = "api-docs"))

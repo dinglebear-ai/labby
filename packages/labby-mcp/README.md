@@ -561,7 +561,7 @@ Configuration is split deliberately:
 | Data | Location | Examples |
 | --- | --- | --- |
 | Secrets and endpoint values | `$LABBY_HOME/.env` | `LABBY_MCP_HTTP_TOKEN`, `LABBY_GOOGLE_CLIENT_SECRET`, upstream bearer token env values |
-| Preferences | `$LABBY_HOME/config.toml` | transport, CORS, auth mode, workspace root, gateway spawn guard, and upstream behavior |
+| Preferences | `$LABBY_HOME/config.toml` | transport, CORS, auth mode, gateway spawn guard, and upstream behavior |
 
 `LABBY_HOME` selects the one authoritative configuration and durable-state
 root and must be absolute. It defaults to `~/.labby`; Labby does not implicitly

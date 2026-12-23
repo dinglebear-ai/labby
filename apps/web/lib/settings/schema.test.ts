@@ -94,14 +94,14 @@ test('settings schema helpers build dirty entries only for changed keys', () => 
 test('settings schema helpers emit unset for blank optional config fields', () => {
   const pathField: SettingsFieldSpec = {
     ...numberField,
-    key: 'workspace.root',
+    key: 'web.assets_dir',
     control: 'text',
     env_override: null,
     min: null,
     max: null,
   }
-  assert.deepEqual(buildDirtyEntries([pathField], new Set(['workspace.root']), { 'workspace.root': '' }, { 'workspace.root': '/srv/lab' }), [
-    { key: 'workspace.root', value: null, previous: '/srv/lab', unset: true },
+  assert.deepEqual(buildDirtyEntries([pathField], new Set(['web.assets_dir']), { 'web.assets_dir': '' }, { 'web.assets_dir': '/srv/lab' }), [
+    { key: 'web.assets_dir', value: null, previous: '/srv/lab', unset: true },
   ])
 })
 

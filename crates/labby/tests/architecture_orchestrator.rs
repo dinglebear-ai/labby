@@ -92,7 +92,6 @@ const KNOWN_SERVICES: &[&str] = &[
     "doctor",
     // Caller-bound `stash` actions are owned by the File Stash dispatcher.
     "file_stash",
-    "fs",
     "gateway",
     "lab_admin",
     "server_logs",

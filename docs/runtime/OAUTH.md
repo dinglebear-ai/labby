@@ -376,7 +376,7 @@ OAuth JWTs, or the static bearer.
 Consequences for operators:
 
 - `requires_admin` actions (for example `setup` drafts, `snippets`,
-  `server_logs`, `doctor`, `fs`, and `browser` admin actions) are available to
+  `server_logs`, `doctor`, and `browser` admin actions) are available to
   the configured admin's browser session and to Principals granted
   `platform.manage`, not to every allowlisted colleague.
 - To give a colleague administrative reach, either allow their email with the

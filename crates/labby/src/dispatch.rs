@@ -32,7 +32,6 @@ pub mod error;
 #[cfg(feature = "gateway")]
 pub(crate) mod execution_catalog;
 pub mod file_stash;
-pub mod fs;
 #[cfg(feature = "gateway")]
 pub mod gateway;
 pub mod helpers;

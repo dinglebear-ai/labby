@@ -448,8 +448,6 @@ fn is_public_relay_reserved_path(path: &str) -> bool {
     crate::oauth::public_relay::is_reserved_public_relay_path(path)
 }
 
-/// Build the `/v1` sub-router with all feature-gated service routes.
-#[cfg_attr(not(feature = "fs"), allow(unused_variables))]
 /// Mounted `POST` dispatch path for a registry service. The router mounts
 /// three services under paths that differ from `/v1/{service}`; every
 /// consumer that needs the mounted path (OpenAPI, tests) reads it here.
@@ -549,7 +547,7 @@ fn build_v1_router(
         // SECURITY (T1): gateway admin actions spawn arbitrary local stdio commands
         // with labby's full process environment. Refuse to mount /v1/gateway when
         // auth is not configured — unauthenticated HTTP access to gateway admin
-        // actions is a critical vulnerability. Mirror the /v1/fs refusal pattern.
+        // actions is a critical vulnerability.
         if api_auth_configured {
             v1 = v1.nest("/gateway", services::gateway::routes(state.clone()));
             v1 = v1.nest("/snippets", services::snippets::routes(state.clone()));
@@ -679,36 +677,10 @@ fn build_v1_router(
             services::access_credentials::routes(state.clone()),
         );
 
-    #[cfg(feature = "fs")]
-    if state
-        .registry
-        .services()
-        .iter()
-        .any(|service| service.name == "fs")
-    {
-        // SECURITY: fs operations read workspace files, so the workspace
-        // runtime refuses to mount them on an unauthenticated API surface.
-        // Static web UI auth settings do not bypass `/v1` auth when
-        // bearer/OAuth auth is configured.
-        if crate::workspace::WorkspaceRuntime::should_mount_http_routes(
-            state.web_ui_auth_disabled,
-            api_auth_configured,
-        ) {
-            v1 = v1.nest("/fs", services::fs::routes(state.clone()));
-        } else {
-            tracing::warn!(
-                subsystem = "startup",
-                phase = "fs.mount.skipped",
-                reason = "web_ui_auth_disabled",
-                "fs service is configured but LABBY_WEB_UI_AUTH_DISABLED=true would expose workspace files unauthenticated; refusing to mount /v1/fs"
-            );
-        }
-    }
-
     // Anything under /v1 that no route above matches — a typo, or (the case
     // that motivated this) a service deliberately not mounted in this
-    // deployment shape, like /v1/fs without auth or /v1/gateway without
-    // api_auth_configured — would otherwise fall through this nest to the
+    // deployment shape, like /v1/gateway without api_auth_configured — would
+    // otherwise fall through this nest to the
     // outer SPA fallback, which answers non-GET requests with a bare
     // empty-body 404. The frontend has nothing to render from that but a
     // generic "An error occurred" (bead lab-gug4m), exactly the failure mode
@@ -1597,7 +1569,6 @@ mod tests {
             return None;
         }
         let path = match service {
-            "fs" => "/v1/fs/list".to_string(),
             "stash" => "/v1/stash/stats".to_string(),
             name @ ("access" | "artifacts" | "browser"
             | "bundles" | "doctor" | "gateway" | "jobs" | "server_logs" | "setup"
@@ -1606,7 +1577,7 @@ mod tests {
                 "registered service `{unknown}` has no reviewed HTTP auth probe; add its mounted dispatch route or explicitly classify it as MCP-only"
             ),
         };
-        let method = if matches!(service, "fs" | "stash") {
+        let method = if service == "stash" {
             Method::GET
         } else {
             Method::POST
@@ -6459,14 +6430,7 @@ mod tests {
     /// its admin check fails the colleague assertion.
     #[tokio::test]
     async fn allowlisted_non_admin_session_cannot_reach_any_requires_admin_action() {
-        const ADMIN_SURFACES: [&str; 6] = [
-            "setup",
-            "snippets",
-            "server_logs",
-            "doctor",
-            "browser",
-            "fs",
-        ];
+        const ADMIN_SURFACES: [&str; 5] = ["setup", "snippets", "server_logs", "doctor", "browser"];
         let (_home, _lab_dir, _guard) = isolated_lab_home();
         let (auth_state, admin, colleague) = colleague_and_admin_auth_state().await;
         let app = build_router(

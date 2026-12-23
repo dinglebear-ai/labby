@@ -7,7 +7,6 @@
         "lab-admin",
         "api-docs",
         "gateway-host",
-        "fs",
         "systemd",
         "skills"
       ],
@@ -53,19 +52,6 @@
       "classification": "aggregate_default",
       "mapped_crate_feature": null,
       "exception_reason": "aggregate/default feature"
-    },
-    {
-      "crate_name": "labby",
-      "feature": "fs",
-      "dependencies": [
-        "dep:walkdir",
-        "dep:globset"
-      ],
-      "included_in_default": false,
-      "included_in_all": true,
-      "classification": "product_slice",
-      "mapped_crate_feature": null,
-      "exception_reason": "standalone product slice"
     },
     {
       "crate_name": "labby",

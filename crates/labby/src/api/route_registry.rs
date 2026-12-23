@@ -623,8 +623,6 @@ pub fn build_route_descriptors() -> Vec<RouteDescriptor> {
             crate::api::services::remote_control::descriptors(service),
         ));
     }
-    #[cfg(feature = "fs")]
-    routes.extend(prefixed("/v1/fs", crate::api::services::fs::descriptors()));
     routes.extend(prefixed(
         "/v1/stash",
         crate::api::services::file_stash::descriptors(),
@@ -903,7 +901,6 @@ mod tests {
             paths.contains("/v1/openapi.json"),
             cfg!(feature = "api-docs")
         );
-        assert_eq!(paths.contains("/v1/fs/list"), cfg!(feature = "fs"));
         assert_eq!(paths.contains("/v1/artifacts"), cfg!(feature = "skills"));
         assert_eq!(paths.contains("/v1/gateway"), cfg!(feature = "gateway"));
         assert_eq!(

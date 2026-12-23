@@ -92,6 +92,3 @@ pub mod skill_sources;
 pub mod skills;
 #[cfg(feature = "gateway")]
 pub mod snippets;
-
-#[cfg(feature = "fs")]
-pub mod fs;

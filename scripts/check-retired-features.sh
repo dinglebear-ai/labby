@@ -48,6 +48,11 @@ forbidden_paths=(
   crates/labby/src/desktop_install.rs
   crates/labby-auth/src/authorize/desktop_handoff.rs
   .github/workflows/build-desktop.yml
+  crates/labby/src/dispatch/fs
+  crates/labby/src/dispatch/fs.rs
+  crates/labby/src/api/services/fs.rs
+  crates/labby/src/mcp/services/fs.rs
+  apps/web/lib/fs
 )
 
 for path in "${forbidden_paths[@]}"; do

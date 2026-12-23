@@ -132,7 +132,7 @@ pub(crate) fn classify_labby(action: &CatalogAction) -> Option<AuthorityClassifi
         "browser" | "snippets" => (ResourceFamily::Gateway, USER_OWNED, true),
         "jobs" => (ResourceFamily::Task, USER_OWNED, true),
         "stash" => (ResourceFamily::Stash, USER_OWNED, false),
-        "doctor" | "fs" | "lab_admin" | "server_logs" | "setup" | "skill_sources" => {
+        "doctor" | "lab_admin" | "server_logs" | "setup" | "skill_sources" => {
             (ResourceFamily::Platform, INSTALLATION, false)
         }
         _ => return None,

@@ -730,37 +730,6 @@ fn build_registry(apply_runtime_conditions: bool) -> ToolRegistry {
         });
     }
 
-    // fs — workspace filesystem browser. Registered unconditionally when the
-    // `fs` feature is enabled so the catalog and `labby help` stay discoverable;
-    // runtime dispatch returns `workspace_not_configured` per-request when
-    // the configured `workspace.root` cannot be resolved. `cli::serve` logs
-    // invalid configuration as a warning once at boot.
-    //
-    // SECURITY: unlike `/v1/fs` (which refuses to mount when
-    // `LABBY_WEB_UI_AUTH_DISABLED=true`), MCP `fs` registration has no
-    // env-driven refusal. MCP transport auth (`LABBY_MCP_HTTP_TOKEN` /
-    // OAuth, or stdio reachability) is the sole gate. See
-    // `crates/labby/src/mcp/CLAUDE.md` § "Transport auth for fs".
-    //
-    // NOTE: fs has TWO action surfaces. The canonical slice is
-    // `dispatch::fs::catalog::ACTIONS` (includes `fs.preview`); the MCP-filtered
-    // slice `mcp::services::fs::ACTIONS` omits `fs.preview` because preview
-    // streams raw bytes and is HTTP-only for prompt-injection reasons. The
-    // registry uses the MCP slice because all current catalog consumers (MCP
-    // `lab.help`, `lab://catalog`, CLI `labby help`) correctly treat preview as
-    // hidden — MCP must not expose it, and CLI cannot invoke it (no
-    // byte-streaming through clap). A future HTTP `/v1/<service>/actions`
-    // resource should read `dispatch::fs::catalog::ACTIONS` directly, not via
-    // this registry entry.
-    #[cfg(feature = "fs")]
-    reg.register(RegisteredService::bootstrap_operator(
-        "fs",
-        "Workspace filesystem browser (read-only, deny-listed)",
-        "bootstrap",
-        crate::mcp::services::fs::ACTIONS,
-        dispatch_fn!(crate::mcp::services::fs::dispatch),
-    ));
-
     // Static documentation describes every compiled product surface and must
     // not drift with the host that generated it. The live registry remains
     // fail-closed on platforms without descriptor-relative filesystem support.
@@ -905,7 +874,6 @@ mod tests {
             "acp",
             "stash",
             "deploy",
-            "fs",
             "lab_admin",
             "loggifly",
         ] {
@@ -950,8 +918,6 @@ mod tests {
         kept_services.push("gateway");
         #[cfg(feature = "gateway")]
         kept_services.push("snippets");
-        #[cfg(feature = "fs")]
-        kept_services.push("fs");
         #[cfg(feature = "lab-admin")]
         if lab_admin_enabled() {
             kept_services.push("lab_admin");
@@ -1060,7 +1026,7 @@ mod tests {
 
     #[test]
     fn retired_services_never_register() {
-        for retired in ["acp", "agents", "device", "deploy", "marketplace", "tasks"] {
+        for retired in ["acp", "agents", "device", "deploy", "fs", "marketplace", "tasks"] {
             assert!(
                 !registry_has_service(retired),
                 "{retired} has been retired from the gateway host"
@@ -1094,8 +1060,6 @@ mod tests {
             s.insert(crate::dispatch::doctor::META.name); // always-on
             s.insert(crate::dispatch::server_logs::META.name); // always-on
             s.insert(crate::dispatch::setup::META.name); // always-on
-            #[cfg(feature = "fs")]
-            s.insert("fs");
             #[cfg(target_os = "linux")]
             s.insert("stash");
             s
@@ -1287,21 +1251,6 @@ mod tests {
             best < Duration::from_millis(5),
             "empty-prefix action completion best-of-32 took {best:?} for {expected} cached actions"
         );
-    }
-
-    #[cfg(feature = "fs")]
-    #[test]
-    fn default_registry_uses_mcp_filtered_fs_actions() {
-        let registry = build_default_registry();
-        let fs = registry
-            .services()
-            .iter()
-            .find(|service| service.name == "fs")
-            .expect("fs registered");
-        let names: Vec<&str> = fs.actions.iter().map(|action| action.name).collect();
-
-        assert!(names.contains(&"fs.list"));
-        assert!(!names.contains(&"fs.preview"));
     }
 
     #[cfg(feature = "gateway")]

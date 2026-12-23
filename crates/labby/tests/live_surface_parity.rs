@@ -50,7 +50,6 @@ fn every_current_multi_surface_service_has_a_parity_partition() {
                 "browser",
                 "bundles",
                 "doctor",
-                "fs",
                 "gateway",
                 "jobs",
                 "server_logs",

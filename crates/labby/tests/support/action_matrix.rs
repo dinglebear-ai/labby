@@ -177,8 +177,6 @@ pub(crate) fn compiled_shape() -> &'static str {
         "all"
     } else if cfg!(feature = "gateway") {
         "gateway-host"
-    } else if cfg!(feature = "fs") {
-        "fs"
     } else if cfg!(feature = "skills") {
         "skills"
     } else if cfg!(feature = "lab-admin") {
@@ -384,21 +382,11 @@ pub(crate) fn validate_intent_shape(intent: &CaseIntent) -> Vec<String> {
             "{key}: only optional external cases may use synthetic external state"
         ));
     }
-    if intent.fixture_params.fixture == "fs_browser_subject"
-        && !(intent.service == "fs" && intent.action == "fs.preview")
-    {
-        errors.push(format!(
-            "{key}: browser-subject fixture is limited to fs.preview"
-        ));
-    }
     errors
 }
 
 fn approved_fixture(name: &str) -> bool {
-    if matches!(
-        name,
-        "catalog_metadata" | "fs_browser_subject" | "synthetic_external"
-    ) {
+    if matches!(name, "catalog_metadata" | "synthetic_external") {
         return true;
     }
     let Some(rest) = name.strip_prefix("isolated_") else {
@@ -414,7 +402,6 @@ fn approved_fixture(name: &str) -> bool {
             | "browser"
             | "bundles"
             | "doctor"
-            | "fs"
             | "gateway"
             | "jobs"
             | "lab_admin"

@@ -388,7 +388,6 @@ pub fn origin_for_kind(kind: &str) -> AgentErrorOrigin {
         | "conflict"
         | "stale_suggestion"
         | "merge_write_conflict"
-        | "workspace_not_configured"
         // The durable access store was never initialized: a deterministic
         // setup gate evaluated before any dispatch, not a transport outage.
         | "access_setup_required"
@@ -640,12 +639,6 @@ pub fn recovery_for_kind(
             guidance: "The configuration changed since the merge was prepared. Re-read the current configuration and regenerate and review the merge before applying it. Preserve concurrent edits; do not force the stale draft over the current file.".to_string(),
             retry_after_ms: None,
         },
-        "workspace_not_configured" => AgentRecoveryAdvice {
-            action: AgentRecoveryAction::ReviseAndRetry,
-            same_arguments: AgentSameArgumentsRetry::Never,
-            guidance: "Have the operator set workspace.root to the intended existing directory on the Labby server and restart the serving process so it resolves the new root. Verify workspace access after startup before retrying; do not substitute an unrelated directory.".to_string(),
-            retry_after_ms: None,
-        },
         // Not `retry_later`: the store stays uninitialized until an operator
         // completes owner setup, so an unchanged retry can never succeed.
         "access_setup_required" => AgentRecoveryAdvice {
@@ -884,7 +877,7 @@ mod tests {
         // Reachable unauthenticated, so the guidance must not name which
         // service is missing — only that the startup logs record it.
         assert!(metadata.recovery.guidance.contains("startup logs"));
-        for leaked in ["gateway", "snippets", "skills", "palette", "fs"] {
+        for leaked in ["gateway", "snippets", "skills", "palette"] {
             assert!(
                 !metadata.recovery.guidance.contains(leaked),
                 "guidance must not name a service; leaked {leaked}"
@@ -1036,11 +1029,6 @@ mod tests {
                 "merge_write_conflict",
                 AgentRecoveryAction::ReviseAndRetry,
                 "Preserve concurrent edits",
-            ),
-            (
-                "workspace_not_configured",
-                AgentRecoveryAction::ReviseAndRetry,
-                "workspace.root",
             ),
             (
                 "restart_required",

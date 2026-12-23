@@ -37,7 +37,6 @@ fn mcp_intents() -> Vec<&'static action_matrix::CaseIntent> {
 fn expected_service_tools() -> BTreeSet<String> {
     mcp_intents()
         .into_iter()
-        .filter(|intent| cfg!(feature = "fs") || intent.service != "fs")
         .map(|intent| intent.service.clone())
         .collect()
 }

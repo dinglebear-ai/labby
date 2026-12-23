@@ -1450,7 +1450,6 @@ fn random_secret_canary() -> Result<String, String> {
 fn enabled_features() -> Vec<String> {
     [
         ("gateway", cfg!(feature = "gateway")),
-        ("fs", cfg!(feature = "fs")),
         ("skills", cfg!(feature = "skills")),
         ("lab-admin", cfg!(feature = "lab-admin")),
         ("api-docs", cfg!(feature = "api-docs")),

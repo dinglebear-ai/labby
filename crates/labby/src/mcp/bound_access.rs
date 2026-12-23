@@ -978,7 +978,7 @@ mod tests {
             route_scope: crate::mcp::route_scope::McpRouteScope::protected_subset(
                 "project-route",
                 std::iter::empty::<&str>(),
-                ["fs", "setup"],
+                ["doctor", "setup"],
                 false,
             ),
             relay_session_id: 0,
@@ -1314,7 +1314,7 @@ mod tests {
             loadouts: vec![GatewayLoadoutConfig {
                 name: "production".into(),
                 upstreams: vec!["alpha".into()],
-                services: vec!["fs".into()],
+                services: vec!["doctor".into()],
                 ..Default::default()
             }],
             protected_mcp_routes: vec![ProtectedMcpRouteConfig {
@@ -2054,9 +2054,8 @@ mod tests {
         assert!(prompt_mismatched_logs.contains("project_shadow_state=\"unavailable\""));
         assert!(prompt_mismatched_logs.contains("project_shadow_checked_prompt_count=0"));
         assert!(prompt_mismatched_logs.contains("project_shadow_would_suppress_prompt_count=0"));
-        #[cfg(feature = "fs")]
         assert_eq!(
-            shadow.allows_builtin_service("fs", now),
+            shadow.allows_builtin_service("doctor", now),
             Some(true),
             "route={:?} catalog={:?}",
             observed.core().route().effective_service_names(),
@@ -2070,38 +2069,35 @@ mod tests {
                 .map(|service| service.name())
                 .collect::<Vec<_>>()
         );
-        #[cfg(not(feature = "fs"))]
-        assert_eq!(shadow.allows_builtin_service("fs", now), Some(false));
         assert_eq!(shadow.allows_builtin_service("setup", now), Some(false));
-        #[cfg(feature = "fs")]
         {
             let registry = crate::registry::build_default_registry();
-            let fs_service = registry.service("fs").expect("fs registry service");
+            let doctor_service = registry.service("doctor").expect("doctor registry service");
             assert_eq!(
-                shadow.allows_builtin_service_descriptor(fs_service, now),
+                shadow.allows_builtin_service_descriptor(doctor_service, now),
                 Some(true)
             );
-            let changed_fs = RegisteredService {
-                name: fs_service.name,
+            let changed_doctor = RegisteredService {
+                name: doctor_service.name,
                 description: "description changed after publication",
-                category: fs_service.category,
-                kind: fs_service.kind,
-                status: fs_service.status,
-                actions: fs_service.actions,
-                dispatch: fs_service.dispatch,
+                category: doctor_service.category,
+                kind: doctor_service.kind,
+                status: doctor_service.status,
+                actions: doctor_service.actions,
+                dispatch: doctor_service.dispatch,
             };
             assert_eq!(
-                shadow.allows_builtin_service_descriptor(&changed_fs, now),
+                shadow.allows_builtin_service_descriptor(&changed_doctor, now),
                 Some(false),
                 "live service description must not drift from the immutable Bound descriptor"
             );
             let service_with_actions =
                 |actions: &'static [labby_primitives::action::ActionSpec]| RegisteredService {
-                    description: fs_service.description,
+                    description: doctor_service.description,
                     actions,
-                    ..changed_fs
+                    ..changed_doctor
                 };
-            let mut reordered = fs_service.actions.to_vec();
+            let mut reordered = doctor_service.actions.to_vec();
             reordered.reverse();
             let reordered = Box::leak(reordered.into_boxed_slice());
             assert_eq!(
@@ -2110,7 +2106,7 @@ mod tests {
                 "canonical action order must not depend on live registry insertion order"
             );
             let mutate_first = |mutate: fn(&mut labby_primitives::action::ActionSpec)| {
-                let mut actions = fs_service.actions.to_vec();
+                let mut actions = doctor_service.actions.to_vec();
                 mutate(&mut actions[0]);
                 let leaked: &'static mut [labby_primitives::action::ActionSpec] =
                     Box::leak(actions.into_boxed_slice());
@@ -2132,7 +2128,7 @@ mod tests {
                     "same-name/same-count {label} drift must be rejected"
                 );
             }
-            let mut changed_name = fs_service.actions.to_vec();
+            let mut changed_name = doctor_service.actions.to_vec();
             changed_name[0].name = "changed.action";
             let changed_actions = service_with_actions(Box::leak(changed_name.into_boxed_slice()));
             assert_eq!(
@@ -2352,7 +2348,7 @@ mod tests {
                 crate::mcp::route_scope::McpRouteScope::protected_subset_with_capabilities(
                     "project-route",
                     [upstream],
-                    ["fs", "setup", "artifact_publish", "artifacts"],
+                    ["doctor", "setup", "artifact_publish", "artifacts"],
                     crate::mcp::route_scope::McpRouteCapabilityGates::from_loadout(
                         &GatewayLoadoutConfig {
                             expose_tools,

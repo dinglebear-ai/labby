@@ -405,7 +405,7 @@ pub fn schema_response() -> SettingsSchemaResponse {
             SettingsSectionSpec {
                 id: "core",
                 label: "Core",
-                description: "Where Labby listens, stores workspace files, writes logs, and formats CLI output.",
+                description: "Where Labby listens, writes logs, and formats CLI output.",
                 advanced: false,
             },
             SettingsSectionSpec {
@@ -638,17 +638,6 @@ pub fn settings_fields() -> Vec<SettingsFieldSpec> {
                 },
             ],
             Some("human"),
-        ),
-        editable(
-            "core",
-            "workspace.root",
-            "Workspace root",
-            "Directory on the Labby server that its filesystem browser can open. This is a server path, not a path on your browser's computer.",
-            SettingsBackend::ConfigToml,
-            SettingsControl::Text,
-            SettingsApplyMode::Restart,
-            None,
-            Some("~/.labby/workspace"),
         ),
         enum_editable_with_env(
             "surfaces",

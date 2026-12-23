@@ -1470,8 +1470,6 @@ fn install_macos_service(plan: &SetupPlan) -> Result<()> {
     Ok(())
 }
 
-}
-
 fn advertised_url(plan: &SetupPlan) -> String {
     if let Some(url) = plan.public_url.as_deref() {
         return url.trim_end_matches('/').to_string();
