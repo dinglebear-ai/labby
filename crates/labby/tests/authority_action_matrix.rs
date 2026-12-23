@@ -53,14 +53,13 @@ const EXPECTATIONS: &str = include_str!("fixtures/authority_action_expectations.
 
 /// Services whose actions are authorized through the shared capability
 /// evaluator and therefore need a per-action expectations row.
-const MATRIX_SERVICES: [&str; 7] = [
+const MATRIX_SERVICES: [&str; 6] = [
     "access",
     "agents",
     "tasks",
     "dev_containers",
     "gateway",
     "stash",
-    "projects",
 ];
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq)]

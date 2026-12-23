@@ -7,7 +7,6 @@ export type AgentOwnerChoice = { kind: OwnerKind; id: string; label: string; key
 export function agentOwnerChoices(
   authority: AuthoritySnapshot | undefined,
   teamNames: ReadonlyMap<string, string>,
-  projectNames: ReadonlyMap<string, string>,
 ): AgentOwnerChoice[] {
   if (!authority?.capabilities.includes('scope.create')) return []
   return [
@@ -21,7 +20,7 @@ export function agentOwnerChoices(
     ...authority.projects.filter((project) => project.role !== 'viewer').map((project) => ({
       kind: 'project' as const,
       id: project.id,
-      label: projectNames.get(project.id) ?? project.name ?? `Project ${project.id}`,
+      label: project.name ?? `Project ${project.id}`,
       key: `project:${project.id}`,
     })),
   ]

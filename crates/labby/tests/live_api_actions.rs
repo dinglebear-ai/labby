@@ -607,7 +607,6 @@ async fn every_api_action_reaches_live_http_or_proves_auth_denial() {
             ("agents", "/v1/agents", "agents.list"),
             ("tasks", "/v1/tasks", "tasks.list"),
             ("dev_containers", DEV_CONTAINERS_PATH, "dev_containers.list"),
-            ("projects", "/v1/projects", "projects.list"),
         ] {
             let (status, body) = post_action(
                 &client,

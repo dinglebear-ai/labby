@@ -459,7 +459,6 @@ mod tests {
                 "membership.manage",
                 "platform",
             ),
-            ("projects", "projects.get", "scope.read", "project"),
             ("agents", "agents.delete", "scope.delete", "agent"),
             ("tasks", "tasks.result", "scope.read", "task"),
             (
@@ -545,27 +544,6 @@ mod tests {
             assert_eq!(add.required_capability.as_deref(), Some("platform.manage"));
             assert!(add.requires_admin);
         }
-        let projects = actions
-            .iter()
-            .find(|item| item.service == "projects" && item.action == "projects.archive")
-            .expect("projects.archive");
-        assert_eq!(
-            projects.required_capability.as_deref(),
-            Some("scope.manage")
-        );
-        assert!(
-            !projects.destructive,
-            "archive is reversible through projects.activate"
-        );
-        let activate = actions
-            .iter()
-            .find(|item| item.service == "projects" && item.action == "projects.activate")
-            .expect("projects.activate");
-        assert_eq!(
-            activate.required_capability.as_deref(),
-            Some("scope.manage")
-        );
-        assert!(!activate.destructive);
     }
 }
 
@@ -605,7 +583,6 @@ pub(crate) fn dispatch_required_capability(
         "access" => crate::dispatch::access::required_capability(action),
         "agents" => crate::dispatch::agents::required_capability(action),
         "tasks" => crate::dispatch::tasks::required_capability(action),
-        "projects" => crate::dispatch::projects::required_capability(action),
         "dev_containers" => crate::dispatch::dev_containers::required_capability(
             action,
             labby_primitives::access::OwnerKind::Personal,
@@ -643,7 +620,6 @@ fn dispatch_resource_family(service: &str) -> Option<&'static str> {
         "access" => "platform",
         "agents" => "agent",
         "tasks" => "task",
-        "projects" => "project",
         "dev_containers" => "dev_container",
         "stash" => "stash",
         "gateway" => "gateway",
@@ -675,8 +651,6 @@ fn authority_metadata(service: &str, action: &str, requires_admin: bool) -> Auth
             && matches!(action, "access.team.list" | "access.project.effective.list")
         {
             "caller_membership_projection"
-        } else if service == "projects" && action == "projects.list" {
-            "team_project_membership"
         } else {
             "transport"
         },

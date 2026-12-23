@@ -89,7 +89,6 @@ fn mcp_transition_params(intent: &action_matrix::CaseIntent) -> serde_json::Valu
             params = serde_json::json!({"name":"matrix-restart-owned", "wait_ms":5000})
         }
         "setup:draft.commit" | "setup:finalize" => params = serde_json::json!({"force":true}),
-        "projects:projects.update" => params["name"] = serde_json::json!("matrix-project-updated"),
         _ => {}
     }
     params
@@ -682,15 +681,25 @@ async fn assert_mcp_transition_readback(
                     .as_u64()
                     .is_some_and(|epoch| epoch > 0)
             );
-            let (ok, text) = read("projects", "projects.get", params.clone()).await;
-            assert!(ok, "{key} exact assignment readback: {text}");
-            let project = mcp_action_data(&text, "projects", "projects.get");
-            for key in ["team_id", "project_id", "role"] {
-                assert_eq!(
-                    project[key], params[key],
-                    "persisted assignment must match the requested owned role"
-                );
-            }
+            // The assignment itself carries the role; the effective projection
+            // proves it was persisted as a live Team path to the same Project.
+            let (ok, text) = read(
+                "access",
+                "access.project.effective.list",
+                serde_json::json!({}),
+            )
+            .await;
+            assert!(ok, "{key} effective Project readback: {text}");
+            let effective = mcp_action_data(&text, "access", "access.project.effective.list");
+            assert!(
+                effective["projects"].as_array().is_some_and(|projects| {
+                    projects.iter().any(|project| {
+                        project["project_id"] == params["project_id"]
+                            && project["team_derived"] == true
+                    })
+                }),
+                "assignment must reach the caller through the Team: {text}"
+            );
             true
         }
         "agents:agents.create" | "agents:agents.delete" => {
@@ -702,32 +711,6 @@ async fn assert_mcp_transition_readback(
                 key.ends_with("create"),
                 "{key} agent visibility did not follow the mutation: {text}"
             );
-            true
-        }
-        "projects:projects.create"
-        | "projects:projects.update"
-        | "projects:projects.archive"
-        | "projects:projects.activate" => {
-            // Archived Projects intentionally leave projects.list. Read the
-            // exact owned Project so unrelated visible rows cannot prove it.
-            let params = mcp_transition_params(intent);
-            let (ok, text) = read("projects", "projects.get", params.clone()).await;
-            assert!(ok, "{key} readback: {text}");
-            let project = mcp_action_data(&text, "projects", "projects.get");
-            assert_eq!(project["project_id"], params["project_id"]);
-            assert_eq!(project["team_id"], params["team_id"]);
-            assert_eq!(
-                project["status"],
-                if key.ends_with("archive") {
-                    "disabled"
-                } else {
-                    "active"
-                },
-                "{key} must persist the requested Project status"
-            );
-            if key.ends_with("create") || key.ends_with("update") {
-                assert_eq!(project["name"], params["name"]);
-            }
             true
         }
         _ => false,
@@ -787,21 +770,6 @@ async fn prepare_mcp_transition(runner: &BuiltinMcpRunner, intent: &action_matri
                 .as_u64()
                 .is_some_and(|epoch| epoch > 0)
         );
-        // This projection joins the exact Team assignment; effective membership
-        // can mask its role with a higher direct Project membership.
-        let before = runner
-            .call(
-                "projects",
-                "projects.get",
-                params.as_object().unwrap().clone(),
-            )
-            .await
-            .expect("owned assignment baseline readback");
-        assert_ne!(before.is_error, Some(true));
-        let before = mcp_action_data(&result_text(&before), "projects", "projects.get");
-        for key in ["team_id", "project_id", "role"] {
-            assert_eq!(before[key], params[key]);
-        }
     }
 
     if matches!(
@@ -823,31 +791,6 @@ async fn prepare_mcp_transition(runner: &BuiltinMcpRunner, intent: &action_matri
             .await
             .expect("disable unreachable owned upstream before audit");
         assert_ne!(result.is_error, Some(true));
-    }
-    if intent.key() == "projects:projects.update" {
-        let params = action_scenarios::fixture_params(intent);
-        let before = runner
-            .call(
-                "projects",
-                "projects.get",
-                params
-                    .as_object()
-                    .cloned()
-                    .expect("Project baseline params"),
-            )
-            .await
-            .expect("Project baseline readback");
-        assert_ne!(before.is_error, Some(true));
-        let before = mcp_action_data(&result_text(&before), "projects", "projects.get");
-        assert_eq!(
-            before["name"], params["name"],
-            "owned Project starts with create name"
-        );
-        assert_ne!(
-            before["name"],
-            mcp_transition_params(intent)["name"],
-            "Project update must change the persisted name"
-        );
     }
     // Team-scoped Gateway policy may reference only upstreams carrying an
     // active Team credential binding, so bind the harness Team before any

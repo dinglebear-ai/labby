@@ -13,7 +13,7 @@ const authority: AuthoritySnapshot = {
   activeOwner: { kind: 'personal', id: 'person-1' },
   teams: [{ id: 'team-1', role: 'member', membershipEpoch: 1, policyEpoch: 1 }],
   projects: [
-    { id: 'project-1', role: 'member' },
+    { id: 'project-1', role: 'member', name: 'Gateway' },
     { id: 'project-2', role: 'viewer' },
   ],
   capabilities: ['scope.read', 'scope.create'],
@@ -24,13 +24,12 @@ test('Agent owners use readable labels and omit viewer-only projects', () => {
   assert.deepEqual(agentOwnerChoices(
     authority,
     new Map([['team-1', 'Engineering']]),
-    new Map([['project-1', 'Gateway']]),
   ), [
     { kind: 'personal', id: 'person-1', label: 'Personal workspace', key: 'personal' },
     { kind: 'team', id: 'team-1', label: 'Engineering', key: 'team:team-1' },
     { kind: 'project', id: 'project-1', label: 'Gateway', key: 'project:project-1' },
   ])
-  assert.deepEqual(agentOwnerChoices({ ...authority, capabilities: ['scope.read'] }, new Map(), new Map()), [])
+  assert.deepEqual(agentOwnerChoices({ ...authority, capabilities: ['scope.read'] }, new Map()), [])
 })
 
 test('team names come from the authenticated access projection', async () => {

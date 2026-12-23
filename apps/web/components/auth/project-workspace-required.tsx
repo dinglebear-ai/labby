@@ -69,7 +69,7 @@ export function ProjectWorkspaceRequired({ description }: { description: string 
           ))}
         </div>
       ) : (
-        <p className={cn(AURORA_DENSE_META, 'mt-3 text-aurora-text-muted')}>No eligible project is available for this session. Create or assign a project in the Control Plane, then reload the page.</p>
+        <p className={cn(AURORA_DENSE_META, 'mt-3 text-aurora-text-muted')}>No eligible project is available for this session. Ask an administrator for access to the project, then reload the page.</p>
       )}
     </DashboardPanel>
   )

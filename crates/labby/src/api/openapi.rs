@@ -2633,14 +2633,9 @@ mod tests {
         assert_eq!(paths.len(), 2);
         assert_eq!(paths[0].0, "/v1/gateway-alpha");
         assert_eq!(paths[1].0, "/v1/gateway-beta");
-        let mounted = build_service_paths(&[
-            "access".to_string(),
-            "dev_containers".to_string(),
-            "projects".to_string(),
-        ]);
+        let mounted = build_service_paths(&["access".to_string(), "dev_containers".to_string()]);
         assert_eq!(mounted[0].0, "/v1/access/admin");
         assert_eq!(mounted[1].0, "/v1/dev-containers");
-        assert_eq!(mounted[2].0, "/v1/projects");
     }
 
     /// Every documented path must be a route the router actually mounts

@@ -47,7 +47,6 @@ for (const scenario of [
       case 'agents.list': return Response.json({ agents: created ? [{ agent_id: 'starter-agent', owner_kind: 'personal', owner_id: 'person-1', state: 'active', version: 1, catalog_generation: 'g1' }] : [] })
       case 'agents.models.list': return Response.json({ models: ['model-1'] })
       case 'access.team.list': return Response.json({ teams: [] })
-      case 'projects.list': return Response.json([])
       case 'agents.create':
         assert.equal(request.params.owner_id, 'person-1')
         assert.equal(request.params.model, 'model-1')

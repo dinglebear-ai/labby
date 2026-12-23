@@ -608,10 +608,6 @@ pub fn build_route_descriptors() -> Vec<RouteDescriptor> {
         crate::api::services::tasks::descriptors(),
     ));
     routes.extend(prefixed(
-        "/v1/projects",
-        crate::api::services::projects::descriptors(),
-    ));
-    routes.extend(prefixed(
         "/auth/bootstrap",
         crate::api::services::access_bootstrap_proof::descriptors(),
     ));

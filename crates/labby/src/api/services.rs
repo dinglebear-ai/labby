@@ -72,7 +72,6 @@ pub mod agent_host;
 pub mod agents;
 pub(crate) mod owner_link;
 pub mod phoenix;
-pub mod projects;
 pub mod tasks;
 
 /// `GET /v1/catalog` — filtered service+action catalog for the ⌘K palette.

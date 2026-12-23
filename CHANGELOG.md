@@ -68,6 +68,16 @@ identifiers were removed. Commit links remain the authoritative historical recor
   configuration, environment, service, action, CLI, API, and OpenAPI inventory
   coverage with drift tests.
 
+### Removed
+
+- **access (breaking):** the `projects` service is gone: `projects.list`, `.create`,
+  `.get`, `.update`, `.archive`, and `.activate`, the `projects` MCP tool,
+  `POST /v1/projects`, and the Projects page. The default Project that access
+  checks, credentials, Loadouts, protected routes, Artifacts, and Skills are
+  bound to stays, and so do any other Projects already in the access store.
+  Archive any Project whose access should end before upgrading, because no action
+  archives one afterwards.
+
 ### Changed
 
 - **auth/cli:** remote stdio MCP bridges share the CLI's encrypted session and

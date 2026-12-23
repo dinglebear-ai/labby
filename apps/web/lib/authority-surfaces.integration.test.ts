@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 
 import { listAgents, listTasks } from './agent-tasks/client.ts'
-import { listProjects } from './projects/client.ts'
+import { listTeamNames } from './agent-tasks/owners.ts'
 import { __resetAuthorityContextForTests } from './auth/authority-context.ts'
 import { __setBrowserSessionStateForTests, loadBrowserSession, selectSessionWorkspace } from './auth/session-store.ts'
 
@@ -34,18 +34,18 @@ function pendingUntilAborted() {
   })
 }
 
-test('project, agent, and task requests carry the active workspace and are bound to the session authority', async () => {
+test('team, agent, and task requests carry the active workspace and are bound to the session authority', async () => {
   authenticate()
   const requests: Request[] = []
   globalThis.fetch = async (input, init) => {
     const request = new Request(new URL(String(input), 'http://labby.test'), init)
     requests.push(request)
-    return Response.json(request.url.includes('/projects/') ? [] : { agents: [], tasks: [] })
+    return Response.json({ teams: [], agents: [], tasks: [] })
   }
-  await listProjects()
+  await listTeamNames()
   await listAgents()
   await listTasks()
-  assert.deepEqual(requests.map(request => new URL(request.url).pathname), ['/v1/projects/', '/v1/agents/', '/v1/tasks/'])
+  assert.deepEqual(requests.map(request => new URL(request.url).pathname), ['/v1/access/admin/', '/v1/agents/', '/v1/tasks/'])
   for (const request of requests) {
     assert.equal(request.credentials, 'include')
     assert.equal(new URL(request.url).search, '', 'workspace selection must not be carried in the URL')
@@ -53,16 +53,16 @@ test('project, agent, and task requests carry the active workspace and are bound
   }
 })
 
-test('personal and outsider denials remain errors across project, agent, and task surfaces', async () => {
+test('personal and outsider denials remain errors across team, agent, and task surfaces', async () => {
   authenticate()
   globalThis.fetch = async () => Response.json({ kind: 'not_found' }, { status: 404 })
-  await assert.rejects(listProjects(), /failed \(404\)/)
+  await assert.rejects(listTeamNames(), /\(404\)/)
   await assert.rejects(listAgents(), /failed \(404\)/)
   await assert.rejects(listTasks(), /failed \(404\)/)
 })
 
-test('workspace switching aborts stale project, agent, and task requests', async () => {
-  for (const load of [listProjects, listAgents, listTasks]) {
+test('workspace switching aborts stale team, agent, and task requests', async () => {
+  for (const load of [listTeamNames, listAgents, listTasks]) {
     authenticate()
     pendingUntilAborted()
     const pending = load()
@@ -74,7 +74,7 @@ test('workspace switching aborts stale project, agent, and task requests', async
 test('a server-side authority change observed on session refresh aborts stale requests', async () => {
   authenticate()
   pendingUntilAborted()
-  const pending = listProjects()
+  const pending = listTeamNames()
   globalThis.fetch = async () => Response.json({
     authenticated: true, user: { sub: 'principal-1' }, expires_at: 999, csrf_token: 'csrf-2',
     principal_id: 'principal-1', organization_id: 'org-1',
@@ -104,10 +104,10 @@ test('a transport-only session refresh does not abort in-flight workspace reques
       init?.signal?.addEventListener('abort', () => reject(init.signal?.reason), { once: true })
     })
   }
-  const pending = listProjects()
+  const pending = listTeamNames()
   await loadBrowserSession()
-  release?.(Response.json([{ project_id: 'p', team_id: 'team-owner', name: 'P', status: 'active', role: 'owner', policy_epoch: 1, can_manage: true }]))
-  assert.deepEqual((await pending).map(row => row.project_id), ['p'])
+  release?.(Response.json({ teams: [{ team_id: 'team-owner', name: 'P' }] }))
+  assert.deepEqual([...(await pending)], [['team-owner', 'P']])
 })
 
 test('runtime unavailable responses remain explicit failures', async () => {

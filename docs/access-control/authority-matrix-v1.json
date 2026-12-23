@@ -228,13 +228,6 @@
       "manageCapability": "platform.manage"
     },
     {
-      "service": "projects",
-      "resourceFamily": "project",
-      "readCapability": "scope.read",
-      "operateCapability": "scope.manage",
-      "manageCapability": "scope.manage"
-    },
-    {
       "service": "server_logs",
       "resourceFamily": "server_log",
       "readCapability": "platform.read",

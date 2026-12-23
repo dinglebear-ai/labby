@@ -13,7 +13,6 @@ import {
   FileBadge,
   FileCode2,
   Folder,
-  FolderKanban,
   GitBranch,
   Layers,
   LayoutDashboard,
@@ -146,7 +145,6 @@ const CONSOLE_SPACE_SOURCE: ConsoleSpaceSource[] = [
       { id: 'Sessions', label: 'Sessions', href: '/agents', icon: Bot, capability: 'scope.operate', tooltipDetail: 'agent sessions' },
       { id: 'Definitions', label: 'Definitions', href: '/definitions', icon: FileBadge, capability: 'scope.operate', tooltipDetail: 'agent definitions' },
       { id: 'Tasks', label: 'Tasks', href: '/tasks', icon: Clock3, capability: 'scope.operate', tooltipDetail: 'scheduled agent tasks' },
-      { id: 'Projects', label: 'Projects', href: '/projects', icon: FolderKanban, capability: 'scope.read', tooltipDetail: 'project workspaces' },
       { id: 'DevContainers', label: 'Dev containers', href: '/dev-containers', icon: Container, capability: 'scope.operate', tooltipDetail: 'development containers' },
       { id: 'Stash', label: 'Stash', href: '/stash', icon: Archive, capability: 'scope.read', tooltipDetail: 'shared files' },
       { id: 'Files', label: 'Files', href: '/files', icon: Folder, capability: 'scope.read', tooltipDetail: 'workspace files' },
@@ -218,7 +216,7 @@ export function spaceForPath(pathname: string): SpaceId | null {
  * path prefix that `usePathname` reports for them. Every shipped route must
  * resolve here or through the sidebar model: `capabilityForPath` returning
  * `undefined` fails closed, so a missing entry locks a real page out
- * (`/projects` and `/stash` shipped that way once). `nav-model.test.ts`
+ * (`/stash` shipped that way once). `nav-model.test.ts`
  * enumerates `app/(admin)/**\/page.tsx` to keep this manifest complete.
  */
 const DIRECT_ROUTE_MANIFEST: ReadonlyArray<readonly [prefix: string, capability: string]> = [

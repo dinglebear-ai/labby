@@ -1058,7 +1058,7 @@ mod tests {
     }
 
     fn project_request(identity: VerifiedIdentity, capability: Capability) -> AuthorityRequest {
-        let action = ActionRef::new("projects", "projects.update").unwrap();
+        let action = ActionRef::new("access", "access.team_project.assign").unwrap();
         AuthorityRequest::new(
             identity,
             ActionAuthoritySpec::SCHEMA_VERSION,

@@ -19,7 +19,6 @@ import {
 } from '@/lib/agent-tasks/confirmation'
 import { useCommandCatalog } from '@/lib/hooks/use-command-catalog'
 import { authorityIdentity, useBrowserSession } from '@/lib/auth/session'
-import { listProjects } from '@/lib/projects/client'
 
 type AgentChip = 'all' | 'active' | 'suspended'
 
@@ -53,13 +52,12 @@ export function DefinitionsPage() {
   const [modelsLoading, setModelsLoading] = useState(false)
   const [providerModelCount, setProviderModelCount] = useState<number | null>(null)
   const [teamNames, setTeamNames] = useState<ReadonlyMap<string, string>>(new Map())
-  const [projectNames, setProjectNames] = useState<ReadonlyMap<string, string>>(new Map())
   const [mutating, setMutating] = useState(false)
   const [starterTest, setStarterTest] = useState<{ agentId: string; message: string; passed: boolean | null } | null>(null)
   const [search, setSearch] = useState('')
   const [chip, setChip] = useState<AgentChip>('all')
 
-  const ownerChoices = agentOwnerChoices(authority, teamNames, projectNames)
+  const ownerChoices = agentOwnerChoices(authority, teamNames)
   const selectedOwner = ownerChoices.find((choice) => choice.key === ownerSelection) ?? ownerChoices[0]
   const selectedOwnerKind = selectedOwner?.kind
   const selectedOwnerId = selectedOwner?.id
@@ -70,12 +68,8 @@ export function DefinitionsPage() {
     if (!principalId) return
     const controller = new AbortController()
     setTeamNames(new Map())
-    setProjectNames(new Map())
     void listTeamNames(controller.signal).then((names) => {
       if (!controller.signal.aborted) setTeamNames(names)
-    }).catch(() => undefined)
-    void listProjects(controller.signal).then((projects) => {
-      if (!controller.signal.aborted) setProjectNames(new Map(projects.map((project) => [project.project_id, project.name])))
     }).catch(() => undefined)
     return () => controller.abort()
   }, [principalId, ownerAuthorityId])

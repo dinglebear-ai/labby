@@ -108,7 +108,7 @@ impl LabMcpServer {
         context: &RequestContext<RoleServer>,
     ) -> Result<serde_json::Value, ToolError> {
         match service {
-            "agents" | "tasks" | "projects" => {
+            "agents" | "tasks" => {
                 let identity = verified_identity_from_extensions(&context.extensions)
                     .cloned()
                     .ok_or_else(forbidden)?;
@@ -119,8 +119,7 @@ impl LabMcpServer {
                     crate::dispatch::access_errors::map_runtime_error(
                         match service {
                             "agents" => "agents",
-                            "tasks" => "tasks",
-                            _ => "projects",
+                            _ => "tasks",
                         },
                         error,
                     )
@@ -138,21 +137,9 @@ impl LabMcpServer {
                         )
                         .await
                     }
-                    "tasks" => {
+                    _ => {
                         crate::dispatch::tasks::dispatch(
                             crate::dispatch::tasks::TaskDispatchContext {
-                                store,
-                                identity,
-                                ceiling,
-                            },
-                            action,
-                            params,
-                        )
-                        .await
-                    }
-                    _ => {
-                        crate::dispatch::projects::dispatch(
-                            crate::dispatch::projects::ProjectDispatchContext {
                                 store,
                                 identity,
                                 ceiling,

@@ -4,7 +4,7 @@ This directory documents Labby's current first-party product services. The gener
 
 | Service | Documentation |
 | --- | --- |
-| `access`, `projects`, owner bootstrap | [ACCESS.md](./ACCESS.md) |
+| `access`, owner bootstrap | [ACCESS.md](./ACCESS.md) |
 | `agents`, `tasks` | [AGENT_TASKS.md](./AGENT_TASKS.md) |
 | durable Task schedules and retries | [TASKS.md](./TASKS.md) |
 | agent host (`/v1/agent-host`, in development) | [AGENT_HOST.md](./AGENT_HOST.md) |

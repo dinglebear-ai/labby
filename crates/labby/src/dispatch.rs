@@ -48,7 +48,6 @@ pub mod path_safety;
 pub(crate) mod phoenix;
 pub(crate) mod phoenix_openai;
 pub(crate) mod phoenix_runtime;
-pub(crate) mod projects;
 pub mod redact;
 #[cfg(feature = "skills")]
 pub mod remote_control;

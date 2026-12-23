@@ -88,7 +88,6 @@ pub(crate) mod task_schedule;
 pub(crate) use task::TaskRecord;
 pub(crate) use task_schedule::ScheduleAdmission;
 mod team;
-pub(crate) use team::{ManageTeamProjectInput, ManagedProjectSnapshot};
 mod team_provision;
 #[cfg(test)]
 pub(crate) mod test_support;

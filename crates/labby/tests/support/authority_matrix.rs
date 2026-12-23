@@ -52,8 +52,6 @@ const GATEWAY_OWNED: &[OwnerKind] = &[
 /// the installation alone even though the gateway family also has user-owned
 /// Loadout/protected-route resources.
 const INSTALLATION_GATEWAY: &[OwnerKind] = &[OwnerKind::Installation];
-/// Managed Projects are Team-owned in the v1 matrix (`resourceFamilies.project`).
-const TEAM_OWNED: &[OwnerKind] = &[OwnerKind::Team];
 const PROJECT_OWNED: &[OwnerKind] = &[OwnerKind::Project];
 
 /// Identity of one registered action: the `service:action` pair that the
@@ -136,7 +134,6 @@ pub(crate) fn classify_labby(action: &CatalogAction) -> Option<AuthorityClassifi
         "browser" | "snippets" => (ResourceFamily::Gateway, USER_OWNED, true),
         "dev_containers" => (ResourceFamily::DevContainer, USER_OWNED, false),
         "jobs" => (ResourceFamily::Task, USER_OWNED, true),
-        "projects" => (ResourceFamily::Project, TEAM_OWNED, false),
         "stash" => (ResourceFamily::Stash, USER_OWNED, false),
         "tasks" => (ResourceFamily::Task, USER_OWNED, false),
         "doctor" | "fs" | "lab_admin" | "server_logs" | "setup" | "skill_sources" => {
@@ -153,7 +150,7 @@ pub(crate) fn classify_labby(action: &CatalogAction) -> Option<AuthorityClassifi
         match action.authorization_boundary.as_str() {
             // Caller-membership projections: visibility is filtered inside
             // the store, so the evaluator gate is a read.
-            "caller_membership_projection" | "team_project_membership" => OperationClass::Read,
+            "caller_membership_projection" => OperationClass::Read,
             // Transport-ceiling services (not yet on the capability evaluator).
             "project_artifact_publish" => OperationClass::Operate,
             "transport_admin" => OperationClass::Administer,
