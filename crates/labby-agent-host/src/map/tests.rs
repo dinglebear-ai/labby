@@ -1192,7 +1192,7 @@ async fn modes_and_config_options_become_the_session_config_both_ways() {
         "modes": {"currentModeId": "default", "availableModes": [{"id": "default", "name": "Default"}, {"id": "plan", "name": "Plan"}]},
         "configOptions": [
             {"id": "model", "name": "Model", "type": "select", "currentValue": "opus",
-             "options": [{"value": "opus", "name": "Opus"}, {"group": "older", "name": "Older", "options": [{"value": "sonnet", "name": "Sonnet"}]}]},
+             "options": [{"value": "opus", "name": "Opus", "description": "For hard work"}, {"group": "older", "name": "Older", "options": [{"value": "sonnet", "name": "Sonnet"}]}]},
             {"id": "fast", "name": "Fast", "type": "boolean", "currentValue": false},
         ],
     }))
@@ -1214,6 +1214,11 @@ async fn modes_and_config_options_become_the_session_config_both_ways() {
         schema["properties"]["model"]["enum"],
         json!(["opus", "sonnet"])
     );
+    assert_eq!(
+        schema["properties"]["model"]["enumDescriptions"],
+        json!(["For hard work", ""])
+    );
+    assert!(schema["properties"]["mode"]["enumDescriptions"].is_null());
     assert_eq!(schema["properties"]["fast"]["type"], "boolean");
     assert_eq!(
         serde_json::to_value(&config(&f).values).unwrap(),

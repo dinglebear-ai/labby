@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 
 import type { SessionConfigSchema } from '@microsoft/agent-host-protocol'
-import { agentSettings, changeableSettings, offeredPicks, reasonText, withPicks } from './phoenix-agent-settings.ts'
+import { agentSettings, changeableSettings, isEffortScale, offeredPicks, reasonText, withPicks } from './phoenix-agent-settings.ts'
 
 const schema = {
   type: 'object',
@@ -43,4 +43,18 @@ test('a refusal reads the same from text or an agent error', () => {
   assert.equal(reasonText('not now'), 'not now')
   assert.equal(reasonText({ code: -32000, message: 'not now' }), 'not now')
   assert.equal(reasonText(null), 'the agent gave no reason')
+})
+
+test('what the agent says about a choice comes along, and a choice it says nothing about has none', () => {
+  const [model] = agentSettings({ type: 'object', properties: { model: { type: 'string', title: 'Model', enum: ['a', 'b'], enumDescriptions: ['Fast', ''] } } })
+  assert.deepEqual(model.choices, [{ value: 'a', label: 'a', description: 'Fast' }, { value: 'b', label: 'b' }])
+})
+
+test('only known efforts that go up in order are drawn as a level', () => {
+  const effort = (id: string, ...values: string[]) => isEffortScale({ id, title: id, choices: values.map((value) => ({ value, label: value })) })
+  assert.equal(effort('reasoning_effort', 'minimal', 'low', 'medium', 'high', 'xhigh'), true)
+  assert.equal(effort('effort', 'high', 'low'), false)
+  assert.equal(effort('effort', 'low', 'turbo'), false)
+  assert.equal(effort('effort', 'low'), false)
+  assert.equal(effort('mode', 'low', 'high'), false)
 })

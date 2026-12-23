@@ -46,7 +46,7 @@ test('before a chat the menu lists what the agent offers and keeps picks per age
   const { host } = fakeHost({ claude: [model, mode], codex: [mode] })
   const { view, control, menu, button } = await show(host)
   try {
-    assert.match(menu(), /Agent.*Claude.*Model.*Agent’s default.*Mode.*Agent’s default/)
+    assert.match(menu(), /Claude.*Codex.*Model.*Agent’s default.*Big model.*Small model.*Mode.*Agent’s default/)
     await act(async () => control.choices!.choose('model', 'small'))
     assert.equal(button(), 'Agent settings, Claude, Small model')
     assert.deepEqual(control.choices!.picks, { model: 'small' })
@@ -61,6 +61,44 @@ test('before a chat the menu lists what the agent offers and keeps picks per age
     assert.deepEqual(control.choices!.picks, { model: 'small' })
     await act(async () => control.choices!.choose('model', undefined))
     assert.deepEqual(control.choices!.picks, {}, 'going back to the agent’s default asks for nothing')
+  } finally { await view.unmount() }
+})
+
+test('every choice is one click, and a picked one can go back to the agent’s default', async () => {
+  const effort: PhoenixSetting = { id: 'effort', title: 'Effort', choices: ['low', 'medium', 'high'].map((value) => ({ value, label: value })) }
+  const { host } = fakeHost({ claude: [{ ...model, choices: [{ value: 'big', label: 'Big model', description: 'For hard work' }, model.choices[1]] }, effort], codex: [mode] })
+  const { view, control, menu, button } = await show(host)
+  const item = (text: string) => [...document.querySelectorAll<HTMLButtonElement>('[aria-label="Agent settings"] button')].find((entry) => entry.textContent?.startsWith(text))!
+  const click = async (text: string) => { await act(async () => item(text).click()); await settle() }
+  try {
+    assert.match(menu(), /For hard work/)
+    await click('Big model')
+    await click('medium')
+    assert.equal(button(), 'Agent settings, Claude, Big model, medium effort')
+    assert.deepEqual(control.choices!.picks, { model: 'big', effort: 'medium' })
+    assert.deepEqual([...document.querySelectorAll('.phoenix-effort button')].map((entry) => entry.hasAttribute('data-lit')), [true, true, false])
+    await click('medium')
+    assert.deepEqual(control.choices!.picks, { model: 'big', effort: 'medium' }, 'clicking the picked choice keeps it')
+    await click('Reset')
+    assert.deepEqual(control.choices!.picks, { effort: 'medium' })
+    await click('Codex')
+    assert.equal(button(), 'Agent settings, Codex')
+  } finally { await view.unmount() }
+})
+
+test('a long list of models can be searched', async () => {
+  const many: PhoenixSetting = { ...model, choices: Array.from({ length: 30 }, (_, index) => ({ value: `m-${index}`, label: `Model number ${index}` })) }
+  const { view } = await show(fakeHost({ claude: [many] }).host)
+  const rows = () => [...document.querySelectorAll('.phoenix-choice-row')].map((entry) => entry.textContent)
+  try {
+    assert.equal(rows().length, 30)
+    const search = document.querySelector<HTMLInputElement>('[aria-label="Search model choices"]')!
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value')!.set!.call(search, 'number 2')
+      search.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    assert.equal(rows()[0], 'Model number 2')
+    assert.equal(rows().length, 11)
   } finally { await view.unmount() }
 })
 

@@ -1,11 +1,13 @@
 'use client'
 
 import { useEffect, useId, useState, useSyncExternalStore, type RefObject } from 'react'
-import { SlidersHorizontal } from 'lucide-react'
+import * as ToggleGroup from '@radix-ui/react-toggle-group'
+import { Check, ChevronDown, Search } from 'lucide-react'
+import { ClientLogo } from '@/components/orbit/client-logo'
+import { clientLogoSlug } from '@/components/orbit/client-logo-slug'
 import { Popover, PopoverAnchor, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import type { PhoenixAgentHost } from '@/lib/api/phoenix-agent-host'
-import { offeredPicks, withPicks, type PhoenixSetting, type PhoenixSettingValue } from '@/lib/api/phoenix-agent-settings'
+import { isEffortScale, offeredPicks, withPicks, type PhoenixChoice, type PhoenixSetting, type PhoenixSettingValue } from '@/lib/api/phoenix-agent-settings'
 import type { PhoenixModel } from '@/lib/api/phoenix-client'
 
 type Picks = Record<string, PhoenixSettingValue>
@@ -74,21 +76,67 @@ export function useAgentChoices(host: PhoenixAgentHost | undefined, provider: st
   }
 }
 
-const OWN_DEFAULT = 'own-default'
+/** More choices than this get a list to scroll and search. */
+const MANY_CHOICES = 8
 
-function Picker({ label, description, value, onChange, children }: { label: string; description?: string; value: string; onChange: (value: string) => void; children: React.ReactNode }) {
+function AgentLogo({ name, size }: { name: string; size: number }) {
+  if (clientLogoSlug(name)) return <ClientLogo name={name} size={size}/>
+  return <span aria-hidden className="phoenix-agent-monogram" style={{ width: size, height: size }}>{name.trim().charAt(0).toUpperCase() || '?'}</span>
+}
+
+/** Rising bars, lit up to the level that is set. */
+function EffortBars({ steps, level }: { steps: number; level: number }) {
+  return <span aria-hidden className="phoenix-effort-bars">{Array.from({ length: steps }, (_, index) => <i key={index} data-lit={index <= level || undefined} style={{ height: `${30 + (70 * (index + 1)) / steps}%` }}/>)}</span>
+}
+
+function ChoiceList({ label, choices, selected, onPick }: { label: string; choices: PhoenixChoice[]; selected: number; onPick: (index: number) => void }) {
+  const [search, setSearch] = useState('')
+  const wanted = search.trim().toLowerCase()
+  const shown = choices.map((choice, index) => ({ choice, index }))
+    .filter(({ choice }) => `${choice.label} ${choice.value} ${choice.description ?? ''}`.toLowerCase().includes(wanted))
+  return <>
+    {choices.length > MANY_CHOICES ? <span className="phoenix-choice-search"><Search aria-hidden/><input type="search" aria-label={`Search ${label.toLowerCase()} choices`} placeholder={`Search ${choices.length} choices`} value={search} onChange={(event) => setSearch(event.target.value)}/></span> : null}
+    <ToggleGroup.Root type="single" orientation="vertical" aria-label={label} value={String(selected)} onValueChange={(value) => { if (value) onPick(Number(value)) }} className="phoenix-choice-list aurora-scrollbar">
+      {shown.map(({ choice, index }) => <ToggleGroup.Item key={index} value={String(index)} className="phoenix-choice-row">
+        <span><strong>{choice.label}</strong>{choice.description ? <small>{choice.description}</small> : null}</span>
+        <Check aria-hidden/>
+      </ToggleGroup.Item>)}
+    </ToggleGroup.Root>
+    {shown.length === 0 ? <p className="phoenix-meta">Nothing matches “{search.trim()}”.</p> : null}
+  </>
+}
+
+/** One setting with its choices in the open: a list, a level or a row of chips. */
+function Setting({ setting, live, onChoose }: { setting: PhoenixSetting; live: boolean; onChoose: (value: PhoenixSettingValue | undefined) => void }) {
   const id = useId()
-  return <div className="phoenix-agent-row" title={description}>
-    <label htmlFor={id}>{label}</label>
-    <Select value={value} onValueChange={onChange}>
-      <SelectTrigger id={id} size="sm" className="phoenix-agent-select"><SelectValue placeholder="Not reported"/></SelectTrigger>
-      <SelectContent align="end" className="max-h-80 max-w-[min(340px,calc(100vw-32px))]">{children}</SelectContent>
-    </Select>
-  </div>
+  const selected = setting.choices.findIndex((choice) => choice.value === setting.value)
+  const pick = (index: number) => { if (index !== selected) onChoose(setting.choices[index]?.value) }
+  // A new chat can leave a setting to its agent; an account is always known.
+  const mayLeave = !live && setting.id !== 'account'
+  const group = { type: 'single' as const, 'aria-labelledby': id, value: String(selected), onValueChange: (value: string) => { if (value) pick(Number(value)) } }
+  return <section className="phoenix-agent-field">
+    <header>
+      <span id={id} title={setting.description}>{setting.title}</span>
+      {selected >= 0
+        ? mayLeave ? <button type="button" aria-label={`Use the agent’s default ${setting.title.toLowerCase()}`} onClick={() => onChoose(undefined)}>Reset</button> : null
+        : <small>{mayLeave ? 'Agent’s default' : 'Not reported'}</small>}
+    </header>
+    {setting.id === 'model' || setting.choices.length > MANY_CHOICES
+      ? <ChoiceList label={setting.title} choices={setting.choices} selected={selected} onPick={pick}/>
+      : isEffortScale(setting)
+        ? <ToggleGroup.Root {...group} className="phoenix-effort">
+          {setting.choices.map((choice, index) => <ToggleGroup.Item key={index} value={String(index)} title={choice.description} data-lit={index <= selected || undefined}>
+            <i aria-hidden style={{ height: 6 + (20 * index) / (setting.choices.length - 1) }}/><span>{choice.label}</span>
+          </ToggleGroup.Item>)}
+        </ToggleGroup.Root>
+        : <ToggleGroup.Root {...group} className="phoenix-choice-chips">
+          {setting.choices.map((choice, index) => <ToggleGroup.Item key={index} value={String(index)} title={choice.description}>{choice.label}</ToggleGroup.Item>)}
+        </ToggleGroup.Root>}
+  </section>
 }
 
 function footnote(choices: AgentChoices, newChatWith: string | undefined): string {
-  if (choices.live) return 'Changes apply to this chat. Picking another agent starts a new one.'
+  if (choices.live) return 'Changes apply to this chat. Another agent starts a new one.'
   if (choices.loading) return 'Reading what this agent offers…'
   const next = newChatWith ? `Your next message starts a new chat with ${newChatWith}.` : 'These apply to your next new chat.'
   if (choices.settings.some((setting) => setting.id !== 'account')) return next
@@ -114,30 +162,34 @@ export function PhoenixAgentPicker({ agents, agent, choices, leavesChat, compose
   const agentName = agents.find((entry) => entry.model === agent)?.displayName ?? agent
   const model = choices.settings.find((setting) => setting.id === 'model')
   const modelName = model?.choices.find((choice) => choice.value === model.value)?.label
+  const effort = choices.settings.find(isEffortScale)
+  const level = effort ? effort.choices.findIndex((choice) => choice.value === effort.value) : -1
+  const known = agents.some((entry) => entry.model === agent)
+  const tiles = [...(known ? [] : [{ model: agent, displayName: agentName }]), ...agents]
   return <Popover open={open} onOpenChange={onOpenChange}>
     <PopoverTrigger asChild>
-      <button type="button" aria-label={`Agent settings, ${[agentName, modelName].filter(Boolean).join(', ')}`} className="phoenix-agent-button">
-        <SlidersHorizontal aria-hidden/><span><strong>{agentName}</strong>{modelName ? ` ${modelName}` : null}</span>
+      <button type="button" aria-label={`Agent settings, ${[agentName, modelName, level >= 0 ? `${effort!.choices[level].label} effort` : undefined].filter(Boolean).join(', ')}`} className="phoenix-agent-button">
+        <AgentLogo name={agentName} size={16}/><span>{modelName ?? agentName}</span>
+        {level >= 0 ? <EffortBars steps={effort!.choices.length} level={level}/> : null}
+        <ChevronDown aria-hidden/>
       </button>
     </PopoverTrigger>
     {/* After the trigger: the last anchor to mount is the one Radix uses. */}
     {composer ? <PopoverAnchor virtualRef={composer as RefObject<HTMLElement>}/> : null}
     <PopoverContent side="top" align="end" sideOffset={8} collisionPadding={12} aria-label="Agent settings" className="phoenix-agent-menu">
-      <Picker label="Agent" value={agent} onChange={onAgent}>
-        {agents.some((entry) => entry.model === agent) ? null : <SelectItem className="text-[13px]" value={agent}>{agentName}</SelectItem>}
-        {agents.map((entry) => <SelectItem className="text-[13px]" key={entry.id} value={entry.model}>{entry.displayName}</SelectItem>)}
-      </Picker>
-      {choices.settings.map((setting) => {
-        const selected = setting.choices.findIndex((choice) => choice.value === setting.value)
-        // A new chat can leave a setting to its agent; an account is always known.
-        const mayLeave = !choices.live && setting.id !== 'account'
-        return <Picker key={setting.id} label={setting.title} description={setting.description} value={selected >= 0 ? String(selected) : mayLeave ? OWN_DEFAULT : ''} onChange={(value) => choices.choose(setting.id, setting.choices[Number(value)]?.value)}>
-          {mayLeave ? <SelectItem className="text-[13px]" value={OWN_DEFAULT}>Agent’s default</SelectItem> : null}
-          {setting.choices.map((choice, index) => <SelectItem className="text-[13px]" key={index} value={String(index)}>{choice.label}</SelectItem>)}
-        </Picker>
-      })}
-      {choices.error ? <p role="alert" className="phoenix-agent-error">{choices.error}</p> : null}
-      <p role="status" className="phoenix-meta">{footnote(choices, leavesChat ? agentName : undefined)}</p>
+      <div className="phoenix-agent-scroll aurora-scrollbar">
+        <ToggleGroup.Root type="single" aria-label="Agent" value={agent} onValueChange={(value) => { if (value) onAgent(value) }} className="phoenix-agent-tiles">
+          {tiles.map((entry) => <ToggleGroup.Item key={entry.model} value={entry.model} title={entry.displayName}><AgentLogo name={entry.displayName} size={22}/><span>{entry.displayName}</span></ToggleGroup.Item>)}
+        </ToggleGroup.Root>
+        <div key={agent} className="phoenix-agent-fields">
+          {choices.settings.map((setting) => <Setting key={setting.id} setting={setting} live={choices.live} onChoose={(value) => choices.choose(setting.id, value)}/>)}
+          {choices.loading ? <div aria-hidden className="phoenix-agent-loading"><i/><i/><i/></div> : null}
+        </div>
+      </div>
+      <footer>
+        {choices.error ? <p role="alert" className="phoenix-agent-error">{choices.error}</p> : null}
+        <p role="status" className="phoenix-meta">{footnote(choices, leavesChat ? agentName : undefined)}</p>
+      </footer>
     </PopoverContent>
   </Popover>
 }

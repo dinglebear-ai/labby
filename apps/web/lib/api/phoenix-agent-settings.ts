@@ -5,11 +5,18 @@ import type { SessionConfigPropertySchema, SessionConfigSchema } from '@microsof
 
 export type PhoenixSettingValue = string | boolean
 
+export interface PhoenixChoice {
+  value: PhoenixSettingValue
+  label: string
+  /** What the agent says about this choice. */
+  description?: string
+}
+
 export interface PhoenixSetting {
   id: string
   title: string
   description?: string
-  choices: Array<{ value: PhoenixSettingValue; label: string }>
+  choices: PhoenixChoice[]
   /** What the session has now, or what a new one starts with when that is known. */
   value?: PhoenixSettingValue
 }
@@ -26,15 +33,29 @@ function choicesOf(property: SessionConfigPropertySchema): PhoenixSetting['choic
   if (property.type === 'boolean') return [{ value: true, label: 'On' }, { value: false, label: 'Off' }]
   if (property.type !== 'string') return []
   return (property.enum ?? []).flatMap((value, index) => typeof value === 'string'
-    ? [{ value, label: property.enumLabels?.[index] || value }]
+    ? [{ value, label: property.enumLabels?.[index] || value, ...(property.enumDescriptions?.[index] ? { description: property.enumDescriptions[index] } : {}) }]
     : [])
+}
+
+const isEffort = (id: string): boolean => /effort|reasoning|thinking|thought/i.test(id)
+
+const EFFORT_STEPS = ['none', 'off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra']
+
+/**
+ * Whether the choices of `setting` are steps from less to more, so they can be
+ * drawn as a level. Only when each is a known effort and they go up in order.
+ */
+export function isEffortScale(setting: PhoenixSetting): boolean {
+  if (!isEffort(setting.id) || setting.choices.length < 2 || setting.choices.length > 6) return false
+  const steps = setting.choices.map((choice) => EFFORT_STEPS.indexOf(String(choice.value).toLowerCase()))
+  return steps.every((step, index) => step >= 0 && (index === 0 || step > steps[index - 1]))
 }
 
 // The host sends properties in no fixed order.
 function rank(id: string): number {
   if (id === ACCOUNT) return 0
   if (id === 'model') return 1
-  if (/effort|reasoning|thinking|thought/i.test(id)) return 2
+  if (isEffort(id)) return 2
   return id === 'mode' ? 3 : 4
 }
 
