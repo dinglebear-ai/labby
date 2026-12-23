@@ -11,7 +11,7 @@ use crate::oauth_provider::InboundProvider;
 
 pub use crate::config_providers::{
     AUTHELIA_CALLBACK_PATH, AutheliaConfig, GOOGLE_CALLBACK_PATH, InboundProviderKind,
-    LINEAR_CALLBACK_PATH, LinearConfig, OidcConfig, TrustedIssuerOrigin,
+    LINEAR_CALLBACK_PATH, LinearConfig, OIDC_CALLBACK_PATH, OidcConfig, TrustedIssuerOrigin,
 };
 
 const DEFAULT_CALLBACK_PATH: &str = GOOGLE_CALLBACK_PATH;
@@ -377,7 +377,7 @@ impl AuthConfig {
                 "oidc",
                 config.issuer_url.as_str().trim_end_matches('/').to_string(),
                 config.client_id,
-                AUTHELIA_CALLBACK_PATH,
+                OIDC_CALLBACK_PATH,
             ),
             InboundProvider::Linear(config) => (
                 "linear",
@@ -419,11 +419,8 @@ impl AuthConfig {
             )));
         }
         let provider_callback = match self.inbound_provider {
-            Some(InboundProviderKind::Authelia | InboundProviderKind::Oidc) => {
-                AUTHELIA_CALLBACK_PATH
-            }
-            Some(InboundProviderKind::Linear) => LINEAR_CALLBACK_PATH,
-            _ => self.google.callback_path.as_str(),
+            Some(InboundProviderKind::Google) | None => self.google.callback_path.as_str(),
+            Some(provider) => provider.callback_path(),
         };
         for (route_name, route) in [
             ("login_path", self.login_path.as_str()),

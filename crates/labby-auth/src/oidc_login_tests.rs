@@ -140,7 +140,7 @@ async fn gateway_starts_while_the_login_is_unreachable() {
     assert!(matches!(
         &*state.inbound_provider,
         InboundProviderRuntime::Oidc(provider)
-            if provider.redirect_uri.as_str() == "https://lab.example.test/auth/oidc/callback"
+            if provider.redirect_uri.as_str() == "https://lab.example.test/login"
     ));
 }
 
@@ -189,10 +189,7 @@ async fn people_are_sent_to_the_login_with_pkce_a_nonce_and_no_more_than_needed(
     assert_eq!(target.path(), "/authorize");
     assert_eq!(query["response_type"], "code");
     assert_eq!(query["client_id"], "client-id");
-    assert_eq!(
-        query["redirect_uri"],
-        "https://lab.example.com/auth/oidc/callback"
-    );
+    assert_eq!(query["redirect_uri"], "https://lab.example.com/login");
     assert_eq!(query["scope"], "openid email profile");
     assert_eq!(query["code_challenge_method"], "S256");
     assert_eq!(query["code_challenge"].len(), 43);
@@ -339,10 +336,16 @@ impl Login {
     }
 
     async fn callback(&self) -> axum::response::Response {
+        let path = match self.state.inbound_provider.kind() {
+            InboundProviderKind::Authelia => "/auth/oidc/callback",
+            _ => "/login",
+        };
         router(self.state.clone())
             .oneshot(
                 Request::builder()
-                    .uri(format!("/auth/oidc/callback?state={STATE}&code=login-code"))
+                    .uri(format!(
+                        "{path}?state={STATE}&code=login-code&response_type=code"
+                    ))
                     .body(Body::empty())
                     .unwrap(),
             )
@@ -503,10 +506,7 @@ async fn the_code_exchange_identifies_a_public_client_in_the_body() {
         .collect();
     assert_eq!(form["client_id"], "client-id");
     assert_eq!(form["code_verifier"], "upstream-verifier");
-    assert_eq!(
-        form["redirect_uri"],
-        "https://lab.example.com/auth/oidc/callback"
-    );
+    assert_eq!(form["redirect_uri"], "https://lab.example.com/login");
     assert!(!form.contains_key("client_secret"));
     assert!(!exchange.headers.contains_key("authorization"));
 }

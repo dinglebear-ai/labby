@@ -33,8 +33,7 @@ pub async fn live_probe(config: Option<&labby_auth::config::AuthConfig>) -> Find
                 .into(),
         };
     };
-    let Ok(redirect) =
-        public_url.join(labby_auth::config::AUTHELIA_CALLBACK_PATH.trim_start_matches('/'))
+    let Ok(redirect) = public_url.join(provider.kind().callback_path().trim_start_matches('/'))
     else {
         return Finding {
             service: "auth".into(),

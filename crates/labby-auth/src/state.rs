@@ -509,10 +509,8 @@ impl AuthState {
             InboundProvider::Oidc(oidc_config) => {
                 #[cfg(feature = "http-axum")]
                 {
-                    let redirect_uri = build_google_redirect_uri(
-                        &public_url,
-                        crate::config::AUTHELIA_CALLBACK_PATH,
-                    );
+                    let redirect_uri =
+                        build_google_redirect_uri(&public_url, crate::config::OIDC_CALLBACK_PATH);
                     InboundProviderRuntime::Oidc(Box::new(crate::oidc_login::OidcProvider::new(
                         oidc_config,
                         redirect_uri,
