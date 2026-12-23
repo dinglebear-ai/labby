@@ -970,3 +970,71 @@ async fn a_session_runs_again_after_its_agent_crashed() {
     assert_eq!(agent.sent("session/load")[0]["sessionId"], "s-1");
     agent.runtime.shutdown().await;
 }
+
+/// An agent whose options change by themselves right after each change it
+/// takes, in the same write as its answer.
+const RESTLESS_AGENT: &str = r#"
+import json, sys, time
+def options(value):
+    return [{"id": "level", "name": "Level", "type": "select", "currentValue": value,
+        "options": [{"value": v, "name": v} for v in ("low", "high", "auto")]}]
+for line in sys.stdin:
+    message = json.loads(line)
+    method = message.get("method")
+    if "id" not in message or method is None:
+        continue
+    result, after = {}, ""
+    if method == "initialize":
+        result = {"protocolVersion": 1, "agentCapabilities": {}}
+    elif method == "session/new":
+        result = {"sessionId": "s-1", "configOptions": options("low")}
+    elif method == "session/set_config_option":
+        time.sleep(message["params"].get("wait", 0))
+        result = {"configOptions": options(message["params"]["value"])}
+        after = json.dumps({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": "s-1",
+            "update": {"sessionUpdate": "config_option_update", "configOptions": options("auto")}}}) + "\n"
+    answer = json.dumps({"jsonrpc": "2.0", "id": message["id"], "result": result}) + "\n"
+    sys.stdout.write(answer + after)
+    sys.stdout.flush()
+"#;
+
+#[tokio::test]
+async fn an_update_sent_right_after_an_answer_is_the_newer_one() {
+    let mut agent = CustomAgent::start_as(RESTLESS_AGENT, json!({})).await;
+    assert_eq!(agent.set(json!({"level": "high"})).await, None);
+    let dispatcher = agent.dispatcher.clone();
+    let level = || {
+        let config = dispatcher.session_state(CustomAgent::SESSION)?.config?;
+        config.values.get("level").cloned()
+    };
+    // Both have arrived once the agent's own change was kept or undone.
+    eventually(|| level() != Some(json!("high"))).await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(level(), Some(json!("auto")));
+    agent.runtime.shutdown().await;
+}
+
+/// An answer nobody waits for any more holds up nothing the agent sends next.
+#[tokio::test]
+async fn an_answer_whose_asker_is_gone_does_not_stop_the_reader() {
+    let agent = CustomAgent::start_as(RESTLESS_AGENT, json!({})).await;
+    let session = SessionId::new(CustomAgent::SESSION.trim_start_matches("ahp-session:/"));
+    let params = json!({"configId": "level", "value": "high", "wait": 0.3});
+    let asked = agent
+        .runtime
+        .request(&session, "session/set_config_option", params);
+    assert!(
+        tokio::time::timeout(Duration::from_millis(100), asked)
+            .await
+            .is_err()
+    );
+    let dispatcher = agent.dispatcher.clone();
+    eventually(|| {
+        dispatcher
+            .session_state(CustomAgent::SESSION)
+            .and_then(|state| state.config)
+            .is_some_and(|config| config.values.get("level") == Some(&json!("auto")))
+    })
+    .await;
+    agent.runtime.shutdown().await;
+}

@@ -360,7 +360,7 @@ impl AcpMapper {
         let events = self.events.clone();
         let (queued, on_queue) = oneshot::channel();
         tokio::spawn(async move {
-            let request = provider.request(&session, method, params);
+            let request = provider.request_in_order(&session, method, params);
             tokio::pin!(request);
             let mut queued = Some(queued);
             // The first poll writes the frame; the rest only waits for the answer.
@@ -393,6 +393,8 @@ impl AcpMapper {
                     answered.await
                 }
             };
+            // Until its event is in line, nothing the agent sent after it is.
+            let (outcome, turnstile) = outcome;
             match outcome {
                 Ok(result) => tag["result"] = result,
                 Err(error) => {
@@ -415,6 +417,7 @@ impl AcpMapper {
             if events.send(answer).await.is_err() {
                 tracing::debug!(surface = "agent_host", "provider event sink closed");
             }
+            drop(turnstile);
         });
         drop(on_queue.await);
     }
@@ -915,9 +918,9 @@ impl AcpMapper {
         let error = text(params, "error");
         let result = field(params, "result");
         if params.get("late").is_some() {
-            // It was shown as refused, but the agent has taken it. A newer
-            // change to the same setting still shows, and goes back to this
-            // value if the agent refuses it.
+            // It was shown as refused, but the agent has taken it, also after
+            // a newer change it answered first. One still on its way shows,
+            // and goes back to this value if the agent refuses it.
             let late = self.with(session, |live| {
                 live.overdue.remove(id).filter(|_| error.is_none())
             });
@@ -945,7 +948,6 @@ impl AcpMapper {
         let change = self.with(session, |live| {
             let change = live.changing.take_if(|change| change.id == id)?;
             let told = live.deferred.is_some() && !live.pending_keys().contains(&change.key);
-            live.overdue.retain(|_, (key, _)| *key != change.key);
             if params.get("timedOut").is_some() {
                 live.overdue
                     .insert(id.to_owned(), (change.key.clone(), change.value.clone()));

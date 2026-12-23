@@ -2592,6 +2592,42 @@ async fn a_refused_change_goes_back_to_what_a_late_answer_took() {
 }
 
 #[tokio::test]
+async fn a_late_answer_counts_also_after_a_newer_change_took() {
+    let mut f = Fixture::started_with(agent_with_modes()).await;
+    f.adapter.hold_config(true);
+    let mut asked = Vec::new();
+    for (mode, answer) in [
+        (
+            "plan",
+            json!({"timedOut": true, "error": "the agent did not answer in time"}),
+        ),
+        ("auto", json!({"result": {}})),
+    ] {
+        f.dispatch_on(
+            "ahp-session:/s1",
+            json!({"type": "session/configChanged", "config": {"mode": mode}}),
+        )
+        .await;
+        f.eventually(|f| f.adapter.calls("session/set_mode").len() == asked.len() + 1)
+            .await;
+        let id = f.mapper.with(&f.session, |live| {
+            live.changing.as_ref().unwrap().id.clone()
+        });
+        let mut answer = answer;
+        answer["id"] = json!(id);
+        answer["method"] = json!("session/set_mode");
+        f.notify(CONFIG_RESULT_METHOD, answer).await;
+        asked.push(id);
+    }
+    assert_eq!(f.setting("mode"), "auto");
+    // The agent got round to the first one last, so that is what it has.
+    let late = json!({"id": asked[0], "method": "session/set_mode", "late": true, "result": {}});
+    f.notify(CONFIG_RESULT_METHOD, late).await;
+    assert_eq!(f.setting("mode"), "plan");
+    assert_eq!(kept(&f)["mode"], "plan");
+}
+
+#[tokio::test]
 async fn a_refused_setting_the_agent_gave_no_value_for_shows_none() {
     let mut fast = json!({"id": "fast", "name": "Fast", "type": "boolean"});
     let mut f = Fixture::started_with(json!({"configOptions": [fast.clone()]})).await;

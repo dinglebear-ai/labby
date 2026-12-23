@@ -25,6 +25,7 @@ use super::redact::{redact_line, redact_value};
 use super::rpc::{self, Incoming};
 use crate::{
     AgentHostError, OwnerId, ProviderEvent, ProviderEventSink, ProviderKind, Result, SessionId,
+    Turnstile,
 };
 
 /// How long an exited adapter's remaining output may take to read.
@@ -135,7 +136,7 @@ where
 type Pending = HashMap<u64, PendingRequest>;
 
 struct PendingRequest {
-    reply: oneshot::Sender<std::result::Result<Value, Value>>,
+    reply: oneshot::Sender<(std::result::Result<Value, Value>, Turnstile)>,
     /// For `session/new`: the host session to route the answer's `sessionId` to,
     /// registered before the next line is read so no update can miss it.
     register: Option<(SessionId, OwnerId)>,
@@ -354,6 +355,16 @@ impl AdapterProcess {
         params: Value,
         register: Option<(SessionId, OwnerId)>,
     ) -> Result<Value> {
+        self.request_in_order(method, params, register).await?.0
+    }
+
+    /// [`Self::request`], with what holds back the adapter's next lines.
+    pub(super) async fn request_in_order(
+        &self,
+        method: &str,
+        params: Value,
+        register: Option<(SessionId, OwnerId)>,
+    ) -> Result<(Result<Value>, Turnstile)> {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let (reply, answer) = oneshot::channel();
         lock(&self.pending).insert(id, PendingRequest { reply, register });
@@ -373,10 +384,11 @@ impl AdapterProcess {
         self.write(rpc::request_line(id, method, &params)).await?;
         unsent.sent();
         match answer.await {
-            Ok(Ok(result)) => Ok(result),
-            Ok(Err(mut error)) => {
+            Ok((Ok(result), turnstile)) => Ok((Ok(result), turnstile)),
+            Ok((Err(mut error), turnstile)) => {
                 redact_value(&mut error);
-                Err(AgentHostError::Provider(error.to_string()))
+                let error = AgentHostError::Provider(error.to_string());
+                Ok((Err(error), turnstile))
             }
             Err(_) => Err(AgentHostError::ProviderExited(format!(
                 "{} adapter exited before answering {method}",
@@ -796,7 +808,12 @@ async fn read_stdout(
                     }
                     process.register(provider_session_id, session_id.clone(), owner.clone());
                 }
-                let _receiver_gone = pending.reply.send(outcome);
+                let (turnstile, opened) = Turnstile::new();
+                // An asker that is gone, now or before it looks at the answer,
+                // drops the turnstile with it.
+                if pending.reply.send((outcome, turnstile)).is_ok() {
+                    let _dropped = opened.await;
+                }
             }
             Incoming::StrayResponse(mut notice) => {
                 redact_value(&mut notice);

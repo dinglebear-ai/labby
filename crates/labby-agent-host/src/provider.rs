@@ -128,7 +128,7 @@ impl Drop for RouteGuard<'_> {
 
 use crate::{
     AccountId, AccountLaunch, AgentHostError, McpEndpoint, ProviderEvent, ProviderEventSink,
-    ProviderKind, ProviderRuntime, Result, SessionId, StartSession, StartedSession,
+    ProviderKind, ProviderRuntime, Result, SessionId, StartSession, StartedSession, Turnstile,
 };
 
 /// Claude account variables that select a login per session, not a process.
@@ -642,6 +642,53 @@ impl AcpProviderRuntime {
             tracing::debug!("provider event sink closed");
         }
     }
+
+    /// Send a session's request; the outer error is one that never got to the
+    /// adapter or lost it.
+    async fn ask(
+        &self,
+        session_id: &SessionId,
+        method: &str,
+        mut params: Value,
+    ) -> Result<(Result<Value>, Turnstile)> {
+        let (process, provider_session_id) = self.entry(session_id)?;
+        let mut instructions = None;
+        if method == "session/prompt" {
+            check_prompt_content(&process, &params)?;
+            instructions = lock(&self.instructions).remove(session_id);
+            if let Some(text) = &instructions
+                && let Some(prompt) = params.get_mut("prompt").and_then(Value::as_array_mut)
+            {
+                prompt.insert(0, json!({ "type": "text", "text": text }));
+            }
+        }
+        let answer = process
+            .request_in_order(
+                method,
+                rpc::with_session_id(params, &provider_session_id),
+                None,
+            )
+            .await;
+        if let Some(text) = instructions {
+            if !matches!(answer, Ok((Ok(_), _))) {
+                // Not delivered: the next prompt carries them.
+                lock(&self.instructions)
+                    .entry(session_id.clone())
+                    .or_insert(text);
+            } else {
+                lock(&self.instructed).insert(session_id.clone());
+                let notice = ProviderEvent::Notification {
+                    session_id: session_id.clone(),
+                    method: INSTRUCTIONS_IN_PROMPT_METHOD.to_owned(),
+                    params: json!({ "chars": text.chars().count() }),
+                };
+                if self.events.send(notice).await.is_err() {
+                    tracing::debug!("provider event sink closed");
+                }
+            }
+        }
+        answer
+    }
 }
 
 impl ProviderRuntime for AcpProviderRuntime {
@@ -746,44 +793,18 @@ impl ProviderRuntime for AcpProviderRuntime {
     }
 
     async fn request(&self, session_id: &SessionId, method: &str, params: Value) -> Result<Value> {
-        let (process, provider_session_id) = self.entry(session_id)?;
-        let mut params = params;
-        let mut instructions = None;
-        if method == "session/prompt" {
-            check_prompt_content(&process, &params)?;
-            instructions = lock(&self.instructions).remove(session_id);
-            if let Some(text) = &instructions
-                && let Some(prompt) = params.get_mut("prompt").and_then(Value::as_array_mut)
-            {
-                prompt.insert(0, json!({ "type": "text", "text": text }));
-            }
-        }
-        let answer = process
-            .request(
-                method,
-                rpc::with_session_id(params, &provider_session_id),
-                None,
-            )
-            .await;
-        if let Some(text) = instructions {
-            if answer.is_err() {
-                // Not delivered: the next prompt carries them.
-                lock(&self.instructions)
-                    .entry(session_id.clone())
-                    .or_insert(text);
-            } else {
-                lock(&self.instructed).insert(session_id.clone());
-                let notice = ProviderEvent::Notification {
-                    session_id: session_id.clone(),
-                    method: INSTRUCTIONS_IN_PROMPT_METHOD.to_owned(),
-                    params: json!({ "chars": text.chars().count() }),
-                };
-                if self.events.send(notice).await.is_err() {
-                    tracing::debug!("provider event sink closed");
-                }
-            }
-        }
-        answer
+        self.ask(session_id, method, params).await?.0
+    }
+
+    async fn request_in_order(
+        &self,
+        session_id: &SessionId,
+        method: &str,
+        params: Value,
+    ) -> (Result<Value>, Turnstile) {
+        self.ask(session_id, method, params)
+            .await
+            .unwrap_or_else(|error| (Err(error), Turnstile::default()))
     }
 
     async fn notify(&self, session_id: &SessionId, method: &str, params: Value) -> Result<()> {
