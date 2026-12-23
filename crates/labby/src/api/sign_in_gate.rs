@@ -21,12 +21,16 @@ struct IdentityMoveGate {
     needs_store: bool,
 }
 
+fn gate_for(login: InboundProviderKind, access: Arc<AccessRuntime>) -> IdentityMoveGate {
+    IdentityMoveGate {
+        access,
+        needs_store: login.open_to_anyone(),
+    }
+}
+
 /// Ask the access store about every sign-in to `auth` from now on.
 pub(super) fn install(auth: &AuthState, access: Arc<AccessRuntime>) {
-    let gate = IdentityMoveGate {
-        access,
-        needs_store: auth.inbound_provider.kind() == InboundProviderKind::Oidc,
-    };
+    let gate = gate_for(auth.inbound_provider.kind(), access);
     if !auth.set_sign_in_gate(Arc::new(gate)) {
         tracing::warn!(
             surface = "api",
@@ -79,13 +83,21 @@ impl IdentityMoveGate {
                 );
                 Err(AuthError::Server(refusal.to_string()))
             }
-            Ok(Some(refusal)) => Err(AuthError::AuthFailed(refusal.to_string())),
+            Ok(Some(refusal)) => {
+                tracing::warn!(
+                    surface = "api",
+                    service = "auth",
+                    reason = %refusal,
+                    "a person was refused at sign-in or renewal"
+                );
+                Err(AuthError::AuthFailed(refusal.to_string()))
+            }
             Err(error) => {
                 tracing::warn!(
                     surface = "api",
                     service = "auth",
                     refused = self.needs_store,
-                    error = %error,
+                    error = ?error,
                     "could not look up a person's account at sign-in"
                 );
                 if self.needs_store {
@@ -112,7 +124,9 @@ impl SignInGate for IdentityMoveGate {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::access::identity_move::{KnownPerson, MoveRequest};
+    use labby_auth::types::KnownInboundIdentity;
+
+    use crate::access::identity_move::MoveRequest;
     use crate::access::test_support::{fixture, signed_in_at};
     use crate::access::{AccessBlockedReason, AccessStore};
 
@@ -127,7 +141,7 @@ mod tests {
             .approve_identity_moves(
                 MoveRequest {
                     to_issuer: NEW.into(),
-                    known: vec![KnownPerson {
+                    known: vec![KnownInboundIdentity {
                         issuer: "https://accounts.google.com".into(),
                         subject: "owner-subject".into(),
                         email: "owner@corp.example".into(),
@@ -147,6 +161,19 @@ mod tests {
         IdentityMoveGate {
             access: Arc::new(access),
             needs_store,
+        }
+    }
+
+    /// Only there is the store all that keeps suspended people out.
+    #[test]
+    fn only_a_login_anyone_can_use_depends_on_the_store() {
+        for login in InboundProviderKind::ALL {
+            let access = AccessRuntime::blocked_for_test(AccessBlockedReason::Locked);
+            assert_eq!(
+                gate_for(login, Arc::new(access)).needs_store,
+                login == InboundProviderKind::Oidc,
+                "{login:?}"
+            );
         }
     }
 

@@ -5,6 +5,11 @@ use sha2::{Digest, Sha256};
 use super::error::{AccessStoreError, AccessStoreResult};
 use super::store::map_sqlite_error;
 
+/// How the ids of the accounts and links that admission makes start; what
+/// follows is the same in both.
+pub(super) const ADMITTED_PRINCIPAL: &str = "team-member-";
+pub(super) const ADMITTED_LINK: &str = "team-link-";
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum TeamMemberProvisionOutcome {
     Created,
@@ -491,8 +496,8 @@ fn provision_in_transaction(
             principal_id
         }
         None => {
-            let principal_id = format!("team-member-{identity_fingerprint}");
-            let link_id = format!("team-link-{identity_fingerprint}");
+            let principal_id = format!("{ADMITTED_PRINCIPAL}{identity_fingerprint}");
+            let link_id = format!("{ADMITTED_LINK}{identity_fingerprint}");
             transaction.execute(
                 "INSERT INTO principals(principal_id,organization_id,kind,status,display_name,created_at,updated_at) VALUES(?1,?2,'user','active',NULL,?3,?3)",
                 params![principal_id, organization_id, now],

@@ -113,18 +113,9 @@ async fn agent_owner(
         Ok(first) => Ok(OwnerId::new(first.as_deref().unwrap_or(subject))),
         // Guessing would show a moved person an empty agent host and file new
         // accounts where they will not find them.
-        Err(error) => {
-            tracing::warn!(
-                surface = "api",
-                service = accounts::SERVICE,
-                error = %error,
-                "could not look up whose agent accounts these are"
-            );
-            Err(ApiError::new(ToolError::Sdk {
-                sdk_kind: "service_unavailable".to_string(),
-                message: "accounts are unavailable right now; try again".to_string(),
-            }))
-        }
+        Err(error) => Err(ApiError::new(
+            crate::dispatch::access_errors::map_runtime_error(accounts::SERVICE, error),
+        )),
     }
 }
 
@@ -355,7 +346,9 @@ mod tests {
     /// Claude and Codex accounts and chats follow a person to another login.
     #[tokio::test]
     async fn a_moved_person_keeps_their_agent_accounts_and_chats() {
-        use crate::access::identity_move::{KnownPerson, MoveOutcome, MoveRequest};
+        use labby_auth::types::KnownInboundIdentity;
+
+        use crate::access::identity_move::{MoveOutcome, MoveRequest};
         use crate::access::test_support::{browser, fixture, signed_in_at};
 
         let issuer = "https://login.example.test";
@@ -365,7 +358,7 @@ mod tests {
             .approve_identity_moves(
                 MoveRequest {
                     to_issuer: issuer.into(),
-                    known: vec![KnownPerson {
+                    known: vec![KnownInboundIdentity {
                         issuer: "https://accounts.google.com".into(),
                         subject: "owner-subject".into(),
                         email: "owner@corp.example".into(),

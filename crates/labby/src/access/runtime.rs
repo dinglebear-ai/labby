@@ -108,6 +108,12 @@ pub(crate) enum AccessRuntimeError {
     LifecycleUnavailable,
 }
 
+/// Callers hear only that the store is unavailable, so why is said here.
+fn sign_in_lookup_failed(error: AccessStoreError) -> AccessRuntimeError {
+    tracing::warn!(%error, "the access store could not answer for a sign-in");
+    AccessRuntimeError::LifecycleUnavailable
+}
+
 /// Why a first-sign-in allowlist admission did not provision.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
 pub(crate) enum AllowlistProvisionError {
@@ -358,6 +364,15 @@ impl AccessRuntime {
         }
     }
 
+    /// The store, or none while there are no accounts yet.
+    async fn store_if_set_up(&self) -> Result<Option<AccessStore>, AccessRuntimeError> {
+        match self.store().await {
+            Ok(store) => Ok(Some(store)),
+            Err(AccessRuntimeError::SetupRequired(_)) => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+
     /// Give someone who proved `email` at the current login the account the
     /// operator approved for them.
     pub(crate) async fn use_identity_move(
@@ -366,25 +381,23 @@ impl AccessRuntime {
         email: String,
     ) -> Result<super::identity_move::MoveOutcome, AccessRuntimeError> {
         use super::identity_move::{MoveOutcome, MoveRefusal};
-        let store = match self.store().await {
-            Ok(store) => store,
-            // No accounts yet, so none to move to.
-            Err(AccessRuntimeError::SetupRequired(_)) => {
-                return Ok(MoveOutcome::NotExpected);
-            }
-            Err(error) => return Err(error),
+        let Some(store) = self.store_if_set_up().await? else {
+            return Ok(MoveOutcome::NotExpected);
         };
-        let failed = |_| AccessRuntimeError::LifecycleUnavailable;
         let waits = store
             .identity_move_waits(identity.clone(), email.clone())
             .await
-            .map_err(failed)?;
-        if !waits {
+            .map_err(sign_in_lookup_failed)?;
+        match waits {
+            None => return Ok(MoveOutcome::NotExpected),
             // Only says what happened to the account that was approved.
-            return store
-                .use_identity_move(identity, email)
-                .await
-                .map_err(failed);
+            Some(false) => {
+                return store
+                    .use_identity_move(identity, email)
+                    .await
+                    .map_err(sign_in_lookup_failed);
+            }
+            Some(true) => {}
         }
         // Letting them in without it would give them another account.
         let busy = MoveOutcome::Refused(MoveRefusal::Busy);
@@ -410,15 +423,13 @@ impl AccessRuntime {
         identity: labby_auth::VerifiedIdentity,
         email: String,
     ) -> Result<Option<super::identity_move::MoveRefusal>, AccessRuntimeError> {
-        let store = match self.store().await {
-            Ok(store) => store,
-            Err(AccessRuntimeError::SetupRequired(_)) => return Ok(None),
-            Err(error) => return Err(error),
+        let Some(store) = self.store_if_set_up().await? else {
+            return Ok(None);
         };
         store
             .sign_in_refusal(identity, email)
             .await
-            .map_err(|_| AccessRuntimeError::LifecycleUnavailable)
+            .map_err(sign_in_lookup_failed)
     }
 
     /// The subject a person who moved to another login first signed in with.
@@ -426,15 +437,13 @@ impl AccessRuntime {
         &self,
         identity: labby_auth::VerifiedIdentity,
     ) -> Result<Option<String>, AccessRuntimeError> {
-        let store = match self.store().await {
-            Ok(store) => store,
-            Err(AccessRuntimeError::SetupRequired(_)) => return Ok(None),
-            Err(error) => return Err(error),
+        let Some(store) = self.store_if_set_up().await? else {
+            return Ok(None);
         };
         store
             .first_subject(identity)
             .await
-            .map_err(|_| AccessRuntimeError::LifecycleUnavailable)
+            .map_err(sign_in_lookup_failed)
     }
 
     async fn security_store(&self) -> Result<AccessStore, AccessRuntimeError> {

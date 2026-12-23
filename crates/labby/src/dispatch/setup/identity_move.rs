@@ -4,12 +4,12 @@
 use std::collections::BTreeSet;
 
 use anyhow::Context as _;
-use labby_auth::config::{AuthConfig, AuthMode};
+use labby_auth::config::{AuthConfig, AuthMode, InboundProviderKind};
 use labby_auth::sqlite::SqliteStore;
 use serde::Serialize;
 
 use crate::access::AccessStore;
-use crate::access::identity_move::{KnownPerson, MovePlan, MoveRequest};
+use crate::access::identity_move::{MovePlan, MoveRequest};
 use crate::installation::{InstallationLifecycleLock, InstallationPaths};
 
 #[derive(Debug, Default)]
@@ -51,6 +51,10 @@ async fn move_identities(
         matches!(auth.mode, AuthMode::OAuth),
         "people sign in only with auth.mode = \"oauth\"; there is no login to move to"
     );
+    anyhow::ensure!(
+        auth.selected_inbound_provider()?.kind() != InboundProviderKind::Authelia,
+        "people who sign in with Authelia have no account in Labby, so there is nothing to move there; choose another login"
+    );
     let to_issuer = auth.inbound_issuer()?;
     let fingerprint = auth.inbound_provider_fingerprint()?;
     anyhow::ensure!(
@@ -71,17 +75,7 @@ async fn move_identities(
             .await?;
     let bound = sign_ins.inbound_provider_state().await?;
     let moving = bound.issuer != to_issuer;
-    let people = sign_ins
-        .known_inbound_identities()
-        .await?
-        .into_iter()
-        .map(|person| KnownPerson {
-            issuer: person.issuer,
-            subject: person.subject,
-            email: person.email,
-            verified_at: person.verified_at,
-        })
-        .collect();
+    let people = sign_ins.known_inbound_identities().await?;
     let (known, arrived) = if moving {
         (people, Vec::new())
     } else {
@@ -94,32 +88,46 @@ async fn move_identities(
         named: options.named,
         skipped: options.skipped,
     };
-    // Approvals first: were this to stop in between, the gateway would refuse
-    // to start with the new login and running this again would end the rest.
-    let plan = if paths.access_db().exists() {
-        AccessStore::open_existing_current(paths.access_db())
-            .await?
-            .approve_identity_moves(request, options.confirm)
-            .await?
-    } else {
-        without_accounts(request)
-    };
     // The gateway takes a store it has never bound to a login as it is.
     let ends_sign_ins = moving
         || !matches!(
             bound.config_fingerprint.as_str(),
             "legacy-google" | "uninitialized"
         ) && bound.config_fingerprint != fingerprint;
+    let accounts = if paths.access_db().exists() {
+        Some(AccessStore::open_existing_current(paths.access_db()).await?)
+    } else {
+        None
+    };
+    let mut plan = match &accounts {
+        Some(accounts) => {
+            accounts
+                .approve_identity_moves(request.clone(), false)
+                .await?
+        }
+        None => without_accounts(request.clone()),
+    };
     let applied = options.confirm && !plan.is_blocked();
     let mut sign_ins_ended = 0;
-    if applied && ends_sign_ins {
-        sign_ins_ended = sign_ins.end_all_sign_ins().await?;
-    } else if applied {
-        for subject in &plan.signed_out {
-            let (codes, tokens, sessions) = sign_ins
-                .revoke_inbound_identity(&to_issuer, subject)
-                .await?;
-            sign_ins_ended += codes + tokens + sessions;
+    if applied {
+        // At the same login these sign-ins go first: once the accounts are
+        // right, another run no longer knows whose had to end.
+        if !ends_sign_ins {
+            for subject in &plan.signed_out {
+                let (codes, tokens, sessions) = sign_ins
+                    .revoke_inbound_identity(&to_issuer, subject)
+                    .await?;
+                sign_ins_ended += codes + tokens + sessions;
+            }
+        }
+        if let Some(accounts) = &accounts {
+            plan = accounts.approve_identity_moves(request, true).await?;
+        }
+        // At another login the approvals go first: were this to stop in
+        // between, the gateway would refuse to start and running this again
+        // would end the rest.
+        if ends_sign_ins {
+            sign_ins_ended = sign_ins.end_all_sign_ins().await?;
         }
     }
     Ok(MoveReport {
@@ -152,7 +160,7 @@ fn without_accounts(request: MoveRequest) -> MovePlan {
 
 #[cfg(test)]
 mod tests {
-    use labby_auth::config::{InboundProviderKind, OidcConfig};
+    use labby_auth::config::OidcConfig;
 
     use super::*;
     use crate::access::identity_move::MoveOutcome;
@@ -366,6 +374,121 @@ mod tests {
         let left = sign_ins.known_inbound_identities().await.unwrap();
         assert_eq!(left.len(), 1);
         assert_eq!(left[0].subject, "ben");
+    }
+
+    /// A run that fails half way must leave the next one enough to finish: the
+    /// wrong person may not stay signed in to an account that was taken back.
+    #[tokio::test]
+    async fn a_correction_that_could_not_sign_somebody_out_changes_nothing() {
+        let (_directory, paths, sign_ins) = installation().await;
+        let auth = auth(&paths);
+        sign_ins.end_all_sign_ins().await.unwrap();
+        sign_ins
+            .activate_inbound_provider_checked(
+                "oidc",
+                NEW,
+                &auth.inbound_provider_fingerprint().unwrap(),
+                None,
+                2,
+            )
+            .await
+            .unwrap();
+        let options = |email: &str| MoveOptions {
+            named: vec![("bootstrap-owner".into(), email.into())],
+            ..confirmed()
+        };
+        move_identities(&paths, &auth, options("ben@corp.example"))
+            .await
+            .unwrap();
+        let store = AccessStore::open_existing_current(paths.access_db())
+            .await
+            .unwrap();
+        assert_eq!(
+            store
+                .use_identity_move(signed_in_at(NEW, "ben"), "ben@corp.example".into())
+                .await
+                .unwrap(),
+            MoveOutcome::Linked
+        );
+        sign_ins
+            .upsert_verified_inbound_identity(NEW, "ben", "ben@corp.example", 3)
+            .await
+            .unwrap();
+        let database = rusqlite::Connection::open(&auth.sqlite_path).unwrap();
+        database
+            .execute_batch(
+                "CREATE TRIGGER stuck BEFORE DELETE ON inbound_verified_identities
+                 BEGIN SELECT RAISE(ABORT,'stuck'); END",
+            )
+            .unwrap();
+        move_identities(&paths, &auth, options("owner@corp.example"))
+            .await
+            .unwrap_err();
+        database.execute_batch("DROP TRIGGER stuck").unwrap();
+        let report = move_identities(&paths, &auth, options("owner@corp.example"))
+            .await
+            .unwrap();
+        assert_eq!(report.plan.taken_back, ["bootstrap-owner"]);
+        assert!(
+            sign_ins
+                .known_inbound_identities()
+                .await
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    /// The gateway binds sign-ins to the client id as well.
+    #[tokio::test]
+    async fn another_client_id_at_the_same_login_ends_every_sign_in() {
+        let (_directory, paths, sign_ins) = installation().await;
+        let mut auth = auth(&paths);
+        move_identities(&paths, &auth, confirmed()).await.unwrap();
+        let bind = async |auth: &AuthConfig| {
+            let fingerprint = auth.inbound_provider_fingerprint().unwrap();
+            sign_ins
+                .activate_inbound_provider_checked("oidc", NEW, &fingerprint, None, 2)
+                .await
+        };
+        bind(&auth).await.unwrap();
+        sign_ins
+            .insert_browser_login_state(labby_auth::types::BrowserLoginStateRow {
+                state: "state".into(),
+                return_to: "/".into(),
+                provider_code_verifier: "verifier".into(),
+                created_at: 1,
+                expires_at: i64::MAX,
+            })
+            .await
+            .unwrap();
+        auth.oidc.as_mut().unwrap().client_id = "another".into();
+        bind(&auth).await.unwrap_err();
+        let report = move_identities(&paths, &auth, confirmed()).await.unwrap();
+        assert!(report.ends_sign_ins);
+        assert_eq!(report.sign_ins_ended, 1);
+        bind(&auth).await.unwrap();
+    }
+
+    /// Their identities have no account, so approvals would be used up for
+    /// nothing.
+    #[tokio::test]
+    async fn nobody_is_moved_to_authelia() {
+        let (_directory, paths, sign_ins) = installation().await;
+        let mut auth = auth(&paths);
+        auth.inbound_provider = Some(InboundProviderKind::Authelia);
+        auth.oidc = None;
+        auth.authelia = Some(labby_auth::config::AutheliaConfig {
+            issuer_url: NEW.parse().unwrap(),
+            client_id: "labby".into(),
+            client_secret: "secret".into(),
+            trusted_private_origin: None,
+            ca_certificate_path: None,
+        });
+        let error = move_identities(&paths, &auth, confirmed())
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("Authelia"), "{error}");
+        assert!(!can_switch(&sign_ins).await);
     }
 
     /// The addresses of people who signed out long ago are the ones that matter
