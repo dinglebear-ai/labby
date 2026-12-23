@@ -44,24 +44,43 @@ that names a file relative to Labby's own folder is made absolute first, so a
 
 ## Accounts
 
-Each person adds their own Claude and Codex logins, either way needing
+Each person signs in to their own Claude and Codex accounts, either way needing
 `lab:admin`:
 
-- **In the browser**: Settings, Agent accounts. The token field is hidden, and
-  the token is never shown again.
+- **In the browser**: Settings, Agent accounts, Sign in.
 - **From a terminal**, against a running Labby:
 
   ```sh
   labby auth login --server https://labby.example
   labby auth account add claude personal --server https://labby.example
+  labby auth account add codex work --server https://labby.example
   labby auth account list --server https://labby.example
+  labby auth account login personal --server https://labby.example
   labby auth account remove personal --server https://labby.example
   ```
 
-  `add claude` asks for the token in a hidden prompt, or reads it from standard
-  input when that is not a terminal; it is never an argument. `add codex`
-  prints the command that signs the account in, to run on the Labby host.
-  `default` and `check` take an account's name or id too.
+  `login` signs in again to an account that exists. `default` and `check` take
+  an account's name or id too.
+
+Labby runs the agent program's own login on its host and hands out the link it
+shows, which you can open on any device:
+
+- **Claude** (`claude setup-token`): the page ends with a code. Paste it into
+  Labby, which stores the token it yields, encrypted.
+- **Codex** (`codex login --device-auth`): type the one-time code Labby shows on
+  the page. The login goes into the account's own `CODEX_HOME`. ChatGPT may ask
+  you, or your workspace's admin, to allow device code sign-in first.
+
+For this, `claude` and `codex` must be installed and on the `PATH` of the user
+Labby runs as; the ACP adapters alone are not enough. A sign-in waits 15
+minutes, a restart of Labby ends it, and each person has one at a time. It
+does not work when Labby runs on Windows.
+
+Without the browser sign-in (`--no-browser`, or "Paste a token instead" on the
+page), a Claude account takes a token from `claude setup-token` run anywhere,
+or an `op://vault/item/field` reference, in a hidden prompt or from standard
+input, never as an argument. A Codex account returns the command that signs it
+in, to run on the Labby host. A token is never shown again.
 
 An account belongs to the sign-in that added it. A command that uses the
 server's static token (`LABBY_MCP_HTTP_TOKEN`) files it under that token, where
@@ -73,6 +92,9 @@ Both use `POST /v1/agent-host`, which takes the usual `{"action", "params"}` bod
 | Action | Params | Does |
 | --- | --- | --- |
 | `agent_host.accounts.list` | `provider` (optional: `claude` or `codex`) | lists the caller's accounts, defaults first |
+| `agent_host.accounts.sign_in` | `provider` and `label`, or `account_id` | starts a sign-in for a new account, or again for one that exists; returns `sign_in_id`, `url`, `user_code` (Codex), `needs_code` (Claude) and `expires_at` |
+| `agent_host.accounts.sign_in_finish` | `sign_in_id`, `code` (Claude only) | hands over the code, or waits up to 20 seconds for approval; answers `{"status": "waiting"}` or `{"status": "done", "account": ...}` |
+| `agent_host.accounts.sign_in_cancel` | `sign_in_id` | stops a sign-in that is still waiting |
 | `agent_host.accounts.add` | `provider`, `label`, `token` (Claude only) | adds an account; a Claude `token` is what `claude setup-token` prints, or an `op://vault/item/field` reference; a Codex account returns the login command |
 | `agent_host.accounts.remove` | `account_id` | removes the account, its sealed token and its Codex home (destructive) |
 | `agent_host.accounts.set_default` | `account_id` | makes it the default for sessions that name no account |

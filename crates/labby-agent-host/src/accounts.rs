@@ -1,18 +1,21 @@
 //! The owner's Claude and Codex accounts: logins, health checks and the
 //! per-adapter and per-session picker. Implements [`crate::AccountResolver`].
 //!
-//! - **Claude**: the owner pastes a long-lived token from `claude setup-token`.
-//!   It is sealed by the product's [`SecretSealer`] before it is written, and
+//! The owner signs in through [`Accounts::sign_in`], which runs the agent
+//! program's own login here and hands out its link.
+//!
+//! - **Claude**: the login yields a long-lived token; one from
+//!   `claude setup-token` run elsewhere can be pasted instead. It is sealed by the product's [`SecretSealer`] before it is written, and
 //!   reaches the adapter only as `CLAUDE_CODE_OAUTH_TOKEN`.
-//! - **Codex**: each account gets its own `CODEX_HOME`. The owner signs in once
-//!   with `codex login --device-auth` in that home, and Codex refreshes
-//!   `auth.json` itself, so Labby holds no Codex token.
+//! - **Codex**: each account gets its own `CODEX_HOME`, where the login writes
+//!   `auth.json`. Codex refreshes it itself, so Labby holds no Codex token.
 //!
 //! Each owner has at most one default account per provider. A session that
 //! names no account runs under the default, or under the only account when
 //! there is just one. Team accounts and pools are a later phase.
 
 mod codex;
+mod sign_in;
 mod store;
 
 use std::collections::BTreeMap;
@@ -28,6 +31,7 @@ use crate::{
 };
 
 pub use codex::CodexLogin;
+pub use sign_in::{SignIn, SignInFor, SignInStatus};
 
 /// The session config property that carries the account pick.
 pub const ACCOUNT_CONFIG_KEY: &str = "account";
@@ -87,7 +91,9 @@ pub struct Accounts {
     connection: Arc<Mutex<rusqlite::Connection>>,
     codex_root: PathBuf,
     codex_program: PathBuf,
+    claude_program: PathBuf,
     sealer: Arc<dyn SecretSealer>,
+    sign_ins: sign_in::SignIns,
 }
 
 impl std::fmt::Debug for Accounts {
@@ -124,7 +130,9 @@ impl Accounts {
             connection: Arc::new(Mutex::new(connection)),
             codex_root,
             codex_program: PathBuf::from("codex"),
+            claude_program: PathBuf::from("claude"),
             sealer,
+            sign_ins: sign_in::SignIns::default(),
         })
     }
 
@@ -132,6 +140,13 @@ impl Accounts {
     #[must_use]
     pub fn with_codex_program(mut self, program: impl Into<PathBuf>) -> Self {
         self.codex_program = program.into();
+        self
+    }
+
+    /// Use `program` instead of `claude` from `PATH` for sign-ins.
+    #[must_use]
+    pub fn with_claude_program(mut self, program: impl Into<PathBuf>) -> Self {
+        self.claude_program = program.into();
         self
     }
 
@@ -143,15 +158,8 @@ impl Accounts {
         token: SecretValue,
     ) -> Result<Account> {
         let label = valid_label(label)?;
-        let token = token.expose().trim();
-        if token.is_empty() || token.len() > MAX_TOKEN_BYTES || token.contains(char::is_whitespace)
-        {
-            return Err(AgentHostError::InvalidRequest(
-                "token must be the single-line value `claude setup-token` prints".into(),
-            ));
-        }
         let id = AccountId::new(uuid::Uuid::new_v4().to_string());
-        let sealed = self.sealer.seal(&aad(&id), token.as_bytes())?;
+        let sealed = self.sealed(&id, &token)?;
         let row = store::NewAccount {
             id,
             owner: owner.clone(),
@@ -338,6 +346,18 @@ impl Accounts {
             return Err(AgentHostError::Forbidden);
         }
         Ok(record)
+    }
+
+    /// A Claude token as it is stored for account `id`.
+    fn sealed(&self, id: &AccountId, token: &SecretValue) -> Result<Vec<u8>> {
+        let token = token.expose().trim();
+        if token.is_empty() || token.len() > MAX_TOKEN_BYTES || token.contains(char::is_whitespace)
+        {
+            return Err(AgentHostError::InvalidRequest(
+                "token must be the single-line value `claude setup-token` prints".into(),
+            ));
+        }
+        self.sealer.seal(&aad(id), token.as_bytes())
     }
 
     fn claude_token(&self, record: &store::StoredAccount) -> Result<SecretValue> {

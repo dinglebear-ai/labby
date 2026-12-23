@@ -45,6 +45,7 @@
 //! named by the constants below, redacted, so no provider notice is lost.
 
 mod process;
+pub(crate) use process::inherited_env;
 mod redact;
 mod rpc;
 mod v2;

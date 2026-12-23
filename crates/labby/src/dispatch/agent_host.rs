@@ -17,7 +17,7 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use labby_agent_host::accounts::{Accounts, SecretSealer};
+use labby_agent_host::accounts::{Accounts, SecretSealer, SignInFor};
 use labby_agent_host::host::{Connector, Host, Limits};
 use labby_agent_host::map::AcpMapper;
 use labby_agent_host::provider::{AcpProviderRuntime, ProviderConfig};
@@ -42,6 +42,13 @@ const ACCOUNT_ID: ParamSpec = ParamSpec {
     ty: "string",
     required: true,
     description: "Account id from agent_host.accounts.list",
+};
+
+const SIGN_IN_ID: ParamSpec = ParamSpec {
+    name: "sign_in_id",
+    ty: "string",
+    required: true,
+    description: "Sign-in id from agent_host.accounts.sign_in",
 };
 
 /// Action catalog for the agent host's accounts.
@@ -84,8 +91,62 @@ pub const ACTIONS: &[ActionSpec] = &[
         output_schema: None,
     },
     ActionSpec {
+        name: "agent_host.accounts.sign_in",
+        description: "Start Claude's or Codex's own login on this Labby and return the link to approve it on; finish it with agent_host.accounts.sign_in_finish. Replaces a sign-in you already started",
+        destructive: false,
+        requires_admin: true,
+        params: &[
+            ParamSpec {
+                name: "provider",
+                ty: "string",
+                required: false,
+                description: "For a new account: claude or codex",
+            },
+            ParamSpec {
+                name: "label",
+                ty: "string",
+                required: false,
+                description: "For a new account: your name for it, unique per provider",
+            },
+            ParamSpec {
+                name: "account_id",
+                ty: "string",
+                required: false,
+                description: "Instead of provider and label: the account to sign in again",
+            },
+        ],
+        returns: "SignIn",
+        output_schema: None,
+    },
+    ActionSpec {
+        name: "agent_host.accounts.sign_in_finish",
+        description: "Finish a sign-in: hand over the code Claude's page showed, or without a code wait up to 20 seconds for the owner to approve. Answers `waiting` or `done` with the account",
+        destructive: false,
+        requires_admin: true,
+        params: &[
+            SIGN_IN_ID,
+            ParamSpec {
+                name: "code",
+                ty: "string",
+                required: false,
+                description: "Claude only: the code its page showed; never stored or returned",
+            },
+        ],
+        returns: "SignInStatus",
+        output_schema: None,
+    },
+    ActionSpec {
+        name: "agent_host.accounts.sign_in_cancel",
+        description: "Stop a sign-in that is still waiting",
+        destructive: false,
+        requires_admin: true,
+        params: &[SIGN_IN_ID],
+        returns: "{ cancelled }",
+        output_schema: None,
+    },
+    ActionSpec {
         name: "agent_host.accounts.add",
-        description: "Add a Claude account from a `claude setup-token` token, or a Codex account and the command that signs it in",
+        description: "Add an account without the sign-in: Claude from a `claude setup-token` token, Codex with the command that signs it in on the host",
         destructive: false,
         requires_admin: true,
         params: &[
@@ -174,6 +235,24 @@ pub async fn dispatch(
                 .transpose()?;
             to_json(accounts.list(owner, provider).await.map_err(tool_error)?)
         }
+        "agent_host.accounts.sign_in" => {
+            let wanted = sign_in_for(&params)?;
+            to_json(accounts.sign_in(owner, wanted).await.map_err(tool_error)?)
+        }
+        "agent_host.accounts.sign_in_finish" => {
+            let code = optional_str(&params, "code")?.map(SecretValue::new);
+            let sign_in = require_str(&params, "sign_in_id")?;
+            to_json(
+                accounts
+                    .finish_sign_in(owner, sign_in, code)
+                    .await
+                    .map_err(tool_error)?,
+            )
+        }
+        "agent_host.accounts.sign_in_cancel" => {
+            accounts.cancel_sign_in(owner, require_str(&params, "sign_in_id")?);
+            Ok(json!({ "cancelled": true }))
+        }
         "agent_host.accounts.add" => {
             let label = require_str(&params, "label")?;
             let token = optional_str(&params, "token")?;
@@ -231,6 +310,25 @@ pub async fn dispatch(
         ),
         unknown => Err(unknown_action(unknown)),
     }
+}
+
+/// Which account a sign-in is for: an existing one, or a new one's provider
+/// and name.
+fn sign_in_for(params: &Value) -> Result<SignInFor, ToolError> {
+    if optional_str(params, "account_id")?.is_none() {
+        return Ok(SignInFor::New {
+            provider: provider(require_str(params, "provider")?)?,
+            label: require_str(params, "label")?.to_owned(),
+        });
+    }
+    if optional_str(params, "provider")?.is_some() || optional_str(params, "label")?.is_some() {
+        return Err(ToolError::InvalidParam {
+            message: "give account_id for an account you have, or provider and label for a new one"
+                .into(),
+            param: "account_id".into(),
+        });
+    }
+    Ok(SignInFor::Existing(account_id(params)?))
 }
 
 /// Registry fallback with no bound owner: `help` and `schema` only.
@@ -631,6 +729,56 @@ mod tests {
         .await
         .unwrap_err();
         assert_eq!(error.kind(), "not_found");
+    }
+
+    #[tokio::test]
+    async fn a_sign_in_names_one_account_and_says_when_it_cannot_start() {
+        let dir = tempfile::tempdir().unwrap();
+        let context = context(&dir);
+        for (params, kind) in [
+            (json!({}), "missing_param"),
+            (json!({ "provider": "codex" }), "missing_param"),
+            (
+                json!({ "provider": "gemini", "label": "x" }),
+                "invalid_param",
+            ),
+            (
+                json!({ "provider": "codex", "label": "x", "account_id": "id-1" }),
+                "invalid_param",
+            ),
+            (json!({ "account_id": "missing" }), "not_found"),
+        ] {
+            let error = dispatch(&context, "agent_host.accounts.sign_in", params.clone())
+                .await
+                .unwrap_err();
+            assert_eq!(error.kind(), kind, "{params}");
+        }
+        let error = dispatch(
+            &context,
+            "agent_host.accounts.sign_in",
+            json!({ "provider": "codex", "label": "work" }),
+        )
+        .await
+        .unwrap_err();
+        assert!(format!("{error:?}").contains("is not installed"));
+
+        let error = dispatch(
+            &context,
+            "agent_host.accounts.sign_in_finish",
+            json!({ "sign_in_id": "over", "code": NOT_A_REAL_TOKEN }),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error.kind(), "not_found");
+        assert!(!format!("{error:?}").contains(NOT_A_REAL_TOKEN));
+        let cancelled = dispatch(
+            &context,
+            "agent_host.accounts.sign_in_cancel",
+            json!({ "sign_in_id": "over" }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(cancelled, json!({ "cancelled": true }));
     }
 
     #[tokio::test]

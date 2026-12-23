@@ -17,6 +17,21 @@ export interface CodexLogin {
   command: string
 }
 
+/** What to do in the browser to sign an account in. */
+export interface AgentSignIn {
+  sign_in_id: string
+  provider: AgentProvider
+  url: string
+  /** The one-time code to type on that page (Codex). */
+  user_code?: string
+  /** Whether that page ends with a code to bring back (Claude). */
+  needs_code: boolean
+}
+
+export type AgentSignInFor = { provider: AgentProvider; label: string } | { account_id: string }
+
+export type AgentSignInStatus = { status: 'waiting' } | { status: 'done'; account: AgentAccount }
+
 export interface AddedAgentAccount {
   account: AgentAccount
   login?: CodexLogin
@@ -68,7 +83,22 @@ export async function listAgentAccounts(signal?: AbortSignal): Promise<AgentAcco
   return call<AgentAccount[]>('list', {}, signal)
 }
 
-/** Add an account. The token is sent once, sealed by the server and never returned. */
+/** Start the agent's own login on the server. It replaces one that was still waiting. */
+export function startAgentSignIn(wanted: AgentSignInFor): Promise<AgentSignIn> {
+  return call('sign_in', wanted)
+}
+
+/** Hand over the code Claude's page showed, or wait up to 20 seconds for approval. */
+export function finishAgentSignIn(id: string, code?: string, signal?: AbortSignal): Promise<AgentSignInStatus> {
+  return call('sign_in_finish', code === undefined ? { sign_in_id: id } : { sign_in_id: id, code }, signal)
+}
+
+/** Stop a sign-in that is still waiting. */
+export function cancelAgentSignIn(id: string): Promise<unknown> {
+  return call('sign_in_cancel', { sign_in_id: id })
+}
+
+/** Add an account without the sign-in. The token is sent once, sealed by the server and never returned. */
 export function addAgentAccount(account: NewAgentAccount): Promise<AddedAgentAccount> {
   return call('add', account)
 }

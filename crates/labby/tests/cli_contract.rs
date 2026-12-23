@@ -700,6 +700,7 @@ fn leaf_plan(path: &str) -> Option<LeafPlan> {
         | "auth relay registry enable"
         | "auth account list"
         | "auth account add"
+        | "auth account login"
         | "auth account remove"
         | "auth account default"
         | "auth account check"

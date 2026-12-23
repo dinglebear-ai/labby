@@ -1,7 +1,7 @@
 'use client'
 
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { CheckCircle2, CircleAlert, Copy, Loader2, Plus } from 'lucide-react'
+import { CheckCircle2, CircleAlert, Copy, KeyRound, Loader2, Plus } from 'lucide-react'
 
 import { ActionConfirmationDialog } from '@/components/action-confirmation-dialog'
 import { OrbitBadge, OrbitButton } from '@/components/orbit/orbit-page'
@@ -11,15 +11,20 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import {
   AgentAccountsApiError,
   addAgentAccount,
+  cancelAgentSignIn,
   checkAgentAccount,
   listAgentAccounts,
   removeAgentAccount,
   setDefaultAgentAccount,
+  startAgentSignIn,
   type AgentAccount,
   type AgentProvider,
+  type AgentSignIn,
+  type AgentSignInFor,
 } from '@/lib/api/agent-accounts-client'
 import { isAbortError } from '@/lib/api/service-action-client'
 import { getErrorMessage } from '@/lib/utils'
+import { AgentSignInSteps } from './agent-sign-in'
 import { SettingsPageHead } from './settings-nav'
 
 const PROVIDER_NAMES: Record<AgentProvider, string> = { claude: 'Claude', codex: 'Codex' }
@@ -41,6 +46,9 @@ export function AgentAccountsSettingsPage(): React.ReactElement {
   const [loadError, setLoadError] = useState<string>()
   const [provider, setProvider] = useState<AgentProvider>('claude')
   const [label, setLabel] = useState('')
+  // A Claude token, or Codex's command to run on the host, instead of the sign-in.
+  const [byHand, setByHand] = useState(false)
+  const [signIn, setSignIn] = useState<{ start: AgentSignIn; name: string }>()
   const [hasToken, setHasToken] = useState(false)
   const [adding, setAdding] = useState(false)
   const [addError, setAddError] = useState<string>()
@@ -81,7 +89,9 @@ export function AgentAccountsSettingsPage(): React.ReactElement {
       setAddError('That is a token, not a name. Paste it into the token field and give the account a name.')
       return
     }
-    if (adding || !name || (provider === 'claude' && !secret)) return
+    if (adding || !name) return
+    if (!byHand) return startSignIn({ provider, label: name }, `${PROVIDER_NAMES[provider]} ${name}`)
+    if (provider === 'claude' && !secret) return
     setAdding(true)
     setAddError(undefined)
     setLoginCommand(undefined)
@@ -100,6 +110,25 @@ export function AgentAccountsSettingsPage(): React.ReactElement {
     } finally {
       setAdding(false)
     }
+  }
+
+  async function startSignIn(wanted: AgentSignInFor, name: string): Promise<void> {
+    setAdding(true)
+    setAddError(undefined)
+    setLoginCommand(undefined)
+    try {
+      setSignIn({ start: await startAgentSignIn(wanted), name })
+    } catch (reason) {
+      setAddError(getErrorMessage(reason, 'Could not start the sign-in.'))
+    } finally {
+      setAdding(false)
+    }
+  }
+
+  function cancelSignIn(id: string): void {
+    setSignIn(undefined)
+    // It ends by itself after a while if this does not reach the server.
+    cancelAgentSignIn(id).catch(() => undefined)
   }
 
   async function run(account: AgentAccount, work: () => Promise<Notice | undefined>): Promise<void> {
@@ -154,6 +183,11 @@ export function AgentAccountsSettingsPage(): React.ReactElement {
                       return { ok: health.ready, text: health.message }
                     })}
                   >Check</OrbitButton>
+                  <OrbitButton
+                    aria-label={`Sign in to ${named(account)} again`}
+                    disabled={busy !== undefined || adding || signIn !== undefined}
+                    onClick={() => void startSignIn({ account_id: account.id }, named(account))}
+                  >Sign in again</OrbitButton>
                   {account.is_default ? null : (
                     <OrbitButton
                       aria-label={`Make ${named(account)} the default`}
@@ -173,7 +207,26 @@ export function AgentAccountsSettingsPage(): React.ReactElement {
         })}
       </SettingsCard>
 
-      {accounts ? <form onSubmit={(event) => void add(event)}>
+      {signIn ? (
+        <SettingsCard title={`Sign in to ${signIn.name}`}>
+          <AgentSignInSteps
+            key={signIn.start.sign_in_id}
+            signIn={signIn.start}
+            agentName={PROVIDER_NAMES[signIn.start.provider]}
+            onDone={(account) => {
+              setSignIn(undefined)
+              setLabel('')
+              setNotices((all) => ({ ...all, [account.id]: { ok: true, text: `Signed in to ${named(account)}.` } }))
+              void load()
+            }}
+            onFailed={(message) => {
+              setSignIn(undefined)
+              setAddError(message)
+            }}
+            onCancel={() => cancelSignIn(signIn.start.sign_in_id)}
+          />
+        </SettingsCard>
+      ) : accounts ? <form onSubmit={(event) => void add(event)}>
         <SettingsCard title="Add an account">
           <SettingsRow
             label="Agent"
@@ -195,7 +248,7 @@ export function AgentAccountsSettingsPage(): React.ReactElement {
             description="Your name for this login, such as personal or work."
             control={<Input id="agent-account-label" style={SETTINGS_CONTROL_STYLE} value={label} maxLength={64} autoComplete="off" disabled={adding} onChange={(event) => setLabel(event.target.value)} />}
           />
-          {provider === 'claude' ? (
+          {!byHand ? null : provider === 'claude' ? (
             <SettingsRow
               layout="stacked"
               label="Token"
@@ -208,9 +261,20 @@ export function AgentAccountsSettingsPage(): React.ReactElement {
           )}
           <SettingsRow
             control={
-              <OrbitButton type="submit" tone="primary" disabled={adding || !label.trim() || (provider === 'claude' && !hasToken)} icon={adding ? <Loader2 className="animate-spin" /> : <Plus aria-hidden="true" />}>
-                Add account
-              </OrbitButton>
+              <>
+                <OrbitButton tone="ghost" disabled={adding} onClick={() => { setByHand(!byHand); setHasToken(false); setAddError(undefined) }}>
+                  {byHand ? 'Sign in instead' : provider === 'claude' ? 'Paste a token instead' : 'Sign in on the host instead'}
+                </OrbitButton>
+                {byHand ? (
+                  <OrbitButton type="submit" tone="primary" disabled={adding || !label.trim() || (provider === 'claude' && !hasToken)} icon={adding ? <Loader2 className="animate-spin" /> : <Plus aria-hidden="true" />}>
+                    Add account
+                  </OrbitButton>
+                ) : (
+                  <OrbitButton type="submit" tone="primary" disabled={adding || !label.trim()} icon={adding ? <Loader2 className="animate-spin" /> : <KeyRound aria-hidden="true" />}>
+                    {adding ? 'Getting the link…' : `Sign in to ${PROVIDER_NAMES[provider]}`}
+                  </OrbitButton>
+                )}
+              </>
             }
           />
           {addError ? <p role="alert" className="hs-result"><CircleAlert aria-hidden="true" className="mt-0.5 size-4 shrink-0 text-aurora-error" />{addError}</p> : null}

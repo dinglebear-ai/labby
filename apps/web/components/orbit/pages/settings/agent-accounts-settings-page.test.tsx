@@ -68,6 +68,7 @@ test('a Claude token goes to the server once and leaves the page', async () => {
   })
   try {
     assert.match(page.container.textContent ?? '', /No accounts yet/)
+    await page.click('Paste a token instead')
     assert.equal(page.token().type, 'password')
     assert.equal(page.button('Add account')?.disabled, true)
     await page.type('agent-account-label', ' personal ')
@@ -88,11 +89,83 @@ test('a refused token says why and can be sent again', async () => {
     ? Response.json([])
     : Response.json({ kind: 'conflict', message: 'you already have a claude account named personal' }, { status: 409 }))
   try {
+    await page.click('Paste a token instead')
     await page.type('agent-account-label', 'personal')
     await page.type('agent-account-token', MADE_UP_TOKEN)
     await page.submit()
     assert.match(page.container.querySelector('[role=alert]')?.textContent ?? '', /already have a claude account/)
     assert.equal(page.button('Add account')?.disabled, false)
+  } finally { await page.unmount() }
+})
+
+const claudeSignIn = { sign_in_id: 's-1', provider: 'claude', url: 'https://claude.example/oauth/authorize?x=1', needs_code: true }
+
+test('signing in to Claude opens its page, takes the code once and never shows it', async () => {
+  let listed: unknown[] = []
+  let answers: Response[] = []
+  const page = await open((call) => {
+    if (call.action === 'agent_host.accounts.list') return Response.json(listed)
+    if (call.action === 'agent_host.accounts.sign_in') return Response.json(claudeSignIn)
+    return answers.shift()!
+  })
+  const submitCode = async (code: string) => { await page.type('agent-sign-in-code', code); await page.submit() }
+  try {
+    await page.type('agent-account-label', ' personal ')
+    await page.click('Sign in to Claude')
+    if (!document.getElementById('agent-sign-in-code')) await page.submit()
+    assert.deepEqual(page.calls.find((call) => call.action === 'agent_host.accounts.sign_in')?.params, { provider: 'claude', label: 'personal' })
+    const link = page.container.querySelector<HTMLAnchorElement>('a[target=_blank]')
+    assert.equal(link?.href, claudeSignIn.url)
+    assert.equal(link?.rel, 'noopener noreferrer')
+
+    answers = [Response.json({ kind: 'invalid_param', message: 'that is not the whole code' }, { status: 422 })]
+    await submitCode('half')
+    assert.match(page.container.querySelector('[role=alert]')?.textContent ?? '', /not the whole code/)
+
+    listed = [claude]
+    answers = [Response.json({ status: 'done', account: claude })]
+    await submitCode('half#whole')
+    assert.deepEqual(page.calls.filter((call) => call.action === 'agent_host.accounts.sign_in_finish').map((call) => call.params), [{ sign_in_id: 's-1', code: 'half' }, { sign_in_id: 's-1', code: 'half#whole' }])
+    assert.match(page.container.textContent ?? '', /Signed in to Claude personal/)
+    assert.doesNotMatch(document.body.innerHTML, /half/)
+  } finally { await page.unmount() }
+})
+
+test('signing in to Codex again shows its code and waits until it is approved', async () => {
+  const statuses = [{ status: 'waiting' }, { status: 'done', account: codex }]
+  const page = await open((call) => {
+    if (call.action === 'agent_host.accounts.list') return Response.json([codex])
+    if (call.action === 'agent_host.accounts.sign_in') return Response.json({ sign_in_id: 's-2', provider: 'codex', url: 'https://codex.example/device', user_code: 'ABCD-12345', needs_code: false })
+    return Response.json(statuses.shift())
+  })
+  try {
+    await page.click('Sign in to Codex work again')
+    assert.deepEqual(page.calls.find((call) => call.action === 'agent_host.accounts.sign_in')?.params, { account_id: 'id-2' })
+    assert.match(page.container.textContent ?? '', /ABCD-12345/)
+    assert.match(page.container.textContent ?? '', /Waiting for you to approve it/)
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 1100)) })
+    assert.match(page.container.textContent ?? '', /Signed in to Codex work/)
+  } finally { await page.unmount() }
+})
+
+test('a sign-in that ends says why, and a cancelled one is stopped on the server', async () => {
+  const page = await open((call) => {
+    if (call.action === 'agent_host.accounts.list') return Response.json([claude])
+    if (call.action === 'agent_host.accounts.sign_in') return Response.json(claudeSignIn)
+    if (call.action === 'agent_host.accounts.sign_in_cancel') return Response.json({ cancelled: true })
+    return Response.json({ kind: 'provider_error', message: 'Claude refused the sign-in' }, { status: 502 })
+  })
+  try {
+    await page.click('Sign in to Claude personal again')
+    await page.click('Cancel')
+    assert.deepEqual(page.calls.find((call) => call.action === 'agent_host.accounts.sign_in_cancel')?.params, { sign_in_id: 's-1' })
+    assert.equal(document.getElementById('agent-sign-in-code'), null)
+
+    await page.click('Sign in to Claude personal again')
+    await page.type('agent-sign-in-code', 'whole#code')
+    await page.submit()
+    assert.match(page.container.querySelector('[role=alert]')?.textContent ?? '', /Claude refused the sign-in/)
+    assert.equal(document.getElementById('agent-sign-in-code'), null)
   } finally { await page.unmount() }
 })
 

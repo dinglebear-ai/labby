@@ -25,13 +25,16 @@ jiff.workspace = true
 rusqlite.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+tempfile.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["rt", "sync", "time", "process", "io-util", "macros"] }
 tracing.workspace = true
 uuid.workspace = true
 
-[dev-dependencies]
-tempfile.workspace = true
+# The terminal an agent program's login runs in, and its screen.
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1.1", features = ["fs", "process", "pty", "termios"] }
+vt100 = "0.18"
 
 [lints]
 workspace = true

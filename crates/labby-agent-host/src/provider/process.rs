@@ -120,7 +120,7 @@ const INHERITED_ENV: &[&str] = &[
 ];
 
 /// The allowlisted part of an environment, sorted and deduplicated.
-pub(super) fn inherited_env<I>(vars: I) -> Vec<(String, String)>
+pub(crate) fn inherited_env<I>(vars: I) -> Vec<(String, String)>
 where
     I: IntoIterator<Item = (String, String)>,
 {

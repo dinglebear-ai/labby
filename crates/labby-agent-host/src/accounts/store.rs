@@ -167,6 +167,23 @@ pub(super) fn set_default(
     Ok(account)
 }
 
+/// Replace the sealed secret of an account the owner has.
+pub(super) fn reseal(
+    connection: &mut Connection,
+    owner: &OwnerId,
+    id: &AccountId,
+    sealed: &[u8],
+) -> Result<Account> {
+    let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let account = owned(&tx, owner, id)?;
+    tx.execute(
+        "UPDATE accounts SET sealed = ?2 WHERE id = ?1",
+        params![id.as_str(), sealed],
+    )?;
+    tx.commit()?;
+    Ok(account)
+}
+
 pub(super) fn remove(
     connection: &mut Connection,
     owner: &OwnerId,

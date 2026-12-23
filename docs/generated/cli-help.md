@@ -1530,7 +1530,8 @@ Usage: labby auth account [OPTIONS] <COMMAND>
 
 Commands:
   list     List your accounts, defaults first. Tokens are never shown
-  add      Add a Claude or Codex account. Asks for a Claude token without showing it
+  add      Add a Claude or Codex account by signing in to it in your browser
+  login    Sign in again to an account you have, such as after its login expired
   remove   Remove an account with its stored token or Codex login
   default  Use an account for its provider's sessions that name none
   check    Check whether a session can start under an account
@@ -1609,9 +1610,9 @@ Options:
 ## `labby auth account add`
 
 ```text
-Add a Claude or Codex account. Asks for a Claude token without showing it.
+Add a Claude or Codex account by signing in to it in your browser.
 
-Claude: run `claude setup-token` and paste what it prints, or give an op://vault/item/field reference. Without a terminal the token is read from standard input. Codex: prints the command that signs the account in; run it on the server's host.
+Prints a link to open on any device. Claude's page ends with a code to paste here; Codex shows a one-time code to type on its page. The server runs the agent program's own login (`claude setup-token`, `codex login`), so that program must be installed there.
 
 Accounts belong to whoever is signed in, so use the same sign-in here (`labby auth login`) as in the client that starts the sessions.
 
@@ -1629,6 +1630,9 @@ Arguments:
 Options:
       --json
           Emit machine-readable JSON. Diagnostics never enter stdout
+
+      --no-browser
+          Skip the browser sign-in. Claude: give a token from `claude setup-token` or an op://vault/item/field reference, typed into a hidden prompt or piped to standard input. Codex: prints the command to run on the server
 
       --color <COLOR>
           Control human-readable CLI styling
@@ -1656,6 +1660,54 @@ Options:
 
   -h, --help
           Print help (see a summary with '-h')
+```
+
+## `labby auth account login`
+
+```text
+Sign in again to an account you have, such as after its login expired
+
+Usage: labby auth account login [OPTIONS] <ACCOUNT>
+
+Arguments:
+  <ACCOUNT>
+          The account's name or id
+
+Options:
+      --json
+          Emit machine-readable JSON. Diagnostics never enter stdout
+
+      --provider <PROVIDER>
+          Tell apart a Claude and a Codex account with the same name
+
+          [possible values: claude, codex]
+
+      --color <COLOR>
+          Control human-readable CLI styling
+
+          [default: auto]
+          [possible values: auto, plain, color]
+
+  -v, --verbose...
+          Include diagnostic events on stderr. Repeat for trace-level detail
+
+  -q, --quiet
+          Suppress console logs, but always report command errors
+
+      --no-input
+          Never prompt for missing input or confirmation
+
+      --context <CONTEXT>
+          Select a saved destination for a daemon-backed command. Never falls back locally
+
+      --server <SERVER>
+          Explicit Labby server URL; uses credentials bound to that destination
+
+      --team-id <TEAM_ID>
+          Select the Team authority context for team-scoped actions (sent as the x-labby-team-id header to the Labby daemon)
+
+  -h, --help
+          Print help
 ```
 
 ## `labby auth account remove`
