@@ -367,7 +367,7 @@ case "$1" in
   remove) sleep 1;;
   exec)
     read hello
-    echo '{{"type":"protocol_version","version":1}}'
+    echo '{{"type":"protocol_version","version":2}}'
     read start
     echo '{{"type":"error","kind":"server_error","message":"fixture execution error"}}'
     cat >/dev/null;;

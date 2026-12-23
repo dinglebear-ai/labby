@@ -973,7 +973,7 @@ jobs:
       }}
     env:
       RUSTFLAGS: ""
-    # Check the nine independent slices sequentially to keep this job within
+    # Check the ten independent slices sequentially to keep this job within
     # the hosted runner resource budget.
     steps:
       - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
@@ -999,6 +999,8 @@ jobs:
         run: cargo check -p labby-web --all-targets --locked
       - name: labby-winjob
         run: cargo check -p labby-winjob --all-targets --locked
+      - name: labby-js-heap
+        run: cargo check -p labby-js-heap --all-targets --locked
 
   docs-check:
     name: Generated docs

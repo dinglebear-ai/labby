@@ -122,11 +122,16 @@ impl Cache {
 pub(super) fn digest(body: &str) -> String {
     hex::encode(Sha256::digest(body.as_bytes()))
 }
+/// Whether reading or checking the snippet failed, and not the snippet itself.
+pub(super) fn may_pass_next_time(error: &ToolError) -> bool {
+    !matches!(error, ToolError::InvalidParam { .. })
+}
 pub(super) fn metadata(
     name: &str,
     body: &str,
     source: SnippetSource,
     format: SnippetSourceFormat,
+    start_deadline: Instant,
 ) -> Result<Metadata, ToolError> {
     static CACHE: OnceLock<Mutex<Cache>> = OnceLock::new();
     let digest = digest(body);
@@ -161,7 +166,7 @@ pub(super) fn metadata(
             });
         }
         let resolved = resolve_inline_snippet(name, body, format)?;
-        code_for_snippet(&resolved)?;
+        code_for_snippet_by(&resolved, start_deadline)?;
         Ok((
             resolved.description,
             resolved.tags,
@@ -170,7 +175,9 @@ pub(super) fn metadata(
             digest.clone(),
         ))
     })();
-    lock()?.insert(name.to_string(), revision, builtin, metadata.clone());
+    if !metadata.as_ref().is_err_and(may_pass_next_time) {
+        lock()?.insert(name.to_string(), revision, builtin, metadata.clone());
+    }
     metadata
 }
 #[cfg(test)]

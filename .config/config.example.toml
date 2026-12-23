@@ -204,7 +204,7 @@
 # enabled = true                          # default: true; advertises `codemode`
 # mcp_ui_enabled = false                  # default: false; opt in to `codemode_ui` and its app resources
 # trace_params = true                     # default: true; stores only redacted/capped call params in traces/history
-# `codemode` runs a JS async arrow function in the Javy/QuickJS sandbox with
+# `codemode` runs a JS async arrow function in the QuickJS sandbox with
 # in-sandbox discovery (`codemode.search()` / `codemode.describe()`), raw
 # `callTool(id, params)`, and typed `codemode.<upstream>.<tool>(params)`
 # helpers generated from connected servers' inputSchemas.

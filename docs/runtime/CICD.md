@@ -270,7 +270,7 @@ Rust category, so a documentation-only push to main does not rerun them.
 | macOS installer contracts | only for installer, updater, and recovery inputs (`installer`) | every Rust change |
 | MCP conformance (`auth`, `protocol`) | only for pinned evidence, denominators, conformance harness scripts, and the product modules the extension scenarios grade: `dispatch/agent_events`, `mcp/agent_events`, `mcp/extension_proxy`, `mcp/files_extension`, the Server Card routes, and the gateway's `pool/events*` and `pool/extensions*` (`mcp_conformance`); other product MCP, auth, and transport tests run in the `test` shards | every Rust change |
 | Lifecycle implementation conformance | only for the conformance harness, validators, and verification model (`lifecycle_conformance`); the `lifecycle_conformance` target runs in the `test` shards | every Rust change |
-| Code Mode runner smoke | only for `crates/labby-codemode/` and the CLI Code Mode host (`codemode`); `codemode_qualification` runs in the `test` shards | every Rust change |
+| Code Mode runner smoke | only for `crates/labby-codemode/`, `crates/labby-js-heap/` and the CLI Code Mode host (`codemode`); `codemode_qualification` runs in the `test` shards | every Rust change |
 | Cargo and JavaScript advisories | block only on advisories the change introduces; advisories already locked on the base branch warn | every advisory blocks |
 | Rustdoc and generated docs | Rust library, binary, example, and build-script sources plus manifests (`rust_api`); integration-test-only changes skip both | same routing |
 

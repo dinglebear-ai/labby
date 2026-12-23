@@ -95,6 +95,7 @@ fn metadata_cache_distinguishes_source_formats_for_identical_bytes() {
         code,
         SnippetSource::User,
         SnippetSourceFormat::JavaScript,
+        crate::snippet_check::start_deadline(),
     )
     .expect("raw JavaScript is discoverable");
     assert_eq!(javascript.4, digest(code));
@@ -103,7 +104,8 @@ fn metadata_cache_distinguishes_source_formats_for_identical_bytes() {
             "format-cache",
             code,
             SnippetSource::User,
-            SnippetSourceFormat::Markdown
+            SnippetSourceFormat::Markdown,
+            crate::snippet_check::start_deadline(),
         )
         .is_err()
     );
@@ -112,7 +114,8 @@ fn metadata_cache_distinguishes_source_formats_for_identical_bytes() {
             "format-cache",
             code,
             SnippetSource::User,
-            SnippetSourceFormat::JavaScript
+            SnippetSourceFormat::JavaScript,
+            crate::snippet_check::start_deadline(),
         )
         .is_ok()
     );

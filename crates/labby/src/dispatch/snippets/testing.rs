@@ -1,14 +1,14 @@
 //! Fixture-first snippet testing shared by CLI, MCP and HTTP.
 use super::dispatch::{SnippetDispatchContext, snippet_test_result, store_operation};
 use super::execution::execute_snippet_outcome;
-use super::store::{builtin_snippet_dir, list_snippets, resolve_snippet};
+use super::store::{builtin_snippet_dir, list_snippets_with_diagnostics, resolve_snippet};
 use crate::dispatch::error::ToolError;
 use crate::dispatch::gateway::manager::GatewayManager;
 use labby_codemode::snippet::harness::{MAX_FIXTURE_BYTES, SnippetFixture, run_fixture_in_pool};
 use labby_codemode::{CodeModeCaller, CodeModeSurface, ToolScope};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::io::Read;
 use std::time::Instant;
 
@@ -74,12 +74,10 @@ pub(super) async fn test(
         )
         .await;
     }
-    let names: BTreeSet<_> =
-        store_operation(|home| Ok(list_snippets(home, &builtin_snippet_dir())?))
-            .await?
-            .into_iter()
-            .map(|snippet| snippet.name)
-            .collect();
+    let names = store_operation(|home| {
+        Ok(list_snippets_with_diagnostics(home, &builtin_snippet_dir())?.names())
+    })
+    .await?;
     if names.len() > 100 {
         return Err(invalid(
             "test --all is bounded to 100 snippets; test named subsets instead",

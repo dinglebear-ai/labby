@@ -1,7 +1,7 @@
 ---
 title: "Code Mode"
 created: "2026-07-30"
-updated: "2026-12-19"
+updated: "2026-12-22"
 ---
 
 # Code Mode
@@ -463,7 +463,7 @@ async () => {
 ```
 
 `codemode.run()` lazily resolves snippet source through the host, then evaluates
-`return await (<snippet-code>)(input)` inside the same Javy/QuickJS runtime as the
+`return await (<snippet-code>)(input)` inside the same QuickJS runtime as the
 caller. The saved source stays on the execution plane: model-facing discovery
 exposes only snippet metadata and the invocation helper, and execution responses
 do not echo the resolved source. An invoking model therefore pays context for the
@@ -1101,9 +1101,9 @@ Canonical error kinds:
 | `trace_budget_exceeded` | Reduce work and verify outcomes | Host call-record count or serialized byte capacity was exhausted; the execution stops with its retained partial trace. Pending work is canceled and prior mutations may have completed. |
 | `internal_call_budget_exceeded` | Retry with fewer internal operations | The internal Resource, Artifact, Prompt or Skill operation ceiling was exhausted before that operation dispatched. |
 | `result_too_large` / `artifact_too_large` | Retry with smaller output | Returned value or artifact exceeded configured caps. |
-| `timeout` | Retry with smaller work | The live QuickJS/Javy runner wall-clock backstop interrupted execution. |
+| `timeout` | Retry with smaller work | The live QuickJS runner wall-clock backstop interrupted execution. |
 | `rate_limited` | Retry later | Upstream or host-side rate limit was hit. |
-| `network_error` / `server_error` / `decode_error` / `upstream_error` | Inspect retry metadata and verify outcome | Retry unchanged only when `side_effects` is `none_expected` and `recovery.same_arguments` permits it. Otherwise verify the outcome or idempotency first and follow `recovery.guidance`. Unknown structured upstream-local kinds are returned as `upstream_error` without poisoning upstream health. |
+| `network_error` / `server_error` / `decode_error` / `upstream_error` | Inspect retry metadata and verify outcome | Retry unchanged only when `side_effects` is `none_expected` and `recovery.same_arguments` permits it. Otherwise verify the outcome or idempotency first and follow `recovery.guidance`. A `server_error` that says `out of memory` means the script, or the result it returned, did not fit in the 64 MiB JavaScript heap: do less work per run. `catch` and `finally` blocks around it do not run. Unknown structured upstream-local kinds are returned as `upstream_error` without poisoning upstream health. |
 | `auth_failed` / `oauth_needs_reauth` | Reauthenticate | Upstream credentials are absent or rejected. |
 | `snippet_not_found` | Fix and retry | Requested snippet name does not exist. |
 | `internal_error` | Bug or unsupported state | Unexpected host/runner failure. |
@@ -1179,7 +1179,7 @@ authority or expose trace baggage in results. See
 
 The stdio parent-broker protocol is:
 
-1. The parent starts or reuses a pooled `labby internal code-mode-runner` process. Every new process must answer the native `protocol_version` request with version 1 before the parent sends caller source. An incompatible response returns `runner_version_mismatch`.
+1. The parent starts or reuses a pooled `labby internal code-mode-runner` process. Every new process must answer the native `protocol_version` request with version 2 before the parent sends caller source. An incompatible response returns `runner_version_mismatch`.
 2. Parent sends a `start` line; the child builds a FRESH QuickJS runtime and
    evaluates the normalized async function.
 3. Child emits `tool_call` lines for `callTool` requests.
@@ -1203,11 +1203,11 @@ require eviction because old pipe frames can survive a dropped runtime. A
 bounded native ledger checks consumption of every request's reply, including
 both step acknowledgments on the reused sequence. Caller JavaScript cannot
 qualify reuse by modifying its pending-operation map. Duplicate/unexpected
-replies or tracking-capacity exhaustion disqualify reuse, preserving dispatch
-budgets and response semantics; older/missing proof defaults to false.
+replies, tracking-capacity exhaustion or running out of memory disqualify
+reuse, preserving dispatch budgets and response semantics; older/missing proof defaults to false.
 
 - **Process reuse, fresh runtime.** A pooled runner loops: read `start` → build a
-  fresh `javy::Runtime` → run → emit `done`/`error` → reset and read the next
+  fresh QuickJS runtime → run → emit `done`/`error` → reset and read the next
   `start`. The parent retains it only after native-qualified `done` and
   terminates it after unqualified `done`, `error`, timeout or protocol failure.
   If an unqualified `done` arrives with calls still outstanding, the run can return
@@ -1278,7 +1278,7 @@ behavior, and production gaps. It is disabled by default.
 ### Microsandbox runner isolation (opt in)
 
 Linux hosts with KVM may place each pooled runner process inside a Microsandbox
-microVM while retaining the same Javy/QuickJS engine and JSON-lines broker
+microVM while retaining the same QuickJS engine and JSON-lines broker
 protocol:
 
 ```bash
@@ -1336,15 +1336,15 @@ install runtime dependencies at request time.
   process-group/Job-Object reaping, `kill_on_drop`, `PR_SET_DUMPABLE`) are set
   once at spawn and therefore hold for the pooled process's whole lifetime.
 
-Code Mode always uses Javy/QuickJS for snippet execution — it is the **sole live
+Code Mode always uses QuickJS for snippet execution — it is the **sole live
 engine**, with no Boa fallback and no `code_mode_wasm` feature. `codemode` runs
-in the Javy/QuickJS child runner over stdio. The Javy toolchain is pulled in by
+in the QuickJS child runner over stdio. The engine (`rquickjs`) is pulled in by
 the `gateway` feature.
 
 The direct-process runner starts with an empty environment in a temporary
 directory. With the Microsandbox backend, `env_clear()` applies to the host
 `msb` transport; no Labby host environment or gateway credentials are forwarded,
-while the guest may retain image/runtime defaults. The Javy runner additionally
+while the guest may retain image/runtime defaults. The QuickJS runner additionally
 executes inside the no-network guest. It does not
 provide Node, Deno, Bun, `fetch`, `connect`, `XMLHttpRequest`, `require`, or host
 module `import()` access. `callTool` is the only host bridge exposed to user code.

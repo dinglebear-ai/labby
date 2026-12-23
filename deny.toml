@@ -90,9 +90,7 @@ name = "anyhow"
 wrappers = [
     "labby",
     "labby-auth",
-    "labby-codemode",
     "labby-gateway",
-    "javy",
     # The ACP SDK and its schema crate wrap anyhow in their own error types;
     # labby-agent-host itself uses thiserror.
     "agent-client-protocol",

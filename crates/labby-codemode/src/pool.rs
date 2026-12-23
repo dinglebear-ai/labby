@@ -1,7 +1,7 @@
 //! Code Mode warm-runner pool (Perf H1).
 //!
 //! Pools the **OS process** of the Code Mode runner, not the JS runtime. Each
-//! pooled runner builds a FRESH `javy::Runtime` per `Start` (runner-side), so JS
+//! pooled runner builds a FRESH `js::Runtime` per `Start` (runner-side), so JS
 //! heap-state isolation comes from a brand-new runtime with no
 //! globals, no `__labPendingToolCalls`, and no captured data from a prior
 //! caller. Done permits reuse only with native reply-consumption proof and no

@@ -131,7 +131,7 @@ fn lab_gateway_manifest_does_not_depend_on_product_surfaces() {
             .join("Cargo.toml"),
     )
     .expect("read labby-gateway manifest");
-    for banned in ["axum", "clap", "utoipa", "javy", "wasmtime", "labby"] {
+    for banned in ["axum", "clap", "utoipa", "rquickjs", "wasmtime", "labby"] {
         assert!(
             !manifest_declares_dependency(&manifest, banned),
             "labby-gateway runtime crate must not depend on {banned}"
@@ -145,11 +145,11 @@ fn extracted_crates_do_not_depend_on_product_surfaces() {
         ("labby-codemode", &["axum", "clap", "rmcp", "utoipa"]),
         (
             "labby-runtime",
-            &["axum", "clap", "rmcp", "utoipa", "javy", "wasmtime"],
+            &["axum", "clap", "rmcp", "utoipa", "rquickjs", "wasmtime"],
         ),
         (
             "labby-web",
-            &["axum", "clap", "rmcp", "utoipa", "javy", "wasmtime"],
+            &["axum", "clap", "rmcp", "utoipa", "rquickjs", "wasmtime"],
         ),
     ];
 
