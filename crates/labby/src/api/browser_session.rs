@@ -759,7 +759,7 @@ async fn admit_allowlisted_identity(state: &AppState, caller: &SessionCaller) ->
     }
     match state
         .access_runtime
-        .provision_allowlisted(caller.identity.clone(), || {
+        .provision_allowlisted(caller.identity.clone(), email.clone(), || {
             allowlist_admission(auth_state, config, &email)
         })
         .await
@@ -2705,7 +2705,7 @@ mod tests {
         let outcome = fixture
             .state
             .access_runtime
-            .provision_allowlisted(eli.clone(), || async {
+            .provision_allowlisted(eli.clone(), "eli@example.com".into(), || async {
                 // The administrator deletes the entry after the handler's
                 // first lookup succeeded but before the writer was acquired.
                 fixture

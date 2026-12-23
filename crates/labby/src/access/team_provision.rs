@@ -90,6 +90,7 @@ impl AllowlistAdmission {
 pub(super) fn provision_allowlisted(
     connection: &mut Connection,
     identity: &VerifiedIdentity,
+    email: &str,
     role: AllowedUserRole,
     admitted_by: AllowlistAdmission,
 ) -> AccessStoreResult<TeamMemberProvisionOutcome> {
@@ -186,6 +187,7 @@ pub(super) fn provision_allowlisted(
             ],
         )
         .map_err(map_sqlite_error)?;
+    super::identity_move::remember_admitted_address(&transaction, identity, email)?;
     transaction.commit().map_err(map_sqlite_error)?;
     Ok(TeamMemberProvisionOutcome::Created)
 }
@@ -660,7 +662,12 @@ mod tests {
         let eli = identity("eli");
         assert_eq!(
             store
-                .provision_allowlisted(eli.clone(), AllowedUserRole::Member, allowlist_entry())
+                .provision_allowlisted(
+                    eli.clone(),
+                    "eli@corp.example".into(),
+                    AllowedUserRole::Member,
+                    allowlist_entry()
+                )
                 .await
                 .unwrap(),
             TeamMemberProvisionOutcome::Created
@@ -678,7 +685,12 @@ mod tests {
         // Repeat sign-in is a no-op and never upgrades the role.
         assert_eq!(
             store
-                .provision_allowlisted(eli.clone(), AllowedUserRole::Admin, allowlist_entry())
+                .provision_allowlisted(
+                    eli.clone(),
+                    "eli@corp.example".into(),
+                    AllowedUserRole::Admin,
+                    allowlist_entry()
+                )
                 .await
                 .unwrap(),
             TeamMemberProvisionOutcome::AlreadyActive
@@ -694,7 +706,12 @@ mod tests {
         let eli = identity("eli-admin");
         assert_eq!(
             store
-                .provision_allowlisted(eli.clone(), AllowedUserRole::Admin, allowlist_entry())
+                .provision_allowlisted(
+                    eli.clone(),
+                    "eli@corp.example".into(),
+                    AllowedUserRole::Admin,
+                    allowlist_entry()
+                )
                 .await
                 .unwrap(),
             TeamMemberProvisionOutcome::Created
@@ -758,7 +775,12 @@ mod tests {
         let (_directory, store) = fixture().await;
         let eli = identity("eli-revoked");
         store
-            .provision_allowlisted(eli.clone(), AllowedUserRole::Admin, allowlist_entry())
+            .provision_allowlisted(
+                eli.clone(),
+                "eli@corp.example".into(),
+                AllowedUserRole::Admin,
+                allowlist_entry(),
+            )
             .await
             .unwrap();
         let outcome = store
@@ -829,7 +851,12 @@ mod tests {
         // Re-adding the email later never re-provisions through the allowlist.
         assert_eq!(
             store
-                .provision_allowlisted(eli.clone(), AllowedUserRole::Admin, allowlist_entry())
+                .provision_allowlisted(
+                    eli.clone(),
+                    "eli@corp.example".into(),
+                    AllowedUserRole::Admin,
+                    allowlist_entry()
+                )
                 .await
                 .unwrap(),
             TeamMemberProvisionOutcome::AlreadyActive
@@ -891,8 +918,18 @@ mod tests {
             .unwrap();
         let eli = identity("concurrent-allowlisted");
         let (first, second) = tokio::join!(
-            store.provision_allowlisted(eli.clone(), AllowedUserRole::Admin, allowlist_entry()),
-            second.provision_allowlisted(eli.clone(), AllowedUserRole::Admin, allowlist_entry()),
+            store.provision_allowlisted(
+                eli.clone(),
+                "eli@corp.example".into(),
+                AllowedUserRole::Admin,
+                allowlist_entry()
+            ),
+            second.provision_allowlisted(
+                eli.clone(),
+                "eli@corp.example".into(),
+                AllowedUserRole::Admin,
+                allowlist_entry()
+            ),
         );
         let outcomes = [first.unwrap(), second.unwrap()];
         assert_eq!(
@@ -938,7 +975,12 @@ mod tests {
         let (_directory, store) = fixture().await;
         let eli = identity("eli-revoked-by-admin");
         store
-            .provision_allowlisted(eli.clone(), AllowedUserRole::Member, allowlist_entry())
+            .provision_allowlisted(
+                eli.clone(),
+                "eli@corp.example".into(),
+                AllowedUserRole::Member,
+                allowlist_entry(),
+            )
             .await
             .unwrap();
         store
@@ -950,7 +992,12 @@ mod tests {
             .unwrap();
         assert_eq!(
             store
-                .provision_allowlisted(eli.clone(), AllowedUserRole::Admin, allowlist_entry())
+                .provision_allowlisted(
+                    eli.clone(),
+                    "eli@corp.example".into(),
+                    AllowedUserRole::Admin,
+                    allowlist_entry()
+                )
                 .await
                 .unwrap(),
             TeamMemberProvisionOutcome::AlreadyActive
@@ -986,7 +1033,12 @@ mod tests {
         let (_directory, store) = fixture().await;
         let eli = identity("eli-readmitted");
         store
-            .provision_allowlisted(eli.clone(), AllowedUserRole::Member, allowlist_entry())
+            .provision_allowlisted(
+                eli.clone(),
+                "eli@corp.example".into(),
+                AllowedUserRole::Member,
+                allowlist_entry(),
+            )
             .await
             .unwrap();
         // A hard clean-up removes the memberships and grant the admission
@@ -1002,7 +1054,12 @@ mod tests {
             .unwrap();
         assert_eq!(
             store
-                .provision_allowlisted(eli, AllowedUserRole::Member, allowlist_entry())
+                .provision_allowlisted(
+                    eli,
+                    "eli@corp.example".into(),
+                    AllowedUserRole::Member,
+                    allowlist_entry()
+                )
                 .await
                 .unwrap(),
             TeamMemberProvisionOutcome::Created
@@ -1059,7 +1116,12 @@ mod tests {
             .unwrap();
         assert_eq!(
             store
-                .provision_allowlisted(eli.clone(), AllowedUserRole::Admin, allowlist_entry())
+                .provision_allowlisted(
+                    eli.clone(),
+                    "eli@corp.example".into(),
+                    AllowedUserRole::Admin,
+                    allowlist_entry()
+                )
                 .await
                 .unwrap(),
             TeamMemberProvisionOutcome::AlreadyActive
@@ -1089,6 +1151,7 @@ mod tests {
             store
                 .provision_allowlisted(
                     identity("rollback"),
+                    "eli@corp.example".into(),
                     AllowedUserRole::Admin,
                     allowlist_entry()
                 )

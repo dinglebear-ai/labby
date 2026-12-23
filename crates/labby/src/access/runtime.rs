@@ -266,6 +266,7 @@ impl AccessRuntime {
     pub(crate) async fn provision_allowlisted<F, Fut>(
         &self,
         identity: labby_auth::VerifiedIdentity,
+        email: String,
         revalidate: F,
     ) -> Result<super::TeamMemberProvisionOutcome, AllowlistProvisionError>
     where
@@ -279,7 +280,7 @@ impl AccessRuntime {
         self.security_store()
             .await
             .map_err(AllowlistProvisionError::Runtime)?
-            .provision_allowlisted(identity, role, admitted_by)
+            .provision_allowlisted(identity, email, role, admitted_by)
             .await
             .map_err(|error| match error {
                 AccessStoreError::NotAuthorized => AllowlistProvisionError::Refused,

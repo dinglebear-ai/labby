@@ -228,6 +228,7 @@ mod tests {
         store
             .provision_allowlisted(
                 arriving("ana"),
+                "ana@corp.example".into(),
                 crate::access::AllowedUserRole::Member,
                 crate::access::AllowlistAdmission::ConfiguredAdminEmail,
             )
@@ -260,6 +261,7 @@ mod tests {
         store
             .provision_allowlisted(
                 crate::access::test_support::browser("ana-old"),
+                "ana@corp.example".into(),
                 crate::access::AllowedUserRole::Member,
                 crate::access::AllowlistAdmission::ConfiguredAdminEmail,
             )

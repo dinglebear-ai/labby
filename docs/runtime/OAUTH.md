@@ -170,8 +170,9 @@ clients ask for `lab:read lab`.
 
 Somebody suspended in Labby is refused as well, also when they come back with a
 second account at the login that has the same address or a `name+tag` form of it.
-Labby notes the address at a person's second sign-in or first renewal, so
-somebody suspended before that is known by it only once they try again. A
+Labby notes the address when the allowlist or the administrator setting gives a
+person their account. For other accounts it does so at the second sign-in or first
+renewal, so somebody suspended before that is known by it only once they try again. A
 sign-in whose subject already belongs to somebody from another login is refused.
 To let a suspended person back in, add them to another Team or make them a
 platform administrator. If their address went to somebody else, stop the gateway

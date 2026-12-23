@@ -1027,6 +1027,10 @@ fn use_approval(
         }
         None if used => return Ok(MoveOutcome::Refused(MoveRefusal::AlreadyUsed)),
         None if !usable => return Ok(MoveOutcome::Refused(MoveRefusal::Expired)),
+        // What is filed under the bare subject would be open to both of them.
+        None if subject_of_another(&transaction, subject, &source.principal_id)? => {
+            return Ok(MoveOutcome::Refused(MoveRefusal::SubjectTaken));
+        }
         None => {
             let link_id = moved_link_id(&use_id);
             transaction
@@ -1061,6 +1065,22 @@ fn use_approval(
     next_revision(&transaction)?;
     transaction.commit().map_err(map_sqlite_error)?;
     Ok(outcome)
+}
+
+/// Whether a person other than `principal` signs in with this subject at any login.
+fn subject_of_another(
+    connection: &Connection,
+    subject: &str,
+    principal: &str,
+) -> AccessStoreResult<bool> {
+    connection
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM principal_links
+             WHERE link_kind='external' AND subject=?1 AND principal_id<>?2)",
+            [subject, principal],
+            |row| row.get(0),
+        )
+        .map_err(map_sqlite_error)
 }
 
 /// Whether the account behind a sign-in may give way to the approved one: only
@@ -1250,6 +1270,25 @@ fn sign_in_refusal(
     Ok((!undecided.is_empty()).then_some(MoveRefusal::Undecided))
 }
 
+/// Note the address a new account was admitted with, so a suspension holds even
+/// if its person never signed in a second time.
+pub(super) fn remember_admitted_address(
+    connection: &Connection,
+    identity: &VerifiedIdentity,
+    email: &str,
+) -> AccessStoreResult<()> {
+    let PrincipalLink::External { issuer, subject } = identity.principal_link() else {
+        return Ok(());
+    };
+    let own = links_where(
+        connection,
+        "l.issuer=?1 AND l.subject=?2",
+        [issuer, subject],
+    )?;
+    let own = own.first().ok_or(AccessStoreError::MalformedVocabulary)?;
+    remember_address(connection, own, &mailbox_fingerprint(issuer, email))
+}
+
 fn remember_address(
     connection: &Connection,
     link: &SourceLink,
@@ -1370,9 +1409,23 @@ mod tests {
     }
 
     async fn join(store: &AccessStore, identity: VerifiedIdentity) -> AccessStoreResult<String> {
+        // An address of its own, which no test signs in with.
+        let PrincipalLink::External { subject, .. } = identity.principal_link() else {
+            panic!("only people from a login join");
+        };
+        let email = format!("{subject}@joined.example");
+        join_as(store, identity, &email).await
+    }
+
+    async fn join_as(
+        store: &AccessStore,
+        identity: VerifiedIdentity,
+        email: &str,
+    ) -> AccessStoreResult<String> {
         store
             .provision_allowlisted(
                 identity.clone(),
+                email.into(),
                 AllowedUserRole::Member,
                 AllowlistAdmission::ConfiguredAdminEmail,
             )
@@ -2548,6 +2601,37 @@ mod tests {
                 "{subject}"
             );
         }
+    }
+
+    /// Somebody suspended before they signed in a second time.
+    #[tokio::test]
+    async fn an_account_is_known_by_its_address_from_the_start() {
+        let (_directory, store, _) = fixture().await;
+        join_as(&store, at(NEW, "ana"), "ana@corp.example")
+            .await
+            .unwrap();
+        store.execute_test_statement(SUSPEND_MEMBERS).await.unwrap();
+        assert_eq!(
+            refusal(&store, at(NEW, "ana-2"), "ana@corp.example").await,
+            Some(MoveRefusal::Blocked)
+        );
+    }
+
+    /// Upstream credentials and agent accounts are filed under the bare subject.
+    #[tokio::test]
+    async fn a_move_never_links_a_subject_that_is_somebody_elses() {
+        let (_directory, store, _) = fixture().await;
+        let ana = join(&store, browser("ana-old")).await.unwrap();
+        apply(&store, only_named(&ana, "ana@corp.example")).await;
+        assert_eq!(
+            sign_in(&store, "owner-subject", "ana@corp.example").await,
+            MoveOutcome::Refused(MoveRefusal::SubjectTaken)
+        );
+        // The approval is not used up.
+        assert_eq!(
+            sign_in(&store, "ana-new", "ana@corp.example").await,
+            MoveOutcome::Linked
+        );
     }
 
     /// What was noted about a sign-in goes with it to the approved account.

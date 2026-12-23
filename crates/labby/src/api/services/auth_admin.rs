@@ -899,7 +899,7 @@ mod tests {
         let admit = async |identity: labby_auth::VerifiedIdentity| {
             fixture
                 .runtime
-                .provision_allowlisted(identity, || async {
+                .provision_allowlisted(identity, "ana@example.com".into(), || async {
                     Some((
                         AllowedUserRole::Member,
                         AllowlistAdmission::ConfiguredAdminEmail,
@@ -964,14 +964,18 @@ mod tests {
             .await;
         fixture
             .runtime
-            .provision_allowlisted(colleague.clone(), || async {
-                Some((
-                    AllowedUserRole::Admin,
-                    AllowlistAdmission::AllowlistEntry {
-                        added_by_fingerprint: "fp".into(),
-                    },
-                ))
-            })
+            .provision_allowlisted(
+                colleague.clone(),
+                "colleague@example.com".into(),
+                || async {
+                    Some((
+                        AllowedUserRole::Admin,
+                        AllowlistAdmission::AllowlistEntry {
+                            added_by_fingerprint: "fp".into(),
+                        },
+                    ))
+                },
+            )
             .await
             .unwrap();
         let store = fixture.runtime.store().await.unwrap();
@@ -1050,14 +1054,18 @@ mod tests {
             .await;
         fixture
             .runtime
-            .provision_allowlisted(colleague.clone(), || async {
-                Some((
-                    AllowedUserRole::Admin,
-                    AllowlistAdmission::AllowlistEntry {
-                        added_by_fingerprint: "fp".into(),
-                    },
-                ))
-            })
+            .provision_allowlisted(
+                colleague.clone(),
+                "colleague@example.com".into(),
+                || async {
+                    Some((
+                        AllowedUserRole::Admin,
+                        AllowlistAdmission::AllowlistEntry {
+                            added_by_fingerprint: "fp".into(),
+                        },
+                    ))
+                },
+            )
             .await
             .unwrap();
         let store = fixture.runtime.store().await.unwrap();
