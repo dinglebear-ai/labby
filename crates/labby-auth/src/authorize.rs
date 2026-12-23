@@ -354,9 +354,6 @@ async fn pass_sign_in_gate(
     state: &AuthState,
     identity: &crate::oauth_provider::ProviderExchange,
 ) -> Result<(), AuthError> {
-    let Some(gate) = state.sign_in_gate() else {
-        return Ok(());
-    };
     let Some(email) = identity
         .email
         .as_deref()
@@ -364,23 +361,42 @@ async fn pass_sign_in_gate(
     else {
         return Ok(());
     };
-    ask_sign_in_gate(state, gate.as_ref(), &identity.subject, email).await
+    ask_sign_in_gate(state, &identity.subject, email).await
 }
 
-async fn ask_sign_in_gate(
-    state: &AuthState,
-    gate: &dyn crate::state::SignInGate,
-    subject: &str,
-    email: &str,
-) -> Result<(), AuthError> {
-    let verified = crate::verified_identity::verified_browser_session_identity(
-        state.inbound_provider.issuer(),
-        subject,
-        &state.config,
-    )
-    .map_err(|_| AuthError::AuthFailed("the provider returned an unusable identity".into()))?;
-    gate.admit(&verified, &crate::util::normalize_email(email))
-        .await
+async fn ask_sign_in_gate(state: &AuthState, subject: &str, email: &str) -> Result<(), AuthError> {
+    use crate::config::InboundProviderKind;
+    let kind = state.inbound_provider.kind();
+    let issuer = state.inbound_provider.issuer();
+    let identity = if kind == InboundProviderKind::Authelia {
+        crate::VerifiedIdentity::external_from_allowed_issuers(
+            crate::Authenticator::BrowserSession,
+            "browser-session",
+            issuer,
+            subject,
+            [issuer],
+        )
+    } else {
+        crate::verified_identity::verified_browser_session_identity(issuer, subject, &state.config)
+    };
+    match (state.sign_in_gate(), identity) {
+        (Some(gate), Ok(identity)) => {
+            gate.admit(&identity, &crate::util::normalize_email(email))
+                .await
+        }
+        // Only the gate knows who is suspended, and at this login nothing else
+        // would keep them out.
+        (gate, _) if kind == InboundProviderKind::Oidc => {
+            warn!(
+                gate = gate.is_some(),
+                "nobody could be asked about this sign-in"
+            );
+            Err(AuthError::Server(
+                "accounts are unavailable right now; try signing in again".into(),
+            ))
+        }
+        _ => Ok(()),
+    }
 }
 
 /// Whether the product still lets a signed-in person renew. Asked only for the
@@ -391,13 +407,10 @@ pub(crate) async fn renewal_passes_sign_in_gate(
     subject: &str,
     email: &str,
 ) -> Result<bool, AuthError> {
-    let Some(gate) = state
-        .sign_in_gate()
-        .filter(|_| state.inbound_provider.kind() == crate::config::InboundProviderKind::Oidc)
-    else {
+    if state.inbound_provider.kind() != crate::config::InboundProviderKind::Oidc {
         return Ok(true);
-    };
-    match ask_sign_in_gate(state, gate.as_ref(), subject, email).await {
+    }
+    match ask_sign_in_gate(state, subject, email).await {
         Ok(()) => Ok(true),
         Err(AuthError::AuthFailed(_)) => Ok(false),
         // Not an answer, so nothing changes.
@@ -630,10 +643,15 @@ pub async fn callback(
     {
         Ok(google) => google,
         Err(error) => {
-            let code = if matches!(
-                error,
-                AuthError::OauthNeedsReauth(_) | AuthError::InvalidGrant(_)
-            ) {
+            // Where anyone can have an account, arriving without a verified
+            // address is ordinary, and trying again does not help.
+            let refused = matches!(error, AuthError::AuthFailed(_))
+                && state.inbound_provider.kind() == crate::config::InboundProviderKind::Oidc;
+            let code = if refused
+                || matches!(
+                    error,
+                    AuthError::OauthNeedsReauth(_) | AuthError::InvalidGrant(_)
+                ) {
                 "access_denied"
             } else {
                 "server_error"

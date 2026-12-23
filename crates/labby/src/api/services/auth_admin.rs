@@ -934,7 +934,6 @@ mod tests {
                     arrived: Vec::new(),
                     named: vec![(ben, "ben@example.com".into())],
                     skipped: Vec::new(),
-                    complete: false,
                 },
                 true,
             )

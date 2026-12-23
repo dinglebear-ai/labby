@@ -33,6 +33,8 @@ pub(crate) struct LoginProfile {
     discovery_url: fn(&Url) -> Url,
     /// Whether keys for other uses may sit next to the signing keys.
     mixed_keys: bool,
+    /// Whether discovery must write the issuer without a trailing slash.
+    exact_issuer: bool,
 }
 
 const AUTHELIA: LoginProfile = LoginProfile {
@@ -42,6 +44,7 @@ const AUTHELIA: LoginProfile = LoginProfile {
     token_auth_name: "client_secret_basic",
     discovery_url,
     mixed_keys: false,
+    exact_issuer: false,
 };
 
 /// Any issuer, as a public client.
@@ -52,6 +55,7 @@ pub(crate) const PUBLIC_CLIENT: LoginProfile = LoginProfile {
     token_auth_name: "none",
     discovery_url: appended_discovery_url,
     mixed_keys: true,
+    exact_issuer: true,
 };
 
 #[derive(Debug, Deserialize)]
@@ -359,7 +363,10 @@ fn validate_discovery(
             .map_err(|_| AuthError::Validation(format!("{label} discovery issuer is invalid")))?,
         label,
     )?;
-    if discovered != *issuer {
+    // A public login is compared as written, because its tokens repeat that.
+    let as_written =
+        !profile.exact_issuer || document.issuer == issuer.as_str().trim_end_matches('/');
+    if discovered != *issuer || !as_written {
         return Err(AuthError::Validation(format!(
             "{label} discovery issuer does not exactly match configuration"
         )));
@@ -817,6 +824,25 @@ pub(crate) mod tests {
         assert!(validate_discovery(&PUBLIC_CLIENT, &issuer, &document).is_ok());
         document.code_challenge_methods_supported = vec!["plain".into()];
         assert!(validate_discovery(&PUBLIC_CLIENT, &issuer, &document).is_err());
+    }
+
+    /// Its tokens would name an issuer that never matches, so it is better
+    /// refused by the check an operator runs than at everybody's sign-in.
+    #[test]
+    fn a_public_login_whose_issuer_ends_in_a_slash_is_refused_up_front() {
+        let issuer = Url::parse("https://login.example.test").unwrap();
+        for (named, fits) in [
+            ("https://login.example.test", true),
+            ("https://login.example.test/", false),
+        ] {
+            let mut document = valid_discovery(named);
+            document.token_endpoint_auth_methods_supported = vec!["none".into()];
+            assert_eq!(
+                validate_discovery(&PUBLIC_CLIENT, &issuer, &document).is_ok(),
+                fits,
+                "{named}"
+            );
+        }
     }
 
     #[tokio::test]

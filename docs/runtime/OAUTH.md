@@ -161,19 +161,35 @@ their email address is verified and the address is an administrator, is on the
 allowlist, or has a domain in `LABBY_AUTH_ALLOWED_EMAIL_DOMAINS`. An empty
 policy, an unverified address and an address that is not one plain
 `name@domain` are all refused. Only administrators can be granted the `:admin`
-scope. Somebody suspended in Labby is refused, and so is a sign-in whose subject
-already belongs to somebody from another login. If the access store cannot be
-read, everybody is refused until it can. (With Google, Authelia and Linear the
-sign-in itself still succeeds in these cases, and the suspension is enforced
-where the account is used.)
+scope; a client that asks for it on behalf of anybody else is refused, so have
+clients ask for `lab:read lab`.
+
+Somebody suspended in Labby is refused as well, also when they come back with a
+second account at the login that has the same address or a `name+tag` form of it.
+Labby notes the address at a person's second sign-in or first renewal. A
+sign-in whose subject already belongs to somebody from another login is refused.
+To let a suspended person back in, add them to another Team or make them a
+platform administrator. If their address went to somebody else, stop the gateway
+and run `labby auth identity move --skip PRINCIPAL --confirm` for the suspended
+account, which stays suspended.
+If the access store cannot be read, everybody is refused until it can. With
+Google, Authelia and Linear the sign-in itself still succeeds in these cases, and
+the suspension is enforced where the account is used.
+
+Only people with an account in Labby can be suspended. An allowed domain alone
+lets people read without one, so to shut out one such person, close their
+account or address at the login, or list addresses instead of the domain.
 
 **What the login must offer.** Its discovery document lives at the issuer URL
-plus `/.well-known/openid-configuration` and names that same issuer. Every
-endpoint is on the issuer's origin. ID tokens are signed with RS256, name their
+plus `/.well-known/openid-configuration` and names that same issuer, without a
+slash at the end. It lists the response type `code`, the challenge method `S256`,
+the token endpoint authentication method `none` and the signing algorithm
+`RS256`. Every endpoint is on the issuer's origin. ID tokens are signed with RS256, name their
 key in `kid`, and carry `iss`, `sub`, `aud`, `exp`, `iat`, `nonce`, `email` and
 `email_verified`. Published keys of other kinds are ignored. A login that
 fails any of these is refused, for example one whose endpoints are on another
-host. Private-network issuers are not supported.
+host; `labby doctor auth --live` says why. Private-network issuers are not
+supported.
 
 The gateway starts while the login is down: it asks for the discovery document
 at the first sign-in, and again every hour. While the login does not answer,
@@ -182,9 +198,11 @@ cannot be used; the reason is in the log, and `labby doctor auth --live` shows i
 right away. Renewal works [as for Authelia](#authelia-open-beta): Labby keeps no
 token of the login and rotates its own refresh token against the local policy,
 so closing an account at the login counts from the next interactive sign-in. To
-offboard somebody promptly, suspend or remove the person in Labby. That stops
-their next renewal; an access token already issued lasts until it expires, one
-hour by default.
+offboard somebody promptly, remove their address from the allowlist if it is
+there, which ends their browser sessions, and suspend them in their Teams. That
+stops their next sign-in and renewal. An access token already issued lasts until
+it expires, one hour by default. A browser session of somebody who is only
+suspended stays open until it runs out, with no more than its owner may still do.
 
 Three owner operations still need a Google sign-in and refuse any other: proving
 it is you again in the browser before a sensitive change, `POST
@@ -198,23 +216,34 @@ approves the move:
 
 1. Stop every Labby process and back up `~/.labby`.
 2. Change the login settings. For Authelia or `oidc`, check them with
-   `labby doctor auth --live`.
+   `labby doctor auth --live`. The access policy applies to the addresses people
+   have at the new login, so check the administrators, the allowlist and the
+   allowed domains too.
 3. Run `labby auth identity move`. It changes nothing yet. It lists who would
    move, by the address the old login verified, and who would not:
    - `without_address`: an account whose address is unknown, such as one nobody
      has used since its last sign-in ran out. Name it with
-     `--person PRINCIPAL=EMAIL`, or the person starts with a new account.
+     `--person PRINCIPAL=EMAIL`, or the person starts with a new account. (If
+     the new login gives people the same subjects as the old one, they are
+     refused instead.) A run with `--confirm` accepts that; an account that is
+     suspended only after that no longer holds up anybody else.
    - `blocked_without_address`: the same, but the person is suspended. Decide
      with `--person` or `--skip`, because a suspended person whose move is not
-     approved would arrive as somebody new.
-   - `conflicts`: one address, several accounts. Pick one with `--person`, or
-     leave accounts behind with `--skip PRINCIPAL`.
-   - `approved_earlier`: already approved by an earlier run and not used yet.
-     That stands until you name or skip the account again.
+     approved would arrive as somebody new. Until that is decided, `oidc` refuses
+     everybody who has no account there yet.
+   - `conflicts`: one address, several accounts. Leave all but one behind with
+     `--skip PRINCIPAL`, or give the others their own address with `--person`.
+     When only one account is listed, somebody without an account has used the
+     address too; confirm whose it is with `--person PRINCIPAL=EMAIL`.
+     An account that somebody made at the new login before their move was
+     approved can be skipped as well; it is kept, disabled.
+   - `approved_earlier`: an earlier run approved exactly this. It stands until
+     you skip the account or name it with another address.
    - `without_account`: an address that has signed in but has no account to
      keep. Nothing to do.
 4. Run it again with `--confirm`. This approves the moves and ends every
    sign-in, which the gateway requires before it starts with another login.
+   Access tokens already issued last until they expire, one hour by default.
 5. Start Labby. Everybody signs in once at the new login.
 
 An approval is for one address at one login, works once, and lasts 30 days. The
@@ -228,12 +257,14 @@ To correct or extend an approval, stop the gateway and run the command again
 with `--person` or `--skip` for that account. An earlier decision holds until
 then. If the wrong person already got the account, the run takes it back
 (`taken_back`) and ends that person's sign-ins; everybody else stays signed in.
-Naming somebody who already signed in at the new login ends their sign-ins too,
-and they have the account from their next sign-in.
+An access token or a pairing credential they already hold works until it expires,
+at most one hour and one day by default. Naming somebody who already signed in at
+the new login ends their sign-ins too, and they have the account from their next
+sign-in. If a person's account at the login was replaced, skip them first and
+then name them again.
 
-Ending every sign-in also drops the addresses the old login verified. After
-`--confirm`, or once the gateway has started with the new login, only `--person`
-can approve somebody else.
+The gateway drops the addresses the old login verified when it starts with the
+new one. From then on only `--person` can approve somebody.
 
 What does not move, because it is kept under the old sign-in:
 
@@ -429,7 +460,7 @@ copy authorization codes, state, or tokens into logs or support reports.
 When OAuth mode is configured, `labby serve` performs these steps at startup:
 
 1. Validate `LABBY_PUBLIC_URL`, `LABBY_AUTH_ADMIN_EMAIL`, and exactly one
-   complete selected provider configuration. Both providers require a valid
+   complete selected provider configuration. Every provider requires a valid
    `LABBY_TOKEN_ENCRYPTION_KEY`; Authelia additionally requires its issuer and
    any explicitly configured private-origin/CA trust material.
 2. Open the SQLite auth store in WAL mode with a non-zero busy timeout. Legacy
@@ -525,9 +556,10 @@ Labby keys a Principal on the provider issuer plus subject, not on the email
 address. Each IdP account is a separate Principal. A second account (for
 example a personal Google account next to a work account) is a different
 Principal even when a person owns both, and it signs in as `unprovisioned`
-until it is onboarded. Merging Principals is not supported; the only identity
-linking is the bootstrap owner's
-[owner-link](../services/ACCESS.md#owner-identity-link).
+until it is onboarded. Merging Principals is not supported. Identities are linked
+only by the bootstrap owner's
+[owner-link](../services/ACCESS.md#owner-identity-link) and by an
+[identity move](../services/ACCESS.md#identity-move) to another login.
 
 ## Owner bootstrap and project-bound credentials
 

@@ -93,7 +93,6 @@ async fn move_identities(
         arrived,
         named: options.named,
         skipped: options.skipped,
-        complete: moving,
     };
     // Approvals first: were this to stop in between, the gateway would refuse
     // to start with the new login and running this again would end the rest.
@@ -324,6 +323,7 @@ mod tests {
             )
             .await
             .unwrap();
+        let generation = sign_ins.inbound_provider_state().await.unwrap().generation;
         for (subject, email) in [
             ("owner-new", "owner@corp.example"),
             ("ben", "ben@corp.example"),
@@ -333,15 +333,21 @@ mod tests {
                 .await
                 .unwrap();
             sign_ins
-                .upsert_browser_session(labby_auth::types::BrowserSessionRow {
-                    session_id: format!("session-{subject}"),
-                    subject: subject.into(),
-                    email: Some(email.into()),
-                    csrf_token: format!("csrf-{subject}"),
-                    created_at: 3,
-                    expires_at: i64::MAX,
-                    project_binding: None,
-                })
+                .upsert_bound_browser_session(
+                    labby_auth::types::BrowserSessionRow {
+                        session_id: format!("session-{subject}"),
+                        subject: subject.into(),
+                        email: Some(email.into()),
+                        csrf_token: format!("csrf-{subject}"),
+                        created_at: 3,
+                        expires_at: i64::MAX,
+                        project_binding: None,
+                    },
+                    labby_auth::types::ProviderBinding {
+                        identity_issuer: NEW.into(),
+                        provider_generation: generation,
+                    },
+                )
                 .await
                 .unwrap();
         }

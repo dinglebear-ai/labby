@@ -90,6 +90,29 @@ struct Jwks {
     keys: Vec<Jwk>,
 }
 
+/// Keys of any kind, only some of which can sign what Labby reads.
+#[derive(Deserialize)]
+struct MixedJwks {
+    keys: Vec<serde_json::Value>,
+}
+
+impl MixedJwks {
+    fn usable(self, provider_id: &str) -> Jwks {
+        let mut usable = Jwks { keys: Vec::new() };
+        for key in self.keys {
+            let Ok(key) = serde_json::from_value::<Jwk>(key) else {
+                continue;
+            };
+            let known = usable.keys.iter().any(|other| other.kid == key.kid);
+            let alone = Jwks { keys: vec![key] };
+            if !known && validate_jwks(provider_id, &alone).is_ok() {
+                usable.keys.extend(alone.keys);
+            }
+        }
+        usable
+    }
+}
+
 #[derive(Clone, Debug, Deserialize)]
 struct Jwk {
     kid: String,
@@ -466,18 +489,8 @@ impl OidcVerifier {
         trace.finish(status);
         let what = "OIDC JWKS document";
         let jwks = if self.skip_unusable_keys {
-            let mut document =
-                crate::provider_http::bounded_json::<serde_json::Value>(response, what).await?;
-            if let Some(keys) = document
-                .get_mut("keys")
-                .and_then(|keys| keys.as_array_mut())
-            {
-                keys.retain(|key| {
-                    key["kty"] == "RSA" && (key["use"].is_null() || key["use"] == "sig")
-                });
-            }
-            serde_json::from_value(document)
-                .map_err(|error| AuthError::Decode(format!("decode {what}: {error}")))?
+            let document = crate::provider_http::bounded_json::<MixedJwks>(response, what).await?;
+            document.usable(self.provider_id)
         } else {
             crate::provider_http::bounded_json::<Jwks>(response, what).await?
         };

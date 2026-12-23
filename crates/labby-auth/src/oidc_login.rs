@@ -22,6 +22,9 @@ const DISCOVERY_TTL: Duration = Duration::from_hours(1);
 /// People who arrive while the login is down share one failed attempt instead of
 /// each waiting for their own.
 const DISCOVERY_RETRY: Duration = Duration::from_secs(5);
+/// The same while the last good answer is still in use, so that asking again
+/// rarely keeps anybody waiting.
+const KEPT_DISCOVERY_RETRY: Duration = Duration::from_mins(1);
 
 #[derive(Clone)]
 pub struct OidcProvider {
@@ -35,6 +38,10 @@ struct Discovery {
     /// When to ask the login again.
     until: Instant,
     result: Result<Arc<AutheliaProvider>, AuthError>,
+}
+
+fn unusable() -> AuthError {
+    AuthError::Network("the sign-in service cannot be used right now; try again later".into())
 }
 
 impl std::fmt::Debug for OidcProvider {
@@ -79,7 +86,7 @@ impl OidcProvider {
         {
             return known.result.clone();
         }
-        let mut result = AutheliaProvider::discover_as(
+        let result = AutheliaProvider::discover_as(
             &PUBLIC_CLIENT,
             AutheliaConfig {
                 issuer_url: self.config.issuer_url.clone(),
@@ -99,19 +106,22 @@ impl OidcProvider {
                 "the sign-in service could not be reached or is not usable; new sign-ins may fail until it is"
             );
         }
-        let ttl = match result {
-            Ok(_) => DISCOVERY_TTL,
-            Err(_) => DISCOVERY_RETRY,
+        // A login that does not answer, or answers with an error, has not
+        // changed. One whose document no longer qualifies has.
+        let kept = match (&result, &*discovery) {
+            (
+                Err(AuthError::Network(_)),
+                Some(Discovery {
+                    result: Ok(known), ..
+                }),
+            ) => Some(Arc::clone(known)),
+            _ => None,
         };
-        // An outage changes nothing about the login. An answer that no longer
-        // qualifies does.
-        if let Err(AuthError::Network(_)) = result
-            && let Some(Discovery {
-                result: Ok(known), ..
-            }) = &*discovery
-        {
-            result = Ok(Arc::clone(known));
-        }
+        let (result, ttl) = match (kept, result) {
+            (Some(known), _) => (Ok(known), KEPT_DISCOVERY_RETRY),
+            (None, Ok(found)) => (Ok(found), DISCOVERY_TTL),
+            (None, Err(error)) => (Err(error), DISCOVERY_RETRY),
+        };
         *discovery = Some(Discovery {
             until: Instant::now() + ttl,
             result: result.clone(),
@@ -122,11 +132,7 @@ impl OidcProvider {
     /// `login` for people who are signing in. Anyone can ask, so why it failed
     /// is only in the log.
     async fn usable_login(&self) -> Result<Arc<AutheliaProvider>, AuthError> {
-        self.login().await.map_err(|_| {
-            AuthError::Network(
-                "the sign-in service cannot be used right now; try again later".into(),
-            )
-        })
+        self.login().await.map_err(|_| unusable())
     }
 
     pub(crate) async fn authorize_url(
@@ -146,6 +152,17 @@ impl OidcProvider {
             .await?
             .exchange_code(code, code_verifier, expected_nonce)
             .await
+            .map_err(|error| match error {
+                // About this sign-in, not about the login.
+                AuthError::AuthFailed(_)
+                | AuthError::InvalidGrant(_)
+                | AuthError::OauthNeedsReauth(_)
+                | AuthError::RateLimited { .. } => error,
+                error => {
+                    tracing::warn!(%error, "the sign-in service did not complete a sign-in");
+                    unusable()
+                }
+            })
     }
 
     /// As if the last discovery were too old to go by.
