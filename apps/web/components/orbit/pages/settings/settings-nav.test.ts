@@ -12,7 +12,7 @@ test('settings pages follow the prototype groups in order', () => {
   const listed = SETTINGS_PAGES.filter((page) => !page.unlisted)
   assert.deepEqual([...new Set(listed.map((page) => page.group))], ['Gateway', 'Access', 'Health', 'Connections', 'Lifecycle'])
   assert.deepEqual(listed.map((page) => page.label), [
-    'Overview', 'Core', 'Surfaces', 'Features', 'Phoenix provider', 'Advanced',
+    'Overview', 'Core', 'Surfaces', 'Features', 'Advanced',
     'People and admins', 'Teams', 'Credentials', 'Sign-in providers',
     'Doctor', 'Notifications',
     'Tailcat', 'OAuth relay', 'Extract', 'Depot providers',
@@ -40,7 +40,7 @@ test('settings selects one page for the overview and nested routes', () => {
   const pages = settingsPagesFor(authenticated({ isAdmin: true }))
   assert.equal(activeSettingsPage('/settings/', pages)?.id, 's-overview')
   assert.equal(activeSettingsPage('/settings', pages)?.id, 's-overview')
-  assert.equal(activeSettingsPage('/settings/agents', pages)?.id, 's-provider')
-  assert.equal(activeSettingsPage('/settings/agents/', pages)?.id, 's-provider')
+  assert.equal(activeSettingsPage('/settings/core', pages)?.id, 's-core')
+  assert.equal(activeSettingsPage('/settings/core/', pages)?.id, 's-core')
   assert.equal(activeSettingsPage('/settings/services/', pages)?.label, 'MCP servers')
 })

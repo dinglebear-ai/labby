@@ -4,7 +4,6 @@ import Link from 'next/link'
 import { usePathname } from 'next/navigation'
 import {
   Bell,
-  Brain,
   Compass,
   Gauge,
   Globe,
@@ -59,7 +58,6 @@ export const SETTINGS_PAGES: readonly SettingsPage[] = [
   { id: 's-core', label: 'Core', href: '/settings/core/', icon: ServerCog, group: 'Gateway', sub: CONFIG_SUB },
   { id: 's-surfaces', label: 'Surfaces', href: '/settings/surfaces/', icon: Globe, group: 'Gateway', sub: CONFIG_SUB },
   { id: 's-features', label: 'Features', href: '/settings/features/', icon: ListChecks, group: 'Gateway', sub: CONFIG_SUB },
-  { id: 's-provider', label: 'Phoenix provider', href: '/settings/agents/', icon: Brain, group: 'Gateway', sub: 'An OpenAI-compatible API Phoenix can use from this server.' },
   { id: 's-advanced', label: 'Advanced', href: '/settings/advanced/', icon: Settings, group: 'Gateway', sub: CONFIG_SUB },
   { id: 's-people', label: 'People and admins', href: '/settings/authentication/', icon: Users, group: 'Access', access: 'configured-admin', sub: 'Who can sign in, and who administers the platform.' },
   { id: 's-teams', label: 'Teams', href: '/settings/teams/', icon: UserPlus, group: 'Access', sub: 'The Teams your account belongs to, and your role in each.' },

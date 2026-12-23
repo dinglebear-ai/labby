@@ -11,7 +11,6 @@ use crate::{
     config::{PhoenixPreferences, PhoenixProvider},
     dispatch::{
         error::ToolError,
-        phoenix_openai::{ChatMessage, OpenAiBackend},
         phoenix_runtime::{AppServerRuntime, LaunchSpec},
     },
 };
@@ -199,25 +198,10 @@ pub(crate) const ACTIONS: &[ActionSpec] = &[
             param("input", true),
         ],
     ),
-    action(
-        "phoenix.provider.configure",
-        "Set caller-specific Assistant provider until server restart",
-        &[
-            param("provider", true),
-            param("base_url", false),
-            param("api_key", false),
-            param("model", false),
-        ],
-    ),
-    action(
-        "phoenix.provider.reset",
-        "Restore the configured Assistant provider for this caller",
-        &[],
-    ),
     action("phoenix.status", "Read Phoenix availability", &[]),
     action(
         "phoenix.models.list",
-        "List selectable models for a provider or session",
+        "List selectable models, optionally for one session",
         &[param("session_id", false)],
     ),
     action(
@@ -294,15 +278,9 @@ struct Message {
 }
 
 #[derive(Clone)]
-enum SessionBackend {
-    Codex {
-        thread_id: String,
-        runtime: AppServerRuntime,
-    },
-    OpenAi {
-        session_id: String,
-        backend: OpenAiBackend,
-    },
+struct SessionBackend {
+    thread_id: String,
+    runtime: AppServerRuntime,
 }
 
 struct Session {
@@ -311,7 +289,6 @@ struct Session {
     turn_in_progress: bool,
     closing: bool,
     active_turn_id: Option<String>,
-    cancellation: Option<tokio::sync::oneshot::Sender<()>>,
     messages: Vec<Message>,
     events: Vec<Value>,
     next_event_sequence: u64,
@@ -335,10 +312,8 @@ struct AccountLogin {
 pub(crate) struct PhoenixRuntime {
     config: PhoenixPreferences,
     local_mcp_url: Arc<str>,
-    openai: Option<OpenAiBackend>,
     sessions: Arc<Mutex<HashMap<String, Arc<Mutex<Session>>>>>,
     capacity: Arc<Semaphore>,
-    profiles: Arc<Mutex<HashMap<String, Arc<PhoenixRuntime>>>>,
     login: Arc<Mutex<Option<AccountLogin>>>,
 }
 
@@ -353,21 +328,11 @@ impl PhoenixRuntime {
         config: PhoenixPreferences,
         local_mcp_url: impl Into<Arc<str>>,
     ) -> Self {
-        Self::new_with_backends(config, local_mcp_url, OpenAiBackend::from_env())
-    }
-
-    fn new_with_backends(
-        config: PhoenixPreferences,
-        local_mcp_url: impl Into<Arc<str>>,
-        openai: Option<OpenAiBackend>,
-    ) -> Self {
         Self {
             config,
             local_mcp_url: local_mcp_url.into(),
-            openai,
             sessions: Arc::new(Mutex::new(HashMap::new())),
             capacity: Arc::new(Semaphore::new(MAX_SESSIONS)),
-            profiles: Arc::new(Mutex::new(HashMap::new())),
             login: Arc::new(Mutex::new(None)),
         }
     }
@@ -391,24 +356,12 @@ impl PhoenixRuntime {
             let action = required(&params, "action")?;
             return crate::dispatch::helpers::action_schema(ACTIONS, &action);
         }
-        if name == "phoenix.provider.configure" {
-            return self.configure_provider(owner, &params).await;
-        }
-        if name == "phoenix.provider.reset" {
-            self.profiles.lock().await.remove(owner);
-            return Ok(self.status());
-        }
-        let profile = self.profiles.lock().await.get(owner).cloned();
-        if let Some(profile) = profile {
-            return Box::pin(profile.dispatch(owner, name, params)).await;
-        }
         match name {
             "phoenix.status" => {
                 let mut status = self.status();
                 status["session_settings"] = json!(true);
-                status["account_login"] = json!({"available":self.config.provider==PhoenixProvider::CodexAppServer && self.available(),"scope":"shared_instance"});
-                status["provider_settings"] =
-                    json!({"persistence":"until_server_restart", "configurable":true});
+                status["account_login"] =
+                    json!({"available":self.available(),"scope":"shared_instance"});
                 Ok(status)
             }
             "phoenix.input.respond" => {
@@ -419,14 +372,7 @@ impl PhoenixRuntime {
                 if !state.turn_in_progress {
                     return Err(unavailable("This turn has already finished"));
                 }
-                let runtime = match &state.backend {
-                    SessionBackend::Codex { runtime, .. } => runtime.clone(),
-                    _ => {
-                        return Err(unavailable(
-                            "This provider does not expose interactive questions",
-                        ));
-                    }
-                };
+                let runtime = state.backend.runtime.clone();
                 drop(state);
                 runtime
                     .respond_user_input(
@@ -461,39 +407,8 @@ impl PhoenixRuntime {
                     "effort",
                     effort.as_deref().filter(|value| !value.is_empty()),
                 )?;
-                let (backend, prior_model, revision) = {
-                    let state = session.lock().await;
-                    (state.backend.clone(), state.model.clone(), state.revision)
-                };
-                if let SessionBackend::OpenAi { backend, .. } = &backend {
-                    if backend.uses_session_api() {
-                        let models = backend.models().await?;
-                        let candidate = model.as_deref().or(prior_model.as_deref());
-                        let selected = models
-                            .iter()
-                            .find(|item| item.get("id").and_then(Value::as_str) == candidate)
-                            .ok_or_else(|| {
-                                invalid("model", "Choose a model advertised by this provider")
-                            })?;
-                        if let Some(effort) = effort
-                            .as_deref()
-                            .filter(|value| !value.is_empty() && *value != "default")
-                        {
-                            if selected
-                                .pointer("/gateway/thinking_effort")
-                                .and_then(Value::as_str)
-                                != Some(effort)
-                            {
-                                return Err(invalid(
-                                    "effort",
-                                    "Choose the model that advertises this reasoning profile",
-                                ));
-                            }
-                        }
-                    }
-                }
                 let mut state = session.lock().await;
-                if state.turn_in_progress || state.closing || state.revision != revision {
+                if state.turn_in_progress || state.closing {
                     return Err(unavailable(
                         "Conversation changed; refresh before changing its model",
                     ));
@@ -514,24 +429,8 @@ impl PhoenixRuntime {
             "phoenix.models.list" => {
                 if let Some(id) = optional(&params, "session_id") {
                     let session = self.session(owner, &id).await?;
-                    let (backend, model) = {
-                        let state = session.lock().await;
-                        (state.backend.clone(), state.model.clone())
-                    };
-                    match backend {
-                        SessionBackend::Codex { runtime, .. } => {
-                            let result = runtime
-                                .request("model/list", json!({"limit":100,"includeHidden":false}))
-                                .await?;
-                            Ok(
-                                json!({"models":result.get("data").and_then(Value::as_array).ok_or_else(protocol_error)?}),
-                            )
-                        }
-                        SessionBackend::OpenAi { backend, .. } => Ok(render_openai_models(
-                            &backend.models().await?,
-                            model.as_deref(),
-                        )),
-                    }
+                    let runtime = session.lock().await.backend.runtime.clone();
+                    list_models(&runtime).await
                 } else {
                     self.models().await
                 }
@@ -619,80 +518,30 @@ impl PhoenixRuntime {
         }
     }
 
-    async fn configure_provider(&self, owner: &str, params: &Value) -> Result<Value, ToolError> {
-        let mut config = self.config.clone();
-        let provider = required(params, "provider")?;
-        let backend = match provider.as_str() {
-            "openai_compatible" => {
-                let endpoint = required(params, "base_url")?;
-                if endpoint.len() > 4096 {
-                    return Err(invalid("base_url", "Endpoint is too long"));
-                }
-                let key = optional(params, "api_key");
-                if key.as_ref().is_some_and(|key| key.len() > 16384) {
-                    return Err(invalid("api_key", "Key is too long"));
-                }
-                config.provider = PhoenixProvider::OpenAiCompatible;
-                Some(OpenAiBackend::standard(&endpoint, key)?)
-            }
-            "codex_app_server" => {
-                config.provider = PhoenixProvider::CodexAppServer;
-                None
-            }
-            _ => {
-                return Err(invalid(
-                    "provider",
-                    "Choose openai_compatible or codex_app_server",
-                ));
-            }
-        };
-        config.enabled = true;
-        config.model = optional(params, "model");
-        let mut profile = Self::new_with_backends(config, self.local_mcp_url.clone(), backend);
-        if !profile.available() {
-            return Err(unavailable(
-                "The operator must configure the Codex executable, home, and workspace before selecting Codex App Server",
-            ));
-        }
-        profile.login = self.login.clone();
-        profile.sessions = self.sessions.clone();
-        profile.capacity = self.capacity.clone();
-        let mut profiles = self.profiles.lock().await;
-        if !profiles.contains_key(owner) && profiles.len() >= MAX_SESSIONS {
-            return Err(unavailable("Assistant provider profile limit reached"));
-        }
-        profiles.insert(owner.to_owned(), Arc::new(profile));
-        Ok(json!({"configured":true,"provider":provider,"persistence":"until_server_restart"}))
-    }
-
     fn available(&self) -> bool {
         if !self.config.enabled {
             return false;
         }
-        match self.config.provider {
-            PhoenixProvider::CodexAppServer => {
-                self.config
-                    .command
-                    .as_ref()
-                    .is_some_and(|path| executable(path))
-                    && self
-                        .config
-                        .codex_home
-                        .as_ref()
-                        .is_some_and(|path| path.is_dir())
-                    && self
-                        .config
-                        .workspace_root
-                        .as_ref()
-                        .is_some_and(|path| path.is_dir())
-            }
-            PhoenixProvider::OpenAiCompatible => self.openai.is_some(),
-        }
+        self.config.provider == PhoenixProvider::CodexAppServer
+            && self
+                .config
+                .command
+                .as_ref()
+                .is_some_and(|path| executable(path))
+            && self
+                .config
+                .codex_home
+                .as_ref()
+                .is_some_and(|path| path.is_dir())
+            && self
+                .config
+                .workspace_root
+                .as_ref()
+                .is_some_and(|path| path.is_dir())
     }
 
     fn status(&self) -> Value {
-        match self.config.provider {
-            PhoenixProvider::CodexAppServer => json!({
+        json!({
                 "enabled": self.config.enabled,
                 "available": self.available(),
                 "runtime": "container_local",
@@ -730,36 +579,7 @@ impl PhoenixRuntime {
                         "remote_control"
                     ],
                 },
-            }),
-            PhoenixProvider::OpenAiCompatible => json!({
-                "enabled": self.config.enabled,
-                "available": self.available(),
-                "runtime": "remote_http",
-                "service": "openai-compatible",
-                "sandbox": "remote",
-                "protocol": {
-                    "schema": "openai-v1",
-                    "runtime_version": Value::Null,
-                    "adapter": 1,
-                    "experimental_api": false,
-                },
-                "capabilities": {
-                    "session_lifecycle": ["list", "start", "read", "close"],
-                    "turn_lifecycle": ["start", "interrupt", "completed"],
-                    "operations": [],
-                    "review": [],
-                    "diagnostics": [],
-                    "server_requests": [],
-                    "preserved_events": [],
-                    "inputs": ["text"],
-                    "unsupported": [
-                        "steer", "review", "diagnostics", "image_data_url", "audio_data_url",
-                        "approvals", "elicitation_response", "realtime", "local_path_attachments",
-                        "account_mutation", "filesystem_mutation", "remote_control"
-                    ],
-                },
-            }),
-        }
+        })
     }
 
     fn detected_version(&self) -> Option<String> {
@@ -780,24 +600,8 @@ impl PhoenixRuntime {
 
     async fn models(&self) -> Result<Value, ToolError> {
         self.require_available()?;
-        match self.config.provider {
-            PhoenixProvider::CodexAppServer => {
-                let runtime = initialized_app_server(&self.config, &self.local_mcp_url).await?;
-                let response = runtime
-                    .request("model/list", json!({"limit":100,"includeHidden":false}))
-                    .await?;
-                let models = response
-                    .get("data")
-                    .and_then(Value::as_array)
-                    .ok_or_else(protocol_error)?;
-                Ok(json!({"models": models}))
-            }
-            PhoenixProvider::OpenAiCompatible => {
-                let backend = self.openai_backend()?;
-                let raw = backend.models().await?;
-                Ok(render_openai_models(&raw, self.config.model.as_deref()))
-            }
-        }
+        let runtime = initialized_app_server(&self.config, &self.local_mcp_url).await?;
+        list_models(&runtime).await
     }
 
     async fn start(
@@ -814,14 +618,7 @@ impl PhoenixRuntime {
         })?;
         validate_selection("model", model.as_deref())?;
         validate_selection("effort", effort.as_deref())?;
-        match self.config.provider {
-            PhoenixProvider::CodexAppServer => {
-                self.start_codex(owner, model, effort, capacity).await
-            }
-            PhoenixProvider::OpenAiCompatible => {
-                self.start_openai(owner, model, effort, capacity).await
-            }
-        }
+        self.start_codex(owner, model, effort, capacity).await
     }
 
     async fn start_codex(
@@ -861,59 +658,15 @@ impl PhoenixRuntime {
             session_id.clone(),
             Arc::new(Mutex::new(Session {
                 owner: owner.to_owned(),
-                backend: SessionBackend::Codex { thread_id, runtime },
+                backend: SessionBackend { thread_id, runtime },
                 turn_in_progress: false,
                 closing: false,
                 active_turn_id: None,
-                cancellation: None,
                 messages: Vec::new(),
                 events: Vec::new(),
                 next_event_sequence: 0,
                 revision: 0,
                 model: selected_model,
-                effort,
-                capabilities: self.status()["capabilities"].clone(),
-                title: None,
-                _capacity: capacity,
-            })),
-        );
-        Ok(json!({"session_id":session_id,"status":"ready","messages":[]}))
-    }
-
-    async fn start_openai(
-        &self,
-        owner: &str,
-        requested_model: Option<String>,
-        effort: Option<String>,
-        capacity: OwnedSemaphorePermit,
-    ) -> Result<Value, ToolError> {
-        let backend = self.openai_backend()?;
-        let models = backend.models().await?;
-        let selected_model = select_openai_model(
-            &models,
-            requested_model.as_deref(),
-            self.config.model.as_deref(),
-            effort.as_deref(),
-        )?;
-        let session_id = format!("phoenix-{}", uuid::Uuid::new_v4());
-        backend.create_session(&session_id).await?;
-        self.sessions.lock().await.insert(
-            session_id.clone(),
-            Arc::new(Mutex::new(Session {
-                owner: owner.to_owned(),
-                backend: SessionBackend::OpenAi {
-                    session_id: session_id.clone(),
-                    backend,
-                },
-                turn_in_progress: false,
-                closing: false,
-                active_turn_id: None,
-                cancellation: None,
-                messages: Vec::new(),
-                events: Vec::new(),
-                next_event_sequence: 0,
-                revision: 0,
-                model: Some(selected_model),
                 effort,
                 capabilities: self.status()["capabilities"].clone(),
                 title: None,
@@ -959,21 +712,10 @@ impl PhoenixRuntime {
             return Err(invalid("title", "title must contain 1-120 characters"));
         }
         let session = self.session(owner, session_id).await?;
-        let backend = {
-            let state = session.lock().await;
-            if state.closing {
-                return Err(unavailable("Phoenix session is closing"));
-            }
-            state.backend.clone()
-        };
-        if let SessionBackend::OpenAi {
-            session_id,
-            backend,
-        } = backend
-        {
-            backend.rename_session(&session_id, title).await?;
-        }
         let mut state = session.lock().await;
+        if state.closing {
+            return Err(unavailable("Phoenix session is closing"));
+        }
         state.title = Some(title.to_owned());
         Ok(render_session(session_id, &state))
     }
@@ -1005,16 +747,10 @@ impl PhoenixRuntime {
             state.closing = true;
             state.backend.clone()
         };
-        let close_result = match backend {
-            SessionBackend::Codex { thread_id, runtime } => runtime
-                .request("thread/close", json!({"threadId":thread_id}))
-                .await
-                .map(|_| ()),
-            SessionBackend::OpenAi {
-                session_id,
-                backend,
-            } => backend.close_session(&session_id).await,
-        };
+        let SessionBackend { thread_id, runtime } = backend;
+        let close_result = runtime
+            .request("thread/close", json!({"threadId":thread_id}))
+            .await;
         if let Err(error) = close_result {
             session.lock().await.closing = false;
             return Err(error);
@@ -1041,18 +777,7 @@ impl PhoenixRuntime {
             return Err(invalid("input", "input cannot exceed 32768 bytes"));
         }
         let session = self.session(owner, session_id).await?;
-        let openai = matches!(session.lock().await.backend, SessionBackend::OpenAi { .. });
-        let protocol_inputs = if openai {
-            if attachments_present(attachments) {
-                return Err(invalid(
-                    "attachments",
-                    "OpenAI-compatible Phoenix providers currently accept text-only Assistant messages",
-                ));
-            }
-            Vec::new()
-        } else {
-            turn_inputs(input, attachments)?
-        };
+        let protocol_inputs = turn_inputs(input, attachments)?;
         let session_id = session_id.to_owned();
         let input = message_display_text(input, attachments);
         tokio::spawn(
@@ -1092,13 +817,6 @@ impl PhoenixRuntime {
                 ));
             }
             let turn_id = message.turn_id.clone();
-            if let SessionBackend::OpenAi { backend, .. } = &state.backend {
-                if backend.uses_session_api() {
-                    return Err(unavailable(
-                        "The configured gateway does not expose conversation revision",
-                    ));
-                }
-            }
             if turn_id.is_some()
                 && state.messages[..index]
                     .iter()
@@ -1117,34 +835,33 @@ impl PhoenixRuntime {
                 turn_id,
             )
         };
-        if let SessionBackend::Codex { thread_id, runtime } = &backend {
-            let rollback = async {
-                let read = runtime
-                    .request(
-                        "thread/read",
-                        json!({"threadId":thread_id,"includeTurns":true}),
-                    )
-                    .await?;
-                let turns = read
-                    .pointer("/thread/turns")
-                    .and_then(Value::as_array)
-                    .ok_or_else(protocol_error)?;
-                let target = turns
-                    .iter()
-                    .position(|turn| turn.get("id").and_then(Value::as_str) == turn_id.as_deref())
-                    .ok_or_else(|| unavailable("The original turn is no longer available"))?;
-                runtime
-                    .request(
-                        "thread/rollback",
-                        json!({"threadId":thread_id,"numTurns":turns.len()-target}),
-                    )
-                    .await
-            }
-            .await;
-            if let Err(error) = rollback {
-                clear_active_turn(&session).await;
-                return Err(error);
-            }
+        let SessionBackend { thread_id, runtime } = backend;
+        let rollback = async {
+            let read = runtime
+                .request(
+                    "thread/read",
+                    json!({"threadId":thread_id,"includeTurns":true}),
+                )
+                .await?;
+            let turns = read
+                .pointer("/thread/turns")
+                .and_then(Value::as_array)
+                .ok_or_else(protocol_error)?;
+            let target = turns
+                .iter()
+                .position(|turn| turn.get("id").and_then(Value::as_str) == turn_id.as_deref())
+                .ok_or_else(|| unavailable("The original turn is no longer available"))?;
+            runtime
+                .request(
+                    "thread/rollback",
+                    json!({"threadId":thread_id,"numTurns":turns.len()-target}),
+                )
+                .await
+        }
+        .await;
+        if let Err(error) = rollback {
+            clear_active_turn(&session).await;
+            return Err(error);
         }
         {
             let mut state = session.lock().await;
@@ -1152,21 +869,11 @@ impl PhoenixRuntime {
             state.events.clear();
             state.revision += 1;
         }
-        match backend {
-            SessionBackend::Codex { thread_id, runtime } => {
-                let inputs = turn_inputs(&input, None)?;
-                Self::run_codex_turn(
-                    session, id, input, inputs, runtime, thread_id, model, effort,
-                )
-                .await
-            }
-            SessionBackend::OpenAi {
-                session_id,
-                backend,
-            } => {
-                Self::run_openai_turn(session, id, session_id, input, backend, model, effort).await
-            }
-        }
+        let inputs = turn_inputs(&input, None)?;
+        Self::run_codex_turn(
+            session, id, input, inputs, runtime, thread_id, model, effort,
+        )
+        .await
     }
 
     async fn run_turn(
@@ -1190,36 +897,18 @@ impl PhoenixRuntime {
                 state.effort.clone(),
             )
         };
-        match backend {
-            SessionBackend::Codex { thread_id, runtime } => {
-                Self::run_codex_turn(
-                    session,
-                    session_id,
-                    input,
-                    protocol_inputs,
-                    runtime,
-                    thread_id,
-                    model,
-                    effort,
-                )
-                .await
-            }
-            SessionBackend::OpenAi {
-                session_id: upstream_session_id,
-                backend,
-            } => {
-                Self::run_openai_turn(
-                    session,
-                    session_id,
-                    upstream_session_id,
-                    input,
-                    backend,
-                    model,
-                    effort,
-                )
-                .await
-            }
-        }
+        let SessionBackend { thread_id, runtime } = backend;
+        Self::run_codex_turn(
+            session,
+            session_id,
+            input,
+            protocol_inputs,
+            runtime,
+            thread_id,
+            model,
+            effort,
+        )
+        .await
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1299,75 +988,6 @@ impl PhoenixRuntime {
         push_message(&mut state, "assistant", result.output);
         state.turn_in_progress = false;
         state.active_turn_id = None;
-        state.cancellation = None;
-        Ok(render_session(&session_id, &state))
-    }
-
-    async fn run_openai_turn(
-        session: Arc<Mutex<Session>>,
-        session_id: String,
-        upstream_session_id: String,
-        input: String,
-        backend: OpenAiBackend,
-        model: Option<String>,
-        effort: Option<String>,
-    ) -> Result<Value, ToolError> {
-        let model =
-            model.ok_or_else(|| unavailable("Phoenix OpenAI provider has no selected model"))?;
-        let turn_id = format!("openai-{}", uuid::Uuid::new_v4());
-        let (cancel, cancelled) = tokio::sync::oneshot::channel();
-        {
-            let mut state = session.lock().await;
-            state.active_turn_id = Some(turn_id);
-            state.cancellation = Some(cancel);
-            push_message(&mut state, "user", input.clone());
-        }
-        let history = session.lock().await.messages.clone();
-        let messages = if backend.uses_session_api() {
-            vec![ChatMessage::User(input.as_str())]
-        } else {
-            history
-                .iter()
-                .map(|message| {
-                    if message.role == "assistant" {
-                        ChatMessage::Assistant(message.text.as_str())
-                    } else {
-                        ChatMessage::User(message.text.as_str())
-                    }
-                })
-                .collect()
-        };
-        let result = tokio::select! {
-            result=tokio::time::timeout(TURN_TIMEOUT,backend.chat_with_usage(&upstream_session_id,&model,&messages,effort.as_deref()))=>result,
-            _=cancelled=>{clear_active_turn(&session).await;return Ok(render_session(&session_id,&*session.lock().await));}
-        };
-        let output = match result {
-            Ok(Ok(output)) => output,
-            Ok(Err(error)) => {
-                clear_active_turn(&session).await;
-                return Err(error);
-            }
-            Err(_) => {
-                drop(backend.cancel_session(&upstream_session_id).await);
-                clear_active_turn(&session).await;
-                return Err(unavailable(
-                    "Phoenix turn exceeded the five minute runtime limit",
-                ));
-            }
-        };
-        let mut state = session.lock().await;
-        state.turn_in_progress = false;
-        state.cancellation = None;
-        if let Some(tokens) = output.1.get("total_tokens").and_then(Value::as_u64) {
-            state.next_event_sequence += 1;
-            let sequence = state.next_event_sequence;
-            state.events.push(json!({"method":"thread/tokenUsage/updated","sequence":sequence,"received_at_ms":now_millis(),"params":{"tokenUsage":{"last":{"totalTokens":tokens}}}}));
-            if state.events.len() > MAX_EVENTS {
-                state.events.remove(0);
-            }
-        }
-        push_message(&mut state, "assistant", output.0);
-        state.active_turn_id = None;
         Ok(render_session(&session_id, &state))
     }
 
@@ -1381,25 +1001,10 @@ impl PhoenixRuntime {
                 .ok_or_else(|| invalid("session_id", "Phoenix session has no active turn"))?;
             (state.backend.clone(), turn_id)
         };
-        match backend {
-            SessionBackend::Codex { thread_id, runtime } => {
-                runtime.interrupt(&thread_id, &turn_id).await?;
-            }
-            SessionBackend::OpenAi {
-                session_id,
-                backend,
-            } => {
-                if backend.uses_session_api() {
-                    backend.cancel_session(&session_id).await?;
-                }
-                let mut state = session.lock().await;
-                if state.active_turn_id.as_deref() == Some(turn_id.as_str()) {
-                    if let Some(cancel) = state.cancellation.take() {
-                        let _ = cancel.send(());
-                    }
-                }
-            }
-        }
+        backend
+            .runtime
+            .interrupt(&backend.thread_id, &turn_id)
+            .await?;
         Ok(json!({"session_id":session_id,"status":"interrupting","turn_id":turn_id}))
     }
 
@@ -1422,16 +1027,8 @@ impl PhoenixRuntime {
                 .active_turn_id
                 .clone()
                 .ok_or_else(|| invalid("session_id", "Phoenix session has no active turn"))?;
-            match &state.backend {
-                SessionBackend::Codex { thread_id, runtime } => {
-                    (runtime.clone(), thread_id.clone(), turn_id)
-                }
-                SessionBackend::OpenAi { .. } => {
-                    return Err(unavailable(
-                        "OpenAI-compatible Phoenix providers do not support steering active turns",
-                    ));
-                }
-            }
+            let SessionBackend { thread_id, runtime } = state.backend.clone();
+            (runtime, thread_id, turn_id)
         };
         let protocol_inputs = turn_inputs(input, attachments)?;
         let response = runtime
@@ -1492,16 +1089,7 @@ impl PhoenixRuntime {
             if state.turn_in_progress {
                 return Err(unavailable("Phoenix session already has an active turn"));
             }
-            let (runtime, thread_id) = match &state.backend {
-                SessionBackend::Codex { thread_id, runtime } => {
-                    (runtime.clone(), thread_id.clone())
-                }
-                SessionBackend::OpenAi { .. } => {
-                    return Err(unavailable(
-                        "OpenAI-compatible Phoenix providers do not support Codex reviews",
-                    ));
-                }
-            };
+            let SessionBackend { thread_id, runtime } = state.backend.clone();
             state.turn_in_progress = true;
             (runtime, thread_id)
         };
@@ -1540,7 +1128,6 @@ impl PhoenixRuntime {
                 let mut state = session.lock().await;
                 state.turn_in_progress = false;
                 state.active_turn_id = None;
-                state.cancellation = None;
                 return Err(error);
             }
             Err(_) => {
@@ -1548,7 +1135,6 @@ impl PhoenixRuntime {
                 let mut state = session.lock().await;
                 state.turn_in_progress = false;
                 state.active_turn_id = None;
-                state.cancellation = None;
                 return Err(unavailable(
                     "Phoenix review exceeded the five minute runtime limit",
                 ));
@@ -1557,7 +1143,6 @@ impl PhoenixRuntime {
         let mut state = session.lock().await;
         state.turn_in_progress = false;
         state.active_turn_id = None;
-        state.cancellation = None;
         if !result.output.is_empty() {
             state.revision += 1;
             state.messages.push(Message {
@@ -1579,9 +1164,6 @@ impl PhoenixRuntime {
 
     async fn login_start(&self, owner: &str) -> Result<Value, ToolError> {
         self.require_available()?;
-        if self.config.provider != PhoenixProvider::CodexAppServer {
-            return Err(unavailable("Select Codex App Server before signing in"));
-        }
         let mut login = self.login.lock().await;
         if login.as_ref().is_some_and(|flow| flow.status == "pending") {
             return Err(unavailable("A device sign-in is already pending"));
@@ -1658,11 +1240,6 @@ impl PhoenixRuntime {
 
     async fn diagnostics(&self) -> Result<Value, ToolError> {
         self.require_available()?;
-        if self.config.provider == PhoenixProvider::OpenAiCompatible {
-            return Err(unavailable(
-                "OpenAI-compatible Phoenix providers do not expose Codex diagnostics",
-            ));
-        }
         let runtime = initialized_app_server(&self.config, &self.local_mcp_url).await?;
         let workspace_root = self
             .config
@@ -1715,29 +1292,18 @@ impl PhoenixRuntime {
         Ok(session)
     }
 
-    fn openai_backend(&self) -> Result<OpenAiBackend, ToolError> {
-        self.openai.clone().ok_or_else(|| {
-            unavailable(format!(
-                "Phoenix OpenAI-compatible provider requires {}",
-                crate::dispatch::phoenix_openai::BASE_URL_ENV
-            ))
-        })
-    }
-
     fn require_available(&self) -> Result<(), ToolError> {
         if self.available() {
             return Ok(());
         }
-        let requirement = match self.config.provider {
+        Err(unavailable(match self.config.provider {
             PhoenixProvider::CodexAppServer => {
-                "an enabled container-local Codex App Server runtime".to_owned()
+                "Phoenix requires an enabled container-local Codex App Server runtime"
             }
-            PhoenixProvider::OpenAiCompatible => format!(
-                "an enabled OpenAI-compatible provider configured with {}",
-                crate::dispatch::phoenix_openai::BASE_URL_ENV
-            ),
-        };
-        Err(unavailable(format!("Phoenix requires {requirement}")))
+            PhoenixProvider::OpenAiCompatible => {
+                "Labby no longer supports the openai_compatible Phoenix provider; use the agent host, or set provider = \"codex_app_server\" in [phoenix]"
+            }
+        }))
     }
 }
 
@@ -1747,83 +1313,15 @@ impl Default for PhoenixRuntime {
     }
 }
 
-fn render_openai_models(raw: &[Value], configured: Option<&str>) -> Value {
-    let models = raw
-        .iter()
-        .filter_map(|model| {
-            let id = model.get("id")?.as_str()?;
-            let effort = model
-                .pointer("/gateway/thinking_effort")
-                .and_then(Value::as_str)
-                .unwrap_or("default");
-            Some(json!({
-                "id": id,
-                "model": id,
-                "displayName": id,
-                "description": "OpenAI-compatible provider model",
-                "isDefault": configured.map_or(id == "chatgpt-browser", |value| value == id),
-                "inputModalities": ["text"],
-                "defaultReasoningEffort": effort,
-                "supportedReasoningEfforts": [{
-                    "reasoningEffort": effort,
-                    "description": "Provider-defined reasoning profile"
-                }]
-            }))
-        })
-        .collect::<Vec<_>>();
-    json!({"models":models})
-}
-
-fn openai_model_id(model: &Value) -> Option<&str> {
-    model.get("id").and_then(Value::as_str)
-}
-
-fn select_openai_model(
-    models: &[Value],
-    requested: Option<&str>,
-    configured: Option<&str>,
-    effort: Option<&str>,
-) -> Result<String, ToolError> {
-    let find_id = |candidate: &str| {
-        models
-            .iter()
-            .filter_map(openai_model_id)
-            .find(|id| *id == candidate)
-            .map(str::to_owned)
-    };
-    if let Some(requested) = requested {
-        return find_id(requested).ok_or_else(|| {
-            invalid(
-                "model",
-                "selected model is not advertised by the OpenAI-compatible provider",
-            )
-        });
-    }
-    if let Some(configured) = configured {
-        return find_id(configured).ok_or_else(|| {
-            invalid(
-                "model",
-                "configured Phoenix model is not advertised by the OpenAI-compatible provider",
-            )
-        });
-    }
-    if let Some(effort) = effort
-        && let Some(id) = models.iter().find_map(|model| {
-            (model
-                .pointer("/gateway/thinking_effort")
-                .and_then(Value::as_str)
-                == Some(effort))
-            .then(|| openai_model_id(model))
-            .flatten()
-        })
-    {
-        return Ok(id.to_owned());
-    }
-    models
-        .iter()
-        .find_map(openai_model_id)
-        .map(str::to_owned)
-        .ok_or_else(|| unavailable("OpenAI-compatible Phoenix provider advertised no models"))
+async fn list_models(runtime: &AppServerRuntime) -> Result<Value, ToolError> {
+    let response = runtime
+        .request("model/list", json!({"limit":100,"includeHidden":false}))
+        .await?;
+    let models = response
+        .get("data")
+        .and_then(Value::as_array)
+        .ok_or_else(protocol_error)?;
+    Ok(json!({"models": models}))
 }
 
 fn attachments_present(attachments: Option<&Value>) -> bool {
@@ -1853,7 +1351,6 @@ async fn clear_active_turn(session: &Arc<Mutex<Session>>) {
     let mut state = session.lock().await;
     state.turn_in_progress = false;
     state.active_turn_id = None;
-    state.cancellation = None;
 }
 
 fn render_session(session_id: &str, session: &Session) -> Value {
@@ -1862,7 +1359,7 @@ fn render_session(session_id: &str, session: &Session) -> Value {
         "status": "ready",
         "revision": session.revision,
         "active_turn_id": session.active_turn_id,
-        "can_revise": match &session.backend {SessionBackend::Codex{..}=>true,SessionBackend::OpenAi{backend,..}=>!backend.uses_session_api()},
+        "can_revise": true,
         "messages": session.messages.iter().map(|message| json!({
             "role": message.role,
             "text": message.text,
@@ -2436,10 +1933,6 @@ mod tests {
     use super::*;
     #[cfg(unix)]
     use std::fs;
-    use wiremock::{
-        Mock, MockServer, ResponseTemplate,
-        matchers::{method, path},
-    };
 
     #[cfg(feature = "skills")]
     #[tokio::test]
@@ -2472,185 +1965,6 @@ mod tests {
                 .kind(),
             "executor_unavailable"
         );
-    }
-
-    #[tokio::test]
-    async fn provider_preferences_are_caller_scoped_and_never_return_secrets() {
-        drop(rustls::crypto::ring::default_provider().install_default());
-        let runtime = PhoenixRuntime::default();
-        let configured = runtime.dispatch("owner-a", "phoenix.provider.configure", json!({
-            "provider":"openai_compatible", "base_url":"https://example.test/v1", "api_key":"test-secret"
-        })).await.unwrap();
-        assert!(!configured.to_string().contains("test-secret"));
-        let own = runtime
-            .dispatch("owner-a", "phoenix.status", json!({}))
-            .await
-            .unwrap();
-        let other = runtime
-            .dispatch("owner-b", "phoenix.status", json!({}))
-            .await
-            .unwrap();
-        assert_eq!(own["available"], true);
-        assert_eq!(other["available"], false);
-        assert_eq!(
-            own["provider_settings"]["persistence"],
-            "until_server_restart"
-        );
-        runtime
-            .dispatch("owner-a", "phoenix.provider.reset", json!({}))
-            .await
-            .unwrap();
-        assert_eq!(
-            runtime
-                .dispatch("owner-a", "phoenix.status", json!({}))
-                .await
-                .unwrap()["available"],
-            false
-        );
-    }
-
-    #[tokio::test]
-    async fn revise_standard_turn_replaces_history_and_rejects_stale_writes() {
-        drop(rustls::crypto::ring::default_provider().install_default());
-        let server = MockServer::start().await;
-        Mock::given(method("GET"))
-            .and(path("/v1/models"))
-            .respond_with(
-                ResponseTemplate::new(200).set_body_json(json!({"data":[{"id":"test-model"}]})),
-            )
-            .mount(&server)
-            .await;
-        Mock::given(method("POST"))
-            .and(path("/v1/chat/completions"))
-            .respond_with(
-                ResponseTemplate::new(200)
-                    .set_body_json(json!({"choices":[{"message":{"content":"answer"}}]})),
-            )
-            .mount(&server)
-            .await;
-        let runtime = PhoenixRuntime::default();
-        runtime
-            .dispatch(
-                "owner",
-                "phoenix.provider.configure",
-                json!({"provider":"openai_compatible","base_url":format!("{}/v1",server.uri())}),
-            )
-            .await
-            .unwrap();
-        let started = runtime
-            .dispatch("owner", "phoenix.session.start", json!({}))
-            .await
-            .unwrap();
-        let id = started["session_id"].as_str().unwrap();
-        runtime
-            .dispatch(
-                "owner",
-                "phoenix.session.configure",
-                json!({"session_id":id,"effort":"medium"}),
-            )
-            .await
-            .unwrap();
-        runtime
-            .dispatch(
-                "owner",
-                "phoenix.turn.send",
-                json!({"session_id":id,"input":"original"}),
-            )
-            .await
-            .unwrap();
-        let result = runtime
-            .dispatch(
-                "owner",
-                "phoenix.turn.revise",
-                json!({"session_id":id,"message_index":0,"expected_revision":3,"input":"edited"}),
-            )
-            .await
-            .unwrap();
-        assert_eq!(result["messages"][0]["text"], "edited");
-        assert_eq!(result["messages"].as_array().unwrap().len(), 2);
-        assert!(runtime.dispatch("other","phoenix.turn.revise",json!({"session_id":id,"message_index":0,"expected_revision":3,"input":"attack"})).await.is_err());
-        assert!(
-            runtime
-                .dispatch(
-                    "owner",
-                    "phoenix.turn.revise",
-                    json!({"session_id":id,"message_index":0,"expected_revision":9,"input":"stale"})
-                )
-                .await
-                .is_err()
-        );
-        let requests = server.received_requests().await.unwrap();
-        let last: Value = serde_json::from_slice(&requests.last().unwrap().body).unwrap();
-        assert_eq!(last["messages"][0]["content"], "edited");
-        assert_eq!(last["reasoning_effort"], "medium");
-    }
-
-    #[tokio::test]
-    async fn standard_interrupt_cancels_inflight_request() {
-        drop(rustls::crypto::ring::default_provider().install_default());
-        let server = MockServer::start().await;
-        Mock::given(method("GET"))
-            .and(path("/v1/models"))
-            .respond_with(
-                ResponseTemplate::new(200).set_body_json(json!({"data":[{"id":"test-model"}]})),
-            )
-            .mount(&server)
-            .await;
-        Mock::given(method("POST"))
-            .and(path("/v1/chat/completions"))
-            .respond_with(
-                ResponseTemplate::new(200)
-                    .set_delay(Duration::from_secs(10))
-                    .set_body_json(json!({"choices":[{"message":{"content":"late"}}]})),
-            )
-            .mount(&server)
-            .await;
-        let runtime = PhoenixRuntime::default();
-        runtime
-            .dispatch(
-                "owner",
-                "phoenix.provider.configure",
-                json!({"provider":"openai_compatible","base_url":format!("{}/v1",server.uri())}),
-            )
-            .await
-            .unwrap();
-        let started = runtime
-            .dispatch("owner", "phoenix.session.start", json!({}))
-            .await
-            .unwrap();
-        let id = started["session_id"].as_str().unwrap().to_owned();
-        let task = tokio::spawn({
-            let runtime = runtime.clone();
-            let id = id.clone();
-            async move {
-                runtime
-                    .dispatch(
-                        "owner",
-                        "phoenix.turn.send",
-                        json!({"session_id":id,"input":"hello"}),
-                    )
-                    .await
-            }
-        });
-        tokio::time::timeout(Duration::from_secs(2), async {
-            loop {
-                if runtime.read("owner", &id).await.unwrap()["active_turn_id"].is_string() {
-                    break;
-                }
-                tokio::task::yield_now().await;
-            }
-        })
-        .await
-        .unwrap();
-        runtime.interrupt("owner", &id).await.unwrap();
-        tokio::time::timeout(Duration::from_secs(2), task)
-            .await
-            .unwrap()
-            .unwrap()
-            .unwrap();
-        let session = runtime.read("owner", &id).await.unwrap();
-        assert_eq!(session["turn_status"], "ready");
-        assert_eq!(session["messages"].as_array().unwrap().len(), 1);
     }
 
     #[cfg(unix)]
@@ -2797,142 +2111,23 @@ while read request; do :; done
     }
 
     #[tokio::test]
-    async fn openai_compatible_provider_drives_assistant_session_lifecycle() {
-        drop(rustls::crypto::ring::default_provider().install_default());
-        let server = MockServer::start().await;
-        Mock::given(method("GET"))
-            .and(path("/v1/models"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-                "object": "list",
-                "data": [{
-                    "id": "chatgpt-browser-medium",
-                    "object": "model",
-                    "gateway": {"thinking_effort": "medium"}
-                }]
-            })))
-            .mount(&server)
-            .await;
-        Mock::given(method("POST"))
-            .respond_with(|request: &wiremock::Request| match request.url.path() {
-                "/v1/sessions" => {
-                    ResponseTemplate::new(200).set_body_json(json!({"status":"ready"}))
-                }
-                "/v1/chat/completions" => ResponseTemplate::new(200).set_body_json(json!({
-                    "choices": [{
-                        "index": 0,
-                        "message": {"role": "assistant", "content": "EXGPT_ADAPTER_OK"},
-                        "finish_reason": "stop"
-                    }]
-                })),
-                path if path.starts_with("/v1/sessions/") && path.ends_with("/close") => {
-                    ResponseTemplate::new(200).set_body_json(json!({"status":"closed"}))
-                }
-                _ => ResponseTemplate::new(404),
-            })
-            .mount(&server)
-            .await;
-
-        let backend = OpenAiBackend::from_url(&format!("{}/v1", server.uri()), None).unwrap();
-        let runtime = PhoenixRuntime::new_with_backends(
-            PhoenixPreferences {
-                enabled: true,
-                provider: PhoenixProvider::OpenAiCompatible,
-                model: Some("chatgpt-browser-medium".into()),
-                ..PhoenixPreferences::default()
-            },
-            LOCAL_MCP_URL,
-            Some(backend),
-        );
-
+    async fn retired_openai_compatible_provider_is_unavailable_with_a_reason() {
+        let runtime = PhoenixRuntime::new(PhoenixPreferences {
+            enabled: true,
+            provider: PhoenixProvider::OpenAiCompatible,
+            ..PhoenixPreferences::default()
+        });
         let status = runtime
             .dispatch("principal-a", "phoenix.status", json!({}))
             .await
             .unwrap();
-        assert_eq!(status["available"], true);
-        assert_eq!(status["runtime"], "remote_http");
-        assert_eq!(status["service"], "openai-compatible");
-
-        let models = runtime
-            .dispatch("principal-a", "phoenix.models.list", json!({}))
-            .await
-            .unwrap();
-        assert_eq!(models["models"][0]["id"], "chatgpt-browser-medium");
-        assert_eq!(models["models"][0]["defaultReasoningEffort"], "medium");
-
-        let started = runtime
+        assert_eq!(status["available"], false);
+        let error = runtime
             .dispatch("principal-a", "phoenix.session.start", json!({}))
             .await
-            .unwrap();
-        let session_id = started["session_id"].as_str().unwrap();
-        let completed = runtime
-            .dispatch(
-                "principal-a",
-                "phoenix.turn.send",
-                json!({"session_id": session_id, "input": "ping exgpt"}),
-            )
-            .await
-            .unwrap();
-        assert_eq!(completed["messages"][0]["role"], "user");
-        assert_eq!(completed["messages"][1]["text"], "EXGPT_ADAPTER_OK");
-
-        let closed = runtime
-            .dispatch(
-                "principal-a",
-                "phoenix.session.close",
-                json!({"session_id": session_id}),
-            )
-            .await
-            .unwrap();
-        assert_eq!(closed["status"], "closed");
-    }
-
-    #[tokio::test]
-    #[ignore = "requires a live OpenAI-compatible Phoenix provider"]
-    async fn openai_compatible_provider_live_round_trip() {
-        drop(rustls::crypto::ring::default_provider().install_default());
-        let backend = OpenAiBackend::from_env()
-            .expect("set LABBY_PHOENIX_OPENAI_BASE_URL for the live Phoenix provider test");
-        let runtime = PhoenixRuntime::new_with_backends(
-            PhoenixPreferences {
-                enabled: true,
-                provider: PhoenixProvider::OpenAiCompatible,
-                model: Some("chatgpt-browser-medium".into()),
-                ..PhoenixPreferences::default()
-            },
-            LOCAL_MCP_URL,
-            Some(backend),
-        );
-
-        let started = runtime
-            .dispatch("principal-live", "phoenix.session.start", json!({}))
-            .await
-            .unwrap();
-        let session_id = started["session_id"].as_str().unwrap().to_owned();
-        let completed = runtime
-            .dispatch(
-                "principal-live",
-                "phoenix.turn.send",
-                json!({
-                    "session_id": session_id,
-                    "input": "Reply exactly LABBY_PHOENIX_EXGPT_OK"
-                }),
-            )
-            .await
-            .unwrap();
-        assert_eq!(
-            completed["messages"][1]["text"].as_str().map(str::trim),
-            Some("LABBY_PHOENIX_EXGPT_OK")
-        );
-
-        let closed = runtime
-            .dispatch(
-                "principal-live",
-                "phoenix.session.close",
-                json!({"session_id": session_id}),
-            )
-            .await
-            .unwrap();
-        assert_eq!(closed["status"], "closed");
+            .unwrap_err();
+        assert_eq!(error.kind(), "executor_unavailable");
+        assert!(error.to_string().contains("no longer supports"));
     }
 
     #[test]

@@ -620,7 +620,8 @@ pub enum PhoenixProvider {
     /// Launch a container-local Codex App Server.
     #[default]
     CodexAppServer,
-    /// Use an operator-configured OpenAI-compatible HTTP endpoint.
+    /// Retired OpenAI-compatible endpoint. Still parsed so an existing
+    /// `config.toml` loads; Phoenix then reports why it is unavailable.
     #[serde(rename = "openai_compatible")]
     OpenAiCompatible,
 }
@@ -628,7 +629,7 @@ pub enum PhoenixProvider {
 /// Operator-owned launch boundary for Phoenix.
 ///
 /// Every local path is resolved inside the Labby runtime environment. The browser
-/// never supplies an executable, Codex home, workspace path, or provider endpoint.
+/// never supplies an executable, Codex home, or workspace path.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PhoenixPreferences {
@@ -3674,6 +3675,7 @@ oauth = { mode = "authorization_code_pkce", registration = { strategy = "dynamic
         }
         configured.validate().unwrap();
 
+        // Retired, but a config file that names it must still load.
         let openai_compatible: LabConfig = toml::from_str(
             "[phoenix]\nenabled = true\nprovider = \"openai_compatible\"\nmodel = \"chatgpt-browser-medium\"\n",
         )

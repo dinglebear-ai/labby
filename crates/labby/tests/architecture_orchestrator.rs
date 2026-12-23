@@ -71,9 +71,6 @@ const SHARED_NON_SERVICES: &[&str] = &[
     // Skill Library import path so both reach one verdict per source. It
     // declares no actions and dispatches nothing.
     "artifact_sources",
-    // `phoenix_openai` is the Phoenix assistant's OpenAI-compatible provider
-    // client. It declares no actions and dispatches nothing itself.
-    "phoenix_openai",
     // Events owns notice webhook subscriptions and delivery, with no action handlers.
     "agent_events",
     // Durable session identity and messages share the notice store.

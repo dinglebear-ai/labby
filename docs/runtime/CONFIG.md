@@ -267,11 +267,9 @@ at a mounted developer home or a remote App Server. The annotated example in
 [../../.config/config.example.toml](../../.config/config.example.toml) uses the
 Codex binary and home already provisioned by the supported Incus image.
 
-The alternative `provider = "openai_compatible"` uses the operator-configured
-`LABBY_PHOENIX_OPENAI_BASE_URL` and optional secret
-`LABBY_PHOENIX_OPENAI_API_KEY`. It does not require Codex launch paths.
-`model` is an optional bounded identifier shared by the provider selection.
-The App Server process and sandbox behavior above applies to the Codex provider.
+`provider = "openai_compatible"` is retired. A config file that still sets it
+loads, and Phoenix reports that the provider is no longer supported when the
+agent host is not available either.
 
 ## Depot Discovery Configuration
 

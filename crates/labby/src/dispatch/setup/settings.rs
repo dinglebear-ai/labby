@@ -415,12 +415,6 @@ pub fn schema_response() -> SettingsSchemaResponse {
                 advanced: false,
             },
             SettingsSectionSpec {
-                id: "agents",
-                label: "Agent provider",
-                description: "Connect the OpenAI-compatible provider Phoenix can use instead of the agent host.",
-                advanced: false,
-            },
-            SettingsSectionSpec {
                 id: "surfaces",
                 label: "Surfaces",
                 description: "How browsers and MCP clients reach this gateway, including public URLs and allowed origins.",
@@ -480,24 +474,6 @@ const ADMIN_EMAILS_KEY: &str = "LABBY_AUTH_ADMIN_EMAIL";
 pub fn settings_fields() -> Vec<SettingsFieldSpec> {
     let mut fields = vec![
         admin_emails_field(),
-        editable(
-            "agents",
-            "LABBY_PHOENIX_OPENAI_BASE_URL",
-            "Agent provider URL",
-            "Base URL of the OpenAI-compatible API that Phoenix calls from the gateway server. The address must be reachable from that server, not only from this browser. Restart Labby to apply a change.",
-            SettingsBackend::Env,
-            SettingsControl::Url,
-            SettingsApplyMode::Restart,
-            None,
-            Some("https://provider.example.com/v1"),
-        ),
-        secret_env_editable(
-            "agents",
-            "LABBY_PHOENIX_OPENAI_API_KEY",
-            "Agent provider API key",
-            "Credential sent by the Labby server to the Agent provider. Leave blank only if the provider explicitly supports unauthenticated access. The saved value is never shown again. Restart Labby to apply a change.",
-            None,
-        ),
         editable(
             "core",
             "LABBY_MCP_HTTP_HOST",
@@ -2056,8 +2032,6 @@ fn is_editable_core_env(key: &str) -> bool {
             | "LABBY_LOG_FORMAT"
             | "LABBY_PUBLIC_URL"
             | "LABBY_MCP_GATEWAY_URL"
-            | "LABBY_PHOENIX_OPENAI_BASE_URL"
-            | "LABBY_PHOENIX_OPENAI_API_KEY"
     )
 }
 
@@ -2567,13 +2541,7 @@ mod tests {
     #[test]
     fn env_schema_marks_supported_settings_editable() {
         let specs = env_schema().unwrap();
-        for key in [
-            "LABBY_LOG",
-            "LABBY_PUBLIC_URL",
-            "LABBY_MCP_GATEWAY_URL",
-            "LABBY_PHOENIX_OPENAI_BASE_URL",
-            "LABBY_PHOENIX_OPENAI_API_KEY",
-        ] {
+        for key in ["LABBY_LOG", "LABBY_PUBLIC_URL", "LABBY_MCP_GATEWAY_URL"] {
             assert!(
                 specs.iter().find(|spec| spec.key == key).unwrap().editable,
                 "{key} should be editable"

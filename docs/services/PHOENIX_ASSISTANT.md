@@ -27,10 +27,7 @@ fails.
 
 The rest of this document describes the Codex App Server provider, where App
 Server is the event authority.
-The alternative OpenAI-compatible provider currently accepts text-only messages
-and does not support active-turn steering, Codex reviews, or Codex diagnostics;
-the status response reports provider-specific capabilities. The UI must preserve
-the selected provider's event chronology instead of grouping tool activity into
+The UI must preserve the provider's event chronology instead of grouping tool activity into
 a synthetic block before or after the response.
 
 Official protocol reference: https://developers.openai.com/codex/app-server.md
@@ -100,15 +97,10 @@ The focused suite covers:
 
 Browser regression coverage should additionally exercise paste, steering while streaming, expansion/collapse, keyboard focus, and screenshot comparison against the approved Phoenix mock.
 
-## Provider and account controls
+## Account controls
 
-The authenticated Phoenix HTTP surface supports caller-scoped provider overrides
-through `phoenix.provider.configure` and `phoenix.provider.reset`. Standard
-OpenAI-compatible providers use their models and chat-completions endpoints;
-they do not need Labby's legacy session-gateway routes. Overrides and API keys
-are held server-side until restart, never returned in status, and apply to new
-sessions. Existing sessions retain their backend. Codex executable/home/workspace
-paths remain operator configuration, never browser parameters.
+Codex executable/home/workspace paths are operator configuration, never browser
+parameters.
 
 `phoenix.account.login.start`, `.read`, and `.cancel` implement Codex device-code
 sign-in. The UI must explicitly identify this as the **shared instance Codex
@@ -119,15 +111,11 @@ minutes. Verification URLs are restricted to HTTPS on `auth.openai.com`.
 ## Revision and settings controls
 
 `phoenix.session.configure` changes subsequent-turn model/effort. Query
-`phoenix.models.list` with `session_id` to use that conversation's provider even
-after the caller changes their default. Legacy session gateways expose reasoning
-profiles through model IDs; incompatible effort changes are rejected. Standard
-providers receive `reasoning_effort` when selected.
+`phoenix.models.list` with `session_id` to ask that conversation's own App Server.
 
 `phoenix.turn.revise` requires the user-message index and `expected_revision` from
 `phoenix.session.read`. It replaces that message and subsequent history. Codex
-uses `thread/read` and `thread/rollback`; standard providers rebuild the retained
-message history. Legacy gateways do not expose revision support. Attachment-bearing
+uses `thread/read` and `thread/rollback`. Attachment-bearing
 and steering messages cannot independently be revised. The UI must bind revision
 state to the session ID and honor both session/message `can_revise` values.
 

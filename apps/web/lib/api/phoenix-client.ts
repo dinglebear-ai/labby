@@ -5,7 +5,7 @@ export interface PhoenixStatus {
   enabled: boolean
   available: boolean
   runtime: 'container_local' | 'remote_http'
-  service: 'codex-app-server' | 'openai-compatible' | 'agent-host'
+  service: 'codex-app-server' | 'agent-host'
   sandbox: 'read-only' | 'remote' | 'host'
   protocol?: {
     schema: string

@@ -394,26 +394,12 @@ an exhausted watch limit use file metadata checks on admission.
 For values with a `[code_mode]` configuration setting, the environment
 overrides the configured value.
 
-### Phoenix OpenAI-compatible provider
+### Retired provider variables
 
-Phoenix can answer through one OpenAI-compatible provider configured in Labby's
-private environment file:
-
-```env
-LABBY_PHOENIX_OPENAI_BASE_URL=http://127.0.0.1:43871/v1
-# LABBY_PHOENIX_OPENAI_API_KEY=<labby_phoenix_openai_api_key>
-```
-
-- `LABBY_PHOENIX_OPENAI_BASE_URL` must be an absolute `http(s)` URL reachable
-  from the Labby process, with no embedded credentials, query, or fragment.
-- `LABBY_PHOENIX_OPENAI_API_KEY` is optional and secret; it is sent as bearer
-  authentication and never logged.
-
-These variables are listed under the `phoenix` service in the generated
-reference and in the settings environment schema.
-
-`LABBY_AGENT_PROVIDER_PROTOCOL` belonged to the retired built-in Agents. A value
-left in an existing environment file is ignored.
+`LABBY_PHOENIX_OPENAI_BASE_URL`, `LABBY_PHOENIX_OPENAI_API_KEY` and
+`LABBY_AGENT_PROVIDER_PROTOCOL` belonged to the retired OpenAI-compatible
+Phoenix provider and the retired built-in Agents. Values left in an existing
+environment file are ignored.
 
 Supported environment variables are generated from current product metadata.
 Gateway upstream secrets are referenced indirectly by environment-variable name;
