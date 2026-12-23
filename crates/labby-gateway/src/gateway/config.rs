@@ -261,7 +261,9 @@ pub(crate) fn update_upstream(
     if let Some(enabled) = patch.enabled {
         cfg.upstream[index].enabled = enabled;
     }
+    let mut moved = false;
     if let Some(url) = patch.url {
+        moved = cfg.upstream[index].url != url;
         cfg.upstream[index].url = url;
     }
     if let Some(command) = patch.command {
@@ -278,9 +280,11 @@ pub(crate) fn update_upstream(
     }
     if let Some(agent_host_url) = patch.agent_host_url {
         cfg.upstream[index].agent_host_url = agent_host_url;
-    } else if cfg.upstream[index].configured_agent_host().is_err() {
-        // The link now points somewhere else, so the old Labby's address must
-        // neither receive the new link's token nor block the edit.
+    } else if cfg.upstream[index].configured_agent_host().is_err()
+        || (moved && !cfg.upstream[index].agent_host_is_beside_mcp())
+    {
+        // The link now points somewhere else, or may, so the old Labby's
+        // address must neither receive the new link's token nor block the edit.
         cfg.upstream[index].agent_host_url = None;
     }
     if let Some(proxy_resources) = patch.proxy_resources {

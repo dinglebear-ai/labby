@@ -36,9 +36,11 @@ fn invalid(message: String) -> ToolError {
 /// The peer's agent host address for an upstream's MCP address, `ws` or
 /// `wss` by the upstream's scheme. A path ending in `/mcp` keeps what comes
 /// before it, a reverse-proxy prefix (`/labby-a/mcp` → `/labby-a/v1/agent-host`).
-/// Any other path is a protected route (`/mcp/team-skills`), and the peer's
-/// agent host is at its origin root. A protected route behind a proxy prefix
-/// does not say where the prefix ends; that link sets `agent_host_url`.
+/// A path under `/mcp/`, or of one segment, is a protected route
+/// (`/mcp/team-skills`), and the peer's agent host is at its origin root. Any
+/// other path does not say where a proxy prefix ends, and is refused: the
+/// origin root can be another Labby, which must not get this link's token.
+/// Such a link sets `agent_host_url`.
 pub fn agent_host_url(mcp_url: &str) -> Result<url::Url, ToolError> {
     let mut url = url::Url::parse(mcp_url).map_err(|error| {
         invalid(format!(
@@ -57,7 +59,15 @@ pub fn agent_host_url(mcp_url: &str) -> Result<url::Url, ToolError> {
     url.set_scheme(scheme)
         .map_err(|()| invalid("the linked Labby's address cannot carry a WebSocket".to_string()))?;
     let path = url.path().trim_end_matches('/');
-    let prefix = path.strip_suffix("/mcp").unwrap_or_default();
+    let prefix = if let Some(prefix) = path.strip_suffix("/mcp") {
+        prefix
+    } else if path.starts_with("/mcp/") || path.matches('/').count() <= 1 {
+        ""
+    } else {
+        return Err(invalid(format!(
+            "the path `{path}` does not say where the linked Labby's agent host is: set this upstream's agent_host_url to its address, PREFIX/v1/agent-host"
+        )));
+    };
     url.set_path(&format!("{prefix}/v1/agent-host"));
     url.set_query(None);
     url.set_fragment(None);
@@ -204,6 +214,20 @@ mod tests {
                 .as_str(),
             "wss://labby.example/v1/agent-host"
         );
+        assert_eq!(
+            agent_host_url("https://labby.example/svc")
+                .unwrap()
+                .as_str(),
+            "wss://labby.example/v1/agent-host"
+        );
+        // The proxy's own root may be another Labby.
+        for unclear in [
+            "https://proxy.example/labby-b/mcp/team-skills",
+            "https://proxy.example/labby-b/svc",
+        ] {
+            let error = agent_host_url(unclear).unwrap_err();
+            assert!(error.to_string().contains("agent_host_url"), "{error}");
+        }
         assert!(agent_host_url("file:///tmp/labby.sock").is_err());
         assert!(agent_host_url("not a url").is_err());
     }
@@ -260,7 +284,6 @@ mod tests {
             .uri()
             .to_string()
         };
-        assert_eq!(address(&config), "wss://proxy.example/v1/agent-host");
         for configured in [
             "wss://proxy.example/labby-b/v1/agent-host",
             "WSS://Proxy.example:443/labby-b/v1/agent-host",

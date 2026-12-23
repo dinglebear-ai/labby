@@ -574,6 +574,35 @@ fn update_upstream_sets_checks_and_clears_the_agent_host_url() {
     );
 }
 
+/// An address at a proxy's root also fits the links to the Labbys behind it.
+#[test]
+fn moving_a_link_below_the_old_prefix_drops_the_agent_host_url() {
+    for (url, address, moved) in [
+        (
+            "http://127.0.0.1:9001/mcp/team",
+            "ws://127.0.0.1:9001/v1/agent-host",
+            "http://127.0.0.1:9001/labby-c/mcp",
+        ),
+        (
+            "http://127.0.0.1:9001/a/mcp/team",
+            "ws://127.0.0.1:9001/a/v1/agent-host",
+            "http://127.0.0.1:9001/a/labby-c/mcp",
+        ),
+    ] {
+        let mut cfg = sample_config();
+        let mut patch = |patch: serde_json::Value| {
+            update_upstream(&mut cfg, "a", serde_json::from_value(patch).unwrap()).unwrap();
+            cfg.upstream[0].agent_host_url.clone()
+        };
+        let set = patch(serde_json::json!({"url": url, "agent_host_url": address}));
+        assert_eq!(set.as_deref(), Some(address));
+        // The same address again is no move.
+        let same = patch(serde_json::json!({"url": url}));
+        assert_eq!(same.as_deref(), Some(address));
+        assert_eq!(patch(serde_json::json!({"url": moved})), None);
+    }
+}
+
 #[test]
 fn update_upstream_rename_rejects_startup_mounted_subset_routes() {
     let mut cfg = sample_config();

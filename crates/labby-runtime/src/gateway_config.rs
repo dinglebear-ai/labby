@@ -1500,6 +1500,26 @@ impl UpstreamConfig {
             })
     }
 
+    /// Whether `url` names the MCP endpoint, or a protected route under it, of
+    /// the Labby whose agent host is configured. Being valid is less: an
+    /// address at a proxy's root is on the way to every Labby behind it.
+    #[must_use]
+    pub fn agent_host_is_beside_mcp(&self) -> bool {
+        let Ok(Some(address)) = self.configured_agent_host() else {
+            return false;
+        };
+        let url = self
+            .url
+            .as_deref()
+            .and_then(|url| url::Url::parse(url).ok());
+        address
+            .path()
+            .strip_suffix("/v1/agent-host")
+            .zip(url.as_ref())
+            .and_then(|(prefix, url)| url.path().strip_prefix(prefix))
+            .is_some_and(|rest| rest == "/mcp" || rest.starts_with("/mcp/"))
+    }
+
     fn validate_transport(&self) -> Result<(), ConfigError> {
         let invalid = |reason: &str| ConfigError::InvalidTransport {
             name: self.name.clone(),
