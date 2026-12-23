@@ -548,11 +548,12 @@ impl UpstreamPool {
             }));
         }
         let event = UpstreamRequestLog::prompt(upstream_name, &prompt_name, false);
-        let Some(peer) = self
-            .acquire_peer(upstream_name, UpstreamCapability::Prompts, "prompt.get")
-            .await
-        else {
-            return self.held_pool_error(upstream_name).map(Err);
+        let peer = match self
+            .acquire_request_peer(upstream_name, UpstreamCapability::Prompts, "prompt.get")
+            .await?
+        {
+            Ok(peer) => peer,
+            Err(error) => return Some(Err(error)),
         };
 
         log_upstream_request_start(event);

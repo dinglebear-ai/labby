@@ -52,6 +52,7 @@ pub(super) fn lazy_upstream_entry(config: &UpstreamConfig, name: Arc<str>) -> Up
         proxy_skills: config.proxy_skills,
         proxy_apps: config.proxy_apps,
         supports_skills: None,
+        extensions: None,
         proxy_resources: config.proxy_resources,
         prompt_count: 0,
         resource_count: 0,
@@ -90,6 +91,7 @@ pub(super) fn healthy_in_process_entry(
         // MCP Apps are first-party and trusted like Labby's `ui://lab/` apps.
         proxy_apps: true,
         supports_skills: None,
+        extensions: None,
         proxy_resources: true,
         prompt_count: 0,
         resource_count: 0,
@@ -125,6 +127,7 @@ pub(super) fn failed_in_process_entry(name: Arc<str>, error_message: String) -> 
         // MCP Apps are first-party and trusted like Labby's `ui://lab/` apps.
         proxy_apps: true,
         supports_skills: None,
+        extensions: None,
         proxy_resources: true,
         prompt_count: 0,
         resource_count: 0,

@@ -449,15 +449,16 @@ impl UpstreamPool {
             return None;
         }
 
-        let Some(peer) = self
-            .acquire_peer(
+        let peer = match self
+            .acquire_request_peer(
                 upstream_name,
                 UpstreamCapability::Resources,
                 "resource.read",
             )
-            .await
-        else {
-            return self.held_pool_error(upstream_name).map(Err);
+            .await?
+        {
+            Ok(peer) => peer,
+            Err(error) => return Some(Err(error)),
         };
 
         let redacted_uri = redact_resource_uri_for_logging(normalize_uri);

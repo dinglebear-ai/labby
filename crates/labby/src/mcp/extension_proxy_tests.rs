@@ -394,6 +394,38 @@ async fn extension_requests_reach_the_declaring_upstream_with_client_capabilitie
     }
 }
 
+/// A failed restart leaves no connection, whose handshake would say which
+/// upstream owns the method. The next request still finds it and reconnects,
+/// for the same callers as before.
+#[tokio::test]
+async fn an_extension_request_after_a_failed_restart_reconnects() {
+    for pooled in [false, true] {
+        let fixture = fixture(pooled).await;
+        let mut unreachable = fixture.manager.upstream_config(B).await.unwrap();
+        unreachable.url = Some("http://127.0.0.1:1/mcp".into());
+        fixture
+            .manager
+            .current_pool()
+            .await
+            .unwrap()
+            .restart_upstream(&unreachable, None, None, || async {})
+            .await
+            .expect("runs")
+            .reconnect
+            .expect_err("the replacement cannot connect");
+
+        let outside = call(fixture.server(only(A), 3), "bar/echo", json!({}), None).await;
+        assert_eq!(outside.unwrap_err().code, ErrorCode::METHOD_NOT_FOUND);
+        let root = || fixture.server(McpRouteScope::Root, 3);
+        let reader = call_as(root(), "bar/echo", json!({}), None, Some(&["lab:read"])).await;
+        assert_eq!(reader.unwrap_err().code, ErrorCode::INVALID_REQUEST);
+        let echoed = call(root(), "bar/echo", json!({}), None)
+            .await
+            .unwrap_or_else(|error| panic!("pooled={pooled}: {error:?}"));
+        assert_eq!(echoed["upstream"], B, "pooled={pooled}");
+    }
+}
+
 /// A read-only caller cannot reach an upstream extension method: Labby has
 /// no trustworthy read-only declaration for one, so it needs execute scope.
 #[tokio::test]

@@ -317,6 +317,56 @@ impl UpstreamPool {
         peer
     }
 
+    /// The shared peer for a request on UPSTREAM_NAME that its caller has already
+    /// checked against the exposure policy, reconnecting first when there is no
+    /// open connection. A failed restart keeps the catalog that routed the
+    /// request and no connection. An upstream that signs in with OAuth is left
+    /// alone: its connections belong to one subject each. `None` when it is not
+    /// connected and nothing says why.
+    pub(super) async fn acquire_request_peer(
+        &self,
+        upstream_name: &str,
+        capability: UpstreamCapability,
+        requested_operation: &'static str,
+    ) -> Option<Result<rmcp::service::Peer<rmcp::RoleClient>, super::CapabilityCallError>> {
+        let config = self
+            .configured_upstreams
+            .get(upstream_name)
+            .map(|config| config.clone())
+            .filter(|config| config.oauth.is_none());
+        if let Some(config) = config
+            && let Err(error) = self
+                .ensure_connection_for_upstream(&config, None, None)
+                .await
+        {
+            let message = labby_runtime::agent_error::sanitize_error_text(&error.to_string(), 512);
+            tracing::warn!(
+                surface = "dispatch",
+                service = "upstream.pool",
+                action = "upstream.acquire",
+                operation = "connection.acquire",
+                requested_operation,
+                upstream = %upstream_name,
+                kind = "upstream_connect_error",
+                error = %message,
+                "upstream could not be reconnected for a request"
+            );
+            // The reason can name an address that the caller may not know.
+            return Some(Err(self
+                .rate_limited_connect_error(&config, "", &message)
+                .unwrap_or_else(|| super::CapabilityCallError::Transport {
+                    message: format!("failed to connect upstream `{upstream_name}`"),
+                })));
+        }
+        match self
+            .acquire_peer(upstream_name, capability, requested_operation)
+            .await
+        {
+            Some(peer) => Some(Ok(peer)),
+            None => self.held_pool_error(upstream_name).map(Err),
+        }
+    }
+
     /// Return a cached per-`(upstream, subject)` peer, or open a new
     /// connection and cache it (P-C1).
     ///

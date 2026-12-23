@@ -103,11 +103,12 @@ impl UpstreamPool {
                 ),
             }));
         }
-        let Some(peer) = self
-            .acquire_peer(upstream_name, capability, "completion.complete")
-            .await
-        else {
-            return self.held_pool_error(upstream_name).map(Err);
+        let peer = match self
+            .acquire_request_peer(upstream_name, capability, "completion.complete")
+            .await?
+        {
+            Ok(peer) => peer,
+            Err(error) => return Some(Err(error)),
         };
         let event = UpstreamRequestLog::completion(upstream_name, &reference, false);
         log_upstream_request_start(event);

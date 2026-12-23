@@ -262,15 +262,16 @@ impl UpstreamPool {
         let started = Instant::now();
         let method = request.method.clone();
         let event = UpstreamRequestLog::extension(upstream_name, &method, false);
-        let Some(peer) = self
-            .acquire_peer(
+        let peer = match self
+            .acquire_request_peer(
                 upstream_name,
                 UpstreamCapability::Tools,
                 "extension.request",
             )
-            .await
-        else {
-            return self.held_pool_error(upstream_name).map(Err);
+            .await?
+        {
+            Ok(peer) => peer,
+            Err(error) => return Some(Err(error)),
         };
         log_upstream_request_start(event);
         let mut meta: RequestMetaObject = std::mem::take(request.get_meta_mut());

@@ -1028,6 +1028,7 @@ mod tests {
             proxy_skills: false,
             proxy_apps: false,
             supports_skills: None,
+            extensions: None,
             proxy_resources: false,
             prompt_count: 0,
             resource_count: 0,

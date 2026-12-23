@@ -375,6 +375,9 @@ pub struct UpstreamEntry {
     /// Whether the most recent MCP initialize handshake advertised the Skills extension.
     /// `None` means the upstream has not completed a handshake in this pool yet.
     pub supports_skills: Option<bool>,
+    /// What the most recent handshake declared for extension routing. Like the
+    /// tools, it outlives a failed restart.
+    pub extensions: Option<super::pool::extensions::UpstreamExtensionDeclaration>,
     /// Whether this upstream's resources are allowed to be proxied downstream.
     ///
     /// MCP App tools depend on their `ui://` resources being readable through the
