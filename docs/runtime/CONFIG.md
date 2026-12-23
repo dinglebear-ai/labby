@@ -123,7 +123,7 @@ resolved credentials changed.
 | `upstream_request_timeout_ms`, `upstream_relay_timeout_ms` | `[public_urls]`, `[proxy]`, `[workspace]`, `[phoenix]` |
 | `[code_mode]`, `[mcp_apps]` | `[log]` other than `filter`, `[local_logs]` |
 | `[gateway]`, including `upstream_max_response_bytes`, `upstream_stderr_level` and `upstream_discovery_concurrency` | `[services]` other than `built_in_upstream_apis_enabled` |
-| `[[virtual_servers]]`, loadouts and protected routes not bound to a gateway subset | `[[openapi.specs]]`, `[depot]`, `[artifacts]`, `[tailcat]`, `gateway_import_mode` |
+| `[[virtual_servers]]`, loadouts and protected routes not bound to a gateway subset | `[[openapi.specs]]`, `[depot]`, `[artifacts]`, `gateway_import_mode` |
 | `[log].filter`, unless `LABBY_LOG` or `--log` set the filter | Gateway-subset protected routes and the loadouts they mount |
 | `[services].built_in_upstream_apis_enabled` | Credentials overridden by the external process environment |
 

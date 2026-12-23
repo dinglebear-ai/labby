@@ -3198,7 +3198,6 @@ dependencies = [
  "labby-openapi",
  "labby-primitives",
  "labby-runtime",
- "labby-tailcat",
  "labby-web",
  "labby-winjob",
  "landlock",
@@ -3519,22 +3518,6 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "unicode-normalization",
- "url",
-]
-
-[[package]]
-name = "labby-tailcat"
-version = "2.11.0"
-dependencies = [
- "labby-gateway",
- "libc",
- "process-wrap 9.1.0",
- "serde",
- "serde_json",
- "sha2 0.11.0",
- "tempfile",
- "thiserror 2.0.18",
- "tokio",
  "url",
 ]
 

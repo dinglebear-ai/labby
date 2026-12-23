@@ -59,8 +59,8 @@ entry with a separate application-owned OAuth grant instead. See
 Direct `labby setup --role server` prepares authentication in `LABBY_HOME` by
 default, without installing or starting a daemon. Use `--deployment native` or
 `--deployment incus` to install a managed server. Bare interactive `labby setup`
-offers ChatGPT sandbox setup, a Tailcat dashboard connection, an existing
-gateway connection, or a managed native gateway. The one-line installer explicitly selects native deployment when
+offers ChatGPT sandbox setup, an existing gateway connection, or a managed
+native gateway. The one-line installer explicitly selects native deployment when
 server installation is requested.
 
 Labby's supported ChatGPT web connection requires the server to run in OAuth mode and to have a publicly reachable HTTPS origin. A bearer-only Labby server is appropriate for local or explicitly token-configured CLI clients, but it is not the supported ChatGPT web connection path.
@@ -236,9 +236,8 @@ The recent inbox is a separate admin-only HTTP feed. See
 
 `labby setup` is the supported operator entrypoint. Use `labby setup --help` and the generated [CLI help](../generated/cli-help.md) for the exact current command grammar.
 
-Bare interactive `labby setup` offers four workflows: connect ChatGPT to local
-sandboxes, connect a dashboard through Tailcat, connect to an existing Labby
-gateway, or install a managed Labby gateway. The managed choice selects native
+Bare interactive `labby setup` offers three workflows: connect ChatGPT to local
+sandboxes, connect to an existing Labby gateway, or install a managed Labby gateway. The managed choice selects native
 deployment. Explicit `--role server` without `--deployment` saves authentication
 and configuration only; it does not install or start a service. Select
 `--deployment native` for managed native installation, or `--deployment incus`

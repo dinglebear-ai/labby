@@ -27,6 +27,12 @@ forbidden_paths=(
   plugins/scripts/acp-smoke-check
   crates/labby-agent-host/src/acp.rs
   crates/labby-agent-host/src/acp
+  crates/labby-tailcat
+  crates/labby/src/dispatch/tailcat.rs
+  crates/labby/src/dispatch/tailcat
+  packages/labby-tailcat-browser
+  packages/labby-microsandbox
+  tools/tailcat-bridge
 )
 
 for path in "${forbidden_paths[@]}"; do
