@@ -323,7 +323,11 @@ mod tests {
             .await
             .unwrap_err();
         assert_eq!(error.kind, "forbidden");
-        assert!(call("labby::fs", bound_scope().read_only()).await.is_ok());
+        assert!(
+            call("labby::doctor", bound_scope().read_only())
+                .await
+                .is_ok()
+        );
         // An unlisted router is not found, and a namespace allowlist applies.
         let error = call("labby::stash", bound_scope()).await.unwrap_err();
         assert_eq!(error.kind, "not_found");
@@ -336,7 +340,7 @@ mod tests {
         assert_eq!(
             provider.calls.lock().unwrap().len(),
             1,
-            "only labby::fs ran"
+            "only labby::doctor ran"
         );
     }
 
