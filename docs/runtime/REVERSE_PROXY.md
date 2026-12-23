@@ -64,8 +64,7 @@ server {
     server_name mcp.example.com lab.example.com;
 
     # OAuth codes and state remain in the upstream request but never enter the
-    # edge access log. The provider callbacks are fixed Labby routes; with the
-    # `oidc` provider the path is /login.
+    # edge access log. The provider callbacks are fixed Labby routes.
     location = /auth/oidc/callback {
         access_log off;
         proxy_pass http://labby:8765;
@@ -74,6 +73,14 @@ server {
     }
 
     location = /auth/google/callback {
+        access_log off;
+        proxy_pass http://labby:8765;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-Proto $scheme;
+    }
+
+    # The callback of the `oidc` provider.
+    location = /login {
         access_log off;
         proxy_pass http://labby:8765;
         proxy_set_header Host $host;
