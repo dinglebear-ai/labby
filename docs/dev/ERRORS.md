@@ -147,14 +147,12 @@ Supported code may emit additional stable kinds, including:
   provider/protocol failure), `provider_unavailable`, `provider_timeout`,
   `runtime_unavailable` (the gateway/provider runtime required for the request is
   not available), `invalid_provider_output`;
-- Agent execution: `unavailable` (the OpenAI-compatible execution provider is
-  unconfigured or unreachable, or pinned Agent content is not materialized on
-  this Labby; retry after the dependency recovers), `protocol_error` (the
-  provider or the payload store returned bytes Labby cannot interpret as the
-  expected contract; inspect before retrying), `authority_changed` (membership,
-  policy, or the execution lease moved under a running Agent session or Task
-  attempt; provider effects may already have happened, so confirm current
-  authority and check partial work before starting a fresh run);
+- execution: `unavailable` (a dependency the call needs is unconfigured or
+  unreachable; retry after it recovers), `protocol_error` (a dependency
+  returned bytes Labby cannot interpret as the expected contract; inspect
+  before retrying), `authority_changed` (membership, policy, or credentials
+  moved under a running call; effects may already have happened, so confirm
+  current authority and check partial work before starting a fresh run);
 - concurrency/state: `rate_limited`, `queue_saturated`, `budget_exceeded`,
   `quota_exceeded`, `restart_required`, `stale_suggestion`,
   `merge_write_conflict`, `workspace_not_configured`;

@@ -424,8 +424,7 @@ pub fn origin_for_kind(kind: &str) -> AgentErrorOrigin {
         | "oauth_scope_upgrade_required"
         | "oauth_shared_credential_protected"
         | "route_scope_denied"
-        // Membership, policy, or the execution lease moved under a running
-        // Agent session or Task attempt.
+        // Membership, policy, or credentials moved under a running call.
         | "authority_changed" => AgentErrorOrigin::Policy,
         // A capability the operator did not build in. Policy rather than
         // discovery: the action is genuinely unavailable here, and no amount of
@@ -471,10 +470,8 @@ pub fn origin_for_kind(kind: &str) -> AgentErrorOrigin {
         | "connection_refused"
         | "dns_error"
         | "relay_forwarder_init_failed"
-        // Agent execution: the OpenAI-compatible provider (or the pinned
-        // payload it depends on) is unreachable, or it answered with bytes
-        // that do not satisfy the expected contract. Neither is a completed
-        // provider result.
+        // A dependency is unreachable, or it answered with bytes that do not
+        // satisfy the expected contract. Neither is a completed result.
         | "unavailable"
         | "protocol_error" => AgentErrorOrigin::UpstreamTransport,
         "bridge_transport_error" => AgentErrorOrigin::Bridge,
@@ -762,13 +759,13 @@ pub fn recovery_for_kind(
         "protocol_error" => AgentRecoveryAdvice {
             action: AgentRecoveryAction::InspectAndEscalate,
             same_arguments: AgentSameArgumentsRetry::Discouraged,
-            guidance: "The Agent execution provider or the pinned payload store returned bytes that do not satisfy the expected contract. Inspect the provider configuration and server diagnostics; an unchanged retry is unlikely to succeed until the provider or stored content is repaired.".to_string(),
+            guidance: "A dependency of this call returned bytes that do not satisfy the expected contract. Inspect its configuration and server diagnostics; an unchanged retry is unlikely to succeed until the dependency is repaired.".to_string(),
             retry_after_ms: None,
         },
         "authority_changed" => AgentRecoveryAdvice {
             action: AgentRecoveryAction::RetryLater,
             same_arguments: AgentSameArgumentsRetry::Conditional,
-            guidance: "Authority for the owner scope changed while the Agent session or Task attempt was executing. Confirm the caller is still authorized, check whether the run committed partial work at its provider, then start a fresh run; the fenced session cannot be resumed.".to_string(),
+            guidance: "Authority for this call changed while it was executing. Confirm the caller is still authorized, check whether partial work was committed, then start a fresh run; the fenced call cannot be resumed.".to_string(),
             retry_after_ms: None,
         },
         "feature_not_compiled" => AgentRecoveryAdvice {
