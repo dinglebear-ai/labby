@@ -306,7 +306,9 @@ pub(super) fn files_catalog_capabilities() -> rmcp::model::ClientCapabilities {
 ///
 /// Request options replace the connection's handshake capabilities in the
 /// request `_meta`, so this goes around `Peer::list_tools` (and its response
-/// cache, which Labby's own catalog already covers).
+/// cache, which Labby's own catalog already covers). That also goes around
+/// its cancel-on-drop, so the page holds Labby's own guard: a listing dropped
+/// at its deadline must not keep running upstream.
 async fn list_tools_page_declaring_files(
     peer: &Peer<RoleClient>,
     params: Option<PaginatedRequestParams>,
@@ -324,7 +326,18 @@ async fn list_tools_page_declaring_files(
             rmcp::service::PeerRequestOptions::no_options().with_meta(meta),
         )
         .await?;
-    match handle.await_response().await? {
+    let upstream = peer
+        .peer_info()
+        .and_then(|info| info.server_info.as_ref().map(|server| server.name.clone()))
+        .unwrap_or_default();
+    let mut guard = super::tool_call_cancel::CancelUpstreamOnDrop::armed(
+        handle.peer.clone(),
+        &upstream,
+        handle.id.clone(),
+    );
+    let response = handle.await_response().await;
+    guard.disarm();
+    match response? {
         rmcp::model::ServerResult::ListToolsResult(result) => Ok(result),
         _ => Err(ServiceError::UnexpectedResponse),
     }

@@ -1,10 +1,11 @@
 //! Each agent session's Labby MCP token (the agent host's `mcp_token` seam).
 //!
 //! An agent gets an access token Labby signs itself, for the session owner and
-//! with the owner's scopes minus `lab:admin`, so it reaches the owner's tools
-//! and never the agent host, which needs that scope. The token is minted with
-//! the same signing keys, issuer and audience as the owner's own OAuth token
-//! (`labby_auth::token`'s minting), under the client id [`AGENT_CLIENT_ID`].
+//! with the owner's scopes, where `lab` takes the place of `lab:admin`, so it
+//! reaches the owner's tools and never the agent host, which needs that scope.
+//! The token is minted with the same signing keys, issuer and audience as the
+//! owner's own OAuth token (`labby_auth::token`'s minting), under the client id
+//! [`AGENT_CLIENT_ID`].
 //! Labby's auth layer asks [`AgentMcpTokens`] about every such token
 //! (`AuthState::set_access_token_check`): it is live only while its session's
 //! adapter runs, so disposing, idling out or restarting ends it.
@@ -41,8 +42,8 @@ pub struct AgentMcpTokens {
 struct Tokens {
     /// Each owner's latest OAuth connection to the agent host.
     owners: HashMap<OwnerId, SignIn>,
-    /// Live token ids, by session.
-    live: HashMap<SessionId, String>,
+    /// The sign-in subject and id of each session's live token.
+    live: HashMap<SessionId, (String, String)>,
 }
 
 /// What an agent's token takes over from its owner's.
@@ -89,19 +90,29 @@ impl AgentMcpTokens {
     }
 
     /// An owner reached the agent host, signed in as `subject`: with `oauth` (a
-    /// Labby OAuth token) their agents get `scopes` minus `lab:admin`;
-    /// otherwise they get none.
+    /// Labby OAuth token) their agents get `scopes` minus `lab:admin`. Any other
+    /// connection changes nothing, so it cannot take the tools from the OAuth
+    /// client.
     pub fn connected(&self, owner: &OwnerId, subject: &str, oauth: bool, scopes: &[String]) {
-        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         if oauth {
             let sign_in = SignIn {
                 subject: subject.to_owned(),
                 scopes: agent_scopes(scopes),
             };
-            state.owners.insert(owner.clone(), sign_in);
-        } else {
-            state.owners.remove(owner);
+            self.state
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .owners
+                .insert(owner.clone(), sign_in);
         }
+    }
+
+    /// Whoever signs in as `subject` was removed: their live tokens end, and
+    /// their agents get no new one until they connect again.
+    pub fn forget_subject(&self, subject: &str) {
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        state.owners.retain(|_, sign_in| sign_in.subject != subject);
+        state.live.retain(|_, (held, _)| held != subject);
     }
 
     fn mint(&self, sign_in: &SignIn) -> Result<(String, String, String), String> {
@@ -138,12 +149,15 @@ impl AgentMcpTokens {
     }
 }
 
-/// The owner's scopes an agent keeps: all but `lab:admin`.
+/// The owner's scopes an agent keeps: all but `lab:admin`, whose right to run
+/// tools stays as `lab`.
 fn agent_scopes(scopes: &[String]) -> Vec<String> {
     let mut kept: Vec<String> = scopes
         .iter()
-        .filter(|scope| scope.as_str() != ADMIN_SCOPE)
-        .cloned()
+        .map(|scope| match scope.as_str() {
+            ADMIN_SCOPE => "lab".to_owned(),
+            _ => scope.clone(),
+        })
         .collect();
     kept.sort();
     kept.dedup();
@@ -152,23 +166,17 @@ fn agent_scopes(scopes: &[String]) -> Vec<String> {
 
 impl McpTokens for AgentMcpTokens {
     fn issue(&self, owner: &OwnerId, session: &SessionId) -> Result<McpEndpoint, String> {
-        let sign_in = self
-            .state
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .owners
-            .get(owner)
-            .cloned()
-            .ok_or("Labby gives agents its tools only when you sign in with a Labby OAuth token")?;
+        // Held until the token is live, so `forget_subject` cannot miss it.
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let sign_in =
+            state.owners.get(owner).cloned().ok_or(
+                "Labby gives agents its tools only when you sign in with a Labby OAuth token",
+            )?;
         if sign_in.scopes.is_empty() {
             return Err("your sign-in has no scope an agent may keep".to_owned());
         }
         let (jti, token, url) = self.mint(&sign_in)?;
-        self.state
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .live
-            .insert(session.clone(), jti);
+        state.live.insert(session.clone(), (sign_in.subject, jti));
         Ok(McpEndpoint {
             name: LABBY_MCP_SERVER.to_owned(),
             url,
@@ -191,7 +199,7 @@ impl AccessTokenCheck for AgentMcpTokens {
             return true;
         }
         let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        state.live.values().any(|jti| jti == &claims.jti)
+        state.live.values().any(|(_, jti)| jti == &claims.jti)
             && !claims
                 .scope
                 .split_whitespace()
@@ -263,7 +271,7 @@ mod tests {
             )
             .unwrap();
         assert_eq!(claims.sub, "current-subject");
-        assert_eq!(claims.scope, "lab:read");
+        assert_eq!(claims.scope, "lab lab:read");
         assert_eq!(claims.azp, AGENT_CLIENT_ID);
         assert!(tokens.admits(&claims));
 
@@ -287,8 +295,45 @@ mod tests {
         other.azp = "some-client".into();
         assert!(tokens.admits(&other));
 
-        // An owner who signs in another way loses agent tokens.
+        // A browser connection leaves the owner's OAuth client its tools, and
+        // gives none to an owner who never used one.
         tokens.connected(&owner, "current-subject", false, &["lab:read".into()]);
+        assert!(tokens.issue(&owner, &session).is_ok());
+        let browser_only = OwnerId::new("owner-browser");
+        tokens.connected(&browser_only, "browser-subject", false, &["lab:read".into()]);
+        assert!(tokens.issue(&browser_only, &SessionId::new("s2")).is_err());
+
+        // Forgetting who an owner signs in as ends their tokens and no one
+        // else's.
+        let other = OwnerId::new("owner-other");
+        tokens.connected(&other, "other-subject", true, &["lab:read".into()]);
+        let claims_of = |endpoint: McpEndpoint| {
+            auth.signing_keys
+                .validate_access_token_with_issuer(
+                    endpoint.bearer.expose(),
+                    audience.trim_end_matches('/'),
+                    &issuer,
+                )
+                .unwrap()
+        };
+        let mine = claims_of(tokens.issue(&owner, &session).unwrap());
+        let theirs = claims_of(tokens.issue(&other, &SessionId::new("s3")).unwrap());
+        tokens.forget_subject("current-subject");
+        assert!(!tokens.admits(&mine));
         assert!(tokens.issue(&owner, &session).is_err());
+        assert!(tokens.admits(&theirs));
+    }
+
+    #[test]
+    fn agents_keep_the_execute_right_admin_implies() {
+        for (given, kept) in [
+            (&["lab:read", "lab:admin"][..], &["lab", "lab:read"][..]),
+            (&["lab:admin"], &["lab"]),
+            (&["lab", "lab:admin"], &["lab"]),
+            (&["lab:read"], &["lab:read"]),
+        ] {
+            let given: Vec<String> = given.iter().map(ToString::to_string).collect();
+            assert_eq!(agent_scopes(&given), kept, "{given:?}");
+        }
     }
 }

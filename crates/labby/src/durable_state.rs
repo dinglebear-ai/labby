@@ -14,6 +14,9 @@ use crate::installation::{InstallationLifecycleLock, InstallationPaths};
 
 const MANIFEST_VERSION: u32 = 1;
 const RECOVERY_KEY_ENV: &str = "LABBY_RECOVERY_KEY_PATH";
+/// Agent sessions' working folders, relative to the installation root. They
+/// hold whatever an agent builds, links included, and are not durable state.
+const AGENT_WORKSPACES: &str = "agent-host/workspaces";
 type HmacSha256 = Hmac<Sha256>;
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -698,7 +701,9 @@ fn collect_files(root: &Path, path: &Path, out: &mut Vec<PathBuf>) -> Result<()>
         );
         if metadata.is_dir() {
             validate_secure_metadata(&path, &metadata)?;
-            collect_files(root, &path, out)?;
+            if path.strip_prefix(root)? != Path::new(AGENT_WORKSPACES) {
+                collect_files(root, &path, out)?;
+            }
         } else {
             validate_regular_source(&path)?;
             let relative = path.strip_prefix(root)?;
@@ -1098,6 +1103,61 @@ mod tests {
                 .to_string()
                 .contains("integrity mismatch")
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn agent_session_folders_are_left_out_of_export_and_kept_by_restore() {
+        use std::os::unix::fs::symlink;
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("installation");
+        private_dir(&root.join("agent-host")).unwrap();
+        write_private(&root.join("agent-host/sessions.sqlite3"), b"index-v1").unwrap();
+        let project = root.join("agent-host/workspaces/61");
+        private_dir(&project.join("node_modules/.bin")).unwrap();
+        let link = project.join("node_modules/.bin/x");
+        symlink("../x.js", &link).unwrap();
+        write_private(&project.join("main.rs"), b"before").unwrap();
+        fs::hard_link(project.join("main.rs"), project.join("copy.rs")).unwrap();
+        let paths = InstallationPaths::from_root(&root).unwrap();
+        let bundle = temp.path().join("backup");
+        private_dir(&bundle.join("payload")).unwrap();
+
+        let manifest = export_locked(&paths, &bundle).unwrap();
+        let sources: Vec<_> = manifest.entries.iter().map(|entry| &entry.source).collect();
+        assert_eq!(sources, [&root.join("agent-host/sessions.sqlite3")]);
+
+        // Restore puts the index back and leaves live agent files alone,
+        // including ones written after the backup.
+        fs::write(root.join("agent-host/sessions.sqlite3"), b"broken").unwrap();
+        fs::write(project.join("main.rs"), b"after").unwrap();
+        restore_bundle_locked(&paths, &bundle).unwrap();
+        assert_eq!(
+            fs::read(root.join("agent-host/sessions.sqlite3")).unwrap(),
+            b"index-v1"
+        );
+        assert_eq!(fs::read(project.join("main.rs")).unwrap(), b"after");
+        assert_eq!(fs::read_link(&link).unwrap(), Path::new("../x.js"));
+
+        // Only that folder is left out: a link beside it, or in its place, is
+        // refused and not followed.
+        let beside = root.join("agent-host/link");
+        symlink(&project, &beside).unwrap();
+        let mut files = Vec::new();
+        assert!(collect_files(&root, &root, &mut files).is_err());
+        fs::remove_file(&beside).unwrap();
+        fs::rename(
+            root.join("agent-host/workspaces"),
+            temp.path().join("moved"),
+        )
+        .unwrap();
+        symlink(
+            temp.path().join("moved"),
+            root.join("agent-host/workspaces"),
+        )
+        .unwrap();
+        let error = collect_files(&root, &root, &mut files).unwrap_err();
+        assert!(error.to_string().contains("symlink"), "{error}");
     }
 
     #[cfg(unix)]

@@ -12,9 +12,10 @@
 //!
 //! The run never sees the bytes, the targets, or Labby's credentials.
 
-use labby_codemode::file_handles::{ArtifactFile, RunArtifacts, file_descriptor};
+use labby_codemode::file_handles::{ArtifactFile, RunArtifacts, file_descriptor, is_artifact_id};
 use labby_runtime::error::ToolError;
 use serde_json::{Map, Value, json};
+use std::collections::HashMap;
 
 /// The file side of one Code Mode tool call.
 #[derive(Debug, Clone, Default)]
@@ -92,8 +93,8 @@ fn accepts(accept: &[Value], mime_type: &str) -> bool {
 }
 
 /// Turn file handles in `params` into `FileInput`s, for the parameters the
-/// tool's `input_schema` marks with `x-mcp-file` (top level, or the items of
-/// a top-level array). Checks `accept` and `maxSize` before anything is sent.
+/// tool's `input_schema` marks with `x-mcp-file`, at any depth
+/// [`file_locations`] reaches. Checks `accept` and `maxSize` before anything is sent.
 ///
 /// # Errors
 ///
@@ -115,16 +116,13 @@ pub(crate) async fn prepare_file_arguments(
     // Every file argument gets its own id, empty ones included, so no two
     // arguments share one.
     let mut next_id = 0_usize;
-    let mut locations = Vec::new();
     // Start at the root so a root `$ref` or composition is followed too, as
     // the TypeScript signatures do. The arguments object itself is never a
     // file.
-    // One shared budget bounds the whole walk: `$ref`s reused across
-    // composition branches would otherwise expand along every path.
-    let mut budget = MAX_FILE_VISITS;
-    if may_hold_file(&root, &root) {
-        file_locations(&root, &root, &params, "", 0, &mut locations, &mut budget);
-        if budget == 0 {
+    let mut search = FileSearch::new(&root);
+    if search.may_hold_file(&root) {
+        file_locations(&mut search, &root, &params, "", 0);
+        if search.budget == 0 {
             // An incomplete search could leave a handle unconverted; say so
             // rather than send the call on half prepared.
             return Err(invalid(
@@ -137,6 +135,7 @@ pub(crate) async fn prepare_file_arguments(
             ));
         }
     }
+    let mut locations = search.found;
     locations.retain(|(pointer, _)| !pointer.is_empty());
     let has_file_parameter = !locations.is_empty();
     for (pointer, descriptor) in locations {
@@ -223,10 +222,9 @@ fn may_hold_file(schema: &Value, root: &Value) -> bool {
                         return true;
                     }
                 }
-                object
-                    .iter()
-                    .filter(|(key, _)| key.as_str() != "$defs" && key.as_str() != "definitions")
-                    .any(|(_, child)| walk(child, root, seen, steps))
+                // `$defs` and `definitions` are not skipped: here they may as
+                // well be the names of two parameters.
+                object.values().any(|child| walk(child, root, seen, steps))
             }
             Value::Array(items) => items.iter().any(|item| walk(item, root, seen, steps)),
             _ => false,
@@ -236,40 +234,91 @@ fn may_hold_file(schema: &Value, root: &Value) -> bool {
     walk(schema, root, &mut Vec::new(), &mut steps)
 }
 
+/// One search of a call's arguments for the places that hold a file.
+struct FileSearch<'a> {
+    root: &'a Value,
+    /// Each place's JSON pointer and its `x-mcp-file` descriptor.
+    found: Vec<(String, Map<String, Value>)>,
+    /// One shared budget bounds the whole search: `$ref`s reused across
+    /// composition branches would otherwise expand along every path.
+    budget: usize,
+    /// Whether a schema may hold a file, by its address in `root`. Decided once
+    /// per schema, not once per value that uses it.
+    decided: HashMap<usize, bool>,
+    #[cfg(test)]
+    walks: usize,
+}
+
+impl<'a> FileSearch<'a> {
+    fn new(root: &'a Value) -> Self {
+        Self {
+            root,
+            found: Vec::new(),
+            budget: MAX_FILE_VISITS,
+            decided: HashMap::new(),
+            #[cfg(test)]
+            walks: 0,
+        }
+    }
+
+    fn may_hold_file(&mut self, schema: &'a Value) -> bool {
+        let address = std::ptr::from_ref(schema).addr();
+        if let Some(decided) = self.decided.get(&address) {
+            return *decided;
+        }
+        #[cfg(test)]
+        {
+            self.walks += 1;
+        }
+        let decided = may_hold_file(schema, self.root);
+        self.decided.insert(address, decided);
+        decided
+    }
+}
+
 /// Where the arguments hold a file, at any depth the schema's `properties`
 /// and `items` reach, as the TypeScript signatures render it.
-fn file_locations(
-    schema: &Value,
-    root: &Value,
+fn file_locations<'a>(
+    search: &mut FileSearch<'a>,
+    schema: &'a Value,
     value: &Value,
     pointer: &str,
     depth: usize,
-    out: &mut Vec<(String, Map<String, Value>)>,
-    budget: &mut usize,
 ) {
-    if depth > MAX_FILE_DEPTH || *budget == 0 {
+    if depth > MAX_FILE_DEPTH || search.budget == 0 {
         return;
     }
-    *budget -= 1;
-    if let Some(descriptor) = file_descriptor(schema, root) {
+    search.budget -= 1;
+    if let Some(descriptor) = file_descriptor(schema, search.root) {
         // Each argument location is converted once, whichever branch of a
         // composed schema found it first.
-        if !out.iter().any(|(seen, _)| seen == pointer) {
-            out.push((pointer.to_owned(), descriptor.clone()));
+        if !search.found.iter().any(|(seen, _)| seen == pointer) {
+            search.found.push((pointer.to_owned(), descriptor.clone()));
         }
         return;
     }
-    let schema = resolve(schema, root);
+    let schema = resolve(schema, search.root);
     // Composed schemas (`anyOf`, `oneOf`, `allOf`) apply to the same value,
     // as the TypeScript signatures render them.
     for keyword in ["anyOf", "oneOf", "allOf"] {
         if let Some(branches) = schema.get(keyword).and_then(Value::as_array) {
+            // Plain text belongs to an alternative that takes text, if there is
+            // one; only an artifact id names a file.
+            let plain_text = keyword != "allOf"
+                && value.as_str().is_some_and(|text| !is_artifact_id(text))
+                && branches.iter().any(|branch| {
+                    file_descriptor(branch, search.root).is_none()
+                        && branch_may_apply(branch, search.root, value)
+                });
             for branch in branches {
+                if plain_text && file_descriptor(branch, search.root).is_some() {
+                    continue;
+                }
                 // `allOf` always applies; an alternative applies only when the
                 // value does not plainly rule it out, so a text variant's
                 // string is never opened as an artifact.
-                if keyword == "allOf" || branch_may_apply(branch, root, value) {
-                    file_locations(branch, root, value, pointer, depth + 1, out, budget);
+                if keyword == "allOf" || branch_may_apply(branch, search.root, value) {
+                    file_locations(search, branch, value, pointer, depth + 1);
                 }
             }
         }
@@ -280,26 +329,17 @@ fn file_locations(
             // Keys the schema names follow their own schema; any other key
             // follows a schema-valued `additionalProperties`, as the
             // TypeScript signatures render a dictionary of files.
-            // Decided once per schema, not once per value.
             let additional = schema
                 .get("additionalProperties")
-                .filter(|additional| additional.is_object() && may_hold_file(additional, root));
+                .filter(|additional| additional.is_object() && search.may_hold_file(additional));
             for (key, child) in object {
                 let child_schema = match properties.and_then(|properties| properties.get(key)) {
-                    Some(named) => Some(named).filter(|named| may_hold_file(named, root)),
+                    Some(named) => Some(named).filter(|named| search.may_hold_file(named)),
                     None => additional,
                 };
                 if let Some(child_schema) = child_schema {
                     let child_pointer = format!("{pointer}/{}", escape_pointer(key));
-                    file_locations(
-                        child_schema,
-                        root,
-                        child,
-                        &child_pointer,
-                        depth + 1,
-                        out,
-                        budget,
-                    );
+                    file_locations(search, child_schema, child, &child_pointer, depth + 1);
                 }
             }
         }
@@ -314,26 +354,17 @@ fn file_locations(
                     other => (None, other),
                 },
             };
-            // Decided once per schema, not once per item.
-            let rest = rest.filter(|rest| rest.is_object() && may_hold_file(rest, root));
+            let rest = rest.filter(|rest| rest.is_object() && search.may_hold_file(rest));
             for (index, item) in items.iter().enumerate() {
                 let item_schema = match positional.and_then(|positional| positional.get(index)) {
                     Some(position) => {
-                        Some(position).filter(|position| may_hold_file(position, root))
+                        Some(position).filter(|position| search.may_hold_file(position))
                     }
                     None => rest,
                 };
                 if let Some(item_schema) = item_schema {
                     let child_pointer = format!("{pointer}/{index}");
-                    file_locations(
-                        item_schema,
-                        root,
-                        item,
-                        &child_pointer,
-                        depth + 1,
-                        out,
-                        budget,
-                    );
+                    file_locations(search, item_schema, item, &child_pointer, depth + 1);
                 }
             }
         }

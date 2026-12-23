@@ -1456,7 +1456,22 @@ async fn a_resume_disposed_while_starting_is_not_resumed_until_its_adapter_close
     let refused = resume_outside(&mut alice, "ahp-session:/a2").await;
     assert_eq!(refused["error"]["code"], -32011, "{refused}");
     assert_eq!(resume_starts(&provider), 1);
-    gate.add_permits(1);
+    // Once it has closed, the agent session can be resumed again.
+    gate.add_permits(2);
+    let resumed = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let answer = resume_outside(&mut alice, "ahp-session:/a2").await;
+            if answer["error"]["code"] != -32011 {
+                break answer;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the disposed resume was never freed");
+    assert!(resumed.get("error").is_none(), "{resumed}");
+    assert!(wait_ready(&mut alice, "ahp-session:/a2").await);
+    assert_eq!(resume_starts(&provider), 2);
 }
 
 #[tokio::test]

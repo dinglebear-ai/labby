@@ -402,7 +402,7 @@ impl AuthState {
 
     /// Whether a verified access token is still live.
     #[cfg(feature = "http-axum")]
-    pub(crate) fn admits_access_token(&self, claims: &crate::jwt::AccessClaims) -> bool {
+    pub fn admits_access_token(&self, claims: &crate::jwt::AccessClaims) -> bool {
         self.access_token_check
             .get()
             .is_none_or(|check| check.admits(claims))

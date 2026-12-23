@@ -87,6 +87,26 @@ fn http_request_timeout(config: &crate::config::LabConfig) -> Duration {
     config.http_request_timeout()
 }
 
+/// Whether this sends a file to a files relay Labby mounts: under its own
+/// `/mcp`, or under a protected route it serves itself.
+#[cfg(feature = "gateway")]
+fn is_relayed_upload(config: &crate::config::LabConfig, request: &Request<Body>) -> bool {
+    let segment = crate::api::route_observability::FILES_RELAY_SEGMENT;
+    matches!(*request.method(), Method::PUT | Method::POST)
+        && request
+            .uri()
+            .path()
+            .rsplit_once(&format!("/{segment}/"))
+            .is_some_and(|(base, _)| {
+                base == "/mcp"
+                    || config.protected_mcp_routes.iter().any(|route| {
+                        route.enabled
+                            && route.is_gateway_subset()
+                            && route.public_path.trim_end_matches('/') == base
+                    })
+            })
+}
+
 async fn request_timeout(
     State(state): State<AppState>,
     request: Request<Body>,
@@ -96,6 +116,13 @@ async fn request_timeout(
     let path =
         crate::api::route_observability::loggable_request_path(request.uri().path()).into_owned();
     let timeout = http_request_timeout(&state.config);
+    // A relayed upload has its own, longer bound; the backstop stays behind it.
+    #[cfg(feature = "gateway")]
+    let timeout = if is_relayed_upload(&state.config, &request) {
+        timeout.saturating_add(labby_gateway::files_transfer::UPLOAD_TIMEOUT)
+    } else {
+        timeout
+    };
     match tokio::time::timeout(timeout, next.run(request)).await {
         Ok(response) => response,
         Err(_) => {
@@ -455,7 +482,9 @@ async fn reject_ambiguous_request_target(
     let has_encoded_separator =
         encoded.contains("%2e") || encoded.contains("%2f") || encoded.contains("%5c");
 
-    if has_dot_segment || has_encoded_separator {
+    // URL parsers read a raw backslash as `/`, so a proxied backend would see
+    // dot segments this check cannot.
+    if has_dot_segment || has_encoded_separator || path.contains('\\') {
         return StatusCode::BAD_REQUEST.into_response();
     }
     next.run(request).await
@@ -1897,6 +1926,47 @@ mod tests {
             http_request_timeout(&wide) > http_request_timeout(&narrow),
             "the transport backstop must track a widened relay deadline"
         );
+    }
+
+    #[cfg(feature = "gateway")]
+    #[tokio::test(start_paused = true)]
+    async fn only_a_relayed_upload_may_outlast_the_backstop() {
+        async fn slow() -> StatusCode {
+            tokio::time::sleep(Duration::from_mins(20)).await;
+            StatusCode::NO_CONTENT
+        }
+        let app = build_router(
+            AppState::new(),
+            None,
+            None,
+            Some(
+                Router::new()
+                    .route("/mcp/labby-files/{ticket}", axum::routing::any(slow))
+                    .route("/mcp/other/{ticket}", axum::routing::any(slow))
+                    .route("/other/labby-files/{ticket}", axum::routing::any(slow)),
+            ),
+            &[],
+        );
+        for (method, path, status) in [
+            ("PUT", "/mcp/labby-files/t", StatusCode::NO_CONTENT),
+            ("POST", "/mcp/labby-files/t", StatusCode::NO_CONTENT),
+            ("GET", "/mcp/labby-files/t", StatusCode::GATEWAY_TIMEOUT),
+            ("PUT", "/mcp/other/t", StatusCode::GATEWAY_TIMEOUT),
+            ("PUT", "/other/labby-files/t", StatusCode::GATEWAY_TIMEOUT),
+        ] {
+            let response = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .method(method)
+                        .uri(path)
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(response.status(), status, "{method} {path}");
+        }
     }
 
     async fn actor_key_probe(
@@ -4468,6 +4538,110 @@ mod tests {
         assert_ne!(response.status(), StatusCode::UNAUTHORIZED);
         assert_eq!(response.status(), StatusCode::BAD_GATEWAY);
         assert!(response.headers().get(header::WWW_AUTHENTICATE).is_none());
+    }
+
+    /// The backend URL parser reads a backslash as `/`, so a raw one could
+    /// climb out of the backend's MCP path.
+    #[cfg(feature = "gateway")]
+    #[tokio::test]
+    async fn protected_mcp_route_refuses_backslash_traversal() {
+        let backend = MockServer::start().await;
+        let tempdir = tempfile::tempdir().unwrap();
+        let manager = Arc::new(
+            crate::dispatch::gateway::config_store::test_gateway_manager(
+                tempdir.path().join("gateway.toml"),
+                crate::dispatch::gateway::manager::GatewayRuntimeHandle::default(),
+            ),
+        );
+        let config = protected_route_config("team", "mcp.example.com", "/team", &backend.uri());
+        manager
+            .seed_config_unchecked_for_tests(config.to_gateway_config())
+            .await;
+        let auth_state = test_lab_auth_state().await;
+        let token = issue_test_route_token(&auth_state, "https://mcp.example.com/team");
+        let app = build_router(
+            AppState::new()
+                .with_config(config)
+                .with_gateway_manager(manager),
+            Some("static-token".to_string()),
+            Some(auth_state),
+            None,
+            &[],
+        );
+
+        for (http_method, target) in [
+            ("GET", r"/team/x\..\..\admin"),
+            ("POST", r"/team/x\..\..\admin"),
+            ("PUT", r"/team/labby-files/x\..\..\..\admin"),
+        ] {
+            let response = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .method(http_method)
+                        .uri(target)
+                        .header(header::HOST, "mcp.example.com")
+                        .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{http_method}");
+        }
+        assert!(backend.received_requests().await.unwrap().is_empty());
+    }
+
+    /// A relay ticket in the path grants a transfer, so neither the proxy's
+    /// log lines nor its error answer may carry it.
+    #[cfg(feature = "gateway")]
+    #[tokio::test]
+    async fn protected_mcp_route_proxy_never_reveals_a_relay_ticket() {
+        // Nothing listens here, so the backend request fails.
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let backend = format!("http://{}", listener.local_addr().unwrap());
+        drop(listener);
+        let config = protected_route_config("team", "mcp.example.com", "/team", &backend);
+        let tempdir = tempfile::tempdir().unwrap();
+        let manager = Arc::new(
+            crate::dispatch::gateway::config_store::test_gateway_manager(
+                tempdir.path().join("gateway.toml"),
+                crate::dispatch::gateway::manager::GatewayRuntimeHandle::default(),
+            ),
+        );
+        manager
+            .seed_config_unchecked_for_tests(config.to_gateway_config())
+            .await;
+        let auth_state = test_lab_auth_state().await;
+        let token = issue_test_route_token(&auth_state, "https://mcp.example.com/team");
+        let app = build_router(
+            AppState::new()
+                .with_config(config)
+                .with_gateway_manager(manager),
+            Some("static-token".to_string()),
+            Some(auth_state),
+            None,
+            &[],
+        );
+
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .method("GET")
+                    .uri("/team/labby-files/secret-ticket")
+                    .header(header::HOST, "mcp.example.com")
+                    .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::BAD_GATEWAY);
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let body = String::from_utf8(body.to_vec()).unwrap();
+        assert!(!body.contains("secret-ticket"), "{body}");
     }
 
     #[cfg(feature = "gateway")]

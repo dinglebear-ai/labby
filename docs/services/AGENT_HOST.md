@@ -70,6 +70,7 @@ Everything lives under `<root>/agent-host/`:
 | `accounts.sqlite3` | accounts and the sealed Claude tokens |
 | `account-encryption.key` | the key that seals those tokens |
 | `codex/<account id>/` | each Codex account's `CODEX_HOME`, including the `auth.json` Codex writes itself |
+| `workspaces/<session id in hex>/` | the files of each session with no working directory, until it is disposed; not part of a [state export](../runtime/DISASTER_RECOVERY.md) |
 
 The limits are fixed in code:
 
@@ -219,15 +220,26 @@ signs for the session's owner:
 
 - **Owner's tools, never the agent host.** The token carries the owner's
   scopes without `lab:admin`, which `/v1/agent-host` requires, so an agent
-  cannot start agents through Labby, and admin-only actions refuse it.
+  cannot start agents through Labby, and admin-only actions refuse it. In its
+  place the token carries `lab`, the right to run tools that `lab:admin`
+  implies.
+- **Not an administrator's OAuth connections.** An upstream that an
+  administrator connected with OAuth is stored under the shared gateway
+  credential, which only `lab:admin` reaches. An agent looks up its owner's
+  own connection instead, so without one that upstream's tools are missing or
+  ask for sign-in. Upstreams with bearer, stdio, client-credentials or Team
+  credentials are not affected.
 - **Live only while the adapter runs.** Its client id is `labby-agent-host`,
   and Labby's auth layer accepts such a token only while its session's adapter
-  runs. Disposing, an idle stop, an adapter exit or a Labby restart ends it,
-  and the next start mints a new one.
+  runs, and for at most 7 days. Disposing, an idle stop, an adapter exit or a
+  Labby restart ends it, and the next start mints a new one. Removing the
+  owner from the allowed users ends it too, and no new one is minted from
+  their earlier sign-in.
 - **OAuth sign-ins only.** It is minted only for an owner who reached the
   agent host with a Labby OAuth access token, since it stands in for that
-  token. A project credential, static bearer or browser session gets none,
-  and the reason reaches clients under `_meta.acp`
+  token. An owner who has only used a project credential, static bearer or
+  browser session since Labby started gets none, and the reason reaches
+  clients under `_meta.acp`
   (`{"method": "createSession", "mcpServer": "labby", "error"}`), as it does
   on a Labby without OAuth.
 - **No verified identity.** The token names no identity provider, so routes
@@ -301,9 +313,9 @@ agents' own history.
   start a session and is sent to the adapter in that session's `session/new`
   request (`_meta.claudeCode.options.env`). A Claude account's `token` may be
   an `op://vault/item/field` reference instead of the token; Labby reads it
-  once with the 1Password CLI (`op read`) and seals the value. Codex keeps its
-  own `auth.json` in each account's `CODEX_HOME`, so Labby holds no Codex
-  token. Tokens never appear in configuration, the action log or errors, and
+  once with the [1Password CLI](../runtime/ENV.md#1password-references) and
+  seals the value. Codex keeps its own `auth.json` in each account's
+  `CODEX_HOME`, so Labby holds no Codex token. Tokens never appear in configuration, the action log or errors, and
   Labby redacts known secret shapes in adapter output before forwarding or
   logging it.
 - **Protocol pins.** AHP is pinned to 1.1.0 and serves only its stable root,

@@ -297,6 +297,19 @@ pub(super) async fn authenticate_protected_route_request(
                 &route.scopes,
             )
         })?;
+    if !auth_state.admits_access_token(&claims) {
+        tracing::warn!(
+            route = %route.name,
+            resource = %resource,
+            "protected MCP route auth failed: access token was revoked"
+        );
+        return Err(auth_error_response_with_challenge(
+            "invalid bearer token",
+            &route_resource_metadata_url(route),
+            &route.scopes,
+        )
+        .into());
+    }
     let required_scopes = route.scopes.iter().map(String::as_str).collect::<Vec<_>>();
     let granted = claims.scope.split_whitespace().collect::<Vec<_>>();
     let is_lab_admin = granted.iter().any(|s| *s == "lab:admin");
@@ -399,4 +412,79 @@ pub(super) async fn authenticate_protected_route_request(
         product_bound: None,
         oauth_delegation,
     })
+}
+
+#[cfg(all(test, feature = "gateway"))]
+mod tests {
+    use super::*;
+    use crate::dispatch::agent_host::mcp_tokens::AgentMcpTokens;
+    use labby_agent_host::mcp_token::McpTokens as _;
+    use labby_agent_host::{OwnerId, SessionId};
+
+    /// A route at Labby's own MCP address shares its audience, so an agent
+    /// token passes signature and scope checks there after it was revoked.
+    #[tokio::test]
+    async fn a_route_at_labbys_mcp_address_refuses_a_revoked_agent_token() {
+        let directory = crate::access::test_support::secure_tempdir();
+        let auth = std::sync::Arc::new(
+            labby_auth::state::AuthState::new(labby_auth::config::AuthConfig {
+                mode: labby_auth::config::AuthMode::OAuth,
+                public_url: Some("https://lab.example.com".parse().unwrap()),
+                sqlite_path: directory.path().join("auth.db"),
+                key_path: directory.path().join("auth-key.pem"),
+                google: labby_auth::config::GoogleConfig {
+                    client_id: "client".into(),
+                    client_secret: "secret".into(),
+                    ..Default::default()
+                },
+                token_encryption_key: Some(
+                    labby_auth::at_rest::TokenEncryptionKey::from_encoded(&"11".repeat(32))
+                        .unwrap(),
+                ),
+                ..Default::default()
+            })
+            .await
+            .unwrap(),
+        );
+        let route: crate::config::ProtectedMcpRouteConfig =
+            serde_json::from_value(serde_json::json!({
+                "name": "root", "enabled": true, "public_host": "lab.example.com",
+                "public_path": "/mcp", "scopes": ["lab:read"],
+                "target": {"kind": "gateway_subset", "upstreams": ["one"]},
+            }))
+            .unwrap();
+        let tokens = AgentMcpTokens::install(std::sync::Arc::clone(&auth));
+        let owner = OwnerId::new("owner");
+        let session = SessionId::new("s1");
+        tokens.connected(&owner, "owner", true, &["lab:read".into()]);
+        let endpoint = tokens.issue(&owner, &session).unwrap();
+        let authenticate = || async {
+            let mut request = Request::builder()
+                .header(
+                    header::AUTHORIZATION,
+                    format!("Bearer {}", endpoint.bearer.expose()),
+                )
+                .body(Body::empty())
+                .unwrap();
+            authenticate_protected_route_request(
+                &mut request,
+                &route,
+                Some(&auth),
+                None,
+                None,
+                None,
+                &[],
+            )
+            .await
+            .map(|_| ())
+            .map_err(|response| response.status())
+        };
+
+        assert_eq!(authenticate().await, Ok(()));
+        tokens.revoke(&session);
+        assert_eq!(
+            authenticate().await,
+            Err(axum::http::StatusCode::UNAUTHORIZED)
+        );
+    }
 }

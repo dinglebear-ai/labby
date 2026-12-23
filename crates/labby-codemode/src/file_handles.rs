@@ -40,6 +40,12 @@ pub fn file_descriptor<'a>(
     None
 }
 
+/// Whether `text` is spelled as an artifact id. It need not name one that exists.
+#[must_use]
+pub fn is_artifact_id(text: &str) -> bool {
+    crate::artifact_access::parse_id(text).is_some()
+}
+
 /// The artifacts of one Code Mode run, as the host sees them for files.
 #[derive(Clone)]
 pub struct RunArtifacts {

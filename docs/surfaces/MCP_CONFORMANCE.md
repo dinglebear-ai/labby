@@ -511,7 +511,7 @@ it fails. The current entries fall into six groups:
 | Missing `Mcp-Name` | Labby accepts a missing header on its own `events/*` requests on purpose, because current rmcp clients omit it |
 | Webhooks | Labby delivers only to `https` endpoints on public addresses, and the runner's receiver is loopback `http`, so no webhook delivery check is graded here; webhook delivery is covered only by Labby's own tests |
 | Silent upstream changes | The fixture adds an event type without declaring `listChanged`, so Labby, which relays an upstream's own list changes, never hears of it |
-| File Uploads | Labby is not a files relay yet: it withholds `path` targets, and its cached upstream catalog declares no files capability, so the fixture hides its file-taking tools |
+| File Uploads | The pinned runner reads upload requests only in the older `upload_required` shape, while Labby answers in the current draft's `input_required` shape |
 
 Server Cards pass every check, including the card-versus-`server/discover`
 consistency checks, which is why Labby's `serverInfo` carries the same title,

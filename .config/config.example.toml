@@ -76,7 +76,7 @@
 # relay = "path_include_only"             # off | path_include_only | all
 # max_file_bytes = 268435456              # default: 256 MiB per file
 # max_call_bytes = 1073741824             # default: 1 GiB per call
-# allow_private_url_targets = false       # relayed url targets may reach private addresses
+# allow_private_url_targets = false       # relayed url targets may reach private addresses and use http
 
 # ── Direct stdio MCP proxy ──────────────────────────────────────────────────
 

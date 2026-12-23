@@ -362,7 +362,10 @@ fn relay_issuer(
     crate::mcp::files_relay::RelayIssuer {
         upstream: "files",
         oauth_subject: None,
-        caller: crate::mcp::files_relay::RelayCaller::from_auth(None),
+        caller: crate::mcp::files_relay::RelayCaller::from_auth(
+            &crate::mcp::route_scope::McpRouteScope::Root,
+            None,
+        ),
         arguments: Some(arguments),
         settings: super::FilesSettings {
             relay,
@@ -480,7 +483,8 @@ fn the_installation_key_survives_a_restart_and_rejects_a_corrupt_file() {
         assert_eq!(mode, 0o600, "the key file is owner-only");
     }
     std::fs::write(&path, b"short").unwrap();
-    assert!(super::load_or_create_key(&path).is_none(), "fails closed");
+    let error = super::load_or_create_key(&path).expect_err("fails closed");
+    assert_eq!(error.kind(), std::io::ErrorKind::InvalidData);
     let leftovers: Vec<_> = std::fs::read_dir(dir.path())
         .unwrap()
         .filter_map(Result::ok)
@@ -505,8 +509,23 @@ fn concurrent_first_starts_agree_on_one_key() {
             .map(|handle| handle.join().unwrap())
             .collect()
     });
-    let first = keys[0].expect("a key");
-    assert!(keys.iter().all(|key| *key == Some(first)));
+    let first = keys[0].as_ref().expect("a key");
+    assert!(keys.iter().all(|key| key.as_ref().ok() == Some(first)));
+}
+
+#[test]
+fn a_repaired_key_file_works_without_a_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(super::STATE_KEY_FILE);
+    std::fs::write(&path, b"short").unwrap();
+    let cell = std::sync::OnceLock::new();
+    assert!(super::state_key_in(&cell, Some(&path)).is_none());
+    std::fs::remove_file(&path).unwrap();
+    let key = super::state_key_in(&cell, Some(&path)).expect("tries again");
+    // Once loaded, the key stays for the life of the process.
+    std::fs::write(&path, b"short").unwrap();
+    let again = super::state_key_in(&cell, Some(&path)).expect("kept");
+    assert_eq!(key.ticket_key, again.ticket_key);
 }
 
 #[test]

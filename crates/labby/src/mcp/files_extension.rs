@@ -6,18 +6,18 @@
 //! targets; the client sends the bytes there and retries the call with the
 //! echoed `requestState`. A tool that returns a file lists download targets in
 //! the completed result's `_meta`. See the working-group draft (SEP-3635) and
-//! `docs/surfaces/MCP.md#files-extension`.
+//! `docs/surfaces/MCP.md#files-extension-sep-3635`.
 //!
-//! Labby passes targets through; it does not carry the bytes itself (it is
-//! not a "relay" in the draft's terms). That leaves the gateway with four
-//! duties, all enforced here on the upstream proxy tail:
+//! The gateway has four duties, all enforced here on the upstream proxy tail:
 //!
-//! - **Only pass targets a client can use safely.** A `url` target with
-//!   `credentials: "omit"` (a presigned URL) passes unchanged. A `path` target
-//!   is relative to the upstream's MCP address, which the caller cannot see
-//!   because Labby fronts many upstreams at one address, and an `include`
-//!   target would need a credential the caller must never get. Both are
-//!   refused, as are targets that break the draft's shape and header rules.
+//! - **Only hand out targets a client can use safely.** A `url` target with
+//!   `credentials: "omit"` (a presigned URL) passes unchanged by default. A
+//!   `path` target is relative to the upstream's MCP address, which the caller
+//!   cannot see because Labby fronts many upstreams at one address, and an
+//!   `include` target would need a credential the caller must never get. Labby
+//!   replaces both with a target of its own and carries the bytes itself (see
+//!   [`crate::mcp::files_relay`]), or refuses them when `[mcp.files] relay` is
+//!   off. Targets that break the draft's shape and header rules are refused.
 //! - **Bind the caller to the state it hands out.** The upstream sees Labby's
 //!   credential, not the caller's, so its own `requestState` binding cannot
 //!   tell callers apart. Labby encrypts the upstream state and seals it
@@ -96,9 +96,8 @@ impl DeclaredFiles {
 /// upstreams the caller's route may see. `None` when none of them advertises
 /// the extension, so Labby advertises nothing.
 ///
-/// Labby passes targets through and carries no bytes itself, so it can offer
-/// `upload` only where an upstream does (the draft lets a gateway advertise
-/// `upload` only if it implements it and the server advertised it). An
+/// Labby offers `upload` only where an upstream does: the draft lets a gateway
+/// advertise `upload` only if it implements it and the server advertised it. An
 /// upstream declaring an unknown `revision` counts as not advertising, and
 /// settings Labby does not know are ignored. `maxInlineBytes` stays out: the
 /// upstreams' limits differ and Labby cannot tell a client which upstream a
@@ -172,8 +171,8 @@ struct SealedState {
     upload_issued: bool,
 }
 
-/// File name of the installation's files-extension key, kept next to the
-/// OAuth signing key in the auth state directory.
+/// File name of the installation's files-extension key, kept in the
+/// installation root.
 pub(crate) const STATE_KEY_FILE: &str = "files-state.key";
 
 /// Default relay size limits.
@@ -248,46 +247,55 @@ pub(crate) struct StateKey {
 /// state or relay ticket survives a restart and works across every process of
 /// the installation. Fails closed (`None`) when the file cannot be read or
 /// created, or does not hold exactly 32 bytes; callers then refuse the call
-/// rather than fall back to a key another process would not share. Nothing
-/// about the key is logged.
+/// rather than fall back to a key another process would not share, and the
+/// next call tries again. Nothing about the key is logged.
 pub(crate) fn state_key() -> Option<&'static StateKey> {
-    static KEY: OnceLock<Option<StateKey>> = OnceLock::new();
-    KEY.get_or_init(|| {
-        let key = match STATE_KEY_PATH.get() {
-            Some(path) => {
-                let Some(key) = load_or_create_key(path) else {
-                    tracing::error!(
-                        surface = "mcp",
-                        service = "files",
-                        action = "files.state_key",
-                        "files extension key file could not be read or created; file uploads and relays are refused until it is fixed"
-                    );
-                    return None;
-                };
-                key
-            }
-            None => {
-                let mut key = [0_u8; 32];
-                getrandom::fill(&mut key).ok()?;
-                key
-            }
-        };
-        let codec = RequestStateCodec::new_with_keyring("i1", [("i1", key)]).ok()?;
-        let mut derive_state = Sha256::new();
-        derive_state.update(b"labby files request state v1");
-        derive_state.update(key);
-        let state_key: [u8; 32] = derive_state.finalize().into();
-        let state_cipher = ChaCha20Poly1305::new_from_slice(&state_key).ok()?;
-        let mut derive = Sha256::new();
-        derive.update(b"labby files relay ticket v1");
-        derive.update(key);
-        Some(StateKey {
-            codec,
-            state_cipher,
-            ticket_key: derive.finalize().into(),
-        })
-    })
-    .as_ref()
+    static KEY: OnceLock<StateKey> = OnceLock::new();
+    state_key_in(&KEY, STATE_KEY_PATH.get().map(std::path::PathBuf::as_path))
+}
+
+fn state_key_in<'a>(
+    cell: &'a OnceLock<StateKey>,
+    path: Option<&std::path::Path>,
+) -> Option<&'a StateKey> {
+    if let Some(key) = cell.get() {
+        return Some(key);
+    }
+    let key = match path {
+        Some(path) => load_or_create_key(path)
+            .inspect_err(|error| {
+                tracing::error!(
+                    surface = "mcp",
+                    service = "files",
+                    action = "files.state_key",
+                    path = %path.display(),
+                    error = %error,
+                    "files extension key file could not be read or created; file uploads and relays are refused until it is fixed"
+                );
+            })
+            .ok()?,
+        None => random_key().ok()?,
+    };
+    let codec = RequestStateCodec::new_with_keyring("i1", [("i1", key)]).ok()?;
+    let mut derive_state = Sha256::new();
+    derive_state.update(b"labby files request state v1");
+    derive_state.update(key);
+    let state_key: [u8; 32] = derive_state.finalize().into();
+    let state_cipher = ChaCha20Poly1305::new_from_slice(&state_key).ok()?;
+    let mut derive = Sha256::new();
+    derive.update(b"labby files relay ticket v1");
+    derive.update(key);
+    Some(cell.get_or_init(|| StateKey {
+        codec,
+        state_cipher,
+        ticket_key: derive.finalize().into(),
+    }))
+}
+
+fn random_key() -> std::io::Result<[u8; 32]> {
+    let mut key = [0_u8; 32];
+    getrandom::fill(&mut key).map_err(|error| std::io::Error::other(error.to_string()))?;
+    Ok(key)
 }
 
 /// The codec, which binds and expires a state, and the cipher, which keeps
@@ -300,16 +308,26 @@ fn state_codec() -> Option<(&'static RequestStateCodec, &'static ChaCha20Poly130
 /// Creation is race-free across processes: the key is written to a private
 /// temporary file and linked into place, and a process that loses the race
 /// reads the winner's key.
-pub(crate) fn load_or_create_key(path: &std::path::Path) -> Option<[u8; 32]> {
-    match std::fs::read(path) {
-        Ok(bytes) => return <[u8; 32]>::try_from(bytes.as_slice()).ok(),
+///
+/// # Errors
+///
+/// The I/O error, or `InvalidData` when the file does not hold 32 bytes.
+pub(crate) fn load_or_create_key(path: &std::path::Path) -> std::io::Result<[u8; 32]> {
+    let read = || {
+        <[u8; 32]>::try_from(std::fs::read(path)?).map_err(|_| {
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "the file does not hold exactly 32 bytes",
+            )
+        })
+    };
+    match read() {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-        Err(_) => return None,
+        result => return result,
     }
-    let dir = path.parent()?;
-    std::fs::create_dir_all(dir).ok()?;
-    let mut key = [0_u8; 32];
-    getrandom::fill(&mut key).ok()?;
+    let dir = path.parent().unwrap_or(std::path::Path::new("."));
+    std::fs::create_dir_all(dir)?;
+    let key = random_key()?;
     let temp = dir.join(format!(
         ".{STATE_KEY_FILE}.{}.tmp",
         uuid::Uuid::new_v4().simple()
@@ -330,12 +348,9 @@ pub(crate) fn load_or_create_key(path: &std::path::Path) -> Option<[u8; 32]> {
     let linked = written.and_then(|()| std::fs::hard_link(&temp, path));
     drop(std::fs::remove_file(&temp));
     match linked {
-        Ok(()) => Some(key),
-        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
-            let bytes = std::fs::read(path).ok()?;
-            <[u8; 32]>::try_from(bytes.as_slice()).ok()
-        }
-        Err(_) => None,
+        Ok(()) => Ok(key),
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => read(),
+        Err(error) => Err(error),
     }
 }
 
@@ -412,8 +427,8 @@ pub(crate) enum UpstreamOutcome {
     /// The upstream answered, or Labby never sent the call.
     #[default]
     Known,
-    /// The call was sent and no usable answer came back, or the upstream
-    /// answered `-32602`: the tool may have run.
+    /// The call was sent and no usable answer came back: the tool may have
+    /// run. An upstream's own `-32602` is an answer, and passes through.
     Unknown,
 }
 

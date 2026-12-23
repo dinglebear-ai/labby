@@ -115,8 +115,8 @@ speaks AHP 1.1 to clients and drives Claude and Codex over ACP v1 through
 their official adapters, under the owner's accounts, and gives each agent
 session a Labby MCP endpoint scoped to its owner. It owns the host core,
 provider runtime, session store, account resolution and the AHP/ACP mapping.
-The WebSocket upgrade route, admin actions and access-store bindings stay in
-`labby`. See [Agent host](./services/AGENT_HOST.md).
+The WebSocket upgrade route, the admin actions, and the installation's account
+file and its sealer stay in `labby`. See [Agent host](./services/AGENT_HOST.md).
 
 ### `crates/labby-openapi`
 

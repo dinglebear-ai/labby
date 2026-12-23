@@ -49,12 +49,11 @@ use sha2::{Digest, Sha256};
 pub enum TransferError {
     /// The target breaks a rule, so Labby never sent anything to it.
     Refused(&'static str),
-    /// The connection failed or broke before the target answered.
+    /// The connection failed, or the body or connection broke off before the
+    /// target answered.
     Unreachable,
     /// The target answered with this status, which is not a success.
     Status(u16),
-    /// The body was larger than the declared or configured size.
-    TooLarge,
     /// The bytes do not match the declared size or digest.
     Mismatch(&'static str),
 }
@@ -63,9 +62,8 @@ impl std::fmt::Display for TransferError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Refused(reason) => write!(f, "the target was refused: {reason}"),
-            Self::Unreachable => f.write_str("the target could not be reached"),
+            Self::Unreachable => f.write_str("the transfer broke off before the target answered"),
             Self::Status(status) => write!(f, "the target answered HTTP {status}"),
-            Self::TooLarge => f.write_str("the file is larger than allowed"),
             Self::Mismatch(reason) => write!(f, "the file failed a check: {reason}"),
         }
     }
@@ -228,39 +226,46 @@ impl std::fmt::Debug for UpstreamCredential {
 /// Labby's own credential for `config`, for a target with
 /// `credentials: "include"`: the configured bearer token, or the OAuth access
 /// token Labby holds for `oauth_subject` on that upstream, plus the
-/// upstream's configured custom headers. Empty when Labby holds none, in
+/// upstream's configured custom headers. Empty when none is configured, in
 /// which case the target gets no credential.
+///
+/// # Errors
+///
+/// [`TransferError::Refused`] when a credential is configured but Labby cannot
+/// obtain it: the transfer must not go out anonymously instead.
 pub async fn upstream_credential(
     config: &labby_runtime::gateway_config::UpstreamConfig,
     oauth_subject: Option<&str>,
     oauth_cache: Option<&labby_auth::upstream::cache::OauthClientCache>,
-) -> UpstreamCredential {
+) -> Result<UpstreamCredential, TransferError> {
+    const UNAVAILABLE: TransferError =
+        TransferError::Refused("Labby's credential for the upstream is not available");
     let headers = crate::upstream::pool::configured_custom_headers(config)
-        .map(|headers| {
-            headers
-                .into_iter()
-                .map(|(name, mut value)| {
-                    value.set_sensitive(true);
-                    (name, value)
-                })
-                .collect()
+        .map_err(|_| UNAVAILABLE)?
+        .into_iter()
+        .map(|(name, mut value)| {
+            value.set_sensitive(true);
+            (name, value)
         })
-        .unwrap_or_default();
+        .collect();
     let bearer = if config.oauth.is_some() {
-        match (oauth_subject, oauth_cache) {
-            (Some(subject), Some(cache)) => match cache.get_or_build(config, subject).await {
-                Ok(client) => client.get_access_token().await.ok(),
-                Err(_) => None,
-            },
-            _ => None,
-        }
+        let (Some(subject), Some(cache)) = (oauth_subject, oauth_cache) else {
+            return Err(UNAVAILABLE);
+        };
+        let client = cache
+            .get_or_build(config, subject)
+            .await
+            .map_err(|_| UNAVAILABLE)?;
+        Some(client.get_access_token().await.map_err(|_| UNAVAILABLE)?)
     } else {
         config
             .bearer_token_env
             .as_deref()
-            .and_then(|env| crate::upstream::auth::required_bearer_token(env).ok())
+            .map(crate::upstream::auth::required_bearer_token)
+            .transpose()
+            .map_err(|_| UNAVAILABLE)?
     };
-    UpstreamCredential { bearer, headers }
+    Ok(UpstreamCredential { bearer, headers })
 }
 
 /// The MCP address of an HTTP upstream, against which its `path` targets
@@ -483,7 +488,7 @@ pub fn resolve_target(
         }
     }
 
-    // An include target for an upstream Labby holds no credential for goes
+    // An include target for an upstream with no credential configured goes
     // out without one; the target will refuse it if it needs one.
     let (bearer, upstream_headers) = if include {
         (credential.bearer.clone(), credential.headers.clone())
@@ -545,7 +550,15 @@ impl reqwest::dns::Resolve for GlobalOnlyResolver {
     }
 }
 
-fn build_client(global_only: bool) -> Option<Client> {
+/// Longest one upload may take, from connecting to the target's answer. The
+/// target answers only after the whole body, so silence says nothing about an
+/// upload that has stalled; this bounds it instead.
+pub const UPLOAD_TIMEOUT: Duration = Duration::from_mins(30);
+
+/// Longest a download may go without a byte arriving.
+const DOWNLOAD_STALL_TIMEOUT: Duration = Duration::from_mins(2);
+
+fn build_client(global_only: bool, direction: Direction) -> Option<Client> {
     // The binary installs the ring provider at startup; tests and embedders
     // may not. Idempotent: an error only means one is installed already.
     drop(rustls::crypto::ring::default_provider().install_default());
@@ -554,8 +567,12 @@ fn build_client(global_only: bool) -> Option<Client> {
         .no_gzip()
         .redirect(reqwest::redirect::Policy::none())
         .retry(reqwest::retry::never())
-        .connect_timeout(Duration::from_secs(10))
-        .read_timeout(Duration::from_secs(120));
+        .connect_timeout(Duration::from_secs(10));
+    // reqwest's read timeout runs until the response starts, however fast the
+    // request body moves, so an upload must not have one.
+    if direction == Direction::Download {
+        builder = builder.read_timeout(DOWNLOAD_STALL_TIMEOUT);
+    }
     if global_only {
         builder = builder.dns_resolver(Arc::new(GlobalOnlyResolver));
     }
@@ -564,16 +581,14 @@ fn build_client(global_only: bool) -> Option<Client> {
 
 fn client_for(
     target: &ResolvedTarget,
+    direction: Direction,
     policy: TargetPolicy,
 ) -> Result<&'static Client, TransferError> {
-    static GLOBAL: OnceLock<Option<Client>> = OnceLock::new();
-    static ANY: OnceLock<Option<Client>> = OnceLock::new();
-    let client = if target.via_path || policy.allow_private_url_targets {
-        ANY.get_or_init(|| build_client(false))
-    } else {
-        GLOBAL.get_or_init(|| build_client(true))
-    };
-    client
+    static CLIENTS: [OnceLock<Option<Client>>; 4] = [const { OnceLock::new() }; 4];
+    let global_only = !(target.via_path || policy.allow_private_url_targets);
+    let index = usize::from(global_only) * 2 + usize::from(direction == Direction::Upload);
+    CLIENTS[index]
+        .get_or_init(|| build_client(global_only, direction))
         .as_ref()
         .ok_or(TransferError::Refused("no HTTP client is available"))
 }
@@ -674,7 +689,7 @@ pub async fn upload(
     length: u64,
     policy: TargetPolicy,
 ) -> Result<(), TransferError> {
-    let client = client_for(target, policy)?;
+    let client = client_for(target, Direction::Upload, policy)?;
     let body = capped(body, length);
     let (content_type, total, body) = match target.form.as_ref() {
         Some(form) => {
@@ -720,17 +735,10 @@ pub async fn upload(
         .request(target.method.clone(), target.url.clone())
         .headers(headers)
         .body(body)
+        .timeout(UPLOAD_TIMEOUT)
         .send()
         .await
-        .map_err(|error| {
-            // A body that broke off mid-stream, including one over its cap,
-            // is reported as too large; anything else as unreachable.
-            if error.is_body() {
-                TransferError::TooLarge
-            } else {
-                TransferError::Unreachable
-            }
-        })?;
+        .map_err(|_| TransferError::Unreachable)?;
     let status = response.status();
     drop(response);
     if status.is_success() {
@@ -779,7 +787,7 @@ pub async fn open_download(
     range: Option<&HeaderValue>,
     policy: TargetPolicy,
 ) -> Result<OpenDownload, TransferError> {
-    let client = client_for(target, policy)?;
+    let client = client_for(target, Direction::Download, policy)?;
     let mut headers = configured_headers(target);
     for (name, value) in &target.headers {
         headers.insert(name.clone(), value.clone());
