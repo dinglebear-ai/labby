@@ -78,15 +78,14 @@ fn representative_value(arg: &clap::Arg) -> String {
     {
         return value.get_name().to_owned();
     }
-    if arg.get_id() == "person" {
-        return "contract-principal=person@example.invalid".to_owned();
-    }
     let hint = arg
         .get_value_names()
         .and_then(|names| names.first())
         .map(|name| name.as_str().to_ascii_uppercase())
         .unwrap_or_else(|| arg.get_id().as_str().to_ascii_uppercase());
-    if hint.contains("URL") || hint.contains("ENDPOINT") || hint.contains("SERVER") {
+    if hint == "PRINCIPAL=EMAIL" {
+        "contract-principal=person@example.invalid".to_owned()
+    } else if hint.contains("URL") || hint.contains("ENDPOINT") || hint.contains("SERVER") {
         "https://example.invalid".to_owned()
     } else if hint.contains("DURATION")
         || ((hint.contains("TIMEOUT") || hint.contains("GRACE"))

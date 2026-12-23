@@ -3740,7 +3740,7 @@ async fn ending_all_sign_ins_keeps_who_was_known_and_frees_the_provider() {
         .unwrap();
     assert_eq!(switched.generation, 2);
     // Google's leftover credentials say nothing about the new login's people.
-    assert!(store.known_inbound_identities().await.unwrap().is_empty());
+    assert_eq!(store.known_inbound_identities().await.unwrap(), Vec::new());
 }
 
 /// The offline command reads who was here from a gateway that stopped long ago.
@@ -3765,5 +3765,8 @@ async fn opening_a_stopped_gateways_database_keeps_what_expired() {
     assert_eq!(found.known_inbound_identities().await.unwrap().len(), 1);
     drop(found);
     let started = SqliteStore::open(path).await.unwrap();
-    assert!(started.known_inbound_identities().await.unwrap().is_empty());
+    assert_eq!(
+        started.known_inbound_identities().await.unwrap(),
+        Vec::new()
+    );
 }

@@ -137,13 +137,11 @@ async fn gateway_starts_while_the_login_is_unreachable() {
         error.to_string(),
         "the sign-in service cannot be used right now; try again later"
     );
-    let InboundProviderRuntime::Oidc(provider) = &*state.inbound_provider else {
-        panic!("another provider was selected");
-    };
-    assert_eq!(
-        provider.redirect_uri.as_str(),
-        "https://lab.example.test/auth/oidc/callback"
-    );
+    assert!(matches!(
+        &*state.inbound_provider,
+        InboundProviderRuntime::Oidc(provider)
+            if provider.redirect_uri.as_str() == "https://lab.example.test/auth/oidc/callback"
+    ));
 }
 
 /// What was learned about the login an hour ago still works while it has an
