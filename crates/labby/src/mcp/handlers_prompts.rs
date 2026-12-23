@@ -959,7 +959,13 @@ impl LabMcpServer {
                             Some(&config.name),
                             Some(summary.as_ref()),
                         );
-                        Err(invalid_params_agent_error(
+                        // A held fetch is no fault of the caller's parameters.
+                        let agent_error = if kind == "rate_limited" {
+                            internal_agent_error
+                        } else {
+                            invalid_params_agent_error
+                        };
+                        Err(agent_error(
                             kind,
                             format!(
                                 "Upstream `{}` failed while fetching prompt `{prompt_name}`.",

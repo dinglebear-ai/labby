@@ -43,6 +43,16 @@ fn doubles_from_fifteen_seconds_up_to_five_minutes() {
 }
 
 #[test]
+fn connects_failed_as_rate_limited_only_when_every_one_was() {
+    assert_eq!(connect_failure_kind([true, true]), "rate_limited");
+    assert_eq!(
+        connect_failure_kind([true, false]),
+        "upstream_connect_error"
+    );
+    assert_eq!(connect_failure_kind([]), "upstream_connect_error");
+}
+
+#[test]
 fn keeps_a_named_wait_up_to_fifteen_minutes() {
     let holds = RateLimitHolds::default();
     assert_eq!(

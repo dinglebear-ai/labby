@@ -363,8 +363,9 @@ impl UpstreamPool {
                 capabilities.clone(),
             ) => connected,
         };
-        let (peer, routes, _, _, active_calls) =
-            connected.ok_or_else(|| self.event_connect_error(&config.name, subject))?;
+        let (peer, routes, _, _, active_calls) = connected.map_err(|rate_limited| {
+            rate_limited.map_or(UpstreamEventError::Unavailable, capability_error)
+        })?;
         if !peer_declares_events(&peer) {
             return Err(UpstreamEventError::Unavailable);
         }
@@ -507,10 +508,15 @@ impl UpstreamPool {
             .ok_or(UpstreamEventError::Unavailable)
     }
 
-    /// Why an event call got no connection: rate limited while a 429 holds
-    /// connects for SUBJECT (`None` for the shared pool), else unavailable.
-    fn event_connect_error(&self, upstream: &str, subject: Option<&str>) -> UpstreamEventError {
-        self.held_connect_error(upstream, subject)
+    /// ERROR, a failed connect for an event call: rate limited when it is a
+    /// 429 or a hold, else unavailable.
+    fn event_connect_error(
+        &self,
+        config: &UpstreamConfig,
+        subject: &str,
+        error: &anyhow::Error,
+    ) -> UpstreamEventError {
+        self.rate_limited_connect_error(config, subject, &error.to_string())
             .map_or(UpstreamEventError::Unavailable, capability_error)
     }
 
@@ -529,11 +535,11 @@ impl UpstreamPool {
             self.ensure_lazy_upstream_entry(config).await;
             self.acquire_subject_peer(config, subject)
                 .await
-                .map_err(|_| self.event_connect_error(&config.name, Some(subject)))?
+                .map_err(|error| self.event_connect_error(config, subject, &error))?
         } else {
             self.ensure_connection_for_upstream(config, subject, None)
                 .await
-                .map_err(|_| self.event_connect_error(&config.name, None))?;
+                .map_err(|error| self.event_connect_error(config, "", &error))?;
             self.acquire_peer(&config.name, UpstreamCapability::Tools, "events")
                 .await
                 .ok_or(UpstreamEventError::Unavailable)?

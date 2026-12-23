@@ -15,7 +15,7 @@ use crate::gateway::SHARED_GATEWAY_OAUTH_SUBJECT;
 use crate::gateway::code_mode::{
     CodeModeExecutionSource, CodeModeHistoryEntry, CodeModeSourceLookup,
 };
-use crate::upstream::pool::{ToolCatalogGeneration, UpstreamPool};
+use crate::upstream::pool::{ToolCatalogGeneration, UpstreamPool, connect_failure_kind};
 use crate::upstream::types::{UpstreamCapability, UpstreamRuntimeOwner, UpstreamTool};
 use labby_runtime::error::ToolError;
 use labby_runtime::gateway_config::{CodeModeConfig, GatewayConfig, UpstreamConfig};
@@ -120,6 +120,8 @@ async fn healthy_tools_with_generation(
 struct CodeModeReprobeFailure {
     upstream: String,
     message: String,
+    /// A 429 or a hold (`UpstreamPool::connect_rate_limit_applies`).
+    rate_limited: bool,
 }
 
 fn upstream_allowed(upstream: &str, allowed_upstreams: Option<&BTreeSet<String>>) -> bool {
@@ -324,6 +326,10 @@ impl GatewayManager {
                     .await
                 {
                     failures.push(CodeModeReprobeFailure {
+                        rate_limited: UpstreamPool::connect_rate_limit_applies(
+                            upstream,
+                            &err.to_string(),
+                        ),
                         upstream: upstream.name.clone(),
                         message: err.to_string(),
                     });
@@ -336,7 +342,10 @@ impl GatewayManager {
                     .collect::<Vec<_>>()
                     .join("; ");
                 return Err(ToolError::Sdk {
-                    sdk_kind: "upstream_connect_error".to_string(),
+                    sdk_kind: connect_failure_kind(
+                        failures.iter().map(|failure| failure.rate_limited),
+                    )
+                    .to_string(),
                     message: format!("failed to connect upstreams for code mode: {details}"),
                 });
             }
@@ -387,7 +396,11 @@ impl GatewayManager {
                     " If credentials are missing, use the native gateway action gateway.oauth.authorize with this upstream name from a lab-scoped connector for the same account (lab:read alone cannot create credentials), open its authorization_url in a browser signed into the same Labby account, then retry. Do not repeat shared gateway authorization or request admin scope for a restricted connector."
                 } else { "" };
                 ToolError::Sdk {
-                    sdk_kind: "upstream_connect_error".to_string(),
+                    sdk_kind: connect_failure_kind([UpstreamPool::connect_rate_limit_applies(
+                        &upstream,
+                        &err.to_string(),
+                    )])
+                    .to_string(),
                     message: format!("failed to connect upstream `{upstream_name}`: {err}{recovery}"),
                 }
             })?;
@@ -854,6 +867,7 @@ impl GatewayManager {
         let mut updates = Vec::new();
         let mut connected = 0usize;
         let mut failures = Vec::new();
+        let mut rate_limited = Vec::new();
         let mut failed_upstream_names = Vec::new();
         let mut failed_probes = Vec::new();
         let budget_exhausted = loop {
@@ -882,6 +896,10 @@ impl GatewayManager {
                          suppressing retries briefly"
                     );
                     failed_upstream_names.push(upstream.name.clone());
+                    rate_limited.push(UpstreamPool::connect_rate_limit_applies(
+                        &upstream,
+                        &error.to_string(),
+                    ));
                     failures.push(format!("{}: {error}", upstream.name));
                     // Only this arm is a real failure. The budget-exhausted
                     // paths below are not, and must not be suppressed.
@@ -954,6 +972,12 @@ impl GatewayManager {
         // and a silent empty catalog is exactly what the broker's fail-closed
         // contract forbids.
         if cache_hits == 0 && connected == 0 {
+            // Upstreams that did not fail are missing for another reason.
+            let others = [&suppressed, &in_flight, &not_attempted]
+                .iter()
+                .any(|names| !names.is_empty());
+            let sdk_kind =
+                connect_failure_kind(rate_limited.into_iter().chain(others.then_some(false)));
             let mut details = failures;
             if !suppressed.is_empty() {
                 details.push(format!(
@@ -986,7 +1010,7 @@ impl GatewayManager {
                 "one-shot Code Mode catalog has no usable upstreams"
             );
             return Err(ToolError::Sdk {
-                sdk_kind: "upstream_connect_error".to_string(),
+                sdk_kind: sdk_kind.to_string(),
                 message: format!(
                     "no Code Mode upstream connected for the one-shot catalog: {}",
                     details.join("; ")
@@ -1188,6 +1212,10 @@ impl GatewayManager {
                 }
                 Err(err) => {
                     failures.push(CodeModeReprobeFailure {
+                        rate_limited: UpstreamPool::connect_rate_limit_applies(
+                            &upstream,
+                            &err.to_string(),
+                        ),
                         upstream: upstream.name.clone(),
                         message: err.to_string(),
                     });
@@ -1241,19 +1269,13 @@ impl GatewayManager {
             } else {
                 format!("failed to refresh Code Mode catalog: {details}")
             };
-            // Only upstreams that asked for fewer requests failed: say so, with
-            // their wait, so callers back off instead of retrying at once.
-            let rate_limited = !timed_out
-                && failures
-                    .iter()
-                    .all(|failure| crate::upstream::pool::is_rate_limited(&failure.message));
+            let sdk_kind = if timed_out {
+                "upstream_connect_error"
+            } else {
+                connect_failure_kind(failures.iter().map(|failure| failure.rate_limited))
+            };
             return Err(ToolError::Sdk {
-                sdk_kind: if rate_limited {
-                    "rate_limited"
-                } else {
-                    "upstream_connect_error"
-                }
-                .to_string(),
+                sdk_kind: sdk_kind.to_string(),
                 message,
             });
         }

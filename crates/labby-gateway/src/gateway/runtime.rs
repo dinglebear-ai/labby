@@ -27,8 +27,8 @@ use crate::process::unix::terminate_process_group_sigkill;
 use crate::process::unix::{pid_is_alive, terminate_sigkill};
 #[cfg(target_os = "linux")]
 use crate::process::unix::{process_group_id, process_has_ancestor, read_cmdline};
-use crate::upstream::pool::{UpstreamPool, UpstreamRestart};
-use crate::upstream::types::{UpstreamCapability, UpstreamRuntimeMetadata, UpstreamRuntimeOwner};
+use crate::upstream::pool::{UpstreamPool, UpstreamRestart, connect_failure_kind};
+use crate::upstream::types::{UpstreamRuntimeMetadata, UpstreamRuntimeOwner};
 use labby_runtime::error::ToolError;
 use labby_runtime::gateway_config::{GatewayConfig, UpstreamConfig};
 use labby_runtime::redact::redact_secret_like_segments;
@@ -389,8 +389,9 @@ impl GatewayManager {
     /// reporting `connected: false`, exactly as `gateway.test` reports a
     /// failed probe. The action fails only when the transaction cannot run:
     /// the upstream is unknown or disabled, the runtime is not initialized,
-    /// its configuration changed under the connect gate, or the cleanup
-    /// itself failed.
+    /// its configuration changed under the connect gate, a 429 holds new
+    /// connects (kind `rate_limited`; the live connection is kept), or the
+    /// cleanup itself failed.
     pub async fn restart_mcp_upstream(
         &self,
         name: &str,
@@ -442,9 +443,13 @@ impl GatewayManager {
                     || manager.kill_upstream_processes(&name, aggressive, false),
                 )
                 .await
-                .map_err(|error| ToolError::Sdk {
-                    sdk_kind: "upstream_connect_error".to_owned(),
-                    message: error.to_string(),
+                .map_err(|error| {
+                    let message = error.to_string();
+                    let limited = UpstreamPool::connect_rate_limit_applies(&upstream, &message);
+                    ToolError::Sdk {
+                        sdk_kind: connect_failure_kind([limited]).to_owned(),
+                        message,
+                    }
                 })?;
             let cleanup = cleanup?;
             if let Err(error) = &reconnect {
@@ -459,9 +464,9 @@ impl GatewayManager {
                 // the subject's cached summary; a shared connection's
                 // failure belongs to the upstream's runtime state.
                 if upstream.oauth.is_none() || scope.oauth_subject.is_none() {
-                    pool.record_failure_for(
-                        &name,
-                        UpstreamCapability::Tools,
+                    pool.record_restart_failure(
+                        &upstream,
+                        &error.to_string(),
                         format!("upstream restart failed: {message}"),
                     )
                     .await;

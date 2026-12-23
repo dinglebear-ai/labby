@@ -369,6 +369,39 @@ mod tests {
         (pool, calls, received)
     }
 
+    /// Cached tools outlive a connection that a 429 kept from being replaced:
+    /// the call names the hold, and without one it is still not connected.
+    #[tokio::test]
+    async fn checked_call_without_a_connection_names_the_hold() {
+        use super::super::checked_call::CheckedToolCallError;
+        let (pool, calls, _) = fixture(None, false).await;
+        let mut config = super::super::testsupport::test_upstream_config();
+        config.name = "alpha".into();
+        pool.connections.write().await.remove("alpha");
+        let call = || {
+            pool.checked_call_tool(
+                &config,
+                None,
+                CallToolRequestParams::new("nested/tool"),
+                |_| Ok(()),
+            )
+        };
+
+        assert!(matches!(
+            call().await,
+            Err(CheckedToolCallError::Unavailable)
+        ));
+        pool.rate_limit_holds
+            .record("alpha", "", "HTTP 429; retry after 40 s");
+        assert!(matches!(
+            call().await,
+            Err(CheckedToolCallError::Capability(
+                super::super::CapabilityCallError::RateLimited { .. }
+            ))
+        ));
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+    }
+
     #[tokio::test]
     async fn checked_call_uses_the_published_descriptor_without_listing_again() {
         let (pool, calls, _) = fixture(None, false).await;

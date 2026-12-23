@@ -27,10 +27,22 @@ const MOST_HOLDS: usize = 1024;
 /// transport's `unexpected server response:` prefix: a Unix-socket error
 /// quotes the response body after it, and an upstream's JSON-RPC error
 /// message is free text, so "HTTP 429" elsewhere in either is not a 429.
-pub(crate) fn is_rate_limited(error: &str) -> bool {
+pub(super) fn is_rate_limited(error: &str) -> bool {
     let lower = error.to_ascii_lowercase();
     lower.contains("unexpected server response: http 429")
         || lower.contains(&HELD_PHRASE.to_ascii_lowercase())
+}
+
+/// The kind to report for failed connects, each LIMITED when its error is a 429
+/// or a hold (`connect_rate_limit_applies`): `rate_limited` when all are, so
+/// callers back off instead of retrying at once, else `upstream_connect_error`.
+pub(crate) fn connect_failure_kind(limited: impl IntoIterator<Item = bool>) -> &'static str {
+    let mut limited = limited.into_iter().peekable();
+    if limited.peek().is_some() && limited.all(|limited| limited) {
+        "rate_limited"
+    } else {
+        "upstream_connect_error"
+    }
 }
 
 /// The wait an upstream named in ERROR text (`retry after N s`), if any.
@@ -206,7 +218,7 @@ impl super::UpstreamPool {
     /// (by URL or over a Unix socket) answers with a status: a stdio
     /// upstream's connect error quotes its child's stderr, which may merely
     /// mention one.
-    pub(super) fn connect_rate_limit_applies(
+    pub(crate) fn connect_rate_limit_applies(
         config: &labby_runtime::gateway_config::UpstreamConfig,
         error: &str,
     ) -> bool {
@@ -249,6 +261,39 @@ impl super::UpstreamPool {
         }
         self.hold_after_call_rate_limit(&config.name, subject, error, epoch);
         false
+    }
+
+    /// ERROR, a failed connect of CONFIG for SUBJECT, as what its caller is
+    /// told when the reason is a 429 or a hold; `None` for any other failure.
+    /// Read from the error itself, so a hold that ended or was never recorded
+    /// (a zero `Retry-After`, a replaced endpoint) changes nothing.
+    pub(super) fn rate_limited_connect_error(
+        &self,
+        config: &labby_runtime::gateway_config::UpstreamConfig,
+        subject: &str,
+        error: &str,
+    ) -> Option<super::CapabilityCallError> {
+        if !Self::connect_rate_limit_applies(config, error) {
+            return None;
+        }
+        let wait = self
+            .rate_limit_holds
+            .remaining(&config.name, subject)
+            .or_else(|| named_wait(error).map(|named| named.min(LONGEST_NAMED_HOLD)))
+            .unwrap_or_default();
+        Some(super::CapabilityCallError::RateLimited {
+            message: held_message(&config.name, wait),
+        })
+    }
+
+    /// Why a pooled call found no connection to UPSTREAM, when a 429 holds
+    /// connects of the shared pool: it is rate limited, not disconnected.
+    pub(super) fn held_pool_error(&self, upstream: &str) -> Option<super::CapabilityCallError> {
+        self.rate_limit_holds.remaining(upstream, "").map(|wait| {
+            super::CapabilityCallError::RateLimited {
+                message: held_message(upstream, wait),
+            }
+        })
     }
 
     /// Hold connects after a failed connect of CONFIG, when

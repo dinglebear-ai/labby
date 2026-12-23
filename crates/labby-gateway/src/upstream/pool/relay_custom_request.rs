@@ -140,17 +140,19 @@ impl UpstreamPool {
                 config, None, downstream, session_id, capabilities
             ) => connection,
         };
-        let Some((peer, routes, cancellation_sender, _generation, _active_call)) = connection
-        else {
-            log_upstream_request_error(
-                event,
-                started.elapsed().as_millis(),
-                "connect_error",
-                None,
-                None,
-                None,
-            );
-            return self.held_connect_error(&config.name, None).map(Err);
+        let (peer, routes, cancellation_sender, _generation, _active_call) = match connection {
+            Ok(connection) => connection,
+            Err(rate_limited) => {
+                log_upstream_request_error(
+                    event,
+                    started.elapsed().as_millis(),
+                    "connect_error",
+                    None,
+                    None,
+                    None,
+                );
+                return rate_limited.map(Err);
+            }
         };
         let _permit = match await_relay_permit(
             self.acquire_upstream_call_permit(&config.name),
@@ -260,13 +262,16 @@ impl UpstreamPool {
         let started = Instant::now();
         let method = request.method.clone();
         let event = UpstreamRequestLog::extension(upstream_name, &method, false);
-        let peer = self
+        let Some(peer) = self
             .acquire_peer(
                 upstream_name,
                 UpstreamCapability::Tools,
                 "extension.request",
             )
-            .await?;
+            .await
+        else {
+            return self.held_pool_error(upstream_name).map(Err);
+        };
         log_upstream_request_start(event);
         let mut meta: RequestMetaObject = std::mem::take(request.get_meta_mut());
         // The shared connection mints its own progress token; a downstream one

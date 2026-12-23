@@ -308,6 +308,21 @@ impl UpstreamPool {
         Ok(peer_declares_skills(&peer).then_some(peer))
     }
 
+    /// ERROR, a failed connect for a Skills operation: rate limited when it is
+    /// a 429 or a hold, else unavailable.
+    fn skills_connect_error(
+        &self,
+        config: &UpstreamConfig,
+        subject: &str,
+        error: &anyhow::Error,
+    ) -> UpstreamSkillsError {
+        self.rate_limited_connect_error(config, subject, &error.to_string())
+            .map_or(
+                UpstreamSkillsError::Unavailable,
+                UpstreamSkillsError::Capability,
+            )
+    }
+
     /// Resolve the same identity-scoped peer for every Skills operation.
     pub(super) async fn skills_request_peer(
         &self,
@@ -325,11 +340,11 @@ impl UpstreamPool {
             return self
                 .acquire_subject_peer(config, subject)
                 .await
-                .map_err(|_| UpstreamSkillsError::Unavailable);
+                .map_err(|error| self.skills_connect_error(config, subject, &error));
         }
         self.ensure_connection_for_upstream(config, subject, None)
             .await
-            .map_err(|_| UpstreamSkillsError::Unavailable)?;
+            .map_err(|error| self.skills_connect_error(config, "", &error))?;
         self.acquire_peer(
             &config.name,
             super::super::types::UpstreamCapability::Skills,

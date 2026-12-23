@@ -1286,6 +1286,16 @@ fn downstream_cancelled(reason: &str) -> String {
     .to_string()
 }
 
+/// A live relay connection for one caller: its peer, routes, cancellation
+/// sender, runtime generation, and the guard that counts its active calls.
+pub(super) type RelayPeer = (
+    Peer<RoleClient>,
+    Arc<RelayRouteState>,
+    Option<HttpCancellationSender>,
+    Option<u64>,
+    Arc<()>,
+);
+
 impl UpstreamPool {
     /// Keep gate validation and relay cache publication atomic with reconcile.
     async fn with_current_relay_gate<T>(
@@ -1483,23 +1493,26 @@ impl UpstreamPool {
                     config, subject, downstream, session_id, capabilities
                 ) => connection,
             };
-            let Some(connection) = connection else {
-                log_upstream_request_error(
-                    event,
-                    started.elapsed().as_millis(),
-                    "connect_error",
-                    None,
-                    None,
-                    None,
-                );
-                super::usage_record::record_usage_call(
-                    self,
-                    event,
-                    caller_subject,
-                    "connect_error",
-                    started.elapsed().as_millis(),
-                );
-                return self.held_connect_error(&config.name, subject).map(Err);
+            let connection = match connection {
+                Ok(connection) => connection,
+                Err(rate_limited) => {
+                    log_upstream_request_error(
+                        event,
+                        started.elapsed().as_millis(),
+                        "connect_error",
+                        None,
+                        None,
+                        None,
+                    );
+                    super::usage_record::record_usage_call(
+                        self,
+                        event,
+                        caller_subject,
+                        "connect_error",
+                        started.elapsed().as_millis(),
+                    );
+                    return rate_limited.map(Err);
+                }
             };
             let (peer, routes, cancellation_sender, generation, active_call) = connection;
 
@@ -2021,23 +2034,26 @@ impl UpstreamPool {
                     config, subject, downstream, session_id, capabilities
                 ) => connection,
             };
-            let Some(connection) = connection else {
-                log_upstream_request_error(
-                    event,
-                    started.elapsed().as_millis(),
-                    "connect_error",
-                    None,
-                    None,
-                    None,
-                );
-                super::usage_record::record_usage_call(
-                    self,
-                    event,
-                    subject,
-                    "connect_error",
-                    started.elapsed().as_millis(),
-                );
-                return self.held_connect_error(&config.name, subject).map(Err);
+            let connection = match connection {
+                Ok(connection) => connection,
+                Err(rate_limited) => {
+                    log_upstream_request_error(
+                        event,
+                        started.elapsed().as_millis(),
+                        "connect_error",
+                        None,
+                        None,
+                        None,
+                    );
+                    super::usage_record::record_usage_call(
+                        self,
+                        event,
+                        subject,
+                        "connect_error",
+                        started.elapsed().as_millis(),
+                    );
+                    return rate_limited.map(Err);
+                }
             };
             let (peer, routes, cancellation_sender, generation, active_call) = connection;
             let _stdio_inflight = super::stdio_transport::register_inflight(event, generation);
@@ -2469,23 +2485,26 @@ impl UpstreamPool {
                     config, subject, downstream, session_id, capabilities
                 ) => connection,
             };
-            let Some(connection) = connection else {
-                log_upstream_request_error(
-                    event,
-                    started.elapsed().as_millis(),
-                    "connect_error",
-                    None,
-                    None,
-                    None,
-                );
-                super::usage_record::record_usage_call(
-                    self,
-                    event,
-                    subject,
-                    "connect_error",
-                    started.elapsed().as_millis(),
-                );
-                return self.held_connect_error(&config.name, subject).map(Err);
+            let connection = match connection {
+                Ok(connection) => connection,
+                Err(rate_limited) => {
+                    log_upstream_request_error(
+                        event,
+                        started.elapsed().as_millis(),
+                        "connect_error",
+                        None,
+                        None,
+                        None,
+                    );
+                    super::usage_record::record_usage_call(
+                        self,
+                        event,
+                        subject,
+                        "connect_error",
+                        started.elapsed().as_millis(),
+                    );
+                    return rate_limited.map(Err);
+                }
             };
             let (peer, routes, cancellation_sender, generation, active_call) = connection;
             let _stdio_inflight = super::stdio_transport::register_inflight(event, generation);
@@ -2725,25 +2744,11 @@ impl UpstreamPool {
         }
     }
 
-    /// Why a connect gave nothing, when the reason is a 429 hold on the
-    /// upstream and SUBJECT (`None` for the shared pool): the caller is told
-    /// it is rate limited, not that the upstream is disconnected.
-    pub(super) fn held_connect_error(
-        &self,
-        upstream: &str,
-        subject: Option<&str>,
-    ) -> Option<super::CapabilityCallError> {
-        self.rate_limit_holds
-            .remaining(upstream, subject.unwrap_or(""))
-            .map(|wait| super::CapabilityCallError::RateLimited {
-                message: super::rate_limit::held_message(upstream, wait),
-            })
-    }
-
     /// Return a cached relay peer for one full [`RelayCacheKey`], or open and
     /// cache a new relay connection. Mirrors `acquire_or_connect_subject`:
     /// write-locked fast path with inline TTL + dead-transport eviction, then a
-    /// per-key single-flight slow path.
+    /// per-key single-flight slow path. The error names the wait when a 429
+    /// kept the relay from connecting, and is `None` for any other reason.
     pub(super) async fn acquire_or_connect_relay(
         &self,
         config: &UpstreamConfig,
@@ -2751,13 +2756,7 @@ impl UpstreamPool {
         downstream: Peer<RoleServer>,
         session_id: u64,
         capabilities: ClientCapabilities,
-    ) -> Option<(
-        Peer<RoleClient>,
-        Arc<RelayRouteState>,
-        Option<HttpCancellationSender>,
-        Option<u64>,
-        Arc<()>,
-    )> {
+    ) -> Result<RelayPeer, Option<super::CapabilityCallError>> {
         self.drain_oauth_client_capacity_evictions().await;
         self.acquire_or_connect_relay_guarded(config, subject, downstream, session_id, capabilities)
             .await
@@ -2772,13 +2771,7 @@ impl UpstreamPool {
         downstream: Peer<RoleServer>,
         session_id: u64,
         capabilities: ClientCapabilities,
-    ) -> Option<(
-        Peer<RoleClient>,
-        Arc<RelayRouteState>,
-        Option<HttpCancellationSender>,
-        Option<u64>,
-        Arc<()>,
-    )> {
+    ) -> Result<RelayPeer, Option<super::CapabilityCallError>> {
         let key = (
             config.name.clone(),
             session_id,
@@ -2796,15 +2789,9 @@ impl UpstreamPool {
         downstream: Peer<RoleServer>,
         capabilities: ClientCapabilities,
         key: RelayCacheKey,
-    ) -> Option<(
-        Peer<RoleClient>,
-        Arc<RelayRouteState>,
-        Option<HttpCancellationSender>,
-        Option<u64>,
-        Arc<()>,
-    )> {
+    ) -> Result<RelayPeer, Option<super::CapabilityCallError>> {
         if !self.upstream_config_matches(config) {
-            return None;
+            return Err(None);
         }
         let lifecycle_epoch =
             subject.and_then(|subject| self.oauth_lifecycle_epoch(&config.name, subject));
@@ -2824,7 +2811,7 @@ impl UpstreamPool {
                     && !entry.peer.is_transport_closed()
                 {
                     entry.last_used = Instant::now();
-                    return Some((
+                    return Ok((
                         entry.peer.clone(),
                         Arc::clone(&entry.routes),
                         entry.cancellation_sender.clone(),
@@ -2849,7 +2836,7 @@ impl UpstreamPool {
                 && locks.keys().filter(|existing| existing.1 == key.1).count()
                     >= self.call_concurrency
             {
-                return None;
+                return Err(None);
             }
             locks
                 .entry(key.clone())
@@ -2867,7 +2854,7 @@ impl UpstreamPool {
                     && !entry.peer.is_transport_closed()
                 {
                     entry.last_used = Instant::now();
-                    return Some((
+                    return Ok((
                         entry.peer.clone(),
                         Arc::clone(&entry.routes),
                         entry.cancellation_sender.clone(),
@@ -2886,7 +2873,9 @@ impl UpstreamPool {
             Ok(epoch) => epoch,
             Err(held) => {
                 tracing::warn!(upstream = %config.name, kind = "rate_limited", "{held}");
-                return None;
+                return Err(Some(super::CapabilityCallError::RateLimited {
+                    message: held,
+                }));
             }
         };
 
@@ -2930,7 +2919,7 @@ impl UpstreamPool {
                     )
                     .await;
                 }
-                return None;
+                return Err(self.rate_limited_connect_error(config, hold_subject, &error_text));
             }
         };
         self.settle_held_connect(config, hold_subject, hold_epoch, None);
@@ -2954,21 +2943,21 @@ impl UpstreamPool {
                 .await;
                 conn.shutdown(&config.name, "relay.cancellation_sender.error")
                     .await;
-                return None;
+                return Err(None);
             }
         };
         let peer = conn.peer.clone();
         let generation = conn.runtime.generation;
         if !self.upstream_config_matches(config) {
             conn.shutdown(&config.name, "relay.config.changed").await;
-            return None;
+            return Err(None);
         }
         let oauth_publication = match self.oauth_publication_guard(lifecycle_epoch.as_ref()).await {
             Ok(guard) => guard,
             Err(_) => {
                 conn.shutdown(&config.name, "relay.oauth_epoch.changed")
                     .await;
-                return None;
+                return Err(None);
             }
         };
         // Enforce the LRU cap BEFORE inserting so a burst of unique sessions
@@ -3002,7 +2991,7 @@ impl UpstreamPool {
             conn.expect("unpublished connection remains owned")
                 .shutdown(&config.name, "relay.config.superseded")
                 .await;
-            return None;
+            return Err(None);
         };
         for (name, evicted_conn) in evicted {
             evicted_conn.shutdown(&name, "relay.cache.lru_evict").await;
@@ -3010,9 +2999,9 @@ impl UpstreamPool {
 
         if let Some(unused) = conn {
             unused.shutdown(&config.name, "relay.cache.full").await;
-            return None;
+            return Err(None);
         }
-        Some((peer, routes, cancellation_sender, generation, active_calls))
+        Ok((peer, routes, cancellation_sender, generation, active_calls))
     }
 
     /// Evict and shut down the cached relay connection for one
@@ -3752,7 +3741,7 @@ mod tests {
                 ClientCapabilities::default()
             )
             .await
-            .is_none()
+            .is_err()
         );
         assert_eq!(pool.relay_connect_locks.read().await.len(), 1);
         let cache = pool.relay_connections.read().await;
@@ -4729,12 +4718,25 @@ mod tests {
         UpstreamConfig,
         RunningService<RoleServer, TrivialServer>,
     ) {
+        relay_pool_answering_after(status, "40").await
+    }
+
+    /// `relay_pool_answering` with a chosen `Retry-After` header.
+    async fn relay_pool_answering_after(
+        status: u16,
+        retry_after: &str,
+    ) -> (
+        wiremock::MockServer,
+        UpstreamPool,
+        UpstreamConfig,
+        RunningService<RoleServer, TrivialServer>,
+    ) {
         use wiremock::matchers::method;
         use wiremock::{Mock, MockServer, ResponseTemplate};
 
         let server = MockServer::start().await;
         Mock::given(method("POST"))
-            .respond_with(ResponseTemplate::new(status).insert_header("retry-after", "40"))
+            .respond_with(ResponseTemplate::new(status).insert_header("retry-after", retry_after))
             .mount(&server)
             .await;
         let (gw_server_transport, agent_transport) =
@@ -4782,7 +4784,7 @@ mod tests {
                 relay_test_capabilities(),
             )
             .await;
-        assert!(first.is_none(), "the upstream answers 429");
+        assert!(matches!(first, Err(Some(_))), "the upstream answers 429");
         let sent = server.received_requests().await.expect("recorded").len();
         assert!(sent > 0);
         assert!(
@@ -4802,7 +4804,7 @@ mod tests {
                 relay_test_capabilities(),
             )
             .await;
-        assert!(second.is_none(), "held");
+        assert!(matches!(second, Err(Some(_))), "held");
         assert_eq!(
             server.received_requests().await.expect("recorded").len(),
             sent,
@@ -4849,6 +4851,166 @@ mod tests {
             sent,
             "a held relayed call sends nothing"
         );
+    }
+
+    fn assert_rate_limited(call: &str, error: &super::super::CapabilityCallError) {
+        assert!(
+            matches!(error, super::super::CapabilityCallError::RateLimited { message }
+                if super::super::rate_limit::named_wait(message).is_some()),
+            "{call}: {error:?}"
+        );
+    }
+
+    /// `Retry-After: 0` leaves no hold to look up, but the 429 is still the
+    /// reason the relay has no connection.
+    #[tokio::test]
+    async fn a_relayed_call_answered_429_without_a_wait_reports_rate_limited() {
+        let (_server, pool, config, gw_server) = relay_pool_answering_after(429, "0").await;
+        for attempt in ["first", "second"] {
+            let error = pool
+                .call_tool_relayed(
+                    &config,
+                    None,
+                    CallToolRequestParams::new("lookup"),
+                    gw_server.peer().clone(),
+                    RequestId::Number(1),
+                    CancellationToken::new(),
+                    1,
+                    relay_test_capabilities(),
+                    None,
+                    crate::upstream::pool::TaskRouteAuthorization::root(),
+                )
+                .await
+                .expect("an answer, not `not connected`")
+                .expect_err("rate limited");
+            assert_rate_limited(attempt, &error);
+        }
+        assert_eq!(pool.upstream_tool_last_error(&config.name).await, None);
+    }
+
+    /// A subject's hold answers that subject's relayed and direct requests of
+    /// every kind, and sends nothing.
+    #[tokio::test]
+    async fn a_held_subject_is_told_it_is_rate_limited_on_every_call() {
+        let (server, pool, mut config, gw_server) = relay_pool_answering(429).await;
+        config.proxy_prompts = true;
+        config.proxy_resources = true;
+        pool.upstream_config_fingerprints.insert(
+            config.name.clone(),
+            crate::gateway::code_mode::catalog_cache::fingerprint(&config),
+        );
+        pool.rate_limit_holds
+            .record(&config.name, "alice", "HTTP 429; retry after 40 s");
+        let subject = Some("alice");
+        let uri = format!("lab://upstream/{}/file:///notes", config.name);
+
+        let tool = pool
+            .call_tool_relayed(
+                &config,
+                subject,
+                CallToolRequestParams::new("lookup"),
+                gw_server.peer().clone(),
+                RequestId::Number(1),
+                CancellationToken::new(),
+                1,
+                relay_test_capabilities(),
+                subject,
+                crate::upstream::pool::TaskRouteAuthorization::root(),
+            )
+            .await
+            .expect("an answer")
+            .expect_err("held");
+        assert_rate_limited("relayed tool", &tool);
+        let prompt = pool
+            .get_prompt_relayed_typed(
+                &config,
+                subject,
+                GetPromptRequestParams::new("summary"),
+                gw_server.peer().clone(),
+                RequestId::Number(2),
+                CancellationToken::new(),
+                1,
+                relay_test_capabilities(),
+                subject,
+            )
+            .await
+            .expect("an answer")
+            .expect_err("held");
+        assert_rate_limited("relayed prompt", &prompt);
+        let resource = pool
+            .read_resource_relayed_typed(
+                &config,
+                subject,
+                ReadResourceRequestParams::new(uri.clone()),
+                gw_server.peer().clone(),
+                RequestId::Number(3),
+                CancellationToken::new(),
+                1,
+                relay_test_capabilities(),
+                subject,
+            )
+            .await
+            .expect("an answer")
+            .expect_err("held");
+        assert_rate_limited("relayed resource", &resource);
+
+        let tool = pool
+            .subject_scoped_call_tool_once_classified(
+                &config,
+                "alice",
+                CallToolRequestParams::new("lookup"),
+                None,
+            )
+            .await
+            .expect_err("held");
+        assert_rate_limited("direct tool", &tool);
+        let prompt = pool
+            .subject_scoped_get_prompt_typed(
+                &config,
+                "alice",
+                GetPromptRequestParams::new("summary"),
+            )
+            .await
+            .expect_err("held");
+        assert_rate_limited("direct prompt", &prompt);
+        let resource = pool
+            .subject_scoped_read_resource_request_typed(
+                &config,
+                "alice",
+                ReadResourceRequestParams::new(uri),
+            )
+            .await
+            .expect_err("held");
+        assert_rate_limited("direct resource", &resource);
+        let schema = pool
+            .subject_scoped_gateway_server_schema(&config, "alice")
+            .await
+            .expect_err("held");
+        assert_eq!(schema.kind(), "rate_limited", "{schema:?}");
+
+        assert_eq!(
+            server.received_requests().await.expect("recorded").len(),
+            0,
+            "held requests send nothing"
+        );
+        assert_eq!(pool.rate_limit_holds.remaining(&config.name, ""), None);
+        assert_eq!(pool.upstream_tool_last_error(&config.name).await, None);
+    }
+
+    /// A pooled call that finds no connection while a 429 holds connects is
+    /// rate limited; without a hold it is still not connected.
+    #[tokio::test]
+    async fn a_pooled_call_without_a_connection_names_the_hold() {
+        let (server, pool, config, _gw_server) = relay_pool_answering(429).await;
+        let call = || {
+            pool.call_tool_once_classified(&config.name, CallToolRequestParams::new("lookup"), None)
+        };
+        assert!(call().await.is_none(), "no hold: not connected");
+        pool.rate_limit_holds
+            .record(&config.name, "", "HTTP 429; retry after 40 s");
+        let error = call().await.expect("an answer").expect_err("held");
+        assert_rate_limited("pooled tool", &error);
+        assert_eq!(server.received_requests().await.expect("recorded").len(), 0);
     }
 
     /// The other requests that connect a relay, and pooled event calls, give
@@ -4935,7 +5097,7 @@ mod tests {
                 relay_test_capabilities(),
             )
             .await;
-        assert!(connected.is_none());
+        assert!(matches!(connected, Err(None)));
         assert!(pool.upstream_tool_last_error(&config.name).await.is_some());
         assert_eq!(pool.rate_limit_holds.remaining(&config.name, ""), None);
     }
@@ -4954,7 +5116,7 @@ mod tests {
                 relay_test_capabilities(),
             )
             .await;
-        assert!(connected.is_none());
+        assert!(matches!(connected, Err(Some(_))));
         assert!(
             pool.rate_limit_holds
                 .remaining(&config.name, "alice")
@@ -5058,7 +5220,7 @@ mod tests {
             )
             .await;
         assert!(
-            result.is_none(),
+            matches!(result, Err(None)),
             "stale config must not acquire a relay peer"
         );
     }
@@ -5131,7 +5293,7 @@ mod tests {
             )
             .await;
         assert!(
-            replacement.is_none(),
+            matches!(replacement, Err(None)),
             "fixture config cannot open a replacement"
         );
 
@@ -6128,7 +6290,7 @@ mod tests {
             )
             .await;
         assert!(
-            alice.is_some(),
+            alice.is_ok(),
             "alice's subject-keyed entry must be a cache hit"
         );
 
@@ -6144,7 +6306,7 @@ mod tests {
             )
             .await;
         assert!(
-            bob.is_none(),
+            matches!(bob, Err(None)),
             "bob must NOT reuse alice's connection — the key includes the subject"
         );
 

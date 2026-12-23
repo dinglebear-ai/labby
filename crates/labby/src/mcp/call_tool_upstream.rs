@@ -266,8 +266,8 @@ impl UpstreamCallFailure {
 /// Whether a failed upstream call leaves open whether the tool ran: no usable
 /// answer came back (timeout, lost transport, cancellation, oversized
 /// response). A call Labby never sent (queue full, held after a 429, tool not
-/// exposed) and any
-/// JSON-RPC answer, `-32602` included, are passed on as they are.
+/// exposed) and any JSON-RPC answer, `-32602` included, are passed on as they
+/// are.
 fn failure_leaves_outcome_unknown(failure: &UpstreamCallFailure) -> bool {
     let UpstreamCallFailure::Classified(error) = failure;
     match error.as_ref() {
@@ -1099,6 +1099,7 @@ impl LabMcpServer {
                 // Health accounting is owned by the callee on both paths
                 // (`call_tool_relayed` / `timed_capability_call`); this branch
                 // records nothing, as before.
+                let mut connected = true;
                 let call_result: Result<CallToolResponse, UpstreamCallFailure> =
                     if crate::mcp::context::upstream_uses_capability_relay(&config) {
                         tracing::debug!(
@@ -1127,13 +1128,17 @@ impl LabMcpServer {
                         .await
                         {
                             Some(result) => result.map_err(UpstreamCallFailure::classified),
-                            None => Err(UpstreamCallFailure::classified(
-                                CapabilityCallError::Transport {
-                                    message: format!(
-                                        "relayed upstream `{upstream_name}` connect failed"
-                                    ),
-                                },
-                            )),
+                            None => {
+                                // Nothing was sent without a connection.
+                                connected = false;
+                                Err(UpstreamCallFailure::classified(
+                                    CapabilityCallError::Transport {
+                                        message: format!(
+                                            "relayed upstream `{upstream_name}` connect failed"
+                                        ),
+                                    },
+                                ))
+                            }
                         }
                     } else {
                         pool.subject_scoped_call_tool_once_classified(
@@ -1225,7 +1230,7 @@ impl LabMcpServer {
                         return Ok(result.into());
                     }
                     Err(failure) => {
-                        if failure_leaves_outcome_unknown(&failure) {
+                        if connected && failure_leaves_outcome_unknown(&failure) {
                             files_trace.outcome = files_extension::UpstreamOutcome::Unknown;
                         }
                         if let Some(error) = upstream_protocol_error_passthrough(&failure) {
