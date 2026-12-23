@@ -376,9 +376,5 @@
 #   LABBY_MCP_HTTP_TOKEN       — bearer token for HTTP transport
 #   LABBY_TOKEN_ENCRYPTION_KEY — OAuth provider/refresh-token encryption
 #   LABBY_OAUTH_ENCRYPTION_KEY — native stdio/upstream OAuth encryption
-#   *_URL                     — service base URLs
-#   *_API_KEY                 — service API keys
-#   *_TOKEN                   — service auth tokens
-#   *_USERNAME                — service usernames
-#   *_PASSWORD                — service passwords
+#   any variable named by a `*_env` key above — tokens and client secrets
 # The complete environment-only example is .config/.env.example.

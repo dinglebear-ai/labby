@@ -604,7 +604,8 @@ mod tests {
             serde_json::json!({"agent_id": "starter", "version": 1, "session_id": "session-1"});
         value["checks"]["agent_run"] = evidence;
         value["checks"]["catalog_search"] = value["checks"]["agent_provider"].clone();
-        value["attempts"] = serde_json::json!({"agent_run": "attempt-1", "catalog_search": "attempt-2"});
+        value["attempts"] =
+            serde_json::json!({"agent_run": "attempt-1", "catalog_search": "attempt-2"});
         let path = root
             .path()
             .join("first-use")

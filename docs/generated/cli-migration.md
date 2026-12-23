@@ -38,7 +38,6 @@ This is a breaking command-grammar migration. Old command paths are rejected wit
 | `labby gateway add` | `labby server add` |
 | `labby gateway remove` | `labby server remove` |
 | `labby gateway pending` | `labby server pending` |
-| `labby gateway quarantine` | `labby server quarantine` |
 | `labby gateway discover` | `labby server discover` |
 | `labby gateway import` | `labby server import` |
 | `labby setup host-service` | `labby host service` |

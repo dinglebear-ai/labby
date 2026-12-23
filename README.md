@@ -665,7 +665,7 @@ revision are maintained in [Cargo.toml](./Cargo.toml);
 | [crates/labby-browser](./crates/labby-browser) | Reusable browser bridge, pairing, permission, and invocation runtime. |
 | [crates/labby-model](./crates/labby-model) | Model-checking and verification support; never a product dependency. |
 | [crates/labby-web](./crates/labby-web) | Embedded/filesystem web asset serving with symlink escape defense. |
-| [crates/labby](./crates/labby) | Product binary crate: CLI, MCP, HTTP API, config loading, gateway dispatch, logs, setup, snippets, filesystem access, and output rendering. |
+| [crates/labby](./crates/labby) | Product binary crate: CLI, MCP, HTTP API, config loading, gateway dispatch, logs, setup, snippets, and output rendering. |
 | [crates/labby-winjob](./crates/labby-winjob) | Windows Job Object process-tree support, isolated so the main workspace can keep `unsafe_code = "forbid"`. |
 | [crates/labby-js-heap](./crates/labby-js-heap) | Memory limit of the Code Mode engine, isolated for the same reason. |
 | [crates/xtask](./crates/xtask) | Repo automation tasks; not published. |

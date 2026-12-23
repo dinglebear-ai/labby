@@ -2,7 +2,6 @@
 
 import type { CSSProperties, ReactNode } from 'react'
 
-import { OrbitPageHead } from '@/components/orbit/orbit-page'
 
 /**
  * Settings building blocks in the Orbit prototype's settings vocabulary: a
@@ -29,18 +28,6 @@ export const SETTINGS_MULTILINE_CONTROL_STYLE: CSSProperties = {
   height: undefined,
   minHeight: 72,
   padding: '8px 12px',
-}
-
-export function SettingsPageHeader({
-  title,
-  description,
-  actions,
-}: {
-  title: string
-  description?: ReactNode
-  actions?: ReactNode
-}) {
-  return <OrbitPageHead eyebrow="Settings" title={title} sub={description} actions={actions} />
 }
 
 export function SettingsCard({

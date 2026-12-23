@@ -742,8 +742,7 @@ fn dedicated_contract_for(key: &str, surface: Surface) -> Option<(&'static str, 
             None
         };
     }
-    if surface == Surface::Mcp && (key.starts_with("access:")   )
-    {
+    if surface == Surface::Mcp && key.starts_with("access:") {
         return Some((
             "requires_owner_scope_membership_covered_by_api_journey",
             "forbidden",

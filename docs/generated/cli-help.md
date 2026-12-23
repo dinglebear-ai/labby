@@ -2017,22 +2017,21 @@ Manage upstream MCP servers: configuration, testing, lifecycle, and authenticati
 Usage: labby server [OPTIONS] <COMMAND>
 
 Commands:
-  list        List configured upstream servers and their reported state
-  get         Get one configured upstream server
-  add         Add an upstream server and reconcile runtime state
-  set         Patch only the supplied fields of an existing upstream server
-  remove      Remove an upstream server and reconcile runtime state
-  test        Actively test a configured upstream without saving changes
-  status      Report all upstream runtime states, discovery counts, and stale processes
-  enable      Enable an upstream for new sessions
-  disable     Disable an upstream, optionally cleaning up its processes
-  restart     Reconnect an enabled upstream and clean up its old runtime
-  cleanup     Preview or clean up processes associated with one upstream
-  auth        Authenticate one upstream, not the operator's Labby account
-  discover    Discover MCP configurations from installed editors without importing them
-  import      Import discovered upstreams, disabled by default
-  pending     Approve or reject discovered servers
-  quarantine  Inspect or restore quarantined virtual servers
+  list      List configured upstream servers and their reported state
+  get       Get one configured upstream server
+  add       Add an upstream server and reconcile runtime state
+  set       Patch only the supplied fields of an existing upstream server
+  remove    Remove an upstream server and reconcile runtime state
+  test      Actively test a configured upstream without saving changes
+  status    Report all upstream runtime states, discovery counts, and stale processes
+  enable    Enable an upstream for new sessions
+  disable   Disable an upstream, optionally cleaning up its processes
+  restart   Reconnect an enabled upstream and clean up its old runtime
+  cleanup   Preview or clean up processes associated with one upstream
+  auth      Authenticate one upstream, not the operator's Labby account
+  discover  Discover MCP configurations from installed editors without importing them
+  import    Import discovered upstreams, disabled by default
+  pending   Approve or reject discovered servers
 
 Options:
       --json
@@ -3122,131 +3121,6 @@ Options:
 
       --dry-run
           Print what would be done without executing
-
-  -v, --verbose...
-          Include diagnostic events on stderr. Repeat for trace-level detail
-
-  -q, --quiet
-          Suppress console logs, but always report command errors
-
-      --no-input
-          Never prompt for missing input or confirmation
-
-      --context <CONTEXT>
-          Select a saved destination for a daemon-backed command. Never falls back locally
-
-      --server <SERVER>
-          Explicit Labby server URL; uses credentials bound to that destination
-
-      --team-id <TEAM_ID>
-          Select the Team authority context for team-scoped actions (sent as the x-labby-team-id header to the Labby daemon)
-
-  -h, --help
-          Print help
-```
-
-## `labby server quarantine`
-
-```text
-Inspect or restore quarantined virtual servers
-
-Usage: labby server quarantine [OPTIONS] <COMMAND>
-
-Commands:
-  list     List Labby-backed virtual servers quarantined during config migration
-  restore  Restore a quarantined Labby-backed virtual server into the active gateway list
-
-Options:
-      --json
-          Emit machine-readable JSON. Diagnostics never enter stdout
-
-      --color <COLOR>
-          Control human-readable CLI styling
-
-          [default: auto]
-          [possible values: auto, plain, color]
-
-  -v, --verbose...
-          Include diagnostic events on stderr. Repeat for trace-level detail
-
-  -q, --quiet
-          Suppress console logs, but always report command errors
-
-      --no-input
-          Never prompt for missing input or confirmation
-
-      --context <CONTEXT>
-          Select a saved destination for a daemon-backed command. Never falls back locally
-
-      --server <SERVER>
-          Explicit Labby server URL; uses credentials bound to that destination
-
-      --team-id <TEAM_ID>
-          Select the Team authority context for team-scoped actions (sent as the x-labby-team-id header to the Labby daemon)
-
-  -h, --help
-          Print help
-```
-
-## `labby server quarantine list`
-
-```text
-List Labby-backed virtual servers quarantined during config migration
-
-Usage: labby server quarantine list [OPTIONS]
-
-Options:
-      --json
-          Emit machine-readable JSON. Diagnostics never enter stdout
-
-      --color <COLOR>
-          Control human-readable CLI styling
-
-          [default: auto]
-          [possible values: auto, plain, color]
-
-  -v, --verbose...
-          Include diagnostic events on stderr. Repeat for trace-level detail
-
-  -q, --quiet
-          Suppress console logs, but always report command errors
-
-      --no-input
-          Never prompt for missing input or confirmation
-
-      --context <CONTEXT>
-          Select a saved destination for a daemon-backed command. Never falls back locally
-
-      --server <SERVER>
-          Explicit Labby server URL; uses credentials bound to that destination
-
-      --team-id <TEAM_ID>
-          Select the Team authority context for team-scoped actions (sent as the x-labby-team-id header to the Labby daemon)
-
-  -h, --help
-          Print help
-```
-
-## `labby server quarantine restore`
-
-```text
-Restore a quarantined Labby-backed virtual server into the active gateway list
-
-Usage: labby server quarantine restore [OPTIONS] <ID>
-
-Arguments:
-  <ID>
-
-
-Options:
-      --json
-          Emit machine-readable JSON. Diagnostics never enter stdout
-
-      --color <COLOR>
-          Control human-readable CLI styling
-
-          [default: auto]
-          [possible values: auto, plain, color]
 
   -v, --verbose...
           Include diagnostic events on stderr. Repeat for trace-level detail

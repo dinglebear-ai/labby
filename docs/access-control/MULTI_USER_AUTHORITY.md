@@ -259,8 +259,7 @@ indexes, not a complete per-Principal copy. Lists use keyset pagination with an
 epoch-bound cursor; exact counts are optional and separately budgeted.
 
 Admission limits are enforced per owner scope and Principal, with a platform
-ceiling. Task schedulers are fair across owner scopes. Tests and release
-evidence declare latency, query-count, memory/cardinality, queue fairness, and
+ceiling. Tests and release evidence declare latency, query-count, memory/cardinality, queue fairness, and
 revocation-to-safe-boundary budgets rather than relying on compilation alone.
 
 ## Selecting the authority context

@@ -125,8 +125,8 @@ pub(crate) const SECURITY_INVARIANTS: &[SecurityInvariant] = &[
     },
 ];
 
-// Reviewed union: five multi-user service routes, the Phoenix assistant route,
-// four desktop handoff routes, owner-link consume, native CLI metadata, and the handler-authenticated
+// Reviewed union: the access service route, owner-link consume, native CLI
+// metadata, and the handler-authenticated
 // POST /auth/bearer-session exchange, and the admin-only GET /v1/notifications
 // inbox route and POST /v1/notifications/agent publication, the caller-authenticated
 // GET /v1/stash/folders listing, and
@@ -136,9 +136,9 @@ pub(crate) const SECURITY_INVARIANTS: &[SecurityInvariant] = &[
 // and the admin-only GET /v1/agent-host AHP WebSocket upgrade, its relay to a
 // linked Labby (GET /v1/agent-host/peers/{name}), and its
 // POST account-action dispatch.
-pub(crate) const PINNED_ROUTE_COUNT: usize = 129;
+pub(crate) const PINNED_ROUTE_COUNT: usize = 118;
 pub(crate) const PINNED_METHOD_PATH_SHA256: &str =
-    "3e830f4d355daef05d91d1744e759e98749dbd44dd1d016ed5500f148cc4cc3c";
+    "1e5b453178ec233f785e7c61c3f62c5096be2cf88a8b9067ff83ca40c06bfa33";
 
 const MESSAGE_BRIDGE_PROOF: &str = "/v1/notifications/agent/message-bridge-proof";
 
@@ -152,10 +152,8 @@ impl SecurityInvariant {
             RequestClass::Bearer => (true, false, false, false, false, false),
             RequestClass::MessageBridgeProof => (true, true, false, false, false, false),
             RequestClass::BrowserSession => {
-                let host = matches!(
-                    route.handler_group.as_str(),
-                    "doctor" | "setup" | "bundles" | "jobs" | "sources" | "uploads"
-                ) || route.path == "/auth/local-session";
+                let host = matches!(route.handler_group.as_str(), "doctor" | "setup")
+                    || route.path == "/auth/local-session";
                 (true, false, false, true, mutation, host)
             }
             RequestClass::BootstrapProof => (true, false, true, false, false, true),

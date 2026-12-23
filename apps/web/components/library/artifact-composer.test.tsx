@@ -76,7 +76,7 @@ test('Create renders the prototype head and cards above the composer without ena
 
 test('Create card filter narrows the choices by name and purpose', async () => {
   const { matchCreateChoices } = await import('@/components/orbit/pages/catalog/create-page')
-  assert.equal(matchCreateChoices('').length, 4)
+  assert.equal(matchCreateChoices('').length, 3)
   assert.deepEqual(matchCreateChoices('tool').map(choice => choice.id), ['snippet', 'loadout'])
   assert.deepEqual(matchCreateChoices('zzz'), [])
 })

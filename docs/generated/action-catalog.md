@@ -130,9 +130,9 @@ This is a global inventory, not the active runtime exposure. `Admin` and `Requir
 | `gateway` | `gateway.schema` | false | false | false |  | `transport` | `-` | `-` | `name*: string` | `GatewayServerSchema` | mcp, api |
 | `gateway` | `gateway.server.get` | false | false | true | lab:admin | `resource_capability` | `platform.manage` | `gateway` | `id*: string` | `ServerView` | mcp, api, web |
 | `gateway` | `gateway.servers` | false | false | true | lab:admin | `resource_capability` | `platform.manage` | `gateway` |  | `GatewayServersDoc` | mcp, api |
-| `gateway` | `gateway.service_actions` | false | false | true | lab:admin | `resource_capability` | `platform.manage` | `gateway` | `service*: string` | `ServiceActionView[]` | mcp, api, web |
-| `gateway` | `gateway.service_config.get` | false | false | true | lab:admin | `resource_capability` | `platform.manage` | `gateway` | `service*: string` | `ServiceConfigView` | mcp, api, web |
-| `gateway` | `gateway.service_config.set` | false | false | true | lab:admin | `resource_capability` | `platform.manage` | `gateway` | `service*: string`<br>`values*: json` | `ServiceConfigView` | mcp, api, web |
+| `gateway` | `gateway.service_actions` | false | false | true | lab:admin | `resource_capability` | `platform.manage` | `gateway` | `service*: string` | `ServiceActionView[]` | mcp, api |
+| `gateway` | `gateway.service_config.get` | false | false | true | lab:admin | `resource_capability` | `platform.manage` | `gateway` | `service*: string` | `ServiceConfigView` | mcp, api |
+| `gateway` | `gateway.service_config.set` | false | false | true | lab:admin | `resource_capability` | `platform.manage` | `gateway` | `service*: string`<br>`values*: json` | `ServiceConfigView` | mcp, api |
 | `gateway` | `gateway.skills.list` | false | false | true | lab:admin | `resource_capability` | `platform.manage` | `gateway` | `upstream: string` | `UpstreamSkillsView[]` | cli, mcp, api |
 | `gateway` | `gateway.ssh_hosts.list` | false | false | true | lab:admin | `resource_capability` | `platform.manage` | `gateway` |  | `string[]` | mcp, api |
 | `gateway` | `gateway.status` | false | false | true | lab:admin | `resource_capability` | `platform.manage` | `gateway` | `name: string` | `GatewayRuntimeView[]` | mcp, api, web |
@@ -141,27 +141,11 @@ This is a global inventory, not the active runtime exposure. `Admin` and `Requir
 | `gateway` | `gateway.update` | false | false | true | lab:admin | `resource_capability` | `platform.manage` | `gateway` | `name*: string`<br>`patch*: json`<br>`bearer_token_value: string`<br>`secret_env_values: object`<br>`protected_route: object` | `GatewayView` | cli, mcp, api, web |
 | `gateway` | `gateway.usage.calls` | false | false | true | lab:admin | `resource_capability` | `platform.manage` | `gateway` | `since_unix: integer`<br>`until_unix: integer`<br>`upstream: string`<br>`tool: string`<br>`capability: string`<br>`operation: string`<br>`subject_scoped: boolean`<br>`actor: string`<br>`client_name: string`<br>`client_version: string`<br>`agent_id: string`<br>`outcome: string`<br>`search: string`<br>`limit: integer`<br>`cursor: string`<br>`include_total: boolean` | `GatewayUsageCallsView` | cli, mcp, api, web |
 | `gateway` | `gateway.usage.metrics` | false | false | true | lab:admin | `resource_capability` | `platform.manage` | `gateway` | `since_unix: integer`<br>`until_unix: integer`<br>`upstream: string`<br>`tool: string`<br>`capability: string`<br>`operation: string`<br>`subject_scoped: boolean`<br>`actor: string`<br>`client_name: string`<br>`client_version: string`<br>`agent_id: string`<br>`outcome: string`<br>`search: string`<br>`bucket_count: integer`<br>`timezone: string`<br>`timezone_offset_minutes: integer`<br>`include_upstream_timeseries: boolean`<br>`include_client_edges: boolean`<br>`include_facets: boolean` | `GatewayUsageMetricsView` | cli, mcp, api, web |
-| `gateway` | `gateway.virtual_server.disable` | false | false | true | lab:admin | `resource_capability` | `platform.manage` | `gateway` | `id*: string` | `ServerView` | mcp, api, web |
-| `gateway` | `gateway.virtual_server.enable` | false | false | true | lab:admin | `resource_capability` | `platform.manage` | `gateway` | `id*: string` | `ServerView` | mcp, api, web |
-| `gateway` | `gateway.virtual_server.get_mcp_policy` | false | false | true | lab:admin | `resource_capability` | `platform.manage` | `gateway` | `id*: string` | `VirtualServerMcpPolicyView` | mcp, api, web |
-| `gateway` | `gateway.virtual_server.quarantine.list` | false | false | true | lab:admin | `resource_capability` | `platform.manage` | `gateway` |  | `ServerView[]` | cli, mcp, api |
-| `gateway` | `gateway.virtual_server.quarantine.restore` | false | false | true | lab:admin | `resource_capability` | `platform.manage` | `gateway` | `id*: string` | `ServerView` | cli, mcp, api |
-| `gateway` | `gateway.virtual_server.remove` | false | false | true | lab:admin | `resource_capability` | `platform.manage` | `gateway` | `id*: string` | `ServerView` | mcp, api, web |
-| `gateway` | `gateway.virtual_server.set_mcp_policy` | false | false | true | lab:admin | `resource_capability` | `platform.manage` | `gateway` | `id*: string`<br>`allowed_actions*: string[]` | `VirtualServerMcpPolicyView` | mcp, api, web |
-| `gateway` | `gateway.virtual_server.set_surface` | false | false | true | lab:admin | `resource_capability` | `platform.manage` | `gateway` | `id*: string`<br>`surface*: string`<br>`enabled*: boolean` | `ServerView` | mcp, api, web |
 | `gateway` | `help` | false | false | false |  | `transport` | `-` | `-` |  | `Catalog` | mcp, api |
 | `gateway` | `schema` | false | false | false |  | `transport` | `-` | `-` | `action*: string` | `Schema` | mcp, api |
 | `lab_admin` | `help` | false | false | false |  | `transport` | `-` | `-` |  | `Catalog` | mcp |
 | `lab_admin` | `onboarding.audit` | false | false | false |  | `transport` | `-` | `-` | `services*: string[]` | `AuditReport` | mcp |
 | `lab_admin` | `schema` | false | false | false |  | `transport` | `-` | `-` | `action*: string` | `Schema` | mcp |
-| `projects` | `help` | true | false | false |  | `transport` | `-` | `-` |  | `HelpPayload` | mcp, api |
-| `projects` | `projects.activate` | false | false | false |  | `resource_capability` | `scope.manage` | `project` | `team_id*: string`<br>`project_id*: string` | `object` | mcp, api |
-| `projects` | `projects.archive` | false | false | false |  | `resource_capability` | `scope.manage` | `project` | `team_id*: string`<br>`project_id*: string` | `object` | mcp, api |
-| `projects` | `projects.create` | false | false | false |  | `resource_capability` | `scope.create` | `project` | `team_id*: string`<br>`project_id*: string`<br>`name*: string` | `object` | mcp, api |
-| `projects` | `projects.get` | false | false | false |  | `resource_capability` | `scope.read` | `project` | `team_id*: string`<br>`project_id*: string` | `object` | mcp, api |
-| `projects` | `projects.list` | false | false | false |  | `team_project_membership` | `-` | `-` |  | `object` | mcp, api |
-| `projects` | `projects.update` | false | false | false |  | `resource_capability` | `scope.manage` | `project` | `team_id*: string`<br>`project_id*: string`<br>`name*: string` | `object` | mcp, api |
-| `projects` | `schema` | true | false | false |  | `transport` | `-` | `-` | `action*: string` | `ActionSpec` | mcp, api |
 | `server_logs` | `help` | false | false | false |  | `transport` | `-` | `-` |  | `Catalog` | mcp, api |
 | `server_logs` | `schema` | false | false | false |  | `transport` | `-` | `-` | `action*: string` | `Schema` | mcp, api |
 | `server_logs` | `server_logs.query` | false | false | true | lab:admin | `transport_admin` | `-` | `-` | `limit: integer`<br>`level: string`<br>`levels: string[]`<br>`target: string`<br>`service: string`<br>`action: string`<br>`kind: string`<br>`query: string`<br>`file: string`<br>`max_scan_bytes: integer`<br>`stop_after_limit: boolean`<br>`correlated_only: boolean` | `ServerLogsQueryResult` | cli, mcp, api |

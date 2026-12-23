@@ -550,10 +550,6 @@ Rules:
 
 `Card` exposes `variant="medium" | "strong"` mapped to Tier 1 / Tier 2. Use `variant="strong"` for the primary surface on a page; everything else stays on the medium default.
 
-### Service Brand Identity
-
-External-service brand colors (for example, OpenAI green, Tailscale blue, and Unraid orange) are kept in `lib/branding/service-brands.ts`, not inlined in components. They are the single sanctioned exception to the "no raw hex" rule because they encode third-party brand identity rather than Aurora UI tone.
-
 ### Empty, Loading, Success, Warning, Error States
 
 Rules:
@@ -747,7 +743,7 @@ When implementing or refactoring UI:
 
 - **primitive imports must use the `@/` alias.** Relative imports into `components/ui/**` from product code are banned so the import path doesn't encode directory structure. The one exception is auth surfaces under `components/auth/**` or `app/**/auth/**` when imported by `node:test` harnesses; see the Authentication Surfaces section for the exact escape hatch, Aurora-token-only requirement, and required inline comment.
 
-- **no raw hex, rgba, or hsl values in className or inline styles.** All colors come from Aurora tokens. The sole sanctioned exceptions are listed in the Live-Preview Tokens section and the Service Brand Identity section.
+- **no raw hex, rgba, or hsl values in className or inline styles.** All colors come from Aurora tokens. The sole sanctioned exceptions are listed in the Live-Preview Tokens section.
 
 ## Approval Rule
 

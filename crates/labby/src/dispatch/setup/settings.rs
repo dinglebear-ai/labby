@@ -224,29 +224,6 @@ fn editable(
     }
 }
 
-fn secret_env_editable(
-    section: &'static str,
-    key: &'static str,
-    label: &'static str,
-    description: &'static str,
-    example: Option<&'static str>,
-) -> SettingsFieldSpec {
-    let mut field = editable(
-        section,
-        key,
-        label,
-        description,
-        SettingsBackend::Env,
-        SettingsControl::Text,
-        SettingsApplyMode::Restart,
-        None,
-        example,
-    );
-    field.risk = SettingsRisk::SecuritySensitive;
-    field.secret = true;
-    field
-}
-
 fn env_number_editable(
     section: &'static str,
     key: &'static str,

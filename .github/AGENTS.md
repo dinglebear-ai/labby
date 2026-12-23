@@ -25,8 +25,7 @@ details there and keep this file focused on rules for editing `.github/`.
   `implementation-ref`.
 - Preserve product-specific checks: all-feature Rust tests, feature and
   extracted-crate slices, coverage floors, MCP regressions and conformance,
-  Gateway Admin browser tests, Palette checks, npm launcher tests, security
-  audits, and Unraid plugin validation.
+  Gateway Admin browser tests, npm launcher tests, security audits, and Unraid plugin validation.
 - `ci-gate` is the stable required aggregate. It accepts required jobs that
   conclude `success` or are intentionally `skipped`. `changes` and
   `fleet-policy` are the exceptions: neither has an `if:`, so both must

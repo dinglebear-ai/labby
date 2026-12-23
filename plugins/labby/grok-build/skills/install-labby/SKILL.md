@@ -14,7 +14,6 @@ The standalone installer and binary-owned first-use flow are the recommended pro
 - The recommended canonical HTTPS bootstrap explicitly trusts the initial installer/helper source and reviewed verifier hashes; it verifies immutable release payload provenance before activation. For independent installer verification, verify the tagged installer's attestation and SHA-256 before execution. Never substitute an arbitrary mutable branch pipe.
 - Use protected setup/settings writers for secrets and preferences. The recommended path requires no manual `.env`, TOML, or client JSON edits.
 - Auth is bearer, OAuth, or both; OAuth selects exactly one inbound provider, Google **or** Authelia. Never weaken auth.
-- Codex App Server is an agent/LLM provider, not MCP.
 - Existing proxy/service/client config changes require inspection, verified backup, exact proposed change, and explicit approval.
 
 ## Flow

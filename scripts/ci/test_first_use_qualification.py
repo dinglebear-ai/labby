@@ -48,7 +48,7 @@ class HarnessTests(unittest.TestCase):
 
     def test_unknown_or_retired_checks_are_rejected(self):
         state = self.state()
-        self.assertEqual(len(state["checks"]), 5)
+        self.assertEqual(len(state["checks"]), 3)
         state["checks"][0]["check"] = "catalog_search"
         with self.assertRaises(qualification.QualificationError):
             qualification.validate_readiness(state, 100, ["codex"], 101)

@@ -621,10 +621,11 @@ headers. Both start and poll responses use `Cache-Control: no-store`.
 
 This contract is advertised only through `native_poll_endpoint_v2` plus
 `native_authorization_start_media_type`. The legacy `native_poll_endpoint`
-field is deliberately absent. Older Palette releases consequently fall back
-to their loopback OAuth flow instead of attempting state-keyed polling. Deploy
-the Labby server first; upgraded Palette clients then discover v2
-automatically. Old and new clients remain safe during a rolling upgrade.
+field is deliberately absent. Clients that only know the legacy field
+consequently fall back to their loopback OAuth flow instead of attempting
+state-keyed polling. Deploy the Labby server first; upgraded clients then
+discover v2 automatically. Old and new clients remain safe during a rolling
+upgrade.
 
 Google-specific notes:
 

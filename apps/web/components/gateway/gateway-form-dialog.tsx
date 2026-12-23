@@ -61,9 +61,7 @@ import { useUpstreamOauthStatus } from '@/lib/hooks/use-upstream-oauth'
 import type { OAuthConnectState } from '@/lib/types/upstream-oauth'
 import { formatStdioCommandLine, parseStdioCommandLine } from '@/lib/stdio-command'
 import { Badge } from '@/components/ui/badge'
-import {
-  SERVICE_ENV_PREFIXES,
-} from '@/lib/branding/service-brands'
+import { SERVICE_ENV_PREFIXES } from '@/lib/service-env-prefixes'
 import {
   gatewayFormUiReducer,
   initialGatewayFormUiState,
