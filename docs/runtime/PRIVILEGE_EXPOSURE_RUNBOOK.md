@@ -34,7 +34,7 @@ for the current behavior.
 
 Before changing anything:
 
-1. Snapshot the container (for Incus: `incus snapshot create <container> <name>`).
+1. Snapshot the gateway host if its platform supports snapshots.
 2. Take SQLite-consistent copies of `$LABBY_HOME/access.db` and
    `$LABBY_HOME/auth.db` (online backup API or `VACUUM INTO`, or stop the service
    and copy each database with its WAL). Do not copy a live database file alone;
@@ -138,8 +138,7 @@ If the owner identity itself was changed or lost, follow
 
 ## Config rollback
 
-`labby host incus sync --rollback` restores the binary, web assets, and service
-unit state only. It does not restore `config.toml` or `.env`. Labby has no
+`labby host service rollback` restores the binary and service unit state only. It does not restore `config.toml` or `.env`. Labby has no
 config-restore command today. To roll back configuration by hand:
 
 1. Stop the service.
@@ -156,5 +155,5 @@ config-restore command today. To roll back configuration by hand:
 - [OAuth runtime](./OAUTH.md)
 - [Access service](../services/ACCESS.md)
 - [Durable-state disaster recovery](./DISASTER_RECOVERY.md)
-- [Incus deployment](./INCUS.md)
+- [Gateway host](./HOST_GATEWAY.md)
 - [Access-control threat model](../access-control/THREAT_MODEL.md)

@@ -1327,9 +1327,9 @@ runner binary and the guest image. Host-service install/restart performs an
 additional pre-stop image preflight: legacy mutable aliases are resolved from
 the service user's existing cache, registered under the canonical immutable OCI
 reference, persisted, and re-verified before systemd is allowed to restart the
-service. A hardened Incus deployment must explicitly pass `/dev/kvm` into the
-guest and install `msb`/`libkrunfw`; Labby does not weaken the container or
-install runtime dependencies at request time.
+service. A gateway inside a container needs `/dev/kvm` passed through and
+`msb`/`libkrunfw` installed; Labby does not weaken the container or install
+runtime dependencies at request time.
 
   The conservative default (`size = 2`) keeps idle memory bounded while absorbing
   typical `codemode` bursts. The security invariants (`env_clear`,

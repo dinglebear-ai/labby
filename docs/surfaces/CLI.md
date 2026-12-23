@@ -42,7 +42,7 @@ Help and completion work without a running gateway, a valid configuration file, 
 | `doctor` | Configuration, environment, authentication, proxy, and relay diagnosis. |
 | `logs` | Bounded local rolling process-log queries; explicit deployment journal access. |
 | `setup` | Guided first-run onboarding, prerequisite checking, and explicit repair. |
-| `host` | Binary installation/update, native update schedule, system service, and Incus deployment. |
+| `host` | Binary installation/update, native update schedule, and system service. |
 | `plugin` | Plugin listing, installation, synchronization, export, hooks, and connectivity checks. |
 | `config` | Redacted host snapshot inspection and validation, setup state, draft discard, and direct-proxy defaults. |
 | `state` | Offline access migration and durable-state export, verification, and restore. |
@@ -61,7 +61,7 @@ labby server auth status docs
 labby route list
 labby loadout list
 labby host service status
-labby host incus backup validate --help
+labby host update --dry-run
 ```
 
 `server list` preserves the configured-upstream view. `server status` preserves the detailed runtime-state view. `gateway status` contacts the authoritative daemon and reports reachability with its upstream state; it does not claim every configured upstream is healthy merely because the daemon responded.
@@ -180,7 +180,7 @@ Destructive actions retain shared `ActionSpec.destructive` policy and existing e
 
 Old command prefixes are rejected with migration advice, not retained as executable hidden aliases. Update scripts, copied commands, installed completion files, and native update schedules before treating the migration as deployed.
 
-The host updater still performs its existing host-binary and Incus workflow unless synchronization is explicitly disabled. Native schedule configuration is now `labby host update auto enable|disable|status`; newly generated launchd jobs invoke `labby host update --automatic`. Existing jobs created by older releases must be refreshed with `labby host update auto enable` as part of rollout. This branch does not silently change installed schedules.
+The host updater installs the release binary on this host. Native schedule configuration is now `labby host update auto enable|disable|status`; newly generated launchd jobs invoke `labby host update --automatic`. Existing jobs created by older releases must be refreshed with `labby host update auto enable` as part of rollout. This branch does not silently change installed schedules.
 
 The N-minus-one qualification driver selects the installed binary's grammar using a read-only help probe before performing an operation. That historical test compatibility is not a public command alias and never retries a failed mutation under another spelling.
 

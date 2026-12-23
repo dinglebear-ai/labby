@@ -114,7 +114,7 @@ Describe 'Labby Windows installer contracts' {
     }
 
     It 'fails latest resolution when no release contains the Windows asset' {
-        Mock Invoke-RestMethod { @([pscustomobject]@{ tag_name = 'incus-v9'; assets = @([pscustomobject]@{ name = 'other.tar.gz' }) }) }
+        Mock Invoke-RestMethod { @([pscustomobject]@{ tag_name = 'image-v9'; assets = @([pscustomobject]@{ name = 'other.tar.gz' }) }) }
         { Resolve-LabbyReleaseVersion -Repo example/labby -RequestedVersion latest `
             -AssetName lab-x86_64-pc-windows-msvc.zip } | Should -Throw '*no published release contains*'
     }
@@ -236,8 +236,8 @@ Describe 'Labby Windows installer contracts' {
         Mock Invoke-RestMethod {
             @(
                 [pscustomobject]@{
-                    tag_name = 'incus-v9'
-                    assets = @([pscustomobject]@{ name = 'labby-incus.tar.gz' })
+                    tag_name = 'image-v9'
+                    assets = @([pscustomobject]@{ name = 'labby-image.tar.gz' })
                 },
                 [pscustomobject]@{
                     tag_name = 'v1.2.3'

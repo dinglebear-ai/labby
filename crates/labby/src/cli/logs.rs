@@ -52,9 +52,6 @@ pub struct JournalArgs {
     /// Stream new journal entries until interrupted. The default is a finite result.
     #[arg(short = 'f', long)]
     pub follow: bool,
-    /// Select an Incus deployment explicitly; otherwise use existing deployment detection.
-    #[arg(long)]
-    pub container: Option<String>,
 }
 
 pub async fn run(args: LogsArgs, format: OutputFormat) -> Result<ExitCode> {
@@ -65,8 +62,8 @@ pub async fn run(args: LogsArgs, format: OutputFormat) -> Result<ExitCode> {
                 message: "The journal adapter forwards raw deployment output and cannot produce the rolling-log JSON schema. Use `labby logs --json` for bounded structured logs, or omit --json for `labby logs journal`. No journal process was started.".to_string(),
             }.into());
         }
-        crate::dispatch::server_logs::tail_service_journal(usize::from(args.lines), args.follow, args.container)
-            .context("Cannot read the selected deployment journal. This mode requires journalctl on the host or inside the selected Incus container. Check `labby host service status` and container availability. Use `labby logs` for local rolling logs; no automatic source fallback occurred.")?;
+        crate::dispatch::server_logs::tail_service_journal(usize::from(args.lines), args.follow)
+            .context("Cannot read the labby.service journal. This mode requires journalctl on this host. Check `labby host service status`. Use `labby logs` for local rolling logs; no automatic source fallback occurred.")?;
         return Ok(ExitCode::SUCCESS);
     }
     super::helpers::run_action_command(

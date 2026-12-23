@@ -464,13 +464,13 @@ startup fast.
 
 ## Provisioning Environment
 
-`labby setup --provision` and `scripts/incus-bootstrap.sh` also honor:
+`labby setup --provision` also honors:
 
 ```env
 TS_AUTHKEY=tskey-auth-...
 ```
 
-When set, provisioning installs Tailscale and joins the host/container to the
+When set, provisioning installs Tailscale and joins the host to the
 tailnet using `tailscale up --auth-key=file:/run/labby-ts-authkey`. The key is
 written only to a root-owned runtime file for the join, then removed. Leave it
 unset to skip Tailscale join.

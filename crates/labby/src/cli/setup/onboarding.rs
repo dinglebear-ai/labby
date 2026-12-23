@@ -1,7 +1,5 @@
 //! Typed first-run onboarding shared by the one-line installer and direct CLI use.
 
-#[cfg(target_os = "linux")]
-use std::io::Read as _;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
@@ -10,8 +8,6 @@ use anyhow::{Context as _, Result, bail};
 use dialoguer::{Confirm, Input, MultiSelect, Password, Select, theme::ColorfulTheme};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-#[cfg(target_os = "linux")]
-use sha2::{Digest as _, Sha256};
 
 use super::{SetupArgs, SetupAuthArg, SetupDeploymentArg, SetupOauthArg, SetupRoleArg};
 use crate::config::env_merge::{self, EnvEntry, MergeRequest};
@@ -437,25 +433,7 @@ fn collect_server_plan(
     invoking_user: Option<String>,
 ) -> Result<SetupPlan> {
     let advanced = interactive && args.advanced;
-    let incus_ready = !args.config_only
-        && cfg!(all(target_os = "linux", target_arch = "x86_64"))
-        && command_ok("incus", &["version"]);
-    let deployment = match args.deployment {
-        Some(value) => value,
-        None if advanced && incus_ready => match Select::with_theme(theme)
-            .with_prompt("Deployment")
-            .items(["Native service — fastest", "Incus container — isolated"])
-            .default(0)
-            .interact()?
-        {
-            0 => SetupDeploymentArg::Native,
-            _ => SetupDeploymentArg::Incus,
-        },
-        None => SetupDeploymentArg::Native,
-    };
-    if matches!(deployment, SetupDeploymentArg::Incus) && !incus_ready {
-        bail!("Incus deployment was selected, but a usable local Incus daemon was not detected");
-    }
+    let deployment = args.deployment.unwrap_or(SetupDeploymentArg::Native);
 
     let host = match args.host.as_deref() {
         Some(value) => validate_host(value)?,
@@ -995,7 +973,7 @@ async fn apply(mut plan: SetupPlan, format: OutputFormat) -> Result<ExitCode> {
         resolve_existing_native_defaults(&mut plan, &root)?;
     }
     let mut result = match plan.role {
-        SetupRoleArg::Server => apply_server(&plan, format).await?,
+        SetupRoleArg::Server => apply_server(&plan).await?,
         SetupRoleArg::Client => apply_client(&plan).await?,
     };
     let handoff = native_browser_handoff(&plan).await;
@@ -1087,13 +1065,12 @@ async fn native_browser_handoff(plan: &SetupPlan) -> &'static str {
     }
 }
 
-async fn apply_server(plan: &SetupPlan, format: OutputFormat) -> Result<serde_json::Value> {
+async fn apply_server(plan: &SetupPlan) -> Result<serde_json::Value> {
     let deployment = plan
         .deployment
         .context("server setup requires a deployment backend")?;
     match deployment {
         SetupDeploymentArg::Native => apply_native_server(plan).await,
-        SetupDeploymentArg::Incus => apply_incus_server(plan, format).await,
     }
 }
 
@@ -1200,358 +1177,9 @@ async fn apply_native_server(_plan: &SetupPlan) -> Result<serde_json::Value> {
 }
 
 #[cfg(target_os = "linux")]
-async fn apply_incus_server(plan: &SetupPlan, format: OutputFormat) -> Result<serde_json::Value> {
-    let image = ensure_release_incus_image()?;
-    let args = crate::cli::incus::IncusSetupArgs {
-        image: Some(image),
-        version: Some(format!("v{}", env!("CARGO_PKG_VERSION"))),
-        yes: true,
-        dry_run: false,
-        ..crate::cli::incus::IncusSetupArgs::default()
-    };
-    crate::cli::incus::run_setup(args, format).await?;
-    // The installed release owns the guest's internal :8765 listener. Host
-    // publishing and operator-specific authentication are applied afterwards,
-    // keeping immutable image bytes free of user secrets.
-    let token = configure_incus_server(plan)?;
-    converge_incus_publish("labby", &plan.host, plan.port)?;
-    configure_local_client(plan, token.as_deref())?;
-    let desktop = report_desktop_install(plan, &install_desktop);
-    Ok(with_desktop_summary(
-        json!({
-            "ok": true,
-            "role": "server",
-            "deployment": "incus",
-            "web": advertised_url(plan),
-            "mcp": format!("{}/mcp", advertised_url(plan).trim_end_matches('/')),
-            "features": "full",
-        }),
-        plan,
-        &desktop,
-    ))
-}
-
-#[cfg(not(target_os = "linux"))]
-async fn apply_incus_server(_plan: &SetupPlan, _format: OutputFormat) -> Result<serde_json::Value> {
-    bail!("Incus server deployment is currently supported only on Linux hosts")
-}
-
-#[cfg(target_os = "linux")]
-fn ensure_release_incus_image() -> Result<String> {
-    const IMAGE_ASSET: &str = "labby-incus-x86_64-unknown-linux-gnu.tar.xz";
-    const REPO: &str = "dinglebear-ai/labby";
-    const SIGNER_WORKFLOW: &str = "dinglebear-ai/labby/.github/workflows/build-incus-image.yml";
-
-    if !cfg!(target_arch = "x86_64") {
-        bail!("the prebuilt Labby Incus image is currently published only for x86_64 Linux hosts");
-    }
-    if !command_ok("gh", &["--version"]) {
-        bail!("GitHub CLI (gh) is required to verify the Labby release manifest and Incus image");
-    }
-
-    let pointer = Command::new("gh")
-        .args([
-            "api",
-            "repos/dinglebear-ai/labby/git/ref/tags/labby-incus-latest",
-            "--jq",
-            ".object.sha",
-        ])
-        .output()
-        .context("resolve latest qualified Incus image")?;
-    if !pointer.status.success() {
-        bail!("could not resolve the qualified Incus image pointer");
-    }
-    let commit = String::from_utf8(pointer.stdout)
-        .context("Incus image pointer is not UTF-8")?
-        .trim()
-        .to_string();
-    if commit.len() != 40 || !commit.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-        bail!("Incus image pointer is not a commit SHA");
-    }
-    let tag = format!("incus-{commit}");
-    let temp = tempfile::tempdir().context("create Incus release download directory")?;
-    let temp_path = temp
-        .path()
-        .to_str()
-        .context("Incus release temp path is not UTF-8")?;
-
-    run_status(
-        "gh",
-        &[
-            "release",
-            "download",
-            &tag,
-            "--repo",
-            REPO,
-            "--pattern",
-            "incus-image-manifest.json",
-            "--pattern",
-            IMAGE_ASSET,
-            "--dir",
-            temp_path,
-        ],
-        "download qualified Incus image release",
-    )?;
-    let manifest = temp.path().join("incus-image-manifest.json");
-    let image = temp.path().join(IMAGE_ASSET);
-    if !manifest.is_file() || !image.is_file() {
-        bail!("image release {tag} is missing its immutable manifest or prebuilt Incus image");
-    }
-
-    run_status(
-        "gh",
-        &[
-            "attestation",
-            "verify",
-            manifest
-                .to_str()
-                .context("release manifest path is not UTF-8")?,
-            "--repo",
-            REPO,
-            "--signer-workflow",
-            SIGNER_WORKFLOW,
-            "--source-ref",
-            "refs/heads/main",
-            "--source-digest",
-            &commit,
-            "--deny-self-hosted-runners",
-        ],
-        "verify Incus image manifest provenance",
-    )?;
-    run_status(
-        "gh",
-        &[
-            "attestation",
-            "verify",
-            image.to_str().context("Incus image path is not UTF-8")?,
-            "--repo",
-            REPO,
-            "--signer-workflow",
-            SIGNER_WORKFLOW,
-            "--source-ref",
-            "refs/heads/main",
-            "--source-digest",
-            &commit,
-            "--deny-self-hosted-runners",
-        ],
-        "verify Incus image provenance",
-    )?;
-
-    let manifest_value: serde_json::Value = serde_json::from_reader(
-        std::fs::File::open(&manifest).context("open verified release manifest")?,
-    )
-    .context("parse verified release manifest")?;
-    if manifest_value
-        .get("schema")
-        .and_then(serde_json::Value::as_str)
-        != Some("ai.dinglebear.labby/incus-image-manifest/v1")
-        || manifest_value
-            .get("commit")
-            .and_then(serde_json::Value::as_str)
-            != Some(commit.as_str())
-        || manifest_value
-            .get("tag")
-            .and_then(serde_json::Value::as_str)
-            != Some(tag.as_str())
-    {
-        bail!("Incus image manifest does not match the qualified pointer");
-    }
-    let incus = manifest_value
-        .get("assets")
-        .and_then(serde_json::Value::as_array)
-        .and_then(|assets| {
-            assets.iter().find(|asset| {
-                asset.get("name").and_then(serde_json::Value::as_str) == Some(IMAGE_ASSET)
-            })
-        })
-        .and_then(serde_json::Value::as_object)
-        .context("image manifest is missing the Incus asset")?;
-    let manifest_asset = incus
-        .get("asset")
-        .and_then(serde_json::Value::as_str)
-        .context("image manifest is missing the Incus asset name")?;
-    let expected_sha256 = incus
-        .get("sha256")
-        .and_then(serde_json::Value::as_str)
-        .context("image manifest is missing the Incus SHA-256")?;
-    if manifest_asset != IMAGE_ASSET {
-        bail!(
-            "image manifest Incus asset {manifest_asset:?} does not match the supported asset {IMAGE_ASSET:?}"
-        );
-    }
-    if expected_sha256.len() != 64 || !expected_sha256.bytes().all(|byte| byte.is_ascii_hexdigit())
-    {
-        bail!("image manifest contains an invalid Incus SHA-256");
-    }
-    let actual_sha256 = sha256_file(&image)?;
-    if !actual_sha256.eq_ignore_ascii_case(expected_sha256) {
-        bail!(
-            "prebuilt Incus image digest mismatch: expected {expected_sha256}, got {actual_sha256}"
-        );
-    }
-
-    let alias = format!("labby-image-{}", &actual_sha256[..12]);
-    if command_ok("incus", &["image", "info", &alias]) {
-        return Ok(alias);
-    }
-    run_status(
-        "incus",
-        &[
-            "image",
-            "import",
-            image.to_str().context("Incus image path is not UTF-8")?,
-            "--alias",
-            &alias,
-        ],
-        "import verified Labby Incus image",
-    )?;
-    Ok(alias)
-}
-
-#[cfg(target_os = "linux")]
-fn configure_incus_server(plan: &SetupPlan) -> Result<Option<String>> {
-    const CONTAINER: &str = "labby";
-    const REMOTE_ENV: &str = "/home/labby/.labby/.env";
-
-    let temp = tempfile::tempdir().context("create Incus configuration staging directory")?;
-    let staged_env = temp.path().join("labby.env");
-    let remote = format!("{CONTAINER}{REMOTE_ENV}");
-    let pulled = Command::new("incus")
-        .args(["file", "pull", &remote])
-        .arg(&staged_env)
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .is_ok_and(|status| status.success());
-    if !pulled {
-        crate::dispatch::setup::bootstrap_at(&staged_env)
-            .map_err(|error| anyhow::anyhow!("bootstrap Incus server credentials: {error}"))?;
-    }
-
-    let mut guest_plan = plan.clone();
-    guest_plan.host = DEFAULT_HOST.to_string();
-    guest_plan.port = DEFAULT_PORT;
-    let token = configure_server_env(&staged_env, &guest_plan)?;
-
-    run_status_path(
-        "incus",
-        &["file", "push"],
-        &staged_env,
-        &remote,
-        "install Incus server configuration",
-    )?;
-    run_status(
-        "incus",
-        &["exec", CONTAINER, "--", "chown", "labby:labby", REMOTE_ENV],
-        "set Incus server configuration ownership",
-    )?;
-    run_status(
-        "incus",
-        &["exec", CONTAINER, "--", "chmod", "0600", REMOTE_ENV],
-        "set Incus server configuration permissions",
-    )?;
-    run_status(
-        "incus",
-        &[
-            "exec",
-            CONTAINER,
-            "--",
-            "chmod",
-            "0700",
-            "/home/labby/.labby",
-        ],
-        "protect Incus access state directory",
-    )?;
-    if matches!(resolved_server_auth(plan), SetupAuthArg::Bearer) {
-        run_status(
-            "incus",
-            &[
-                "exec",
-                CONTAINER,
-                "--",
-                "runuser",
-                "-u",
-                "labby",
-                "--",
-                "env",
-                "LABBY_HOME=/home/labby/.labby",
-                "/usr/local/bin/labby",
-                "setup",
-                "--bootstrap-static-owner",
-            ],
-            "bootstrap Incus static bearer owner",
-        )?;
-    }
-    run_status(
-        "incus",
-        &["exec", CONTAINER, "--", "systemctl", "restart", "labby"],
-        "restart Labby inside Incus",
-    )?;
-    run_status(
-        "incus",
-        &[
-            "exec",
-            CONTAINER,
-            "--",
-            "curl",
-            "--fail",
-            "--silent",
-            "--show-error",
-            "--retry",
-            "10",
-            "--retry-connrefused",
-            "--retry-delay",
-            "1",
-            "--retry-max-time",
-            "30",
-            "--max-time",
-            "3",
-            "http://127.0.0.1:8765/ready",
-        ],
-        "verify Labby readiness inside Incus",
-    )?;
-    Ok(token)
-}
-
-#[cfg(target_os = "linux")]
-fn sha256_file(path: &Path) -> Result<String> {
-    let mut file = std::fs::File::open(path)
-        .with_context(|| format!("open {} for SHA-256", path.display()))?;
-    let mut hash = Sha256::new();
-    let mut buffer = [0_u8; 64 * 1024];
-    loop {
-        let read = file.read(&mut buffer)?;
-        if read == 0 {
-            break;
-        }
-        hash.update(&buffer[..read]);
-    }
-    Ok(hex::encode(hash.finalize()))
-}
-
-#[cfg(target_os = "linux")]
 fn run_status(program: &str, args: &[&str], action: &str) -> Result<()> {
     let status = Command::new(program)
         .args(args)
-        .status()
-        .with_context(|| format!("{action}: launch {program}"))?;
-    if !status.success() {
-        bail!("{action} failed with {status}");
-    }
-    Ok(())
-}
-
-#[cfg(target_os = "linux")]
-fn run_status_path(
-    program: &str,
-    prefix: &[&str],
-    path: &Path,
-    suffix: &str,
-    action: &str,
-) -> Result<()> {
-    let mut command = Command::new(program);
-    command.args(prefix).arg(path).arg(suffix);
-    let status = command
         .status()
         .with_context(|| format!("{action}: launch {program}"))?;
     if !status.success() {
@@ -1946,68 +1574,6 @@ fn install_macos_service(plan: &SetupPlan) -> Result<()> {
     Ok(())
 }
 
-#[cfg(target_os = "linux")]
-fn converge_incus_publish(name: &str, host: &str, port: u16) -> Result<()> {
-    converge_incus_publish_with(Path::new("incus"), name, host, port)
-}
-
-#[cfg(target_os = "linux")]
-fn converge_incus_publish_with(program: &Path, name: &str, host: &str, port: u16) -> Result<()> {
-    let listen = format!("tcp:{host}:{port}");
-    let exists = Command::new(program)
-        .args(["config", "device", "show", name])
-        .output()
-        .map(|output| {
-            output.status.success()
-                && String::from_utf8_lossy(&output.stdout)
-                    .lines()
-                    .any(|line| line.trim() == "labby-http:")
-        })
-        .unwrap_or(false);
-    let status = if exists {
-        Command::new(program)
-            .args([
-                "config",
-                "device",
-                "set",
-                name,
-                "labby-http",
-                "listen",
-                &listen,
-            ])
-            .status()?
-    } else {
-        Command::new(program)
-            .args([
-                "config",
-                "device",
-                "add",
-                name,
-                "labby-http",
-                "proxy",
-                &format!("listen={listen}"),
-                "connect=tcp:127.0.0.1:8765",
-            ])
-            .status()?
-    };
-    if !status.success() {
-        bail!("failed to publish Incus Labby endpoint on {host}:{port}");
-    }
-    let autostart = Command::new(program)
-        .args(["config", "set", name, "boot.autostart", "true"])
-        .status()?;
-    if !autostart.success() {
-        bail!("failed to enable Incus container autostart");
-    }
-    Ok(())
-}
-
-#[cfg(not(target_os = "linux"))]
-#[allow(dead_code)]
-fn converge_incus_publish(_name: &str, _host: &str, _port: u16) -> Result<()> {
-    bail!("Incus publishing is unavailable")
-}
-
 /// Installs the release-owned desktop app for a completed plan.
 type DesktopInstaller<'a> = &'a (dyn Fn(&SetupPlan) -> Result<()> + Sync);
 
@@ -2109,15 +1675,6 @@ fn chown_tree(path: &Path, user: &str) -> Result<()> {
         );
     }
     Ok(())
-}
-
-fn command_ok(program: &str, args: &[&str]) -> bool {
-    Command::new(program)
-        .args(args)
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .is_ok_and(|status| status.success())
 }
 
 fn redacted_plan(plan: &SetupPlan) -> serde_json::Value {
@@ -2728,31 +2285,6 @@ mod tests {
         )
         .unwrap();
         assert!(bootstrap_static_owner_at(&root).await.is_err());
-    }
-
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn incus_publish_accepts_fresh_device_key_value_arguments() {
-        use std::os::unix::fs::PermissionsExt as _;
-        let directory = tempfile::tempdir().unwrap();
-        let executable = directory.path().join("incus");
-        std::fs::write(
-            &executable,
-            r#"#!/bin/sh
-set -eu
-case "$1 $2 $3" in
-  'config device show') exit 0 ;;
-  'config device add')
-    [ "$4" = labby ] && [ "$5" = labby-http ] && [ "$6" = proxy ] &&
-    [ "$7" = listen=tcp:127.0.0.1:9123 ] && [ "$8" = connect=tcp:127.0.0.1:8765 ] ;;
-  'config set labby') [ "$4" = boot.autostart ] && [ "$5" = true ] ;;
-  *) exit 99 ;;
-esac
-"#,
-        )
-        .unwrap();
-        std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o755)).unwrap();
-        converge_incus_publish_with(&executable, "labby", "127.0.0.1", 9123).unwrap();
     }
 
     #[test]

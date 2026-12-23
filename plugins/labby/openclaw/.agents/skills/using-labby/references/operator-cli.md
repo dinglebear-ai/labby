@@ -34,7 +34,7 @@ labby config show --json
 labby config check
 ```
 
-`gateway` describes the selected daemon; `server` manages upstream MCP servers. `set` patches supplied fields, while `route replace` replaces configuration. `host` contains local installation, update, service, and Incus operations. `setup` is onboarding/check/repair, not ongoing server administration. `auth relay` contains callback-relay operations. `serve`, `mcp`, and `proxy` are distinct runtime/transport entry points.
+`gateway` describes the selected daemon; `server` manages upstream MCP servers. `set` patches supplied fields, while `route replace` replaces configuration. `host` contains local installation, update, and service operations. `setup` is onboarding/check/repair, not ongoing server administration. `auth relay` contains callback-relay operations. `serve`, `mcp`, and `proxy` are distinct runtime/transport entry points.
 
 ## Select an Authority Explicitly
 

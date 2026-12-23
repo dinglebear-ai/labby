@@ -45,7 +45,7 @@ Labby is centered on the current gateway/operator surface:
 - **Filesystem service** - scoped, path-safety-checked file operations exposed
   through the same action dispatch as every other service.
 - **Server logs** - search and tail the local `labby serve` log stream.
-- **Incus and bare-metal setup** - provision and operate a dedicated Labby
+- **Dedicated host setup** - provision and operate a dedicated Labby
   gateway host without introducing a separate fleet or deployment product.
 - **Generated discovery** - publish code-owned service, action, environment,
   proxy configuration, API route, OpenAPI, MCP help, CLI help, and
@@ -155,8 +155,7 @@ platform asset, prepare a verified GitHub CLI, verify the archive's attestation 
 Labby repository, `release.yml`, exact tag, and hosted-runner policy, verify its checksum, and install `labby` onto the
 user PATH. The shell installer then runs `labby setup`, which
 asks whether this machine should run a server or connect to an existing one.
-Server setup configures authentication and a managed native service, or an Incus
-container on supported Linux hosts. Client setup saves the explicit gateway URL
+Server setup configures authentication and a managed native service. Client setup saves the explicit gateway URL
 and configures browser sign-in or a bearer token. Desktop installation is optional
 and off by default; if the published desktop package is unavailable, setup reports
 that and still completes.
@@ -314,20 +313,19 @@ include the operator UI; no separate web-assets step is needed.
 
 ### Self-Host The Gateway
 
-The recommended self-hosted gateway substrate is an amd64 Ubuntu 26.04 Incus
-system container. Bare metal is the secondary supported shape for a dedicated
-gateway host or VM. Labby does not ship a Docker image or Compose deployment;
-stdio MCP servers and agent CLIs are installed and launched at runtime.
+Run the gateway on a dedicated amd64 Ubuntu 26.04 host or VM. Labby does not
+ship a Docker image or Compose deployment; stdio MCP servers and agent CLIs are
+installed and launched at runtime.
 
 ```bash
-labby host incus setup --version vX.Y.Z
-incus exec labby -- systemctl status labby --no-pager
-incus exec labby -- curl -fsS http://127.0.0.1:8765/ready
+labby setup --provision --dry-run
+labby setup --provision --yes
+systemctl status labby --no-pager
+curl -fsS http://127.0.0.1:8765/ready
 ```
 
-See [docs/runtime/INCUS.md](./docs/runtime/INCUS.md) for the full Incus
-runbook, bare-metal variant, `/dev/net/tun` Tailscale passthrough, manual
-`claude`/`codex`/`gemini` login checklist, and rollback commands.
+See [docs/runtime/HOST_GATEWAY.md](./docs/runtime/HOST_GATEWAY.md) for the full
+runbook, including updates and rollback.
 
 ### Proxy One Stdio MCP Server
 
@@ -740,10 +738,8 @@ Frontend changes should also run the relevant `pnpm` scripts under
 
 ### Host Gateway Runtime
 
-The recommended self-hosted gateway runtime is the Incus system container
-provisioned by `labby host incus setup --version vX.Y.Z` and converged
-in-box with `labby setup --provision`. Bare metal uses the same provisioner and
-system unit when the host or VM is dedicated to Labby. The default service is
+The self-hosted gateway runtime is a dedicated host or VM converged with
+`labby setup --provision`. The default service is
 `/etc/systemd/system/labby.service`, running as `User=labby`, `Group=labby`, with
 `ExecStart=/usr/local/bin/labby serve`. From a source checkout, `just host-sync`
 remains the rebuild-and-restart developer shortcut.
@@ -756,8 +752,6 @@ tag triggers the heavy GitHub-hosted candidate workflow. It builds Linux and
 macOS archives with checksums, publishes the npm launcher, and publishes Labby's
 `server.json` metadata to the official MCP Registry. Only after qualification
 and publication succeed does the workflow promote the draft GitHub release.
-Incus substrate images build and publish independently through
-`.github/workflows/incus-image.yml`; normal binary releases do not build an image.
 
 ### Plugin Setup
 

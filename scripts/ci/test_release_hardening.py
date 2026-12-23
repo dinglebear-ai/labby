@@ -149,8 +149,7 @@ class ReleaseWorkflowContractTests(unittest.TestCase):
         rollback = workflow[workflow.index("      - name: Roll back partial publication"):]
         self.assertIn('gh release edit "$RELEASE_TAG" --draft=true', rollback)
         compound = self.text("scripts/ci/compound-release-rollback.py")
-        for field in ("github_release", "incus_pointer"):
-            self.assertIn(field, compound)
+        self.assertIn("github_release", compound)
         self.assertIn("compound-release-rollback.py", rollback)
 
     def test_release_consumers_verify_provenance_before_activation(self) -> None:
@@ -172,7 +171,7 @@ class ReleaseWorkflowContractTests(unittest.TestCase):
         self.assertIn("scripts/ci/qualify-n-minus-one.sh", workflow)
         release = yaml.load(workflow, Loader=yaml.BaseLoader)
         matrix = release["jobs"]["upgrade-qualification"]["strategy"]["matrix"]["include"]
-        self.assertEqual(["unix", "unix", "macos", "incus", "host-service"], [row["deployment"] for row in matrix])
+        self.assertEqual(["unix", "unix", "macos", "host-service"], [row["deployment"] for row in matrix])
         arm = next(row for row in matrix if row["archive"] == "lab-aarch64-unknown-linux-gnu.tar.gz")
         self.assertEqual("unix", arm["deployment"])
         self.assertEqual("ubuntu-24.04-arm", arm["runner"])
@@ -314,7 +313,7 @@ class ReleaseWorkflowContractTests(unittest.TestCase):
                 release_row("v1.14.1", draft=True, assets=()),
                 release_row("v1.14.1", draft=True, assets=()),
                 release_row("v1.13.3"),
-                release_row("labby-incus-latest"),
+                release_row("rolling-latest"),
             ],
             [release_row("v1.13.2", draft=True), release_row("v1.13.1", assets=())],
         ]
@@ -380,16 +379,6 @@ class ReleaseWorkflowContractTests(unittest.TestCase):
         self.assertIn('"$candidate" host service install --install-self -y', host_service)
         # v1.13.3's unit refuses to start unless every ReadWritePaths entry exists.
         self.assertIn("/home/labby/{.labby,.local,.cache,.config,.npm,.codex,.claude,.gemini,downloads}", host_install)
-        incus = self.text("scripts/ci/n-minus-one/incus")
-        install_previous = incus[incus.index("install-previous)"):incus.index("seed-state)")]
-        self.assertIn('scripts/install.sh"', install_previous)
-        self.assertIn("--local-binary", install_previous)
-        self.assertNotIn("--version", install_previous)
-        self.assertIn("exec sg incus-admin", incus)
-        # Docker's FORWARD DROP policy otherwise blocks the container's network.
-        self.assertIn("sudo iptables -I DOCKER-USER -i incusbr0 -j ACCEPT", incus)
-        # Hosted runners have no ZFS; `incus admin init --minimal` creates a dir pool.
-        self.assertIn("--storage-driver dir --storage-pool default", install_previous)
         diagnostics = steps["Show N-1 diagnostics on failure"]
         self.assertEqual("failure()", diagnostics["if"])
         self.assertIn("scripts/ci/n-minus-one-diagnostics.sh", diagnostics["run"])
@@ -408,14 +397,10 @@ class ReleaseWorkflowContractTests(unittest.TestCase):
         # With the daemon running, `gateway list` answers through v1.16's access gate.
         for name in ("unix", "windows", "macos"):
             self.assertNotIn("--json gateway list", self.text(f"scripts/ci/n-minus-one/{name}"), name)
-        # The candidate CLI has `incus sync`; `setup incus-sync` never existed.
-        incus_adapter = self.text("scripts/ci/n-minus-one/incus")
-        self.assertIn('incus sync --container "$name" --binary', incus_adapter)
-        self.assertNotIn("setup incus-sync", incus_adapter)
         self.assertIn("icacls '$pwsh_user_home' /inheritance:r", windows)
         # From v1.16 a bearer-mode install without an access store answers
         # gateway admin actions with setup-required; `help` stays public.
-        for name in ("unix", "windows", "macos", "incus", "host-service"):
+        for name in ("unix", "windows", "macos", "host-service"):
             adapter = self.text(f"scripts/ci/n-minus-one/{name}")
             self.assertIn('{"action":"help","params":{}}', adapter, name)
             self.assertNotIn('"action":"gateway.list"', adapter, name)
@@ -425,7 +410,7 @@ class ReleaseWorkflowContractTests(unittest.TestCase):
         self.assertIn('"$root"/*/service*.log', self.text("scripts/ci/n-minus-one-diagnostics.sh"))
 
     def test_n_minus_one_installs_remain_noninteractive_and_bootstrap_owner(self) -> None:
-        for name in ("unix", "macos", "incus", "host-service"):
+        for name in ("unix", "macos", "host-service"):
             adapter = self.text(f"scripts/ci/n-minus-one/{name}")
             previous = adapter[adapter.index("install-previous)"):adapter.index("seed-state)")]
             self.assertIn("LABBY_INSTALL_NO_SETUP=1", previous, name)
@@ -435,10 +420,6 @@ class ReleaseWorkflowContractTests(unittest.TestCase):
             self.assertIn("LABBY_INSTALL_NO_SETUP=1", upgrade, name)
             self.assertIn("setup --bootstrap-static-owner", upgrade, name)
             self.assertIn("LABBY_AUTH_MODE=bearer", adapter, name)
-        incus = self.text("scripts/ci/n-minus-one/incus")
-        upgrade = incus[incus.index("upgrade)"):incus.index("verify-candidate)")]
-        self.assertIn("setup --bootstrap-static-owner", upgrade)
-        self.assertIn("systemctl restart labby", upgrade)
 
     @unittest.skipUnless(sys.platform.startswith("linux"), "pidfd is Linux-specific")
     def test_unix_restart_waits_for_prior_daemon_exit_before_replacement(self) -> None:
@@ -711,25 +692,11 @@ class ReleaseWorkflowContractTests(unittest.TestCase):
             subjects = [str(path) for pattern in patterns for path in sorted(work.glob(pattern))]
             result = subprocess.run(
                 [sys.executable, str(ROOT / "scripts/ci/create-release-manifest.py"), "--tag", "v1.2.3",
-                 "--repository", "acme/labby", "--incus-sha256", "a" * 64, "--mcp-manifest-sha256", "b" * 64,
+                 "--repository", "acme/labby", "--mcp-manifest-sha256", "b" * 64,
                  "--output", str(work / "release-manifest.json"), *subjects],
                 cwd=work, text=True, capture_output=True, check=False,
             )
             self.assertEqual(0, result.returncode, result.stderr)
-
-    def test_incus_candidate_publish_reads_hosted_checksum_inventory(self) -> None:
-        workflow = self.text(".github/workflows/build-incus-image.yml")
-        release = yaml.load(workflow, Loader=yaml.BaseLoader)
-        # The hosted builder refuses kache without credentials, and release
-        # workflows must not name the shared-cache secrets.
-        self.assertEqual("false", release["jobs"]["build-image"]["with"]["enable-kache"])
-        program = re.search(r"asset_sha256=\$\(awk '([^']+)' dist/SHA256SUMS\)", workflow)
-        self.assertIsNotNone(program)
-        with tempfile.TemporaryDirectory() as tmp:
-            sums = Path(tmp) / "SHA256SUMS"
-            sums.write_text(f"{'c' * 64}  ./labby-incus-x86_64-unknown-linux-gnu.tar.xz\n{'d' * 64}  ./image.spdx.json\n")
-            result = subprocess.run(["awk", program.group(1), str(sums)], text=True, capture_output=True, check=True)
-        self.assertEqual("c" * 64, result.stdout.strip())
 
     def test_only_stable_preflight_requires_the_registry_key(self) -> None:
         release = yaml.load(self.text(".github/workflows/release.yml"), Loader=yaml.BaseLoader)
@@ -805,7 +772,6 @@ class ReleaseWorkflowContractTests(unittest.TestCase):
     def test_candidate_publishers_are_called_before_stable_promotion(self) -> None:
         release = yaml.load(self.text(".github/workflows/release.yml"), Loader=yaml.BaseLoader)
         jobs = release["jobs"]
-        self.assertNotIn("incus-candidate", jobs)
         self.assertEqual("./.github/workflows/mcp-registry.yml", jobs["mcp-candidate"]["uses"])
         self.assertIn("mcp-candidate", jobs["release"]["needs"])
         # The MCP Registry verifies the npm version it references, so npm's
@@ -817,39 +783,14 @@ class ReleaseWorkflowContractTests(unittest.TestCase):
         publish = next(step for step in jobs["npm-candidate"]["steps"] if step.get("name") == "Publish candidate-tagged npm launcher")
         self.assertIn('--tag "candidate-$version"', publish["run"])
         self.assertEqual("${{ github.workspace }}", publish["env"]["LABBY_RELEASE_ASSET_DIR"])
-        for path in (".github/workflows/build-incus-image.yml", ".github/workflows/mcp-registry.yml"):
-            text = self.text(path)
-            self.assertIn("workflow_call:", text)
-            self.assertNotIn("types: [published]", text)
-
-    def test_incus_candidate_is_immutable_and_pointer_is_transactional(self) -> None:
-        release = yaml.load(self.text(".github/workflows/release.yml"), Loader=yaml.BaseLoader)
-        self.assertNotIn("incus-candidate", release["jobs"])
-        incus = self.text(".github/workflows/build-incus-image.yml")
-        self.assertNotIn("ROLLING_TAG", incus)
-        self.assertNotIn("git push -f", incus)
-        self.assertIn("scripts/ci/promote-incus-pointer.sh promote", incus)
-        self.assertIn("scripts/ci/promote-incus-pointer.sh rollback", incus)
-        image = yaml.load(self.text(".github/workflows/incus-image.yml"), Loader=yaml.BaseLoader)
-        self.assertEqual("./.github/workflows/build-incus-image.yml", image["jobs"]["image"]["uses"])
-        # The 45-minute build runs nightly and on demand, not per pull request.
-        self.assertNotIn("pull_request", image["on"])
-        self.assertNotIn("push", image["on"])
-        self.assertTrue(image["on"]["schedule"][0]["cron"])
-        self.assertIn("workflow_dispatch", image["on"])
-        # A nightly run on an unchanged main must not republish its sha.
-        self.assertEqual("published", image["jobs"]["image"]["needs"])
-        self.assertIn("incus-dev-${{ github.sha }}", self.text(".github/workflows/incus-image.yml"))
-        # The guard fails closed: only a confirmed 404 means "not published".
-        guard = self.text(".github/workflows/incus-image.yml")
-        self.assertIn("(HTTP 404)", guard)
-        self.assertIn("exit 1", guard)
-        self.assertIn("needs.published.result != 'failure'", guard)
+        registry = self.text(".github/workflows/mcp-registry.yml")
+        self.assertIn("workflow_call:", registry)
+        self.assertNotIn("types: [published]", registry)
 
     def test_immutable_release_assets_are_never_clobbered(self) -> None:
-        for path in (".github/workflows/release.yml", ".github/workflows/build-incus-image.yml"):
-            self.assertNotIn("--clobber", self.text(path), path)
-        self.assertIn("upload-immutable-release-assets.sh", self.text(".github/workflows/release.yml"))
+        release = self.text(".github/workflows/release.yml")
+        self.assertNotIn("--clobber", release)
+        self.assertIn("upload-immutable-release-assets.sh", release)
 
     def test_mcp_observer_never_copies_expected_digest(self) -> None:
         observer = self.text("scripts/ci/observe-release.py")
@@ -933,7 +874,6 @@ class ReleaseWorkflowContractTests(unittest.TestCase):
         rollback = next(step["run"] for step in job["steps"] if step.get("name") == "Roll back partial publication")
         self.assertLess(rollback.index("promote-npm-pointer.py rollback"), rollback.index('gh release edit "$RELEASE_TAG" --draft=true'))
         self.assertIn('if [[ "$npm_rc" != 0 ]]', rollback)
-        self.assertIn('refusing to replace a newer Incus stable generation', self.text("scripts/ci/promote-incus-pointer.sh"))
 
     def test_n_minus_one_uses_real_runtime_schema_not_probe_tables(self) -> None:
         helper = self.text("scripts/ci/n-minus-one-durable-state.py")
@@ -996,101 +936,6 @@ class PromotionDurabilityTests(unittest.TestCase):
         with patch.object(helper, "latest", side_effect=["1.1.0", None]), patch.object(helper.time, "sleep"):
             helper.verify_latest("@example/pkg", None)
 
-    def test_incus_rollback_preserves_object_in_shallow_checkout(self):
-        self.assert_incus_shallow_pointer_transaction(image_release=False)
-
-    def test_incus_image_ancestor_promotes_and_rolls_back_from_shallow_checkout(self):
-        self.assert_incus_shallow_pointer_transaction(image_release=True)
-
-    def test_incus_image_newer_pointer_is_refused_from_shallow_checkout(self):
-        self.assert_incus_shallow_pointer_transaction(image_release=True, newer_pointer=True)
-
-    def test_incus_image_history_fetch_failure_leaves_pointer_unchanged(self):
-        self.assert_incus_shallow_pointer_transaction(image_release=True, history_fetch_failure=True)
-
-    def assert_incus_shallow_pointer_transaction(self, *, image_release, newer_pointer=False,
-                                                 history_fetch_failure=False):
-        import hashlib
-        with tempfile.TemporaryDirectory() as tmp:
-            work = Path(tmp)
-            source = work / "source"
-            remote = work / "remote.git"
-            checkout = work / "checkout"
-            def git(*args, cwd=source):
-                return subprocess.check_output(["git", *args], cwd=cwd, text=True, stderr=subprocess.DEVNULL).strip()
-            source.mkdir()
-            git("init", "-b", "main")
-            git("config", "user.email", "test@example.invalid")
-            git("config", "user.name", "Test")
-            (source / "Cargo.toml").write_text('[workspace.package]\nversion = "1.0.0"\n')
-            git("add", ".")
-            git("commit", "-m", "previous")
-            git("tag", "-a", "labby-incus-latest", "-m", "previous annotated target")
-            previous = git("rev-parse", "refs/tags/labby-incus-latest")
-            (source / "Cargo.toml").write_text('[workspace.package]\nversion = "1.1.0"\n')
-            git("commit", "-am", "candidate")
-            candidate = git("rev-parse", "HEAD")
-            git("branch", "candidate", candidate)
-            if newer_pointer:
-                (source / "Cargo.toml").write_text('[workspace.package]\nversion = "1.2.0"\n')
-                git("commit", "-am", "newer stable")
-                git("tag", "-f", "-a", "labby-incus-latest", "-m", "newer annotated target")
-                previous = git("rev-parse", "refs/tags/labby-incus-latest")
-            git("clone", "--bare", str(source), str(remote))
-            git("clone", "--depth=1", "--no-tags", "--branch", "candidate", remote.as_uri(), str(checkout))
-            self.assertEqual("true", git("rev-parse", "--is-shallow-repository", cwd=checkout))
-            missing = subprocess.run(["git", "cat-file", "-e", previous], cwd=checkout, capture_output=True)
-            self.assertNotEqual(0, missing.returncode)
-            # Rewrite the script's authenticated URL only inside this disposable
-            # checkout. No production Git endpoint is contacted by this test.
-            git("config", f"url.{remote.as_uri()}.insteadOf", "https://x-access-token:test@github.com/example/repo.git", cwd=checkout)
-            assets = work / "assets"
-            assets.mkdir()
-            (assets / "image.tar.xz").write_bytes(b"qualified image")
-            manifest = {"subjects": [], "distributions": {"incus": {"asset": "image.tar.xz", "sha256": hashlib.sha256(b"qualified image").hexdigest()}}}
-            (assets / "release-manifest.json").write_text(json.dumps(manifest))
-            gh = work / "gh"
-            gh.write_text('#!/bin/sh\ncase "$*" in *--pattern*) exit 1;; esac\nif [ "$2" = download ]; then cp "$ASSETS/"* "$5/"; fi\n')
-            gh.chmod(0o755)
-            receipt = work / "receipt"
-            release_tag = f"incus-{candidate}" if image_release else "v1.1.0"
-            env = dict(os.environ, GH_TOKEN="test", GITHUB_REPOSITORY="example/repo", GITHUB_SHA=candidate, RELEASE_TAG=release_tag, INCUS_POINTER_RECEIPT=str(receipt), GH_BIN=str(gh), ASSETS=str(assets))
-            if history_fetch_failure:
-                import shutil
-                real_git = shutil.which("git")
-                self.assertIsNotNone(real_git)
-                bin_dir = work / "bin"
-                bin_dir.mkdir()
-                git_wrapper = bin_dir / "git"
-                git_wrapper.write_text('#!/bin/sh\nfor arg in "$@"; do [ "$arg" != --unshallow ] || exit 37; done\nexec "$REAL_GIT" "$@"\n')
-                git_wrapper.chmod(0o755)
-                env.update(PATH=str(bin_dir) + os.pathsep + env["PATH"], REAL_GIT=real_git)
-            command = ["bash", str(ROOT / "scripts/ci/promote-incus-pointer.sh")]
-            promoted = subprocess.run(command + ["promote"], cwd=checkout, env=env, capture_output=True, text=True, timeout=30)
-            if history_fetch_failure:
-                self.assertNotEqual(0, promoted.returncode)
-                self.assertIn("unable to verify Incus ancestry: candidate history fetch failed", promoted.stderr)
-                self.assertEqual(previous, git("rev-parse", "refs/tags/labby-incus-latest", cwd=remote))
-                self.assertFalse((receipt / "state").exists())
-                self.assertFalse((receipt / "candidate/generation.json").exists())
-                return
-            if image_release:
-                self.assertEqual("false", git("rev-parse", "--is-shallow-repository", cwd=checkout))
-            if newer_pointer:
-                self.assertNotEqual(0, promoted.returncode)
-                self.assertIn("refusing to replace a newer Incus stable generation", promoted.stderr)
-                self.assertEqual(previous, git("rev-parse", "refs/tags/labby-incus-latest", cwd=remote))
-                self.assertFalse((receipt / "state").exists(), "refusal must precede pointer preparation")
-                self.assertFalse((receipt / "candidate/generation.json").exists(), "refusal must precede candidate publication")
-                return
-            self.assertEqual(0, promoted.returncode, promoted.stdout + promoted.stderr)
-            self.assertEqual(candidate, git("rev-parse", "refs/tags/labby-incus-latest", cwd=remote))
-            # Overwrite FETCH_HEAD; the durable local recovery ref must survive.
-            git("fetch", "origin", "main", cwd=checkout)
-            subprocess.run(command + ["rollback"], cwd=checkout, env=env, check=True, capture_output=True)
-            self.assertEqual(previous, git("rev-parse", "refs/tags/labby-incus-latest", cwd=remote))
-            self.assertEqual("rolled-back", (receipt / "state").read_text().strip())
-
 
 class ReleaseHelperTests(unittest.TestCase):
     def text(self, relative: str) -> str:
@@ -1141,12 +986,12 @@ class ReleaseHelperTests(unittest.TestCase):
         helper = ROOT / "scripts/ci/compound-release-rollback.py"
         with tempfile.TemporaryDirectory() as tmp:
             work = Path(tmp); output = work / "out.json"
-            command = ["python3", str(helper), "--pointer-rc", "7", "--github-rc", "0", "--npm-candidate-published", "false", "--mcp-version-published", "false", "--output", str(output)]
+            command = ["python3", str(helper), "--npm-pointer-rc", "7", "--github-rc", "0", "--npm-candidate-published", "false", "--mcp-version-published", "false", "--output", str(output)]
             self.assertNotEqual(0, subprocess.run(command, stdout=subprocess.DEVNULL).returncode)
             result = json.loads(output.read_text())
             self.assertEqual("failed", result["status"])
-            self.assertEqual("failed", result["incus_pointer"]["status"])
-            command[command.index("--pointer-rc") + 1] = "0"
+            self.assertEqual("failed", result["npm_pointer"]["status"])
+            command[command.index("--npm-pointer-rc") + 1] = "0"
             command[command.index("--github-rc") + 1] = "1"
             self.assertNotEqual(0, subprocess.run(command, stdout=subprocess.DEVNULL).returncode)
             self.assertEqual("failed", json.loads(output.read_text())["github_release"]["status"])
@@ -1183,7 +1028,7 @@ class ReleaseHelperTests(unittest.TestCase):
         helper = ROOT / "scripts/ci/compound-release-rollback.py"
         with tempfile.TemporaryDirectory() as tmp:
             work = Path(tmp); output = work / "out.json"
-            command = ["python3", str(helper), "--pointer-rc", "0", "--github-rc", "0", "--npm-candidate-published", "true", "--mcp-version-published", "true", "--output", str(output)]
+            command = ["python3", str(helper), "--github-rc", "0", "--npm-candidate-published", "true", "--mcp-version-published", "true", "--output", str(output)]
             self.assertNotEqual(0, subprocess.run(command, stdout=subprocess.DEVNULL).returncode)
             result = json.loads(output.read_text())
             self.assertEqual("manual_reconciliation_required", result["npm_candidate"]["status"])
@@ -1368,7 +1213,7 @@ class ReleaseHelperTests(unittest.TestCase):
                 [
                     "python3", str(ROOT / "scripts/ci/create-release-manifest.py"),
                     "--tag", "v1.2.3", "--repository", "acme/labby",
-                    "--incus-sha256", "1" * 64, "--mcp-manifest-sha256", "2" * 64,
+                    "--mcp-manifest-sha256", "2" * 64,
                     "--output", str(manifest), str(subject), str(sbom),
                 ],
                 check=True,
@@ -1397,31 +1242,30 @@ class ReleaseHelperTests(unittest.TestCase):
             result = subprocess.run([
                 "python3", str(ROOT / "scripts/ci/create-release-manifest.py"),
                 "--tag", "v1.2.3", "--repository", "acme/labby", "--output", str(manifest),
-                "--incus-sha256", "1" * 64, "--mcp-manifest-sha256", "2" * 64,
+                "--mcp-manifest-sha256", "2" * 64,
                 str(archive), str(archive_sbom),
             ], text=True, capture_output=True, check=False)
             self.assertEqual(0, result.returncode, result.stderr)
             data = json.loads(manifest.read_text())
             subject = next(row for row in data["subjects"] if row["name"] == archive.name)
             self.assertEqual(archive_sbom.name, subject["sbom"]["name"])
-            self.assertEqual({"github", "npm", "incus", "mcp"}, set(data["distributions"]))
+            self.assertEqual({"github", "npm", "mcp"}, set(data["distributions"]))
             rejected = subprocess.run([
                 "python3", str(ROOT / "scripts/ci/create-release-manifest.py"),
                 "--tag", "v1.2.3", "--repository", "acme/labby", "--output", str(manifest),
-                "--incus-sha256", "1" * 64, "--mcp-manifest-sha256", "2" * 64,
+                "--mcp-manifest-sha256", "2" * 64,
                 "--image", "ghcr.io/acme/labby", str(archive), str(archive_sbom),
             ], text=True, capture_output=True, check=False)
             self.assertNotEqual(0, rejected.returncode, "the manifest no longer accepts a container image")
 
-    def test_manifest_rejects_invalid_incus_and_mcp_hashes(self) -> None:
+    def test_manifest_rejects_an_invalid_mcp_hash(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             work = Path(tmp); archive = work / "lab.tar.gz"; sbom = work / "lab.spdx.json"
             archive.write_bytes(b"a"); sbom.write_bytes(b"s")
-            base = ["python3", str(ROOT / "scripts/ci/create-release-manifest.py"), "--tag", "v1.0.0", "--repository", "a/b", "--incus-sha256", "1" * 64, "--mcp-manifest-sha256", "2" * 64, str(archive), str(sbom)]
-            for flag in ("--incus-sha256", "--mcp-manifest-sha256"):
-                broken = list(base)
-                broken[broken.index(flag) + 1] = "bad"
-                self.assertNotEqual(0, subprocess.run(broken, check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode)
+            base = ["python3", str(ROOT / "scripts/ci/create-release-manifest.py"), "--tag", "v1.0.0", "--repository", "a/b", "--mcp-manifest-sha256", "2" * 64, str(archive), str(sbom)]
+            broken = list(base)
+            broken[broken.index("--mcp-manifest-sha256") + 1] = "bad"
+            self.assertNotEqual(0, subprocess.run(broken, check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode)
 
     def test_version_release_manifest_omits_independent_image(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -1494,8 +1338,8 @@ class ReleaseHelperTests(unittest.TestCase):
         self.assertIn("LABBY_N_MINUS_ONE_CANDIDATE_ARCHIVE_SHA256", qualification)
         self.assertIn("LABBY_N_MINUS_ONE_CANDIDATE_BINDING", qualification)
 
-    def test_all_five_n_minus_one_adapters_exist_and_are_executable(self) -> None:
-        for name in ("unix", "windows", "macos", "incus", "host-service"):
+    def test_all_n_minus_one_adapters_exist_and_are_executable(self) -> None:
+        for name in ("unix", "windows", "macos", "host-service"):
             path = ROOT / "scripts/ci/n-minus-one" / name
             self.assertTrue(path.is_file(), name)
             self.assertTrue(os.access(path, os.X_OK), name)
@@ -1530,27 +1374,19 @@ sudo() { test "$*" = 'systemctl reset-failed labby.service'; record reset; }
         self.assertLess(upgrade.index("begin_candidate_phase"), upgrade.index('-- sudo "$candidate"'))
 
     def test_baseline_credentials_survive_formatting_but_reject_rotation(self) -> None:
-        for adapter in ("host-service", "incus"):
+        for adapter in ("host-service",):
             with self.subTest(adapter=adapter), tempfile.TemporaryDirectory() as tmp:
                 work = Path(tmp)
                 env_file = work / "fixture.env"
                 env_file.write_text("LABBY_MCP_HTTP_TOKEN=original-fixture-token\n")
                 # Load the real adapter definitions without running host setup.
                 text = self.text(f"scripts/ci/n-minus-one/{adapter}")
-                boundary = "require_fixture()" if adapter == "host-service" else "ensure_fixture()"
-                definitions = text.split(boundary, 1)[0]
+                definitions = text.split("require_fixture()", 1)[0]
                 definitions = re.sub(r"^repo_root=.*$", 'repo_root="$1"', definitions, flags=re.M)
                 fixture = r'''
 fixture_env="$2/fixture.env"
 baseline_token_path="$2/evidence/baseline-token"
 sudo() { sed -n 's/^LABBY_MCP_HTTP_TOKEN=//p' "$fixture_env"; }
-incus() {
-    if [[ "$4" == sh ]]; then
-        sed -n 's/^LABBY_MCP_HTTP_TOKEN=//p' "$fixture_env"
-    else
-        curl "${@:5}"
-    fi
-}
 curl() {
     [[ "$*" == *"/ready"* ]] && return 0
     # The candidate accepts its current credential; continuity must be
@@ -1592,7 +1428,7 @@ if authenticated_action; then exit 93; fi
             def log_message(self, *_args):
                 pass
 
-        for adapter in ("host-service", "incus"):
+        for adapter in ("host-service",):
             with self.subTest(adapter=adapter):
                 server = HTTPServer(("127.0.0.1", 0), ReadyHandler, bind_and_activate=False)
                 server.server_bind()
@@ -1609,7 +1445,7 @@ if authenticated_action; then exit 93; fi
                 helper = helper.replace("http://127.0.0.1:8765/ready", ready_url)
                 try:
                     result = subprocess.run(
-                        ["bash", "-c", 'set -eu; name=fixture; incus() { "${@:4}"; }; '
+                        ["bash", "-c", 'set -eu; '
                          + helper + "wait_ready"],
                         text=True, capture_output=True, timeout=10,
                     )
@@ -1639,11 +1475,11 @@ if authenticated_action; then exit 93; fi
                     self.assertNotEqual(0, result.returncode)
                     self.assertFalse(path.exists())
 
-    def test_all_five_n_minus_one_adapters_verify_every_durable_class(self) -> None:
+    def test_all_n_minus_one_adapters_verify_every_durable_class(self) -> None:
         helper = self.text("scripts/ci/n-minus-one-durable-state.py")
         for state_class in ("auth.db", "access.db", "usage.db", "skills/", "artifacts/", "snippets/"):
             self.assertIn(state_class, helper)
-        for name in ("unix", "windows", "macos", "incus", "host-service"):
+        for name in ("unix", "windows", "macos", "host-service"):
             self.assertIn("n-minus-one-durable-state.py", self.text(f"scripts/ci/n-minus-one/{name}"), name)
 
     def test_durable_state_probe_detects_each_missing_class(self) -> None:
@@ -1737,9 +1573,6 @@ if authenticated_action; then exit 93; fi
         macos = self.text("scripts/ci/n-minus-one/macos")
         seed = macos[macos.index("seed-state)"):macos.index("verify-previous)")]
         self.assertIn("service uninstall; seed_persisted_state; service install", seed)
-        incus = self.text("scripts/ci/n-minus-one/incus")
-        self.assertNotIn("target/debug/labby", incus)
-        self.assertIn("LABBY_N_MINUS_ONE_CANDIDATE_BINARY", incus)
 
     def test_recovery_capture_is_private_and_refuses_to_replace_baseline(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -1918,7 +1751,7 @@ if authenticated_action; then exit 93; fi
 
     def test_reconciler_runs_immediately_after_release(self) -> None:
         reminder = self.text(".github/workflows/release-publish-reminder.yml")
-        self.assertIn('workflows: ["Release", "release-please", "Incus image"]', reminder)
+        self.assertIn('workflows: ["Release", "release-please"]', reminder)
 
     def test_existing_auto_merge_is_paused_before_release_please_refreshes(self) -> None:
         workflow = self.text(".github/workflows/release-please.yml")
@@ -2007,8 +1840,8 @@ if authenticated_action; then exit 93; fi
 
     def test_stable_promotion_does_not_depend_on_unprovisioned_desktop_signing(self) -> None:
         # No APPLE_* secret is provisioned for this repository. A stable
-        # release must still promote the binaries, npm launcher, Incus image,
-        # and MCP manifest when the desktop leg cannot sign or notarize; desktop
+        # release must still promote the binaries, npm launcher, and MCP
+        # manifest when the desktop leg cannot sign or notarize; desktop
         # assets are additive, never a promotion gate.
         release = yaml.load(self.text(".github/workflows/release.yml"), Loader=yaml.BaseLoader)
         desktop = yaml.load(self.text(".github/workflows/build-desktop.yml"), Loader=yaml.BaseLoader)

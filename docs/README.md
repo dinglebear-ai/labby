@@ -88,7 +88,6 @@ registered multi-surface service.
 - [OAuth callback relay](./runtime/CALLBACK_RELAY.md)
 - [Reverse proxy](./runtime/REVERSE_PROXY.md)
 - [Host gateway runtime](./runtime/HOST_GATEWAY.md)
-- [Incus](./runtime/INCUS.md)
 - [Incus development-container provisioning](./runtime/INCUS_DEV_CONTAINER_PROVISIONING.md)
 - [Unraid plugin](./runtime/UNRAID.md)
 - [GitHub Actions runner](./runtime/ACTIONS_RUNNER.md)

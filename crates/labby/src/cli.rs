@@ -17,7 +17,6 @@ pub mod gateway;
 pub mod health;
 pub mod help;
 pub mod helpers;
-pub mod incus;
 #[cfg(feature = "gateway")]
 pub mod internal;
 pub mod login;
@@ -156,7 +155,7 @@ pub enum Command {
     #[cfg(all(feature = "tailcat", unix))]
     #[command(skip)]
     TailcatOperation(tailcat::Operation),
-    /// Install, update, or operate the host service and its Incus deployment.
+    /// Install, update, or operate the host service.
     Host(operator::HostArgs),
     /// Inspect setup state and manage drafts or proxy defaults.
     Config(operator::ConfigArgs),
@@ -184,8 +183,6 @@ pub enum Command {
     Login(login::LoginArgs),
     #[command(skip)]
     Health,
-    #[command(skip)]
-    Incus(incus::IncusArgs),
     #[command(skip)]
     Update(update::UpdateArgs),
     #[command(skip)]
@@ -278,7 +275,6 @@ impl Command {
             Self::Login(_) => "login",
             Self::Logs(_) => "logs",
             Self::Setup(_) => "setup",
-            Self::Incus(_) => "incus",
             Self::Update(_) => "update",
             Self::State(_) => "state",
             Self::Completions(_) => "completions",
@@ -389,7 +385,6 @@ fn dispatch_inner(mut cli: Cli, mut config: LabConfig) -> impl Future<Output = R
             Command::TailcatOperation(operation) => tailcat::run(operation, &config, format).await,
             #[cfg(all(feature = "tailcat", unix))]
             Command::Tailcat(_) => Err(anyhow::anyhow!("internal Tailcat CLI lowering failure")),
-            Command::Incus(args) => incus::run(args, format).await,
             Command::Update(args) => update::run(args, format).await,
             Command::State(args) => state::run(args, format).await,
             Command::Completions(args) => {
@@ -636,17 +631,6 @@ mod tests {
             cli.command.into_operation(),
             Command::Doctor(doctor::DoctorArgs {
                 check: Some(doctor::DoctorCheck::System)
-            })
-        ));
-    }
-
-    #[test]
-    fn cli_accepts_top_level_incus_sync() {
-        let cli = Cli::parse_from(["labby", "host", "incus", "sync"]);
-        assert!(matches!(
-            cli.command.into_operation(),
-            Command::Incus(incus::IncusArgs {
-                command: incus::IncusCommand::Sync(_)
             })
         ));
     }

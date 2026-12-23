@@ -271,11 +271,6 @@ jobs:
             artifact: lab-aarch64-apple-darwin
             archive: lab-aarch64-apple-darwin.tar.gz
             binary: labby
-          - deployment: incus
-            runner: ubuntu-24.04
-            artifact: lab-x86_64-unknown-linux-gnu
-            archive: lab-x86_64-unknown-linux-gnu.tar.gz
-            binary: labby
           - deployment: host-service
             runner: ubuntu-24.04
             artifact: lab-x86_64-unknown-linux-gnu
@@ -691,7 +686,7 @@ jobs:
           fi
           # Successful candidate dependencies prove immutable publication, even if this job fails early.
           python3 scripts/ci/compound-release-rollback.py \
-            --pointer-rc 0 --github-rc "$github_rc" --npm-pointer-rc "$npm_rc" \
+            --github-rc "$github_rc" --npm-pointer-rc "$npm_rc" \
             --npm-candidate-published true \
             --mcp-version-published "${{ needs.mcp-candidate.result == 'success' }}" \
             --output "$ROLLBACK_STATUS_FILE"

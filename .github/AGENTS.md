@@ -16,9 +16,8 @@ details there and keep this file focused on rules for editing `.github/`.
 - Binary/container candidate builds, stateful upgrade qualification, signing,
   and attestations start from immutable stable-version tag pushes on
   GitHub-hosted runners. The GitHub release remains draft until the final
-  qualification job promotes it. Incus and registry publishers are callable
-  gates that complete before promotion and are covered by aggregate
-  reconciliation.
+  qualification job promotes it. The registry publisher is a callable gate
+  that completes before promotion and is covered by aggregate reconciliation.
 - CI runs on Linux and macOS only; do not add Windows runner lanes or manual
   Windows CI inputs.
 - External actions and reusable workflows are pinned to full commit SHAs.
@@ -66,8 +65,7 @@ details there and keep this file focused on rules for editing `.github/`.
 
 `ci.yml` uses `scripts/ci/changed_paths.py` to route work. Scheduled and manual
 runs enable all categories. Required CI validates container and release source
-contracts. A separate path-filtered workflow builds and smokes the Incus image
-when its inputs change.
+contracts.
 Fleet policy and repository-contract jobs run on GitHub-hosted runners in
 this repository. The contract checks out an immutable central implementation
 and invokes the narrow AGENTS-first adapter in `scripts/ci/check_repository_contract.py`.
@@ -82,13 +80,9 @@ stable tag, and leaves the GitHub release as a draft. The tag triggers the
 heavy candidate workflow:
 
 - `release.yml` builds and smokes Linux and macOS archives, runs N-1 stateful
-  upgrade/rollback adapters (including Incus), emits an
+  upgrade/rollback adapters, emits an
   SBOM per subject and a digest manifest, verifies provenance as a consumer,
   publishes npm/GHCR, and only then promotes the draft GitHub release.
-- `incus-image.yml` runs only when image inputs change or on manual dispatch.
-  Its reusable builder smokes a substrate image without a bundled Labby binary,
-  publishes an immutable commit-named release, verifies checksum and provenance,
-  and advances the rolling image tag with a rollback receipt.
 
 Releases are created as drafts (`"draft": true` in `release-please-config.json`).
 Do not publish one manually: `release.yml` is the sole promotion owner and may

@@ -1,6 +1,6 @@
 #![cfg(unix)]
 //! Exercise the real CLI and embedded release installer, replacing only the
-//! external release download/provenance services and the Incus client.
+//! external release download and provenance services.
 use std::{
     fs,
     os::unix::fs::{PermissionsExt, symlink},
@@ -43,8 +43,7 @@ impl Fixture {
         ] {
             fs::create_dir(directory).unwrap();
         }
-        // Never inherit the user's PATH: it could contain a real Incus client.
-        // Keep the installer's filesystem, archive and checksum operations real.
+        // Never inherit the user's PATH. Keep the installer's filesystem, archive and checksum operations real.
         for tool in [
             "sh",
             "awk",
@@ -154,7 +153,7 @@ exit 64
         }
     }
 
-    async fn update(&self, cli_target: Option<&str>, env_target: Option<&str>) -> Output {
+    async fn update(&self) -> Output {
         let mut command = tokio::process::Command::new(env!("CARGO_BIN_EXE_labby"));
         command
             .args([
@@ -163,7 +162,6 @@ exit 64
                 "update",
                 "--version",
                 VERSION,
-                "--no-web-assets",
                 "--install-dir",
             ])
             .arg(&self.install)
@@ -182,12 +180,6 @@ exit 64
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .kill_on_drop(true);
-        if let Some(target) = cli_target {
-            command.args(["--container", target]);
-        }
-        if let Some(target) = env_target {
-            command.env("LABBY_INCUS_CONTAINER", target);
-        }
         tokio::time::timeout(Duration::from_secs(45), command.output())
             .await
             .expect("hermetic host update exceeded its deadline")
@@ -197,8 +189,7 @@ exit 64
     fn assert_installed(&self) {
         assert_eq!(
             fs::read_to_string(self.install.join("labby")).unwrap(),
-            CANDIDATE,
-            "negative control must reach Incus after completing the real installer"
+            CANDIDATE
         );
         let receipt = fs::read_to_string(self.install.join(".labby-install/receipt")).unwrap();
         assert!(receipt.contains("source=release\n"));
@@ -218,23 +209,10 @@ exit 64
     }
 }
 
-fn assert_sync_error(output: &Output, expected: &str) {
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(
-        !output.status.success(),
-        "sync failure was hidden: {output:?}"
-    );
-    assert!(stderr.contains(expected), "wrong failure: {stderr}");
-    assert!(
-        !String::from_utf8_lossy(&output.stdout).contains("incus_sync_skipped"),
-        "strict failure must not render a successful skipped update"
-    );
-}
-
 #[tokio::test]
-async fn host_update_without_incus_completes_install_and_reports_optional_skip() {
+async fn host_update_installs_the_requested_release() {
     let fixture = Fixture::new();
-    let output = fixture.update(None, None).await;
+    let output = fixture.update().await;
     fixture.assert_installed();
     assert!(
         output.status.success(),
@@ -245,73 +223,8 @@ async fn host_update_without_incus_completes_install_and_reports_optional_skip()
     let outcome: Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(outcome["installed"], true);
     assert_eq!(outcome["dry_run"], false);
-    assert_eq!(outcome["incus_sync"], Value::Null);
-    assert!(
-        outcome["incus_sync_skipped"]
-            .as_str()
-            .unwrap()
-            .contains("Incus client")
-    );
     assert_eq!(
         Path::new(outcome["binary"].as_str().unwrap()),
         fixture.install.join("labby")
     );
-}
-
-#[tokio::test]
-async fn host_update_without_incus_keeps_explicit_local_and_remote_targets_strict() {
-    for target in ["labby", "remote:labby"] {
-        let fixture = Fixture::new();
-        let output = fixture.update(Some(target), None).await;
-        fixture.assert_installed();
-        assert_sync_error(&output, "Incus client");
-    }
-}
-
-#[tokio::test]
-async fn host_update_without_incus_keeps_environment_local_and_remote_targets_strict() {
-    for target in ["labby", "remote:labby"] {
-        let fixture = Fixture::new();
-        let output = fixture.update(None, Some(target)).await;
-        fixture.assert_installed();
-        assert_sync_error(&output, "Incus client");
-    }
-}
-
-#[tokio::test]
-async fn host_update_keeps_incus_listing_failure_strict() {
-    let fixture = Fixture::new();
-    executable(
-        &fixture.tools.join("incus"),
-        "#!/bin/sh\nprintf 'permission denied by daemon' >&2\nexit 1\n",
-    );
-    let output = fixture.update(None, None).await;
-    fixture.assert_installed();
-    assert_sync_error(&output, "permission denied by daemon");
-}
-
-#[tokio::test]
-async fn host_update_keeps_nonexecutable_incus_client_strict() {
-    let fixture = Fixture::new();
-    let client = fixture.tools.join("incus");
-    fs::write(&client, "#!/bin/sh\nexit 0\n").unwrap();
-    fs::set_permissions(&client, fs::Permissions::from_mode(0o644)).unwrap();
-    let output = fixture.update(None, None).await;
-    fixture.assert_installed();
-    assert_sync_error(&output, "failed to list Incus containers");
-}
-
-#[tokio::test]
-async fn host_update_keeps_installed_incus_with_missing_interpreter_strict() {
-    let fixture = Fixture::new();
-    executable(
-        &fixture.tools.join("incus"),
-        &format!(
-            "#!{}\n",
-            fixture.root.path().join("absent-interpreter").display()
-        ),
-    );
-    let output = fixture.update(None, None).await;
-    fixture.assert_installed();
-    assert_sync_error(&output, "failed to list Incus containers");
 }

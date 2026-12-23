@@ -57,8 +57,8 @@ entry with a separate application-owned OAuth grant instead. See
 [shared CLI sign-in](../design/REMOTE_GATEWAY_TARGET.md#share-the-cli-sign-in-with-a-local-mcp-client).
 
 Direct `labby setup --role server` prepares authentication in `LABBY_HOME` by
-default, without installing or starting a daemon. Use `--deployment native` or
-`--deployment incus` to install a managed server. Bare interactive `labby setup`
+default, without installing or starting a daemon. Use `--deployment native`
+to install a managed server. Bare interactive `labby setup`
 offers ChatGPT sandbox setup, a Tailcat dashboard connection, an existing
 gateway connection, or a managed native gateway. The one-line installer explicitly selects native deployment when
 server installation is requested.
@@ -150,7 +150,7 @@ reports required recovery without changing the installation.
 A verified newer stable release replaces the executable atomically. The server stops accepting connections,
 allows existing requests up to 30 seconds to finish, and exits. launchd restarts
 the updated executable. Long-lived connections must reconnect after the restart.
-The update applies to the local executable, not Incus containers.
+The update applies to the local executable only.
 
 Server and updater messages use `~/.labby/serve.log` and `~/.labby/serve.error.log`
 (or the configured `LABBY_STATE_DIR`). The existing verified installer retains
@@ -241,8 +241,7 @@ sandboxes, connect a dashboard through Tailcat, connect to an existing Labby
 gateway, or install a managed Labby gateway. The managed choice selects native
 deployment. Explicit `--role server` without `--deployment` saves authentication
 and configuration only; it does not install or start a service. Select
-`--deployment native` for managed native installation, or `--deployment incus`
-on Linux x86_64 hosts with a reachable Incus daemon. Native loopback setup
+`--deployment native` for managed native installation. Native loopback setup
 prefers `127.0.0.1:8765`; a fresh configuration automatically selects an
 OS-assigned port if that port is occupied. Setup persists and reports the
 selected port. Existing configuration keeps its recorded port, and explicit
@@ -314,6 +313,6 @@ Updates set this flag automatically so they cannot restart onboarding.
 - [Configuration](../runtime/CONFIG.md)
 - [Environment](../runtime/ENV.md)
 - [Host gateway runtime](../runtime/HOST_GATEWAY.md)
-- [Incus runtime](../runtime/INCUS.md)
+- [Gateway host runtime](../runtime/HOST_GATEWAY.md)
 - [Plugins](../PLUGINS.md)
 - [Service model](../dev/SERVICES.md)

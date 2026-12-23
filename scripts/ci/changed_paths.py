@@ -24,7 +24,6 @@ OUTPUT_KEYS = [
     "desktop",
     "npm",
     "tailcat",
-    "incus",
     "security",
     "javascript_advisories",
     "release",
@@ -272,8 +271,8 @@ def classify(event: str, paths: list[str]) -> dict[str, bool]:
             "scripts/ci/test_dev_release_workflow.py",
             ".release-please-dev.json",
             ".github/workflows/release-please.yml",
-            "scripts/ci/test_incus_channels.py",
-
+            "scripts/ci/validate-supply-manifest.py",
+            "scripts/ci/test_provision_supply.py",
             "scripts/ci/test_release_observer.py",
             "scripts/ci/resolve-n-minus-one-baseline.py",
             "scripts/ci/github-verifier-bootstrap.sh.in",
@@ -413,7 +412,7 @@ def classify(event: str, paths: list[str]) -> dict[str, bool]:
         or p in {"rust-toolchain.toml", "clippy.toml", "Justfile"},
     )
     embedded_inputs = any_match(paths, lambda p: starts(
-        p, "plugins/labby/.apm/skills/using-labby/", "plugins/labby/.apm/skills/using-codemode/",
+        p, ".config/provision/", "plugins/labby/.apm/skills/using-labby/", "plugins/labby/.apm/skills/using-codemode/",
         "plugins/labby/.apm/skills/using-snippets/", "docs/contracts/schemas/",
     ) or p == "docs/contracts/skills-extension.md" or (
         p.rpartition("/")[0] == "docs/snippets" and p.endswith((".md", ".js", ".json"))
@@ -442,31 +441,12 @@ def classify(event: str, paths: list[str]) -> dict[str, bool]:
     docs_check = docs_check or any_match(paths, lambda p: starts(
         p, "crates/labby/tests/fixtures/snippets/worktree-identity"
     ) and p.endswith(".py"))
-    incus_inputs = any_match(
-        paths,
-        lambda p: starts(p, ".config/incus/")
-        or p in {
-            "scripts/incus-bootstrap.sh",
-            "scripts/check-incus-ssh",
-            "scripts/ci/build-incus-image.sh",
-            "scripts/ci/smoke-incus-image.sh",
-            "scripts/ci/create-incus-image-manifest.py",
-            "scripts/ci/verify-incus-image-manifest.py",
-            "scripts/ci/promote-incus-pointer.sh",
-            "scripts/ci/test-incus-contract.py",
-            "scripts/ci/validate-supply-manifest.py",
-        },
-    )
-    incus = rust_compile or web or incus_inputs
     release = rust_compile or web or any_match(paths, lambda p: starts(p, "release/"))
     unraid = any_match(
         paths,
         lambda p: starts(p, "unraid/")
         or p
-        in {
-            "scripts/ci/unraid-plugin-checksums.sh",
-            "scripts/ci/unraid-runtime-tests.sh",
-        },
+        == "scripts/ci/unraid-plugin-checksums.sh",
     )
 
     result = {
@@ -482,7 +462,6 @@ def classify(event: str, paths: list[str]) -> dict[str, bool]:
         "desktop": desktop,
         "npm": npm,
         "tailcat": tailcat,
-        "incus": incus,
         "security": security,
         "javascript_advisories": javascript_advisories,
         "release": release,
@@ -537,8 +516,8 @@ def classify(event: str, paths: list[str]) -> dict[str, bool]:
                 "scripts/ci/test_dev_release_workflow.py",
                 ".release-please-dev.json",
                 ".github/workflows/release-please.yml",
-                "scripts/ci/test_incus_channels.py",
-                ".github/workflows/build-incus-image.yml",
+                "scripts/ci/validate-supply-manifest.py",
+                "scripts/ci/test_provision_supply.py",
                 "scripts/ci/resolve-n-minus-one-baseline.py",
                 "scripts/ci/github-verifier-bootstrap.sh.in",
                 "scripts/ci/github-verifier-bootstrap.ps1.in",

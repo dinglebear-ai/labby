@@ -404,7 +404,7 @@ test('Depot Administration renders live schemas and guards destructive operation
     body: JSON.stringify({
       contractVersion: 1,
       authenticated: true,
-      backend: { deploymentId: 'team-depot', backendId: 'tootie-incus', kind: 'hosted', mode: 'remote', accountId: 'lime-technology', tenantId: 'lime-technology-team', teamId: 'skills-team' },
+      backend: { deploymentId: 'team-depot', backendId: 'tootie-gateway', kind: 'hosted', mode: 'remote', accountId: 'lime-technology', tenantId: 'lime-technology-team', teamId: 'skills-team' },
       principal: { id: 'service-reader' },
       authority: { generation: 'a'.repeat(64), audience: 'https://depot.dinglebear.ai', actor: null, delegated: false },
       mutationPolicy: 'read_only',

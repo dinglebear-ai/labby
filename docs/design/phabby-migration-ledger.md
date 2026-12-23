@@ -22,7 +22,7 @@ acceptance and rollback evidence is attached.
 | 4 | Shared shell and Labby read-only routes | planned | per-route parity and rollback proof |
 | 5 | Labby mutations and Depot read/mutation workflows | planned | backend authorization and failure journeys pass |
 | 6 | Connected Depot and Send-to-Labby | planned | target-bound transfer, audit, integrity, retry, and partial-state proof |
-| 7 | Bundled BEAM release in native and Incus packaging | planned | paired upgrade, rollback, readiness, and reboot proof |
+| 7 | Bundled BEAM release in native packaging | planned | paired upgrade, rollback, readiness, and reboot proof |
 | 8 | Legacy React/static export retirement | planned | route ledger empty and rollback rehearsed |
 | 9 | Optional responsibility-level Rust-to-Elixir migration | deferred | separate decision and production-equivalent evidence |
 

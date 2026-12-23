@@ -528,7 +528,7 @@ mod tests {
             "jwt_signing_key",
             "AWS_SECRET_ACCESS_KEY",
             "LAB_GW_1PASSWORD_AUTH_HEADER",
-            "INCUS_TS_AUTHKEY",
+            "LABBY_TS_AUTHKEY",
             "credential",
             "browser_session_cookie",
             "bearer_token_value",
