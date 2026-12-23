@@ -136,8 +136,42 @@ test('AuthBootstrap withholds owner bootstrap from an ineligible caller before s
 
   const markup = renderGate()
   assert.match(markup, /No access yet/)
-  assert.match(markup, /Only its configured owner account can finish setup/)
+  // Signing in worked, so the notice says which kind of account is needed and
+  // where the operator lists it.
+  assert.match(markup, /You are signed in, but this Labby is not ready for use yet/)
+  assert.match(markup, /an administrator account listed in its configuration \(LABBY_AUTH_ADMIN_EMAIL\)/)
+  assert.match(markup, /sign out and sign in with it/)
+  assert.match(markup, /If you had access here before/)
   assertNoBootstrapForm(markup)
+})
+
+test('AuthBootstrap does not tell a listed administrator to sign in as one', () => {
+  // The server withholds the form from an administrator while an offline
+  // bootstrap is pending or the access store is unavailable.
+  __setBrowserSessionStateForTests({ ...signedIn, authorityState: 'transport', isConfiguredAdmin: true })
+
+  const markup = renderGate()
+  assert.match(markup, /No access yet/)
+  assert.match(markup, /setup cannot be finished on this page/)
+  assert.match(markup, /labby doctor/)
+  assert.match(markup, /restart Labby/)
+  assert.doesNotMatch(markup, /sign in with it/)
+  assertNoBootstrapForm(markup)
+})
+
+test('AuthBootstrap sends a token session to setup on the host where there is no account sign-in', () => {
+  const token = { ...signedIn, authorityState: 'transport' as const, user: { sub: 'static-bearer', email: null } }
+
+  __setBrowserSessionStateForTests({ ...token, loginAvailable: false })
+  const tokenOnly = renderGate()
+  assert.match(tokenOnly, /No access yet/)
+  assert.match(tokenOnly, /labby setup/)
+  assert.doesNotMatch(tokenOnly, /LABBY_AUTH_ADMIN_EMAIL|sign in with it/)
+  assertNoBootstrapForm(tokenOnly)
+
+  // With an account sign-in beside the token, that is the way to finish setup.
+  __setBrowserSessionStateForTests({ ...token, loginAvailable: true })
+  assert.match(renderGate(), /LABBY_AUTH_ADMIN_EMAIL.*sign in with it/)
 })
 
 test('AuthBootstrap renders the app for a ready session', () => {
