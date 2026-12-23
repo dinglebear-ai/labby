@@ -103,7 +103,6 @@ labby setup \
   --auth both \
   --oauth google \
   --public-url https://labby.example.com \
-  --no-desktop \
   --yes
 ```
 
@@ -249,13 +248,7 @@ selected port. Existing configuration keeps its recorded port, and explicit
 port choices remain authoritative.
 Server authentication topology is selected independently from the OAuth provider: `--auth bearer` uses only the generated static credential, `--auth oauth` uses OAuth without a static bearer, and `--auth both` uses OAuth plus a generated static bearer break-glass credential. OAuth then selects exactly one inbound provider with `--oauth google|authelia`; Google and Authelia are alternatives, not simultaneous providers. Provider configuration requires credentials, a bootstrap admin email, and a public URL. Existing invocations that pass `--oauth google|authelia` without `--auth` retain the historical OAuth + bearer behavior for compatibility. Switching a server back to bearer-only setup clears the inactive OAuth provider, bootstrap-admin, and provider client credential entries from the protected `.env`.
 Client setup saves the selected gateway URL and uses browser OAuth or a bearer
-token. The optional desktop app is off by default in the interactive prompt;
-`--desktop` or `LABBY_SETUP_DESKTOP=1` selects it. It is downloaded from the
-matching release and its provenance is verified before installation. When no
-published desktop package exists for the platform or version, or its download
-or verification fails, setup still succeeds because the server or client
-configuration is already complete: the summary reports `desktop_installed:
-false` with `desktop_error` naming the reason, and a warning goes to stderr.
+token.
 
 For a fresh bearer-only server, explicit setup creates the durable first owner
 for its static credential. It preserves an existing owner and refuses a blocked
@@ -272,22 +265,22 @@ so the exchange is accepted behind it. Bearer tokens presented directly in the
 `Authorization` header by CLI and MCP clients are unaffected.
 
 Run setup as your ordinary user. Native Linux setup requests elevation for the
-service portion, then installs an optional desktop app as the original user.
+service portion.
 OAuth client setup requires a browser; `--no-browser` rejects that combination
 before changing configuration. A bearer client can be configured without a browser.
 
 ```bash
 # Inspect a native bearer-only server setup without changing host state.
-labby setup --role server --deployment native --auth bearer --oauth none --no-desktop --yes --dry-run
+labby setup --role server --deployment native --auth bearer --oauth none --yes --dry-run
 
 # Inspect OAuth-only Google setup. Provider credentials remain in protected env vars.
-labby setup --role server --auth oauth --oauth google --public-url https://labby.example.com --no-desktop --yes --dry-run
+labby setup --role server --auth oauth --oauth google --public-url https://labby.example.com --yes --dry-run
 
 # Preserve OAuth plus the generated static bearer break-glass credential.
-labby setup --role server --auth both --oauth authelia --public-url https://labby.example.com --no-desktop --yes --dry-run
+labby setup --role server --auth both --oauth authelia --public-url https://labby.example.com --yes --dry-run
 
 # Connect this machine to an existing OAuth gateway.
-labby setup --role client --server-url https://labby.example.com --oauth google --no-desktop --yes
+labby setup --role client --server-url https://labby.example.com --oauth google --yes
 
 # Inspect first-run and draft state without running onboarding.
 labby setup state --json
@@ -299,11 +292,22 @@ The legacy `labby setup wizard` command, `--mode` and `--smoke` flags, and
 Settings pages for ongoing configuration. `--no-setup` and `LABBY_SKIP_SETUP=1`
 still skip onboarding; `--no-browser` remains supported for bearer clients.
 
+The desktop app has been removed, along with `--desktop` and the
+`/auth/desktop/*` sign-in routes that only it used. Setup still accepts
+`--no-desktop` and ignores it, so older installers keep working. A copy that is
+already installed can no longer sign in; delete it by hand:
+
+- Linux: `~/.local/bin/labby-desktop`,
+  `~/.local/share/applications/labby.desktop` and
+  `~/.config/tv.tootie.labby.desktop`
+- macOS: `~/Applications/Labby.app` and
+  `~/Library/Application Support/tv.tootie.labby.desktop`
+
 The Linux/macOS release installer invokes this same setup flow after verifying
 and installing the binary. This contract requires an installer-bearing release that includes the first-run role interface; public `v1.13.3` predates it and rejects `labby setup --role ...`. The verified installer also requires an attestation-capable, authenticated GitHub CLI; Ubuntu 26.04's packaged `gh 2.46.0` is too old. Verify `gh attestation verify --help` and `gh auth status --hostname github.com` before bootstrap. Unattended callers must select `LABBY_SETUP_ROLE`;
 other shell options include `LABBY_SETUP_DEPLOYMENT`, `LABBY_SETUP_HOST`,
 `LABBY_SETUP_PORT`, `LABBY_SETUP_SERVER_URL`, `LABBY_SETUP_PUBLIC_URL`,
-`LABBY_SETUP_AUTH`, `LABBY_SETUP_OAUTH`, `LABBY_SETUP_DESKTOP`, and
+`LABBY_SETUP_AUTH`, `LABBY_SETUP_OAUTH`, and
 `LABBY_SETUP_NO_BROWSER`.
 Provider/client secrets use the normal credential environment variables, not
 command-line arguments. Set `LABBY_INSTALL_NO_SETUP=1` to install only the binary.

@@ -6373,12 +6373,6 @@ Options:
 
           [possible values: codex, claude-code]
 
-      --desktop
-          Install the Labby desktop app when a published package is available for this platform
-
-      --no-desktop
-          Do not install the Labby desktop app
-
   -h, --help
           Print help
 ```

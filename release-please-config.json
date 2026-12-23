@@ -64,20 +64,6 @@
       "changelog-path": "CHANGELOG.md",
       "extra-files": [
         {
-          "type": "json",
-          "path": "apps/tauri/package.json",
-          "jsonpath": "$.version"
-        },
-        {
-          "type": "json",
-          "path": "apps/tauri/src-tauri/tauri.conf.json",
-          "jsonpath": "$.version"
-        },
-        {
-          "type": "generic",
-          "path": "apps/tauri/src-tauri/Cargo.toml"
-        },
-        {
           "type": "generic",
           "path": "apm.yml"
         },

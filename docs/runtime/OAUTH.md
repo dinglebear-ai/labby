@@ -1650,7 +1650,8 @@ FROM browser_sessions GROUP BY identity_issuer, provider_generation;
 
 The expected final `user_version` is `18`: provider metadata and identity
 backfill are installed by v15, v16 adds expiry-leading cleanup indexes, v17
-adds desktop login/handoff state, and v18 constrains allowed-user roles to
+adds two desktop sign-in tables that nothing uses since the desktop app was
+removed, and v18 constrains allowed-user roles to
 `member` or `admin`. Existing unknown roles make the v18 migration fail closed.
 `integrity_check` must return `ok`,
 `foreign_key_check` must return no rows, and the singleton provider query must
@@ -1713,17 +1714,6 @@ A deployed server should be verified through its real public surface:
 Use focused integration tests for exact protocol/status/header assertions; do not copy historical Marketplace, Fleet/node, or Registry-browser endpoint checks into current deployment runbooks.
 
 ## Related Docs
-
-### Desktop Control Plane origin
-
-The native Control Plane uses a server-owned, single-use browser-session handoff.
-When the UI and OAuth issuer use different origins, set
-`LABBY_AUTH_DESKTOP_ORIGIN` to the exact trusted UI origin. This setting defaults
-to the `LABBY_PUBLIC_URL` origin and does not change the OAuth issuer, resource
-audience, or provider callback URL. HTTPS is required except for HTTP loopback
-development; credentials, paths, queries, and fragments are rejected. Desktop
-start and redemption require matching Origin and Host headers. Keep the provider
-callback configured separately when it is served at the UI origin.
 
 - [CONFIG.md](./CONFIG.md) — config loading and env var conventions
 - [TRANSPORT.md](../surfaces/TRANSPORT.md) — HTTP transport setup and middleware

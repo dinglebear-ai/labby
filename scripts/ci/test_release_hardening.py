@@ -221,9 +221,6 @@ class ReleaseWorkflowContractTests(unittest.TestCase):
         self.assertIn("resolve-n-minus-one-baseline.py", preflight)
         self.assertIn("resolve_arm64_n_minus_one.py", preflight)
         self.assertIn("preflight", release["jobs"]["frontend-assets"]["needs"])
-        self.assertEqual("preflight", release["jobs"]["desktop-candidate"]["needs"])
-        for job in ("npm-candidate", "release"):
-            self.assertIn("desktop-candidate", release["jobs"][job]["needs"])
 
     def test_n_minus_one_baseline_is_resolved_from_published_releases(self) -> None:
         release = yaml.load(self.text(".github/workflows/release.yml"), Loader=yaml.BaseLoader)
@@ -1475,7 +1472,7 @@ class ReleaseHelperTests(unittest.TestCase):
 
     def test_upgrade_qualification_consumes_exact_built_candidate(self) -> None:
         workflow = (ROOT / ".github/workflows/release.yml").read_text()
-        job = workflow[workflow.index("  upgrade-qualification:"):workflow.index("  desktop-candidate:")]
+        job = workflow[workflow.index("  upgrade-qualification:"):workflow.index("  npm-candidate:")]
         self.assertIn("actions/download-artifact@", job)
         self.assertIn("LABBY_N_MINUS_ONE_CANDIDATE_BINARY", job)
         self.assertIn("LABBY_N_MINUS_ONE_CANDIDATE_SHA256", job)
@@ -1486,7 +1483,7 @@ class ReleaseHelperTests(unittest.TestCase):
         build = workflow[workflow.index("  build:"):workflow.index("  upgrade-qualification:")]
         self.assertIn("actions/attest-build-provenance@", build)
         self.assertIn("subject-path: ${{ matrix.archive }}", build)
-        qualification = workflow[workflow.index("  upgrade-qualification:"):workflow.index("  desktop-candidate:")]
+        qualification = workflow[workflow.index("  upgrade-qualification:"):workflow.index("  npm-candidate:")]
         verify = qualification.index("verify-release-provenance.sh")
         extract = qualification.index("tar -C candidate")
         self.assertLess(verify, extract)
@@ -1951,15 +1948,13 @@ if authenticated_action; then exit 93; fi
         self.assertIn("gh pr list", sync)
         self.assertIn("Patch release metadata and regenerate Cargo.lock", sync)
 
-    def test_release_metadata_sync_updates_desktop_on_every_version_bump(self) -> None:
+    def test_release_metadata_sync_updates_every_manifest_on_every_version_bump(self) -> None:
         workflow = yaml.safe_load(self.text(".github/workflows/release-please.yml"))
         steps = workflow["jobs"]["sync-release-version"]["steps"]
         patch = next(step["run"] for step in steps if step.get("name", "").startswith("Patch release metadata"))
         self.assertIn('python3 scripts/ci/sync-release-version.py . "$new_version"', patch)
         helper = ROOT / "scripts/ci/sync-release-version.py"
         paths = ["Cargo.toml", "packages/labby-mcp/package.json", "server.json",
-                 "apps/tauri/package.json", "apps/tauri/src-tauri/Cargo.toml",
-                 "apps/tauri/src-tauri/tauri.conf.json",
                  "packages/labby-microsandbox/package.json",
                  "packages/labby-microsandbox/package-lock.json",
                  "packages/labby-tailcat-browser/package.json",
@@ -1969,7 +1964,7 @@ if authenticated_action; then exit 93; fi
         pinned = "tools/verification/hosts/labby/Cargo.toml"
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            supporting = ["Cargo.lock", "apps/tauri/src-tauri/Cargo.lock", "tools/verification/Cargo.lock",
+            supporting = ["Cargo.lock", "tools/verification/Cargo.lock",
                           ".release-please-manifest.json", "apm.yml", "plugins/labby/apm.yml"]
             supporting += [str(path.relative_to(ROOT)) for path in (ROOT / "crates").glob("*/Cargo.toml")]
             for path in paths + supporting + [pinned, "scripts/sync-npm-release-version.py"]:
@@ -2001,57 +1996,21 @@ if authenticated_action; then exit 93; fi
         self.assertNotIn("cargo update", patch)
         commit = next(step["run"] for step in steps if step.get("name") == "Commit and push if changed")
         staged = commit.split("paths=(", 1)[1].split(")", 1)[0].split()
-        self.assertIn("apps/tauri/src-tauri/Cargo.lock", staged)
         for path in paths:
             self.assertIn(path, staged)
 
-    def test_stable_promotion_does_not_depend_on_unprovisioned_desktop_signing(self) -> None:
-        # No APPLE_* secret is provisioned for this repository. A stable
-        # release must still promote the binaries, npm launcher, Incus image,
-        # and MCP manifest when the desktop leg cannot sign or notarize; desktop
-        # assets are additive, never a promotion gate.
-        release = yaml.load(self.text(".github/workflows/release.yml"), Loader=yaml.BaseLoader)
-        desktop = yaml.load(self.text(".github/workflows/build-desktop.yml"), Loader=yaml.BaseLoader)
-        build = desktop["jobs"]["build"]
-        # A `uses:` caller job cannot carry continue-on-error, so the called
-        # build job is where the desktop leg becomes advisory.
-        self.assertEqual("true", build.get("continue-on-error"))
-        preflight = desktop["jobs"]["preflight"]
-        self.assertIn("has_apple_secrets", preflight["outputs"])
-        # The macOS entry joins the matrix only when signing is provisioned.
-        matrix = str(build["strategy"]["matrix"])
-        self.assertIn("fromJSON(needs.preflight.outputs.", matrix)
-        self.assertNotIn("macos-15", matrix)
-        steps = {step.get("name"): step for step in build["steps"]}
-        for name in ("Import Developer ID certificate", "Build notarized macOS desktop app"):
-            self.assertIn("needs.preflight.outputs.has_apple_secrets == 'true'", steps[name]["if"])
-            self.assertNotIn("desktop releases require APPLE_", steps[name]["run"])
-        # Dependents may still list the leg, because it can no longer fail them.
-        for job in ("npm-candidate", "release"):
-            self.assertIn("desktop-candidate", release["jobs"][job]["needs"])
-        # The steps that enumerate desktop assets by glob must tolerate an
-        # absent leg rather than passing the literal pattern to a tool.
-        release_steps = {step.get("name"): step for step in release["jobs"]["release"]["steps"]}
-        for name in (
-            "Create immutable release manifest",
-            "Upload qualified assets to draft release",
-            "Verify release provenance as a consumer",
-        ):
-            self.assertIn("shopt -s nullglob", release_steps[name]["run"], name)
-
     def test_preflight_version_extraction_tolerates_release_please_marker(self) -> None:
-        # release-please annotates the desktop version line with a trailing
-        # "# x-release-please-version" comment, which the test below requires.
-        # The preflight's sed had no trailing ".*", so the substitution left the
-        # comment glued to the captured version and every tag after #646 failed
-        # with "desktop cargo version 1.21.0 # x-release-please-version != 1.21.0".
+        # release-please can annotate a version line with a trailing
+        # "# x-release-please-version" comment. Without the trailing ".*" the
+        # sed leaves that comment glued to the captured version and every tag
+        # fails the version check.
         workflow = self.text(".github/workflows/release.yml")
         extractions = [
             line.strip()
             for line in workflow.splitlines()
             if "sed -n" in line and 's/^version = "' in line
         ]
-        self.assertEqual(2, len(extractions), extractions)
+        self.assertEqual(1, len(extractions), extractions)
         for extraction in extractions:
             self.assertIn(r'\)".*/\1/p', extraction, extraction)
         # The published sed must return a bare version with and without the marker.
@@ -2070,40 +2029,10 @@ if authenticated_action; then exit 93; fi
                 )
                 self.assertEqual(expected, result.stdout.strip(), line)
 
-    def test_version_sync_gate_covers_desktop_manifests(self) -> None:
-        # The desktop shell follows the root workspace release, but nothing on
-        # main compared its three manifests to Cargo.toml: they sat at 1.18.2
-        # while the workspace shipped 1.20.1, and the release-please generic
-        # marker on its own line never rewrote src-tauri/Cargo.toml.
-        script = self.text("scripts/check-version-sync.sh")
-        desktop = (
-            "apps/tauri/package.json",
-            "apps/tauri/src-tauri/tauri.conf.json",
-            "apps/tauri/src-tauri/Cargo.toml",
-        )
-        for path in desktop:
-            self.assertIn(path, script)
+    def test_version_sync_gate_passes_on_the_checkout(self) -> None:
         result = subprocess.run(["bash", "scripts/check-version-sync.sh"], cwd=ROOT,
                                 text=True, capture_output=True, check=False)
         self.assertEqual(0, result.returncode, result.stdout + result.stderr)
-        for path in desktop:
-            self.assertIn(path, result.stdout)
-        # release-please's generic updater rewrites only the annotated line.
-        cargo = self.text("apps/tauri/src-tauri/Cargo.toml")
-        self.assertRegex(cargo, r'(?m)^version = "[^"]+" # x-release-please-version$')
-        self.assertNotRegex(cargo, r"(?m)^# x-release-please-version$")
-        # The lockfile records the same version for the desktop package.
-        lock = self.text("apps/tauri/src-tauri/Cargo.lock")
-        version = re.search(r'(?m)^version = "([^"]+)"', cargo).group(1)
-        self.assertIn(f'name = "labby-desktop"\nversion = "{version}"', lock)
-
-    def test_desktop_release_builds_enforce_the_reviewed_lockfile(self) -> None:
-        workflow = yaml.safe_load(self.text(".github/workflows/build-desktop.yml"))
-        commands = [step["run"] for step in workflow["jobs"]["build"]["steps"]
-                    if "tauri build" in step.get("run", "")]
-        self.assertEqual(len(commands), 2)
-        for command in commands:
-            self.assertRegex(command, r"tauri build[^\n]* -- --locked")
 
     def test_release_auto_merge_is_restored_only_for_verified_remote_head(self) -> None:
         workflow = self.text(".github/workflows/release-please.yml")

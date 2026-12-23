@@ -45,7 +45,7 @@ mod tests {
 
     #[test]
     fn native_mode_rejects_proxy_and_daemon_modes() {
-        for conflict in ["--chatgpt", "--provision", "--desktop"] {
+        for conflict in ["--chatgpt", "--provision"] {
             assert!(
                 crate::cli::Cli::try_parse_from(["labby", "setup", "--tailcat", conflict]).is_err()
             );

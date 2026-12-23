@@ -35,10 +35,7 @@ def sync(root, value):
             raise ValueError(f'{path}: missing {section} version')
         target.write_text(changed)
     toml_version('Cargo.toml', 'workspace.package')
-    toml_version('apps/tauri/src-tauri/Cargo.toml', 'package')
     patch('tools/verification/hosts/labby/Cargo.toml', r'(\blabby-model = \{ version = "=)[^"]+(")', lambda m: m[1]+version+m[2])
-    for path in ('apps/tauri/package.json', 'apps/tauri/src-tauri/tauri.conf.json'):
-        document(path, lambda item: item.update(version=version))
     document('.release-please-manifest.json', lambda item: item.update({'.': version}))
     for path in ('apm.yml', 'plugins/labby/apm.yml'):
         patch(path, r'^(version: )[^\s]+', lambda m: m[1]+version)
@@ -62,13 +59,12 @@ def sync(root, value):
             package = tomllib.loads((directory / 'Cargo.toml').read_text())['package']
             if package.get('version') == {'workspace': True}:
                 owned.add(package['name'])
-    desktop = tomllib.loads((root / 'apps/tauri/src-tauri/Cargo.toml').read_text())['package']['name']
-    for path in ('Cargo.lock', 'apps/tauri/src-tauri/Cargo.lock', 'tools/verification/Cargo.lock'):
+    for path in ('Cargo.lock', 'tools/verification/Cargo.lock'):
         target = root / path
         blocks = target.read_text().split('[[package]]')
         for index in range(1, len(blocks)):
             data = tomllib.loads('[[package]]' + blocks[index])['package'][0]
-            if 'source' not in data and data['name'] in owned | {desktop}:
+            if 'source' not in data and data['name'] in owned:
                 blocks[index], found = re.subn(r'(^version = ")[^"]+("$)', lambda m: m[1]+version+m[2], blocks[index], count=1, flags=re.M)
                 if found != 1:
                     raise ValueError(f'{path}: missing package version')

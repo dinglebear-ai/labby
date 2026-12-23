@@ -28,7 +28,6 @@ TOP_LEVEL_DOCS = {
     "apps/README.md",
     "apps/web/README.md",
     "apps/web/components/aurora/README.md",
-    "apps/tauri/README.md",
     "docs/assets/brand/README.md",
     "docs/specs/stdio-mcp-proxy.md",
     "plugins/labby/README.md",

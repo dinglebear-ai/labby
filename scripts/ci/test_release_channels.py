@@ -33,7 +33,7 @@ class Channels(unittest.TestCase):
 
     def test_metadata_stamping_is_idempotent_and_preserves_dependencies(self):
         helper = module('sync-release-version.py')
-        paths = ['Cargo.toml', 'Cargo.lock', 'apps/tauri/package.json', 'apps/tauri/src-tauri/Cargo.toml', 'apps/tauri/src-tauri/Cargo.lock', 'apps/tauri/src-tauri/tauri.conf.json', 'tools/verification/hosts/labby/Cargo.toml', 'tools/verification/Cargo.lock', '.release-please-manifest.json', 'apm.yml', 'plugins/labby/apm.yml', 'server.json', 'scripts/sync-npm-release-version.py']
+        paths = ['Cargo.toml', 'Cargo.lock', 'tools/verification/hosts/labby/Cargo.toml', 'tools/verification/Cargo.lock', '.release-please-manifest.json', 'apm.yml', 'plugins/labby/apm.yml', 'server.json', 'scripts/sync-npm-release-version.py']
         for name in ('labby-mcp', 'labby-microsandbox', 'labby-tailcat-browser'):
             paths += [str(p.relative_to(ROOT)) for p in (ROOT / 'packages' / name).glob('package*.json')]
         paths += [str(path.relative_to(ROOT)) for path in (ROOT / 'crates').glob('*/Cargo.toml')]
@@ -53,7 +53,7 @@ class Channels(unittest.TestCase):
             helper.sync(root, '2.7.0-dev.10')
             self.assertEqual(first, {path: (root / path).read_bytes() for path in paths})
             import tomllib
-            for path in ('Cargo.lock', 'apps/tauri/src-tauri/Cargo.lock', 'tools/verification/Cargo.lock'):
+            for path in ('Cargo.lock', 'tools/verification/Cargo.lock'):
                 before = tomllib.loads((ROOT / path).read_text())['package']
                 after = tomllib.loads((root / path).read_text())['package']
                 for old, new in zip(before, after):

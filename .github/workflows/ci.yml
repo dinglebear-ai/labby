@@ -88,7 +88,6 @@ jobs:
       rust_test: ${{ steps.classify.outputs.rust_test }}
       web: ${{ steps.classify.outputs.web }}
       browser_extension: ${{ steps.classify.outputs.browser_extension }}
-      desktop: ${{ steps.classify.outputs.desktop }}
       unraid: ${{ steps.classify.outputs.unraid }}
       npm: ${{ steps.classify.outputs.npm }}
       tailcat: ${{ steps.classify.outputs.tailcat }}
@@ -1620,69 +1619,6 @@ jobs:
           scripts/ci/validate-supply-manifest.py
           python3 scripts/ci/test-incus-contract.py
 
-  desktop-web:
-    name: Labby desktop shell
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    needs: changes
-    if: ${{ needs.changes.outputs.desktop == 'true' }}
-    defaults:
-      run:
-        working-directory: apps/tauri
-    steps:
-      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
-        with:
-          persist-credentials: false
-      - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320
-        with:
-          version: 9.15.9
-      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
-        with:
-          node-version: "22"
-          cache: pnpm
-          cache-dependency-path: apps/tauri/pnpm-lock.yaml
-      - run: pnpm install --frozen-lockfile
-      - run: pnpm vite:build
-
-  desktop-rust:
-    name: Labby desktop Tauri (Linux)
-    runs-on: ubuntu-24.04
-    timeout-minutes: 45
-    needs: changes
-    if: ${{ needs.changes.outputs.desktop == 'true' }}
-    steps:
-      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
-        with:
-          persist-credentials: false
-      - name: Install Rust and kache
-        uses: ./.github/actions/setup-rust-kache
-      - name: Install Tauri system dependencies
-        # Self-contained on purpose. `setup-rust-kache` used to supply
-        # libgtk-3-dev and libxdo-dev to every Rust job as a side effect; it no
-        # longer installs desktop packages, so the one job that actually needs
-        # them names them here. Tauri v2 requires webkit2gtk 4.1 specifically —
-        # if this step ever fails to find it, the runner image is too old for a
-        # Tauri build and failing here is the correct outcome.
-        run: |
-          # Refreshing indexes is best effort: `apt-get update` exits 100 when
-          # any configured index fails, including third-party lists the runner
-          # image ships that none of these packages come from. The install
-          # below stays fatal, so a runner image too old to serve webkit2gtk
-          # 4.1 still fails here, which is the intended outcome above.
-          sudo apt-get update || echo "::warning::apt-get update reported a failing index; continuing to install."
-          sudo apt-get install -y libgtk-3-dev libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev patchelf
-      - run: cargo test --manifest-path apps/tauri/src-tauri/Cargo.toml --locked
-      - uses: taiki-e/install-action@3ae2e1de8b1f6447853fd29a6000b3953b0494ac
-        with:
-          tool: cargo-deny@0.20.2
-      - name: Audit Labby desktop dependencies
-        run: |
-          "$CARGO_HOME/bin/cargo-deny" --version
-          "$CARGO_HOME/bin/cargo-deny" \
-            --manifest-path apps/tauri/src-tauri/Cargo.toml \
-            --config apps/tauri/src-tauri/deny.toml \
-            check advisories
-
   verification-t0:
     name: Verification T0
     uses: ./.github/workflows/verification-t0.yml
@@ -1746,8 +1682,6 @@ jobs:
       - mcp-conformance
       - release-contract
       - incus-contract
-      - desktop-web
-      - desktop-rust
       - gateway-slice-tests
       - gateway-slice-check
       - test-build
@@ -1854,7 +1788,5 @@ jobs:
           require_success_or_skipped mcp-conformance "${{ needs.mcp-conformance.result }}"
           require_success_or_skipped release-contract "${{ needs.release-contract.result }}"
           require_success_or_skipped incus-contract "${{ needs.incus-contract.result }}"
-          require_success_or_skipped desktop-web "${{ needs.desktop-web.result }}"
-          require_success_or_skipped desktop-rust "${{ needs.desktop-rust.result }}"
           require_success_or_skipped gateway-slice-tests "${{ needs.gateway-slice-tests.result }}"
           require_success_or_skipped gateway-slice-check "${{ needs.gateway-slice-check.result }}"

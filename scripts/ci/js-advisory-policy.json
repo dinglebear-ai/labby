@@ -13,11 +13,6 @@
       "manager": "pnpm"
     },
     {
-      "manifest": "apps/tauri/package.json",
-      "lockfile": "apps/tauri/pnpm-lock.yaml",
-      "manager": "pnpm"
-    },
-    {
       "manifest": ".config/agent-clis/package.json",
       "lockfile": ".config/agent-clis/package-lock.json",
       "manager": "npm"

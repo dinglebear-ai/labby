@@ -194,7 +194,6 @@ jobs:
           git diff --stat -- Cargo.toml Cargo.lock packages/labby-mcp/package.json server.json \
             packages/labby-microsandbox/package.json packages/labby-microsandbox/package-lock.json \
             packages/labby-tailcat-browser/package.json packages/labby-tailcat-browser/package-lock.json \
-            apps/tauri/package.json apps/tauri/src-tauri/Cargo.toml apps/tauri/src-tauri/Cargo.lock apps/tauri/src-tauri/tauri.conf.json \
             tools/verification/hosts/labby/Cargo.toml tools/verification/Cargo.lock
 
       - name: Commit and push if changed
@@ -204,7 +203,6 @@ jobs:
           paths=(Cargo.toml Cargo.lock packages/labby-mcp/package.json server.json
             packages/labby-microsandbox/package.json packages/labby-microsandbox/package-lock.json
             packages/labby-tailcat-browser/package.json packages/labby-tailcat-browser/package-lock.json
-            apps/tauri/package.json apps/tauri/src-tauri/Cargo.toml apps/tauri/src-tauri/Cargo.lock apps/tauri/src-tauri/tauri.conf.json
             tools/verification/hosts/labby/Cargo.toml tools/verification/Cargo.lock)
           if git diff --quiet -- "${paths[@]}"; then
             echo "Release metadata already in sync, nothing to commit."

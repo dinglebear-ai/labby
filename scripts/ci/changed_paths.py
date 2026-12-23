@@ -21,7 +21,6 @@ OUTPUT_KEYS = [
     "rust_test",
     "web",
     "browser_extension",
-    "desktop",
     "npm",
     "tailcat",
     "incus",
@@ -360,7 +359,6 @@ def classify(event: str, paths: list[str]) -> dict[str, bool]:
             "crates/labby/src/dispatch/browser/",
         ),
     )
-    desktop = any_match(paths, lambda p: starts(p, "apps/tauri/"))
     npm = any_match(paths, lambda p: starts(p, "packages/labby-mcp/") or p == "server.json")
     tailcat = any_match(
         paths,
@@ -481,7 +479,6 @@ def classify(event: str, paths: list[str]) -> dict[str, bool]:
         "rust_test": rust_test,
         "web": web,
         "browser_extension": browser_extension,
-        "desktop": desktop,
         "npm": npm,
         "tailcat": tailcat,
         "incus": incus,

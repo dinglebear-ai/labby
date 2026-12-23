@@ -442,7 +442,7 @@ printf '%s %s\n' "$setup" "$cleanup"
     def test_image_preflight_lint_runs_before_release(self):
         command = "shellcheck scripts/incus-bootstrap.sh scripts/ci/build-incus-image.sh scripts/ci/smoke-incus-image.sh"
         ci = self.text(".github/workflows/ci.yml")
-        incus_job = ci.split("  incus-contract:", 1)[1].split("\n  desktop-web:", 1)[0]
+        incus_job = ci.split("  incus-contract:", 1)[1].split("\n  verification-t0:", 1)[0]
         self.assertIn(command, incus_job)
         self.assertIn(command, self.text(".github/workflows/build-incus-image.yml"))
 

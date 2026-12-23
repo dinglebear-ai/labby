@@ -74,7 +74,7 @@ class Gateway:
 
 def bootstrap():
     binary = required("LABBY_QUALIFICATION_BINARY")
-    subprocess.run([binary, "setup", "--yes", "--role", "server", "--deployment", "native", "--no-desktop", "--no-browser"], check=True)
+    subprocess.run([binary, "setup", "--yes", "--role", "server", "--deployment", "native", "--no-browser"], check=True)
     # Read only the generated invoking-user CLI credential. Configuration is
     # produced by binary-owned setup, never edited by this driver.
     env_path = Path.home() / ".labby" / ".env"

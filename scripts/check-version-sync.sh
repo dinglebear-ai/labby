@@ -44,12 +44,6 @@ add_json_version ".codex-plugin/plugin.json"
 add_json_version "gemini-extension.json"
 add_json_version "mcpb/manifest.json"
 
-# The desktop shell is a separate Cargo workspace that follows the root
-# workspace release; release-please rewrites all three manifests.
-add_json_version "apps/tauri/package.json"
-add_json_version "apps/tauri/src-tauri/tauri.conf.json"
-add_toml_version "apps/tauri/src-tauri/Cargo.toml"
-
 # server.json carries the version in several places: top level, each entry in
 # packages[], the publisher-provided buildInfo, and the composite
 # distribution.npm ("<name>@<version>"). Check them all — a partial check is

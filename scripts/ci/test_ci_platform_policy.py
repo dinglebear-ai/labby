@@ -47,7 +47,7 @@ class CiPlatformPolicyTests(unittest.TestCase):
                 for name, job in (workflow.get("jobs") or {}).items():
                     self.assertNotIn("windows", str(job.get("runs-on", "")).lower(), name)
                     self.assertNotIn("windows", str(job.get("strategy", {}).get("matrix", {})).lower(), name)
-                for name in ("test-windows", "windows-installer", "desktop-windows"):
+                for name in ("test-windows", "windows-installer"):
                     self.assertNotIn(name, workflow.get("jobs", {}))
 
     def test_test_build_restores_the_export_frontend_assets_saves(self) -> None:
