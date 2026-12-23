@@ -8,7 +8,7 @@
 //! ownership is Labby's own: every session belongs to one owner and is
 //! invisible to connections of any other owner.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::time::Instant;
 
 use ahp::reducers::{
@@ -27,7 +27,7 @@ use super::dispatchable::{
     self, Env, Kind, client_owner, effective_kind, kind_of, session_id_of, tool_call_id_of, type_of,
 };
 use super::replay::{DedupeWindow, ReplayRing};
-use super::{Job, Limits};
+use super::{Job, Limits, Unset};
 use crate::{OwnerId, ProviderKind, SessionExtras, SessionId, SessionRecord};
 
 /// Bits of `status` that carry activity rather than flags.
@@ -94,6 +94,11 @@ pub(super) struct SessionEntry {
     /// What the client added at `createSession`, and the settings a restarted
     /// agent goes back to.
     pub(super) extras: SessionExtras,
+    /// Settings a restarted agent could not go back to, each in words for the
+    /// person. The next message is held back to show them.
+    lost: BTreeMap<String, String>,
+    /// The setting the last start got no answer for, until the agent gives one.
+    unanswered: Option<String>,
     jobs: mpsc::UnboundedSender<Job>,
 }
 
@@ -678,6 +683,8 @@ impl Core {
                 last_activity: Instant::now(),
                 record,
                 extras: SessionExtras::default(),
+                lost: BTreeMap::new(),
+                unanswered: None,
                 jobs,
             },
         );
@@ -1698,28 +1705,75 @@ impl Core {
     }
 
     /// After a restarted agent was asked to go back to `wanted`: keep those for
-    /// its next start too, but not the ones it will not take.
+    /// its next start too, but not the ones in `lost` it will not take. Nor
+    /// one it gave no answer for twice in a row, returned here: that one may be
+    /// what stops the agent, and the session could never run again.
     pub(super) fn settle_settings(
         &mut self,
         uri: &str,
         wanted: &Map<String, Value>,
-        refused: impl Fn(&str) -> bool,
-    ) {
+        lost: &[Unset],
+    ) -> Option<String> {
+        let silent = lost
+            .iter()
+            .find(|unset| !unset.refused)
+            .map(|unset| unset.key.clone());
+        let before = self.sessions.get_mut(uri)?.unanswered.take();
+        let given_up = silent.clone().filter(|_| before == silent);
         if wanted.is_empty() {
-            return;
+            return None;
         }
+        let gone = |key: &str| {
+            given_up.as_deref() == Some(key)
+                || lost.iter().any(|unset| unset.refused && unset.key == key)
+        };
         let kept: Map<String, Value> = wanted
             .iter()
-            .filter(|(key, _)| !refused(key))
+            .filter(|(key, _)| !gone(key))
             .map(|(key, value)| (key.clone(), value.clone()))
             .collect();
-        self.forget_settings(uri, refused);
+        self.forget_settings(uri, gone);
         self.keep_settings(uri, &kept);
+        if given_up.is_none() {
+            self.sessions.get_mut(uri)?.unanswered = silent;
+        }
+        given_up
+    }
+
+    /// Hold the next message back to show the person `lost`. `asked` is what
+    /// the agent was just asked for, which replaces what an earlier start said.
+    pub(super) fn hold_for_lost(
+        &mut self,
+        uri: &str,
+        asked: &Map<String, Value>,
+        lost: BTreeMap<String, String>,
+    ) {
+        if let Some(entry) = self.sessions.get_mut(uri) {
+            entry.lost.retain(|key, _| !asked.contains_key(key));
+            entry.lost.extend(lost);
+        }
+    }
+
+    /// The person chose these settings again, so nothing is left to show.
+    pub(super) fn chosen_again(&mut self, uri: &str, config: &Map<String, Value>) {
+        if let Some(entry) = self.sessions.get_mut(uri) {
+            entry.lost.retain(|key, _| !config.contains_key(key));
+        }
+    }
+
+    /// The settings to show before the next message, which then goes out.
+    pub(super) fn take_lost(&mut self, uri: &str) -> Vec<String> {
+        self.sessions
+            .get_mut(uri)
+            .map(|entry| std::mem::take(&mut entry.lost).into_values().collect())
+            .unwrap_or_default()
     }
 
     /// Remember settings the agent confirmed, for its next start.
     pub(super) fn keep_settings(&mut self, uri: &str, settings: &Map<String, Value>) {
         if let Some(entry) = self.sessions.get_mut(uri) {
+            // It answers for that one after all.
+            entry.unanswered.take_if(|key| settings.contains_key(key));
             for (key, value) in settings {
                 if entry.extras.settings.len() < MAX_KEPT_SETTINGS
                     || entry.extras.settings.contains_key(key)

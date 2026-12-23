@@ -170,12 +170,14 @@ impl Live {
             .collect()
     }
 
-    /// The adapter is gone: what it was asked goes with it. The chat and the
-    /// settings it last confirmed stay known. Returns the confirmed value of
+    /// The adapter is gone: what it was asked goes with it. The chat, the
+    /// notices held for the next turn and the settings it last confirmed stay
+    /// known. Returns the confirmed value of
     /// each setting whose change was lost.
     fn stop(&mut self) -> Map<String, Value> {
         let lost = self.pending_keys();
         *self = Self {
+            mapper: self.mapper.take().map(ChatMapper::stopped),
             chat: self.chat.take(),
             config: std::mem::take(&mut self.config),
             ..Self::default()
@@ -953,14 +955,13 @@ impl AcpMapper {
         }
         if let Some(done) = done {
             // A start that was given up on no longer waits.
-            let refused = params.get("refused").is_some();
-            done.send(error.map_or(Ok(()), |why| {
-                Err(Unsettled {
-                    why: why.to_owned(),
-                    refused,
-                })
-            }))
-            .ok();
+            let how = if params.get("refused").is_some() {
+                How::Refused
+            } else {
+                How::NoAnswer
+            };
+            done.send(error.map_or(Ok(()), |why| Err(Unsettled::new(how, why))))
+                .ok();
         }
         self.next_change(provider, dispatcher, session).await;
         self.start_deferred(provider, dispatcher, session).await;
@@ -1081,17 +1082,19 @@ impl AcpMapper {
             .and_then(|state| state.config)
             .unwrap_or_else(config::empty);
         if !config.schema.properties.contains_key(key) {
-            return Err(Unsettled::refused(NOT_OFFERED));
+            return Err(Unsettled::new(How::NotListed, NOT_OFFERED));
         }
-        if let Some(why) = config::refusal(&config, key, value) {
-            return Err(Unsettled::refused(why));
-        }
+        // Before the check of its choices: an agent can run with a value it
+        // does not list.
         if self.with(session, |live| live.config.get(key) == Some(value)) {
             return Ok(());
         }
+        if let Some(why) = config::refusal(&config, key, value) {
+            return Err(Unsettled::new(How::NotListed, why));
+        }
         let left = deadline.saturating_duration_since(Instant::now());
         if left.is_zero() {
-            return Err(Unsettled::no_answer(NO_ANSWER));
+            return Err(Unsettled::new(How::NoAnswer, NO_ANSWER));
         }
         let (method, params) = config::set_request(&agent_result(dispatcher, session), key, value);
         let id = uuid::Uuid::new_v4().to_string();
@@ -1117,7 +1120,7 @@ impl AcpMapper {
         // The sender goes when the agent stops.
         answered
             .await
-            .unwrap_or_else(|_| Err(Unsettled::no_answer("the agent stopped")))
+            .unwrap_or_else(|_| Err(Unsettled::new(How::NoAnswer, "the agent stopped")))
     }
 
     /// ACP's session info: the title becomes the session's, and every other
@@ -1372,31 +1375,26 @@ impl AcpMapper {
 /// Why one setting of a just-started agent did not take.
 #[derive(Debug)]
 struct Unsettled {
+    how: How,
     why: String,
-    /// The agent will not take it, as [`Unset::refused`].
-    refused: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum How {
+    /// The agent does not list the setting or the value now. Another setting
+    /// can bring it, as a model does with its effort levels.
+    NotListed,
+    /// The agent will not take it.
+    Refused,
+    /// The agent stopped or was too slow to say.
+    NoAnswer,
 }
 
 impl Unsettled {
-    fn refused(why: impl Into<String>) -> Self {
+    fn new(how: How, why: impl Into<String>) -> Self {
         Self {
+            how,
             why: why.into(),
-            refused: true,
-        }
-    }
-
-    fn no_answer(why: &str) -> Self {
-        Self {
-            why: why.to_owned(),
-            refused: false,
-        }
-    }
-
-    fn of(self, key: String) -> Unset {
-        Unset {
-            key,
-            why: self.why,
-            refused: self.refused,
         }
     }
 }
@@ -1706,7 +1704,7 @@ where
     ) -> Vec<Unset> {
         // One limit for them all: Stop and every other action wait behind this.
         let deadline = Instant::now() + self.config_timeout;
-        let mut refused = Vec::new();
+        let mut lost: Vec<(String, Unsettled)> = Vec::new();
         let mut set = Vec::new();
         let mut waiting = in_order(config);
         // Twice, since one setting can bring another or reset it, as a model
@@ -1715,8 +1713,8 @@ where
             for (key, value) in std::mem::take(&mut waiting) {
                 match self.set_now(&context, &key, &value, deadline).await {
                     Ok(()) => set.push((key, value)),
-                    Err(why) if why.why == NOT_OFFERED && !last => waiting.push((key, value)),
-                    Err(why) => refused.push(why.of(key)),
+                    Err(why) if why.how == How::NotListed && !last => waiting.push((key, value)),
+                    Err(why) => lost.push((key, why)),
                 }
             }
             let kept = self.with(context.session, |live| live.config.clone());
@@ -1725,19 +1723,36 @@ where
                 .partition(|(key, value)| kept.get(key) == Some(value));
             set = stayed;
             if last {
-                refused.extend(moved.into_iter().map(|(key, _)| {
-                    let now = kept.get(&key).map_or_else(
-                        || NOT_OFFERED.to_owned(),
-                        |now| format!("the agent set it to {now} instead"),
+                lost.extend(moved.into_iter().map(|(key, _)| {
+                    let why = kept.get(&key).map_or_else(
+                        || Unsettled::new(How::NotListed, NOT_OFFERED),
+                        |now| {
+                            let why = format!("the agent set it to {now} instead");
+                            Unsettled::new(How::Refused, why)
+                        },
                     );
-                    Unsettled::refused(now).of(key)
+                    (key, why)
                 }));
             } else {
                 waiting.extend(moved);
                 waiting.sort_by_key(|(key, _)| key == config::MODE_KEY);
             }
         }
-        refused
+        // First the ones it was asked and did not answer. One it does not list
+        // may only be missing because of those, so that is no refusal then.
+        lost.sort_by_key(|(_, why)| why.how != How::NoAnswer);
+        let answered = lost.iter().all(|(_, why)| why.how != How::NoAnswer);
+        lost.into_iter()
+            .map(|(key, Unsettled { how, why })| Unset {
+                key,
+                why,
+                refused: match how {
+                    How::NotListed => answered,
+                    How::Refused => true,
+                    How::NoAnswer => false,
+                },
+            })
+            .collect()
     }
 
     async fn provider_event(&self, context: MapContext<'_, P>, event: ProviderEvent) {

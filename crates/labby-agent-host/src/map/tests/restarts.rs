@@ -296,3 +296,197 @@ async fn a_notice_after_a_failed_turn_leaves_that_turn_resumable() {
     })
     .await;
 }
+
+/// Whether a turn that ended says `words`.
+fn told(f: &Fixture, words: &str) -> bool {
+    serde_json::to_string(&f.chat_state().turns)
+        .unwrap()
+        .contains(words)
+}
+
+#[tokio::test]
+async fn a_setting_that_stops_the_agent_twice_is_not_asked_for_again() {
+    let mut f = exited_in_plan_mode().await;
+    f.adapter.hold_config(true);
+    for (nth, id) in [(2, "t1"), (3, "t2")] {
+        assert_eq!(kept(&f)["mode"], "plan");
+        f.dispatch(turn(id)).await;
+        f.eventually(|f| f.adapter.calls("session/set_mode").len() == nth)
+            .await;
+        f.mapper.events.send(exit(&f)).await.unwrap();
+        f.eventually(|f| f.chat_state().active_turn.is_none()).await;
+    }
+    // The turn ended with its agent, so the next message says what was lost.
+    f.eventually(|f| kept(f).is_empty()).await;
+    f.dispatch(turn("t3")).await;
+    f.eventually(|f| told(f, "will not be asked for again"))
+        .await;
+    f.start_turn("t4").await;
+    assert_eq!(f.adapter.calls("session/set_mode").len(), 3);
+    assert_eq!(f.adapter.calls("session/prompt").len(), 1);
+}
+
+#[tokio::test]
+async fn a_setting_that_goes_back_after_one_crash_starts_with_a_clean_slate() {
+    let mut f = exited_in_plan_mode().await;
+    for (nth, id) in [(2, "t1"), (4, "t3")] {
+        f.adapter.hold_config(true);
+        f.dispatch(turn(id)).await;
+        f.eventually(|f| f.adapter.calls("session/set_mode").len() == nth)
+            .await;
+        f.mapper.events.send(exit(&f)).await.unwrap();
+        f.eventually(|f| f.chat_state().active_turn.is_none()).await;
+        assert_eq!(kept(&f)["mode"], "plan");
+        f.adapter.hold_config(false);
+        f.start_turn(&format!("{id}-again")).await;
+        assert_eq!(f.setting("mode"), "plan");
+        f.mapper.events.send(exit(&f)).await.unwrap();
+        f.eventually(|f| f.chat_state().active_turn.is_none()).await;
+    }
+}
+
+#[tokio::test]
+async fn a_setting_the_agent_runs_with_but_does_not_list_is_no_loss() {
+    let mut f = Fixture::started_with(agent_with_modes()).await;
+    f.pump();
+    f.host
+        .dispatcher()
+        .keep_settings(SESSION, json!({"model": "preview"}).as_object().unwrap());
+    f.mapper.events.send(exit(&f)).await.unwrap();
+    f.eventually(|f| f.acp_meta()["exited"] == "crashed").await;
+    let mut result = agent_with_modes();
+    result["configOptions"][0]["currentValue"] = json!("preview");
+    f.adapter.answer("start", result);
+    f.start_turn("t1").await;
+    assert_eq!(f.adapter.calls("session/set_config_option").len(), 0);
+    assert_eq!(kept(&f)["model"], "preview");
+}
+
+#[tokio::test]
+async fn a_value_that_only_another_setting_brings_goes_back_after_it() {
+    let options = |model: &str, efforts: &[&str]| {
+        json!({"configOptions": [
+            select("effort", "low", efforts), select("model", model, &["big", "small"]),
+        ]})
+    };
+    let wanted = json!({"effort": "high", "model": "small"});
+    let mut f = Fixture::started_with(options("big", &["low"])).await;
+    f.pump();
+    f.host
+        .dispatcher()
+        .keep_settings(SESSION, wanted.as_object().unwrap());
+    f.mapper.events.send(exit(&f)).await.unwrap();
+    f.eventually(|f| f.acp_meta()["exited"] == "crashed").await;
+
+    // The agent dies on the model, so its effort levels never come: neither
+    // is forgotten.
+    f.adapter.hold_config(true);
+    f.dispatch(turn("t1")).await;
+    f.eventually(|f| f.adapter.calls("session/set_config_option").len() == 1)
+        .await;
+    f.mapper.events.send(exit(&f)).await.unwrap();
+    f.eventually(|f| f.chat_state().active_turn.is_none()).await;
+    assert_eq!(Value::Object(kept(&f)), wanted);
+
+    f.adapter.answer(
+        "session/set_config_option",
+        options("small", &["low", "high"]),
+    );
+    f.adapter.hold_config(false);
+    f.dispatch(turn("t2")).await;
+    f.eventually(|f| f.adapter.calls("session/set_config_option").len() == 3)
+        .await;
+    let sent = f.adapter.calls("session/set_config_option");
+    assert_eq!(sent[1]["configId"], "model");
+    assert_eq!(sent[2]["configId"], "effort");
+    assert_eq!(sent[2]["value"], "high");
+}
+
+#[tokio::test]
+async fn a_loss_a_settings_change_ran_into_is_shown_before_the_next_message() {
+    let mut f = exited_in_plan_mode().await;
+    f.adapter
+        .answer("session/set_mode", json!({"refuse": "not on this plan"}));
+    f.dispatch_on(
+        SESSION,
+        json!({"type": "session/configChanged", "config": {"model": "sonnet"}}),
+    )
+    .await;
+    f.eventually(|f| f.adapter.calls("session/set_config_option").len() == 1)
+        .await;
+    f.dispatch(turn("t1")).await;
+    f.eventually(|f| told(f, "mode could not go back to")).await;
+    assert_eq!(f.adapter.calls("session/prompt").len(), 0);
+    // Shown once: the next one goes.
+    f.start_turn("t2").await;
+}
+
+#[tokio::test]
+async fn a_lost_setting_chosen_again_holds_no_message_back() {
+    let mut f = exited_in_plan_mode().await;
+    f.adapter
+        .answer("session/set_mode", json!({"refuse": "not on this plan"}));
+    f.dispatch_on(SESSION, change("auto")).await;
+    f.eventually(|f| f.adapter.calls("session/set_mode").len() == 3)
+        .await;
+    f.eventually(|f| f.setting("mode") == "default").await;
+    f.adapter.answer("session/set_mode", json!({}));
+    f.dispatch_on(SESSION, change("auto")).await;
+    f.start_turn("t1").await;
+    assert_eq!(f.setting("mode"), "auto");
+}
+
+#[tokio::test]
+async fn a_message_stopped_before_its_turn_came_never_reaches_the_agent() {
+    let mut f = exited_in_plan_mode().await;
+    f.adapter.hold_config(true);
+    f.dispatch(turn("t1")).await;
+    f.eventually(|f| f.adapter.calls("session/set_mode").len() == 2)
+        .await;
+    // Both are accepted while the agent is still getting its settings back.
+    for id in ["t1", "t2"] {
+        if id == "t2" {
+            f.dispatch(turn("t2")).await;
+            f.eventually(|f| {
+                f.chat_state()
+                    .active_turn
+                    .is_some_and(|open| open.id == "t2")
+            })
+            .await;
+        }
+        f.dispatch(json!({"type": "chat/turnCancelled", "turnId": id, "duration": 1}))
+            .await;
+        f.eventually(|f| f.chat_state().active_turn.is_none()).await;
+    }
+    f.adapter.hold_config(false);
+    f.adapter.release_config();
+    f.start_turn("t3").await;
+    assert_eq!(f.adapter.calls("session/prompt").len(), 1);
+}
+
+#[tokio::test]
+async fn a_held_notice_outlives_a_stopped_agent() {
+    let mut f = Fixture::started_with(Value::Null).await;
+    f.start_turn("t1").await;
+    f.host
+        .dispatcher()
+        .dispatch(
+            &f.chat,
+            serde_json::from_value(json!({"type": "chat/error", "turnId": "t1", "duration": 1,
+                "part": {"kind": "error", "error": {"errorType": "providerExited", "message": "gone"}, "resumable": true}}))
+            .unwrap(),
+        )
+        .unwrap();
+    f.mapper.lock().get_mut(&f.session).unwrap().stop();
+    f.update(json!({"sessionUpdate": "notice", "severity": "warning", "title": "Low credit"}))
+        .await;
+    f.mapper.lock().get_mut(&f.session).unwrap().stop();
+    f.dispatch(json!({"type": "chat/turnResume", "turnId": "t1"}))
+        .await;
+    f.eventually(|f| {
+        serde_json::to_string(&f.chat_state().active_turn)
+            .unwrap()
+            .contains("Low credit")
+    })
+    .await;
+}

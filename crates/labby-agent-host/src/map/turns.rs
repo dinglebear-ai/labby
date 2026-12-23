@@ -204,6 +204,14 @@ impl ChatMapper {
         }
     }
 
+    /// What is left once the agent is gone: the notices the next turn shows.
+    pub(super) fn stopped(self) -> Self {
+        Self {
+            notices: self.notices,
+            ..Self::new(self.replay)
+        }
+    }
+
     pub(super) fn active_turn_id(&self) -> Option<&str> {
         self.turn.as_ref().map(|turn| turn.id.as_str())
     }

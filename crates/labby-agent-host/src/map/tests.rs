@@ -967,7 +967,7 @@ async fn a_resumed_turn_prompts_again_and_keeps_its_parts() {
 }
 
 #[tokio::test]
-async fn a_cancel_sent_right_after_a_turn_reaches_the_agent_after_its_prompt() {
+async fn a_cancel_sent_right_after_a_turn_never_arrives_before_its_prompt() {
     let mut f = Fixture::new().await;
     f.adapter.hold_prompts();
     f.dispatch(json!({
@@ -980,8 +980,10 @@ async fn a_cancel_sent_right_after_a_turn_reaches_the_agent_after_its_prompt() {
     f.eventually(|f| !f.adapter.calls("session/cancel").is_empty())
         .await;
     let order = f.adapter.order();
-    let at = |m: &str| order.iter().position(|x| x == m).unwrap();
-    assert!(at("session/prompt") < at("session/cancel"), "{order:?}");
+    // A prompt that had not gone yet when the turn was stopped stays unsent.
+    let last = order.iter().rposition(|call| call == "session/prompt");
+    let cancel = order.iter().position(|call| call == "session/cancel");
+    assert!(last < cancel, "{order:?}");
 }
 
 #[tokio::test]

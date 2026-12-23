@@ -77,7 +77,7 @@ The limits are fixed in code:
 | --- | --- | --- |
 | Running agents | 20 | `N agents are running, the limit; close a session before starting another` |
 | New sessions | 10 a minute | `N sessions were created in the last 60s; wait before creating more` |
-| Idle stop | 30 minutes, checked every 5 | an adapter with no running turn and no subscribed client is stopped; its next turn reattaches it. An agent that advertises neither `loadSession` nor `sessionCapabilities.resume` cannot open a session again, so it keeps running, and keeps its slot, until the session is disposed |
+| Idle stop | 30 minutes, checked every 5 | an adapter with no running turn and no subscribed client is stopped; its next turn reattaches it. An agent that advertises neither `loadSession` nor `sessionCapabilities.resume` cannot open a session again, so it keeps running, and keeps its slot, until the session is disposed or the agent exits, which ends that conversation |
 | `listSessions` page | 100 sessions | the default and largest page |
 | WebSocket message | 4 MiB | the largest message or frame the route accepts |
 | Client queue | 4,096 messages | a client that falls this far behind is disconnected and must reconnect |
@@ -244,11 +244,14 @@ starts the agent again to apply it; if the agent cannot start, the reason
 reaches `_meta.acp` and the change goes back to the agent's value.
 
 A restarted agent is set back to the settings it had last confirmed before its
-next message goes out. If it no longer takes one, that message is not sent and
-the turn's error says which setting changed. A setting the agent refused or had
-stopped offering is forgotten; one it did not answer for is asked for again on
-its next start. All of a start's settings share one 30 second
-limit, since Stop waits behind them.
+next message goes out. If one does not go back, that message is not sent and
+the turn's error says which setting changed. When a settings change was what
+started the agent, the next message says so, unless that change set the lost
+setting again. A setting the agent refused or had stopped offering is
+forgotten. One it did not answer for is asked for again on its next start, and
+forgotten when it gets no answer the second time in a row, since it may be what
+stops the agent. All of a start's settings share one 30 second limit, since
+Stop waits behind them.
 
 An agent under its own `[agent_host.<name>]` runs with its own login, which
 every admin of this Labby shares. Naming an account for one is refused. The
