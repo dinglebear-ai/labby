@@ -160,7 +160,6 @@ impl OpenAiBackend {
         Ok(())
     }
 
-
     pub(crate) async fn chat_with_usage(
         &self,
         session_id: &str,
