@@ -860,6 +860,64 @@ async fn provider_events_reach_the_mapper_and_exits_end_turns() {
 }
 
 #[tokio::test]
+async fn an_agent_started_while_the_last_one_is_reported_gone_is_stopped() {
+    let (host, _, provider, _) = host(Limits::default());
+    let (events, receiver) = mpsc::channel(8);
+    let _pump = host.run_provider_events(receiver);
+    let mut alice = Client::new(&host, "alice");
+    alice.initialize("c1").await;
+    ready_session(&mut alice, "ahp-session:/modes3").await;
+    let exits = || {
+        let core = host.dispatcher();
+        let core = core.lock();
+        core.sessions["ahp-session:/modes3"].exits
+    };
+    let calls = |what: &str| {
+        let calls = provider.0.lock().unwrap();
+        calls.iter().filter(|call| call.starts_with(what)).count()
+    };
+    let gate = provider.hold_starts();
+    for exit in 1..=2 {
+        let exited = ProviderEvent::Exited {
+            session_id: SessionId::new("modes3"),
+            reason: "killed".into(),
+        };
+        events.send(exited).await.unwrap();
+        for _ in 0..100 {
+            if exits() == exit {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!(exits(), exit);
+        if exit == 1 {
+            alice
+                .dispatch(
+                    "ahp-session:/modes3",
+                    1,
+                    json!({"type": "session/configChanged", "config": {"mode": "code"}}),
+                )
+                .await;
+            for _ in 0..100 {
+                if calls("start modes3") == 2 {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            assert_eq!(calls("start modes3"), 2);
+        }
+    }
+    gate.add_permits(1);
+    for _ in 0..100 {
+        if calls("close modes3") == 1 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(calls("close modes3"), 1);
+}
+
+#[tokio::test]
 async fn commands_before_initialize_are_refused() {
     let (host, _, _, _) = host(Limits::default());
     let mut client = Client::new(&host, "alice");

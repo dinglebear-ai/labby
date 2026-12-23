@@ -53,6 +53,9 @@ enum Job {
         channel: String,
         action: Box<StateAction>,
     },
+    /// Every message accepted before one was held back has had its turn in the
+    /// queue, so the ones after it were sent knowing why.
+    EndHold,
     /// The idle reaper stopped the adapter; the next turn resumes it.
     Detach,
     /// Write the session's title and working directories to the index.

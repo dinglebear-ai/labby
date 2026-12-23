@@ -967,23 +967,33 @@ async fn a_resumed_turn_prompts_again_and_keeps_its_parts() {
 }
 
 #[tokio::test]
-async fn a_cancel_sent_right_after_a_turn_never_arrives_before_its_prompt() {
-    let mut f = Fixture::new().await;
+async fn a_cancel_sent_right_after_a_turn_reaches_the_agent_after_its_prompt() {
+    let f = Fixture::new().await;
     f.adapter.hold_prompts();
-    f.dispatch(json!({
-        "type": "chat/turnStarted", "turnId": "t1", "startedAt": "2026-12-19T00:00:00Z",
-        "message": {"text": "hi", "origin": {"kind": "user"}},
-    }))
-    .await;
-    f.dispatch(json!({"type": "chat/turnCancelled", "turnId": "t1", "duration": 1}))
-        .await;
-    f.eventually(|f| !f.adapter.calls("session/cancel").is_empty())
-        .await;
-    let order = f.adapter.order();
-    // A prompt that had not gone yet when the turn was stopped stays unsent.
-    let last = order.iter().rposition(|call| call == "session/prompt");
-    let cancel = order.iter().position(|call| call == "session/cancel");
-    assert!(last < cancel, "{order:?}");
+    let dispatcher = f.host.dispatcher();
+    // Straight to the mapper: the host drops a turn stopped before its turn
+    // came, and then no prompt goes out at all.
+    for action in [
+        json!({"type": "chat/turnStarted", "turnId": "t1", "startedAt": "2026-12-19T00:00:00Z",
+            "message": {"text": "hi", "origin": {"kind": "user"}}}),
+        json!({"type": "chat/turnCancelled", "turnId": "t1", "duration": 1}),
+    ] {
+        let context = MapContext {
+            provider: &f.adapter,
+            dispatcher: &dispatcher,
+            session: &f.session,
+        };
+        let action = serde_json::from_value(action).unwrap();
+        f.mapper.client_action(context, &f.chat, &action).await;
+    }
+    assert_eq!(
+        f.adapter
+            .order()
+            .into_iter()
+            .filter(|call| call != "start")
+            .collect::<Vec<_>>(),
+        ["session/prompt", "session/cancel"]
+    );
 }
 
 #[tokio::test]

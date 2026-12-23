@@ -94,12 +94,24 @@ pub(super) struct SessionEntry {
     /// What the client added at `createSession`, and the settings a restarted
     /// agent goes back to.
     pub(super) extras: SessionExtras,
-    /// Settings a restarted agent could not go back to, each in words for the
-    /// person. The next message is held back to show them.
-    lost: BTreeMap<String, String>,
+    /// Settings a restarted agent could not go back to. The next message is
+    /// held back to show them.
+    lost: BTreeMap<String, Lost>,
+    /// Why a message was just held back, for the ones sent before it was.
+    held: Option<String>,
     /// The setting the last start got no answer for, until the agent gives one.
     unanswered: Option<String>,
     jobs: mpsc::UnboundedSender<Job>,
+}
+
+/// A setting a restarted agent could not go back to.
+struct Lost {
+    wanted: Value,
+    why: String,
+    /// It is not asked for again on the next start.
+    given_up: bool,
+    /// A client's own change of it is on its way to the agent.
+    changing: bool,
 }
 
 struct ChatEntry {
@@ -684,6 +696,7 @@ impl Core {
                 record,
                 extras: SessionExtras::default(),
                 lost: BTreeMap::new(),
+                held: None,
                 unanswered: None,
                 jobs,
             },
@@ -1746,27 +1759,102 @@ impl Core {
         &mut self,
         uri: &str,
         asked: &Map<String, Value>,
-        lost: BTreeMap<String, String>,
+        lost: &[Unset],
+        given_up: Option<&str>,
     ) {
+        let Some(entry) = self.sessions.get_mut(uri) else {
+            return;
+        };
+        entry.lost.retain(|key, _| !asked.contains_key(key));
+        // A change on its way went with the agent that stopped.
+        for lost in entry.lost.values_mut() {
+            lost.changing = false;
+        }
+        entry.lost.extend(lost.iter().map(|unset| {
+            let lost = Lost {
+                wanted: asked.get(&unset.key).cloned().unwrap_or_default(),
+                why: unset.why.clone(),
+                given_up: given_up == Some(&unset.key),
+                changing: false,
+            };
+            (unset.key.clone(), lost)
+        }));
+    }
+
+    /// A client's change of these settings goes to the agent. Until it answers
+    /// there is no loss to show: a message sent now waits for that answer.
+    pub(super) fn change_sent(&mut self, uri: &str, change: &Map<String, Value>) {
         if let Some(entry) = self.sessions.get_mut(uri) {
-            entry.lost.retain(|key, _| !asked.contains_key(key));
-            entry.lost.extend(lost);
+            for (key, lost) in &mut entry.lost {
+                lost.changing |= change.contains_key(key);
+            }
         }
     }
 
-    /// The person chose these settings again, so nothing is left to show.
-    pub(super) fn chosen_again(&mut self, uri: &str, config: &Map<String, Value>) {
+    /// The agent answered a client's change of a setting. `settled` when it
+    /// took it, or when the person is told otherwise that it did not.
+    pub(super) fn change_answered(&mut self, uri: &str, key: &str, settled: bool) {
         if let Some(entry) = self.sessions.get_mut(uri) {
-            entry.lost.retain(|key, _| !config.contains_key(key));
+            if settled {
+                entry.lost.remove(key);
+            } else if let Some(lost) = entry.lost.get_mut(key) {
+                lost.changing = false;
+            }
         }
     }
 
-    /// The settings to show before the next message, which then goes out.
-    pub(super) fn take_lost(&mut self, uri: &str) -> Vec<String> {
-        self.sessions
-            .get_mut(uri)
-            .map(|entry| std::mem::take(&mut entry.lost).into_values().collect())
-            .unwrap_or_default()
+    /// Why a message must not go out now, and whether it is the first held
+    /// back for that: then a [`Job::EndHold`] must follow. `starts` says
+    /// whether the message would start a turn.
+    pub(super) fn hold_back(&mut self, uri: &str, starts: bool) -> Option<(String, bool)> {
+        let entry = self.sessions.get_mut(uri)?;
+        if let Some(why) = &entry.held {
+            return Some((why.clone(), false));
+        }
+        if !starts {
+            return None;
+        }
+        let values = entry.state.config.as_ref().map(|config| &config.values);
+        let mut words = Vec::new();
+        entry.lost.retain(|key, lost| {
+            if lost.changing {
+                return true;
+            }
+            let now = values.and_then(|values| values.get(key));
+            // A late answer can still have brought it back.
+            if now != Some(&lost.wanted) {
+                let now = now.map_or_else(
+                    || "it is not offered now".to_owned(),
+                    |value| format!("it is now {value}"),
+                );
+                let again = if lost.given_up {
+                    " and will not be asked for again"
+                } else {
+                    ""
+                };
+                words.push(format!(
+                    "{key} could not go back to {}: {}; {now}{again}.",
+                    lost.wanted, lost.why
+                ));
+            }
+            false
+        });
+        if words.is_empty() {
+            return None;
+        }
+        let why = format!(
+            "Your message was not sent. The agent restarted and {} Check the settings, then send it again.",
+            words.join(" ")
+        );
+        entry.held = Some(why.clone());
+        Some((why, true))
+    }
+
+    /// See [`Job::EndHold`].
+    pub(super) fn end_hold(&mut self, uri: &str) {
+        if let Some(entry) = self.sessions.get_mut(uri) {
+            entry.held = None;
+        }
     }
 
     /// Remember settings the agent confirmed, for its next start.

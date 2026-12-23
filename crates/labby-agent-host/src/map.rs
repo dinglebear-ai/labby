@@ -711,7 +711,7 @@ impl AcpMapper {
                 if text(update, "sessionUpdate") == Some("config_option_update") {
                     self.options_listed(dispatcher, session, update, &pending);
                 }
-                self.config_confirmed(dispatcher, session, values);
+                self.config_confirmed(dispatcher, session, values, None);
             }
             // The update's other fields (new choices, names) still reach clients.
             pass_through(
@@ -802,11 +802,14 @@ impl AcpMapper {
     /// where a client's newer change is still on its way to the agent. The ones
     /// that changed are what a restarted agent goes back to. A value for a
     /// setting the session does not have, or of the wrong type, is not one.
+    /// `chosen` is the setting a client set, kept also when the agent already
+    /// had that value.
     fn config_confirmed(
         &self,
         dispatcher: &Dispatcher,
         session: &SessionId,
         mut values: Map<String, Value>,
+        chosen: Option<&str>,
     ) {
         let config = dispatcher
             .session_state(&dispatcher.session_uri(session))
@@ -819,7 +822,10 @@ impl AcpMapper {
         let changed = self.with(session, |live| {
             let changed: Map<String, Value> = values
                 .iter()
-                .filter(|(key, value)| live.attached && live.config.get(*key) != Some(*value))
+                .filter(|(key, value)| {
+                    let new = live.config.get(*key) != Some(*value);
+                    live.attached && (new || chosen == Some(key.as_str()))
+                })
                 .map(|(key, value)| (key.clone(), value.clone()))
                 .collect();
             live.config.extend(values.clone());
@@ -922,6 +928,8 @@ impl AcpMapper {
         }
         let change = self.with(session, |live| {
             let change = live.changing.take_if(|change| change.id == id)?;
+            let newer = live.pending_keys().contains(&change.key);
+            let told = live.deferred.is_some();
             live.overdue.retain(|_, (key, _)| *key != change.key);
             if params.get("timedOut").is_some() {
                 live.overdue
@@ -937,12 +945,16 @@ impl AcpMapper {
                 }
                 Some(_) => {}
             }
-            Some(change)
+            Some((change, newer, told))
         });
         // An adapter that stopped meanwhile was settled then.
-        let Some(Change {
-            key, value, done, ..
-        }) = change
+        let Some((
+            Change {
+                key, value, done, ..
+            },
+            newer,
+            told,
+        )) = change
         else {
             return;
         };
@@ -951,6 +963,11 @@ impl AcpMapper {
             Some(error) => {
                 let method = text(params, "method").unwrap_or_default();
                 self.change_refused(dispatcher, session, &key, method, error);
+                // A newer change of it is still to be answered.
+                if done.is_none() && !newer {
+                    let uri = dispatcher.session_uri(session);
+                    dispatcher.change_answered(&uri, &key, told);
+                }
             }
         }
         if let Some(done) = done {
@@ -1014,7 +1031,8 @@ impl AcpMapper {
         confirmed
             .entry(key.to_owned())
             .or_insert_with(|| value.clone());
-        self.config_confirmed(dispatcher, session, confirmed);
+        self.config_confirmed(dispatcher, session, confirmed, Some(key));
+        dispatcher.change_answered(&dispatcher.session_uri(session), key, true);
     }
 
     /// The agent refused a settings change: the setting goes back to the value

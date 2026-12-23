@@ -19,7 +19,7 @@ use tokio::task::JoinHandle;
 use super::dispatchable::{self, session_id_of};
 use super::owners::{Limits, StormBreaker};
 use super::state::{ConnId, Core, RpcError, rpc_error};
-use super::{Job, MapContext, Mapper, Unset};
+use super::{Job, MapContext, Mapper};
 use crate::mcp_token::McpTokens;
 use crate::{
     AccountId, AccountResolver, OwnerId, ProviderEvent, ProviderKind, ProviderRuntime,
@@ -54,7 +54,7 @@ impl std::fmt::Debug for Dispatcher {
 }
 
 impl Dispatcher {
-    fn lock(&self) -> MutexGuard<'_, Core> {
+    pub(super) fn lock(&self) -> MutexGuard<'_, Core> {
         self.core.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
@@ -113,6 +113,12 @@ impl Dispatcher {
     /// Stop keeping the settings `gone` picks.
     pub fn forget_settings(&self, uri: &str, gone: impl Fn(&str) -> bool) {
         self.lock().forget_settings(uri, gone);
+    }
+
+    /// The agent answered a client's change of the setting `key`. `settled`
+    /// when it took it, or when the person is told otherwise that it did not.
+    pub fn change_answered(&self, uri: &str, key: &str, settled: bool) {
+        self.lock().change_answered(uri, key, settled);
     }
 
     /// The settings kept for the session's next start.
@@ -1144,6 +1150,7 @@ async fn run_session<S, P, A, M>(
                     keep_extras(&inner, &session, &extras).await;
                 }
             }
+            Job::EndHold => inner.dispatcher.lock().end_hold(&uri),
             Job::Detach => {
                 if !inner.dispatcher.lock().begin_detach(&uri) {
                     continue;
@@ -1258,25 +1265,25 @@ where
         }
     }
     if let Some(change) = change {
-        inner.dispatcher.lock().chosen_again(uri, change);
+        inner.dispatcher.lock().change_sent(uri, change);
     }
-    if turn.is_none() && !(steer && open_turn().is_none()) {
-        return true;
-    }
-    let lost = inner.dispatcher.lock().take_lost(uri);
-    if lost.is_empty() {
+    if turn.is_none() && !steer {
         return true;
     }
     // The agent runs with settings the person did not choose, perhaps one that
     // lets it do more: show that before it does anything.
-    let why = format!(
-        "Your message was not sent. The agent restarted and {} Check the settings, then send it again.",
-        lost.join(" ")
-    );
+    let starts = turn.is_some() || open_turn().is_none();
+    let held = inner.dispatcher.lock().hold_back(uri, starts);
+    let Some((why, first)) = held else {
+        return true;
+    };
     if let Some(turn_id) = turn {
         fail_turn(inner, channel, turn_id, "settingsLost", &why);
     }
     steer_failed(inner, uri, action, &why);
+    if first {
+        inner.dispatcher.lock().enqueue(uri, Job::EndHold);
+    }
     false
 }
 
@@ -1319,7 +1326,7 @@ fn fail_turn<S, P, A, M>(
 
 /// Set a restarted agent back to the settings it had confirmed before it
 /// stopped, and send clients the session's values. What could not be set back
-/// is kept in words for the person, for [`ensure_attached`] to show.
+/// is kept for [`ensure_attached`] to show the person.
 async fn restore_settings<S, P, A, M>(inner: &Arc<Inner<S, P, A, M>>, uri: &str)
 where
     S: SessionStore + 'static,
@@ -1357,26 +1364,7 @@ where
         .map(|config| config.values)
         .unwrap_or_default();
     publish_values(&mut core, uri, &values);
-    let words = lost
-        .iter()
-        .map(|Unset { key, why, .. }| {
-            let now = values.get(key).map_or_else(
-                || "it is not offered now".to_owned(),
-                |value| format!("it is now {value}"),
-            );
-            let again = if given_up.as_ref() == Some(key) {
-                " and will not be asked for again"
-            } else {
-                ""
-            };
-            let words = format!(
-                "{key} could not go back to {}: {why}; {now}{again}.",
-                wanted[key]
-            );
-            (key.clone(), words)
-        })
-        .collect();
-    core.hold_for_lost(uri, &wanted, words);
+    core.hold_for_lost(uri, &wanted, &lost, given_up.as_deref());
     drop(core);
     for unset in &lost {
         crate::map::pass_through(
