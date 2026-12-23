@@ -215,22 +215,26 @@ impl Live {
 
     /// The adapter is gone: what it was asked goes with it. The chat, the
     /// notices held for the next turn and the settings it last confirmed stay
-    /// known. Returns each setting whose change was lost, with its confirmed
-    /// value if it has one.
-    fn stop(&mut self) -> Vec<(String, Option<Value>)> {
-        let lost = self.pending_keys();
+    /// known. Returns the changes that were lost, and each one's setting with its
+    /// confirmed value if it has one.
+    fn stop(&mut self) -> (Map<String, Value>, Vec<(String, Option<Value>)>) {
+        // One still waiting is newer than the one the agent had.
+        let changing = self
+            .changing
+            .take()
+            .map(|change| (change.key, change.value));
+        let lost: Map<String, Value> = changing.into_iter().chain(self.changes.drain(..)).collect();
         *self = Self {
             mapper: self.mapper.take().map(ChatMapper::stopped),
             chat: self.chat.take(),
             config: std::mem::take(&mut self.config),
             ..Self::default()
         };
-        lost.into_iter()
-            .map(|key| {
-                let confirmed = self.config.get(&key).cloned();
-                (key, confirmed)
-            })
-            .collect()
+        let confirmed = lost
+            .keys()
+            .map(|key| (key.clone(), self.config.get(key).cloned()))
+            .collect();
+        (lost, confirmed)
     }
 }
 
@@ -562,27 +566,26 @@ impl AcpMapper {
                 deferred.started_ms,
                 deferred.existing_parts,
             );
-            let failed: Vec<String> = refused.keys().cloned().collect();
-            if !refused.is_empty() {
-                // It would run under settings the person had just changed.
-                let refused: Vec<String> = refused
-                    .iter()
-                    .map(|(key, why)| format!("{key} ({why})"))
-                    .collect();
-                let refused = refused.join(", ");
-                let error = format!(
-                    "Your message was not sent, because a settings change before it failed: {refused}. Check the settings, then send it again."
-                );
-                actions.extend(live.mapper().close_active("error", now_ms(), Some(&error)));
-                return Some((actions, None, failed));
+            if refused.is_empty() {
+                return Some((actions, Some(deferred), refused));
             }
-            Some((actions, Some(deferred), failed))
+            // It would run under settings the person had just changed.
+            let why: Vec<String> = refused
+                .iter()
+                .map(|(key, why)| format!("{key} ({why})"))
+                .collect();
+            let error = format!(
+                "Your message was not sent, because a settings change before it failed: {}. Check the settings, then send it again.",
+                why.join(", ")
+            );
+            actions.extend(live.mapper().close_active("error", now_ms(), Some(&error)));
+            Some((actions, None, refused))
         });
-        let Some((actions, deferred, failed)) = started else {
+        let Some((actions, deferred, refused)) = started else {
             return;
         };
         // The turn says so, so the next message need not.
-        for key in &failed {
+        for key in refused.keys() {
             dispatcher.change_answered(&dispatcher.session_uri(session), key, true);
         }
         self.publish(dispatcher, session, actions);
@@ -756,7 +759,13 @@ impl AcpMapper {
                 }
                 if !live.attached {
                     match update.get("configOptions") {
-                        Some(options) => live.early_options = Some(options.clone()),
+                        Some(options) => {
+                            live.early_options = Some(options.clone());
+                            // The list says the mode too, and is newer.
+                            if config::mode_option(update).is_some() {
+                                live.early_mode = None;
+                            }
+                        }
                         None => live.early_mode = update.get("currentModeId").cloned(),
                     }
                 }
@@ -1038,10 +1047,20 @@ impl AcpMapper {
                     {
                         deferred.after.remove(&change.key);
                     }
+                    // A setting the agent does not list now has no value, also
+                    // when it is the one it says it took.
+                    let has = |key: &str| {
+                        key == config::MODE_KEY
+                            || !field(result, "configOptions").is_array()
+                            || config::lists(result, key)
+                    };
+                    live.config.retain(|key, _| has(key));
                     taken = config::values(result);
-                    taken
-                        .entry(change.key.clone())
-                        .or_insert_with(|| change.value.clone());
+                    if has(&change.key) {
+                        taken
+                            .entry(change.key.clone())
+                            .or_insert_with(|| change.value.clone());
+                    }
                 }
             }
             let lost = live.recheck(&taken);
@@ -1161,6 +1180,20 @@ impl AcpMapper {
             session,
             json!({"method": method, "configId": key, "error": error}),
         );
+    }
+
+    /// Forget what the stopped adapter was asked and show the settings it had.
+    /// Returns the changes that were lost with it.
+    fn stop(&self, dispatcher: &Dispatcher, session: &SessionId) -> Map<String, Value> {
+        let (asked, confirmed) = self
+            .lock()
+            .get_mut(session)
+            .map(Live::stop)
+            .unwrap_or_default();
+        if !asked.is_empty() {
+            self.put_back(dispatcher, session, confirmed);
+        }
+        asked
     }
 
     /// Show settings with the values the agent has. For one without a value the
@@ -1553,8 +1586,9 @@ fn set_instead(now: Option<&Value>) -> String {
     )
 }
 
-/// A change's settings in the order they go to the agent: the mode last, since
-/// changing another setting, such as the model, can reset it.
+/// A change's settings in the order they go to the agent: `mode` last, since
+/// changing another setting, such as the model, can reset it. A mode option
+/// under another id is not moved; one that is reset is set once more.
 fn in_order(change: &Map<String, Value>) -> Vec<(String, Value)> {
     let mut ordered: Vec<(String, Value)> = change
         .iter()
@@ -1757,7 +1791,10 @@ where
                     {
                         // Its prompt was never sent.
                         live.deferred = None;
-                        live.refused.clear();
+                        // The next message can still come behind the rest.
+                        if !live.is_changing() {
+                            live.refused.clear();
+                        }
                         return Vec::new();
                     }
                     if live.mapper().active_turn_id() != Some(cancelled.turn_id.as_str()) {
@@ -1819,12 +1856,10 @@ where
         self.lock().remove(session);
     }
 
-    fn session_detached(&self, session: &SessionId) {
+    fn session_detached(&self, dispatcher: &Dispatcher, session: &SessionId) -> Map<String, Value> {
         // The closed adapter answers nothing it was asked, so no cancel,
         // deferred turn or question waits on it.
-        if let Some(live) = self.lock().get_mut(session) {
-            live.stop();
-        }
+        self.stop(dispatcher, session)
     }
 
     fn session_attached(&self, session: &SessionId, mut result: Value) -> Value {
@@ -1836,10 +1871,8 @@ where
                 }
                 result["configOptions"] = options;
             }
-            if let Some(mode) = live.early_mode.take()
-                && let Some(modes) = result.get_mut("modes").filter(|modes| modes.is_object())
-            {
-                modes["currentModeId"] = mode;
+            if let Some(mode) = live.early_mode.take() {
+                config::set_mode(&mut result, mode);
             }
             live.config = config::values(&result);
         });
@@ -2007,14 +2040,7 @@ where
             }
             ProviderEvent::Exited { reason, .. } => {
                 // The host ends the running turn; a resumed adapter starts over.
-                let lost = self
-                    .lock()
-                    .get_mut(session)
-                    .map(Live::stop)
-                    .unwrap_or_default();
-                if !lost.is_empty() {
-                    self.put_back(dispatcher, session, lost);
-                }
+                self.stop(dispatcher, session);
                 pass_through(dispatcher, session, json!({"exited": reason}));
             }
         }

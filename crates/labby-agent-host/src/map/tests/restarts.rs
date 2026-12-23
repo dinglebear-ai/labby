@@ -15,11 +15,6 @@ fn change(mode: &str) -> Value {
     json!({"type": "session/configChanged", "config": {"mode": mode}})
 }
 
-fn turn(id: &str) -> Value {
-    json!({"type": "chat/turnStarted", "turnId": id, "startedAt": "2026-12-22T00:00:00Z",
-        "message": {"text": "go", "origin": {"kind": "user"}}})
-}
-
 /// A pumped session whose agent confirmed the mode `plan` and then exited.
 async fn exited_in_plan_mode() -> Fixture {
     let mut f = Fixture::started_with(agent_with_modes()).await;
@@ -295,13 +290,6 @@ async fn a_notice_after_a_failed_turn_leaves_that_turn_resumable() {
             .contains("Low credit")
     })
     .await;
-}
-
-/// Whether a turn that ended says `words`.
-fn told(f: &Fixture, words: &str) -> bool {
-    serde_json::to_string(&f.chat_state().turns)
-        .unwrap()
-        .contains(words)
 }
 
 #[tokio::test]
@@ -758,8 +746,9 @@ async fn a_starting_setting_the_agent_already_has_is_kept() {
     back["modes"]["currentModeId"] = json!("auto");
     f.adapter.answer("start", back);
     f.dispatch(turn("t1")).await;
-    tokio::time::sleep(Duration::from_millis(150)).await;
-    assert_eq!(f.setting("mode"), "default");
+    f.eventually(|f| f.adapter.calls("session/set_mode").len() == 1)
+        .await;
+    f.eventually(|f| f.setting("mode") == "default").await;
 }
 
 /// A change still on its way to the agent hides a loss.
@@ -786,11 +775,8 @@ async fn a_change_queued_behind_a_message_does_not_hide_its_loss() {
         .await;
     assert_eq!(f.setting("model"), "opus");
     // The person picks it again while the mode is still going back.
-    f.dispatch_on(
-        SESSION,
-        json!({"type": "session/configChanged", "config": {"model": "sonnet"}}),
-    )
-    .await;
+    f.dispatch_on(SESSION, changed(json!({"model": "sonnet"})))
+        .await;
     f.eventually(|f| f.setting("model") == "sonnet").await;
     f.adapter.release_config();
     f.eventually(|f| {
@@ -798,14 +784,13 @@ async fn a_change_queued_behind_a_message_does_not_hide_its_loss() {
             || f.adapter.calls("session/prompt").len() == 1
     })
     .await;
-    tokio::time::sleep(Duration::from_millis(150)).await;
+    f.eventually(|f| told(f, "settingsLost")).await;
     assert_eq!(
         f.adapter.calls("session/prompt").len(),
         0,
         "the agent runs opus: {:?}",
         f.adapter.order()
     );
-    assert!(told(&f, "settingsLost"));
 }
 
 /// An agent that offers its mode both as `modes` and as an option of
@@ -830,11 +815,8 @@ async fn a_mode_option_under_another_id_replaces_the_modes() {
         "session/set_config_option",
         json!({"configOptions": result("plan", "plan")["configOptions"]}),
     );
-    f.dispatch_on(
-        SESSION,
-        json!({"type": "session/configChanged", "config": {"permission_mode": "plan"}}),
-    )
-    .await;
+    f.dispatch_on(SESSION, changed(json!({"permission_mode": "plan"})))
+        .await;
     f.eventually(|f| kept(f).get("permission_mode") == Some(&json!("plan")))
         .await;
     f.mapper.events.send(exit(&f)).await.unwrap();
@@ -850,13 +832,7 @@ async fn a_mode_option_under_another_id_replaces_the_modes() {
 /// An update of the stopped agent, read after the stop.
 #[tokio::test]
 async fn an_update_read_after_a_stop_is_not_the_next_agents() {
-    let mut f = Fixture::started_with(agent_with_modes()).await;
-    f.pump();
-    f.dispatch_on(SESSION, change("plan")).await;
-    f.eventually(|f| kept(f).get("mode") == Some(&json!("plan")))
-        .await;
-    f.mapper.events.send(exit(&f)).await.unwrap();
-    f.eventually(|f| f.acp_meta()["exited"] == "crashed").await;
+    let mut f = exited_in_plan_mode().await;
     // As an idle stop leaves it: the last update still in the channel.
     f.update(json!({"sessionUpdate": "current_mode_update", "currentModeId": "plan"}))
         .await;
@@ -879,11 +855,7 @@ async fn a_change_lost_with_the_agent_is_not_shown_as_set() {
     .await;
     f.pump();
     f.adapter.hold_config(true);
-    f.dispatch_on(
-        SESSION,
-        json!({"type": "session/configChanged", "config": {"fast": true}}),
-    )
-    .await;
+    f.dispatch_on(SESSION, changed(json!({"fast": true}))).await;
     f.eventually(|f| f.adapter.calls("session/set_config_option").len() == 1)
         .await;
     f.mapper.events.send(exit(&f)).await.unwrap();
@@ -905,22 +877,16 @@ async fn a_loss_told_to_a_message_that_was_stopped_still_shows() {
     f.adapter
         .answer("session/set_mode", json!({"refuse": "not on this plan"}));
     // The start loses plan; then the mode is refused while the model waits.
-    f.dispatch_on(
-        SESSION,
-        json!({"type": "session/configChanged", "config": {"model": "sonnet"}}),
-    )
-    .await;
+    f.dispatch_on(SESSION, changed(json!({"model": "sonnet"})))
+        .await;
     f.eventually(|f| f.adapter.calls("session/set_config_option").len() == 1)
         .await;
     f.adapter.hold_config(true);
     f.dispatch_on(SESSION, change("auto")).await;
     f.eventually(|f| f.adapter.calls("session/set_mode").len() == 2)
         .await;
-    f.dispatch_on(
-        SESSION,
-        json!({"type": "session/configChanged", "config": {"model": "opus"}}),
-    )
-    .await;
+    f.dispatch_on(SESSION, changed(json!({"model": "opus"})))
+        .await;
     f.dispatch(turn("t1")).await;
     f.eventually(|f| f.mapper.lock()[&f.session].deferred.is_some())
         .await;
@@ -934,8 +900,7 @@ async fn a_loss_told_to_a_message_that_was_stopped_still_shows() {
     f.adapter.release_config();
     tokio::time::sleep(Duration::from_millis(150)).await;
     f.dispatch(turn("t2")).await;
-    tokio::time::sleep(Duration::from_millis(150)).await;
-    assert!(told(&f, "mode"), "{:?}", f.adapter.order());
+    f.eventually(|f| told(f, "mode")).await;
     assert_eq!(f.adapter.calls("session/prompt").len(), 0);
 }
 
@@ -1029,4 +994,151 @@ async fn a_mode_update_sets_the_option_that_holds_the_mode() {
         .await;
     assert_eq!(f.setting("permission_mode"), "plan");
     assert_eq!(kept(&f)["permission_mode"], "plan");
+}
+
+/// A mode or option list the agent sends before its session result is newer
+/// than the result, and the later of the two counts.
+#[tokio::test]
+async fn an_early_mode_update_sets_the_option_that_holds_the_mode() {
+    let options = |mode: &str| {
+        let mut option = select("permission_mode", mode, &["ask", "plan", "yolo"]);
+        option["category"] = json!("mode");
+        json!([option])
+    };
+    let mode = json!({"sessionUpdate": "current_mode_update", "currentModeId": "yolo"});
+    let list = json!({"sessionUpdate": "config_option_update", "configOptions": options("plan")});
+    for (updates, now) in [
+        (vec![&mode], "yolo"),
+        (vec![&list, &mode], "yolo"),
+        (vec![&mode, &list], "plan"),
+    ] {
+        let f = Fixture::started_with(json!({"configOptions": options("ask")})).await;
+        Mapper::<Adapter>::session_detached(&f.mapper, &f.host.dispatcher(), &f.session);
+        for update in updates {
+            f.update(update.clone()).await;
+        }
+        let start = json!({
+            "modes": {"currentModeId": "ask", "availableModes": []},
+            "configOptions": options("ask"),
+        });
+        let result = Mapper::<Adapter>::session_attached(&f.mapper, &f.session, start);
+        assert_eq!(result["configOptions"][0]["currentValue"], now);
+        let confirmed = Mapper::<Adapter>::confirmed(&f.mapper, &f.session);
+        assert_eq!(confirmed["permission_mode"], now);
+    }
+}
+
+fn settings(config: Value) -> Value {
+    json!({"type": "session/configChanged", "config": config})
+}
+
+/// Neither change shows as set when the agent that never took it is gone.
+#[tokio::test]
+async fn changes_an_agent_that_cannot_start_never_took_go_back() {
+    let mut f = exited_in_plan_mode().await;
+    f.adapter.answer("start", json!({"refuse": "not now"}));
+    f.dispatch_on(SESSION, change("auto")).await;
+    f.dispatch_on(SESSION, settings(json!({"model": "sonnet"})))
+        .await;
+    f.eventually(|f| f.adapter.calls("start").len() == 3).await;
+    f.eventually(|f| f.setting("mode") == "plan" && f.setting("model") == "opus")
+        .await;
+    f.dispatch_on(SESSION, change("auto")).await;
+    f.dispatch(turn("t1")).await;
+    f.eventually(|f| told(f, "not now")).await;
+    f.eventually(|f| f.setting("mode") == "plan").await;
+}
+
+/// The change came before the message, so the message runs under it.
+#[tokio::test]
+async fn a_change_lost_to_a_failed_start_is_made_on_the_next_one() {
+    let mut f = exited_in_plan_mode().await;
+    let before = f.adapter.calls("session/set_mode").len();
+    f.adapter.answer(
+        "start",
+        json!({"refuse": "not now", "then": agent_with_modes()}),
+    );
+    f.dispatch_on(SESSION, change("auto")).await;
+    f.dispatch(turn("t1")).await;
+    f.eventually(|f| f.adapter.calls("session/prompt").len() == 1)
+        .await;
+    let set = f.adapter.calls("session/set_mode");
+    // The first is the change that found no agent.
+    assert_eq!(
+        set.last().unwrap()["modeId"],
+        "auto",
+        "{:?}",
+        &set[before..]
+    );
+    assert_eq!(f.setting("mode"), "auto");
+}
+
+/// One part of a change can remove the setting another part set.
+#[tokio::test]
+async fn a_message_behind_a_change_that_removes_its_own_setting_is_not_sent() {
+    let both = |effort: &str, model: &str| {
+        json!({"configOptions": [
+            select("effort", effort, &["low", "high"]),
+            select("model", model, &["big", "small"]),
+        ]})
+    };
+    let mut f = Fixture::started_with(both("low", "big")).await;
+    f.pump();
+    f.adapter.hold_config(true);
+    f.dispatch_on(
+        SESSION,
+        settings(json!({"effort": "high", "model": "small"})),
+    )
+    .await;
+    f.eventually(|f| f.adapter.calls("session/set_config_option").len() == 1)
+        .await;
+    f.dispatch(turn("t1")).await;
+    f.eventually(|f| f.mapper.lock()[&f.session].deferred.is_some())
+        .await;
+    f.adapter
+        .answer("session/set_config_option", both("high", "big"));
+    f.adapter.release_config();
+    f.eventually(|f| f.adapter.calls("session/set_config_option").len() == 2)
+        .await;
+    f.adapter.answer(
+        "session/set_config_option",
+        json!({"configOptions": [select("model", "small", &["big", "small"])]}),
+    );
+    f.adapter.hold_config(false);
+    f.adapter.release_config();
+    f.eventually(|f| told(f, "was not sent")).await;
+    assert_eq!(f.adapter.calls("session/prompt").len(), 0);
+}
+
+/// Stop on the first message does not make the change behind it whole.
+#[tokio::test]
+async fn a_message_after_a_stopped_one_still_waits_for_the_whole_change() {
+    let mut f = Fixture::started_with(agent_with_modes()).await;
+    f.pump();
+    f.adapter.hold_config(true);
+    f.adapter
+        .answer("session/set_config_option", json!({"refuse": "no"}));
+    f.dispatch_on(
+        SESSION,
+        settings(json!({"mode": "plan", "model": "sonnet"})),
+    )
+    .await;
+    f.eventually(|f| f.adapter.calls("session/set_config_option").len() == 1)
+        .await;
+    f.dispatch(turn("t1")).await;
+    f.eventually(|f| f.mapper.lock()[&f.session].deferred.is_some())
+        .await;
+    f.adapter.release_config();
+    f.eventually(|f| f.adapter.calls("session/set_mode").len() == 1)
+        .await;
+    f.dispatch(json!({"type": "chat/turnCancelled", "turnId": "t1", "duration": 1}))
+        .await;
+    f.eventually(|f| f.mapper.lock()[&f.session].deferred.is_none())
+        .await;
+    f.dispatch(turn("t2")).await;
+    f.eventually(|f| f.mapper.lock()[&f.session].deferred.is_some())
+        .await;
+    f.adapter.release_config();
+    f.eventually(|f| told(f, "was not sent")).await;
+    assert_eq!(f.adapter.calls("session/prompt").len(), 0);
 }

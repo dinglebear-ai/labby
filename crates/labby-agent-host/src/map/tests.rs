@@ -73,6 +73,8 @@ struct Adapter {
     /// Holds settings changes the same way.
     held_config: Arc<tokio::sync::Notify>,
     holding_config: Arc<std::sync::atomic::AtomicBool>,
+    /// Its last start failed, so it takes no request.
+    down: Arc<std::sync::atomic::AtomicBool>,
     /// What the agent still sends while it is closed, or fails to start.
     last_words: Arc<Mutex<Option<(crate::ProviderEventSink, ProviderEvent)>>>,
 }
@@ -148,8 +150,14 @@ impl ProviderRuntime for Adapter {
         let result = self.answers.lock().unwrap().get("start").cloned();
         if let Some(why) = result.as_ref().and_then(|result| result["refuse"].as_str()) {
             self.say_last_words().await;
+            // A "then" answer is an agent whose next start works.
+            if let Some(then) = result.as_ref().and_then(|result| result.get("then")) {
+                self.answer("start", then.clone());
+            }
+            self.down.store(true, std::sync::atomic::Ordering::SeqCst);
             return Err(crate::AgentHostError::Provider(why.to_owned()));
         }
+        self.down.store(false, std::sync::atomic::Ordering::SeqCst);
         Ok(StartedSession {
             provider_session_id: format!("acp-{}", request.session_id),
             result: result.unwrap_or(Value::Null),
@@ -158,6 +166,9 @@ impl ProviderRuntime for Adapter {
     }
     async fn request(&self, _: &SessionId, method: &str, params: Value) -> Result<Value> {
         self.record(method, params.clone());
+        if self.down.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err(crate::AgentHostError::NotFound("agent session s1".into()));
+        }
         if method == "session/prompt" && self.holding.load(std::sync::atomic::Ordering::SeqCst) {
             self.held.notified().await;
         }
@@ -1939,7 +1950,7 @@ async fn a_detached_adapter_leaves_no_cancel_waiting() {
     f.dispatch(json!({"type": "chat/turnCancelled", "turnId": "t1", "duration": 1}))
         .await;
     // The idle adapter closes before the cancelled prompt ever answers.
-    Mapper::<Adapter>::session_detached(&f.mapper, &f.session);
+    Mapper::<Adapter>::session_detached(&f.mapper, &f.host.dispatcher(), &f.session);
     f.start_turn("t2").await;
     assert_eq!(f.adapter.calls("session/prompt").len(), 2);
 }
@@ -1956,7 +1967,7 @@ async fn a_refused_change_after_an_idle_stop_goes_back_to_the_last_confirmed_mod
     f.change(json!({"mode": "plan"})).await;
     f.eventually(|f| !f.adapter.calls("session/set_mode").is_empty())
         .await;
-    Mapper::<Adapter>::session_detached(&f.mapper, &f.session);
+    Mapper::<Adapter>::session_detached(&f.mapper, &f.host.dispatcher(), &f.session);
     f.adapter.answer(
         "session/set_mode",
         json!({"refuse": "the agent is not running"}),
@@ -1988,7 +1999,7 @@ async fn a_restarted_agents_reported_mode_is_what_a_refused_change_goes_back_to(
     f.change(json!({"mode": "plan"})).await;
     f.eventually(|f| !f.adapter.calls("session/set_mode").is_empty())
         .await;
-    Mapper::<Adapter>::session_detached(&f.mapper, &f.session);
+    Mapper::<Adapter>::session_detached(&f.mapper, &f.host.dispatcher(), &f.session);
     // The restarted agent reports its own mode, not the earlier run's.
     let reported = json!({"modes": {"currentModeId": "default", "availableModes": []}});
     Mapper::<Adapter>::session_attached(&f.mapper, &f.session, reported);
@@ -2733,7 +2744,7 @@ async fn starting_settings_share_one_time_limit_and_end_with_the_agent() {
     let stop = async {
         f.eventually(|f| f.adapter.calls("session/set_config_option").len() == 2)
             .await;
-        Mapper::<Adapter>::session_detached(&f.mapper, &f.session);
+        Mapper::<Adapter>::session_detached(&f.mapper, &f.host.dispatcher(), &f.session);
     };
     let one = json!({"b": "y"});
     let (refused, ()) = tokio::join!(
@@ -2798,13 +2809,13 @@ fn changed(config: Value) -> Value {
     json!({"type": "session/configChanged", "config": config})
 }
 
-fn message(turn: &str) -> Value {
-    json!({"type": "chat/turnStarted", "turnId": turn, "startedAt": "2026-12-22T00:00:00Z",
+fn turn(id: &str) -> Value {
+    json!({"type": "chat/turnStarted", "turnId": id, "startedAt": "2026-12-22T00:00:00Z",
         "message": {"text": "go", "origin": {"kind": "user"}}})
 }
 
 /// Whether a turn that ended says `words`.
-fn ended_with(f: &Fixture, words: &str) -> bool {
+fn told(f: &Fixture, words: &str) -> bool {
     serde_json::to_string(&f.chat_state().turns)
         .unwrap()
         .contains(words)
@@ -2828,8 +2839,9 @@ async fn one_change_of_two_settings_keeps_both() {
     .await;
     f.eventually(|f| f.adapter.calls("session/set_config_option").len() == 1)
         .await;
-    f.dispatch(message("t1")).await;
-    tokio::time::sleep(Duration::from_millis(150)).await;
+    f.dispatch(turn("t1")).await;
+    f.eventually(|f| f.mapper.lock()[&f.session].deferred.is_some())
+        .await;
     f.adapter
         .answer("session/set_config_option", options("big", "high"));
     f.adapter.release_config();
@@ -2839,20 +2851,17 @@ async fn one_change_of_two_settings_keeps_both() {
     f.adapter
         .answer("session/set_config_option", options("small", "low"));
     f.adapter.release_config();
-    tokio::time::sleep(Duration::from_millis(150)).await;
+    f.eventually(|f| f.adapter.calls("session/set_config_option").len() == 3)
+        .await;
+    assert_eq!(f.adapter.calls("session/prompt").len(), 0);
     f.adapter
         .answer("session/set_config_option", options("small", "high"));
     f.adapter.hold_config(false);
     f.adapter.release_config();
-    tokio::time::sleep(Duration::from_millis(150)).await;
+    f.eventually(|f| f.adapter.calls("session/prompt").len() == 1)
+        .await;
     assert_eq!(f.setting("model"), "small");
-    assert_eq!(
-        f.setting("effort"),
-        "high",
-        "prompts sent: {}, told: {}",
-        f.adapter.calls("session/prompt").len(),
-        serde_json::to_string(&f.chat_state().turns).unwrap()
-    );
+    assert_eq!(f.setting("effort"), "high");
 }
 
 /// A late answer says the change took, while the message still waits.
@@ -2866,7 +2875,7 @@ async fn a_late_answer_that_took_does_not_fail_the_waiting_message() {
         .await;
     f.dispatch_on("ahp-session:/s1", changed(json!({"model": "sonnet"})))
         .await;
-    f.dispatch(message("t1")).await;
+    f.dispatch(turn("t1")).await;
     f.eventually(|f| f.mapper.lock()[&f.session].deferred.is_some())
         .await;
     let changing = |f: &Fixture| {
@@ -2895,13 +2904,55 @@ async fn a_late_answer_that_took_does_not_fail_the_waiting_message() {
         "method": "session/set_config_option", "result": {}}),
     )
     .await;
-    tokio::time::sleep(Duration::from_millis(150)).await;
-    assert!(
-        !ended_with(&f, "was not sent"),
-        "mode is plan, model sonnet, yet: {:?}",
-        serde_json::to_string(&f.chat_state().turns)
-    );
-    assert_eq!(f.adapter.calls("session/prompt").len(), 1);
+    f.eventually(|f| f.adapter.calls("session/prompt").len() == 1)
+        .await;
+}
+
+/// The same for an older change of a setting whose newer one had no answer: the
+/// agent may run with either.
+#[tokio::test]
+async fn a_late_answer_to_an_older_change_does_not_hide_a_newer_ones_failure() {
+    let mut f = Fixture::started_with(agent_with_modes()).await;
+    f.adapter.hold_config(true);
+    for mode in ["plan", "auto"] {
+        f.dispatch_on("ahp-session:/s1", changed(json!({"mode": mode})))
+            .await;
+    }
+    f.dispatch_on("ahp-session:/s1", changed(json!({"model": "sonnet"})))
+        .await;
+    f.dispatch(turn("t1")).await;
+    f.eventually(|f| f.mapper.lock()[&f.session].deferred.is_some())
+        .await;
+    let changing = |f: &Fixture| {
+        f.mapper.with(&f.session, |live| {
+            live.changing.as_ref().unwrap().id.clone()
+        })
+    };
+    let plan = changing(&f);
+    for id in [plan.clone(), String::new()] {
+        let id = if id.is_empty() { changing(&f) } else { id };
+        f.notify(
+            CONFIG_RESULT_METHOD,
+            json!({"id": id, "method": "session/set_mode",
+            "timedOut": true, "error": "the agent did not answer in time"}),
+        )
+        .await;
+    }
+    f.notify(
+        CONFIG_RESULT_METHOD,
+        json!({"id": plan, "method": "session/set_mode",
+        "late": true, "result": {}}),
+    )
+    .await;
+    let model = changing(&f);
+    f.notify(
+        CONFIG_RESULT_METHOD,
+        json!({"id": model,
+        "method": "session/set_config_option", "result": {}}),
+    )
+    .await;
+    f.eventually(|f| told(f, "was not sent")).await;
+    assert_eq!(f.adapter.calls("session/prompt").len(), 0);
 }
 
 /// `replace` with every value, when the agent runs with an unlisted one.
@@ -2917,8 +2968,8 @@ async fn replace_takes_a_current_value_the_agent_does_not_list() {
             "config": {"mode": "plan", "model": "preview"}}),
     )
     .await;
-    tokio::time::sleep(Duration::from_millis(150)).await;
-    assert_eq!(f.adapter.calls("session/set_mode").len(), 1);
+    f.eventually(|f| f.adapter.calls("session/set_mode").len() == 1)
+        .await;
 }
 
 /// Half of a change was refused before the message came, half is pending.
@@ -2939,11 +2990,11 @@ async fn a_message_behind_a_half_refused_change_is_not_sent() {
     f.adapter.release_config();
     f.eventually(|f| f.adapter.calls("session/set_mode").len() == 1)
         .await;
-    f.dispatch(message("t1")).await;
+    f.dispatch(turn("t1")).await;
     f.eventually(|f| f.mapper.lock()[&f.session].deferred.is_some())
         .await;
     f.adapter.release_config();
-    tokio::time::sleep(Duration::from_millis(150)).await;
+    f.eventually(|f| told(f, "was not sent")).await;
     assert_eq!(f.adapter.calls("session/prompt").len(), 0);
 }
 
@@ -2958,7 +3009,7 @@ async fn a_refused_change_does_not_fail_a_message_sent_before_it() {
         .await;
     f.eventually(|f| f.adapter.calls("session/cancel").len() == 1)
         .await;
-    f.dispatch(message("t2")).await;
+    f.dispatch(turn("t2")).await;
     f.eventually(|f| f.mapper.lock()[&f.session].deferred.is_some())
         .await;
     f.adapter
@@ -2968,12 +3019,8 @@ async fn a_refused_change_does_not_fail_a_message_sent_before_it() {
     f.eventually(|f| f.acp_meta()["method"] == "session/set_mode")
         .await;
     f.adapter.release_prompt();
-    tokio::time::sleep(Duration::from_millis(150)).await;
-    assert!(
-        !ended_with(&f, "a settings change before it failed"),
-        "t2 came first"
-    );
-    assert_eq!(f.adapter.calls("session/prompt").len(), 2);
+    f.eventually(|f| f.adapter.calls("session/prompt").len() == 2)
+        .await;
 }
 
 #[tokio::test]
@@ -2995,12 +3042,12 @@ async fn a_setting_the_other_resets_every_time_fails_the_waiting_message() {
     .await;
     f.eventually(|f| f.adapter.calls("session/set_config_option").len() == 1)
         .await;
-    f.dispatch(message("t1")).await;
+    f.dispatch(turn("t1")).await;
     f.eventually(|f| f.mapper.lock()[&f.session].deferred.is_some())
         .await;
     f.adapter.hold_config(false);
     f.adapter.release_config();
-    f.eventually(|f| ended_with(f, "the agent set it to \\\"low\\\" instead"))
+    f.eventually(|f| told(f, "the agent set it to \\\"low\\\" instead"))
         .await;
     // Both, and the effort once more.
     assert_eq!(f.adapter.calls("session/set_config_option").len(), 3);

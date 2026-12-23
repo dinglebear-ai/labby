@@ -2,8 +2,9 @@
 //!
 //! The `session/new`, `session/load` or `session/resume` result carries the
 //! agent's modes and config options. Each becomes a `sessionMutable` property
-//! of the session config: the mode under `mode`, every option under its own
-//! id. A client's `session/configChanged` goes to the agent as
+//! of the session config: every option under its own id, and the modes under
+//! `mode`, unless an option has the id or the category `mode`. That option then
+//! sets the mode and the modes are ignored. A client's `session/configChanged` goes to the agent as
 //! `session/set_mode` or `session/set_config_option`, and the agent's
 //! `current_mode_update` and `config_option_update` come back as server
 //! `session/configChanged` values.
@@ -29,8 +30,15 @@ fn option_id(option: &Value) -> Option<&str> {
         .filter(|id| !id.is_empty() && id.len() <= MAX_ID_BYTES)
 }
 
+/// Whether the ACP result lists the config option `key`.
+pub(crate) fn lists(result: &Value, key: &str) -> bool {
+    options(result)
+        .iter()
+        .any(|option| option_id(option) == Some(key))
+}
+
 /// The config option that sets the agent's mode, by its id or its category.
-fn mode_option(result: &Value) -> Option<&str> {
+pub(crate) fn mode_option(result: &Value) -> Option<&str> {
     options(result)
         .iter()
         .filter(|option| {
@@ -38,6 +46,25 @@ fn mode_option(result: &Value) -> Option<&str> {
                 || option_id(option) == Some(MODE_KEY)
         })
         .find_map(option_id)
+}
+
+/// Put a mode the agent changed to while starting into its session result.
+pub(crate) fn set_mode(result: &mut Value, mode: Value) {
+    let Some(key) = mode_option(result).map(str::to_owned) else {
+        if let Some(modes) = result.get_mut("modes").filter(|modes| modes.is_object()) {
+            modes["currentModeId"] = mode;
+        }
+        return;
+    };
+    let option = result
+        .get_mut("configOptions")
+        .and_then(Value::as_array_mut)
+        .into_iter()
+        .flatten()
+        .find(|option| option_id(option) == Some(&key));
+    if let Some(option) = option {
+        option["currentValue"] = mode;
+    }
 }
 
 /// Whether the agent's modes get their own property: not when a config option

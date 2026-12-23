@@ -228,6 +228,9 @@ impl<P: ProviderRuntime> Mapper<P> for Recorder {
     async fn provider_event(&self, _: MapContext<'_, P>, event: ProviderEvent) {
         self.0.lock().unwrap().push(format!("event {event:?}"));
     }
+    fn confirmed(&self, _: &SessionId) -> serde_json::Map<String, Value> {
+        serde_json::Map::new()
+    }
 }
 
 type TestHost = Host<Store, Provider, Accounts, Recorder>;
@@ -1198,7 +1201,7 @@ async fn a_session_keeps_its_own_folder_across_a_restart() {
 
     let restarted = Host::new(
         Limits::default(),
-        store,
+        store.clone(),
         provider.clone(),
         Accounts,
         Recorder::default(),
@@ -1218,7 +1221,13 @@ async fn a_session_keeps_its_own_folder_across_a_restart() {
     again.dispatch(&chat, 1, turn("t1")).await;
     again.wait(|m| action_of(m, "chat/error")).await;
     assert!(notes.exists());
+    // Nor does an index that cannot record the resume.
+    store.2.store(true, std::sync::atomic::Ordering::SeqCst);
     again.dispatch(&chat, 2, turn("t2")).await;
+    again.wait(|m| action_of(m, "chat/error")).await;
+    assert!(notes.exists());
+    store.2.store(false, std::sync::atomic::Ordering::SeqCst);
+    again.dispatch(&chat, 3, turn("t3")).await;
     again.wait(|m| action_of(m, "chat/turnComplete")).await;
     assert!(notes.exists());
     let folder = notes.parent().unwrap().display();
@@ -1870,4 +1879,44 @@ async fn a_start_the_index_cannot_record_revokes_its_token() {
         *tokens.calls.lock().unwrap(),
         vec!["issue alice s1".to_owned(), "revoke s1".to_owned()]
     );
+}
+
+/// A new session whose agent exits before the host takes it over leaves
+/// neither an index row nor the folder made for it.
+#[tokio::test]
+async fn a_new_session_whose_agent_exits_while_starting_leaves_nothing() {
+    let root = tempfile::tempdir().unwrap();
+    let (host, store, provider, _) = host(Limits::default());
+    host.set_session_workspaces(root.path().to_path_buf());
+    let (events, receiver) = mpsc::channel(8);
+    let _pump = host.run_provider_events(receiver);
+    let gate = provider.hold_starts();
+    let mut alice = Client::new(&host, "alice");
+    alice.initialize("c1").await;
+    alice
+        .call(
+            "createSession",
+            json!({"channel": "ahp-session:/s1", "provider": "claude"}),
+        )
+        .await;
+    for _ in 0..200 {
+        if !provider.calls().is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 1);
+    events
+        .send(ProviderEvent::Exited {
+            session_id: SessionId::new("s1"),
+            reason: "gone".into(),
+        })
+        .await
+        .unwrap();
+    // The host takes the exit while the start still waits.
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    gate.add_permits(1);
+    assert!(!wait_ready(&mut alice, "ahp-session:/s1").await);
+    assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 0);
+    assert!(store.0.lock().unwrap().is_empty());
 }

@@ -111,8 +111,15 @@ pub trait Mapper<P>: Send + Sync + 'static {
 
     /// The session's adapter was closed for being idle, or a new one is about
     /// to start; anything kept for the last one's requests, and anything it
-    /// still sent after it stopped, is gone with it.
-    fn session_detached(&self, _session: &SessionId) {}
+    /// still sent after it stopped, is gone with it. Returns the settings a
+    /// client changed that the last one never answered for.
+    fn session_detached(
+        &self,
+        _dispatcher: &Dispatcher,
+        _session: &SessionId,
+    ) -> serde_json::Map<String, serde_json::Value> {
+        serde_json::Map::new()
+    }
 
     /// The session's adapter (re)started with this session result, whose
     /// config values replace any kept from an earlier run. Returns the result
@@ -127,9 +134,7 @@ pub trait Mapper<P>: Send + Sync + 'static {
 
     /// The session config values the agent last confirmed, without a client's
     /// change that is still on its way.
-    fn confirmed(&self, _session: &SessionId) -> serde_json::Map<String, serde_json::Value> {
-        serde_json::Map::new()
-    }
+    fn confirmed(&self, session: &SessionId) -> serde_json::Map<String, serde_json::Value>;
 
     /// Set session config values on a just-started agent, one after another,
     /// before anything else reaches it. Returns the ones that did not take.

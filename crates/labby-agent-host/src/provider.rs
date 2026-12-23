@@ -575,8 +575,13 @@ impl AcpProviderRuntime {
                 AgentHostError::Provider("session/new answer has no sessionId".into())
             })?;
             // An id another session already has: its messages would go there.
-            // An exited adapter has no routes, and its sessions are told so.
-            if !process.routes_to(&id, &request.session_id) && process.is_alive() {
+            // An exited adapter has no routes left to tell which it was.
+            if !process.routes_to(&id, &request.session_id) {
+                if !process.is_alive() {
+                    return Err(AgentHostError::ProviderExited(
+                        "the agent exited while it opened the session".into(),
+                    ));
+                }
                 return Err(AgentHostError::Conflict(format!(
                     "adapter session {id} is already open"
                 )));

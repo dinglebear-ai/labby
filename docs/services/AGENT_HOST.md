@@ -41,10 +41,11 @@ it.
 
 A Codex adapter starts in its account's `CODEX_HOME`, because Codex reads
 `.codex/config.toml` in its working folder as project config. A launch path
-that names a file relative to Labby's own folder is made absolute first, so a
+relative to Labby's own folder is made absolute first, so a
 `[agent_host.codex]` such as `node adapter.mjs` still finds its script. Only
-the command, or an argument that is itself a file, is changed: write a path
-inside an option, such as `--import=/opt/labby/hook.mjs`, as an absolute one.
+the command, or an argument that is itself a file or a path such as
+`./adapters/codex`, is changed: write a path inside an option, such as
+`--import=/opt/labby/hook.mjs`, as an absolute one.
 
 ## Accounts
 
@@ -208,7 +209,8 @@ Extras that cannot be read back reach clients under `_meta.acp`
 (`{"method": "restore", "error"}`), and the session starts without them, on the
 agent's own settings, its mode included. The saved copy is left as it is, so a
 Labby restart can read it again; until then, settings changed in that session
-apply but are not saved.
+apply but are not saved. A copy that no restart can read, for example because its
+key is gone, needs a new session.
 
 `resolveSessionConfig` answers before a session starts. Only the account is
 known then: `schema.properties.account` lists the owner's accounts for the
@@ -258,7 +260,9 @@ for a restored session, before its first turn reattached the agent) gets the
 schema by subscribing again; the agent's modes and options also reach it at once
 under `_meta.acpSession`. A config change on a session whose agent was stopped
 starts the agent again to apply it; if the agent cannot start, the reason
-reaches `_meta.acp` and the change goes back to the agent's value.
+reaches `_meta.acp` and the change goes back to the agent's value. When a
+message sent right behind the change does start the agent, the change is made
+first.
 
 A restarted agent is set back to the settings it had last confirmed, and to
 those `createSession` named that it took, before its next message goes out. If

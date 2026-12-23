@@ -672,15 +672,16 @@ async fn watch_exit(
 
 /// `value` as an absolute path when it names something relative to `base`.
 /// A `program` without a path separator is left for `PATH` to find, and an
-/// argument counts only when it names a file: `work` in `--profile work` must
-/// not become a path because Labby's folder holds a folder of that name.
+/// argument without one counts only when it names a file: `work` in `--profile
+/// work` must not become a path because Labby's folder holds a folder of that
+/// name.
 pub(super) fn anchored(value: &str, base: &std::path::Path, program: bool) -> String {
     let path = std::path::Path::new(value);
     let found = base.join(path);
-    let names_it = if program {
-        path.components().count() > 1 && found.exists()
+    let names_it = if path.components().count() > 1 {
+        found.exists()
     } else {
-        found.is_file()
+        !program && found.is_file()
     };
     if path.is_absolute() || !names_it {
         return value.to_owned();
@@ -839,9 +840,11 @@ async fn read_stdout(
                 };
                 if let Some(created) = abandoned {
                     // The caller gave up (timeout or cancel): close the
-                    // session it will never own instead of routing it.
+                    // session it will never own instead of routing it. One a
+                    // session already has stays open for that one.
                     let params = json!({ "sessionId": created });
-                    if process.advertises("/sessionCapabilities/close") {
+                    let routed = lock(&process.routing).routes.contains_key(created);
+                    if !routed && process.advertises("/sessionCapabilities/close") {
                         process.send_unawaited("session/close", &params).await;
                     }
                     continue;

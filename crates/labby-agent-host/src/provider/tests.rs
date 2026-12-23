@@ -681,6 +681,8 @@ fn launch_paths_relative_to_labby_stay_put_when_codex_moves() {
     // So is an argument that only shares its name with a folder there.
     std::fs::create_dir(base.path().join("work")).unwrap();
     assert_eq!(anchored("work", false), "work");
+    // One written as a path is a path.
+    assert_eq!(anchored("./work", false), at("./work"));
     assert_eq!(anchored("", false), "");
     assert_eq!(anchored("/usr/bin/env", true), "/usr/bin/env");
 }

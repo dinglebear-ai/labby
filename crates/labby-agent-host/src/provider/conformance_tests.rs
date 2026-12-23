@@ -682,45 +682,11 @@ impl CustomAgent {
     async fn start_as(script: &str, profile: Value) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let (spec, transcript) = scripted_agent(dir.path(), script, &profile);
-        let provider = ProviderKind::from_name("helper").unwrap();
-        let config = ProviderConfig {
-            custom: BTreeMap::from([("helper".to_owned(), spec)]),
-            shutdown_grace: Duration::from_millis(500),
-            ..ProviderConfig::default()
-        };
-        let (sink, events) = mpsc::channel(64);
-        let runtime = Arc::new(AcpProviderRuntime::new(config, sink.clone()));
-        let host = Host::with_agents(
-            Limits::default(),
-            agent_info(provider, "Helper", "Helper over ACP")
-                .into_iter()
-                .collect(),
-            SqliteSessionStore::memory().unwrap(),
-            Arc::clone(&runtime),
-            Accounts::memory(dir.path().join("codex"), Arc::new(NoSecrets)).unwrap(),
-            AcpMapper::new(sink),
-        );
-        drop(host.run_provider_events(events));
-        let mut agent = Self {
-            conn: host.connect(OwnerId::new("jake")),
-            transcript,
-            runtime,
-            dispatcher: host.dispatcher(),
-            chat: String::new(),
-            next_id: 0,
-            _dir: dir,
-        };
-        let root = agent
-            .call(
-                "initialize",
-                json!({"channel": "ahp-root://", "protocolVersions": ["1.1.0"], "clientId": "c1",
-                    "initialSubscriptions": ["ahp-root://"]}),
-            )
-            .await;
-        assert!(
-            root.to_string().contains("\"provider\":\"helper\""),
-            "the client is offered the agent: {root}"
-        );
+        let custom = BTreeMap::from([("helper".to_owned(), spec)]);
+        let store = SqliteSessionStore::memory().unwrap();
+        let mut agent = connect_over(dir.path(), store, custom, "helper").await;
+        agent.transcript = transcript;
+        agent._dir = dir;
         let created = agent
             .call(
                 "createSession",
@@ -1039,8 +1005,8 @@ async fn an_answer_whose_asker_is_gone_does_not_stop_the_reader() {
     agent.runtime.shutdown().await;
 }
 
-/// A client of a new host over `store`, as after a Labby restart, with session
-/// folders under `dir`.
+/// A client of a new host over `store`, with session folders under `dir`. A
+/// `store` used before is a Labby restart.
 async fn connect_over(
     dir: &std::path::Path,
     store: SqliteSessionStore,
@@ -1075,12 +1041,18 @@ async fn connect_over(
         next_id: 0,
         _dir: tempfile::tempdir().unwrap(),
     };
-    agent
+    let root = agent
         .call(
             "initialize",
-            json!({"channel": "ahp-root://", "protocolVersions": ["1.1.0"], "clientId": "c1"}),
+            json!({"channel": "ahp-root://", "protocolVersions": ["1.1.0"], "clientId": "c1",
+                "initialSubscriptions": ["ahp-root://"]}),
         )
         .await;
+    assert!(
+        root.to_string()
+            .contains(&format!("\"provider\":\"{offered}\"")),
+        "the client is offered the agent: {root}"
+    );
     agent
 }
 
@@ -1384,4 +1356,50 @@ for line in sys.stdin:
     assert!(names.contains("MOCK_ACP_PROFILE"), "{names}");
     assert!(std::env::var_os("CARGO_MANIFEST_DIR").is_some());
     assert!(!names.contains("CARGO_MANIFEST_DIR"), "{names}");
+}
+
+/// A start that was given up on is answered with the id of an open session:
+/// that session is not the one to close.
+#[tokio::test]
+async fn an_abandoned_start_does_not_close_the_session_that_has_its_id() {
+    const SAME_ID: &str = r#"
+import json, os, sys, time
+seen = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "seen"), "a")
+n = 0
+for line in sys.stdin:
+    m = json.loads(line); method = m.get("method")
+    print(method, file=seen, flush=True)
+    if "id" not in m: continue
+    result = {}
+    if method == "initialize": result = {"protocolVersion": 1, "agentCapabilities": {"sessionCapabilities": {"close": {}}}}
+    elif method == "session/new":
+        n += 1
+        if n == 2: time.sleep(0.5)
+        result = {"sessionId": "main"}
+    print(json.dumps({"jsonrpc": "2.0", "id": m["id"], "result": result}), flush=True)
+"#;
+    let dir = tempfile::tempdir().unwrap();
+    let (runtime, _events) = custom_runtime(dir.path(), SAME_ID);
+    let helper = ProviderKind::from_name("helper").unwrap();
+    let alice = SessionId::new("alice-1");
+    runtime
+        .start(start_for("alice-1", "alice", helper))
+        .await
+        .unwrap();
+    let second = tokio::time::timeout(
+        Duration::from_millis(200),
+        runtime.start(start_for("bob-1", "bob", helper)),
+    )
+    .await;
+    assert!(second.is_err(), "{second:?}");
+    // Two answers after the abandoned one, so a close is written before them.
+    for _ in 0..2 {
+        runtime
+            .request(&alice, "session/prompt", json!({"prompt": []}))
+            .await
+            .unwrap();
+    }
+    let seen = std::fs::read_to_string(dir.path().join("seen")).unwrap();
+    runtime.shutdown().await;
+    assert!(!seen.contains("session/close"), "{seen}");
 }
