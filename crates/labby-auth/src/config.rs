@@ -11,7 +11,7 @@ use crate::oauth_provider::InboundProvider;
 
 pub use crate::config_providers::{
     AUTHELIA_CALLBACK_PATH, AutheliaConfig, GOOGLE_CALLBACK_PATH, InboundProviderKind,
-    LINEAR_CALLBACK_PATH, LinearConfig, TrustedIssuerOrigin,
+    LINEAR_CALLBACK_PATH, LinearConfig, OIDC_CALLBACK_PATH, OidcConfig, TrustedIssuerOrigin,
 };
 
 const DEFAULT_CALLBACK_PATH: &str = GOOGLE_CALLBACK_PATH;
@@ -196,6 +196,9 @@ pub struct AuthConfig {
     pub google: GoogleConfig,
     pub authelia: Option<AutheliaConfig>,
     pub linear: Option<LinearConfig>,
+    /// Generic OpenID Connect sign-in. Used only when `inbound_provider` names
+    /// it: configuration alone never turns it on.
+    pub oidc: Option<OidcConfig>,
     pub access_token_ttl: Duration,
     pub refresh_token_ttl: Duration,
     pub auth_code_ttl: Duration,
@@ -279,6 +282,7 @@ impl Default for AuthConfig {
             google: GoogleConfig::default(),
             authelia: None,
             linear: None,
+            oidc: None,
             access_token_ttl: Duration::from_secs(DEFAULT_ACCESS_TOKEN_TTL_SECS),
             refresh_token_ttl: Duration::from_secs(DEFAULT_REFRESH_TOKEN_TTL_SECS),
             auth_code_ttl: Duration::from_secs(DEFAULT_AUTH_CODE_TTL_SECS),
@@ -329,19 +333,7 @@ impl AuthConfig {
         if verified != Some(true) {
             return None;
         }
-        let email = email?;
-        if email.len() > 320
-            || !email.is_ascii()
-            || email
-                .bytes()
-                .any(|byte| byte.is_ascii_whitespace() || byte.is_ascii_control())
-        {
-            return None;
-        }
-        let (local, domain) = email.split_once('@')?;
-        if local.is_empty() || domain.contains('@') || !valid_viewer_domain(domain) {
-            return None;
-        }
+        let domain = plain_email_domain(email?)?;
         self.viewer_email_domains
             .iter()
             .find(|allowed| valid_viewer_domain(allowed) && allowed.eq_ignore_ascii_case(domain))
@@ -357,9 +349,16 @@ impl AuthConfig {
         }
     }
 
+    /// Whether `email` may hold `scope` when signed in through `kind`.
     #[cfg(feature = "http-axum")]
-    pub(crate) fn linear_scope_allowed(&self, email: &str, scope: &str) -> bool {
-        self.is_admin_email(email)
+    pub(crate) fn scope_allowed(
+        &self,
+        kind: InboundProviderKind,
+        email: &str,
+        scope: &str,
+    ) -> bool {
+        !kind.reserves_admin_scope()
+            || self.is_admin_email(email)
             || !scope
                 .split_whitespace()
                 .any(|scope| scope.ends_with(":admin"))
@@ -367,31 +366,18 @@ impl AuthConfig {
 
     pub fn inbound_provider_fingerprint(&self) -> Result<String, AuthError> {
         let selected = self.selected_inbound_provider()?;
-        let (kind, issuer, client_id, callback) = match selected {
-            InboundProvider::Google(config) => (
-                "google",
-                crate::google::GOOGLE_ISSUER.to_string(),
-                config.client_id,
-                GOOGLE_CALLBACK_PATH,
-            ),
-            InboundProvider::Linear(config) => (
-                "linear",
-                crate::linear::LINEAR_ISSUER.to_string(),
-                match &config.mcp {
-                    Some(mcp) => {
-                        format!("mcp:{}:{}:{}", mcp.upstream, mcp.url, config.workspace_id)
-                    }
-                    None => format!("{}:{}", config.client_id, config.workspace_id),
-                },
-                LINEAR_CALLBACK_PATH,
-            ),
-            InboundProvider::Authelia(config) => (
-                "authelia",
-                config.issuer_url.as_str().trim_end_matches('/').to_string(),
-                config.client_id,
-                AUTHELIA_CALLBACK_PATH,
-            ),
+        let kind = selected.kind();
+        let issuer = self.inbound_issuer()?;
+        let client_id = match selected {
+            InboundProvider::Google(config) => config.client_id,
+            InboundProvider::Authelia(config) => config.client_id,
+            InboundProvider::Oidc(config) => config.client_id,
+            InboundProvider::Linear(config) => match &config.mcp {
+                Some(mcp) => format!("mcp:{}:{}:{}", mcp.upstream, mcp.url, config.workspace_id),
+                None => format!("{}:{}", config.client_id, config.workspace_id),
+            },
         };
+        let (kind, callback) = (kind.as_str(), kind.callback_path());
         Ok(crate::util::fingerprint(&format!(
             "{kind}\0{issuer}\0{client_id}\0{callback}"
         )))
@@ -414,9 +400,8 @@ impl AuthConfig {
             )));
         }
         let provider_callback = match self.inbound_provider {
-            Some(InboundProviderKind::Authelia) => AUTHELIA_CALLBACK_PATH,
-            Some(InboundProviderKind::Linear) => LINEAR_CALLBACK_PATH,
-            _ => self.google.callback_path.as_str(),
+            Some(InboundProviderKind::Google) | None => self.google.callback_path.as_str(),
+            Some(provider) => provider.callback_path(),
         };
         for (route_name, route) in [
             ("login_path", self.login_path.as_str()),
@@ -625,7 +610,16 @@ impl AuthConfig {
             !self.google.client_id.is_empty() || !self.google.client_secret.is_empty();
         let authelia_configured = self.authelia.is_some();
         let linear_configured = self.linear.is_some();
-        if u8::from(google_configured) + u8::from(authelia_configured) + u8::from(linear_configured)
+        let oidc_configured = self.oidc.is_some();
+        if [
+            google_configured,
+            authelia_configured,
+            linear_configured,
+            oidc_configured,
+        ]
+        .into_iter()
+        .filter(|configured| *configured)
+        .count()
             > 1
         {
             return Err(AuthError::Config(format!(
@@ -683,10 +677,31 @@ impl AuthConfig {
             Some(InboundProviderKind::Authelia) => Err(AuthError::Config(format!(
                 "{prefix}_AUTH_PROVIDER selects authelia but Authelia credentials are not configured"
             ))),
+            Some(InboundProviderKind::Oidc) => {
+                self.validate_oidc()?;
+                Ok(InboundProviderKind::Oidc)
+            }
+            None if oidc_configured => Err(AuthError::Config(format!(
+                "{prefix}_OIDC_* settings are present but not selected; set {prefix}_AUTH_PROVIDER=oidc to sign in with them"
+            ))),
             None => Err(AuthError::Config(format!(
                 "{prefix}_AUTH_MODE=oauth requires one configured inbound provider"
             ))),
         }
+    }
+
+    /// The issuer that identities from the selected provider carry.
+    pub fn inbound_issuer(&self) -> Result<String, AuthError> {
+        Ok(match self.selected_inbound_provider()? {
+            InboundProvider::Google(_) => crate::google::GOOGLE_ISSUER.to_owned(),
+            InboundProvider::Linear(_) => crate::linear::LINEAR_ISSUER.to_owned(),
+            InboundProvider::Authelia(login) => {
+                login.issuer_url.as_str().trim_end_matches('/').to_owned()
+            }
+            InboundProvider::Oidc(login) => {
+                login.issuer_url.as_str().trim_end_matches('/').to_owned()
+            }
+        })
     }
 
     /// Return the concrete validated provider configuration selected for this
@@ -695,6 +710,11 @@ impl AuthConfig {
     pub fn selected_inbound_provider(&self) -> Result<InboundProvider, AuthError> {
         match self.resolved_inbound_provider()? {
             InboundProviderKind::Google => Ok(InboundProvider::Google(self.google.clone())),
+            InboundProviderKind::Oidc => self
+                .oidc
+                .clone()
+                .map(InboundProvider::Oidc)
+                .ok_or_else(|| AuthError::Config("OIDC configuration is incomplete".into())),
             InboundProviderKind::Linear => self
                 .linear
                 .clone()
@@ -721,22 +741,7 @@ impl AuthConfig {
                 "{prefix}_AUTHELIA_CLIENT_ID and {prefix}_AUTHELIA_CLIENT_SECRET must both be set"
             )));
         }
-        if config.issuer_url.scheme() != "https" {
-            return Err(AuthError::Config(format!(
-                "{prefix}_AUTHELIA_ISSUER_URL must use https"
-            )));
-        }
-        if config.issuer_url.cannot_be_a_base()
-            || config.issuer_url.host().is_none()
-            || !config.issuer_url.username().is_empty()
-            || config.issuer_url.password().is_some()
-            || config.issuer_url.query().is_some()
-            || config.issuer_url.fragment().is_some()
-        {
-            return Err(AuthError::Config(format!(
-                "{prefix}_AUTHELIA_ISSUER_URL must be an HTTPS issuer URL without credentials, query, or fragment"
-            )));
-        }
+        validate_issuer_url(&config.issuer_url, &format!("{prefix}_AUTHELIA_ISSUER_URL"))?;
         if let Some(trust) = &config.trusted_private_origin
             && config.issuer_url.origin() != trust.as_url().origin()
         {
@@ -746,6 +751,53 @@ impl AuthConfig {
         }
         Ok(())
     }
+
+    fn validate_oidc(&self) -> Result<(), AuthError> {
+        let prefix = &self.env_prefix;
+        let config = self.oidc.as_ref().ok_or_else(|| {
+            AuthError::Config(format!(
+                "{prefix}_AUTH_PROVIDER selects oidc but {prefix}_OIDC_ISSUER_URL and {prefix}_OIDC_CLIENT_ID are not configured"
+            ))
+        })?;
+        if config.client_id.is_empty() {
+            return Err(AuthError::Config(format!(
+                "{prefix}_OIDC_CLIENT_ID must be set"
+            )));
+        }
+        validate_issuer_url(&config.issuer_url, &format!("{prefix}_OIDC_ISSUER_URL"))?;
+        // This list decides which of the login's users belong to the company, so
+        // an entry that is not one exact domain must stop the gateway.
+        if !self
+            .allowed_email_domains
+            .iter()
+            .all(|domain| valid_viewer_domain(domain))
+        {
+            return Err(AuthError::Config(format!(
+                "{prefix}_AUTH_ALLOWED_EMAIL_DOMAINS entries must each be one exact domain, such as example.com"
+            )));
+        }
+        Ok(())
+    }
+}
+
+/// An issuer must be HTTPS and carry nothing a log could leak. The message
+/// names the setting, never its value.
+fn validate_issuer_url(issuer: &Url, setting: &str) -> Result<(), AuthError> {
+    if issuer.scheme() != "https" {
+        return Err(AuthError::Config(format!("{setting} must use https")));
+    }
+    if issuer.cannot_be_a_base()
+        || issuer.host().is_none()
+        || !issuer.username().is_empty()
+        || issuer.password().is_some()
+        || issuer.query().is_some()
+        || issuer.fragment().is_some()
+    {
+        return Err(AuthError::Config(format!(
+            "{setting} must be an HTTPS issuer URL without credentials, query, or fragment"
+        )));
+    }
+    Ok(())
 }
 
 /// Serialize `value` as an origin when it is an https URL naming only a scheme,
@@ -795,6 +847,22 @@ pub fn personal_oauth_return_allowed(origins: &[String], candidate: &str) -> boo
     }
     let origin = url.origin().ascii_serialization();
     origins.iter().any(|allowed| allowed == &origin)
+}
+
+/// The domain of an address with exactly one `@`, a name before it and one plain
+/// domain after it. Anything a parser could read two ways has none.
+#[cfg(feature = "http-axum")]
+pub(crate) fn plain_email_domain(email: &str) -> Option<&str> {
+    if email.len() > 320
+        || !email.is_ascii()
+        || email
+            .bytes()
+            .any(|byte| byte.is_ascii_whitespace() || byte.is_ascii_control())
+    {
+        return None;
+    }
+    let (local, domain) = email.split_once('@')?;
+    (!local.is_empty() && !domain.contains('@') && valid_viewer_domain(domain)).then_some(domain)
 }
 
 fn valid_viewer_domain(domain: &str) -> bool {
@@ -983,13 +1051,12 @@ impl AuthConfigBuilder {
             .map(|raw| parse_admin_emails(&raw))
             .unwrap_or_default();
         let inbound_provider = read_string(&vars, &key_provider)
-            .map(|provider| match provider.to_ascii_lowercase().as_str() {
-                "google" => Ok(InboundProviderKind::Google),
-                "authelia" => Ok(InboundProviderKind::Authelia),
-                "linear" => Ok(InboundProviderKind::Linear),
-                _ => Err(AuthError::Config(format!(
-                    "{key_provider} must be google, authelia, or linear"
-                ))),
+            .map(|provider| {
+                InboundProviderKind::parse(&provider).ok_or_else(|| {
+                    AuthError::Config(format!(
+                        "{key_provider} must be google, authelia, linear, or oidc"
+                    ))
+                })
             })
             .transpose()?;
         let key_l_id = env_key(&prefix, "LINEAR_CLIENT_ID");
@@ -1025,6 +1092,19 @@ impl AuthConfigBuilder {
                                 "{key_l_workspace} must be a Linear workspace UUID"
                             ))
                         })?,
+                })
+            })
+            .transpose()?;
+        let key_o_issuer = env_key(&prefix, "OIDC_ISSUER_URL");
+        let oidc_issuer = read_url(&vars, &key_o_issuer)?;
+        let oidc_client_id = read_string(&vars, &env_key(&prefix, "OIDC_CLIENT_ID"));
+        let oidc = (oidc_issuer.is_some() || oidc_client_id.is_some())
+            .then(|| -> Result<OidcConfig, AuthError> {
+                Ok(OidcConfig {
+                    issuer_url: oidc_issuer.ok_or_else(|| {
+                        AuthError::Config(format!("{key_o_issuer} is required for OIDC sign-in"))
+                    })?,
+                    client_id: oidc_client_id.unwrap_or_default(),
                 })
             })
             .transpose()?;
@@ -1103,6 +1183,7 @@ impl AuthConfigBuilder {
             },
             authelia,
             linear,
+            oidc,
             access_token_ttl: Duration::from_secs(
                 read_u64(&vars, &key_at_ttl)?.unwrap_or(DEFAULT_ACCESS_TOKEN_TTL_SECS),
             ),

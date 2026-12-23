@@ -1,6 +1,6 @@
 #[cfg(feature = "http-axum")]
 use crate::authelia::AutheliaProvider;
-use crate::config::{AutheliaConfig, GoogleConfig, InboundProviderKind};
+use crate::config::{AutheliaConfig, GoogleConfig, InboundProviderKind, OidcConfig};
 #[cfg(feature = "http-axum")]
 use crate::error::AuthError;
 #[cfg(feature = "http-axum")]
@@ -73,6 +73,7 @@ pub enum InboundProvider {
     Google(GoogleConfig),
     Authelia(AutheliaConfig),
     Linear(crate::config::LinearConfig),
+    Oidc(OidcConfig),
 }
 
 /// Closed runtime dispatch for inbound human identity providers.
@@ -88,6 +89,8 @@ pub enum InboundProviderRuntime {
     Authelia(Box<AutheliaProvider>),
     #[cfg(feature = "http-axum")]
     Linear(Box<crate::linear::LinearProvider>),
+    #[cfg(feature = "http-axum")]
+    Oidc(Box<crate::oidc_login::OidcProvider>),
 }
 
 impl InboundProviderRuntime {
@@ -99,6 +102,8 @@ impl InboundProviderRuntime {
             Self::Authelia(_) => InboundProviderKind::Authelia,
             #[cfg(feature = "http-axum")]
             Self::Linear(_) => InboundProviderKind::Linear,
+            #[cfg(feature = "http-axum")]
+            Self::Oidc(_) => InboundProviderKind::Oidc,
         }
     }
 
@@ -109,7 +114,7 @@ impl InboundProviderRuntime {
         match self {
             Self::Google(provider) => provider,
             #[cfg(feature = "http-axum")]
-            Self::Authelia(_) | Self::Linear(_) => {
+            Self::Authelia(_) | Self::Linear(_) | Self::Oidc(_) => {
                 panic!("Google provider requested while another provider is active")
             }
         }
@@ -120,7 +125,7 @@ impl InboundProviderRuntime {
         match self {
             Self::Google(provider) => Some(provider),
             #[cfg(feature = "http-axum")]
-            Self::Authelia(_) | Self::Linear(_) => None,
+            Self::Authelia(_) | Self::Linear(_) | Self::Oidc(_) => None,
         }
     }
 
@@ -132,6 +137,8 @@ impl InboundProviderRuntime {
             Self::Authelia(provider) => &provider.client_id,
             #[cfg(feature = "http-axum")]
             Self::Linear(provider) => &provider.client_id,
+            #[cfg(feature = "http-axum")]
+            Self::Oidc(provider) => provider.client_id(),
         }
     }
 
@@ -143,6 +150,8 @@ impl InboundProviderRuntime {
             Self::Authelia(provider) => provider.issuer(),
             #[cfg(feature = "http-axum")]
             Self::Linear(_) => crate::linear::LINEAR_ISSUER,
+            #[cfg(feature = "http-axum")]
+            Self::Oidc(provider) => provider.issuer(),
         }
     }
 
@@ -166,6 +175,7 @@ impl InboundProviderRuntime {
             Self::Google(provider) => provider.authorize_url(request),
             Self::Authelia(provider) => provider.authorize_url(request),
             Self::Linear(provider) => provider.authorize_url(request).await,
+            Self::Oidc(provider) => provider.authorize_url(request).await,
         }
     }
 
@@ -200,6 +210,11 @@ impl InboundProviderRuntime {
                     .exchange_code(code, verifier, &crate::util::oauth_provider_nonce(state))
                     .await
             }
+            Self::Oidc(provider) => {
+                provider
+                    .exchange_code(code, verifier, &crate::util::oauth_provider_nonce(state))
+                    .await
+            }
         }
     }
 }
@@ -211,6 +226,7 @@ impl InboundProvider {
             Self::Google(_) => InboundProviderKind::Google,
             Self::Authelia(_) => InboundProviderKind::Authelia,
             Self::Linear(_) => InboundProviderKind::Linear,
+            Self::Oidc(_) => InboundProviderKind::Oidc,
         }
     }
 }

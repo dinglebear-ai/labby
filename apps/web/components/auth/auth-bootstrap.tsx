@@ -59,6 +59,8 @@ export function AuthBootstrap({ children }: AuthBootstrapProps) {
       <OwnerSetupScreen
         authorityState={session.authorityState}
         bootstrapAvailable={ownerBootstrapOffered(session)}
+        configuredAdmin={session.isConfiguredAdmin}
+        loginAvailable={session.loginAvailable}
         email={session.user.email}
         remediation={session.remediation}
       />

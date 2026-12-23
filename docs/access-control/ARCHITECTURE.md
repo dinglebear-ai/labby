@@ -1,7 +1,7 @@
 ---
 title: "Access Control Architecture"
 created: "2026-08-22"
-updated: "2026-08-22"
+updated: "2026-12-23"
 status: "design"
 ---
 
@@ -45,7 +45,7 @@ open transaction, because that inverts the order and can deadlock.
   `find_authorized_bound_browser_session`): a live, current-provider-generation
   session is authorized when its email equals `LABBY_AUTH_ADMIN_EMAIL`, is in
   `allowed_users`, or has a domain suffix in the caller-supplied domain list.
-  The middleware supplies that list only for Authelia (see
+  The middleware supplies that list only for Authelia and `oidc` (see
   [OAUTH.md](../runtime/OAUTH.md#domain-allowlist-behavior-by-provider-and-surface)).
 - **Browser scope ceiling** (`crates/labby-auth/src/middleware.rs`): configured
   admin email gets the static-token scopes; other authorized sessions get them

@@ -336,6 +336,14 @@
 # needs an oauth block with dynamic registration; no client ID is needed.
 # linear_mcp_upstream = "linear-qa"
 
+# Any other OpenID Connect login, as a public client (PKCE, no secret):
+# provider = "oidc"
+# oidc_issuer_url = "https://login.example.com"
+# oidc_client_id = "labby"
+# Such a login may let anybody sign up. Only administrators, allowed users and
+# the domains in allowed_email_domains get in.
+# Register the exact https://<labby-host>/login if it keeps a list.
+
 # Optional Google callback path override.
 # Override with LABBY_GOOGLE_CALLBACK_PATH.
 # google_callback_path = "/auth/google/callback"

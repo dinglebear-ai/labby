@@ -84,8 +84,9 @@ pub(crate) fn inspect_health(path: &Path) -> AccessHealth {
     }
 
     // With no sidecars immutable mode prevents their creation. A live WAL store instead uses a
-    // normal read-only snapshot so SQLite honors WAL and locking. DB/WAL are exact snapshots;
-    // SQLite may update the existing SHM lock region, so only its identity/security are stable.
+    // normal read-only snapshot so SQLite honors WAL and locking. The DB is an exact snapshot, and
+    // so is the WAL apart from its ctime (see `same_write_ahead_log`). SQLite may update the
+    // existing SHM lock region, so only its identity/security are stable.
     let snapshot = file_snapshot(&metadata);
     let flags = OpenFlags::SQLITE_OPEN_READ_ONLY
         | OpenFlags::SQLITE_OPEN_NO_MUTEX
@@ -209,10 +210,10 @@ fn same_sidecars(path: &Path, expected: &[SidecarSnapshot]) -> bool {
     actual.len() == expected.len()
         && actual.iter().zip(expected).all(|(actual, expected)| {
             actual.suffix == expected.suffix
-                && if actual.suffix == "-shm" {
-                    actual.snapshot.same_coordination_file(expected.snapshot)
-                } else {
-                    actual.snapshot == expected.snapshot
+                && match actual.suffix {
+                    "-shm" => actual.snapshot.same_coordination_file(expected.snapshot),
+                    "-wal" => actual.snapshot.same_write_ahead_log(expected.snapshot),
+                    _ => actual.snapshot == expected.snapshot,
                 }
         })
 }
@@ -355,6 +356,18 @@ impl FileSnapshot {
             && self.links == other.links
             && self.mode == other.mode
     }
+
+    /// Every field except ctime. SQLite running as root calls `fchown` on the
+    /// WAL each time it opens it, even for a read and even when the owner is
+    /// already right. That moves ctime alone, so comparing it would report a
+    /// healthy store as locked whenever root inspects it.
+    fn same_write_ahead_log(self, other: Self) -> bool {
+        Self {
+            changed_seconds: other.changed_seconds,
+            changed_nanoseconds: other.changed_nanoseconds,
+            ..self
+        } == other
+    }
 }
 
 #[cfg(unix)]
@@ -376,6 +389,10 @@ struct FileSnapshot {
 impl FileSnapshot {
     fn same_coordination_file(self, other: Self) -> bool {
         self.len == other.len && self.read_only == other.read_only
+    }
+
+    fn same_write_ahead_log(self, other: Self) -> bool {
+        self == other
     }
 }
 
@@ -1023,8 +1040,12 @@ mod tests {
             let actual_snapshot = file_snapshot(&std::fs::metadata(file).unwrap());
             if file == &shm {
                 assert!(actual_snapshot.same_coordination_file(expected_snapshot));
+                continue;
+            }
+            assert_eq!(std::fs::read(file).unwrap(), expected_bytes);
+            if file == &wal {
+                assert!(actual_snapshot.same_write_ahead_log(expected_snapshot));
             } else {
-                assert_eq!(std::fs::read(file).unwrap(), expected_bytes);
                 assert_eq!(actual_snapshot, expected_snapshot);
             }
         }
@@ -1036,6 +1057,44 @@ mod tests {
         assert_eq!(entries_after, entries_before);
         assert!(!sidecar_path(&path, "-journal").exists());
         drop(store);
+    }
+
+    /// SQLite as root re-applies the WAL's owner on every open. Do the same
+    /// here directly, so the case is covered when the tests are not root.
+    #[test]
+    #[cfg(unix)]
+    fn reapplied_wal_owner_is_not_a_concurrent_change() {
+        use std::io::Write as _;
+        use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
+
+        let directory = super::super::test_support::secure_tempdir();
+        let path = secure_path(&directory);
+        let wal = sidecar_path(&path, "-wal");
+        std::fs::write(&wal, b"wal").unwrap();
+        std::fs::set_permissions(&wal, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let captured = capture_sidecars(&path).unwrap();
+        let before = std::fs::metadata(&wal).unwrap();
+
+        // Kernel timestamps are coarse; wait until the change is observable.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            std::os::unix::fs::chown(&wal, Some(before.uid()), Some(before.gid())).unwrap();
+            let after = std::fs::metadata(&wal).unwrap();
+            if (after.ctime(), after.ctime_nsec()) != (before.ctime(), before.ctime_nsec()) {
+                break;
+            }
+            assert!(std::time::Instant::now() < deadline, "ctime never moved");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(same_sidecars(&path, &captured));
+
+        std::fs::OpenOptions::new()
+            .append(true)
+            .open(&wal)
+            .unwrap()
+            .write_all(b"frame")
+            .unwrap();
+        assert!(!same_sidecars(&path, &captured));
     }
 
     #[test]

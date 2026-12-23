@@ -32,6 +32,20 @@ pub(crate) enum TokenAuthMethod {
     /// `client_id`/`client_secret` via HTTP Basic `Authorization` header
     /// (RFC 6749 §2.3.1's default/recommended method; Authelia's default).
     ClientSecretBasic,
+    /// A public client: `client_id` in the POST body and no secret (RFC 6749
+    /// §3.2.1). PKCE proves who started the sign-in.
+    PublicClient,
+}
+
+impl TokenAuthMethod {
+    /// What discovery calls it.
+    pub(crate) const fn discovery_name(self) -> &'static str {
+        match self {
+            Self::ClientSecretPost => "client_secret_post",
+            Self::ClientSecretBasic => "client_secret_basic",
+            Self::PublicClient => "none",
+        }
+    }
 }
 
 const DEFAULT_JWKS_TTL: Duration = Duration::from_hours(1);
@@ -87,6 +101,29 @@ struct Jwks {
     keys: Vec<Jwk>,
 }
 
+/// Keys of any kind, only some of which can sign what Labby reads.
+#[derive(Deserialize)]
+struct MixedJwks {
+    keys: Vec<serde_json::Value>,
+}
+
+impl MixedJwks {
+    fn usable(self, provider_id: &str) -> Jwks {
+        let mut usable = Jwks { keys: Vec::new() };
+        for key in self.keys {
+            let Ok(key) = serde_json::from_value::<Jwk>(key) else {
+                continue;
+            };
+            let known = usable.keys.iter().any(|other| other.kid == key.kid);
+            let alone = Jwks { keys: vec![key] };
+            if !known && validate_jwks(provider_id, &alone).is_ok() {
+                usable.keys.extend(alone.keys);
+            }
+        }
+        usable
+    }
+}
+
 #[derive(Clone, Debug, Deserialize)]
 struct Jwk {
     kid: String,
@@ -129,6 +166,7 @@ pub(crate) struct OidcVerifier {
     request_permits: Arc<Semaphore>,
     /// Token-endpoint client authentication method. See [`TokenAuthMethod`].
     token_auth_method: TokenAuthMethod,
+    skip_unusable_keys: bool,
 }
 
 impl OidcVerifier {
@@ -152,6 +190,7 @@ impl OidcVerifier {
             last_forced_refresh: Arc::new(Mutex::new(None)),
             request_permits: Arc::new(Semaphore::new(16)),
             token_auth_method: TokenAuthMethod::ClientSecretPost,
+            skip_unusable_keys: false,
         }
     }
 
@@ -161,6 +200,14 @@ impl OidcVerifier {
     #[must_use]
     pub(crate) fn with_token_auth_method(mut self, method: TokenAuthMethod) -> Self {
         self.token_auth_method = method;
+        self
+    }
+
+    /// Skip published keys that this verifier could never use, instead of
+    /// refusing the whole document. For logins that are not the operator's own.
+    #[must_use]
+    pub(crate) fn with_unusable_keys_skipped(mut self, skip: bool) -> Self {
+        self.skip_unusable_keys = skip;
         self
     }
 
@@ -184,6 +231,7 @@ impl OidcVerifier {
                 form.push(("client_id", client_id));
                 form.push(("client_secret", client_secret));
             }
+            TokenAuthMethod::PublicClient => form.push(("client_id", client_id)),
             TokenAuthMethod::ClientSecretBasic => {
                 request = request.basic_auth(client_id, Some(client_secret));
             }
@@ -230,7 +278,18 @@ impl OidcVerifier {
                     format!("decode {} token response", self.provider_id),
                 ),
             )
-            .await?
+            .await
+            .map_err(|error| match error {
+                // The login refused the gateway's request, which says nothing
+                // about the person. For a public client that has to be told
+                // apart, because there a person who is refused is told so.
+                AuthError::AuthFailed(message)
+                    if self.token_auth_method == TokenAuthMethod::PublicClient =>
+                {
+                    AuthError::Server(message)
+                }
+                error => error,
+            })?
         };
         self.finish_exchange(payload, client_id, expected_nonce, "code_exchange")
             .await
@@ -368,7 +427,7 @@ impl OidcVerifier {
         {
             let mut last = self.last_forced_refresh.lock().await;
             if last.is_some_and(|instant| instant.elapsed() < Duration::from_secs(5)) {
-                return Err(AuthError::AuthFailed(format!(
+                return Err(AuthError::Storage(format!(
                     "{} id_token key id was not found in JWKS",
                     self.provider_id
                 )));
@@ -450,8 +509,13 @@ impl OidcVerifier {
             AuthError::Storage(format!("{} jwks endpoint error: {error}", self.provider_id))
         })?;
         trace.finish(status);
-        let jwks =
-            crate::provider_http::bounded_json::<Jwks>(response, "OIDC JWKS document").await?;
+        let what = "OIDC JWKS document";
+        let jwks = if self.skip_unusable_keys {
+            let document = crate::provider_http::bounded_json::<MixedJwks>(response, what).await?;
+            document.usable(self.provider_id)
+        } else {
+            crate::provider_http::bounded_json::<Jwks>(response, what).await?
+        };
         validate_jwks(self.provider_id, &jwks)?;
 
         *self.jwks_cache.write().await = Some(CachedJwks {

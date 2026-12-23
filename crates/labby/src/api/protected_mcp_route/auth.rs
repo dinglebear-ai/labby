@@ -456,7 +456,7 @@ mod tests {
         let tokens = AgentMcpTokens::install(std::sync::Arc::clone(&auth));
         let owner = OwnerId::new("owner");
         let session = SessionId::new("s1");
-        tokens.connected(&owner, true, &["lab:read".into()]);
+        tokens.connected(&owner, "owner", true, &["lab:read".into()]);
         let endpoint = tokens.issue(&owner, &session).unwrap();
         let authenticate = || async {
             let mut request = Request::builder()

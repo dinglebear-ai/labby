@@ -108,6 +108,12 @@ pub(crate) enum AccessRuntimeError {
     LifecycleUnavailable,
 }
 
+/// Callers hear only that the store is unavailable, so why is said here.
+fn sign_in_lookup_failed(error: AccessStoreError) -> AccessRuntimeError {
+    tracing::warn!(%error, "the access store could not answer for a sign-in");
+    AccessRuntimeError::LifecycleUnavailable
+}
+
 /// Why a first-sign-in allowlist admission did not provision.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
 pub(crate) enum AllowlistProvisionError {
@@ -282,7 +288,8 @@ impl AccessRuntime {
     }
 
     /// Revoke the durable grants allowlist admission created for every
-    /// identity the removed email maps to.
+    /// identity the removed email maps to, and for the account that an identity
+    /// move keeps for `person`, the issuer and address of who is removed.
     ///
     /// The returned value holds the bootstrap writer: the caller keeps it
     /// alive through its own allowlist deletion so a concurrent first-sign-in
@@ -293,6 +300,7 @@ impl AccessRuntime {
     pub(crate) async fn revoke_allowlisted(
         &self,
         identities: Vec<labby_auth::VerifiedIdentity>,
+        person: (String, String),
         revoked_by_fingerprint: String,
     ) -> Result<AllowlistRevocation, AccessRuntimeError> {
         let store = match self.security_store().await {
@@ -315,7 +323,7 @@ impl AccessRuntime {
                 AllowlistProvisionError::Runtime(error) => error,
                 _ => AccessRuntimeError::LifecycleUnavailable,
             })?;
-        let mut outcomes = Vec::with_capacity(identities.len());
+        let mut outcomes = Vec::with_capacity(identities.len() + 1);
         for identity in identities {
             outcomes.push(
                 store
@@ -324,6 +332,13 @@ impl AccessRuntime {
                     .map_err(|_| AccessRuntimeError::LifecycleUnavailable)?,
             );
         }
+        let (issuer, email) = person;
+        outcomes.push(
+            store
+                .revoke_moving(issuer, email, revoked_by_fingerprint)
+                .await
+                .map_err(|_| AccessRuntimeError::LifecycleUnavailable)?,
+        );
         Ok(AllowlistRevocation {
             outcomes,
             _admission_fence: Some(writer),
@@ -347,6 +362,88 @@ impl AccessRuntime {
             )),
             Err(_) => Err(AllowlistProvisionError::WriterBusy),
         }
+    }
+
+    /// The store, or none while there are no accounts yet.
+    async fn store_if_set_up(&self) -> Result<Option<AccessStore>, AccessRuntimeError> {
+        match self.store().await {
+            Ok(store) => Ok(Some(store)),
+            Err(AccessRuntimeError::SetupRequired(_)) => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// Give someone who proved `email` at the current login the account the
+    /// operator approved for them.
+    pub(crate) async fn use_identity_move(
+        &self,
+        identity: labby_auth::VerifiedIdentity,
+        email: String,
+    ) -> Result<super::identity_move::MoveOutcome, AccessRuntimeError> {
+        use super::identity_move::{MoveOutcome, MoveRefusal};
+        let Some(store) = self.store_if_set_up().await? else {
+            return Ok(MoveOutcome::NotExpected);
+        };
+        let waits = store
+            .identity_move_waits(identity.clone(), email.clone())
+            .await
+            .map_err(sign_in_lookup_failed)?;
+        match waits {
+            None => return Ok(MoveOutcome::NotExpected),
+            // Only says what happened to the account that was approved.
+            Some(false) => {
+                return store
+                    .use_identity_move(identity, email)
+                    .await
+                    .map_err(sign_in_lookup_failed);
+            }
+            Some(true) => {}
+        }
+        // Letting them in without it would give them another account.
+        let busy = MoveOutcome::Refused(MoveRefusal::Busy);
+        let _writer = match self.acquire_writer(ALLOWLIST_ADMISSION_DEADLINE).await {
+            Ok(writer) => writer,
+            Err(error) => {
+                tracing::warn!(%error, "an approved identity move has to wait for another change");
+                return Ok(busy);
+            }
+        };
+        match store.use_identity_move(identity, email).await {
+            Ok(outcome) => Ok(outcome),
+            Err(error) => {
+                tracing::error!(%error, "an approved identity move could not be stored");
+                Ok(busy)
+            }
+        }
+    }
+
+    /// Why this person must not sign in, whoever admitted them.
+    pub(crate) async fn sign_in_refusal(
+        &self,
+        identity: labby_auth::VerifiedIdentity,
+        email: String,
+    ) -> Result<Option<super::identity_move::MoveRefusal>, AccessRuntimeError> {
+        let Some(store) = self.store_if_set_up().await? else {
+            return Ok(None);
+        };
+        store
+            .sign_in_refusal(identity, email)
+            .await
+            .map_err(sign_in_lookup_failed)
+    }
+
+    /// The subject a person who moved to another login first signed in with.
+    pub(crate) async fn first_subject(
+        &self,
+        identity: labby_auth::VerifiedIdentity,
+    ) -> Result<Option<String>, AccessRuntimeError> {
+        let Some(store) = self.store_if_set_up().await? else {
+            return Ok(None);
+        };
+        store
+            .first_subject(identity)
+            .await
+            .map_err(sign_in_lookup_failed)
     }
 
     async fn security_store(&self) -> Result<AccessStore, AccessRuntimeError> {

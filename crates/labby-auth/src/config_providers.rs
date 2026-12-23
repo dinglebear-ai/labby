@@ -24,6 +24,9 @@ pub struct LinearMcpLogin {
 
 pub const GOOGLE_CALLBACK_PATH: &str = "/auth/google/callback";
 pub const AUTHELIA_CALLBACK_PATH: &str = "/auth/oidc/callback";
+/// Some logins keep only the origin of the return address and send the browser
+/// to `/login` there, so that is the return address Labby gives.
+pub const OIDC_CALLBACK_PATH: &str = "/login";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -31,6 +34,94 @@ pub enum InboundProviderKind {
     Google,
     Authelia,
     Linear,
+    /// Any OpenID Connect issuer, as a public client (PKCE, no secret).
+    Oidc,
+}
+
+impl InboundProviderKind {
+    pub const ALL: [Self; 4] = [Self::Google, Self::Authelia, Self::Linear, Self::Oidc];
+
+    /// The value `{PREFIX}_AUTH_PROVIDER` selects this provider with.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Google => "google",
+            Self::Authelia => "authelia",
+            Self::Linear => "linear",
+            Self::Oidc => "oidc",
+        }
+    }
+
+    /// The provider that `value` selects, however it is capitalized.
+    #[must_use]
+    pub fn parse(value: &str) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|kind| kind.as_str().eq_ignore_ascii_case(value))
+    }
+
+    /// Whether anybody can have an account at this login, so that signing in
+    /// there proves nothing by itself. The others are the organization's own or
+    /// tied to one.
+    #[must_use]
+    pub const fn open_to_anyone(self) -> bool {
+        match self {
+            Self::Oidc => true,
+            Self::Google | Self::Authelia | Self::Linear => false,
+        }
+    }
+
+    /// Where the provider sends the browser back to. Google's can be changed in
+    /// the older setup without `{PREFIX}_AUTH_PROVIDER`.
+    #[must_use]
+    pub const fn callback_path(self) -> &'static str {
+        match self {
+            Self::Google => GOOGLE_CALLBACK_PATH,
+            Self::Authelia => AUTHELIA_CALLBACK_PATH,
+            Self::Linear => LINEAR_CALLBACK_PATH,
+            Self::Oidc => OIDC_CALLBACK_PATH,
+        }
+    }
+
+    /// Whether Labby keeps the verified identity itself and renews sign-ins
+    /// from it, instead of from a provider credential.
+    #[cfg(feature = "http-axum")]
+    pub(crate) const fn keeps_verified_identity(self) -> bool {
+        matches!(self, Self::Authelia | Self::Linear | Self::Oidc)
+    }
+
+    /// Whether the domain of the verified email address stands for the
+    /// organization. Google asserts its own hosted domain instead.
+    #[cfg(feature = "http-axum")]
+    pub(crate) const fn admits_by_email_domain(self) -> bool {
+        matches!(self, Self::Authelia | Self::Oidc)
+    }
+
+    /// Whether only configured administrators may be granted `:admin` scopes.
+    #[cfg(feature = "http-axum")]
+    pub(crate) const fn reserves_admin_scope(self) -> bool {
+        match self {
+            Self::Linear | Self::Oidc => true,
+            Self::Google | Self::Authelia => false,
+        }
+    }
+}
+
+/// Public-client registration at an OpenID Connect issuer. There is no secret:
+/// PKCE and the nonce bind each sign-in.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OidcConfig {
+    pub issuer_url: Url,
+    pub client_id: String,
+}
+
+impl std::fmt::Debug for OidcConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("OidcConfig")
+            .field("issuer_origin", &origin_label(&self.issuer_url))
+            .field("client_id", &self.client_id)
+            .finish()
+    }
 }
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
