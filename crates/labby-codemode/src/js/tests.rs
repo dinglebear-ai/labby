@@ -75,7 +75,9 @@ fn values_and_errors_read_the_same() {
         ("'a\\0b'", "a\0b"),
         ("[1,'two',,null]", "1,two,,"),
         ("({})", "[object Object]"),
-        ("new Date(0)", "Thu Jan 01 1970 00:00:00 GMT+0000"),
+        ("new Date(0).toISOString()", "1970-01-01T00:00:00.000Z"),
+        // The rest of the text depends on the host's time zone.
+        ("/ GMT[+-]\\d{4}$/.test(String(new Date(0)))", "true"),
     ] {
         assert_eq!(eval(&runtime, source).as_deref(), Ok(expected), "{source}");
     }

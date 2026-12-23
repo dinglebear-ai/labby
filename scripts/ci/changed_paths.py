@@ -175,8 +175,10 @@ def is_mcp_conformance_input(path: str) -> bool:
             "crates/labby/src/mcp/agent_events",
             "crates/labby/src/mcp/extension_proxy",
             "crates/labby/src/mcp/files_extension",
+            "crates/labby/src/mcp/files_relay",
             "crates/labby/src/api/server_card",
             "crates/labby/src/api/protected_mcp_route/server_card.rs",
+            "crates/labby-gateway/src/files_transfer",
             "crates/labby-gateway/src/upstream/pool/events",
             "crates/labby-gateway/src/upstream/pool/extensions",
         )

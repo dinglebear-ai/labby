@@ -51,7 +51,8 @@ pub(super) async fn proxy_protected_mcp_route(
     upstream.set_query(request.uri().query());
 
     let method = request.method().clone();
-    let original_path = request.uri().path().to_string();
+    let original_path =
+        crate::api::route_observability::loggable_request_path(request.uri().path()).into_owned();
     let headers = request.headers().clone();
     let body = match axum::body::to_bytes(request.into_body(), 50 * 1024 * 1024).await {
         Ok(body) => body,
@@ -138,6 +139,8 @@ pub(super) async fn proxy_protected_mcp_route(
     let upstream_response = match builder.body(outbound_body).send().await {
         Ok(response) => response,
         Err(error) => {
+            // The URL can carry a files relay ticket.
+            let error = error.without_url();
             tracing::warn!(
                 route = %route.name,
                 resource = %route.public_resource(),

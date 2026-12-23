@@ -450,7 +450,9 @@ async fn include_targets_carry_the_upstreams_configured_headers_and_omit_targets
         "headers": {"CF-Access-Client-Id": "svc", "Content-Type": "application/json"},
     }))
     .expect("config");
-    let credential = upstream_credential(&config, None, None).await;
+    let credential = upstream_credential(&config, None, None)
+        .await
+        .expect("credential");
     assert!(!credential.is_empty());
     for (target_path, credentials) in [("/inc", "include"), ("/omit", "omit")] {
         let target = resolve_target(
@@ -481,4 +483,43 @@ fn a_unix_socket_upstream_has_no_transfer_address() {
     let http: labby_runtime::gateway_config::UpstreamConfig =
         serde_json::from_value(json!({"name": "h", "url": "https://u.example/mcp"})).unwrap();
     assert!(upstream_mcp_url(&http).is_some());
+}
+
+/// Send three bytes whose last one follows after `pause` of clock time.
+async fn slow_upload(server: &MockServer, pause: Duration) -> Result<(), TransferError> {
+    let target = local(
+        server,
+        json!({"path": "/slow", "credentials": "omit"}),
+        UpstreamCredential::default(),
+    );
+    let first = futures::stream::once(async { Ok(Bytes::from_static(b"ab")) });
+    let last = futures::stream::once(async move {
+        // The connection is open by now, so only the transfer's own timers
+        // see the clock move.
+        tokio::time::pause();
+        tokio::time::advance(pause).await;
+        tokio::time::resume();
+        Ok(Bytes::from_static(b"c"))
+    });
+    let body: ByteStream = Box::pin(first.chain(last));
+    upload(&target, &file(3), body, 3, TargetPolicy::default()).await
+}
+
+#[tokio::test]
+async fn an_upload_may_outlast_the_download_stall_limit_but_not_its_own_bound() {
+    let server = MockServer::start().await;
+    Mock::given(method("PUT"))
+        .and(body_bytes(b"abc".to_vec()))
+        .respond_with(ResponseTemplate::new(204))
+        .mount(&server)
+        .await;
+    assert_eq!(
+        slow_upload(&server, Duration::from_mins(10)).await,
+        Ok(()),
+        "a slow upload that keeps going succeeds"
+    );
+    assert_eq!(
+        slow_upload(&server, Duration::from_mins(31)).await,
+        Err(TransferError::Unreachable)
+    );
 }

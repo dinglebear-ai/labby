@@ -631,28 +631,31 @@ note.
 
 | Rule | Behavior |
 |------|----------|
-| Relay mode | `[mcp.files] relay`: `"path_include_only"` (default) relays only targets the caller cannot use, `"all"` relays every target, `"off"` relays nothing and ends a call that issues a `path` or `include` target with `isError: true` |
-| Tickets | A relay ticket is encrypted (XChaCha20-Poly1305) with the installation key, bound to the verified caller, and expires after two hours or at the target's own `expiresAt`. Another caller's ticket, an expired one or a tampered one gets `404`. Ticket values are replaced with `<ticket>` in logs and traces |
+| Relay mode | `[mcp.files] relay`: `"path_include_only"` (default) relays only targets the caller cannot use, `"all"` relays every target, `"off"` relays nothing: an upload request with a `path` or `include` target ends the call with `isError: true`, and a returned file with such a target is left out of the result with a note |
+| Tickets | A relay ticket is encrypted (XChaCha20-Poly1305) with the installation key, bound to the verified caller, and expires after two hours or at the target's own `expiresAt`. Another caller's ticket, an expired one or a tampered one gets `404`. So does a ticket used on another route, or after the route stopped exposing the upstream or its tools, or after the caller lost project access or the Team credential changed. Ticket values are replaced with `<ticket>` in logs and traces |
 | Size limits | `max_file_bytes` (default 256 MiB) per file and `max_call_bytes` (default 1 GiB) per call. A relayed upload needs `Content-Length`, which may not exceed the file's declared `size` or the limit (`411`/`413`). Downloads are checked against their declared `size` and `digest` |
-| Target shape | Targets must follow the draft: exactly one of `url` and `path`, absolute `https` URLs without user info, no `Authorization`, `Cookie`, `User-Agent` or Fetch-forbidden headers, form uploads over `POST` only, unique `fileId` values. Relayed `url` targets must not resolve to private addresses unless `allow_private_url_targets` is set |
+| Time limits | A relayed upload may take 30 minutes in total. A download fails when no bytes arrive for 120 seconds |
+| Upstream credential | An `include` transfer is refused when the upstream has a credential configured that Labby cannot obtain. It goes out without one only when none is configured |
+| Target shape | Targets must follow the draft: exactly one of `url` and `path`, absolute `https` URLs without user info, no `Authorization`, `Cookie`, `User-Agent` or Fetch-forbidden headers, form uploads over `POST` only, unique `fileId` values. Relayed `url` targets must use `https` and must not resolve to private addresses; `allow_private_url_targets` lifts both rules. A `path` target of an upstream whose MCP address is `http` works only when that address is on loopback; otherwise the transfer gets `502`, whatever `allow_private_url_targets` says |
 | Caller binding | Labby seals the upstream's `requestState` with the verified caller, the tool name and a digest of the arguments. A retry whose state was sealed for another caller, tool or argument set, or has expired (two hours), fails with `-32602` and never reaches the upstream |
 | One upload request | A retry that comes back with a second upload request ends with `isError: true` |
 | Unknown outcomes | When the retry that answers an upload request gets no usable answer (timeout, lost transport, cancellation), Labby returns `isError: true` saying the outcome is unknown and does not resend it. A `-32602` from the upstream (a consumed or rejected `requestState`) passes through to the caller as the upstream sent it |
 | Declared directions | An upload request to a caller that did not declare `upload` ends with `isError: true`. Download targets are removed, with a text note, for a caller that did not declare `download` |
 
 The sealing and ticket key is kept in `files-state.key` (32 random bytes,
-mode `0600`) beside Labby's auth key, so pending uploads and relay tickets
+mode `0600`) in the installation root (`LABBY_HOME`, by default `~/.labby`), so pending uploads and relay tickets
 survive a restart. A replica that shares the state directory shares the key.
-If the file exists but cannot be read, or cannot be created, Labby logs an
-error and refuses file uploads and relays rather than fall back to a key that
-would not survive a restart.
+If the file exists but cannot be read, or cannot be created, Labby logs the
+path and the error and refuses file uploads and relays, rather than fall back to
+a key that would not survive a restart. It tries again on the next call, so no
+restart is needed after the file is repaired.
 
 ```toml
 [mcp.files]
 # relay = "path_include_only"        # off | path_include_only | all
 # max_file_bytes = 268435456         # 256 MiB
 # max_call_bytes = 1073741824        # 1 GiB
-# allow_private_url_targets = false  # let relayed url targets reach private addresses
+# allow_private_url_targets = false  # let relayed url targets reach private addresses and use http
 ```
 
 An upstream's ordinary multi-round `requestState` that never touches the
@@ -673,9 +676,15 @@ output can be the next call's input; files that could not be saved are listed in
 `failedFiles` with a reason. Binary artifacts can be written with
 `writeArtifact(path, base64, { encoding: "base64" })` and read back with
 `codemode.readArtifact(id, { encoding: "base64" })`. The run never sees targets,
-credentials or the upstream's files `_meta`. A failed transfer means the tool did
-not run; after the files were sent, a retry without a usable answer leaves the
-outcome unknown and is not repeated.
+credentials or the upstream's files `_meta`. If sending a file fails, the tool did
+not run. A `failedFiles` entry means the tool did run and only saving its file
+failed: do not call it again just for that. If the call says the outcome is
+unknown, check before calling again.
+
+`[mcp.files]` does not apply here: private and `http` `url` targets are always
+refused. A saved file may be as large as an artifact (8 MiB by default,
+`LABBY_CODE_MODE_ARTIFACT_MAX_MIB`), and one result saves at most 16 files, all
+within `upstream_request_timeout_ms`; the rest are listed in `failedFiles`.
 
 Current limits:
 

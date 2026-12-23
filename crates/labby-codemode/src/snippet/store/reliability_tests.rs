@@ -371,9 +371,34 @@ fn a_list_without_an_unreadable_snippet_is_incomplete() {
     fs::write(dir.join("wrong.md"), "async () => broken(").unwrap();
     let list = || list_snippets_with_diagnostics(home.path(), builtin.path()).unwrap();
     assert_eq!(list().diagnostics.len(), 1);
-    assert!(!list().incomplete);
+    assert!(list().incomplete.is_none());
     // Reading address 0 fails, for root too.
     std::os::unix::fs::symlink("/proc/self/mem", dir.join("unreadable.md")).unwrap();
     assert_eq!(list().diagnostics.len(), 2);
-    assert!(list().incomplete);
+    assert!(list().incomplete.is_some());
+}
+
+/// Only a changed mode or owner makes such a file readable, so the list may be
+/// kept until then.
+#[test]
+#[cfg(unix)]
+fn a_snippet_this_user_may_not_read_does_not_make_the_list_incomplete() {
+    use std::os::unix::fs::PermissionsExt;
+    let home = tempfile::tempdir().unwrap();
+    let builtin = tempfile::tempdir().unwrap();
+    let dir = user_snippet_dir(home.path());
+    fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("demo.md");
+    fs::write(&path, body(false)).unwrap();
+    let set_mode = |mode| fs::set_permissions(&path, fs::Permissions::from_mode(mode)).unwrap();
+    let list = || list_snippets_with_diagnostics(home.path(), builtin.path()).unwrap();
+    set_mode(0o000);
+    if fs::File::open(&path).is_ok() {
+        return; // Root reads it anyway.
+    }
+    let locked = list();
+    assert_eq!(locked.diagnostics.len(), 1);
+    assert!(locked.incomplete.is_none());
+    set_mode(0o600);
+    assert_eq!(list().snippets.len(), 1);
 }

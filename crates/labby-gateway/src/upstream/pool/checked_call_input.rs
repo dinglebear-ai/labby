@@ -281,7 +281,9 @@ pub(super) async fn call_tool_with_input(
         let (required, input, key_prefix) = match (response, input) {
             (CallToolResponse::Complete(mut result), _) => {
                 if let Some(files) = files {
-                    files.save_downloads(&mut result).await;
+                    files
+                        .save_downloads(&mut result, pool.request_timeout)
+                        .await;
                 } else {
                     strip_downloads(&mut result);
                 }

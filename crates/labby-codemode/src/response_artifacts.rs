@@ -22,8 +22,10 @@ pub(crate) async fn preserve(
     scope: &ToolScope,
 ) -> Option<CodeModeArtifactReceipt> {
     // Automatic persistence must never create inaccessible records or broaden authority.
+    // Other callers own what their scripts save, but nothing is stored unasked.
     if inline_threshold() == 0
         || scope.is_read_only()
+        || !crate::artifact_access::unscoped_admin(caller, scope)
         || crate::artifact_access::owner(caller, scope).is_err()
     {
         return None;
@@ -126,6 +128,44 @@ mod tests {
         .await;
         drop(operation);
         assert!(!payload.exists());
+    }
+
+    #[tokio::test]
+    async fn only_an_unscoped_operator_run_is_preserved_automatically() {
+        let temp = tempfile::tempdir().unwrap();
+        let value = serde_json::json!({"items":[1,2,3]});
+        let caller = |is_admin| CodeModeCaller::Scoped {
+            host_context: Default::default(),
+            sub: Some("alice".into()),
+            capabilities: crate::CodeModeCallerCapabilities {
+                can_read: true,
+                can_execute: true,
+                can_use_snippets: is_admin,
+                is_admin,
+            },
+        };
+        let any = ToolScope::default;
+        for (caller, scope, saved) in [
+            (caller(true), any(), true),
+            (caller(false), any(), false),
+            (
+                caller(true),
+                ToolScope::new(vec![], vec!["a::x".into()]),
+                false,
+            ),
+            (
+                caller(true),
+                ToolScope::scoped_namespaces(vec!["a".into()], vec![]),
+                false,
+            ),
+        ] {
+            let root = temp.path().join(ulid::Ulid::new().to_string());
+            let receipt = preserve(&root, "result.json".into(), &value, &caller, &scope).await;
+            assert_eq!(receipt.is_some(), saved, "{caller:?} {scope:?}");
+            assert_eq!(root.exists(), saved);
+            // Such a caller can still own what its script writes itself.
+            assert!(crate::artifact_access::owner(&caller, &scope).is_ok());
+        }
     }
 
     #[tokio::test]

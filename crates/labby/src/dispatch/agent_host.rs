@@ -331,7 +331,6 @@ pub async fn installation_host(
             accounts,
             AcpMapper::new(events),
         );
-        // Both tasks end when the host is dropped, which is never while Labby runs.
         // Agents get Labby's tools only where Labby signs its own tokens.
         let tokens = oauth.map(mcp_tokens::installation);
         if let Some(tokens) = &tokens {
@@ -340,6 +339,7 @@ pub async fn installation_host(
         if let Ok(paths) = crate::installation::InstallationPaths::resolve() {
             host.set_session_workspaces(paths.root().join("agent-host").join("workspaces"));
         }
+        // Both tasks end when the host is dropped, which is never while Labby runs.
         drop(host.run_provider_events(received));
         drop(host.run_reaper());
         Ok((host.connector(), tokens, runtime))

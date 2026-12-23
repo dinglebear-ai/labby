@@ -30,7 +30,11 @@ use super::UpstreamPool;
 use super::helpers::DISCOVERY_TIMEOUT;
 use super::incarnation::ConnectionIncarnation;
 
-const LEGACY_SUBSCRIBE_CONCURRENCY: usize = 8;
+/// Below the per-upstream call limit, because each subscribe holds a call
+/// permit: a slow upstream must still have room for tool calls.
+const LEGACY_SUBSCRIBE_CONCURRENCY: usize = 4;
+const _: () =
+    assert!(LEGACY_SUBSCRIBE_CONCURRENCY < super::helpers::DEFAULT_UPSTREAM_CALL_CONCURRENCY);
 
 /// Live generations holding each subscribed URI on one connection.
 type HeldUris = Arc<tokio::sync::Mutex<HashMap<String, usize>>>;

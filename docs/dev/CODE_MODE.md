@@ -505,7 +505,7 @@ fail closed. Binary content can be written with `writeArtifact(path, base64,
 `{ encoding: "base64" }`. Artifact ids are also how a script passes files to tools
 that take them (see [MCP files extension](../surfaces/MCP.md#files-in-code-mode)).
 
-The same unscoped operator audience can use `codemode.listResources("labby")`
+Unscoped admin/trusted-local callers can also use `codemode.listResources("labby")`
 and `codemode.readResource(uri)` for `lab://gateway/servers`,
 `lab://gateway/status`, `lab://gateway/limits`, and `lab://capabilities`.
 Status, limits, and capability overview are also advertised on the root MCP
@@ -1321,6 +1321,9 @@ telemetry remain in the Labby host process. No gateway credential is injected
 into the guest. `process` remains the default backend and the immediate rollback
 value for `LABBY_CODE_MODE_RUNNER_BACKEND`.
 
+Snippet checks do not use this backend: a caller's snippet source is parsed, but
+never run, in a separate runner process on the host.
+
 Before enabling the backend, verify `msb doctor`, read/write `/dev/kvm` access,
 the pinned cached image, and dynamic-library compatibility between the host
 runner binary and the guest image. Host-service install/restart performs an
@@ -1371,7 +1374,10 @@ available and must not be recreated by replaying completed mutations.
 
 Within a gateway process, artifact admission, publication, and retention are
 serialized. Each write reserves space against the configured store byte budget
-before publishing, including payloads from active runs. Retention can reclaim the caller’s inactive runs. Active runs, other owners’ runs,
+before publishing, including payloads from active runs. Retention can reclaim the caller’s inactive runs.
+All namespace- and tool-scoped runs of one subject share one retention window, apart
+from its unscoped operator runs; sharing it grants no access to their artifacts.
+Active runs, other owners’ runs,
 and older runs without an owner marker stay in the store. A write fails when
 these retained payloads leave insufficient space. Setting the store byte budget to zero disables that store
 limit, but preserves the per-run limits. Retrieval metadata is excluded from
@@ -1405,8 +1411,10 @@ includes `preserved_result_artifact_id` and chunk-reading guidance. Automatic
 receipts appear alongside explicit `writeArtifact()` receipts.
 
 Set `LABBY_CODE_MODE_AUTO_ARTIFACT_THRESHOLD_BYTES` to change the upstream
-threshold, or `0` to disable all automatic response preservation. Read-only and
-restricted runs never write automatic artifacts. The existing artifact size,
+threshold, or `0` to disable all automatic response preservation. Read-only runs
+and namespace-scoped, tool-scoped, or non-admin callers never write automatic
+artifacts; those callers can still save output with `writeArtifact()`. The existing
+artifact size,
 retention, ownership, and integrity rules apply. Persistence is best effort,
 bounded to 500 ms per write and the runner deadline for upstream results. It
 stores complete JSON, so operators should disable it where response persistence

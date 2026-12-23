@@ -799,12 +799,13 @@ async fn run_server(
         resolve_auth_for_config(&config).context("invalid HTTP auth configuration")?;
     let resource_registry = matches!(auth_config.mode, AuthMode::OAuth)
         .then(labby_auth::resource_registry::ResourceRegistry::new);
-    // The files extension keeps its sealing key beside the auth key, so
-    // pending uploads and relay tickets survive a restart.
+    // The files extension keeps its sealing key in the installation root, so
+    // pending uploads and relay tickets survive a restart. The auth key may be
+    // in a directory Labby cannot write.
     #[cfg(feature = "gateway")]
     crate::mcp::files_extension::configure(
         config.mcp.files.as_ref(),
-        auth_config.key_path.parent(),
+        Some(installation_paths.root()),
     );
     // SECURITY: Only log metadata — never resolved secret values.
     // Safe fields: enum names, booleans, counts. Forbidden: URL strings, token values, key material.
@@ -2585,10 +2586,15 @@ fn with_files_relay_route<S: Clone + Send + Sync + 'static>(
     router: axum::Router<S>,
     base: &str,
     state: &AppState,
+    #[cfg(feature = "gateway")] route_scope: crate::mcp::route_scope::McpRouteScope,
 ) -> axum::Router<S> {
     #[cfg(feature = "gateway")]
     {
-        let manager = state.gateway_manager.clone();
+        let runtime = crate::mcp::files_relay::RelayRuntime {
+            manager: state.gateway_manager.clone(),
+            route_scope,
+            access_runtime: Arc::clone(&state.access_runtime),
+        };
         let path = format!(
             "{}/{}/{{ticket}}",
             base.trim_end_matches('/'),
@@ -2597,10 +2603,7 @@ fn with_files_relay_route<S: Clone + Send + Sync + 'static>(
         router.route(
             &path,
             axum::routing::any(move |request: axum::extract::Request| {
-                let runtime = crate::mcp::files_relay::RelayRuntime {
-                    manager: manager.clone(),
-                };
-                crate::mcp::files_relay::serve(runtime, request)
+                crate::mcp::files_relay::serve(runtime.clone(), request)
             }),
         )
     }
@@ -2626,12 +2629,18 @@ pub(crate) fn build_http_router(
         // router module) to avoid an api->mcp dependency.
         let mcp_service = build_mcp_service(&state, mcp_config, notifier.clone())?;
         Some(
-            with_files_relay_route(axum::Router::new(), "/mcp", &state)
-                .nest_service("/mcp", mcp_service)
-                .layer(axum::middleware::from_fn(
-                    crate::mcp::origin_guard::reject_ambiguous_origin,
-                ))
-                .layer(axum::middleware::from_fn(log_mcp_request)),
+            with_files_relay_route(
+                axum::Router::new(),
+                "/mcp",
+                &state,
+                #[cfg(feature = "gateway")]
+                crate::mcp::route_scope::McpRouteScope::Root,
+            )
+            .nest_service("/mcp", mcp_service)
+            .layer(axum::middleware::from_fn(
+                crate::mcp::origin_guard::reject_ambiguous_origin,
+            ))
+            .layer(axum::middleware::from_fn(log_mcp_request)),
         )
     } else {
         None
@@ -3619,10 +3628,10 @@ fn build_protected_mcp_routers(
             state,
             mcp_config,
             notifier.clone(),
-            scope,
+            scope.clone(),
             std::slice::from_ref(&route.public_host),
         )?;
-        let router = with_files_relay_route(axum::Router::new(), &route.public_path, state)
+        let router = with_files_relay_route(axum::Router::new(), &route.public_path, state, scope)
             .nest_service(&route.public_path, service)
             .layer(axum::middleware::from_fn(
                 crate::mcp::origin_guard::reject_ambiguous_origin,
@@ -5088,5 +5097,66 @@ mod tests {
             .expect("response");
 
         assert_eq!(response.status(), StatusCode::OK);
+    }
+
+    /// `PUT` exists on a protected route only for relayed uploads.
+    #[cfg(feature = "gateway")]
+    #[tokio::test]
+    async fn a_protected_route_takes_put_only_for_the_files_relay() {
+        let tempdir = tempfile::tempdir().expect("tempdir");
+        let manager = std::sync::Arc::new(
+            crate::dispatch::gateway::config_store::test_gateway_manager(
+                tempdir.path().join("gateway.toml"),
+                crate::dispatch::gateway::manager::GatewayRuntimeHandle::default(),
+            ),
+        );
+        let config = LabConfig {
+            protected_mcp_routes: vec![
+                serde_json::from_value(serde_json::json!({
+                    "name": "ops",
+                    "enabled": true,
+                    "public_host": "mcp.example.com",
+                    "public_path": "/ops",
+                    "target": {"kind": "gateway_subset", "upstreams": ["files"]},
+                }))
+                .expect("route"),
+            ],
+            ..LabConfig::default()
+        };
+        manager
+            .seed_config_unchecked_for_tests(config.to_gateway_config())
+            .await;
+        let app = build_http_router(
+            AppState::new()
+                .with_config(config)
+                .with_gateway_manager(manager),
+            Some("static-token".to_string()),
+            None,
+            &McpPreferences::default(),
+            &[],
+            PeerNotifier::default(),
+            true,
+            false,
+        )
+        .expect("router");
+        for (path, status) in [
+            ("/ops/labby-files/unknown", StatusCode::NOT_FOUND),
+            ("/ops", StatusCode::METHOD_NOT_ALLOWED),
+        ] {
+            let response = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .method("PUT")
+                        .uri(path)
+                        .header("host", "mcp.example.com")
+                        .header("authorization", "Bearer static-token")
+                        .body(Body::empty())
+                        .expect("request"),
+                )
+                .await
+                .expect("response");
+            assert_eq!(response.status(), status, "{path}");
+        }
     }
 }

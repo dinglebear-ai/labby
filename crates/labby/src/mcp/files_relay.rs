@@ -10,8 +10,9 @@
 //! the OAuth subject Labby used for it, the original target, and for an
 //! upload the `FileInput` metadata a multipart form needs. Nothing is stored,
 //! so any Labby process of the installation can serve the transfer. The
-//! caller's identity is the ticket's associated data, so a ticket opens only
-//! for the caller it was issued to.
+//! caller's identity and the route are the ticket's associated data, so a
+//! ticket opens only for the caller and on the route it was issued to. The
+//! route's current access rules are checked again on every transfer.
 //!
 //! When the caller sends the file, Labby opens the transfer to the original
 //! target and streams the body through, building the multipart body around it
@@ -41,7 +42,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use crate::config::FilesRelayMode;
+use crate::mcp::bound_access::ProjectAccessObservation;
+use crate::mcp::context::team_credential_valid;
 use crate::mcp::files_extension::{FilesSettings, state_key};
+use crate::mcp::route_scope::McpRouteScope;
 
 /// The path segment, under each MCP address, that serves relay transfers.
 pub(crate) const RELAY_SEGMENT: &str = crate::api::route_observability::FILES_RELAY_SEGMENT;
@@ -60,11 +64,13 @@ pub(crate) struct RelayCaller(Vec<u8>);
 impl RelayCaller {
     /// Bind to the request's verified identity: the authenticated subject and
     /// per-actor key. An unauthenticated deployment binds every caller alike,
-    /// as its MCP route does.
-    pub(crate) fn from_auth(auth: Option<&labby_auth::AuthContext>) -> Self {
+    /// as its MCP route does. `route` is the route the ticket is issued on, so
+    /// it opens under no other route's rules.
+    pub(crate) fn from_auth(route: &McpRouteScope, auth: Option<&labby_auth::AuthContext>) -> Self {
         let subject = auth.map(|auth| auth.sub.as_str());
         let actor = auth.and_then(|auth| auth.actor_key.as_deref());
-        Self(serde_json::to_vec(&("lbrelay1", subject, actor)).unwrap_or_default())
+        let route = route.label();
+        Self(serde_json::to_vec(&("lbrelay2", route, subject, actor)).unwrap_or_default())
     }
 }
 
@@ -324,10 +330,13 @@ fn open_ticket(token: &str, caller: &RelayCaller) -> Option<Ticket> {
     (ticket.expires > jiff::Timestamp::now().as_second()).then_some(ticket)
 }
 
-/// Where a relay request finds the gateway it transfers through.
-#[derive(Clone, Default)]
+/// Where a relay request finds the gateway it transfers through, and the
+/// route whose access rules it follows.
+#[derive(Clone)]
 pub(crate) struct RelayRuntime {
     pub(crate) manager: Option<Arc<crate::dispatch::gateway::manager::GatewayManager>>,
+    pub(crate) route_scope: McpRouteScope,
+    pub(crate) access_runtime: Arc<crate::access::AccessRuntime>,
 }
 
 fn plain(status: StatusCode, text: &'static str) -> Response {
@@ -339,17 +348,21 @@ fn plain(status: StatusCode, text: &'static str) -> Response {
         .into_response()
 }
 
-fn transfer_failed(error: TransferError) -> Response {
-    match error {
-        TransferError::TooLarge => plain(
-            StatusCode::PAYLOAD_TOO_LARGE,
-            "The file is larger than its target accepts.",
-        ),
-        _ => plain(
-            StatusCode::BAD_GATEWAY,
-            "The upstream's target did not accept the transfer.",
-        ),
-    }
+/// Log a failed transfer and answer the caller. A [`TransferError`] names no
+/// target, header or credential.
+fn transfer_failed(upstream: &str, error: TransferError) -> Response {
+    tracing::warn!(
+        surface = "mcp",
+        service = "files",
+        action = "files.relay",
+        upstream,
+        error = %error,
+        "file relay failed"
+    );
+    plain(
+        StatusCode::BAD_GATEWAY,
+        "Labby could not complete the transfer with the upstream's target.",
+    )
 }
 
 /// The address a relayed target resolves against. An upstream without an
@@ -377,7 +390,10 @@ pub(crate) fn relay_token(path: &str) -> Option<&str> {
 /// Serve one relay transfer. The request must already carry its verified
 /// [`labby_auth::AuthContext`], as every request under an MCP address does.
 pub(crate) async fn serve(runtime: RelayRuntime, request: Request<Body>) -> Response {
-    let caller = RelayCaller::from_auth(request.extensions().get::<labby_auth::AuthContext>());
+    let caller = RelayCaller::from_auth(
+        &runtime.route_scope,
+        request.extensions().get::<labby_auth::AuthContext>(),
+    );
     let Some(token) = relay_token(request.uri().path()) else {
         return plain(StatusCode::NOT_FOUND, "Not found.");
     };
@@ -385,13 +401,41 @@ pub(crate) async fn serve(runtime: RelayRuntime, request: Request<Body>) -> Resp
         // Unknown, foreign, tampered and expired tickets look the same.
         return plain(StatusCode::NOT_FOUND, "Not found.");
     };
+    // A transfer is direct use of an upstream tool's file, so it follows the
+    // route's current access like the call that offered it. Refusals look like
+    // an unknown ticket.
+    let project_unavailable = matches!(
+        request.extensions().get::<ProjectAccessObservation>(),
+        Some(ProjectAccessObservation::Unavailable)
+    );
+    if project_unavailable
+        || !runtime.route_scope.exposes_tools()
+        || !runtime.route_scope.allows_upstream(&ticket.upstream)
+    {
+        return plain(StatusCode::NOT_FOUND, "Not found.");
+    }
     let settings = crate::mcp::files_extension::settings();
     let Some(manager) = runtime.manager.as_ref() else {
         return plain(StatusCode::BAD_GATEWAY, "The upstream is not available.");
     };
-    let Some(config) = manager.upstream_config(&ticket.upstream).await else {
+    let Some(config) = manager
+        .upstream_config(&ticket.upstream)
+        .await
+        .filter(|config| config.enabled)
+    else {
         return plain(StatusCode::BAD_GATEWAY, "The upstream is not available.");
     };
+    // As on a tool call, only an OAuth upstream uses the Team's credential.
+    if config.oauth.is_some()
+        && !team_credential_valid(
+            &runtime.route_scope,
+            &runtime.access_runtime,
+            &ticket.upstream,
+        )
+        .await
+    {
+        return plain(StatusCode::NOT_FOUND, "Not found.");
+    }
     let Some(mcp_url) = base_address(files_transfer::upstream_mcp_url(&config), &ticket.target)
     else {
         return plain(
@@ -406,12 +450,16 @@ pub(crate) async fn serve(runtime: RelayRuntime, request: Request<Body>) -> Resp
     };
     let includes = ticket.target.get("credentials").and_then(Value::as_str) == Some("include");
     let credential = if includes {
-        files_transfer::upstream_credential(
+        match files_transfer::upstream_credential(
             &config,
             ticket.oauth_subject.as_deref(),
             manager.oauth_client_cache().as_ref(),
         )
         .await
+        {
+            Ok(credential) => credential,
+            Err(error) => return transfer_failed(&ticket.upstream, error),
+        }
     } else {
         files_transfer::UpstreamCredential::default()
     };
@@ -423,7 +471,7 @@ pub(crate) async fn serve(runtime: RelayRuntime, request: Request<Body>) -> Resp
         settings.target_policy,
     ) {
         Ok(target) => target,
-        Err(error) => return transfer_failed(error),
+        Err(error) => return transfer_failed(&ticket.upstream, error),
     };
 
     match direction {
@@ -434,19 +482,27 @@ pub(crate) async fn serve(runtime: RelayRuntime, request: Request<Body>) -> Resp
             let Some(file) = ticket.file else {
                 return plain(StatusCode::NOT_FOUND, "Not found.");
             };
-            relay_upload(request, &target, &file, settings).await
+            relay_upload(request, &ticket.upstream, &target, &file, settings).await
         }
         Direction::Download => {
             if request.method() != Method::GET {
                 return plain(StatusCode::METHOD_NOT_ALLOWED, "Method not allowed.");
             }
-            relay_download(request.headers(), &target, &ticket.target, settings).await
+            relay_download(
+                request.headers(),
+                &ticket.upstream,
+                &target,
+                &ticket.target,
+                settings,
+            )
+            .await
         }
     }
 }
 
 async fn relay_upload(
     request: Request<Body>,
+    upstream: &str,
     target: &files_transfer::ResolvedTarget,
     file: &FileMeta,
     settings: FilesSettings,
@@ -479,12 +535,13 @@ async fn relay_upload(
     };
     match files_transfer::upload(target, &sent, body, length, settings.target_policy).await {
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
-        Err(error) => transfer_failed(error),
+        Err(error) => transfer_failed(upstream, error),
     }
 }
 
 async fn relay_download(
     headers: &HeaderMap,
+    upstream: &str,
     target: &files_transfer::ResolvedTarget,
     original: &Value,
     settings: FilesSettings,
@@ -492,7 +549,7 @@ async fn relay_download(
     let range = headers.get(header::RANGE);
     let open = match files_transfer::open_download(target, range, settings.target_policy).await {
         Ok(open) => open,
-        Err(error) => return transfer_failed(error),
+        Err(error) => return transfer_failed(upstream, error),
     };
     let size = original.get("size").and_then(Value::as_u64).unwrap_or(0);
     let digest = original
