@@ -1626,6 +1626,49 @@ fn running_out_of_memory_is_reported_wherever_it_happens() {
     child.wait().expect("runner exits");
 }
 
+/// The engine can blame something else once it was refused memory. The error
+/// names both, and a structured error keeps its kind.
+#[test]
+fn a_run_that_ran_out_of_memory_says_so_whatever_error_ended_it() {
+    let (mut child, mut stdin, mut stdout) = spawn_pooled_runner();
+    let recovered = "await new Promise(() => new ArrayBuffer(80 * 1024 * 1024)).catch(() => {});";
+    for (code, kind, text) in [
+        (
+            format!("async () => {{ {recovered} throw new Error('mine') }}"),
+            "server_error",
+            "Error: mine",
+        ),
+        (
+            format!(
+                "async () => {{ {recovered} \
+                 throw new Error(JSON.stringify({{ kind: 'not_found', message: 'gone' }})) }}"
+            ),
+            "not_found",
+            "gone",
+        ),
+        // The engine of today calls this "not a function".
+        (
+            "async () => { const p = new Uint8Array(60324728); const a = []; await 0; \
+             for (let i = 0; ; i++) { a.push(eval('()=>' + i), \
+             (async () => { await 0; return i })(), \
+             (() => { try { null.x } catch (e) { return e } })()) } }"
+                .to_string(),
+            "server_error",
+            "",
+        ),
+    ] {
+        let error = run_to_error(&mut stdin, &mut stdout, &code);
+        assert_eq!(error["kind"], kind, "{error}");
+        let message = error["message"].as_str().expect("message");
+        assert!(
+            message.starts_with("Error: out of memory") && message.contains(text),
+            "{error}"
+        );
+    }
+    drop(stdin);
+    child.wait().expect("runner exits");
+}
+
 /// The engine can damage its process when it is refused memory, so the next
 /// caller must not get that process, even when the script recovered.
 #[test]
