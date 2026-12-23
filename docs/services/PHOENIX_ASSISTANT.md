@@ -10,8 +10,11 @@ Phoenix is the conversational surface inside Labby's web UI. When the caller
 can open Labby's agent host (`/v1/agent-host`, see [Agent host](AGENT_HOST.md)),
 Phoenix is an AHP client of it: it starts Claude or Codex sessions there,
 mirrors their state with the protocol's own reducers, and shows each tool
-approval and agent question for the operator to answer, since the host never
-approves by itself. Reviews, diagnostics and MCP App display stay with the Codex
+approval for the operator to answer, since the host never approves by itself. An
+agent's question can only be declined there so far. A link that the agent asks to
+have opened shows its whole address and site, and the operator opens it and says
+so, or declines. Phoenix does not open one that is no web address or that has a
+name or password in it. Reviews, diagnostics and MCP App display stay with the Codex
 App Server provider. Sessions start in the working folder
 on the host that the operator sets in Phoenix settings, and Phoenix stops
 watching a session when it leaves it, so the host can stop idle adapters.

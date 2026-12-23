@@ -67,6 +67,9 @@ async fn dispose(agent: &mut CustomAgent, acp: Value) -> Value {
     agent.call("disposeSession", params).await
 }
 
+/// ACP-V1-DELETE-INIT-FIRST, ACP-V1-DELETE-CLIENT-CHECK-CAPABILITY,
+/// ACP-V1-SCHEMA-DELETE-SESSION-SHAPE: an agent that offers it is asked, after
+/// it was initialized, with the session's id.
 #[tokio::test]
 async fn a_client_deletes_a_session_with_its_agent() {
     let on = json!({"session/delete": {"result": {}}});
@@ -102,6 +105,8 @@ async fn a_session_its_agent_no_longer_has_is_deleted() {
     }
 }
 
+/// ACP-V1-DELETE-CLIENT-NO-DELETE-WITHOUT-CAPABILITY: an agent that does not
+/// offer it is never asked.
 #[tokio::test]
 async fn a_session_the_agent_does_not_delete_stays() {
     let on = json!({"session/delete": {"error": {"code": -32603, "message": "disk full"}}});

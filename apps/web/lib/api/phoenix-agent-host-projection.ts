@@ -44,7 +44,17 @@ export type PhoenixPendingApproval = {
 }
 
 /** A question the agent asked that waits for an answer, or a link it wants opened. */
-export type PhoenixPendingInput = { requestId: string; message: string; url?: string }
+export type PhoenixPendingInput = { requestId: string; message: string; link?: PhoenixLink }
+
+/** A link an agent asks the operator to open. */
+export type PhoenixLink = {
+  /** The address as the browser reads it, which can differ from how the agent wrote it. */
+  url: string
+  /** The site it goes to. Missing when Phoenix does not offer the link. */
+  host?: string
+  /** Why the operator should look twice, or why there is nothing to open. */
+  warning?: string
+}
 
 export type PhoenixChatView = {
   messages: PhoenixMessage[]
@@ -56,9 +66,14 @@ export type PhoenixChatView = {
   error?: string
 }
 
-/** Only web addresses become links: anything else could run in the page. */
-function isWebLink(url: string | undefined): url is string {
-  return url !== undefined && URL.canParse(url) && ['http:', 'https:'].includes(new URL(url).protocol)
+/** Only web addresses become links, since anything else could run in the page, and only ones that show where they go. */
+export function agentLink(text: string): PhoenixLink {
+  const url = URL.canParse(text) ? new URL(text) : undefined
+  if (!url || !['http:', 'https:'].includes(url.protocol)) return { url: text, warning: 'This is not a web address, so Phoenix cannot open it.' }
+  // What stands before an @ can pose as the site.
+  if (url.username || url.password) return { url: text, warning: 'This link has a name or password in it, which can hide where it goes, so Phoenix does not open it.' }
+  const lookalike = url.hostname.split('.').some((label) => label.startsWith('xn--'))
+  return { url: url.href, host: url.host, ...(lookalike ? { warning: 'The name of this site has special letters that can imitate another site. Open it only if you expected this one.' } : {}) }
 }
 
 function text(value: unknown): string | undefined {
@@ -144,7 +159,7 @@ function projectTurn(turn: TurnLike, index: number, finished: boolean, view: Pho
       const request = part.request as { id: string; message?: string; url?: string; questions?: Array<{ message?: string }> }
       const message = request.message ?? request.questions?.map((question) => question.message).filter(Boolean).join('\n') ?? (request.url ? 'The agent asks you to open a link' : 'The agent asked a question')
       push('item/completed', { item: { type: 'inputRequest', id: request.id, text: message } })
-      if (part.response === undefined && !finished) view.inputs.push({ requestId: request.id, message, ...(isWebLink(request.url) ? { url: request.url } : {}) })
+      if (part.response === undefined && !finished) view.inputs.push({ requestId: request.id, message, ...(request.url ? { link: agentLink(request.url) } : {}) })
     } else if (part.kind === 'error') {
       push('error', { message: errorText(part) })
     } else if (part.kind === 'systemNotification') {

@@ -8,7 +8,8 @@
 //! Each test names the roster IDs it checks; the disposition of every client
 //! requirement in that roster is in
 //! `tools/verification/conformance/acp/client-requirements.json`, which
-//! `scripts/ci/test_acp_client_conformance.py` keeps in step with this file.
+//! `scripts/ci/test_acp_client_conformance.py` keeps in step with this file
+//! and `session_tests.rs`.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;

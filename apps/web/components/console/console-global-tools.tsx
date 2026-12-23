@@ -13,6 +13,7 @@ import { Textarea } from '@/components/ui/textarea'
 import { Input } from '@/components/ui/input'
 import { PhoenixRuntimeSummary, phoenixContextWindow, phoenixTotalTokens } from './phoenix-event-timeline'
 import { PhoenixAgentPicker, useAgentChoices } from './phoenix-agent-settings'
+import { PhoenixAgentQuestion } from './phoenix-agent-question'
 import { PhoenixConversation } from './phoenix-conversation'
 import { useOptionalConsoleShell } from './console-shell-context'
 import { OPEN_PHOENIX_EVENT } from '@/lib/command-palette-events'
@@ -558,17 +559,7 @@ export function PhoenixAvailability() {
           {approval.detail && approval.detail !== approval.title ? <span className="phoenix-meta">{approval.detail}</span> : null}
           <div className="flex flex-wrap gap-1.5">{approval.options.map((option) => <Button key={option.id} type="button" size="sm" variant={option.kind === 'approve' ? 'default' : 'outline'} onClick={() => void answerApproval(approval, option.id)}>{option.label}</Button>)}</div>
         </section>)}
-        {inputs.map((request) => <section key={request.requestId} aria-label="Agent question" data-phoenix-approval="question" className="phoenix-approval">
-          <span className="phoenix-eyebrow">{request.url ? 'LINK TO OPEN' : 'QUESTION'}</span>
-          <span className="phoenix-approval-action">{request.message}</span>
-          {request.url
-            ? <a href={request.url} target="_blank" rel="noopener noreferrer" className="phoenix-meta break-all underline">{request.url}</a>
-            : <span className="phoenix-meta">Phoenix can't answer agent questions yet, so the turn waits until you decline it or stop the turn.</span>}
-          <div className="flex flex-wrap gap-1.5">
-            {request.url && <Button type="button" size="sm" onClick={() => void answerInput(request, 'accept')}>I opened it</Button>}
-            <Button type="button" size="sm" variant="outline" onClick={() => void answerInput(request, 'decline')}>Decline</Button>
-          </div>
-        </section>)}
+        {inputs.map((request) => <PhoenixAgentQuestion key={request.requestId} request={request} onAnswer={(response) => void answerInput(request, response)}/>)}
         {workflowNotice && <p role="status" className="phoenix-notice">{workflowNotice}</p>}
         {sending && <div role="status" className="flex shrink-0 items-center gap-[9px] text-aurora-accent-pink"><span className="motion-safe:animate-pulse"><PhoenixMark/></span><span className="text-[11.5px] font-bold">Working</span><span className="flex gap-[3px]">{[0, 1, 2].map((dot) => <span key={dot} className="size-1 rounded-full bg-aurora-accent-pink motion-safe:animate-[phoenixDot_1.1s_ease-in-out_infinite]" style={{ animationDelay: `${dot * .18}s` }}/>)}</span></div>}
       </div>

@@ -59,14 +59,19 @@ test('a running turn exposes its pending approval and question, and no final ans
   assert.deepEqual(view.inputs, [{ requestId: 'q1', message: 'Which branch?' }])
 })
 
-test('only a web address the agent asks to have opened becomes a link', () => {
-  const inputs = (url: string) => projectAgentHostChat({
+test('only a web address that shows where it goes becomes a link', () => {
+  const link = (url: string) => projectAgentHostChat({
     resource: 'ahp-chat:/c1',
     turns: [],
     activeTurn: { id: 't1', startedAt, message: { text: 'go' }, usage: undefined, responseParts: [{ kind: 'inputRequest', request: { id: 'q1', message: 'Sign in', url } }] },
-  }).inputs
-  assert.deepEqual(inputs('https://example.com/sign-in'), [{ requestId: 'q1', message: 'Sign in', url: 'https://example.com/sign-in' }])
-  assert.deepEqual(inputs('javascript:alert(1)'), [{ requestId: 'q1', message: 'Sign in' }])
+  }).inputs[0].link
+  assert.deepEqual(link('HTTPS://Example.com:8443/sign-in'), { url: 'https://example.com:8443/sign-in', host: 'example.com:8443' })
+  assert.equal(link('javascript:alert(1)')?.host, undefined)
+  assert.equal(link('https://example.com@evil.test/')?.host, undefined)
+  // The first letter of this one is Cyrillic, and the address says so.
+  const lookalike = link('https://\u0430pple.com/')
+  assert.equal(lookalike?.host, 'xn--pple-43d.com')
+  assert.match(lookalike?.warning ?? '', /imitate another site/)
 })
 
 test('a failed turn reports its error', () => {
