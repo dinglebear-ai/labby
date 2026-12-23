@@ -374,8 +374,9 @@ impl GatewayManager {
             .await
     }
 
-    /// `ensure_upstream_tool_runtime_ready` for a caller about to send a
-    /// pooled request: UPSTREAM_NAME has a connection too.
+    /// Give UPSTREAM_NAME an open connection, for a caller about to send a
+    /// pooled request. A failed restart keeps the catalog but no connection,
+    /// which is enough to list tools and not to call one.
     pub async fn ensure_upstream_call_ready(
         &self,
         upstream_name: &str,
@@ -404,7 +405,7 @@ impl GatewayManager {
 
         let subject = upstream.oauth.as_ref().and(oauth_subject);
         let ensured = if connected {
-            pool.ensure_callable_upstream(&upstream, subject, owner)
+            pool.ensure_connection_for_upstream(&upstream, subject, owner)
                 .await
         } else {
             pool.ensure_tools_for_upstream(&upstream, subject, owner)

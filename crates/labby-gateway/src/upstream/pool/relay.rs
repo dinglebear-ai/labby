@@ -85,10 +85,7 @@ use labby_runtime::gateway_config::UpstreamConfig;
 use crate::MCP_RELAY_CANCELLATION_TOKEN_META_KEY;
 
 use super::super::types::UpstreamCapability;
-use super::capability_call::{
-    bounded_service_error_text, service_error_affects_connection_health,
-    service_error_is_rate_limit,
-};
+use super::capability_call::{bounded_service_error_text, service_error_affects_connection_health};
 use super::connect::{
     OrderedRelayNotification, RelayNotificationInterceptor,
     connect_upstream_with_handler_and_notifications,
@@ -1830,14 +1827,7 @@ impl UpstreamPool {
                     "relayed upstream call failed: {}",
                     bounded_service_error_text(&error)
                 );
-                if service_error_is_rate_limit(&error) {
-                    self.hold_after_call_rate_limit(
-                        &config.name,
-                        subject.unwrap_or(""),
-                        &message,
-                        hold_epoch,
-                    );
-                }
+                self.hold_after_service_error(&config.name, subject, &error, &message, hold_epoch);
                 if service_error_affects_connection_health(&error) {
                     // Transport/protocol failures may mean the cached connection
                     // is dead, so trip the breaker and force a reconnect.
@@ -2255,14 +2245,7 @@ impl UpstreamPool {
                     "relayed upstream prompt get failed: {}",
                     bounded_service_error_text(&error)
                 );
-                if service_error_is_rate_limit(&error) {
-                    self.hold_after_call_rate_limit(
-                        &config.name,
-                        subject.unwrap_or(""),
-                        &message,
-                        hold_epoch,
-                    );
-                }
+                self.hold_after_service_error(&config.name, subject, &error, &message, hold_epoch);
                 if service_error_affects_connection_health(&error) {
                     self.record_relay_failure_for(
                         &config.name,
@@ -2733,14 +2716,7 @@ impl UpstreamPool {
                     "relayed upstream resource read failed: {}",
                     bounded_service_error_text(&error)
                 );
-                if service_error_is_rate_limit(&error) {
-                    self.hold_after_call_rate_limit(
-                        &config.name,
-                        subject.unwrap_or(""),
-                        &message,
-                        hold_epoch,
-                    );
-                }
+                self.hold_after_service_error(&config.name, subject, &error, &message, hold_epoch);
                 if service_error_affects_connection_health(&error) {
                     self.record_relay_failure_for(
                         &config.name,
@@ -4764,12 +4740,27 @@ mod tests {
         UpstreamConfig,
         RunningService<RoleServer, TrivialServer>,
     ) {
+        relay_pool_with(
+            wiremock::ResponseTemplate::new(status).insert_header("retry-after", retry_after),
+        )
+        .await
+    }
+
+    /// `relay_pool_answering` with any answer.
+    async fn relay_pool_with(
+        answer: impl wiremock::Respond + 'static,
+    ) -> (
+        wiremock::MockServer,
+        UpstreamPool,
+        UpstreamConfig,
+        RunningService<RoleServer, TrivialServer>,
+    ) {
         use wiremock::matchers::method;
-        use wiremock::{Mock, MockServer, ResponseTemplate};
+        use wiremock::{Mock, MockServer};
 
         let server = MockServer::start().await;
         Mock::given(method("POST"))
-            .respond_with(ResponseTemplate::new(status).insert_header("retry-after", retry_after))
+            .respond_with(answer)
             .mount(&server)
             .await;
         let (gw_server_transport, agent_transport) =
@@ -4891,39 +4882,33 @@ mod tests {
     /// the wait and sends nothing, and no breaker failure is recorded.
     #[tokio::test]
     async fn a_relayed_request_429_holds_the_next_relay_connect() {
-        use wiremock::matchers::method;
-        use wiremock::{Mock, MockServer, Request, ResponseTemplate};
+        use wiremock::{Request, ResponseTemplate};
 
         for kind in ["tools/call", "prompts/get", "resources/read"] {
-            let (_limited, pool, mut config, gw_server) = relay_pool_answering(429).await;
-            let server = MockServer::start().await;
-            Mock::given(method("POST"))
-                .respond_with(|request: &Request| {
-                    let body: serde_json::Value =
-                        serde_json::from_slice(&request.body).expect("JSON-RPC body");
-                    let result = match body["method"].as_str().unwrap_or_default() {
-                        "server/discover" => serde_json::json!({
-                            "resultType": "complete", "supportedVersions": ["2026-07-28"],
-                            "capabilities": {"tools": {}, "prompts": {}, "resources": {}},
-                            "serverInfo": {"name": "made-up-tracker", "version": "1"},
-                            "ttlMs": 0, "cacheScope": "private"
-                        }),
-                        "tools/list" => serde_json::json!({"tools": []}),
-                        "tools/call" | "prompts/get" | "resources/read" => {
-                            return ResponseTemplate::new(429).insert_header("retry-after", "40");
-                        }
-                        other if other.starts_with("notifications/") => {
-                            return ResponseTemplate::new(202);
-                        }
-                        _ => return ResponseTemplate::new(500),
-                    };
-                    ResponseTemplate::new(200).set_body_json(
-                        serde_json::json!({"jsonrpc": "2.0", "id": body["id"], "result": result}),
-                    )
-                })
-                .mount(&server)
-                .await;
-            config.url = Some(format!("{}/mcp", server.uri()));
+            let (server, pool, mut config, gw_server) = relay_pool_with(|request: &Request| {
+                let body: serde_json::Value =
+                    serde_json::from_slice(&request.body).expect("JSON-RPC body");
+                let result = match body["method"].as_str().unwrap_or_default() {
+                    "server/discover" => serde_json::json!({
+                        "resultType": "complete", "supportedVersions": ["2026-07-28"],
+                        "capabilities": {"tools": {}, "prompts": {}, "resources": {}},
+                        "serverInfo": {"name": "made-up-tracker", "version": "1"},
+                        "ttlMs": 0, "cacheScope": "private"
+                    }),
+                    "tools/list" => serde_json::json!({"tools": []}),
+                    "tools/call" | "prompts/get" | "resources/read" => {
+                        return ResponseTemplate::new(429).insert_header("retry-after", "40");
+                    }
+                    other if other.starts_with("notifications/") => {
+                        return ResponseTemplate::new(202);
+                    }
+                    _ => return ResponseTemplate::new(500),
+                };
+                ResponseTemplate::new(200).set_body_json(
+                    serde_json::json!({"jsonrpc": "2.0", "id": body["id"], "result": result}),
+                )
+            })
+            .await;
             config.proxy_prompts = true;
             config.proxy_resources = true;
             pool.upstream_config_fingerprints.insert(

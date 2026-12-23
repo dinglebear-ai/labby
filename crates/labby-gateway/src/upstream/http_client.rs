@@ -1009,7 +1009,11 @@ impl StreamableHttpClient for BodyCappedHttpClient {
         if !status.is_success() {
             let retry_after = retry_after_suffix(status, response.headers());
             let _permit = self.acquire_response_budget().await?;
-            let body_bytes = read_body_capped(response, self.max_bytes).await?;
+            let body_bytes = match read_body_capped(response, self.max_bytes).await {
+                // Its status says it all, so an unreadable body hides nothing.
+                Err(_) if status == reqwest::StatusCode::TOO_MANY_REQUESTS => Vec::new(),
+                body => body?,
+            };
             // A 429 is a rate limit for every method: read as the body's
             // JSON-RPC error, it would hold nothing and lose `Retry-After`.
             let status_must_not_downgrade = status == reqwest::StatusCode::TOO_MANY_REQUESTS
@@ -2233,6 +2237,34 @@ mod tests {
                 format!("unexpected server response: {expected}")
             );
         }
+    }
+
+    #[tokio::test]
+    async fn rate_limit_is_kept_when_its_body_is_over_the_cap() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(
+                ResponseTemplate::new(429)
+                    .insert_header("retry-after", "42")
+                    .set_body_string("x".repeat(100)),
+            )
+            .mount(&server)
+            .await;
+        let error = build(16)
+            .post_message(
+                format!("{}/mcp", server.uri()).into(),
+                jsonrpc_request_with_method("tools/call"),
+                None,
+                None,
+                HashMap::new(),
+            )
+            .await
+            .expect_err("429")
+            .to_string();
+        assert!(
+            error.contains("HTTP 429") && error.contains("42"),
+            "{error}"
+        );
     }
 
     #[tokio::test]

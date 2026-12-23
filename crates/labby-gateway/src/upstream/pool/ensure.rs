@@ -34,8 +34,7 @@ use super::validate::validate_upstream_config;
 enum Readiness {
     /// Tools to list: a catalog that outlived its connection will do.
     Tools,
-    /// Tools to call: the same, with a connection to call them on.
-    Call,
+    /// An open connection to send a request on.
     Connection,
 }
 
@@ -183,18 +182,6 @@ impl UpstreamPool {
         self.ensure_upstream_ready(config, oauth_subject, runtime_owner, Readiness::Tools)
     }
 
-    /// `ensure_tools_for_upstream` for a caller about to send a request. A
-    /// failed restart keeps the catalog but no connection, which is enough to
-    /// list tools and not to call one.
-    pub fn ensure_callable_upstream(
-        &self,
-        config: &UpstreamConfig,
-        oauth_subject: Option<&str>,
-        runtime_owner: Option<&UpstreamRuntimeOwner>,
-    ) -> impl Future<Output = anyhow::Result<bool>> + Send {
-        self.ensure_upstream_ready(config, oauth_subject, runtime_owner, Readiness::Call)
-    }
-
     /// Reuse a capability-only peer without requiring any exposed tools.
     /// Readiness is rechecked inside the same lock used by tool discovery.
     pub fn ensure_connection_for_upstream(
@@ -237,10 +224,6 @@ impl UpstreamPool {
     async fn upstream_is_ready(&self, name: &str, readiness: Readiness) -> bool {
         match readiness {
             Readiness::Tools => self.has_healthy_tools_for_upstream(name).await,
-            Readiness::Call => {
-                self.has_healthy_tools_for_upstream(name).await
-                    && self.connections.read().await.contains_key(name)
-            }
             Readiness::Connection => self
                 .connections
                 .read()
@@ -290,7 +273,7 @@ impl UpstreamPool {
                 .and(oauth_subject)
                 .and_then(|subject| self.oauth_lifecycle_epoch(&config.name, subject));
             if self.upstream_is_ready(&config.name, readiness).await {
-                if readiness != Readiness::Connection {
+                if readiness == Readiness::Tools {
                     self.refresh_ui_resource_cache_for_healthy_upstream_if_needed(config)
                         .await;
                 }
@@ -305,7 +288,7 @@ impl UpstreamPool {
                 "upstream configuration changed before connection"
             );
             if self.upstream_is_ready(&config.name, readiness).await {
-                if readiness != Readiness::Connection {
+                if readiness == Readiness::Tools {
                     self.refresh_ui_resource_cache_for_healthy_upstream_if_needed(config)
                         .await;
                 }

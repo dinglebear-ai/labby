@@ -105,7 +105,8 @@ impl RateLimitHolds {
     }
 
     /// Hold KEY after a 429 whose text is ERROR. The wait is the one the
-    /// upstream named, else `FIRST_HOLD` doubling per 429 in a row.
+    /// upstream named, else `FIRST_HOLD`, doubled for each hold since the last
+    /// successful connect. A 429 during a hold goes to `extend`.
     pub(super) fn record(&self, upstream: &str, subject: &str, error: &str) -> Duration {
         let mut holds = self
             .holds
@@ -391,6 +392,21 @@ impl super::UpstreamPool {
             .record_if_current(upstream, subject, error, epoch)?;
         Self::log_rate_limit_hold(upstream, subject, wait);
         Some(wait)
+    }
+
+    /// `hold_after_call_rate_limit` when ERROR itself is a 429, and not an MCP
+    /// error that quotes one. MESSAGE is ERROR's bounded text.
+    pub(super) fn hold_after_service_error(
+        &self,
+        upstream: &str,
+        subject: Option<&str>,
+        error: &rmcp::ServiceError,
+        message: &str,
+        epoch: u64,
+    ) {
+        if super::capability_call::service_error_is_rate_limit(error) {
+            self.hold_after_call_rate_limit(upstream, subject.unwrap_or(""), message, epoch);
+        }
     }
 
     fn log_rate_limit_hold(upstream: &str, subject: &str, wait: Duration) {
