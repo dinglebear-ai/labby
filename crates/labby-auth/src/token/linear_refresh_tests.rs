@@ -649,6 +649,13 @@ async fn an_access_token_dropped_early_is_renewed_once_through_the_grant() {
     fixture.refresh(&token).await.unwrap();
     assert_eq!(fixture.answers.lock().unwrap().refreshes, 2);
 
+    // Also when only the lookup itself asks for another token.
+    let (fixture, token) = Fixture::overdue_with_a_live_access_token().await;
+    let rejected = ResponseTemplate::new(401).insert_header("www-authenticate", "Bearer");
+    fixture.answer(|answers| answers.raw_lookup = Some(rejected));
+    assert_eq!(fixture.refresh(&token).await.unwrap_err(), try_again());
+    assert_eq!(fixture.answers.lock().unwrap().refreshes, 2);
+
     // Renewing does not help: that says nothing about the user.
     let (fixture, token) = Fixture::overdue_with_a_live_access_token().await;
     fixture.answer(|answers| answers.accepted_from = usize::MAX);
@@ -864,4 +871,26 @@ async fn rechecks_log_no_token_email_or_user() {
     for private in ["worker-access-", "worker-refresh-", EMAIL, USER] {
         assert!(!logs.contains(private), "{private} in {logs}");
     }
+}
+
+/// Clients are told to try again soon, but a token endpoint that just failed is
+/// left alone, also when the token to renew has not expired.
+#[tokio::test]
+async fn a_failed_renewal_of_a_rejected_token_is_not_tried_again_at_once() {
+    let (fixture, token) = Fixture::overdue_with_a_live_access_token().await;
+    fixture.answer(|answers| {
+        answers.accepted_from = usize::MAX;
+        answers.raw_token = Some((503, "down"));
+    });
+    for _ in 0..3 {
+        assert_eq!(fixture.refresh(&token).await.unwrap_err(), try_again());
+        fixture.wait(Duration::from_secs(16)).await;
+    }
+    let requests = fixture.worker.received_requests().await.unwrap();
+    let renewals = requests
+        .iter()
+        .filter(|request| request.url.path() == "/token")
+        .count();
+    // One worked before the token was rejected.
+    assert_eq!(renewals, 2);
 }

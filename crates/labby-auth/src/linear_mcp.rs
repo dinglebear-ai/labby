@@ -100,12 +100,6 @@ impl LinearUser {
     }
 }
 
-/// Whether the upstream answered 401 and asked for another bearer token.
-fn token_rejected(error: &(dyn std::error::Error + 'static)) -> bool {
-    std::iter::successors(Some(error), |error| error.source())
-        .any(|error| error.is::<rmcp::transport::streamable_http_client::AuthRequiredError>())
-}
-
 /// What the stored upstream grants say about a user who signed in with one.
 #[derive(Clone, Debug)]
 pub(crate) enum Recheck {
@@ -322,18 +316,16 @@ impl McpLogin {
         config.auth_header = Some(access_token.to_string());
         let transport = StreamableHttpClientTransport::with_client(self.http.clone(), config);
         let call = async {
-            let client = ().serve(transport).await.map_err(|error| match error {
-                rmcp::service::ClientInitializeError::TransportError { error, .. } => {
-                    token_rejected(&error)
-                }
-                _ => false,
-            })?;
+            let client =
+                ().serve(transport)
+                    .await
+                    .map_err(|error| error.is_authorization_required())?;
             let mut arguments = serde_json::Map::new();
             arguments.insert("query".into(), "me".into());
             let result = client
                 .call_tool(CallToolRequestParams::new("get_user").with_arguments(arguments))
                 .await
-                .map_err(|error| token_rejected(&error));
+                .map_err(|error| error.is_authorization_required());
             client.cancel().await.ok();
             result
         };
@@ -481,7 +473,10 @@ impl McpLogin {
         };
         match asked.await {
             Ok(user) => user.map(Some).map_err(|error| error.kind()),
-            Err(OauthError::NeedsReauth(_)) => Ok(None),
+            Err(error @ OauthError::NeedsReauth(_)) => {
+                tracing::warn!(upstream = %self.upstream, kind = error.kind(), shared = credential == GATEWAY_SUBJECT, "a stored Linear grant is no longer usable");
+                Ok(None)
+            }
             Err(error) => Err(error.kind()),
         }
     }

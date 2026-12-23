@@ -850,8 +850,9 @@ impl UpstreamOauthManager {
                 .await?;
         }
 
-        self.refresh_failures.clear(&self.upstream.name, subject);
+        // A token that is not due says nothing about the last failed refresh.
         if refresh_due {
+            self.refresh_failures.clear(&self.upstream.name, subject);
             tracing::info!(
                 upstream = %self.upstream.name,
                 provider = %self.oauth_provider_label(),
@@ -890,7 +891,8 @@ impl UpstreamOauthManager {
 
     /// Refresh stored credentials whose access token the upstream answered with
     /// 401, although it has not expired. Does nothing when another caller has
-    /// replaced `rejected` meanwhile.
+    /// replaced `rejected` meanwhile. An unattended grant ignores `rejected` and
+    /// renews only when it is due.
     #[cfg(feature = "http-axum")]
     pub(crate) async fn refresh_rejected_auth_client(
         &self,
@@ -1065,6 +1067,8 @@ impl UpstreamOauthManager {
             subject_id = %crate::util::fingerprint(subject),
             scope = %self.oauth_scope_label(),
             elapsed_ms = started.elapsed().as_millis(),
+            rejected = rejected.is_some(),
+            renewed = did_refresh.load(std::sync::atomic::Ordering::Acquire),
             "upstream oauth: status refresh succeeded"
         );
         Ok(executed && did_refresh.load(std::sync::atomic::Ordering::Acquire))
