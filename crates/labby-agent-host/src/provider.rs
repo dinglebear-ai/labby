@@ -574,6 +574,13 @@ impl AcpProviderRuntime {
             let id = id.ok_or_else(|| {
                 AgentHostError::Provider("session/new answer has no sessionId".into())
             })?;
+            // An id another session already has: its messages would go there.
+            // An exited adapter has no routes, and its sessions are told so.
+            if !process.routes_to(&id, &request.session_id) && process.is_alive() {
+                return Err(AgentHostError::Conflict(format!(
+                    "adapter session {id} is already open"
+                )));
+            }
             return Ok((id, result));
         };
         // ACP: check the capability before calling either method.

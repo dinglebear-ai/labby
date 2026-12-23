@@ -23,7 +23,7 @@ use crate::accounts::{Accounts, SecretSealer};
 use crate::host::{Connection, Host, Limits, agent_info};
 use crate::map::AcpMapper;
 use crate::store::SqliteSessionStore;
-use crate::{OwnerId, SecretValue};
+use crate::{OwnerId, SecretValue, SessionStore as _};
 
 const MOCK_AGENT: &str = include_str!("mock_acp_agent.py");
 
@@ -1037,4 +1037,351 @@ async fn an_answer_whose_asker_is_gone_does_not_stop_the_reader() {
     })
     .await;
     agent.runtime.shutdown().await;
+}
+
+/// A client of a new host over `store`, as after a Labby restart, with session
+/// folders under `dir`.
+async fn connect_over(
+    dir: &std::path::Path,
+    store: SqliteSessionStore,
+    custom: BTreeMap<String, LaunchSpec>,
+    offered: &str,
+) -> CustomAgent {
+    let config = ProviderConfig {
+        custom,
+        shutdown_grace: Duration::from_millis(500),
+        ..ProviderConfig::default()
+    };
+    let (sink, events) = mpsc::channel(64);
+    let runtime = Arc::new(AcpProviderRuntime::new(config, sink.clone()));
+    let host = Host::with_agents(
+        Limits::default(),
+        agent_info(ProviderKind::from_name(offered).unwrap(), offered, "")
+            .into_iter()
+            .collect(),
+        store,
+        Arc::clone(&runtime),
+        Accounts::memory(dir.join("codex"), Arc::new(NoSecrets)).unwrap(),
+        AcpMapper::new(sink),
+    );
+    host.set_session_workspaces(dir.join("workspaces"));
+    drop(host.run_provider_events(events));
+    let mut agent = CustomAgent {
+        conn: host.connect(OwnerId::new("jake")),
+        transcript: dir.join("transcript.jsonl"),
+        runtime,
+        dispatcher: host.dispatcher(),
+        chat: String::new(),
+        next_id: 0,
+        _dir: tempfile::tempdir().unwrap(),
+    };
+    agent
+        .call(
+            "initialize",
+            json!({"channel": "ahp-root://", "protocolVersions": ["1.1.0"], "clientId": "c1"}),
+        )
+        .await;
+    agent
+}
+
+/// Subscribe to the session and its chat; returns the session's state.
+async fn open_chat(agent: &mut CustomAgent) -> Value {
+    let snapshot = agent
+        .call("subscribe", json!({"channel": CustomAgent::SESSION}))
+        .await;
+    let state = snapshot["result"]["snapshot"]["state"].clone();
+    state["defaultChat"]
+        .as_str()
+        .expect("a default chat")
+        .clone_into(&mut agent.chat);
+    let chat = agent.chat.clone();
+    agent.call("subscribe", json!({"channel": chat})).await;
+    state
+}
+
+/// Create a session that names no folder, and wait until it is ready.
+async fn create_folderless(agent: &mut CustomAgent, meta: Value) {
+    let created = agent
+        .call(
+            "createSession",
+            json!({"channel": CustomAgent::SESSION, "provider": "helper", "_meta": meta}),
+        )
+        .await;
+    assert!(created.get("error").is_none(), "{created}");
+    let dispatcher = agent.dispatcher.clone();
+    eventually(|| {
+        dispatcher
+            .session_state(CustomAgent::SESSION)
+            .is_some_and(|state| state.lifecycle == SessionLifecycle::Ready)
+    })
+    .await;
+}
+
+/// Send one message and return its ended turn, as JSON text.
+async fn one_turn(agent: &mut CustomAgent) -> String {
+    let chat = agent.chat.clone();
+    let started = json!({
+        "type": "chat/turnStarted", "turnId": "t1", "startedAt": "2026-12-22T00:00:00Z",
+        "message": {"text": "hi", "origin": {"kind": "user"}},
+    });
+    assert_eq!(agent.dispatch(&chat, started).await, None);
+    let dispatcher = agent.dispatcher.clone();
+    let ended = || {
+        let chat = dispatcher.chat_state(&chat)?;
+        chat.active_turn.is_none().then_some(())?;
+        serde_json::to_string(chat.turns.first()?).ok()
+    };
+    eventually(|| ended().is_some()).await;
+    ended().unwrap()
+}
+
+fn start_for(session: &str, owner: &str, provider: ProviderKind) -> StartSession {
+    StartSession {
+        session_id: SessionId::new(session),
+        owner: OwnerId::new(owner),
+        provider,
+        account: AccountLaunch {
+            account_id: AccountId::new("helper:own-login"),
+            env: BTreeMap::new(),
+        },
+        cwd: PathBuf::from("/tmp"),
+        mcp_servers: vec![],
+        resume: None,
+        extras: crate::SessionExtras::default(),
+    }
+}
+
+fn custom_runtime(
+    dir: &std::path::Path,
+    script: &str,
+) -> (Arc<AcpProviderRuntime>, mpsc::Receiver<ProviderEvent>) {
+    let (spec, _) = scripted_agent(dir, script, &json!({}));
+    let config = ProviderConfig {
+        custom: BTreeMap::from([("helper".to_owned(), spec)]),
+        shutdown_grace: Duration::from_millis(500),
+        ..ProviderConfig::default()
+    };
+    let (sink, events) = mpsc::channel(64);
+    (Arc::new(AcpProviderRuntime::new(config, sink)), events)
+}
+
+/// An agent that gives a second session the id of an open one is refused it,
+/// so no owner's output reaches another, and the first session goes on.
+#[tokio::test]
+async fn an_agent_session_id_given_out_twice_is_refused() {
+    const SAME_ID: &str = r#"
+import json, sys
+def send(m): print(json.dumps({"jsonrpc": "2.0", **m}), flush=True)
+for line in sys.stdin:
+    m = json.loads(line); method = m.get("method")
+    if "id" not in m: continue
+    result = {}
+    if method == "initialize": result = {"protocolVersion": 1, "agentCapabilities": {}}
+    elif method == "session/new": result = {"sessionId": "main"}
+    elif method == "session/prompt":
+        send({"method": "session/update", "params": {"sessionId": "main", "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "the answer"}}}})
+        result = {"stopReason": "end_turn"}
+    send({"id": m["id"], "result": result})
+"#;
+    let dir = tempfile::tempdir().unwrap();
+    let (runtime, mut events) = custom_runtime(dir.path(), SAME_ID);
+    let helper = ProviderKind::from_name("helper").unwrap();
+    runtime
+        .start(start_for("alice-1", "alice", helper))
+        .await
+        .unwrap();
+    let second = runtime.start(start_for("bob-1", "bob", helper)).await;
+    assert!(
+        matches!(second, Err(AgentHostError::Conflict(_))),
+        "{second:?}"
+    );
+    runtime
+        .request(
+            &SessionId::new("alice-1"),
+            "session/prompt",
+            json!({"prompt": []}),
+        )
+        .await
+        .unwrap();
+    let mut answered = Vec::new();
+    while let Ok(event) = events.try_recv() {
+        if let ProviderEvent::Notification {
+            session_id, params, ..
+        } = event
+            && params.to_string().contains("the answer")
+        {
+            answered.push(session_id);
+        }
+    }
+    runtime.shutdown().await;
+    assert_eq!(answered, [SessionId::new("alice-1")]);
+}
+
+/// What an agent logs while it opens another owner's session goes to nobody.
+#[tokio::test]
+async fn output_while_another_owners_session_opens_is_not_forwarded() {
+    const LOUD: &str = r#"
+import json, sys, time
+n = 0
+for line in sys.stdin:
+    m = json.loads(line); method = m.get("method")
+    if "id" not in m: continue
+    result = {}
+    if method == "initialize": result = {"protocolVersion": 1, "agentCapabilities": {}}
+    elif method == "session/new":
+        n += 1
+        print("opening folder " + m["params"]["cwd"], file=sys.stderr, flush=True)
+        time.sleep(0.3)
+        result = {"sessionId": f"s-{n}"}
+    print(json.dumps({"jsonrpc": "2.0", "id": m["id"], "result": result}), flush=True)
+"#;
+    let dir = tempfile::tempdir().unwrap();
+    let (runtime, mut events) = custom_runtime(dir.path(), LOUD);
+    let helper = ProviderKind::from_name("helper").unwrap();
+    runtime
+        .start(start_for("alice-1", "alice", helper))
+        .await
+        .unwrap();
+    let mut bob = start_for("bob-1", "bob", helper);
+    bob.cwd = PathBuf::from("/bob-project");
+    runtime.start(bob).await.unwrap();
+    let mut leaked = Vec::new();
+    while let Ok(event) = events.try_recv() {
+        if let ProviderEvent::Notification {
+            session_id, params, ..
+        } = event
+            && params.to_string().contains("bob-project")
+        {
+            leaked.push((session_id, params));
+        }
+    }
+    runtime.shutdown().await;
+    assert!(leaked.is_empty(), "{leaked:?}");
+}
+
+/// A session whose agent left the configuration is still there: a message says
+/// why it cannot run, its folder is kept, and it can be disposed.
+#[tokio::test]
+async fn a_session_of_a_removed_agent_says_why_it_cannot_run() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = SqliteSessionStore::memory().unwrap();
+    let (spec, _) = mock_agent(dir.path(), &json!({}));
+    let custom = BTreeMap::from([("helper".to_owned(), spec)]);
+    let mut first = connect_over(dir.path(), store.clone(), custom, "helper").await;
+    create_folderless(&mut first, json!({})).await;
+    first.runtime.shutdown().await;
+    // "e2e" in hex.
+    let folder = dir.path().join("workspaces").join("653265");
+    std::fs::write(folder.join("notes.txt"), "work").unwrap();
+
+    let mut again = connect_over(dir.path(), store, BTreeMap::new(), "claude").await;
+    open_chat(&mut again).await;
+    let shown = one_turn(&mut again).await;
+    assert!(
+        shown.contains("provider helper is not configured"),
+        "{shown}"
+    );
+    assert!(folder.join("notes.txt").exists());
+    let disposed = again
+        .call("disposeSession", json!({"channel": CustomAgent::SESSION}))
+        .await;
+    assert!(disposed.get("error").is_none(), "{disposed}");
+    eventually(|| !folder.exists()).await;
+}
+
+/// Opens nothing while its flag is set, as with the wrong key.
+struct FlakySealer(Arc<AtomicBool>);
+
+impl SecretSealer for FlakySealer {
+    fn seal(&self, _: &[u8], secret: &[u8]) -> Result<Vec<u8>> {
+        Ok(secret.to_vec())
+    }
+    fn open(&self, _: &[u8], sealed: &[u8]) -> Result<SecretValue> {
+        if self.0.load(Ordering::SeqCst) {
+            return Err(AgentHostError::Forbidden);
+        }
+        Ok(SecretValue::new(
+            String::from_utf8(sealed.to_vec()).unwrap(),
+        ))
+    }
+}
+
+/// Extras that could not be read back stay stored as they were, whatever is
+/// set meanwhile, and the client is told its settings are missing too.
+#[tokio::test]
+async fn extras_that_could_not_be_read_are_not_written_over() {
+    let dir = tempfile::tempdir().unwrap();
+    let broken = Arc::new(AtomicBool::new(false));
+    let store = SqliteSessionStore::memory()
+        .unwrap()
+        .with_sealer(Arc::new(FlakySealer(broken.clone())));
+    let mut profile = agent_with_settings();
+    profile["initialize"] =
+        json!({"protocolVersion": 1, "agentCapabilities": {"loadSession": true}});
+    // Its settings come with a loaded session too.
+    let script = MOCK_AGENT.replace(
+        "elif method in (\"session/load\", ",
+        "elif method == \"session/load\":\n        ok(request_id, session)\n    elif method in (",
+    );
+    let (spec, _) = scripted_agent(dir.path(), &script, &profile);
+    let custom = BTreeMap::from([("helper".to_owned(), spec)]);
+    let mut first = connect_over(dir.path(), store.clone(), custom.clone(), "helper").await;
+    let browser = json!({"name": "browser", "command": "b", "args": [], "env": []});
+    create_folderless(&mut first, json!({"acp": {"mcpServers": [browser]}})).await;
+    assert_eq!(first.set(json!({"mode": "code"})).await, None);
+    let id = SessionId::new("e2e");
+    let mut before = crate::SessionExtras::default();
+    for _ in 0..100 {
+        before = store.get_extras(&id).await.unwrap();
+        if !before.settings.is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(before.settings.get("mode"), Some(&json!("code")));
+    assert_eq!(before.mcp_servers.len(), 1);
+    first.runtime.shutdown().await;
+
+    broken.store(true, Ordering::SeqCst);
+    let mut again = connect_over(dir.path(), store.clone(), custom, "helper").await;
+    broken.store(false, Ordering::SeqCst);
+    let snapshot = open_chat(&mut again).await;
+    let notice = snapshot["_meta"]["acp"]["error"].as_str().unwrap();
+    assert!(notice.contains("settings, such as its mode"), "{notice}");
+    one_turn(&mut again).await;
+    assert_eq!(again.setting("mode"), Some(json!("ask")));
+    assert_eq!(again.set(json!({"model": "large"})).await, None);
+    // The change works in this run, and is kept for the agent's next start.
+    let dispatcher = again.dispatcher.clone();
+    eventually(|| {
+        dispatcher.kept_settings(CustomAgent::SESSION).get("model") == Some(&json!("large"))
+    })
+    .await;
+    // Time for a write to the store, had one been queued.
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(store.get_extras(&id).await.unwrap(), before);
+    again.runtime.shutdown().await;
+}
+
+/// Labby's own environment does not reach a custom agent.
+#[tokio::test]
+async fn labbys_own_environment_does_not_reach_an_agent() {
+    const ENV: &str = r#"
+import json, os, sys
+for line in sys.stdin:
+    m = json.loads(line)
+    if "id" not in m: continue
+    r = {"protocolVersion": 1, "agentCapabilities": {}, "_meta": {"env": sorted(os.environ)}} if m["method"] == "initialize" else {"sessionId": "s-1"}
+    print(json.dumps({"jsonrpc": "2.0", "id": m["id"], "result": r}), flush=True)
+"#;
+    let dir = tempfile::tempdir().unwrap();
+    let (runtime, _events) = custom_runtime(dir.path(), ENV);
+    let helper = ProviderKind::from_name("helper").unwrap();
+    runtime.start(start_for("a", "a", helper)).await.unwrap();
+    let info = runtime.agent_info(&SessionId::new("a")).unwrap();
+    runtime.shutdown().await;
+    let names = info["_meta"]["env"].to_string();
+    assert!(names.contains("MOCK_ACP_PROFILE"), "{names}");
+    assert!(std::env::var_os("CARGO_MANIFEST_DIR").is_some());
+    assert!(!names.contains("CARGO_MANIFEST_DIR"), "{names}");
 }

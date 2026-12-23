@@ -42,7 +42,9 @@ it.
 A Codex adapter starts in its account's `CODEX_HOME`, because Codex reads
 `.codex/config.toml` in its working folder as project config. A launch path
 that names a file relative to Labby's own folder is made absolute first, so a
-`[agent_host.codex]` such as `node adapter.mjs` still finds its script.
+`[agent_host.codex]` such as `node adapter.mjs` still finds its script. Only
+the command, or an argument that is itself a file, is changed: write a path
+inside an option, such as `--import=/opt/labby/hook.mjs`, as an absolute one.
 
 ## Accounts
 
@@ -188,8 +190,8 @@ starts an agent when a session needs one.
 
 | Field | Becomes |
 | --- | --- |
-| `config.account` | the Labby account the adapter runs under, fixed for the session |
-| `workingDirectories` | the agent's working folder (`file:` URIs on the host). With none, the session runs in its own private folder, `agent-host/workspaces/<session id in hex>/` under the installation root, the same on every start and removed when the session is disposed; a new session with that id discards a folder left behind. Clients get its path under `_meta.acp` (`{"method": "createSession", "workingDirectory", "note"}`). An id over 120 bytes needs a working directory |
+| `config.account` | the Labby account the adapter runs under, fixed for the session. The name is reserved: a custom agent's own option with the id `account` cannot be set here, only once the session is ready |
+| `workingDirectories` | the agent's working folder (`file:` URIs on the host). With none, the session runs in its own private folder, `agent-host/workspaces/<session id in hex>/` under the installation root, the same on every start and removed when the session is disposed; a new session with that id discards a folder left behind, and one that fails to start removes the folder made for it. Clients get its path under `_meta.acp` (`{"method": "createSession", "workingDirectory", "note"}`). An id over 120 bytes needs a working directory |
 | any other `config` key | the agent's mode or config option of that id, set before the session is ready. One that did not take is under `_meta.refusedConfig` with why, and reaches clients under `_meta.acp` as `{"method": "createSession", "configId", "error"}` |
 | `_meta.acp.sessionId` | `session/load` (or `session/resume`) of that agent session instead of `session/new`, so a session started outside the host continues in it. One that a host session already runs is refused: as not found for another owner, and as a conflict naming that session for its own owner |
 | `_meta.acp.mcpServers` | ACP `McpServer` objects sent after the host's own; stdio always, HTTP and SSE only when the agent advertises them, otherwise the start fails naming the server |
@@ -202,7 +204,10 @@ with the accounts' at-rest key and bound to the session, so a session restored
 after Labby restarts gets them again. Whether a prompt has already carried the
 instructions is kept with them, so a restored session is not given them twice.
 Extras that cannot be read back reach clients under `_meta.acp`
-(`{"method": "restore", "error"}`), and the session starts without them.
+(`{"method": "restore", "error"}`), and the session starts without them, on the
+agent's own settings, its mode included. The saved copy is left as it is, so a
+Labby restart can read it again; until then, settings changed in that session
+apply but are not saved.
 
 `resolveSessionConfig` answers before a session starts. Only the account is
 known then: `schema.properties.account` lists the owner's accounts for the
@@ -269,7 +274,9 @@ agents' own history.
   channel that applies backpressure rather than discarding. Adapter stderr and
   other non-protocol lines are redacted and cut to 2,048 characters. Lines no
   single owner's session may see (written before a session exists, or by a
-  Claude or custom adapter that several owners share) are logged, not forwarded. A
+  Claude or custom adapter that several owners share, or that is opening
+  another owner's session) are logged, not forwarded. An agent that gives a new
+  session an id one of its open sessions has is refused that session. A
   stdout frame over 16 MiB stops the adapter (see
   [Files and limits](#files-and-limits)).
 - **Client actions the agent cannot follow.** `chat/truncated` is refused

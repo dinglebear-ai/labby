@@ -944,7 +944,8 @@ async fn instructions_delivered<S, P, A, M>(
 }
 
 /// Write a session's extras beside the index. A failure costs only a
-/// restart's copy, so it is logged and reaches clients, never fatal.
+/// restart's copy, so it is logged and reaches clients, never fatal. A stored
+/// copy that could not be read back is left as it is.
 async fn keep_extras<S, P, A, M>(
     inner: &Arc<Inner<S, P, A, M>>,
     session: &SessionId,
@@ -955,6 +956,15 @@ async fn keep_extras<S, P, A, M>(
     A: AccountResolver + 'static,
     M: Mapper<P>,
 {
+    let unread = inner
+        .dispatcher
+        .lock()
+        .sessions
+        .get(&dispatchable::session_uri(session.as_str()))
+        .is_some_and(|entry| entry.extras_unread);
+    if unread {
+        return;
+    }
     if let Err(error) = inner.store.put_extras(session, extras).await {
         tracing::warn!(
             surface = "agent_host",
@@ -1020,7 +1030,7 @@ where
                             surface = "agent_host",
                             action = "restore",
                             kind = error.kind(),
-                            "could not read a session's MCP servers and instructions"
+                            "could not read a session's MCP servers, instructions and settings"
                         );
                         unreadable.push(record.id.clone());
                         SessionExtras::default()
@@ -1032,6 +1042,11 @@ where
         let mut core = inner.dispatcher.lock();
         if core.disposals == before {
             queues = core.hydrate(restored);
+            for (uri, _) in &queues {
+                if let Some(entry) = core.sessions.get_mut(uri) {
+                    entry.extras_unread = unreadable.contains(&entry.id);
+                }
+            }
             break;
         }
     }
@@ -1044,7 +1059,7 @@ where
             crate::map::pass_through(
                 &inner.dispatcher,
                 session,
-                json!({"method": "restore", "error": "this session's MCP servers and instructions could not be read back, so it starts without them"}),
+                json!({"method": "restore", "error": "this session's MCP servers, instructions and settings, such as its mode, could not be read back, so it starts without them and with the agent's own settings. The saved copy is kept: restart Labby to read it again. Until then, settings changed here are not saved"}),
             );
         }
     }
@@ -1516,6 +1531,16 @@ where
     if let Err(error) = stored {
         // An adapter the host does not track would run until someone noticed.
         drop_adapter(inner, &id).await;
+        // Nor would anything remove the folder of a session with no row.
+        if created_at.is_none()
+            && record.working_directories.is_empty()
+            && let Some(folder) = inner
+                .workspaces
+                .get()
+                .and_then(|root| workspace_of(root, &id))
+        {
+            discard_workspace(&folder).await;
+        }
         inner.starting.fetch_sub(1, Ordering::SeqCst);
         return Err(error.to_string());
     }
@@ -1596,6 +1621,8 @@ where
     A: AccountResolver + 'static,
     M: Mapper<P>,
 {
+    // The folder this call made for a new session.
+    let mut made = None;
     let cwd = match directories.first() {
         Some(cwd) => cwd.clone(),
         None => {
@@ -1604,6 +1631,7 @@ where
                 .get()
                 .ok_or("a working directory is required")?;
             let cwd = session_workspace(root, id, fresh).await?;
+            made = fresh.then(|| cwd.clone());
             crate::map::pass_through(
                 &inner.dispatcher,
                 id,
@@ -1612,6 +1640,34 @@ where
             cwd
         }
     };
+    let started = start_adapter(inner, id, owner, provider, cwd, account, resume, extras).await;
+    // A session that never started has no index row, so nothing else would
+    // remove its folder after a restart.
+    if started.is_err()
+        && let Some(folder) = &made
+    {
+        discard_workspace(folder).await;
+    }
+    started
+}
+
+/// Start the adapter in `cwd` under the session's account.
+async fn start_adapter<S, P, A, M>(
+    inner: &Arc<Inner<S, P, A, M>>,
+    id: &SessionId,
+    owner: &OwnerId,
+    provider: ProviderKind,
+    cwd: PathBuf,
+    account: Option<AccountId>,
+    resume: Option<String>,
+    extras: SessionExtras,
+) -> Result<(AccountId, crate::StartedSession), String>
+where
+    S: SessionStore + 'static,
+    P: ProviderRuntime + 'static,
+    A: AccountResolver + 'static,
+    M: Mapper<P>,
+{
     let launch = inner
         .accounts
         .resolve(owner, provider, account.as_ref())

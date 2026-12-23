@@ -3870,6 +3870,24 @@ oauth = { mode = "authorization_code_pkce", registration = { strategy = "dynamic
         );
     }
 
+    /// A gateway write renders the whole config, so agents by name must render.
+    #[cfg(feature = "gateway")]
+    #[test]
+    fn a_gateway_write_keeps_other_acp_agents() {
+        let raw = "[agent_host.codex]\ncommand = \"c\"\n\n[agent_host.zed-1]\ncommand = \"z\"\nargs = [\"a\"]\n[agent_host.zed-1.env]\nTOKEN = \"made-up\"\n\n[agent_host.agents]\ncommand = \"y\"\n";
+        let cfg = parse_normalized_config(raw);
+        assert_eq!(cfg.agent_host.agents.len(), 2);
+        let again: LabConfig = toml::from_str(&toml::to_string(&cfg).unwrap()).unwrap();
+        assert_eq!(again.agent_host.agents.len(), 2);
+        assert_eq!(again.agent_host.codex, cfg.agent_host.codex);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        std::fs::write(&path, raw).unwrap();
+        crate::dispatch::gateway::config_store::write_gateway_config(&path, &cfg).unwrap();
+        let after = std::fs::read_to_string(&path).unwrap();
+        assert!(after.contains("[agent_host.zed-1.env]"), "{after}");
+    }
+
     #[test]
     fn agent_host_declares_other_acp_agents_by_name() {
         let cfg = parse_normalized_config(
@@ -3885,6 +3903,9 @@ oauth = { mode = "authorization_code_pkce", registration = { strategy = "dynamic
         );
         // A bad name, a stray field or a table with no command is refused.
         for bad in [
+            "[agent_host]\nenabled = true\n",
+            "[agent_host.\"../x\"]\ncommand = \"x\"\n",
+            "[agent_host.claude]\ncommand = \"x\"\nlabel = \"L\"\n",
             "[agent_host.Happier]\ncommand = \"x\"\n",
             "[agent_host.happier]\ncommand = \"x\"\nflags = []\n",
             "[agent_host.happier]\nlabel = \"x\"\n",

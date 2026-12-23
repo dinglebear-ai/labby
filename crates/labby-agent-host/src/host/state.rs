@@ -94,6 +94,9 @@ pub(super) struct SessionEntry {
     /// What the client added at `createSession`, and the settings a restarted
     /// agent goes back to.
     pub(super) extras: SessionExtras,
+    /// The stored extras could not be read back. `extras` is then only what
+    /// this run added, so it is never written over the stored copy.
+    pub(super) extras_unread: bool,
     /// Settings a restarted agent could not go back to. The next message is
     /// held back to show them.
     lost: BTreeMap<String, Lost>,
@@ -695,6 +698,7 @@ impl Core {
                 last_activity: Instant::now(),
                 record,
                 extras: SessionExtras::default(),
+                extras_unread: false,
                 lost: BTreeMap::new(),
                 held: None,
                 unanswered: None,
