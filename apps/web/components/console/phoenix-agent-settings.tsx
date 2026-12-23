@@ -1,6 +1,6 @@
 'use client'
 
-import { useEffect, useId, useState, useSyncExternalStore, type RefObject } from 'react'
+import { useEffect, useId, useRef, useState, useSyncExternalStore, type RefObject } from 'react'
 import * as ToggleGroup from '@radix-ui/react-toggle-group'
 import { Check, ChevronDown, Search } from 'lucide-react'
 import { ClientLogo } from '@/components/orbit/client-logo'
@@ -30,37 +30,42 @@ export interface AgentChoices {
  * chat of `provider` can start with. Picks are kept per agent.
  */
 export function useAgentChoices(host: PhoenixAgentHost | undefined, provider: string, sessionId: string | undefined): AgentChoices {
-  const [picked, setPicked] = useState<Record<string, Picks>>({})
-  const [offer, setOffer] = useState<{ provider: string; settings?: PhoenixSetting[]; error?: string }>()
+  // Another host is another person's: their picks and accounts do not carry over.
+  const [picked, setPicked] = useState<{ host?: PhoenixAgentHost; agents: Record<string, Picks> }>({ agents: {} })
+  const [offer, setOffer] = useState<{ host: PhoenixAgentHost; provider: string; settings?: PhoenixSetting[]; error?: string }>()
   const [failure, setFailure] = useState<{ sessionId: string; text: string }>()
   const current = useSyncExternalStore(
     host ? (listener) => host.onChange(listener) : never,
     () => (host && sessionId ? host.settings(sessionId) : undefined),
     () => undefined,
   )
-  const picks = picked[provider] ?? NO_PICKS
+  const picks = (picked.host === host ? picked.agents[provider] : undefined) ?? NO_PICKS
 
   // Read again for every new chat: the agent's list is the one its last chat had.
   useEffect(() => {
     if (!host || !provider || sessionId) return
     let stale = false
-    setOffer((known) => known?.provider === provider ? known : undefined)
+    setOffer((known) => known?.host === host && known.provider === provider ? known : undefined)
     host.offered(provider).then(
-      (settings) => { if (!stale) setOffer({ provider, settings }) },
-      (reason: unknown) => { if (!stale) setOffer({ provider, error: reason instanceof Error ? reason.message : 'Could not read what this agent offers' }) },
+      (settings) => { if (!stale) setOffer({ host, provider, settings }) },
+      (reason: unknown) => { if (!stale) setOffer({ host, provider, error: reason instanceof Error ? reason.message : 'Could not read what this agent offers' }) },
     )
     return () => { stale = true }
   }, [host, provider, sessionId])
 
-  const offered = offer?.provider === provider ? offer : undefined
+  const offered = offer?.host === host && offer?.provider === provider ? offer : undefined
   const choose = (id: string, value: PhoenixSettingValue | undefined) => {
-    setPicked((all) => {
-      const next = { ...all[provider] }
-      if (value === undefined) delete next[id]
-      else next[id] = value
-      return { ...all, [provider]: next }
-    })
-    if (!host || !sessionId || value === undefined) return
+    if (!sessionId) {
+      setPicked((all) => {
+        const agents = all.host === host ? all.agents : {}
+        const next = { ...agents[provider] }
+        if (value === undefined) delete next[id]
+        else next[id] = value
+        return { host, agents: { ...agents, [provider]: next } }
+      })
+      return
+    }
+    if (!host || value === undefined) return
     setFailure(undefined)
     host.configure(sessionId, id, value).catch((reason: unknown) => {
       setFailure({ sessionId, text: reason instanceof Error ? reason.message : 'Phoenix could not change that setting' })
@@ -96,7 +101,7 @@ function ChoiceList({ label, choices, selected, onPick }: { label: string; choic
     .filter(({ choice }) => `${choice.label} ${choice.value} ${choice.description ?? ''}`.toLowerCase().includes(wanted))
   return <>
     {choices.length > MANY_CHOICES ? <span className="phoenix-choice-search"><Search aria-hidden/><input type="search" aria-label={`Search ${label.toLowerCase()} choices`} placeholder={`Search ${choices.length} choices`} value={search} onChange={(event) => setSearch(event.target.value)}/></span> : null}
-    <ToggleGroup.Root type="single" orientation="vertical" aria-label={label} value={String(selected)} onValueChange={(value) => { if (value) onPick(Number(value)) }} className="phoenix-choice-list aurora-scrollbar">
+    <ToggleGroup.Root type="single" role="radiogroup" orientation="vertical" aria-label={label} value={String(selected)} onValueChange={(value) => { if (value) onPick(Number(value)) }} className="phoenix-choice-list aurora-scrollbar">
       {shown.map(({ choice, index }) => <ToggleGroup.Item key={index} value={String(index)} className="phoenix-choice-row">
         <span><strong>{choice.label}</strong>{choice.description ? <small>{choice.description}</small> : null}</span>
         <Check aria-hidden/>
@@ -107,26 +112,31 @@ function ChoiceList({ label, choices, selected, onPick }: { label: string; choic
 }
 
 /** One setting with its choices in the open: a list, a level or a row of chips. */
-function Setting({ setting, live, onChoose }: { setting: PhoenixSetting; live: boolean; onChoose: (value: PhoenixSettingValue | undefined) => void }) {
+function Setting({ setting, live, picked, onChoose }: { setting: PhoenixSetting; live: boolean; picked: boolean; onChoose: (value: PhoenixSettingValue | undefined) => void }) {
   const id = useId()
+  const field = useRef<HTMLElement>(null)
   const selected = setting.choices.findIndex((choice) => choice.value === setting.value)
   const pick = (index: number) => { if (index !== selected) onChoose(setting.choices[index]?.value) }
-  // A new chat can leave a setting to its agent; an account is always known.
-  const mayLeave = !live && setting.id !== 'account'
-  const group = { type: 'single' as const, 'aria-labelledby': id, value: String(selected), onValueChange: (value: string) => { if (value) pick(Number(value)) } }
-  return <section className="phoenix-agent-field">
+  const unset = setting.id === 'account' ? 'Choose an account' : live ? 'Not reported' : 'Agent’s default'
+  const reset = () => {
+    // The button goes away, so focus moves on to the choices.
+    field.current?.querySelector<HTMLElement>('[role=radio]')?.focus()
+    onChoose(undefined)
+  }
+  const group = { type: 'single' as const, role: 'radiogroup', 'aria-labelledby': id, value: String(selected), onValueChange: (value: string) => { if (value) pick(Number(value)) } }
+  return <section ref={field} className="phoenix-agent-field">
     <header>
       <span id={id} title={setting.description}>{setting.title}</span>
       {selected >= 0
-        ? mayLeave ? <button type="button" aria-label={`Use the agent’s default ${setting.title.toLowerCase()}`} onClick={() => onChoose(undefined)}>Reset</button> : null
-        : <small>{mayLeave ? 'Agent’s default' : 'Not reported'}</small>}
+        ? picked && !live ? <button type="button" aria-label={`Use the default ${setting.title.toLowerCase()}`} onClick={reset}>Reset</button> : null
+        : <small>{unset}</small>}
     </header>
     {setting.id === 'model' || setting.choices.length > MANY_CHOICES
       ? <ChoiceList label={setting.title} choices={setting.choices} selected={selected} onPick={pick}/>
       : isEffortScale(setting)
         ? <ToggleGroup.Root {...group} className="phoenix-effort">
-          {setting.choices.map((choice, index) => <ToggleGroup.Item key={index} value={String(index)} title={choice.description} data-lit={index <= selected || undefined}>
-            <i aria-hidden style={{ height: 6 + (20 * index) / (setting.choices.length - 1) }}/><span>{choice.label}</span>
+          {setting.choices.map((choice, index) => <ToggleGroup.Item key={index} value={String(index)} title={choice.description ?? choice.label} data-lit={index <= selected || undefined}>
+            <i aria-hidden style={{ height: 6 + (20 * index) / (setting.choices.length - 1), marginTop: 20 - (20 * index) / (setting.choices.length - 1) }}/><span>{choice.label}</span>
           </ToggleGroup.Item>)}
         </ToggleGroup.Root>
         : <ToggleGroup.Root {...group} className="phoenix-choice-chips">
@@ -136,7 +146,7 @@ function Setting({ setting, live, onChoose }: { setting: PhoenixSetting; live: b
 }
 
 function footnote(choices: AgentChoices, newChatWith: string | undefined): string {
-  if (choices.live) return 'Changes apply to this chat. Another agent starts a new one.'
+  if (choices.live) return 'Changes apply to this chat. For another agent or account, start a new one.'
   if (choices.loading) return 'Reading what this agent offers…'
   const next = newChatWith ? `Your next message starts a new chat with ${newChatWith}.` : 'These apply to your next new chat.'
   if (choices.settings.some((setting) => setting.id !== 'account')) return next
@@ -178,11 +188,11 @@ export function PhoenixAgentPicker({ agents, agent, choices, leavesChat, compose
     {composer ? <PopoverAnchor virtualRef={composer as RefObject<HTMLElement>}/> : null}
     <PopoverContent side="top" align="end" sideOffset={8} collisionPadding={12} aria-label="Agent settings" className="phoenix-agent-menu">
       <div className="phoenix-agent-scroll aurora-scrollbar">
-        <ToggleGroup.Root type="single" aria-label="Agent" value={agent} onValueChange={(value) => { if (value) onAgent(value) }} className="phoenix-agent-tiles">
+        <ToggleGroup.Root type="single" role="radiogroup" aria-label="Agent" value={agent} onValueChange={(value) => { if (value) onAgent(value) }} className="phoenix-agent-tiles">
           {tiles.map((entry) => <ToggleGroup.Item key={entry.model} value={entry.model} title={entry.displayName}><AgentLogo name={entry.displayName} size={22}/><span>{entry.displayName}</span></ToggleGroup.Item>)}
         </ToggleGroup.Root>
         <div key={agent} className="phoenix-agent-fields">
-          {choices.settings.map((setting) => <Setting key={setting.id} setting={setting} live={choices.live} onChoose={(value) => choices.choose(setting.id, value)}/>)}
+          {choices.settings.map((setting) => <Setting key={setting.id} setting={setting} live={choices.live} picked={choices.picks[setting.id] !== undefined} onChoose={(value) => choices.choose(setting.id, value)}/>)}
           {choices.loading ? <div aria-hidden className="phoenix-agent-loading"><i/><i/><i/></div> : null}
         </div>
       </div>

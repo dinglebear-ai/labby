@@ -26,6 +26,8 @@ export interface AgentSignIn {
   user_code?: string
   /** Whether that page ends with a code to bring back (Claude). */
   needs_code: boolean
+  /** When the server stops waiting. */
+  expires_at: string
 }
 
 export type AgentSignInFor = { provider: AgentProvider; label: string } | { account_id: string }
@@ -59,6 +61,12 @@ export class AgentAccountsApiError extends Error implements ServiceActionError {
     this.code = code
     this.param = param
   }
+}
+
+/** Whether the connection, or a proxy on the way, dropped a call the server may still be answering. */
+export function isDroppedCall(reason: unknown): boolean {
+  if (!(reason instanceof AgentAccountsApiError)) return false
+  return reason.code === 'backend_unreachable' || (reason.code === undefined && [502, 503, 504].includes(reason.status))
 }
 
 const MOCK_ACCOUNTS: AgentAccount[] = [

@@ -220,7 +220,7 @@ async function scriptedHost(config?: () => Record<string, unknown>) {
   const dispatched: Array<Record<string, unknown>> = []
   const created: Array<Record<string, unknown>> = []
   let seq = 0
-  const snapshot = (uri: string) => uri === session
+  const snapshot = (uri: string) => uri.startsWith('ahp-session:')
     ? { resource: uri, fromSeq: seq, state: { provider: 'claude', title: '', status: 1, createdAt: startedAt, modifiedAt: startedAt, lifecycle: 'ready', chats: [], defaultChat: chat, ...config?.() } }
     : { resource: uri, fromSeq: seq, state: { resource: uri, title: '', status: 1, modifiedAt: startedAt, turns: [] } }
   void (async () => {
@@ -307,12 +307,10 @@ test('after the socket is replaced, the session is subscribed again on the new o
 test('a new chat is offered what its agent lists, and starts with the picks', async () => {
   Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: { getItem: () => '/work', setItem: () => undefined, removeItem: () => undefined } })
   const host = await scriptedHost(() => ({ config: { schema: modeSchema(['ask', 'code']), values: { mode: 'ask' } }, _meta: { refusedConfig: { mode: 'not for this account' } } }))
-  // Every session channel answers with the scripted session's state.
   const phoenix = new PhoenixAgentHost(host.open, async () => ['claude'])
   assert.deepEqual(await phoenix.offered('claude'), [{ id: 'mode', title: 'Mode', choices: [{ value: 'ask', label: 'ask' }, { value: 'code', label: 'code' }], value: 'ask' }])
-  const starting = phoenix.start('claude', undefined, undefined, { mode: 'code' })
-  starting.catch(() => undefined)
-  await settle()
+  const started = await phoenix.start('claude', undefined, undefined, { mode: 'code' })
+  assert.equal(phoenix.settings(started.session_id)?.error, 'Mode was not changed: not for this account')
   assert.equal(host.created[0].provider, 'claude')
   assert.deepEqual(host.created[0].config, { mode: 'code' })
   host.close()
@@ -339,6 +337,26 @@ test('a changed setting goes to the agent, and one it refuses goes back with the
   // The same change again, and this time it holds.
   await phoenix.configure(host.session, 'mode', 'code')
   host.action(host.session, { type: 'session/configChanged', config: { mode: 'code' } })
+  await settle()
+  assert.equal(phoenix.settings(host.session)?.error, undefined)
+})
+
+test('two quick changes keep the refusal of the first', async () => {
+  const schema = { type: 'object', properties: { ...modeSchema(['ask', 'code']).properties, effort: { type: 'string', title: 'Effort', enum: ['low', 'high'], sessionMutable: true } } }
+  const host = await scriptedHost(() => ({ config: { schema, values: { mode: 'ask', effort: 'low' } } }))
+  const phoenix = new PhoenixAgentHost(host.open, async () => ['claude'])
+  await phoenix.read(host.session)
+  await phoenix.configure(host.session, 'mode', 'code')
+  await phoenix.configure(host.session, 'effort', 'high')
+  host.action(host.session, { type: 'session/configChanged', config: { mode: 'code' } })
+  host.action(host.session, { type: 'session/configChanged', config: { effort: 'high' } })
+  host.action(host.session, { type: 'session/configChanged', config: { mode: 'ask' } })
+  host.action(host.session, { type: 'session/metaChanged', _meta: { acp: { configId: 'mode', error: { message: 'not now' } } } })
+  await settle()
+  assert.equal(phoenix.settings(host.session)?.error, 'Mode was not changed: not now')
+  // The next change starts clean, and the old refusal does not come back with it.
+  await phoenix.configure(host.session, 'effort', 'low')
+  host.action(host.session, { type: 'session/configChanged', config: { effort: 'low' } })
   await settle()
   assert.equal(phoenix.settings(host.session)?.error, undefined)
 })

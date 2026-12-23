@@ -2,9 +2,9 @@
 """Stands in for `claude setup-token` and `codex login --device-auth` in tests.
 
 Claude's half needs a terminal, draws with cursor moves the way the real one
-does, and answers three codes: "short" is turned down and asked for again,
-"bad#state" fails the login, anything with a "#" yields a token. Codex's half
-finishes when a file called "approve" (or "deny") appears in CODEX_HOME.
+does, and asks again for a code without a "#"; "bad#state" fails the login and
+any other code yields a token. Codex's half finishes when a file called
+"approve" appears in CODEX_HOME.
 """
 
 import os
@@ -41,7 +41,9 @@ def claude():
             show("\x1b[3;1H\x1b[KPaste code here if prompted > " + "*" * len(typed) + "\x1b[4;1H\x1b[K")
             continue
         code = typed.decode()
-        if "#" not in code:
+        if code.isdigit():
+            show("\x1b[4;1HThat looks like a verification code. Paste the code from the page instead.")
+        elif "#" not in code:
             show("\x1b[4;1HThat doesn't look like the full code. Copy all of it, including the # in the middle.")
         elif code.startswith("bad"):
             show("\x1b[2J\x1b[HOAuth error: Invalid code " + TOKEN + "\r\nPress Enter to retry.")

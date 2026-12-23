@@ -31,7 +31,16 @@ fn made_up_token() -> String {
     format!("sk-ant-oat01-{}", "made-up_".repeat(12))
 }
 
-/// Homes a sign-in left in `dir`.
+/// The home of the Codex sign-in under way in `dir`.
+fn signing_in_home(dir: &tempfile::TempDir) -> std::path::PathBuf {
+    std::fs::read_dir(dir.path().join("codex"))
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .find(|path| path.to_string_lossy().contains("/.sign-in-"))
+        .unwrap()
+}
+
+/// Codex homes in `dir`, of accounts and of sign-ins.
 fn homes(dir: &tempfile::TempDir) -> usize {
     std::fs::read_dir(dir.path().join("codex")).map_or(0, Iterator::count)
 }
@@ -49,7 +58,25 @@ async fn claude_signs_in_with_the_code_from_its_page() {
     let link = "https://claude.example/oauth/authorize?code=true&state=";
     assert_eq!(started.url, format!("{link}{}", "s".repeat(300)));
 
-    // A code cut short is turned down, and the same sign-in takes the next.
+    let address = accounts
+        .finish_sign_in(&jake, &started.sign_in_id, code("https://claude.example/x"))
+        .await
+        .unwrap_err();
+    assert!(
+        address.to_string().contains("a page's address"),
+        "{address}"
+    );
+    // Claude's own words come back, and the same sign-in takes the next code.
+    let digits = accounts
+        .finish_sign_in(&jake, &started.sign_in_id, code("123456"))
+        .await
+        .unwrap_err();
+    assert!(
+        digits
+            .to_string()
+            .contains("looks like a verification code"),
+        "{digits}"
+    );
     let short = accounts
         .finish_sign_in(&jake, &started.sign_in_id, code("short"))
         .await
@@ -72,6 +99,13 @@ async fn claude_signs_in_with_the_code_from_its_page() {
         .await
         .unwrap();
     assert_eq!(launch.env[CLAUDE_TOKEN_ENV].expose(), made_up_token());
+
+    // A lost answer can be asked for again.
+    let again = accounts
+        .finish_sign_in(&jake, &started.sign_in_id, None)
+        .await
+        .unwrap();
+    assert_eq!(again, SignInStatus::Done { account });
 }
 
 #[tokio::test]
@@ -96,7 +130,7 @@ async fn a_failed_claude_sign_in_says_why_without_the_token() {
         .finish_sign_in(&jake, &started.sign_in_id, code("good#state"))
         .await
         .unwrap_err();
-    assert!(matches!(over, AgentHostError::NotFound(_)));
+    assert!(over.to_string().contains("OAuth error"), "{over}");
 }
 
 #[tokio::test]
@@ -112,14 +146,7 @@ async fn codex_is_added_once_its_owner_approves() {
     assert_eq!(started.user_code.as_deref(), Some("ABCD-12345"));
     assert!(accounts.list(&jake, None).await.unwrap().is_empty());
 
-    let codex = dir.path().join("codex");
-    let home = std::fs::read_dir(&codex)
-        .unwrap()
-        .next()
-        .unwrap()
-        .unwrap()
-        .path();
-    std::fs::write(home.join("approve"), "").unwrap();
+    std::fs::write(signing_in_home(&dir).join("approve"), "").unwrap();
     let SignInStatus::Done { account } = accounts
         .finish_sign_in(&jake, &started.sign_in_id, None)
         .await
@@ -131,16 +158,80 @@ async fn codex_is_added_once_its_owner_approves() {
         .resolve(&jake, ProviderKind::Codex, Some(&account.id))
         .await
         .unwrap();
+    let home = dir.path().join("codex").join(account.id.as_str());
     assert_eq!(launch.env[CODEX_HOME_ENV].expose(), home.to_str().unwrap());
 
-    // Signing the same account in again keeps its home, also when cancelled.
+    // Until the owner approves again, the account keeps the login it has.
+    let login = home.join("auth.json");
+    std::fs::write(&login, "old").unwrap();
     let again = accounts
         .sign_in(&jake, SignInFor::Existing(account.id.clone()))
-        .await;
-    if let Ok(again) = again {
-        accounts.cancel_sign_in(&jake, &again.sign_in_id);
+        .await
+        .unwrap();
+    assert_eq!(std::fs::read_to_string(&login).unwrap(), "old");
+    accounts.cancel_sign_in(&jake, &again.sign_in_id);
+    gone(&dir, 1).await;
+    let again = accounts
+        .sign_in(&jake, SignInFor::Existing(account.id.clone()))
+        .await
+        .unwrap();
+    std::fs::write(signing_in_home(&dir).join("approve"), "").unwrap();
+    accounts
+        .finish_sign_in(&jake, &again.sign_in_id, None)
+        .await
+        .unwrap();
+    assert_eq!(std::fs::read_to_string(&login).unwrap(), "{}");
+}
+
+/// Wait until only `left` Codex homes are in `dir`.
+async fn gone(dir: &tempfile::TempDir, left: usize) {
+    for _ in 0..100 {
+        if homes(dir) == left {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
     }
-    assert!(home.join("auth.json").is_file());
+    panic!("{} Codex homes, not {left}", homes(dir));
+}
+
+#[tokio::test]
+async fn removing_an_account_stops_its_sign_in() {
+    let (dir, accounts) = signing_in();
+    let jake = owner("user-jake");
+    let (account, _) = accounts.add_codex(&jake, "work").await.unwrap();
+    let started = accounts
+        .sign_in(&jake, SignInFor::Existing(account.id.clone()))
+        .await
+        .unwrap();
+    accounts.remove(&jake, &account.id).await.unwrap();
+    let over = accounts
+        .finish_sign_in(&jake, &started.sign_in_id, None)
+        .await
+        .unwrap_err();
+    assert!(matches!(over, AgentHostError::NotFound(_)));
+    gone(&dir, 0).await;
+}
+
+#[tokio::test]
+async fn only_old_sign_in_folders_are_cleared_at_the_start() {
+    let (dir, accounts) = signing_in();
+    let (account, _) = accounts
+        .add_codex(&owner("user-jake"), "work")
+        .await
+        .unwrap();
+    let root = dir.path().join("codex");
+    let old = std::time::SystemTime::now() - Duration::from_hours(2);
+    for name in [".sign-in-new", ".sign-in-old", account.id.as_str()] {
+        std::fs::create_dir_all(root.join(name)).unwrap();
+        if name != ".sign-in-new" {
+            let folder = std::fs::File::open(root.join(name)).unwrap();
+            folder.set_modified(old).unwrap();
+        }
+    }
+    codex::remove_left_behind(&root);
+    assert!(root.join(".sign-in-new").is_dir());
+    assert!(!root.join(".sign-in-old").exists());
+    assert!(root.join(account.id.as_str()).is_dir());
 }
 
 #[tokio::test]
@@ -153,13 +244,7 @@ async fn a_cancelled_or_refused_codex_sign_in_leaves_nothing() {
         .unwrap();
     assert_eq!(homes(&dir), 1);
     accounts.cancel_sign_in(&jake, &started.sign_in_id);
-    for _ in 0..100 {
-        if homes(&dir) == 0 {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
-    assert_eq!(homes(&dir), 0);
+    gone(&dir, 0).await;
 
     std::fs::write(dir.path().join("refuse"), "").unwrap();
     let error = accounts

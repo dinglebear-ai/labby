@@ -288,7 +288,8 @@ export class PhoenixAgentHost {
   async configure(sessionId: string, id: string, value: PhoenixSettingValue): Promise<void> {
     await this.subscribe(sessionId)
     const client = await this.connection()
-    this.asked.set(sessionId, { [id]: value })
+    // Once a refusal is shown, only what is asked from here on counts.
+    this.asked.set(sessionId, { ...(this.settingErrors.has(sessionId) ? {} : this.asked.get(sessionId)), [id]: value })
     this.settingErrors.delete(sessionId)
     client.dispatch(sessionId, { type: 'session/configChanged', config: { [id]: value } } as unknown as StateAction)
     this.changed()

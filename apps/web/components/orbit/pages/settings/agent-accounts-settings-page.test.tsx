@@ -98,7 +98,8 @@ test('a refused token says why and can be sent again', async () => {
   } finally { await page.unmount() }
 })
 
-const claudeSignIn = { sign_in_id: 's-1', provider: 'claude', url: 'https://claude.example/oauth/authorize?x=1', needs_code: true }
+const later = new Date(Date.now() + 900_000).toISOString()
+const claudeSignIn = { expires_at: later, sign_in_id: 's-1', provider: 'claude', url: 'https://claude.example/oauth/authorize?x=1', needs_code: true }
 
 test('signing in to Claude opens its page, takes the code once and never shows it', async () => {
   let listed: unknown[] = []
@@ -135,7 +136,7 @@ test('signing in to Codex again shows its code and waits until it is approved', 
   const statuses = [{ status: 'waiting' }, { status: 'done', account: codex }]
   const page = await open((call) => {
     if (call.action === 'agent_host.accounts.list') return Response.json([codex])
-    if (call.action === 'agent_host.accounts.sign_in') return Response.json({ sign_in_id: 's-2', provider: 'codex', url: 'https://codex.example/device', user_code: 'ABCD-12345', needs_code: false })
+    if (call.action === 'agent_host.accounts.sign_in') return Response.json({ expires_at: later, sign_in_id: 's-2', provider: 'codex', url: 'https://codex.example/device', user_code: 'ABCD-12345', needs_code: false })
     return Response.json(statuses.shift())
   })
   try {
@@ -145,6 +146,48 @@ test('signing in to Codex again shows its code and waits until it is approved', 
     assert.match(page.container.textContent ?? '', /Waiting for you to approve it/)
     await act(async () => { await new Promise((resolve) => setTimeout(resolve, 1100)) })
     assert.match(page.container.textContent ?? '', /Signed in to Codex work/)
+  } finally { await page.unmount() }
+})
+
+test('a dropped wait keeps the sign-in and its code on the page', async () => {
+  const waits: Array<() => Response> = [
+    () => { throw new TypeError('Load failed') },
+    () => new Response('<html>', { status: 504 }),
+    () => Response.json({ status: 'done', account: codex }),
+  ]
+  const page = await open((call) => {
+    if (call.action === 'agent_host.accounts.list') return Response.json([codex])
+    if (call.action === 'agent_host.accounts.sign_in') return Response.json({ expires_at: later, sign_in_id: 's-3', provider: 'codex', url: 'https://codex.example/device', user_code: 'WXYZ-98765', needs_code: false })
+    return waits.shift()!()
+  })
+  const pass = () => act(async () => { await new Promise((resolve) => setTimeout(resolve, 1100)) })
+  try {
+    await page.click('Sign in to Codex work again')
+    await pass()
+    assert.match(page.container.textContent ?? '', /WXYZ-98765/)
+    assert.equal(page.container.querySelector('[role=alert]'), null)
+    await pass()
+    assert.match(page.container.textContent ?? '', /Signed in to Codex work/)
+  } finally { await page.unmount() }
+})
+
+test('a code Claude does not answer can be pasted again', async () => {
+  const page = await open((call) => {
+    if (call.action === 'agent_host.accounts.list') return Response.json([claude])
+    if (call.action === 'agent_host.accounts.sign_in') return Response.json(claudeSignIn)
+    return Response.json({ status: 'waiting' })
+  })
+  try {
+    await page.click('Paste a token instead')
+    await page.type('agent-account-token', MADE_UP_TOKEN)
+    await page.click('Sign in to Claude personal again')
+    await page.type('agent-sign-in-code', 'whole#code')
+    await page.submit()
+    assert.match(page.container.querySelector('[role=alert]')?.textContent ?? '', /Paste the code again/)
+    assert.equal((document.getElementById('agent-sign-in-code') as HTMLInputElement).disabled, false)
+    await page.click('Cancel')
+    await page.type('agent-account-label', 'home')
+    assert.equal(page.button('Add account')?.disabled, true, 'the token went with the form')
   } finally { await page.unmount() }
 })
 

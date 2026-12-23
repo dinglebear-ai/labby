@@ -6,7 +6,7 @@ import { CircleAlert, Copy, ExternalLink, Loader2 } from 'lucide-react'
 import { OrbitButton } from '@/components/orbit/orbit-page'
 import { SETTINGS_CONTROL_STYLE, SettingsRow } from '@/components/settings/SettingsChrome'
 import { Input } from '@/components/ui/input'
-import { AgentAccountsApiError, finishAgentSignIn, type AgentAccount, type AgentSignIn } from '@/lib/api/agent-accounts-client'
+import { AgentAccountsApiError, finishAgentSignIn, isDroppedCall, type AgentAccount, type AgentSignIn } from '@/lib/api/agent-accounts-client'
 import { isAbortError } from '@/lib/api/service-action-client'
 import { getErrorMessage } from '@/lib/utils'
 
@@ -50,16 +50,26 @@ export function AgentSignInSteps({ signIn, agentName, onDone, onFailed, onCancel
     let typed = first
     try {
       while (!signal.aborted) {
-        const answer = await finishAgentSignIn(signIn.sign_in_id, typed, signal)
+        const answer = await finishAgentSignIn(signIn.sign_in_id, typed, signal).catch((reason: unknown) => {
+          // A phone drops the call when the other page opens. The server still
+          // waits, and says how the sign-in went when it is asked again.
+          if (isDroppedCall(reason) && Date.now() < Date.parse(signIn.expires_at)) return { status: 'waiting' as const, dropped: true }
+          throw reason
+        })
         if (signal.aborted) return
         if (answer.status === 'done') return answers.current.onDone(answer.account)
+        if (signIn.needs_code && !('dropped' in answer)) {
+          setError('Claude has not answered. Paste the code again.')
+          setWaiting(false)
+          return
+        }
         typed = undefined
         await pause(signal)
       }
     } catch (reason) {
       if (signal.aborted || isAbortError(reason)) return
       const message = getErrorMessage(reason, 'The sign-in did not work. Start it again.')
-      if (typed !== undefined && reason instanceof AgentAccountsApiError && reason.code === 'invalid_param') {
+      if (typed !== undefined && reason instanceof AgentAccountsApiError && ['invalid_param', 'conflict'].includes(reason.code ?? '')) {
         setError(message)
         setWaiting(false)
       } else answers.current.onFailed(message)

@@ -129,11 +129,13 @@ pub async fn run(args: AccountArgs, config: &LabConfig, format: OutputFormat) ->
         }
         AccountCommand::Add(args) if !args.no_browser => {
             let params = json!({ "provider": args.provider.as_str(), "label": args.label });
-            return sign_in(live, params, format).await;
+            return sign_in(live, args.provider.as_str(), params, format).await;
         }
         AccountCommand::Login(wanted) => {
-            let params = json!({ "account_id": find_account(&accounts, &wanted)?["id"] });
-            return sign_in(live, params, format).await;
+            let account = find_account(&accounts, &wanted)?;
+            let provider = account["provider"].as_str().unwrap_or_default();
+            let params = json!({ "account_id": account["id"] });
+            return sign_in(live, provider, params, format).await;
         }
         AccountCommand::Add(args) => {
             let mut params = json!({ "provider": args.provider.as_str(), "label": args.label });
@@ -175,20 +177,36 @@ pub async fn run(args: AccountArgs, config: &LabConfig, format: OutputFormat) ->
 }
 
 /// Sign an account in through the caller's browser and print the account.
-async fn sign_in(live: LiveGateway, params: Value, format: OutputFormat) -> Result<ExitCode> {
+async fn sign_in(
+    live: LiveGateway,
+    provider: &str,
+    params: Value,
+    format: OutputFormat,
+) -> Result<ExitCode> {
+    // Said before a sign-in starts, since that stops one open in a browser.
+    if provider == AccountProvider::Claude.as_str() && !interactive_allowed() {
+        return Err(ToolError::InvalidParam {
+            message: "Claude's page ends with a code to paste into a prompt, which --no-input, --json or a redirected terminal turns off. Run this in a terminal, or pipe a token with --no-browser. No account was changed.".into(),
+            param: "code".into(),
+        }
+        .into());
+    }
     let action = "agent_host.accounts.sign_in".to_owned();
     let send = |action: String, params: Value| async move {
         let started = live.dispatch_agent_host_action(&action, params).await?;
         let needs_code = started["needs_code"].as_bool().unwrap_or_default();
-        if needs_code && !interactive_allowed() {
-            cancel_sign_in(&live, &started).await;
-            return Err(ToolError::InvalidParam {
-                message: "Claude's page ends with a code to paste into a prompt, which --no-input, --json or a redirected terminal turns off. Run this in a terminal, or pipe a token with --no-browser. No account was changed.".into(),
-                param: "code".into(),
-            });
-        }
         eprintln!("{}", sign_in_steps(&started));
-        let result = finish_sign_in(&live, &started, needs_code.then_some(ask_code)).await?;
+        let result = tokio::select! {
+            result = finish_sign_in(&live, &started, needs_code.then_some(ask_code)) => result?,
+            // Left alone, approving the page later would still add the account.
+            _ = tokio::signal::ctrl_c() => {
+                cancel_sign_in(&live, &started).await;
+                return Err(ToolError::Sdk {
+                    sdk_kind: "cancelled".into(),
+                    message: "Stopped the sign-in. No account was changed.".into(),
+                });
+            }
+        };
         note_shared_token(&result);
         Ok(result)
     };
@@ -240,8 +258,14 @@ async fn finish_sign_in(
             .await;
         match (answer, ask) {
             (Ok(result), _) if result["status"] == "done" => return Ok(result),
-            (Ok(_), _) => tokio::time::sleep(WAIT_PAUSE).await,
-            (Err(error), Some(ask)) if error.kind() == "invalid_param" => {
+            (Ok(_), None) => tokio::time::sleep(WAIT_PAUSE).await,
+            (Ok(_), Some(ask)) => {
+                eprintln!(
+                    "Claude has not answered. Paste the code again, or press Ctrl-C to stop."
+                );
+                code = Some(code_or_cancel(live, started, ask).await?);
+            }
+            (Err(error), Some(ask)) if matches!(error.kind(), "invalid_param" | "conflict") => {
                 eprintln!("{}", error.user_message());
                 code = Some(code_or_cancel(live, started, ask).await?);
             }
@@ -564,7 +588,10 @@ mod tests {
         use std::sync::atomic::{AtomicUsize, Ordering};
         static ASKED: AtomicUsize = AtomicUsize::new(0);
         fn ask() -> Result<String, ToolError> {
-            Ok(["half", "half#whole"][ASKED.fetch_add(1, Ordering::SeqCst)].to_owned())
+            Ok(
+                ["half", "slow#code", "half#whole"][ASKED.fetch_add(1, Ordering::SeqCst)]
+                    .to_owned(),
+            )
         }
 
         let done = json!({ "status": "done", "account": { "id": "id-1" } });
@@ -573,6 +600,11 @@ mod tests {
                 json!({ "sign_in_id": "s-1", "code": "half" }),
                 422,
                 json!({ "kind": "invalid_param", "message": "not the whole code", "param": "params" }),
+            ),
+            (
+                json!({ "sign_in_id": "s-1", "code": "slow#code" }),
+                200,
+                json!({ "status": "waiting" }),
             ),
             (
                 json!({ "sign_in_id": "s-1", "code": "half#whole" }),

@@ -79,7 +79,9 @@ test('every choice is one click, and a picked one can go back to the agent’s d
     assert.deepEqual([...document.querySelectorAll('.phoenix-effort button')].map((entry) => entry.hasAttribute('data-lit')), [true, true, false])
     await click('medium')
     assert.deepEqual(control.choices!.picks, { model: 'big', effort: 'medium' }, 'clicking the picked choice keeps it')
+    assert.ok([...document.querySelectorAll('.phoenix-agent-menu [role=radio]')].every((entry) => entry.closest('[role=radiogroup]')))
     await click('Reset')
+    assert.equal(document.activeElement?.getAttribute('role'), 'radio', 'focus stays in the setting')
     assert.deepEqual(control.choices!.picks, { effort: 'medium' })
     await click('Codex')
     assert.equal(button(), 'Agent settings, Codex')
@@ -118,6 +120,7 @@ test('during a chat the menu shows and changes what the chat runs with', async (
     assert.doesNotMatch(menu(), /Agent’s default/)
     await act(async () => control.choices!.choose('model', 'small'))
     assert.deepEqual(configured, [['ahp-session:/1', 'model', 'small']])
+    assert.deepEqual(control.choices!.picks, {}, 'a change to this chat is not a pick for the next')
 
     await act(async () => publish({ settings: [{ ...model, value: 'big' }], error: 'Model was not changed: not now' }))
     assert.match(menu(), /Model was not changed: not now/)

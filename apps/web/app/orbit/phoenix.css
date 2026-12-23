@@ -402,10 +402,9 @@
 .phoenix-effort button {
   display: flex;
   flex-direction: column;
-  justify-content: flex-end;
   gap: 7px;
   min-width: 0;
-  height: 54px;
+  min-height: 54px;
   padding: 0 2px 4px;
   border: 0;
   border-radius: 8px;
@@ -414,8 +413,8 @@
   font: 600 12px/1.2 var(--font-sans);
   transition: color var(--motion-duration-fast) var(--motion-ease-out);
 }
-.phoenix-effort button > span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; text-align: center; }
-.phoenix-effort i { display: block; border-radius: 5px; background: color-mix(in srgb, var(--aurora-text-muted) 20%, transparent); transition: background-color var(--motion-duration-medium) var(--motion-ease-out); }
+.phoenix-effort button > span { text-align: center; }
+.phoenix-effort i { display: block; flex: none; border-radius: 5px; background: color-mix(in srgb, var(--aurora-text-muted) 20%, transparent); transition: background-color var(--motion-duration-medium) var(--motion-ease-out); }
 .phoenix-effort button:hover { color: var(--aurora-text-primary); }
 .phoenix-effort button:hover i { background: color-mix(in srgb, var(--aurora-text-muted) 40%, transparent); }
 .phoenix-effort button[data-lit] i { background: color-mix(in srgb, var(--aurora-accent-primary) 55%, var(--aurora-panel-strong)); }

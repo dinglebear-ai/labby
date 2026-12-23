@@ -116,6 +116,8 @@ export function AgentAccountsSettingsPage(): React.ReactElement {
     setAdding(true)
     setAddError(undefined)
     setLoginCommand(undefined)
+    // The form goes away for the steps, and the token field with it.
+    setHasToken(false)
     try {
       setSignIn({ start: await startAgentSignIn(wanted), name })
     } catch (reason) {
@@ -222,6 +224,8 @@ export function AgentAccountsSettingsPage(): React.ReactElement {
             onFailed={(message) => {
               setSignIn(undefined)
               setAddError(message)
+              // The account can be there even so, when only the answer was lost.
+              void load()
             }}
             onCancel={() => cancelSignIn(signIn.start.sign_in_id)}
           />

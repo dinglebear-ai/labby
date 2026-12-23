@@ -73,8 +73,9 @@ shows, which you can open on any device:
 
 For this, `claude` and `codex` must be installed and on the `PATH` of the user
 Labby runs as; the ACP adapters alone are not enough. A sign-in waits 15
-minutes, a restart of Labby ends it, and each person has one at a time. It
-does not work when Labby runs on Windows.
+minutes, a restart of Labby ends it, and each person has one at a time. An
+account keeps its old login until you finish signing in to it again. The
+browser sign-in does not work when Labby runs on Windows.
 
 Without the browser sign-in (`--no-browser`, or "Paste a token instead" on the
 page), a Claude account takes a token from `claude setup-token` run anywhere,

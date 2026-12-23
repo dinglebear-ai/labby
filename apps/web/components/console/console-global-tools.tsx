@@ -71,6 +71,7 @@ export function PhoenixAvailability() {
   const scrollRef = useRef<HTMLDivElement>(null)
   const closeAfterTurnRef = useRef<string | undefined>(undefined)
   const sessionIdRef = useRef<string | undefined>(undefined)
+  const modelRef = useRef('')
   // The session whose turn this page is sending, so another thread's poll never ends it.
   const pendingSendRef = useRef<string | undefined>(undefined)
   const requestGenerationRef = useRef(0)
@@ -140,12 +141,29 @@ export function PhoenixAvailability() {
       setBackend({ api: chosen.api, host: chosen.host })
       setStatus(nextStatus)
       if (!nextStatus.available) return
+      const resumed = sessionIdRef.current
+      const host = chosen.host
+      if (host && resumed) {
+        // Closing the panel stopped watching the open chat, so it is read again.
+        void host.read(resumed).then((thread) => {
+          if (controller.signal.aborted || resumed !== sessionIdRef.current) return void host.release(resumed)
+          showSession(thread)
+          if (thread.running) setSending(true)
+        }, (reason: unknown) => {
+          if (!controller.signal.aborted) setError(reason instanceof Error ? reason.message : 'Phoenix could not read this chat again')
+        })
+      }
       const catalog = await chosen.api.models(controller.signal)
       if (controller.signal.aborted) return
       const availableModels = catalog.models ?? []
       setModels(availableModels)
       const selected = availableModels.find((entry) => entry.isDefault) ?? availableModels[0]
-      if (selected) { setModel(selected.model); setEffort(selected.defaultReasoningEffort) }
+      // The panel remembers what was picked while it was closed.
+      if (selected && !availableModels.some((entry) => entry.model === modelRef.current)) {
+        setModel(selected.model)
+        setEffort(selected.defaultReasoningEffort)
+        if (sessionIdRef.current) setNewThreadOnSend(true)
+      }
     }).catch((reason: unknown) => {
       if (!controller.signal.aborted) setError(reason instanceof Error ? reason.message : 'Phoenix status is unavailable')
     })
@@ -162,6 +180,7 @@ export function PhoenixAvailability() {
   }, [api, identity, open, session.status, status?.available])
 
   useEffect(() => { sessionIdRef.current = sessionId }, [sessionId])
+  useEffect(() => { modelRef.current = model }, [model])
   // A read or start that a newer navigation superseded still subscribed on the host; let it go.
   const abandon = (id: string) => { if (agentHost && id !== sessionIdRef.current) void agentHost.release(id) }
 
@@ -227,13 +246,14 @@ export function PhoenixAvailability() {
         }
         activeSessionId = started.session_id
         setSessionId(activeSessionId)
+        // Another agent can be picked while this one starts.
+        setNewThreadOnSend(modelRef.current !== model)
         setThreadHistory((current) => current.some((thread) => thread.session_id === started.session_id) ? current : [{ session_id: started.session_id, title: displayText.slice(0, 54), preview: displayText, model: model || null, effort: effort || null, message_count: 1, turn_status: 'in_progress' }, ...current])
       }
       sentOn = activeSessionId
       pendingSendRef.current = activeSessionId
       const updated = await api.send(activeSessionId, text, outgoingAttachments)
       if (requestGeneration !== requestGenerationRef.current) return
-      setNewThreadOnSend(false)
       showSession(updated)
     } catch (reason) {
       if (requestGeneration !== requestGenerationRef.current) return

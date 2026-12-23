@@ -126,6 +126,7 @@ impl Accounts {
         sealer: Arc<dyn SecretSealer>,
     ) -> Result<Self> {
         store::migrate(&mut connection)?;
+        codex::remove_left_behind(&codex_root);
         Ok(Self {
             connection: Arc::new(Mutex::new(connection)),
             codex_root,
@@ -223,6 +224,7 @@ impl Accounts {
     /// and the removal can be retried.
     pub async fn remove(&self, owner: &OwnerId, account: &AccountId) -> Result<Account> {
         let record = self.owned(owner, account).await?;
+        self.cancel_sign_in_to(owner, account);
         if record.account.provider == ProviderKind::Codex {
             let home = codex::home(&self.codex_root, account)?;
             match tokio::fs::remove_dir_all(&home).await {

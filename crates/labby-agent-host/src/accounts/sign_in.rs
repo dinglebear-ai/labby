@@ -5,20 +5,22 @@
 //! - **Claude**: `claude setup-token` shows a link, takes the code the owner
 //!   gets there, and prints a long-lived token that it saves nowhere.
 //! - **Codex**: `codex login --device-auth` shows a link and a code, and writes
-//!   `auth.json` in the account's `CODEX_HOME` once the owner approves.
+//!   `auth.json` in its `CODEX_HOME` once the owner approves.
 //!
 //! Both run in a terminal of their own ([`terminal`]), because `claude` prints
-//! nothing without one. An owner has one sign-in at a time; a new one stops
-//! the last. Nothing of it outlives Labby, and the token never leaves here.
+//! nothing without one. Each also has a folder of its own, so a sign-in that
+//! fails leaves the account it was for as it is. An owner has one sign-in at a
+//! time; a new one stops the last. The token never leaves here.
 
 mod terminal;
 
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use serde::Serialize;
+use tokio::sync::mpsc::error::TrySendError;
 use tokio::sync::{mpsc, watch};
 use tokio::time::Instant;
 
@@ -27,7 +29,7 @@ use crate::{AccountId, AgentHostError, OwnerId, ProviderKind, Result, SecretValu
 use terminal::Terminal;
 
 /// How long the owner has to finish, the same as Codex's own one-time code.
-const SIGN_IN_LIMIT: Duration = Duration::from_secs(15 * 60);
+const SIGN_IN_LIMIT: Duration = Duration::from_mins(15);
 /// How long a program may take to show its link.
 const LINK_LIMIT: Duration = Duration::from_secs(45);
 /// How long [`Accounts::finish_sign_in`] waits before it answers "waiting".
@@ -45,6 +47,13 @@ const TICK: Duration = Duration::from_millis(200);
 const MAX_SIGN_INS: usize = 16;
 const MAX_CODE_BYTES: usize = 4 * 1024;
 const TOKEN_PREFIX: &str = "sk-ant-oat";
+/// What Claude says about a pasted code it will not send on.
+const NOT_A_CODE: &[&str] = &[
+    "look like the full code",
+    "a web address, not the code",
+    "looks like a verification code",
+    "address only works in a browser",
+];
 
 /// What the owner does next to sign in.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -107,11 +116,15 @@ struct Progress {
     phase: Phase,
     /// How many codes Claude turned down.
     refused: u32,
+    /// What it said about the last of them.
+    why: String,
 }
 
 struct Running {
     id: String,
     provider: ProviderKind,
+    /// The account it signs in again.
+    account: Option<AccountId>,
     expires_at: jiff::Timestamp,
     progress: watch::Receiver<Progress>,
     codes: mpsc::Sender<SecretValue>,
@@ -135,19 +148,6 @@ impl SignIns {
     }
 }
 
-/// A `CODEX_HOME` for an account that does not exist yet. Removed on drop.
-struct NewHome(Option<PathBuf>);
-
-impl Drop for NewHome {
-    fn drop(&mut self) {
-        if let Some(home) = self.0.take() {
-            if let Err(error) = std::fs::remove_dir_all(&home) {
-                tracing::warn!(%error, "the folder of an unfinished Codex sign-in was not removed");
-            }
-        }
-    }
-}
-
 /// What a finished login writes to the account store.
 enum Target {
     New { id: AccountId, label: String },
@@ -162,11 +162,9 @@ struct Flow {
     provider: ProviderKind,
     target: Target,
     terminal: Terminal,
-    home: Option<PathBuf>,
-    new_home: NewHome,
-    /// Claude's settings folder for this run, so it neither reads nor changes
-    /// the host user's own.
-    _scratch: Option<tempfile::TempDir>,
+    /// The program's settings folder for this run, so it neither reads nor
+    /// changes the host user's own or those of the account it signs in again.
+    folder: tempfile::TempDir,
 }
 
 impl Accounts {
@@ -179,16 +177,22 @@ impl Accounts {
             running.retain(|_, one| {
                 !one.task.is_finished() || one.expires_at > jiff::Timestamp::now()
             });
-            running.len() >= MAX_SIGN_INS
+            let waiting = running.values().filter(|one| !one.task.is_finished());
+            waiting.count() >= MAX_SIGN_INS
         }) {
             return Err(AgentHostError::Conflict(
                 "too many sign-ins are waiting on this Labby; try again in a few minutes".into(),
             ));
         }
+        let account = match &target {
+            Target::New { .. } => None,
+            Target::Existing(account) => Some(account.id.clone()),
+        };
         let flow = self.start_flow(owner, provider, target).await?;
         let (tell, mut progress) = watch::channel(Progress {
             phase: Phase::Starting,
             refused: 0,
+            why: String::new(),
         });
         let (codes, typed) = mpsc::channel(1);
         let expires_at = jiff::Timestamp::now()
@@ -202,6 +206,7 @@ impl Accounts {
                 Running {
                     id: id.clone(),
                     provider,
+                    account,
                     expires_at,
                     progress: progress.clone(),
                     codes,
@@ -238,7 +243,9 @@ impl Accounts {
     }
 
     /// Hand over the code Claude's page showed, or ask whether the owner has
-    /// approved yet. A code Claude turns down can be sent again.
+    /// approved yet. A code Claude turns down can be sent again. An end is
+    /// answered the same way until the time runs out, so a lost answer can be
+    /// asked for again.
     pub async fn finish_sign_in(
         &self,
         owner: &OwnerId,
@@ -271,9 +278,17 @@ impl Accounts {
                         "paste the whole code from the page, on one line".into(),
                     ));
                 }
-                codes.try_send(SecretValue::new(code)).map_err(|_| {
-                    AgentHostError::Conflict("a code is being checked already".into())
-                })?;
+                if code.starts_with("https://") || code.starts_with("http://") {
+                    return Err(AgentHostError::InvalidRequest(
+                        "That is a page's address. Paste the code the page shows.".into(),
+                    ));
+                }
+                // A closed channel is a sign-in that ended; the wait says how.
+                if let Err(TrySendError::Full(_)) = codes.try_send(SecretValue::new(code)) {
+                    return Err(AgentHostError::Conflict(
+                        "a code is being checked already".into(),
+                    ));
+                }
                 CODE_LIMIT
             }
             None => FINISH_WAIT,
@@ -295,23 +310,26 @@ impl Accounts {
             }
         };
         match now.phase {
-            Phase::Done(account) => {
-                self.cancel_running(owner, Some(sign_in));
-                Ok(SignInStatus::Done { account })
-            }
-            Phase::Failed(why) => {
-                self.cancel_running(owner, Some(sign_in));
-                Err(AgentHostError::Provider(why))
-            }
-            Phase::Starting | Phase::Waiting { .. } => Err(AgentHostError::InvalidRequest(
-                "That is not the whole code. Copy all of it, including the # in the middle.".into(),
-            )),
+            Phase::Done(account) => Ok(SignInStatus::Done { account }),
+            Phase::Failed(why) => Err(AgentHostError::Provider(why)),
+            Phase::Starting | Phase::Waiting { .. } => Err(AgentHostError::InvalidRequest(now.why)),
         }
     }
 
     /// Stop a sign-in. One that is over already is not an error.
     pub fn cancel_sign_in(&self, owner: &OwnerId, sign_in: &str) {
         self.cancel_running(owner, Some(sign_in));
+    }
+
+    /// Stop the owner's sign-in if it is for `account`.
+    pub(super) fn cancel_sign_in_to(&self, owner: &OwnerId, account: &AccountId) {
+        let sign_in = self.sign_ins.with(|running| {
+            let one = running.get(owner)?;
+            (one.account.as_ref() == Some(account)).then(|| one.id.clone())
+        });
+        if let Some(id) = sign_in {
+            self.cancel_running(owner, Some(&id));
+        }
     }
 
     fn cancel_running(&self, owner: &OwnerId, sign_in: Option<&str>) {
@@ -369,43 +387,29 @@ impl Accounts {
         let accounts = self.clone();
         let owner = owner.clone();
         tokio::task::spawn_blocking(move || {
-            let mut new_home = NewHome(None);
-            let (program, args, folder, scratch): (_, &[&str], _, _) = match provider {
-                ProviderKind::Codex => {
-                    let id = match &target {
-                        Target::New { id, .. } => id,
-                        Target::Existing(account) => &account.id,
-                    };
-                    let home = codex::home(&accounts.codex_root, id)?;
-                    if matches!(target, Target::New { .. }) {
-                        codex::prepare_home(&home)?;
-                        new_home.0 = Some(home.clone());
-                    }
-                    let args = &["login", "--device-auth"];
-                    (&accounts.codex_program, args, home, None)
-                }
-                _ => {
-                    let scratch = tempfile::Builder::new().prefix("labby-claude-").tempdir()?;
-                    let folder = scratch.path().to_path_buf();
-                    let args = &["setup-token"];
-                    (&accounts.claude_program, args, folder, Some(scratch))
-                }
+            let (program, args, folder, variable): (_, &[&str], _, _) = match provider {
+                ProviderKind::Codex => (
+                    &accounts.codex_program,
+                    &["login", "--device-auth"],
+                    codex::sign_in_home(&accounts.codex_root)?,
+                    super::CODEX_HOME_ENV,
+                ),
+                _ => (
+                    &accounts.claude_program,
+                    &["setup-token"],
+                    tempfile::Builder::new().prefix("labby-claude-").tempdir()?,
+                    "CLAUDE_CONFIG_DIR",
+                ),
             };
-            let variable = match provider {
-                ProviderKind::Codex => super::CODEX_HOME_ENV,
-                _ => "CLAUDE_CONFIG_DIR",
-            };
-            let terminal = Terminal::start(program, args, &folder, variable)
+            let terminal = Terminal::start(program, args, folder.path(), variable)
                 .map_err(|error| not_started(program, provider, &error))?;
             Ok(Flow {
-                home: (provider == ProviderKind::Codex).then_some(folder),
                 accounts,
                 owner,
                 provider,
                 target,
                 terminal,
-                new_home,
-                _scratch: scratch,
+                folder,
             })
         })
         .await
@@ -430,14 +434,23 @@ async fn run(
     tell: watch::Sender<Progress>,
     mut codes: mpsc::Receiver<SecretValue>,
 ) {
-    let ended = match follow(&mut flow, &tell, &mut codes).await {
+    let followed = tokio::time::timeout(SIGN_IN_LIMIT, follow(&mut flow, &tell, &mut codes));
+    let ended = match followed.await {
         // A task of its own, so that a cancel cannot stop it half way.
-        Ok(token) => match tokio::spawn(keep(flow, token)).await {
+        Ok(Ok(token)) => match tokio::spawn(keep(flow, token)).await {
             Ok(Ok(account)) => Phase::Done(account),
+            Ok(Err(error @ (AgentHostError::Io(_) | AgentHostError::Store(_)))) => {
+                tracing::warn!(kind = error.kind(), %error, "a finished agent sign-in was not stored");
+                Phase::Failed("the account could not be stored".into())
+            }
+            Ok(Err(AgentHostError::Conflict(why) | AgentHostError::NotFound(why))) => {
+                Phase::Failed(why)
+            }
             Ok(Err(error)) => Phase::Failed(error.to_string()),
             Err(_) => Phase::Failed("the account could not be stored".into()),
         },
-        Err(why) => Phase::Failed(why),
+        Ok(Err(why)) => Phase::Failed(why),
+        Err(_) => Phase::Failed("nobody finished this sign-in within 15 minutes".into()),
     };
     tell.send_modify(|now| now.phase = ended);
 }
@@ -448,7 +461,6 @@ async fn follow(
     tell: &watch::Sender<Progress>,
     codes: &mut mpsc::Receiver<SecretValue>,
 ) -> std::result::Result<Option<SecretValue>, String> {
-    let deadline = Instant::now() + SIGN_IN_LIMIT;
     let mut open = true;
     let mut judge_after: Option<Instant> = None;
     let mut token: Option<(SecretValue, Instant)> = None;
@@ -475,17 +487,11 @@ async fn follow(
             }
             continue;
         }
-        if now >= deadline {
-            return Err("nobody finished this sign-in within 15 minutes".into());
-        }
         let lines = flow.terminal.lines();
         if flow.provider == ProviderKind::Codex {
             if !open {
                 let signed_in = flow.terminal.succeeded().await
-                    && flow
-                        .home
-                        .as_ref()
-                        .is_some_and(|home| home.join("auth.json").is_file());
+                    && flow.folder.path().join(codex::LOGIN_FILE).is_file();
                 return if signed_in {
                     Ok(None)
                 } else {
@@ -505,11 +511,12 @@ async fn follow(
             }
             if judge_after.is_some_and(|after| now >= after) {
                 judge_after = None;
-                if lines
-                    .iter()
-                    .any(|line| line.contains("look like the full code"))
-                {
-                    tell.send_modify(|now| now.refused += 1);
+                let refusal = |line: &&String| NOT_A_CODE.iter().any(|said| line.contains(said));
+                if let Some(line) = lines.iter().find(refusal) {
+                    tell.send_modify(|now| {
+                        now.refused += 1;
+                        now.why = masked(line);
+                    });
                 }
             }
         }
@@ -522,39 +529,48 @@ async fn follow(
 }
 
 /// Store what the login yielded.
-async fn keep(mut flow: Flow, token: Option<SecretValue>) -> Result<Account> {
-    let id = match &flow.target {
-        Target::New { id, .. } => id.clone(),
-        Target::Existing(account) => account.id.clone(),
+async fn keep(flow: Flow, token: Option<SecretValue>) -> Result<Account> {
+    let (accounts, owner) = (&flow.accounts, flow.owner.clone());
+    let (id, label) = match &flow.target {
+        Target::New { id, label } => (id.clone(), Some(label.clone())),
+        // Read again: it can have been removed while its owner signed in.
+        Target::Existing(account) => (accounts.owned(&owner, &account.id).await?.account.id, None),
     };
     let sealed = token
-        .map(|token| flow.accounts.sealed(&id, &token))
+        .map(|token| accounts.sealed(&id, &token))
         .transpose()?;
-    let account = match &flow.target {
-        Target::New { label, .. } => {
-            let row = store::NewAccount {
-                id,
-                owner: flow.owner.clone(),
-                provider: flow.provider,
-                label: label.clone(),
-                sealed,
-            };
-            flow.accounts
-                .blocking(move |connection| store::insert(connection, &row))
-                .await?
-        }
-        Target::Existing(account) => match sealed {
-            Some(sealed) => {
-                let owner = flow.owner.clone();
-                flow.accounts
-                    .blocking(move |connection| store::reseal(connection, &owner, &id, &sealed))
-                    .await?
-            }
-            None => account.clone(),
-        },
+    let home = codex::home(&accounts.codex_root, &id)?;
+    if flow.provider == ProviderKind::Codex {
+        let (from, home) = (flow.folder.path().to_path_buf(), home.clone());
+        tokio::task::spawn_blocking(move || codex::take_login(&from, &home))
+            .await
+            .map_err(super::join_error)??;
+    }
+    let Some(label) = label else {
+        return accounts
+            .blocking(move |connection| match sealed {
+                Some(sealed) => store::reseal(connection, &owner, &id, &sealed),
+                None => store::get(connection, &id)?
+                    .map(|record| record.account)
+                    .ok_or_else(|| AgentHostError::NotFound(format!("account {id}"))),
+            })
+            .await;
     };
-    flow.new_home.0 = None;
-    Ok(account)
+    let row = store::NewAccount {
+        id,
+        owner,
+        provider: flow.provider,
+        label,
+        sealed,
+    };
+    let added = accounts
+        .blocking(move |connection| store::insert(connection, &row))
+        .await;
+    if added.is_err() && flow.provider == ProviderKind::Codex {
+        // Best effort: the row was never written, so nothing points here.
+        tokio::fs::remove_dir_all(&home).await.ok();
+    }
+    added
 }
 
 /// The link on the screen and, for Codex, the code that goes with it.

@@ -11,6 +11,7 @@ pub(super) use unsupported::Terminal;
 
 /// What an official login may read from Labby's environment besides what an
 /// adapter gets: how to reach the network.
+#[cfg(unix)]
 const NETWORK_ENV: &[&str] = &[
     "HTTPS_PROXY",
     "HTTP_PROXY",
@@ -34,6 +35,7 @@ mod unix {
     use std::sync::Arc;
 
     use rustix::fs::{Mode, OFlags};
+    use rustix::io::FdFlags;
     use rustix::process::{Pid, Signal};
     use rustix::pty::OpenptFlags;
     use rustix::termios::Winsize;
@@ -64,9 +66,9 @@ mod unix {
             folder: &Path,
             variable: &str,
         ) -> std::io::Result<Self> {
-            let master = rustix::pty::openpt(
-                OpenptFlags::RDWR | OpenptFlags::NOCTTY | OpenptFlags::CLOEXEC,
-            )?;
+            let master = rustix::pty::openpt(OpenptFlags::RDWR | OpenptFlags::NOCTTY)?;
+            // macOS cannot open it this way in one step.
+            rustix::io::fcntl_setfd(&master, FdFlags::CLOEXEC)?;
             rustix::pty::grantpt(&master)?;
             rustix::pty::unlockpt(&master)?;
             let name = rustix::pty::ptsname(&master, Vec::new())?;
