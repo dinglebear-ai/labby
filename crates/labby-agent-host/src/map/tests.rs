@@ -1,5 +1,7 @@
 //! The mapper against a real host and a scripted adapter.
 
+mod restarts;
+
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -8,8 +10,8 @@ use ahp_types::state::{ChatState, ResponsePart, ToolCallState, TurnState};
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
 
-use super::{AcpMapper, PROMPT_RESULT_METHOD, STEER_RESULT_METHOD};
-use crate::host::{Connection, Host, Limits, MapContext, Mapper};
+use super::{AcpMapper, CONFIG_RESULT_METHOD, PROMPT_RESULT_METHOD, STEER_RESULT_METHOD};
+use crate::host::{Connection, Host, Limits, MapContext, Mapper, Unset};
 use crate::provider::{HISTORY_LOADED_METHOD, HISTORY_STARTED_METHOD};
 use crate::{
     AccountId, AccountLaunch, AccountResolver, OwnerId, ProviderEvent, ProviderKind,
@@ -42,13 +44,17 @@ impl SessionStore for Store {
         self.0.lock().unwrap().remove(id);
         Ok(())
     }
-    async fn find_by_provider_session(&self, id: &str) -> Result<Option<SessionRecord>> {
+    async fn find_by_provider_session(
+        &self,
+        provider: ProviderKind,
+        id: &str,
+    ) -> Result<Option<SessionRecord>> {
         Ok(self
             .0
             .lock()
             .unwrap()
             .values()
-            .find(|r| r.provider_session_id.as_deref() == Some(id))
+            .find(|r| r.provider == provider && r.provider_session_id.as_deref() == Some(id))
             .cloned())
     }
 }
@@ -64,6 +70,9 @@ struct Adapter {
     /// Holds steering requests the same way.
     held_steer: Arc<tokio::sync::Notify>,
     holding_steer: Arc<std::sync::atomic::AtomicBool>,
+    /// Holds settings changes the same way.
+    held_config: Arc<tokio::sync::Notify>,
+    holding_config: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl Adapter {
@@ -110,6 +119,15 @@ impl Adapter {
         self.held_steer.notify_one();
     }
 
+    fn hold_config(&self, hold: bool) {
+        self.holding_config
+            .store(hold, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    fn release_config(&self) {
+        self.held_config.notify_one();
+    }
+
     fn record(&self, method: &str, params: Value) {
         self.calls.lock().unwrap().push((method.to_owned(), params));
     }
@@ -118,13 +136,15 @@ impl Adapter {
 impl ProviderRuntime for Adapter {
     async fn start(&self, request: StartSession) -> Result<StartedSession> {
         self.record("start", json!({"resume": request.resume}));
+        let result = self.answers.lock().unwrap().get("start").cloned();
         Ok(StartedSession {
             provider_session_id: format!("acp-{}", request.session_id),
-            result: Value::Null,
+            result: result.unwrap_or(Value::Null),
+            reopens: true,
         })
     }
     async fn request(&self, _: &SessionId, method: &str, params: Value) -> Result<Value> {
-        self.record(method, params);
+        self.record(method, params.clone());
         if method == "session/prompt" && self.holding.load(std::sync::atomic::Ordering::SeqCst) {
             self.held.notified().await;
         }
@@ -133,7 +153,40 @@ impl ProviderRuntime for Adapter {
         {
             self.held_steer.notified().await;
         }
-        let answer = self.answers.lock().unwrap().get(method).cloned();
+        if method.starts_with("session/set_")
+            && self
+                .holding_config
+                .load(std::sync::atomic::Ordering::SeqCst)
+        {
+            self.held_config.notified().await;
+        }
+        let answer = {
+            let mut answers = self.answers.lock().unwrap();
+            // An "options" answer is an agent that keeps its options: each set
+            // changes one and answers with all of them.
+            if let Some(options) = answers
+                .get_mut(method)
+                .and_then(|answer| answer.get_mut("options"))
+                .and_then(Value::as_array_mut)
+            {
+                for option in options.iter_mut() {
+                    if option["id"] == params["configId"] {
+                        option["currentValue"] = params["value"].clone();
+                    }
+                }
+                let options = Value::Array(options.clone());
+                Some(json!({"configOptions": options}))
+            } else {
+                answers.get(method).cloned()
+            }
+        };
+        if let Some(message) = answer
+            .as_ref()
+            .and_then(|answer| answer.get("refuse"))
+            .and_then(Value::as_str)
+        {
+            return Err(crate::AgentHostError::Provider(message.to_owned()));
+        }
         Ok(answer.unwrap_or(json!({})))
     }
     async fn notify(&self, _: &SessionId, method: &str, params: Value) -> Result<()> {
@@ -190,7 +243,13 @@ struct Fixture {
 impl Fixture {
     /// A host with one ready Claude session whose chat the client watches.
     async fn new() -> Self {
+        Self::started_with(Value::Null).await
+    }
+
+    /// [`Self::new`], with the adapter's session result.
+    async fn started_with(result: Value) -> Self {
         let mut fixture = Self::build(Store::default()).await;
+        fixture.adapter.answer("start", result);
         let created = fixture
             .call(
                 "createSession",
@@ -203,6 +262,34 @@ impl Fixture {
             .await;
         fixture.watch().await;
         fixture
+    }
+
+    /// Let the host read the adapter's events itself, as a running host does.
+    fn pump(&mut self) {
+        let events = std::mem::replace(&mut self.events, mpsc::channel(1).1);
+        self.host.run_provider_events(events);
+    }
+
+    /// Change session settings and feed the mapper the agent's answers.
+    async fn change(&mut self, config: Value) {
+        let changes = config.as_object().unwrap().len();
+        self.dispatch_on(
+            "ahp-session:/s1",
+            json!({"type": "session/configChanged", "config": config}),
+        )
+        .await;
+        for _ in 0..changes {
+            self.feed_answer(CONFIG_RESULT_METHOD).await;
+        }
+    }
+
+    fn setting(&self, key: &str) -> Value {
+        self.host
+            .dispatcher()
+            .session_state("ahp-session:/s1")
+            .and_then(|state| state.config)
+            .and_then(|config| config.values.get(key).cloned())
+            .unwrap_or_default()
     }
 
     /// A host that restored session `s1` from its index, with no adapter
@@ -590,6 +677,31 @@ async fn a_cancelled_turn_ignores_what_the_agent_still_sends() {
 }
 
 #[tokio::test]
+async fn a_late_plan_update_after_a_cancel_opens_no_turn() {
+    let mut f = Fixture::new().await;
+    f.adapter
+        .answer("session/prompt", json!({"stopReason": "cancelled"}));
+    f.start_turn("t1").await;
+    f.dispatch(json!({"type": "chat/turnCancelled", "turnId": "t1", "duration": 1}))
+        .await;
+    f.eventually(|f| !f.adapter.calls("session/cancel").is_empty())
+        .await;
+    f.update(
+        json!({"sessionUpdate": "plan_update", "plan": {"type": "items", "entries": [
+            {"content": "late step", "priority": "medium", "status": "pending"},
+        ]}}),
+    )
+    .await;
+    f.update(json!({"sessionUpdate": "plan_removed"})).await;
+    f.update(text_chunk("agent_message_chunk", "late")).await;
+    f.feed_answer(PROMPT_RESULT_METHOD).await;
+    let chat = f.chat_state();
+    assert_eq!(chat.turns.len(), 1);
+    assert!(chat.active_turn.is_none());
+    assert_eq!(chat.turns[0].response_parts.len(), 0);
+}
+
+#[tokio::test]
 async fn a_steer_ends_the_turn_and_opens_one_carrying_the_message() {
     let mut f = Fixture::new().await;
     f.adapter
@@ -856,20 +968,32 @@ async fn a_resumed_turn_prompts_again_and_keeps_its_parts() {
 
 #[tokio::test]
 async fn a_cancel_sent_right_after_a_turn_reaches_the_agent_after_its_prompt() {
-    let mut f = Fixture::new().await;
+    let f = Fixture::new().await;
     f.adapter.hold_prompts();
-    f.dispatch(json!({
-        "type": "chat/turnStarted", "turnId": "t1", "startedAt": "2026-12-19T00:00:00Z",
-        "message": {"text": "hi", "origin": {"kind": "user"}},
-    }))
-    .await;
-    f.dispatch(json!({"type": "chat/turnCancelled", "turnId": "t1", "duration": 1}))
-        .await;
-    f.eventually(|f| !f.adapter.calls("session/cancel").is_empty())
-        .await;
-    let order = f.adapter.order();
-    let at = |m: &str| order.iter().position(|x| x == m).unwrap();
-    assert!(at("session/prompt") < at("session/cancel"), "{order:?}");
+    let dispatcher = f.host.dispatcher();
+    // Straight to the mapper: the host drops a turn stopped before its turn
+    // came, and then no prompt goes out at all.
+    for action in [
+        json!({"type": "chat/turnStarted", "turnId": "t1", "startedAt": "2026-12-19T00:00:00Z",
+            "message": {"text": "hi", "origin": {"kind": "user"}}}),
+        json!({"type": "chat/turnCancelled", "turnId": "t1", "duration": 1}),
+    ] {
+        let context = MapContext {
+            provider: &f.adapter,
+            dispatcher: &dispatcher,
+            session: &f.session,
+        };
+        let action = serde_json::from_value(action).unwrap();
+        f.mapper.client_action(context, &f.chat, &action).await;
+    }
+    assert_eq!(
+        f.adapter
+            .order()
+            .into_iter()
+            .filter(|call| call != "start")
+            .collect::<Vec<_>>(),
+        ["session/prompt", "session/cancel"]
+    );
 }
 
 #[tokio::test]
@@ -1025,6 +1149,261 @@ async fn a_load_replay_becomes_the_chats_past_turns() {
         .await;
     f.notify(HISTORY_LOADED_METHOD, json!({})).await;
     assert_eq!(f.chat_state().turns.len(), 2);
+}
+
+#[tokio::test]
+async fn a_notice_in_a_turn_becomes_a_system_notification() {
+    let mut f = Fixture::new().await;
+    f.adapter
+        .answer("session/prompt", json!({"stopReason": "end_turn"}));
+    f.start_turn("t1").await;
+    f.update(text_chunk("agent_message_chunk", "Working")).await;
+    f.update(json!({"sessionUpdate": "notice", "severity": "warning", "title": "Lost the connection", "description": "Reconnecting"}))
+        .await;
+    f.update(text_chunk("agent_message_chunk", "Done")).await;
+    f.feed_answer(PROMPT_RESULT_METHOD).await;
+    let parts = serde_json::to_value(&f.chat_state().turns[0].response_parts).unwrap();
+    assert_eq!(parts[1]["kind"], "systemNotification");
+    assert_eq!(parts[1]["content"], "Lost the connection\n\nReconnecting");
+    assert_eq!(parts[1]["_meta"]["acp"]["notice"]["severity"], "warning");
+    // Text after the notice opens a part of its own.
+    assert_eq!(parts[2]["content"], "Done");
+    // Outside a turn a notice still reaches clients.
+    f.update(json!({"sessionUpdate": "notice", "severity": "info", "title": "Idle"}))
+        .await;
+    assert_eq!(f.acp_meta()["params"]["update"]["title"], "Idle");
+}
+
+#[tokio::test]
+async fn modes_and_config_options_become_the_session_config_both_ways() {
+    let mut f = Fixture::started_with(json!({
+        "sessionId": "acp-s1",
+        "modes": {"currentModeId": "default", "availableModes": [{"id": "default", "name": "Default"}, {"id": "plan", "name": "Plan"}]},
+        "configOptions": [
+            {"id": "model", "name": "Model", "type": "select", "currentValue": "opus",
+             "options": [{"value": "opus", "name": "Opus"}, {"group": "older", "name": "Older", "options": [{"value": "sonnet", "name": "Sonnet"}]}]},
+            {"id": "fast", "name": "Fast", "type": "boolean", "currentValue": false},
+        ],
+    }))
+    .await;
+    let config = |f: &Fixture| {
+        f.host
+            .dispatcher()
+            .session_state("ahp-session:/s1")
+            .unwrap()
+            .config
+            .unwrap()
+    };
+    let schema = serde_json::to_value(&config(&f).schema).unwrap();
+    assert_eq!(
+        schema["properties"]["mode"]["enum"],
+        json!(["default", "plan"])
+    );
+    assert_eq!(
+        schema["properties"]["model"]["enum"],
+        json!(["opus", "sonnet"])
+    );
+    assert_eq!(schema["properties"]["fast"]["type"], "boolean");
+    assert_eq!(
+        serde_json::to_value(&config(&f).values).unwrap(),
+        json!({"mode": "default", "model": "opus", "fast": false})
+    );
+
+    // A client's change goes to the agent.
+    f.change(json!({"mode": "plan"})).await;
+    f.eventually(|f| !f.adapter.calls("session/set_mode").is_empty())
+        .await;
+    assert_eq!(f.adapter.calls("session/set_mode")[0]["modeId"], "plan");
+    f.change(json!({"fast": true})).await;
+    f.eventually(|f| !f.adapter.calls("session/set_config_option").is_empty())
+        .await;
+    assert_eq!(
+        f.adapter.calls("session/set_config_option")[0],
+        json!({"configId": "fast", "type": "boolean", "value": true})
+    );
+
+    // A refused change goes back to the agent's value, and the refusal shows.
+    f.adapter.answer(
+        "session/set_config_option",
+        json!({"refuse": "no such model"}),
+    );
+    f.change(json!({"model": "sonnet"})).await;
+    f.eventually(|f| f.acp_meta()["configId"] == "model").await;
+    assert_eq!(config(&f).values["model"], json!("opus"));
+    assert!(
+        f.acp_meta()["error"]
+            .as_str()
+            .unwrap()
+            .contains("no such model")
+    );
+
+    // The agent's own changes come back as config values.
+    f.update(json!({"sessionUpdate": "current_mode_update", "currentModeId": "default"}))
+        .await;
+    f.update(json!({"sessionUpdate": "config_option_update", "configOptions": [{"id": "model", "type": "select", "currentValue": "sonnet", "options": []}]})).await;
+    assert_eq!(config(&f).values["mode"], json!("default"));
+    assert_eq!(config(&f).values["model"], json!("sonnet"));
+}
+
+#[tokio::test]
+async fn a_change_of_several_options_keeps_each_confirmed_value() {
+    let options = json!([
+        {"id": "model", "name": "Model", "type": "select", "currentValue": "opus",
+         "options": [{"value": "opus", "name": "Opus"}, {"value": "sonnet", "name": "Sonnet"}]},
+        {"id": "fast", "name": "Fast", "type": "boolean", "currentValue": false},
+    ]);
+    let mut f =
+        Fixture::started_with(json!({"sessionId": "acp-s1", "configOptions": options})).await;
+    f.adapter
+        .answer("session/set_config_option", json!({"options": options}));
+    f.change(json!({"fast": true, "model": "sonnet"})).await;
+    f.eventually(|f| f.adapter.calls("session/set_config_option").len() == 2)
+        .await;
+    let values = f
+        .host
+        .dispatcher()
+        .session_state("ahp-session:/s1")
+        .unwrap()
+        .config
+        .unwrap()
+        .values;
+    assert_eq!(values.get("model"), Some(&json!("sonnet")), "{values:?}");
+    assert_eq!(values.get("fast"), Some(&json!(true)), "{values:?}");
+}
+
+#[tokio::test]
+async fn an_option_the_agent_adds_later_joins_the_session_config() {
+    let mut f = Fixture::started_with(json!({
+        "sessionId": "acp-s1",
+        "modes": {"currentModeId": "default", "availableModes": [{"id": "default", "name": "Default"}, {"id": "plan", "name": "Plan"}]},
+        "configOptions": [{"id": "fast", "name": "Fast", "type": "boolean", "currentValue": false}],
+    }))
+    .await;
+    f.update(
+        json!({"sessionUpdate": "config_option_update", "configOptions": [
+            {"id": "fast", "name": "Fast", "type": "boolean", "currentValue": false},
+            {"id": "model", "name": "Model", "type": "select", "currentValue": "opus",
+             "options": [{"value": "opus", "name": "Opus"}, {"value": "sonnet", "name": "Sonnet"}]},
+        ]}),
+    )
+    .await;
+    let state = f
+        .host
+        .dispatcher()
+        .session_state("ahp-session:/s1")
+        .unwrap();
+    let schema = serde_json::to_value(&state.config.as_ref().unwrap().schema).unwrap();
+    assert_eq!(
+        schema["properties"]["model"]["enum"],
+        json!(["opus", "sonnet"])
+    );
+    assert_eq!(state.config.unwrap().values["model"], json!("opus"));
+    // A mode changed since the start survives the next options update.
+    f.update(json!({"sessionUpdate": "current_mode_update", "currentModeId": "plan"}))
+        .await;
+    f.update(
+        json!({"sessionUpdate": "config_option_update", "configOptions": [
+            {"id": "fast", "name": "Fast", "type": "boolean", "currentValue": true},
+            {"id": "model", "name": "Model", "type": "select", "currentValue": "opus",
+             "options": [{"value": "opus", "name": "Opus"}, {"value": "sonnet", "name": "Sonnet"}]},
+        ]}),
+    )
+    .await;
+    let values = f
+        .host
+        .dispatcher()
+        .session_state("ahp-session:/s1")
+        .unwrap()
+        .config
+        .unwrap()
+        .values;
+    assert_eq!(values["mode"], json!("plan"), "{values:?}");
+    assert_eq!(values["fast"], json!(true));
+    // The new option can be changed, and goes to the agent as a select.
+    f.change(json!({"model": "sonnet"})).await;
+    f.eventually(|f| !f.adapter.calls("session/set_config_option").is_empty())
+        .await;
+    assert_eq!(
+        f.adapter.calls("session/set_config_option")[0],
+        json!({"configId": "model", "value": "sonnet"})
+    );
+}
+
+#[tokio::test]
+async fn an_option_a_set_answer_adds_can_be_set_and_an_empty_list_clears_the_config() {
+    let mut f = Fixture::started_with(json!({
+        "sessionId": "acp-s1",
+        "configOptions": [{"id": "fast", "name": "Fast", "type": "boolean", "currentValue": false}],
+    }))
+    .await;
+    f.adapter.answer(
+        "session/set_config_option",
+        json!({"configOptions": [
+            {"id": "fast", "name": "Fast", "type": "boolean", "currentValue": true},
+            {"id": "effort", "name": "Effort", "type": "select", "currentValue": "low",
+             "options": [{"value": "low", "name": "Low"}, {"value": "high", "name": "High"}]},
+        ]}),
+    );
+    f.change(json!({"fast": true})).await;
+    let config = |f: &Fixture| {
+        f.host
+            .dispatcher()
+            .session_state("ahp-session:/s1")
+            .unwrap()
+            .config
+            .unwrap()
+    };
+    f.eventually(|f| config(f).schema.properties.contains_key("effort"))
+        .await;
+    f.change(json!({"effort": "high"})).await;
+    f.eventually(|f| f.adapter.calls("session/set_config_option").len() == 2)
+        .await;
+    assert_eq!(
+        f.adapter.calls("session/set_config_option")[1]["configId"],
+        "effort"
+    );
+
+    // The agent drops every option: the session has no settings left.
+    f.update(json!({"sessionUpdate": "config_option_update", "configOptions": []}))
+        .await;
+    assert!(config(&f).schema.properties.is_empty());
+}
+
+#[tokio::test]
+async fn plan_updates_and_compactions_show_in_the_turn() {
+    let mut f = Fixture::new().await;
+    f.adapter
+        .answer("session/prompt", json!({"stopReason": "end_turn"}));
+    f.start_turn("t1").await;
+    f.update(
+        json!({"sessionUpdate": "plan_update", "plan": {"type": "items", "planId": "p1",
+        "entries": [{"content": "Read the code", "status": "in_progress", "priority": "high"}]}}),
+    )
+    .await;
+    for status in ["in_progress", "in_progress", "completed"] {
+        f.update(
+            json!({"sessionUpdate": "compaction_update", "compactionId": "c1", "status": status}),
+        )
+        .await;
+    }
+    f.feed_answer(PROMPT_RESULT_METHOD).await;
+    let parts = serde_json::to_value(&f.chat_state().turns[0].response_parts).unwrap();
+    let parts = parts.as_array().unwrap();
+    assert!(
+        parts[0]["toolCall"].to_string().contains("Read the code"),
+        "{}",
+        parts[0]
+    );
+    let notes: Vec<&Value> = parts
+        .iter()
+        .filter(|part| part["kind"] == "systemNotification")
+        .map(|part| &part["content"])
+        .collect();
+    // The repeated in_progress upsert shows once.
+    assert_eq!(
+        notes,
+        ["Compacting the conversation", "Compacted the conversation"]
+    );
 }
 
 #[tokio::test]
@@ -1522,6 +1901,8 @@ async fn an_edited_steering_message_still_reaches_the_agent() {
     f.adapter.hold_prompts();
     f.start_turn("t1").await;
     f.dispatch(pending("steering", "p1", "stop at 3")).await;
+    f.eventually(|f| f.adapter.calls("_session/steering").len() == 1)
+        .await;
     f.dispatch(pending("steering", "p1", "stop at 4")).await;
     f.eventually(|f| f.adapter.calls("_session/steering").len() == 2)
         .await;
@@ -1546,6 +1927,71 @@ async fn a_detached_adapter_leaves_no_cancel_waiting() {
     Mapper::<Adapter>::session_detached(&f.mapper, &f.session);
     f.start_turn("t2").await;
     assert_eq!(f.adapter.calls("session/prompt").len(), 2);
+}
+
+#[tokio::test]
+async fn a_refused_change_after_an_idle_stop_goes_back_to_the_last_confirmed_mode() {
+    let mut f = Fixture::started_with(json!({
+        "sessionId": "acp-s1",
+        "modes": {"currentModeId": "default", "availableModes": [
+            {"id": "default", "name": "Default"}, {"id": "plan", "name": "Plan"}, {"id": "auto", "name": "Auto"},
+        ]},
+    }))
+    .await;
+    f.change(json!({"mode": "plan"})).await;
+    f.eventually(|f| !f.adapter.calls("session/set_mode").is_empty())
+        .await;
+    Mapper::<Adapter>::session_detached(&f.mapper, &f.session);
+    f.adapter.answer(
+        "session/set_mode",
+        json!({"refuse": "the agent is not running"}),
+    );
+    f.change(json!({"mode": "auto"})).await;
+    f.eventually(|f| f.adapter.calls("session/set_mode").len() == 2)
+        .await;
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    let values = f
+        .host
+        .dispatcher()
+        .session_state("ahp-session:/s1")
+        .unwrap()
+        .config
+        .unwrap()
+        .values;
+    assert_eq!(values["mode"], json!("plan"), "{values:?}");
+}
+
+#[tokio::test]
+async fn a_restarted_agents_reported_mode_is_what_a_refused_change_goes_back_to() {
+    let mut f = Fixture::started_with(json!({
+        "sessionId": "acp-s1",
+        "modes": {"currentModeId": "default", "availableModes": [
+            {"id": "default", "name": "Default"}, {"id": "plan", "name": "Plan"}, {"id": "auto", "name": "Auto"},
+        ]},
+    }))
+    .await;
+    f.change(json!({"mode": "plan"})).await;
+    f.eventually(|f| !f.adapter.calls("session/set_mode").is_empty())
+        .await;
+    Mapper::<Adapter>::session_detached(&f.mapper, &f.session);
+    // The restarted agent reports its own mode, not the earlier run's.
+    let reported = json!({"modes": {"currentModeId": "default", "availableModes": []}});
+    Mapper::<Adapter>::session_attached(&f.mapper, &f.session, reported);
+    f.adapter
+        .answer("session/set_mode", json!({"refuse": "the agent is busy"}));
+    f.change(json!({"mode": "auto"})).await;
+    f.eventually(|f| f.adapter.calls("session/set_mode").len() == 2)
+        .await;
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    let values = f
+        .host
+        .dispatcher()
+        .session_state("ahp-session:/s1")
+        .unwrap()
+        .config
+        .unwrap()
+        .values;
+    assert_eq!(values["mode"], json!("default"), "{values:?}");
 }
 
 #[tokio::test]
@@ -1779,4 +2225,556 @@ async fn a_turn_started_after_cancelling_an_open_permission_runs_once_the_prompt
     f.feed_answer(PROMPT_RESULT_METHOD).await;
     f.eventually(|f| f.adapter.calls("session/prompt").len() == 2)
         .await;
+}
+
+/// An agent with three modes and one option that lists its models.
+fn agent_with_modes() -> Value {
+    json!({
+        "sessionId": "acp-s1",
+        "modes": {"currentModeId": "default", "availableModes": [
+            {"id": "default", "name": "Default"}, {"id": "plan", "name": "Plan"}, {"id": "auto", "name": "Auto"},
+        ]},
+        "configOptions": [{"id": "model", "name": "Model", "type": "select", "currentValue": "opus",
+            "options": [{"value": "opus", "name": "Opus"}, {"value": "sonnet", "name": "Sonnet"}]}],
+    })
+}
+
+#[tokio::test]
+async fn a_slow_settings_change_holds_up_no_cancel_and_the_next_turn_waits_for_it() {
+    let mut f = Fixture::started_with(agent_with_modes()).await;
+    f.adapter.hold_prompts();
+    f.start_turn("t1").await;
+    f.adapter.hold_config(true);
+    f.dispatch_on(
+        "ahp-session:/s1",
+        json!({"type": "session/configChanged", "config": {"mode": "plan"}}),
+    )
+    .await;
+    f.eventually(|f| f.adapter.calls("session/set_mode").len() == 1)
+        .await;
+    // The agent has not answered, and Stop still reaches it.
+    f.dispatch(json!({"type": "chat/turnCancelled", "turnId": "t1", "duration": 1}))
+        .await;
+    f.eventually(|f| f.adapter.calls("session/cancel").len() == 1)
+        .await;
+    f.adapter.release_prompt();
+    f.feed_answer(PROMPT_RESULT_METHOD).await;
+    // A message sent meanwhile waits, so it cannot run outside plan mode.
+    f.dispatch(json!({"type": "chat/turnStarted", "turnId": "t2", "startedAt": "2026-12-22T00:00:00Z", "message": {"text": "go", "origin": {"kind": "user"}}}))
+        .await;
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert_eq!(f.adapter.calls("session/prompt").len(), 1);
+    f.adapter.release_config();
+    f.feed_answer(CONFIG_RESULT_METHOD).await;
+    f.eventually(|f| f.adapter.calls("session/prompt").len() == 2)
+        .await;
+    assert_eq!(f.setting("mode"), "plan");
+}
+
+#[tokio::test]
+async fn a_change_the_agent_never_answers_counts_as_refused_until_it_does() {
+    let mut f = Fixture::started_with(agent_with_modes()).await;
+    f.mapper.config_timeout = Duration::from_millis(50);
+    // The host's own copy of the mapper reads the limit it was built with, so
+    // the change goes through this one.
+    f.adapter.hold_config(true);
+    let change = json!({"mode": "plan"});
+    let dispatcher = f.host.dispatcher();
+    let context = MapContext {
+        provider: &f.adapter,
+        dispatcher: &dispatcher,
+        session: &f.session,
+    };
+    f.mapper
+        .change_config(&context, change.as_object().unwrap())
+        .await;
+    f.dispatch(json!({"type": "chat/turnStarted", "turnId": "t1", "startedAt": "2026-12-22T00:00:00Z", "message": {"text": "go", "origin": {"kind": "user"}}}))
+        .await;
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    let answer = f.feed_answer(CONFIG_RESULT_METHOD).await;
+    assert_eq!(answer["timedOut"], true);
+    assert_eq!(f.setting("mode"), "default");
+    // The waiting message is not sent under settings the person had changed.
+    assert_eq!(f.adapter.calls("session/prompt"), Vec::<Value>::new());
+    let chat = f.chat_state();
+    assert!(chat.active_turn.is_none());
+    assert!(
+        serde_json::to_string(&chat.turns)
+            .unwrap()
+            .contains("was not sent"),
+        "{:?}",
+        chat.turns
+    );
+    // The agent took it after all.
+    f.adapter.release_config();
+    f.feed_answer(CONFIG_RESULT_METHOD).await;
+    assert_eq!(f.setting("mode"), "plan");
+}
+
+#[tokio::test]
+async fn a_restarted_agent_goes_back_to_the_confirmed_settings_before_its_next_prompt() {
+    let mut f = Fixture::started_with(agent_with_modes()).await;
+    f.pump();
+    f.dispatch_on(
+        "ahp-session:/s1",
+        json!({"type": "session/configChanged", "config": {"mode": "plan"}}),
+    )
+    .await;
+    f.eventually(|f| f.adapter.calls("session/set_mode").len() == 1)
+        .await;
+    f.eventually(|f| {
+        let dispatcher = f.host.dispatcher();
+        dispatcher.kept_settings("ahp-session:/s1").get("mode") == Some(&json!("plan"))
+    })
+    .await;
+    let exit = |f: &Fixture| ProviderEvent::Exited {
+        session_id: f.session.clone(),
+        reason: "crashed".into(),
+    };
+    f.mapper.events.send(exit(&f)).await.unwrap();
+    f.eventually(|f| f.acp_meta()["exited"] == "crashed").await;
+    f.start_turn("t1").await;
+    assert_eq!(
+        f.adapter.order(),
+        [
+            "start",
+            "session/set_mode",
+            "start",
+            "session/set_mode",
+            "session/prompt"
+        ]
+    );
+    assert_eq!(f.adapter.calls("session/set_mode")[1]["modeId"], "plan");
+    assert_eq!(f.setting("mode"), "plan");
+    f.eventually(|f| f.chat_state().active_turn.is_none()).await;
+
+    // An agent that no longer takes the mode gets no message in another one.
+    f.adapter
+        .answer("session/set_mode", json!({"refuse": "not on this plan"}));
+    f.mapper.events.send(exit(&f)).await.unwrap();
+    f.eventually(|f| f.acp_meta()["exited"] == "crashed").await;
+    f.dispatch(json!({"type": "chat/turnStarted", "turnId": "t2", "startedAt": "2026-12-22T00:00:00Z", "message": {"text": "go", "origin": {"kind": "user"}}}))
+        .await;
+    f.eventually(|f| {
+        serde_json::to_string(&f.chat_state().turns)
+            .unwrap()
+            .contains("mode could not go back to")
+    })
+    .await;
+    assert_eq!(f.adapter.calls("session/prompt").len(), 1);
+    assert_eq!(f.setting("mode"), "default");
+}
+
+#[tokio::test]
+async fn create_session_starts_with_the_settings_it_names() {
+    let mut f = Fixture::build(Store::default()).await;
+    f.pump();
+    f.adapter.answer("start", agent_with_modes());
+    f.call(
+        "createSession",
+        json!({"channel": "ahp-session:/s1", "provider": "claude", "workingDirectories": ["file:///tmp/work"],
+            "config": {"mode": "plan", "model": "gpt", "effort": "high"}}),
+    )
+    .await;
+    f.eventually(|f| {
+        f.host
+            .dispatcher()
+            .session_state("ahp-session:/s1")
+            .is_some_and(|state| state.lifecycle == ahp_types::state::SessionLifecycle::Ready)
+    })
+    .await;
+    assert_eq!(f.setting("mode"), "plan");
+    assert_eq!(f.setting("model"), "opus");
+    assert_eq!(f.adapter.order(), ["start", "session/set_mode"]);
+    let meta = f
+        .host
+        .dispatcher()
+        .session_state("ahp-session:/s1")
+        .unwrap()
+        .meta
+        .unwrap();
+    let refused = &meta["refusedConfig"];
+    assert!(
+        refused["model"]
+            .as_str()
+            .unwrap()
+            .contains("not one of the choices"),
+        "{refused}"
+    );
+    assert_eq!(refused["effort"], "the agent has no such setting");
+    assert!(refused.get("mode").is_none(), "{refused}");
+}
+
+#[tokio::test]
+async fn a_value_the_agent_does_not_offer_never_reaches_it() {
+    let mut f = Fixture::started_with(agent_with_modes()).await;
+    for change in [
+        json!({"config": {"mode": "yolo"}}),
+        json!({"config": {"model": 5}}),
+        json!({"config": {"mode": "plan"}, "replace": true}),
+    ] {
+        let mut action = json!({"type": "session/configChanged"});
+        action
+            .as_object_mut()
+            .unwrap()
+            .extend(change.as_object().unwrap().clone());
+        f.dispatch_on("ahp-session:/s1", action).await;
+    }
+    f.change(json!({"mode": "auto"})).await;
+    assert_eq!(f.adapter.calls("session/set_mode").len(), 1);
+    assert_eq!(
+        f.adapter.calls("session/set_config_option"),
+        Vec::<Value>::new()
+    );
+    assert_eq!(f.setting("model"), "opus");
+}
+
+#[test]
+fn a_malformed_option_is_left_out_alone() {
+    let config = super::config::session_config(&json!({"configOptions": [
+        {"id": "bad", "name": {"x": 1}, "type": "select", "currentValue": 4, "options": [{"name": "No value"}, {"value": "a", "name": 7}]},
+        {"id": "", "type": "boolean"},
+        {"name": "No id"},
+        {"id": "fast", "name": "Fast", "type": "boolean", "currentValue": true},
+    ]}))
+    .unwrap();
+    assert_eq!(config.values.get("fast"), Some(&json!(true)));
+    assert_eq!(config.schema.properties.len(), 2);
+    let bad = &config.schema.properties["bad"];
+    assert_eq!(bad.r#enum.as_deref(), Some(&[json!("a")][..]));
+    assert!(!config.values.contains_key("bad"));
+}
+
+#[tokio::test]
+async fn a_plan_that_changes_between_turns_opens_none() {
+    let mut f = Fixture::new().await;
+    f.update(json!({"sessionUpdate": "plan_removed", "planId": "p1"}))
+        .await;
+    f.update(json!({"sessionUpdate": "plan_update", "plan": {"type": "items", "planId": "p1", "entries": []}}))
+        .await;
+    f.update(json!({"sessionUpdate": "plan", "entries": []}))
+        .await;
+    assert!(f.chat_state().active_turn.is_none());
+    assert_eq!(f.chat_state().turns, Vec::new());
+
+    // Text between turns does open one. Cancelling it leaves nothing for the
+    // next prompt to wait on.
+    f.update(json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "By the way"}}))
+        .await;
+    let own = f.chat_state().active_turn.unwrap().id;
+    f.dispatch(json!({"type": "chat/turnCancelled", "turnId": own, "duration": 1}))
+        .await;
+    f.eventually(|f| f.chat_state().active_turn.is_none()).await;
+    f.start_turn("t1").await;
+}
+
+#[tokio::test]
+async fn each_plan_in_a_turn_keeps_its_own_entries() {
+    let mut f = Fixture::new().await;
+    f.adapter.hold_prompts();
+    f.start_turn("t1").await;
+    let plan = |id: &str, step: &str| {
+        json!({"sessionUpdate": "plan_update", "plan": {"type": "items", "planId": id,
+            "entries": [{"content": step, "status": "pending", "priority": "high"}]}})
+    };
+    f.update(plan("a", "Read the code")).await;
+    f.update(plan("b", "Write the test")).await;
+    let shown = |f: &Fixture| {
+        serde_json::to_string(&f.chat_state().active_turn.unwrap().response_parts).unwrap()
+    };
+    assert!(shown(&f).contains("Read the code") && shown(&f).contains("Write the test"));
+    f.update(json!({"sessionUpdate": "plan_removed", "planId": "other"}))
+        .await;
+    assert!(shown(&f).contains("Read the code"));
+    f.update(json!({"sessionUpdate": "plan_removed", "planId": "a"}))
+        .await;
+    assert!(!shown(&f).contains("Read the code") && shown(&f).contains("Write the test"));
+}
+
+#[tokio::test]
+async fn a_notice_between_turns_shows_and_leaves_the_chat_free() {
+    let mut f = Fixture::new().await;
+    f.update(json!({"sessionUpdate": "notice", "severity": "warning", "title": "Signed out"}))
+        .await;
+    let chat = f.chat_state();
+    assert!(chat.active_turn.is_none());
+    let parts = serde_json::to_value(&chat.turns[0].response_parts).unwrap();
+    assert_eq!(parts[0]["kind"], "systemNotification");
+    assert_eq!(parts[0]["content"], "Signed out");
+    f.start_turn("t1").await;
+}
+
+/// A select option with `values`, set to `current`.
+fn select(id: &str, current: &str, values: &[&str]) -> Value {
+    let options: Vec<Value> = values
+        .iter()
+        .map(|value| json!({"value": value, "name": value}))
+        .collect();
+    json!({"id": id, "name": id, "type": "select", "currentValue": current, "options": options})
+}
+
+fn kept(f: &Fixture) -> serde_json::Map<String, Value> {
+    f.host.dispatcher().kept_settings("ahp-session:/s1")
+}
+
+#[tokio::test]
+async fn a_newer_change_that_took_lets_the_waiting_message_go() {
+    let mut f = Fixture::started_with(agent_with_modes()).await;
+    f.adapter.hold_config(true);
+    f.adapter
+        .answer("session/set_mode", json!({"refuse": "not now"}));
+    for mode in ["plan", "auto"] {
+        f.dispatch_on(
+            "ahp-session:/s1",
+            json!({"type": "session/configChanged", "config": {"mode": mode}}),
+        )
+        .await;
+    }
+    f.eventually(|f| f.adapter.calls("session/set_mode").len() == 1)
+        .await;
+    f.dispatch(json!({"type": "chat/turnStarted", "turnId": "t1", "startedAt": "2026-12-22T00:00:00Z", "message": {"text": "go", "origin": {"kind": "user"}}}))
+        .await;
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    f.adapter.release_config();
+    f.feed_answer(CONFIG_RESULT_METHOD).await;
+    f.eventually(|f| f.adapter.calls("session/set_mode").len() == 2)
+        .await;
+    f.adapter.answer("session/set_mode", json!({}));
+    f.adapter.release_config();
+    f.feed_answer(CONFIG_RESULT_METHOD).await;
+    f.eventually(|f| f.adapter.calls("session/prompt").len() == 1)
+        .await;
+    assert_eq!(f.setting("mode"), "auto");
+}
+
+#[tokio::test]
+async fn a_refused_change_goes_back_to_what_a_late_answer_took() {
+    let mut f = Fixture::started_with(agent_with_modes()).await;
+    let change = |id: &str| json!({"id": id, "method": "session/set_mode"});
+    f.adapter.hold_config(true);
+    f.dispatch_on(
+        "ahp-session:/s1",
+        json!({"type": "session/configChanged", "config": {"mode": "plan"}}),
+    )
+    .await;
+    f.eventually(|f| f.adapter.calls("session/set_mode").len() == 1)
+        .await;
+    let changing = |f: &Fixture| {
+        f.mapper
+            .with(&f.session, |live| {
+                live.changing.as_ref().map(|c| c.id.clone())
+            })
+            .unwrap()
+    };
+    let first = changing(&f);
+    let mut slow = change(&first);
+    slow["timedOut"] = json!(true);
+    slow["error"] = json!("the agent did not answer in time");
+    f.notify(CONFIG_RESULT_METHOD, slow).await;
+    assert_eq!(f.setting("mode"), "default");
+    f.dispatch_on(
+        "ahp-session:/s1",
+        json!({"type": "session/configChanged", "config": {"mode": "auto"}}),
+    )
+    .await;
+    f.eventually(|f| f.adapter.calls("session/set_mode").len() == 2)
+        .await;
+    // The agent took the first one after all, then refuses the second.
+    let mut late = change(&first);
+    late["late"] = json!(true);
+    late["result"] = json!({});
+    f.notify(CONFIG_RESULT_METHOD, late).await;
+    assert_eq!(f.setting("mode"), "auto");
+    let mut refused = change(&changing(&f));
+    refused["error"] = json!("not now");
+    f.notify(CONFIG_RESULT_METHOD, refused).await;
+    assert_eq!(f.setting("mode"), "plan");
+}
+
+#[tokio::test]
+async fn a_late_answer_counts_also_after_a_newer_change_took() {
+    let mut f = Fixture::started_with(agent_with_modes()).await;
+    f.adapter.hold_config(true);
+    let mut asked = Vec::new();
+    for (mode, answer) in [
+        (
+            "plan",
+            json!({"timedOut": true, "error": "the agent did not answer in time"}),
+        ),
+        ("auto", json!({"result": {}})),
+    ] {
+        f.dispatch_on(
+            "ahp-session:/s1",
+            json!({"type": "session/configChanged", "config": {"mode": mode}}),
+        )
+        .await;
+        f.eventually(|f| f.adapter.calls("session/set_mode").len() == asked.len() + 1)
+            .await;
+        let id = f.mapper.with(&f.session, |live| {
+            live.changing.as_ref().unwrap().id.clone()
+        });
+        let mut answer = answer;
+        answer["id"] = json!(id);
+        answer["method"] = json!("session/set_mode");
+        f.notify(CONFIG_RESULT_METHOD, answer).await;
+        asked.push(id);
+    }
+    assert_eq!(f.setting("mode"), "auto");
+    // The agent got round to the first one last, so that is what it has.
+    let late = json!({"id": asked[0], "method": "session/set_mode", "late": true, "result": {}});
+    f.notify(CONFIG_RESULT_METHOD, late).await;
+    assert_eq!(f.setting("mode"), "plan");
+    assert_eq!(kept(&f)["mode"], "plan");
+}
+
+#[tokio::test]
+async fn a_refused_setting_the_agent_gave_no_value_for_shows_none() {
+    let mut fast = json!({"id": "fast", "name": "Fast", "type": "boolean"});
+    let mut f = Fixture::started_with(json!({"configOptions": [fast.clone()]})).await;
+    f.adapter
+        .answer("session/set_config_option", json!({"refuse": "no"}));
+    f.change(json!({"fast": true})).await;
+    assert_eq!(f.setting("fast"), Value::Null);
+    fast["currentValue"] = json!(false);
+    f.adapter.answer(
+        "session/set_config_option",
+        json!({"configOptions": [fast]}),
+    );
+    f.change(json!({"fast": false})).await;
+    assert_eq!(f.setting("fast"), false);
+}
+
+#[tokio::test]
+async fn a_setting_the_agent_no_longer_has_is_not_one_to_go_back_to() {
+    let model = |current| select("model", current, &["big", "small"]);
+    let effort = select("effort", "low", &["low", "high"]);
+    let mut f = Fixture::started_with(json!({"configOptions": [model("big"), effort]})).await;
+    f.adapter.answer(
+        "session/set_config_option",
+        json!({"configOptions": [model("big"), select("effort", "high", &["low", "high"])]}),
+    );
+    f.change(json!({"effort": "high"})).await;
+    assert_eq!(kept(&f)["effort"], "high");
+    f.adapter.answer(
+        "session/set_config_option",
+        json!({"configOptions": [model("small")]}),
+    );
+    f.change(json!({"model": "small"})).await;
+    assert_eq!(Value::Object(kept(&f)), json!({"model": "small"}));
+}
+
+#[tokio::test]
+async fn an_update_sent_before_the_starting_settings_does_not_undo_them() {
+    let mut f = Fixture::build(Store::default()).await;
+    f.adapter.answer("start", agent_with_modes());
+    f.call(
+        "createSession",
+        json!({"channel": "ahp-session:/s1", "provider": "claude", "workingDirectories": ["file:///tmp/work"],
+            "config": {"mode": "plan"}}),
+    )
+    .await;
+    f.eventually(|f| f.adapter.calls("session/set_mode").len() == 1)
+        .await;
+    // The agent sent this before it took the change; the host reads it after.
+    f.update(json!({"sessionUpdate": "current_mode_update", "currentModeId": "default"}))
+        .await;
+    f.feed_answer(CONFIG_RESULT_METHOD).await;
+    f.eventually(|f| {
+        f.host
+            .dispatcher()
+            .session_state("ahp-session:/s1")
+            .is_some_and(|state| state.lifecycle == ahp_types::state::SessionLifecycle::Ready)
+    })
+    .await;
+    assert_eq!(f.setting("mode"), "plan");
+    assert_eq!(kept(&f)["mode"], "plan");
+}
+
+#[tokio::test]
+async fn starting_settings_share_one_time_limit_and_end_with_the_agent() {
+    let mut f = Fixture::started_with(json!({"configOptions": [
+        select("a", "x", &["x", "y"]), select("b", "x", &["x", "y"]), select("c", "x", &["x", "y"]),
+    ]}))
+    .await;
+    f.mapper.config_timeout = Duration::from_millis(200);
+    f.pump();
+    f.adapter.hold_config(true);
+    let dispatcher = f.host.dispatcher();
+    let config = json!({"a": "y", "b": "y", "c": "y"});
+    let context = || MapContext {
+        provider: &f.adapter,
+        dispatcher: &dispatcher,
+        session: &f.session,
+    };
+    let refused = f
+        .mapper
+        .apply_config(context(), config.as_object().unwrap())
+        .await;
+    assert_eq!(refused.len(), 3);
+    // Only the first was asked for before the time ran out.
+    assert_eq!(f.adapter.calls("session/set_config_option").len(), 1);
+
+    f.mapper.config_timeout = Duration::from_secs(60);
+    let stop = async {
+        f.eventually(|f| f.adapter.calls("session/set_config_option").len() == 2)
+            .await;
+        Mapper::<Adapter>::session_detached(&f.mapper, &f.session);
+    };
+    let one = json!({"b": "y"});
+    let (refused, ()) = tokio::join!(
+        f.mapper.apply_config(context(), one.as_object().unwrap()),
+        stop
+    );
+    assert_eq!(
+        refused,
+        [Unset {
+            key: "b".to_owned(),
+            why: "the agent stopped".to_owned(),
+            refused: false,
+        }]
+    );
+}
+
+#[tokio::test]
+async fn a_setting_another_one_resets_is_set_again() {
+    let options = |model: &str, effort: &str| {
+        json!({"configOptions": [
+            select("effort", effort, &["low", "high"]), select("model", model, &["big", "small"]),
+        ]})
+    };
+    let mut f = Fixture::started_with(options("big", "low")).await;
+    let dispatcher = f.host.dispatcher();
+    let wanted = json!({"effort": "high", "model": "small"});
+    let answers = [
+        options("big", "high"),
+        // Changing the model puts the effort back.
+        options("small", "low"),
+        options("small", "high"),
+    ];
+    let mapper = f.mapper.clone();
+    let (adapter, session) = (f.adapter.clone(), f.session.clone());
+    let apply = async {
+        let context = MapContext {
+            provider: &adapter,
+            dispatcher: &dispatcher,
+            session: &session,
+        };
+        mapper
+            .apply_config(context, wanted.as_object().unwrap())
+            .await
+    };
+    let answer = async {
+        for (index, answer) in answers.into_iter().enumerate() {
+            f.adapter.answer("session/set_config_option", answer);
+            f.adapter.release_config();
+            f.eventually(|f| f.adapter.calls("session/set_config_option").len() == index + 1)
+                .await;
+            f.feed_answer(CONFIG_RESULT_METHOD).await;
+        }
+    };
+    adapter.hold_config(true);
+    let (refused, ()) = tokio::join!(apply, answer);
+    assert_eq!(refused, []);
+    assert_eq!(f.setting("effort"), "high");
+    assert_eq!(f.setting("model"), "small");
 }

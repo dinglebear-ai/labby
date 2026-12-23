@@ -183,8 +183,13 @@ environment is an external override and stays authoritative until restart.
 - `[agent_host.claude]` and `[agent_host.codex]`: the ACP adapter the
   [agent host](../services/AGENT_HOST.md) starts for each provider, as
   `command`, optional `args` and optional `env`. A provider left out runs
-  `claude-agent-acp` or `codex-acp` from `PATH`. Read when the host starts, on
-  the first agent-host connection, so a change needs a restart.
+  `claude-agent-acp` or `codex-acp` from `PATH`. Any other
+  `[agent_host.<name>]` table adds an ACP agent under that name (lowercase
+  letters, digits, `-` and `_`), with the same `command`, `args` and `env` plus
+  an optional `label` and `description`. AHP clients see it as its own
+  provider. It brings its own login, so it takes no Labby account. Read when
+  the host starts, on the first agent-host connection, so a change needs a
+  restart.
 
 Top-level gateway timeouts, import mode, tombstones, pending imports, and
 quarantined virtual servers are serialized alongside those sections.

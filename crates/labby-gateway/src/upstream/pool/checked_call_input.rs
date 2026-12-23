@@ -124,9 +124,9 @@ fn retry_outcome_unknown(error: &CapabilityCallError) -> bool {
         CapabilityCallError::Mcp { data, .. } => {
             data.code == rmcp::model::ErrorCode::INVALID_PARAMS
         }
-        CapabilityCallError::QueueSaturated { .. } | CapabilityCallError::NotExposed { .. } => {
-            false
-        }
+        CapabilityCallError::QueueSaturated { .. }
+        | CapabilityCallError::RateLimited { .. }
+        | CapabilityCallError::NotExposed { .. } => false,
         _ => true,
     }
 }
@@ -439,6 +439,20 @@ mod tests {
     }
 
     const FILES: &str = super::super::extensions::FILES_EXTENSION_ID;
+
+    #[test]
+    fn a_retry_that_was_never_sent_leaves_no_unknown_outcome() {
+        let message = || "tracker".to_owned();
+        assert!(!retry_outcome_unknown(&CapabilityCallError::RateLimited {
+            message: message()
+        }));
+        assert!(!retry_outcome_unknown(
+            &CapabilityCallError::QueueSaturated { message: message() }
+        ));
+        assert!(retry_outcome_unknown(&CapabilityCallError::Timeout {
+            message: message()
+        }));
+    }
 
     #[test]
     fn code_mode_never_declares_the_files_extension_upstream() {

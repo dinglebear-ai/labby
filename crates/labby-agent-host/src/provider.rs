@@ -62,7 +62,7 @@ use tokio::sync::OnceCell;
 
 pub use process::{
     HISTORY_LOADED_METHOD, HISTORY_STARTED_METHOD, LaunchSpec, OUTPUT_METHOD,
-    REQUEST_SETTLED_METHOD, STDERR_METHOD, STRAY_RESPONSE_METHOD,
+    REQUEST_SETTLED_METHOD, STDERR_METHOD, STRAY_RESPONSE_METHOD, not_blank,
 };
 
 /// Notification method telling clients the session's instructions went at
@@ -128,7 +128,7 @@ impl Drop for RouteGuard<'_> {
 
 use crate::{
     AccountId, AccountLaunch, AgentHostError, McpEndpoint, ProviderEvent, ProviderEventSink,
-    ProviderKind, ProviderRuntime, Result, SessionId, StartSession, StartedSession,
+    ProviderKind, ProviderRuntime, Result, SessionId, StartSession, StartedSession, Turnstile,
 };
 
 /// Claude account variables that select a login per session, not a process.
@@ -141,6 +141,8 @@ pub struct ProviderConfig {
     pub claude: LaunchSpec,
     /// `codex-acp` launch.
     pub codex: LaunchSpec,
+    /// Launches of the other ACP agents, by provider name.
+    pub custom: BTreeMap<String, LaunchSpec>,
     /// How long an adapter may take to answer `initialize`.
     pub initialize_timeout: Duration,
     /// How long a stopping adapter gets before its process group is killed.
@@ -152,6 +154,7 @@ impl Default for ProviderConfig {
         Self {
             claude: LaunchSpec::new("claude-agent-acp"),
             codex: LaunchSpec::new("codex-acp"),
+            custom: BTreeMap::new(),
             initialize_timeout: Duration::from_secs(60),
             shutdown_grace: Duration::from_secs(3),
         }
@@ -159,13 +162,25 @@ impl Default for ProviderConfig {
 }
 
 impl ProviderConfig {
-    /// The launch for one provider.
+    /// The launch for one provider, if it is configured.
     #[must_use]
-    pub const fn launch(&self, provider: ProviderKind) -> &LaunchSpec {
+    pub fn launch(&self, provider: ProviderKind) -> Option<&LaunchSpec> {
         match provider {
-            ProviderKind::Claude => &self.claude,
-            ProviderKind::Codex => &self.codex,
+            ProviderKind::Claude => Some(&self.claude),
+            ProviderKind::Codex => Some(&self.codex),
+            ProviderKind::Custom(_) => self.custom.get(provider.as_str()),
         }
+    }
+
+    /// Every configured provider: Claude, Codex, then the custom agents.
+    pub fn providers(&self) -> impl Iterator<Item = ProviderKind> + '_ {
+        [ProviderKind::Claude, ProviderKind::Codex]
+            .into_iter()
+            .chain(
+                self.custom
+                    .keys()
+                    .filter_map(|name| ProviderKind::from_name(name).ok()),
+            )
     }
 }
 
@@ -304,16 +319,16 @@ impl AcpProviderRuntime {
     /// Whether each provider's adapter command can be found.
     #[must_use]
     pub fn health(&self) -> Vec<ProviderHealth> {
-        [ProviderKind::Claude, ProviderKind::Codex]
-            .into_iter()
-            .map(|provider| {
-                let command = self.config.launch(provider).command.clone();
+        self.config
+            .providers()
+            .filter_map(|provider| {
+                let command = self.config.launch(provider)?.command.clone();
                 let resolved = process::find_command(&command);
-                ProviderHealth {
+                Some(ProviderHealth {
                     provider,
                     command,
                     resolved,
-                }
+                })
             })
             .collect()
     }
@@ -438,14 +453,19 @@ impl AcpProviderRuntime {
     }
 
     async fn spawn(&self, key: &ProcessKey) -> Result<Arc<AdapterProcess>> {
-        let spec = self.config.launch(key.provider);
+        let spec = self.config.launch(key.provider).ok_or_else(|| {
+            AgentHostError::NotFound(format!(
+                "provider {} is not configured",
+                key.provider.as_str()
+            ))
+        })?;
         let process = AdapterProcess::spawn(key.provider, spec, &key.env, self.events.clone())?;
         // Stops the adapter if this future is dropped before initialize answers.
         let guard = SpawnGuard {
             process: Some(Arc::clone(&process)),
             grace: self.config.shutdown_grace,
         };
-        let initialize = serde_json::to_value(initialize_request())?;
+        let initialize = initialize_params()?;
         let timeout = self.config.initialize_timeout;
         let answer =
             tokio::time::timeout(timeout, process.request("initialize", initialize, None)).await;
@@ -622,6 +642,53 @@ impl AcpProviderRuntime {
             tracing::debug!("provider event sink closed");
         }
     }
+
+    /// Send a session's request; the outer error is one that never got to the
+    /// adapter or lost it.
+    async fn ask(
+        &self,
+        session_id: &SessionId,
+        method: &str,
+        mut params: Value,
+    ) -> Result<(Result<Value>, Turnstile)> {
+        let (process, provider_session_id) = self.entry(session_id)?;
+        let mut instructions = None;
+        if method == "session/prompt" {
+            check_prompt_content(&process, &params)?;
+            instructions = lock(&self.instructions).remove(session_id);
+            if let Some(text) = &instructions
+                && let Some(prompt) = params.get_mut("prompt").and_then(Value::as_array_mut)
+            {
+                prompt.insert(0, json!({ "type": "text", "text": text }));
+            }
+        }
+        let answer = process
+            .request_in_order(
+                method,
+                rpc::with_session_id(params, &provider_session_id),
+                None,
+            )
+            .await;
+        if let Some(text) = instructions {
+            if !matches!(answer, Ok((Ok(_), _))) {
+                // Not delivered: the next prompt carries them.
+                lock(&self.instructions)
+                    .entry(session_id.clone())
+                    .or_insert(text);
+            } else {
+                lock(&self.instructed).insert(session_id.clone());
+                let notice = ProviderEvent::Notification {
+                    session_id: session_id.clone(),
+                    method: INSTRUCTIONS_IN_PROMPT_METHOD.to_owned(),
+                    params: json!({ "chars": text.chars().count() }),
+                };
+                if self.events.send(notice).await.is_err() {
+                    tracing::debug!("provider event sink closed");
+                }
+            }
+        }
+        answer
+    }
 }
 
 impl ProviderRuntime for AcpProviderRuntime {
@@ -641,8 +708,16 @@ impl ProviderRuntime for AcpProviderRuntime {
         // Reserve the host id before any await, so two starts of one id can
         // never both open adapter sessions under it.
         {
-            let sessions = lock(&self.sessions);
+            let mut sessions = lock(&self.sessions);
             let mut starting = lock(&self.starting);
+            // An adapter that exited by itself left its sessions here; they
+            // run nothing, so each may start again.
+            if sessions
+                .get(&request.session_id)
+                .is_some_and(|entry| !entry.closing && !entry.process.is_alive())
+            {
+                sessions.remove(&request.session_id);
+            }
             if sessions.contains_key(&request.session_id)
                 || !starting.insert(request.session_id.clone())
             {
@@ -703,6 +778,8 @@ impl ProviderRuntime for AcpProviderRuntime {
                 return Ok(StartedSession {
                     provider_session_id,
                     result,
+                    reopens: process.advertises("/loadSession")
+                        || process.advertises("/sessionCapabilities/resume"),
                 });
             }
         }
@@ -716,44 +793,18 @@ impl ProviderRuntime for AcpProviderRuntime {
     }
 
     async fn request(&self, session_id: &SessionId, method: &str, params: Value) -> Result<Value> {
-        let (process, provider_session_id) = self.entry(session_id)?;
-        let mut params = params;
-        let mut instructions = None;
-        if method == "session/prompt" {
-            check_prompt_content(&process, &params)?;
-            instructions = lock(&self.instructions).remove(session_id);
-            if let Some(text) = &instructions
-                && let Some(prompt) = params.get_mut("prompt").and_then(Value::as_array_mut)
-            {
-                prompt.insert(0, json!({ "type": "text", "text": text }));
-            }
-        }
-        let answer = process
-            .request(
-                method,
-                rpc::with_session_id(params, &provider_session_id),
-                None,
-            )
-            .await;
-        if let Some(text) = instructions {
-            if answer.is_err() {
-                // Not delivered: the next prompt carries them.
-                lock(&self.instructions)
-                    .entry(session_id.clone())
-                    .or_insert(text);
-            } else {
-                lock(&self.instructed).insert(session_id.clone());
-                let notice = ProviderEvent::Notification {
-                    session_id: session_id.clone(),
-                    method: INSTRUCTIONS_IN_PROMPT_METHOD.to_owned(),
-                    params: json!({ "chars": text.chars().count() }),
-                };
-                if self.events.send(notice).await.is_err() {
-                    tracing::debug!("provider event sink closed");
-                }
-            }
-        }
-        answer
+        self.ask(session_id, method, params).await?.0
+    }
+
+    async fn request_in_order(
+        &self,
+        session_id: &SessionId,
+        method: &str,
+        params: Value,
+    ) -> (Result<Value>, Turnstile) {
+        self.ask(session_id, method, params)
+            .await
+            .unwrap_or_else(|error| (Err(error), Turnstile::default()))
     }
 
     async fn notify(&self, session_id: &SessionId, method: &str, params: Value) -> Result<()> {
@@ -842,6 +893,20 @@ fn initialize_request() -> InitializeRequest {
             "labby-agent-host",
             env!("CARGO_PKG_VERSION"),
         ))
+}
+
+/// `initialize` as sent. The client capabilities for the updates the mapper
+/// shows (notices, boolean config options, compactions and plans) are set on
+/// the JSON, so they need none of the schema crate's unstable features.
+fn initialize_params() -> Result<Value> {
+    let mut params = serde_json::to_value(initialize_request())?;
+    let capabilities = &mut params["clientCapabilities"];
+    capabilities["session"]["notices"] = json!({});
+    // Boolean config options, compactions and plan updates map to AHP too.
+    capabilities["session"]["configOptions"] = json!({"boolean": {}});
+    capabilities["session"]["compaction"] = json!({});
+    capabilities["plan"] = json!({});
+    Ok(params)
 }
 
 /// Split an account's launch into the process key and the per-session env.

@@ -137,6 +137,11 @@ pub enum CapabilityCallError {
     QueueSaturated {
         message: String,
     },
+    /// Not sent: the upstream answered HTTP 429 and the gateway holds new
+    /// connects to it until the wait `message` names (`retry after N s`).
+    RateLimited {
+        message: String,
+    },
     ResponseTooLarge {
         message: String,
     },
@@ -196,6 +201,7 @@ impl CapabilityCallError {
             Self::Mcp { message, .. }
             | Self::Timeout { message }
             | Self::QueueSaturated { message }
+            | Self::RateLimited { message }
             | Self::ResponseTooLarge { message }
             | Self::Transport { message }
             | Self::Protocol { message }

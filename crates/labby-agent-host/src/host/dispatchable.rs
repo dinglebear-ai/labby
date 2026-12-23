@@ -240,19 +240,39 @@ fn validate_session(env: &Env<'_>, session: &SessionState, action: &StateAction)
             let Some(config) = session.config.as_ref() else {
                 return Some("the session has no configuration".to_owned());
             };
+            // `replace` drops every value the action leaves out, but the agent
+            // still has them.
+            if change.replace == Some(true)
+                && let Some(dropped) = config
+                    .values
+                    .keys()
+                    .find(|key| !change.config.contains_key(*key))
+            {
+                return Some(format!(
+                    "replace leaves out session config property {dropped:?}, which cannot be unset"
+                ));
+            }
             change
                 .config
-                .keys()
-                .find_map(|key| match config.schema.properties.get(key) {
-                    None => Some(format!("unknown session config property {key:?}")),
-                    Some(property) if property.session_mutable != Some(true) => Some(format!(
-                        "session config property {key:?} is not sessionMutable"
-                    )),
-                    Some(_) => None,
-                })
+                .iter()
+                .find_map(|(key, value)| crate::map::config::refusal(config, key, value))
         }
         _ => None,
     }
+}
+
+/// The chat's last turn, when it ended with an error it can be resumed from.
+pub(super) fn resumable_turn(chat: &ChatState) -> Option<&str> {
+    chat.turns
+        .last()
+        .filter(|turn| {
+            turn.state == TurnState::Error
+                && matches!(
+                    turn.response_parts.last(),
+                    Some(ResponsePart::Error(part)) if part.resumable == Some(true)
+                )
+        })
+        .map(|turn| turn.id.as_str())
 }
 
 fn validate_chat(env: &Env<'_>, chat: &ChatState, action: &StateAction) -> Option<String> {
@@ -287,14 +307,7 @@ fn validate_chat(env: &Env<'_>, chat: &ChatState, action: &StateAction) -> Optio
             if active.is_some() {
                 return Some("a turn is already in progress".to_owned());
             }
-            let resumable = chat.turns.last().is_some_and(|turn| {
-                turn.id == resume.turn_id
-                    && turn.state == TurnState::Error
-                    && matches!(
-                        turn.response_parts.last(),
-                        Some(ResponsePart::Error(part)) if part.resumable == Some(true)
-                    )
-            });
+            let resumable = resumable_turn(chat) == Some(resume.turn_id.as_str());
             (!resumable).then(|| format!("turn {} is not a resumable errored turn", resume.turn_id))
         }
         StateAction::ChatToolCallConfirmed(confirm) => {
@@ -447,7 +460,7 @@ pub(super) fn effective_kind(message: &PendingMessage) -> PendingMessageKind {
     message.kind.unwrap_or(PendingMessageKind::Queued)
 }
 
-fn pending<'a>(
+pub(super) fn pending<'a>(
     chat: &'a ChatState,
     id: &str,
     kind: Option<&PendingMessageKind>,

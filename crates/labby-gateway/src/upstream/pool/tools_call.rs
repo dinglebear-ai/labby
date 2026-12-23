@@ -391,8 +391,10 @@ impl UpstreamPool {
         let peer = self
             .acquire_subject_peer(config, subject)
             .await
-            .map_err(|error| CapabilityCallError::Transport {
-                message: error.to_string(),
+            .map_err(|error| {
+                let message = error.to_string();
+                self.rate_limited_connect_error(config, subject, &message)
+                    .unwrap_or(CapabilityCallError::Transport { message })
             })?;
         let timeout_ms = self.request_timeout.as_millis();
         timed_capability_call_with_timeout(
@@ -438,8 +440,10 @@ impl UpstreamPool {
         let peer = self
             .acquire_subject_peer(config, subject)
             .await
-            .map_err(|error| CapabilityCallError::Transport {
-                message: error.to_string(),
+            .map_err(|error| {
+                let message = error.to_string();
+                self.rate_limited_connect_error(config, subject, &message)
+                    .unwrap_or(CapabilityCallError::Transport { message })
             })?;
         let timeout_ms = self.request_timeout.as_millis();
         timed_capability_call(
@@ -547,9 +551,12 @@ impl UpstreamPool {
         let start = Instant::now();
         let tool_name = params.name.to_string();
         let event = UpstreamRequestLog::tool(upstream_name, &tool_name, false);
-        let peer = self
+        let Some(peer) = self
             .acquire_peer(upstream_name, UpstreamCapability::Tools, "tool.call")
-            .await?;
+            .await
+        else {
+            return self.held_pool_error(upstream_name).map(Err);
+        };
         log_upstream_request_start(event);
         let timeout_ms = self.request_timeout.as_millis();
         Some(
@@ -617,9 +624,12 @@ impl UpstreamPool {
         let start = Instant::now();
         let tool_name = params.name.to_string();
         let event = UpstreamRequestLog::tool(upstream_name, &tool_name, false);
-        let peer = self
+        let Some(peer) = self
             .acquire_peer(upstream_name, UpstreamCapability::Tools, "tool.call")
-            .await?;
+            .await
+        else {
+            return self.held_pool_error(upstream_name).map(Err);
+        };
         log_upstream_request_start(event);
         let timeout_ms = self.request_timeout.as_millis();
         Some(

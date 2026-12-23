@@ -259,7 +259,10 @@ peer is reachable, so the pool records a breaker **success** for it. Only a
 transport-class failure — no completed result and no valid MCP error — records
 a breaker failure, except an HTTP 429, which keeps the connection and records
 a connect hold instead (see
-[Rate limits](../services/UPSTREAM.md#rate-limits-http-429)).
+[Rate limits](../services/UPSTREAM.md#rate-limits-http-429)). A relayed request
+that a hold keeps from connecting was never sent. It fails as
+`CapabilityCallError::RateLimited`, surfaced as `rate_limited` with the
+`retry after N s` wait.
 
 **The upstream pool owns health accounting.** `timed_capability_call`
 (`crates/labby-gateway/src/upstream/pool/capability_call.rs`) and
