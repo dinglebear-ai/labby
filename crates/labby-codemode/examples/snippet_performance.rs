@@ -308,6 +308,14 @@ async fn run(args: &[String]) -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 fn main() -> ExitCode {
+    // Snippet checks re-run this executable, as they do the product binary.
+    labby_codemode::check_snippets_in_runner();
+    if std::env::args()
+        .skip(1)
+        .eq(["internal", "code-mode-runner"])
+    {
+        return labby_codemode::run_code_mode_runner_stdio();
+    }
     let args: Vec<String> = std::env::args().skip(1).collect();
     let result = tokio::runtime::Builder::new_current_thread()
         .enable_all()

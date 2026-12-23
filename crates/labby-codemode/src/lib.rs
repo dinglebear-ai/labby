@@ -7,7 +7,7 @@
 
 //! Client-neutral Code Mode JavaScript execution kernel.
 //!
-//! This crate owns the Javy/QuickJS sandbox runner, its parent-side
+//! This crate owns the QuickJS sandbox runner, its parent-side
 //! broker/driver, the result-shaping helpers, and the snippet engine. It is
 //! injected with a tool source via the [`CodeModeHost`] trait, so any host (an
 //! MCP proxy pool, a REST client, an in-memory stub) can run JS against its own
@@ -21,7 +21,7 @@
 //! unscoped admin/trusted-local callers. Scoped runs must not discover or
 //! dispatch them.
 //!
-//! Runtime: Javy/QuickJS via a hardened subprocess (NOT Wasmtime). See
+//! Runtime: QuickJS via a hardened subprocess (NOT Wasmtime). See
 //! `CLAUDE.md` for the sandbox containment invariants.
 
 pub mod error {
@@ -40,6 +40,7 @@ pub mod file_handles;
 mod git;
 pub mod host;
 pub mod input;
+mod js;
 mod local_provider;
 mod namespace_alias;
 mod normalize;
@@ -55,6 +56,7 @@ pub mod sandbox;
 mod schema;
 mod shape;
 pub mod snippet;
+mod snippet_check;
 mod state;
 mod trace;
 mod truncate;
@@ -133,6 +135,7 @@ pub use pool::{RunnerPool, RunnerSpawn};
 pub use runner::run_code_mode_runner_stdio;
 pub use schema::validate_code_mode_params_against_schema;
 pub use shape::CodeModeResultShapeMetadata;
+pub use snippet_check::check_snippets_in_runner;
 pub use trace::{code_mode_execute_trace, redact_trace_value};
 pub use types::{
     CatalogDescriptor, CodeModeCaller, CodeModeCallerCapabilities, CodeModeCatalogKind,

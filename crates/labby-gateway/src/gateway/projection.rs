@@ -69,7 +69,7 @@ pub(crate) use labby_runtime::redact::sanitize_tool_text;
 
 /// Pathological-input backstop for schemas carried in the Code Mode catalog.
 ///
-/// The catalog is injected into the Javy sandbox as `const tools` and never
+/// The catalog is injected into the QuickJS sandbox as `const tools` and never
 /// enters model context (see `code_mode/search.rs`), so schema size has no
 /// token cost. This ceiling only rejects absurd upstreams; normal large
 /// action-routed schemas (e.g. cortex, axon) MUST survive so that

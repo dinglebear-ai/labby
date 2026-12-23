@@ -241,7 +241,7 @@ fn query_backed_skill_can_be_described_after_search() {
            globalThis.result = JSON.stringify({{hit: hit.id, described: described.id}});\n\
          }})().catch(error => {{ globalThis.result = JSON.stringify({{error: String(error)}}); }});"
     );
-    let runtime = javy::Runtime::new(javy::Config::default()).expect("runtime");
+    let runtime = crate::js::Runtime::new(crate::js::Config::default()).expect("runtime");
     runtime
         .context()
         .with(|cx| cx.eval::<(), _>(script))
@@ -277,7 +277,7 @@ fn query_backed_partial_search_marks_results_incomplete() {
          (async () => {{ globalThis.result = JSON.stringify(await codemode.search('fixture')); }})()\n\
            .catch(error => {{ globalThis.result = JSON.stringify({{error: String(error)}}); }});"
     );
-    let runtime = javy::Runtime::new(javy::Config::default()).expect("runtime");
+    let runtime = crate::js::Runtime::new(crate::js::Config::default()).expect("runtime");
     runtime
         .context()
         .with(|cx| cx.eval::<(), _>(script))
@@ -310,7 +310,7 @@ fn artifact_helpers_forward_ids_and_pagination_inside_quickjs() {
             globalThis.result = JSON.stringify(calls);
         }})();"
     );
-    let runtime = javy::Runtime::new(javy::Config::default()).expect("runtime");
+    let runtime = crate::js::Runtime::new(crate::js::Config::default()).expect("runtime");
     runtime
         .context()
         .with(|cx| cx.eval::<(), _>(script))

@@ -1,7 +1,7 @@
 [package]
 name = "labby-codemode"
 build = "build.rs"
-description = "Client-neutral Code Mode JavaScript execution kernel (Javy/QuickJS sandbox runner, broker, result shaping, and snippet engine) injected with a tool source via the CodeModeHost trait."
+description = "Client-neutral Code Mode JavaScript execution kernel (QuickJS sandbox runner, broker, result shaping, and snippet engine) injected with a tool source via the CodeModeHost trait."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -43,11 +43,9 @@ tar = "0.4"
 tokio-util = { version = "0.7", features = ["codec", "rt"] }
 url.workspace = true
 
-# QuickJS/Javy sandbox runtime (runner subprocess only). `anyhow` is required
-# ONLY at the javy FFI boundary (`javy::to_js_error` takes `anyhow::Error`); it
-# is not the crate's error-handling idiom — that is `ToolError`/`thiserror`.
-javy = { version = "7.0.0" }
-anyhow = "1"
+# QuickJS sandbox runtime (runner subprocess only), wrapped by `src/js.rs`.
+rquickjs.workspace = true
+labby-js-heap = { path = "../labby-js-heap" }
 
 [target.'cfg(unix)'.dependencies]
 nix = { version = "0.31", default-features = false, features = [

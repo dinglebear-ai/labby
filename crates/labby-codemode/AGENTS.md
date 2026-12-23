@@ -79,15 +79,15 @@ of it enforces scope at the tool level.
 
 ---
 
-## Runtime — Javy/QuickJS via subprocess stdio (NOT Wasmtime)
+## Runtime — QuickJS via subprocess stdio (NOT Wasmtime)
 
-The live Code Mode runner is a **Javy/QuickJS subprocess** communicated with
+The live Code Mode runner is a **QuickJS subprocess** communicated with
 over a framed stdio line protocol. There is NO Wasmtime/fuel path on any live
 code path; the old Wasmtime runner reference file was deleted during extraction.
 
 Execution limits (QuickJS side):
 - **Configurable wall-clock timeout** — `CodeModeConfig.timeout_ms` defaults to 30 seconds, with validated values of 1–300,000 ms. `execute.rs` reserves response time and `runner_drive.rs` enforces the resulting deadline.
-- **64 MiB memory limit** — enforced by the Javy runtime at start-up.
+- **64 MiB memory limit** — enforced by `labby-js-heap`; QuickJS's own `set_memory_limit` misses part of its arenas. Hitting the limit can crash the engine, so never run it in the host, not even to parse (`snippet_check.rs`).
 - **Stack depth limit** — enforced by QuickJS natively.
 
 The emitted `ToolError` kind when the wall-clock timer fires is `"timeout"`.
@@ -102,11 +102,11 @@ per execution**. This amortizes the dominant fixed cost (fork + process startup)
 while isolating the JS heap. The parent must also enforce ownership of the
 stdio frames: a fresh heap does not remove replies already in the pipes.
 
-- **Runner loop.** `runner.rs` reads a `Start` → builds a FRESH `javy::Runtime`
+- **Runner loop.** `runner.rs` reads a `Start` → builds a FRESH QuickJS runtime
   + context → installs the bridge globals → runs to settle → emits `Done`/`Error`
   → resets per-execution state and **loops back to read the next `Start`**. The
   child loop exits on stdin EOF; the parent terminates failed/recycled runners.
-- **Fresh runtime per `Start` is the contract.** Never reuse a `javy::Runtime`
+- **Fresh runtime per `Start` is the contract.** Never reuse a QuickJS runtime
   across executions — a brand-new runtime has no globals, no
   `__labPendingToolCalls`, and no captured data from a prior caller. This
   heap isolation is separate from the parent-enforced protocol boundary.

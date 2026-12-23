@@ -1468,7 +1468,7 @@ fn normalized_export_default_multi_statement_prologue_executes_end_to_end() {
 
 // ===========================================================================
 // Perf H1 — warm-runner pool: the runner process is long-lived and serves one
-// execution per Start, building a FRESH javy runtime each time. These tests
+// execution per Start, building a FRESH QuickJS runtime each time. These tests
 // drive ONE runner process across multiple Start messages (exactly what the
 // parent pool does when it reuses a parked runner) to prove process reuse and,
 // critically, JS-state isolation between consecutive executions on the SAME
@@ -1510,11 +1510,162 @@ fn run_once(
     msg
 }
 
+/// A memory figure from `/proc/<pid>/status`, in MiB.
+#[cfg(target_os = "linux")]
+fn memory_mib(pid: u32, field: &str) -> u64 {
+    let status = std::fs::read_to_string(format!("/proc/{pid}/status")).expect("status");
+    let line = status
+        .lines()
+        .find_map(|line| line.strip_prefix(field)?.strip_prefix(':'))
+        .expect(field);
+    let kib = line.trim().trim_end_matches("kB").trim();
+    kib.parse::<u64>().expect("a size in kB") / 1024
+}
+
+/// Send one Start and return the Error the runner answers with.
+fn run_to_error(
+    stdin: &mut std::process::ChildStdin,
+    stdout: &mut BufReader<std::process::ChildStdout>,
+    code: &str,
+) -> Value {
+    writeln!(stdin, "{}", json!({ "type": "start", "code": code })).expect("write start");
+    let msg = read_protocol_line(stdout);
+    assert_eq!(msg["type"], "error", "expected an error, got: {msg}");
+    msg
+}
+
+/// Twenty runs that each keep 40 MiB alive would hold 800 MiB if the engine were
+/// not freed between runs.
+#[test]
+#[cfg(target_os = "linux")]
+fn a_pooled_runner_gives_a_finished_run_its_memory_back() {
+    let (mut child, mut stdin, mut stdout) = spawn_pooled_runner();
+    run_once(&mut stdin, &mut stdout, "async () => 1");
+    let before = memory_mib(child.id(), "VmData");
+    for _ in 0..20 {
+        let code = "async () => { globalThis.kept = []; \
+            for (let i = 0; i < 40; i++) kept.push(new Uint8Array(1 << 20).fill(1)); \
+            return kept.length }";
+        let done = run_once(&mut stdin, &mut stdout, code);
+        assert_eq!(done["result"]["value"], json!(40));
+    }
+    let grown = memory_mib(child.id(), "VmData").saturating_sub(before);
+    drop(stdin);
+    child.wait().expect("runner exits");
+    assert!(grown < 200, "the runner grew by {grown} MiB");
+}
+
+/// The engine keeps small blocks in 4 KiB arenas. This script keeps one block in
+/// each arena and moves on to the next size, which holds many times what the
+/// surviving blocks add up to. The limit has to count the arenas.
+#[test]
+#[cfg(target_os = "linux")]
+fn a_script_cannot_hold_more_than_the_heap_limit_by_fragmenting_it() {
+    let (mut child, mut stdin, mut stdout) = spawn_pooled_runner();
+    run_once(&mut stdin, &mut stdout, "async () => 1");
+    let before = memory_mib(child.id(), "VmHWM");
+    let code = "async () => { const keep = []; \
+        for (let n = 8; n < 480; n += 16) { \
+            const drop = []; \
+            const perArena = Math.max(1, Math.floor(4000 / (n + 40))); \
+            const total = Math.floor(30 * 1024 * 1024 / (n + 60)); \
+            for (let i = 0; i < total; i++) { \
+                const s = 'a'.repeat(n - 8) + (1e7 + i); \
+                (i % perArena === 0 ? keep : drop).push(s); \
+            } \
+        } \
+        return keep.length }";
+    let error = run_to_error(&mut stdin, &mut stdout, code);
+    let peak = memory_mib(child.id(), "VmHWM").saturating_sub(before);
+    drop(stdin);
+    child.wait().expect("runner exits");
+    assert_eq!(error["kind"], "server_error", "{error}");
+    assert!(peak < 128, "the runner peaked {peak} MiB higher");
+}
+
+/// Every way to run out of memory reports it as such, at once. A run that went
+/// quiet instead would hang here: these scripts are owed no reply.
+#[test]
+fn running_out_of_memory_is_reported_wherever_it_happens() {
+    let fill = "for (;;) a = { a };";
+    let (mut child, mut stdin, mut stdout) = spawn_pooled_runner();
+    for code in [
+        format!("async () => {{ let a = {{}}; {fill} }}"),
+        format!("async () => {{ await 1; let a = {{}}; {fill} }}"),
+        format!("async () => {{ globalThis.a = {{}}; {fill} }}"),
+        format!("async () => {{ let a = {{}}; await new Promise(() => {{ {fill} }}) }}"),
+        format!(
+            "async () => {{ let a = {{}}; queueMicrotask(() => {{ {fill} }}); \
+             await null; await null }}"
+        ),
+        "async () => new ArrayBuffer(80 * 1024 * 1024)".to_string(),
+        "async () => 'y'.repeat(40 * 1024 * 1024)".to_string(),
+        "async () => { const a = []; for (let i = 0; ; i++) a.push('row ' + i) }".to_string(),
+        "async () => { const a = []; for (let i = 0; ; i++) a.push(Symbol('s' + i)) }".to_string(),
+        format!("async () => {{ return 1; {} }}", "a=>a;".repeat(200_000)),
+        // At this size the engine of today reports a syntax error in valid source.
+        format!(
+            "async () => {{ return 1; {}{} }}",
+            "a=>a;".repeat(99_332),
+            "/(a|b)*/;".repeat(3_000)
+        ),
+    ] {
+        let label = &code[..code.len().min(90)];
+        let error = run_to_error(&mut stdin, &mut stdout, &code);
+        assert_eq!(error["kind"], "server_error", "{label}: {error}");
+        let message = error["message"].as_str().expect("message");
+        assert!(
+            message.starts_with("Error: out of memory"),
+            "{label}: {error}"
+        );
+    }
+    let done = run_once(&mut stdin, &mut stdout, "async () => 7");
+    assert_eq!(done["result"]["value"], json!(7));
+    assert_eq!(done["reuse_ready"], json!(true));
+    drop(stdin);
+    child.wait().expect("runner exits");
+}
+
+/// The engine can damage its process when it is refused memory, so the next
+/// caller must not get that process, even when the script recovered.
+#[test]
+fn a_runner_that_ran_out_of_memory_is_not_offered_for_reuse() {
+    let (mut child, mut stdin, mut stdout) = spawn_pooled_runner();
+    let code = "async () => new Promise(() => new ArrayBuffer(80 * 1024 * 1024)).catch(() => 'ok')";
+    let done = run_once(&mut stdin, &mut stdout, code);
+    assert_eq!(done["result"]["value"], json!("ok"));
+    assert_eq!(done["reuse_ready"], json!(false));
+    drop(stdin);
+    child.wait().expect("runner exits");
+}
+
+/// Mistakes in a script keep their own kinds and text.
+#[test]
+fn a_script_mistake_is_not_reported_as_running_out_of_memory() {
+    let (mut child, mut stdin, mut stdout) = spawn_pooled_runner();
+    for (code, kind, text) in [
+        ("async () => {", "invalid_param", "Error: unexpected token"),
+        ("async () => { throw null }", "server_error", "null"),
+        (
+            "async () => 1n",
+            "invalid_param",
+            "Code Mode result must be JSON-serializable: Error: BigInt",
+        ),
+    ] {
+        let error = run_to_error(&mut stdin, &mut stdout, code);
+        assert_eq!(error["kind"], kind, "{code}: {error}");
+        let message = error["message"].as_str().expect("message");
+        assert!(message.starts_with(text), "{code}: {error}");
+    }
+    drop(stdin);
+    child.wait().expect("runner exits");
+}
+
 /// CRITICAL state-isolation test. Run snippet A on a pooled runner that pollutes
 /// the JS global scope and registers a pending tool call, then run snippet B on
 /// the SAME reused process and assert B sees a pristine environment: no leaked
 /// global, no leftover `__labPendingToolCalls`, and a fresh callTool seq counter
-/// starting at 0. Proves the process is reused (same PID) while the javy runtime
+/// starting at 0. Proves the process is reused (same PID) while the QuickJS runtime
 /// is rebuilt per execution.
 #[test]
 fn warm_pool_runner_isolates_js_state_between_executions_on_one_process() {

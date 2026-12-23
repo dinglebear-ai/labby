@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 
 use std::collections::BTreeMap;
 use std::sync::{Mutex, OnceLock};
+use std::time::Instant;
 
 mod cache;
 mod types;
@@ -171,6 +172,14 @@ pub fn extract_javascript_block(source: &str) -> Result<String, ToolError> {
 
 /// Resolve and validate the executable JavaScript source for a snippet.
 pub fn code_for_snippet(snippet: &ResolvedSnippet) -> Result<String, ToolError> {
+    code_for_snippet_by(snippet, crate::snippet_check::start_deadline())
+}
+
+/// [`code_for_snippet`], waiting until `start_deadline` for its turn to be checked.
+fn code_for_snippet_by(
+    snippet: &ResolvedSnippet,
+    start_deadline: Instant,
+) -> Result<String, ToolError> {
     let code = if has_frontmatter(&snippet.body) {
         extract_javascript_block(&snippet.body)?
     } else if snippet
@@ -186,8 +195,20 @@ pub fn code_for_snippet(snippet: &ResolvedSnippet) -> Result<String, ToolError> 
         snippet.body.trim().to_string()
     };
     let code = normalize_snippet_code(&code).to_string();
-    validate_snippet_code(&code)?;
+    validation::validate_snippet_code_by(&code, start_deadline)?;
     Ok(code)
+}
+
+/// [`code_for_snippet`] for async callers. Its check can block for seconds.
+pub async fn load_code_for_snippet(
+    snippet: ResolvedSnippet,
+) -> Result<(ResolvedSnippet, String), ToolError> {
+    tokio::task::spawn_blocking(move || {
+        let code = code_for_snippet(&snippet)?;
+        Ok((snippet, code))
+    })
+    .await
+    .map_err(|error| ToolError::internal_message(format!("snippet check failed: {error}")))?
 }
 
 fn normalize_snippet_code(code: &str) -> &str {
@@ -447,7 +468,7 @@ fn resolved_from_body(
 ) -> Result<ResolvedSnippet, ToolError> {
     // Resolution is a host-side lookup, not a second execution validator. Keep
     // the file/frontmatter/size contract here, then let code_for_snippet() do
-    // the single authoritative Javy parse immediately before execution (or an
+    // the single authoritative QuickJS parse immediately before execution (or an
     // explicit existing-snippet validation). This avoids compiling the same
     // saved program twice per invocation.
     let metadata = validate_snippet_source_structure(name, &body, format)?;

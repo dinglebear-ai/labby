@@ -1,12 +1,15 @@
 //! Code Mode runner subprocess entry point (`internal code-mode-runner`):
-//! the in-process Javy/QuickJS stdio loop.
+//! the in-process QuickJS stdio loop.
 
 use std::io::{self, BufReader, BufWriter};
 use std::process::ExitCode;
 
+use rquickjs::Ctx;
+use rquickjs::prelude::Rest;
 use serde_json::Value;
 
 use crate::CodeModeCallError;
+use crate::js;
 
 mod bridge;
 use bridge::*;
@@ -22,7 +25,7 @@ use super::protocol::{
 };
 use super::wrapper::{CODE_MODE_VALUE_CODEC_JS, code_mode_main_invoker};
 
-/// Destination for Javy's two console streams, owned by one Start/Done frame.
+/// Destination for the two console streams, owned by one Start/Done frame.
 #[derive(Clone, Default)]
 struct ConsoleOutput(std::rc::Rc<std::cell::RefCell<Vec<u8>>>);
 
@@ -84,7 +87,7 @@ pub fn run_code_mode_runner_stdio() -> ExitCode {
     });
 
     // Warm-runner pool (Perf H1): the runner process is long-lived and serves
-    // one execution per `Start` message, building a FRESH `javy::Runtime` per
+    // one execution per `Start` message, building a FRESH `js::Runtime` per
     // execution to isolate JS state (globals, pending calls, captured data).
     // The parent reuses only Done with native reply-consumption proof. Even a
     // caught success can abandon a reply in the stdio pipes; evict it without
@@ -110,7 +113,7 @@ pub fn run_code_mode_runner_stdio() -> ExitCode {
                 // Emit failure is acceptable: if stdout is gone the parent has
                 // already dropped this runner and will evict it regardless.
                 runner_emit(CodeModeRunnerOutput::Error { error: err.error }).ok();
-                // Reset and continue: the per-execution javy runtime is dropped
+                // Reset and continue: the per-execution JS runtime is dropped
                 // at the end of `run_code_mode_runner`, so a failed execution
                 // leaves no JS state behind. Old pipe frames can remain, so
                 // the parent must evict rather than reuse this process.
@@ -130,7 +133,7 @@ enum RunnerLoopOutcome {
 }
 
 /// Reset native state only after admitting Start, so the execution starts
-/// from `seq = 0`, matching the spawn-per-execution contract. The javy runtime
+/// from `seq = 0`, matching the spawn-per-execution contract. The JS runtime
 /// (and all JS globals) is constructed fresh inside `run_code_mode_runner`, so
 /// the native reply ledger must also be reset for the next execution.
 fn reset_runner_seq() {
@@ -342,6 +345,17 @@ fn add_code_mode_hint(kind: &str, message: &str) -> String {
     }
 }
 
+/// Whether the host has answered everything this run asked for. The native
+/// ledger behind it is independent of caller-mutable JS pending maps.
+fn no_reply_is_owed() -> bool {
+    RUNNER_STATE.with(|state| {
+        state
+            .borrow()
+            .as_ref()
+            .is_some_and(|state| state.replies.is_clean())
+    })
+}
+
 fn run_code_mode_runner() -> Result<RunnerLoopOutcome, CodeModeRunnerError> {
     // Read the next Start. EOF here is the normal pool-shutdown path (the parent
     // dropped this runner), NOT an error — return InputClosed so the caller can
@@ -351,6 +365,11 @@ fn run_code_mode_runner() -> Result<RunnerLoopOutcome, CodeModeRunnerError> {
             Ok(CodeModeRunnerInput::ProtocolVersion) => {
                 runner_emit(CodeModeRunnerOutput::ProtocolVersion {
                     version: crate::protocol::RUNNER_PROTOCOL_VERSION,
+                })?
+            }
+            Ok(CodeModeRunnerInput::Check { code }) => {
+                runner_emit(CodeModeRunnerOutput::Checked {
+                    problem: crate::snippet_check::compile(&code),
                 })?
             }
             Ok(input) => break input,
@@ -374,66 +393,40 @@ fn run_code_mode_runner() -> Result<RunnerLoopOutcome, CodeModeRunnerError> {
     reset_execution_jail();
 
     let console = ConsoleOutput::default();
-    let mut config = javy::Config::default();
+    let mut config = js::Config::default();
     config
         .log_stream(Box::new(console.clone()))
         .err_stream(Box::new(console.clone()))
         .memory_limit(crate::protocol::CODE_MODE_HEAP_SIZE_LIMIT)
         .max_stack_size(CODE_MODE_STACK_SIZE_LIMIT);
-    let runtime = javy::Runtime::new(config).map_err(|err| err.to_string())?;
+    let runtime = js::Runtime::new(config).map_err(|err| err.to_string())?;
 
     runtime
-        .context()
-        .with(|cx| -> javy::quickjs::Result<()> {
+        .run(|cx| {
             let globals = cx.globals();
             globals.set(
                 "__labEmitToolCall",
-                javy::quickjs::Function::new(
-                    cx.clone(),
-                    javy::quickjs::prelude::MutFn::new(|cx, args| {
-                        javy_emit_tool_call(javy::Args::hold(cx, args))
-                    }),
-                )?,
+                rquickjs::Function::new(cx.clone(), js_emit_tool_call)?,
             )?;
             globals.set(
                 "__labEmitArtifactWrite",
-                javy::quickjs::Function::new(
-                    cx.clone(),
-                    javy::quickjs::prelude::MutFn::new(|cx, args| {
-                        javy_emit_artifact_write(javy::Args::hold(cx, args))
-                    }),
-                )?,
+                rquickjs::Function::new(cx.clone(), js_emit_artifact_write)?,
             )?;
             globals.set(
                 "__labEmitSnippetResolve",
-                javy::quickjs::Function::new(
-                    cx.clone(),
-                    javy::quickjs::prelude::MutFn::new(|cx, args| {
-                        javy_emit_snippet_resolve(javy::Args::hold(cx, args))
-                    }),
-                )?,
+                rquickjs::Function::new(cx.clone(), js_emit_snippet_resolve)?,
             )?;
             globals.set(
                 "__labEmitStepBegin",
-                javy::quickjs::Function::new(
-                    cx.clone(),
-                    javy::quickjs::prelude::MutFn::new(|cx, args| {
-                        javy_emit_step_begin(javy::Args::hold(cx, args))
-                    }),
-                )?,
+                rquickjs::Function::new(cx.clone(), js_emit_step_begin)?,
             )?;
             globals.set(
                 "__labEmitStepResult",
-                javy::quickjs::Function::new(
-                    cx.clone(),
-                    javy::quickjs::prelude::MutFn::new(|cx, args| {
-                        javy_emit_step_result(javy::Args::hold(cx, args))
-                    }),
-                )?,
+                rquickjs::Function::new(cx.clone(), js_emit_step_result)?,
             )?;
             Ok(())
         })
-        .map_err(javy_error_message)?;
+        .map_err(|failure| failure.message)?;
 
     let wrapped = wrap_code_mode(&code, &proxy);
 
@@ -441,15 +434,20 @@ fn run_code_mode_runner() -> Result<RunnerLoopOutcome, CodeModeRunnerError> {
     // malformed `async () => {`), before the main promise is ever created. That
     // is a caller mistake, not a backend fault → `invalid_param`. (A non-function
     // body like `42` evals fine; its TypeError surfaces later as a promise
-    // rejection and is classified by `classify_rejection`.)
+    // rejection and is classified by `classify_rejection`.) The engine giving
+    // out, for instance on memory, is not a mistake in the caller's syntax →
+    // `server_error`.
     runtime
-        .context()
-        .with(|cx| cx.eval::<(), _>(wrapped))
-        .map_err(|err| CodeModeRunnerError {
-            error: Box::new(CodeModeCallError::new(
-                "invalid_param",
-                javy_error_message(err),
-            )),
+        .parse(|cx| cx.eval::<(), _>(wrapped))
+        .map_err(|failure| {
+            let kind = if failure.engine_gave_out {
+                "server_error"
+            } else {
+                "invalid_param"
+            };
+            CodeModeRunnerError {
+                error: Box::new(CodeModeCallError::new(kind, failure.message)),
+            }
         })?;
 
     // Run the event loop until the main promise settles.
@@ -457,13 +455,19 @@ fn run_code_mode_runner() -> Result<RunnerLoopOutcome, CodeModeRunnerError> {
     let resolved_result = loop {
         runtime
             .resolve_pending_jobs()
-            .map_err(|err| err.to_string())?;
-        match javy_main_promise_state(&runtime)? {
-            JavyMainPromiseState::Resolved(result) => break result,
-            JavyMainPromiseState::Rejected(message) => {
+            .map_err(|failure| failure.message)?;
+        match js_main_promise_state(&runtime)? {
+            JsMainPromiseState::Resolved(result) => break result,
+            JsMainPromiseState::Rejected(message) => {
                 return Err(classify_rejection(message));
             }
-            JavyMainPromiseState::Pending => {
+            JsMainPromiseState::Pending => {
+                // Without memory for a promise job the engine drops it, so the
+                // main promise can stay pending for good. When no reply is owed
+                // either, waiting could only end in a misleading timeout.
+                if runtime.ran_out_of_memory() && no_reply_is_owed() {
+                    return Err(js::OUT_OF_MEMORY.to_string().into());
+                }
                 // Mid-execution EOF means the parent died while a tool call was
                 // in flight — a genuine fault, not the clean pool-shutdown path.
                 // Tell the host the job queue is drained before blocking, so
@@ -473,22 +477,16 @@ fn run_code_mode_runner() -> Result<RunnerLoopOutcome, CodeModeRunnerError> {
                 })?;
                 let input = runner_read_reply().map_err(RunnerReadError::into_runner_error)?;
                 replies_read += 1;
-                javy_settle_tool_promise(&runtime, &input)?;
+                js_settle_tool_promise(&runtime, &input)?;
             }
         }
     };
 
-    // This native ledger is independent of caller-mutable JS pending maps.
-    let reuse_ready = RUNNER_STATE.with(|state| {
-        state
-            .borrow()
-            .as_ref()
-            .is_some_and(|state| state.replies.is_clean())
-    });
     runner_emit(CodeModeRunnerOutput::Done {
         result: CodeModeRunnerResult::from_response_result(resolved_result),
         logs: console.lines(),
-        reuse_ready,
+        // An engine that was refused memory may have damaged this process.
+        reuse_ready: no_reply_is_owed() && !runtime.ran_out_of_memory(),
     })
     .map_err(CodeModeRunnerError::from)?;
     Ok(RunnerLoopOutcome::Completed)

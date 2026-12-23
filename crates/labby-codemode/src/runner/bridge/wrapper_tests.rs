@@ -22,23 +22,23 @@ fn loose_nested_artifact_error_handling_is_valid_in_quickjs() {
         }
         return outcomes;
     "#;
-    let runtime = javy::Runtime::new(javy::Config::default()).expect("QuickJS runtime");
+    let runtime = js::Runtime::new(js::Config::default()).expect("QuickJS runtime");
     let normalized = crate::normalize_user_code(source);
     runtime.context().with(|cx| {
         cx.eval::<(), _>("globalThis.__testArtifactSeq = 0; globalThis.__labEmitArtifactWrite = () => globalThis.__testArtifactSeq++;")
             .expect("fixture emitter");
         let wrapped = wrap_code_mode(&normalized, "");
         cx.eval::<(), _>(wrapped).map_err(|error| {
-            format!("{}\n{normalized}", javy::from_js_error(cx.clone(), error))
+            format!("{}\n{normalized}", runtime.failure(&cx, error).message)
         }).expect("normalized fixture must parse");
     });
     runtime.resolve_pending_jobs().expect("first request");
     for seq in 0..2 {
         assert!(matches!(
-            javy_main_promise_state(&runtime).expect("pending state"),
-            JavyMainPromiseState::Pending
+            js_main_promise_state(&runtime).expect("pending state"),
+            JsMainPromiseState::Pending
         ));
-        javy_settle_tool_promise(
+        js_settle_tool_promise(
             &runtime,
             &CodeModeRunnerInput::ToolError {
                 seq,
@@ -50,8 +50,8 @@ fn loose_nested_artifact_error_handling_is_valid_in_quickjs() {
         )
         .expect("artifact rejection remains catchable");
     }
-    let result = match javy_main_promise_state(&runtime).expect("settled state") {
-        JavyMainPromiseState::Resolved(result) => result,
+    let result = match js_main_promise_state(&runtime).expect("settled state") {
+        JsMainPromiseState::Resolved(result) => result,
         _ => None,
     };
     assert_eq!(
@@ -62,7 +62,7 @@ fn loose_nested_artifact_error_handling_is_valid_in_quickjs() {
 
 #[test]
 fn full_result_helper_exposes_both_success_channels_in_quickjs() {
-    let runtime = javy::Runtime::new(javy::Config::default()).expect("QuickJS runtime");
+    let runtime = js::Runtime::new(js::Config::default()).expect("QuickJS runtime");
     let proxy = crate::preamble::generate_discovery_js(&[], 0.5, &[]).unwrap();
     runtime.context().with(|cx| {
         cx.eval::<(), _>("globalThis.__labEmitToolCall = (id, params, full) => { globalThis.requestFull = full; return 0; };").unwrap();
@@ -74,8 +74,8 @@ fn full_result_helper_exposes_both_success_channels_in_quickjs() {
     runtime.resolve_pending_jobs().unwrap();
     assert!(
         matches!(
-            javy_main_promise_state(&runtime).unwrap(),
-            JavyMainPromiseState::Pending
+            js_main_promise_state(&runtime).unwrap(),
+            JsMainPromiseState::Pending
         ),
         "full-result call must reach the bridge"
     );
@@ -84,12 +84,12 @@ fn full_result_helper_exposes_both_success_channels_in_quickjs() {
         .with(|cx| cx.globals().get("requestFull"))
         .unwrap();
     assert!(full);
-    javy_settle_tool_promise(&runtime, &CodeModeRunnerInput::ToolResult {
+    js_settle_tool_promise(&runtime, &CodeModeRunnerInput::ToolResult {
         seq:0,
         result: serde_json::json!({"structuredContent":{"rows":[1]},"content":[{"type":"text","text":"{\"rows\":[1]}"},{"type":"text","text":"Independent advisory"}]}),
     }).unwrap();
-    let result = match javy_main_promise_state(&runtime).unwrap() {
-        JavyMainPromiseState::Resolved(result) => result,
+    let result = match js_main_promise_state(&runtime).unwrap() {
+        JsMainPromiseState::Resolved(result) => result,
         _ => None,
     };
     assert_eq!(

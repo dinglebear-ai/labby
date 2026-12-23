@@ -26,9 +26,9 @@ fn run_withheld_discovery_script_with(visible_namespace: &str, body: &str) -> se
          globalThis.result = null;\n\
          (async () => {{ {body} }})().catch(error => {{ globalThis.result = JSON.stringify({{error: String(error)}}); }});"
     );
-    let mut config = javy::Config::default();
+    let mut config = crate::js::Config::default();
     config.memory_limit(8 * 1024 * 1024);
-    let runtime = javy::Runtime::new(config).unwrap();
+    let runtime = crate::js::Runtime::new(config).unwrap();
     runtime
         .context()
         .with(|cx| cx.eval::<(), _>(script))
@@ -42,7 +42,7 @@ fn run_withheld_discovery_script_with(visible_namespace: &str, body: &str) -> se
 }
 
 #[test]
-fn javy_empty_read_only_search_keeps_no_match_hint_first() {
+fn js_empty_read_only_search_keeps_no_match_hint_first() {
     let value = run_withheld_discovery_script(
         "globalThis.result = JSON.stringify(await codemode.search({query: 'Bash'}));",
     );
@@ -60,7 +60,7 @@ fn javy_empty_read_only_search_keeps_no_match_hint_first() {
 }
 
 #[test]
-fn javy_snippet_only_search_never_blames_the_read_only_gate() {
+fn js_snippet_only_search_never_blames_the_read_only_gate() {
     let value = run_withheld_discovery_script(
         "globalThis.result = JSON.stringify(await codemode.search({query: 'claude_macpoo', kinds: ['snippet']}));",
     );
@@ -74,7 +74,7 @@ fn javy_snippet_only_search_never_blames_the_read_only_gate() {
 }
 
 #[test]
-fn javy_search_naming_withheld_namespace_reports_it_alongside_results() {
+fn js_search_naming_withheld_namespace_reports_it_alongside_results() {
     let value = run_withheld_discovery_script(
         "globalThis.result = JSON.stringify(await codemode.search({query: 'claude_macpoo lookup'}));",
     );
@@ -87,7 +87,7 @@ fn javy_search_naming_withheld_namespace_reports_it_alongside_results() {
 }
 
 #[test]
-fn javy_search_without_withheld_relevance_keeps_plain_shape() {
+fn js_search_without_withheld_relevance_keeps_plain_shape() {
     let value = run_withheld_discovery_script(
         "globalThis.result = JSON.stringify(await codemode.search({query: 'lookup record'}));",
     );
@@ -98,7 +98,7 @@ fn javy_search_without_withheld_relevance_keeps_plain_shape() {
 }
 
 #[test]
-fn javy_describe_withheld_tool_explains_read_only_gate() {
+fn js_describe_withheld_tool_explains_read_only_gate() {
     for target in [
         "claude_macpoo.Bash",
         "claude-macpoo::Bash",
@@ -122,7 +122,7 @@ fn javy_describe_withheld_tool_explains_read_only_gate() {
 }
 
 #[test]
-fn javy_describe_typo_in_partly_visible_namespace_is_unknown_tool() {
+fn js_describe_typo_in_partly_visible_namespace_is_unknown_tool() {
     let value = run_withheld_discovery_script_with(
         "annotated",
         "try { await codemode.describe('annotated.lookupp'); } catch (error) { globalThis.result = error.message; }",
@@ -135,7 +135,7 @@ fn javy_describe_typo_in_partly_visible_namespace_is_unknown_tool() {
 }
 
 #[test]
-fn javy_alias_key_matches_rust_namespace_alias_key() {
+fn js_alias_key_matches_rust_namespace_alias_key() {
     let cases = [
         "claude-macpoo",
         "Claude_MacPoo",
@@ -148,9 +148,9 @@ fn javy_alias_key_matches_rust_namespace_alias_key() {
         "{preamble}\nglobalThis.result = JSON.stringify({}.map(__codemodeAliasKey));",
         serde_json::to_string(&cases).unwrap()
     );
-    let mut config = javy::Config::default();
+    let mut config = crate::js::Config::default();
     config.memory_limit(8 * 1024 * 1024);
-    let runtime = javy::Runtime::new(config).unwrap();
+    let runtime = crate::js::Runtime::new(config).unwrap();
     runtime
         .context()
         .with(|cx| cx.eval::<(), _>(script))
@@ -168,7 +168,7 @@ fn javy_alias_key_matches_rust_namespace_alias_key() {
 }
 
 #[test]
-fn javy_proxy_accepts_raw_hyphenated_names_without_clobbering_helpers() {
+fn js_proxy_accepts_raw_hyphenated_names_without_clobbering_helpers() {
     let tools = [
         CatalogDescriptor::tool("claude-macpoo", "get-issue", "fixture", None, None),
         CatalogDescriptor::tool("search", "lookup", "fixture", None, None),
@@ -186,9 +186,9 @@ fn javy_proxy_accepts_raw_hyphenated_names_without_clobbering_helpers() {
            globalThis.result = JSON.stringify({{ calls, searchIsHelper: typeof codemode.search === 'function' }});\n\
          }})().catch(error => {{ globalThis.result = JSON.stringify({{error: String(error)}}); }});"
     );
-    let mut config = javy::Config::default();
+    let mut config = crate::js::Config::default();
     config.memory_limit(8 * 1024 * 1024);
-    let runtime = javy::Runtime::new(config).unwrap();
+    let runtime = crate::js::Runtime::new(config).unwrap();
     runtime
         .context()
         .with(|cx| cx.eval::<(), _>(script))
@@ -208,7 +208,7 @@ fn javy_proxy_accepts_raw_hyphenated_names_without_clobbering_helpers() {
 }
 
 #[test]
-fn javy_describe_unknown_target_points_at_search() {
+fn js_describe_unknown_target_points_at_search() {
     let value = run_withheld_discovery_script(
         "try { await codemode.describe('nope.missing'); } catch (error) { globalThis.result = error.message; }",
     );

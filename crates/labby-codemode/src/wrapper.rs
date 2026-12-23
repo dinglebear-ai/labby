@@ -1,7 +1,7 @@
 //! Shared JS wrapper constants and the Code Mode wrapper body builder.
 
 /// The single contract error message for the Code Mode wrapper, defined once for
-/// the javy runner so the shape contract has a single source of truth.
+/// the runner so the shape contract has a single source of truth.
 const CODE_MODE_MAIN_SHAPE_ERROR: &str =
     "codemode code must evaluate to an async arrow function: async () => { ... }";
 
@@ -117,7 +117,7 @@ function __labDecodeResult(value) {
 
 /// Build the shared inner body of the execute wrapper for `code`.
 ///
-/// The javy runner invokes the result by assigning the user code to
+/// The runner invokes the result by assigning the user code to
 /// `__codeModeMain`, verifying it is a function (throwing the shared contract
 /// error otherwise), then `return await __codeModeMain();`. Built by
 /// concatenation (not a brace-laden `format!`) so the literal JS braces need no

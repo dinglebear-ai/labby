@@ -150,6 +150,7 @@ def is_codemode_input(path: str) -> bool:
     return starts(
         path,
         "crates/labby-codemode/",
+        "crates/labby-js-heap/",
         "crates/labby/src/cli/gateway/code.rs",
     )
 
