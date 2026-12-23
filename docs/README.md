@@ -40,7 +40,6 @@ The generated [service catalog](./generated/service-catalog.md) is authoritative
 | Service | Product doc | Notes |
 | --- | --- | --- |
 | `access` | [services/ACCESS.md](./services/ACCESS.md) and [access-control/](./access-control/) | Principals, Teams, invitations, platform administration, onboarding, and owner recovery; design packet and data model |
-| `projects` | [services/ACCESS.md#projects](./services/ACCESS.md#projects) | Team-scoped Project lifecycle: list, create, get, update, archive |
 | agent host (`/v1/agent-host`) | [services/AGENT_HOST.md](./services/AGENT_HOST.md) | AHP host driving Claude and Codex over ACP; accounts and linked-Labby relay (in development) |
 | `browser` | [services/BROWSER.md](./services/BROWSER.md) | Rust-native WebMCP browser bridge, pairing, discovery, consent, and bounded invocation |
 | `artifact_publish` | [services/ARTIFACT_PUBLISH.md](./services/ARTIFACT_PUBLISH.md) | Labby-owned protected archive publication workflow over configured Artifact authority |

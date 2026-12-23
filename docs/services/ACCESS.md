@@ -16,7 +16,7 @@ the operator guide for it:
 - onboarding a teammate, including what "No access yet" means;
 - owner bootstrap (browser and offline proof), owner identity link, and owner
   recovery;
-- the registered `projects` service and the automatic Viewer policy.
+- the default Project and the automatic Viewer policy.
 
 Admission and authority are separate. `LABBY_AUTH_ADMIN_EMAIL`, the allowlist,
 and the domain settings decide who may sign in. Durable Team, Project, and
@@ -277,35 +277,21 @@ invitation, platform-admin grant, and product credential is lost.
 For a suspected privilege exposure, see the
 [privilege-exposure runbook](../runtime/PRIVILEGE_EXPOSURE_RUNBOOK.md).
 
-## Projects
+## The default Project
 
-The registered `projects` service owns Team-scoped Project lifecycle. It is a
-distinct multi-surface service, unlike the bootstrap route above. Its actions
-are `projects.list`, `projects.create`, `projects.get`, `projects.update`,
-`projects.archive`, and `projects.activate`, exposed over authenticated HTTP at
-`POST /v1/projects` with
-the shared `action` plus `params` envelope and as the `projects` MCP tool.
+Owner bootstrap creates one Project, `bootstrap-default`. It is the scope that
+memberships, product credentials, Project Loadouts, Project-bound protected
+routes, and the Artifact and Skill Library use to decide access. There is
+nothing to manage: Labby has no service or page for creating, renaming, or
+archiving Projects.
 
-Every action runs as the verified Principal; `team_id` and `project_id` params
-select the context and never establish authority:
+- `access.project.effective.list` returns the caller's Project roles.
+- `access.team_project.assign` gives a Team a role on an existing Project.
 
-- `projects.list` returns the Projects assigned to Teams where the caller holds
-  an active membership. A platform administrator sees every active assignment.
-- `projects.get` requires active membership in the named Team.
-- `projects.create`, `projects.update`, `projects.archive`, and
-  `projects.activate` require a Team manager: an active `owner` or `admin` Team membership, or platform
-  administration. Updating, archiving, or activating also requires effective
-  Project management authority. Creating a Project assigns it to the Team with the `admin`
-  assignment role.
-- Absent and unauthorized Team or Project identifiers return the same
-  non-enumerating `forbidden` denial.
-
-`projects.archive` sets the Project to `disabled` and advances its policy
-epoch; an archived Project leaves `projects.list`. `projects.activate` reverses
-it (`disabled` back to `active`, again advancing the policy epoch) in one
-transaction and writes an `access.project.activate` audit row. Because archive
-is reversible, neither action is classified `destructive`. Activating a Project
-that is not archived returns the same non-enumerating denial as an absent one.
+A store written by an earlier release can hold more Projects. Their rows,
+memberships, and assignments are kept and enforced exactly as before, and an
+archived Project stays archived. Archive any Project whose access should end
+before upgrading, because this release has no action for it.
 
 ## Automatic Viewer membership
 

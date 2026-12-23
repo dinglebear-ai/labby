@@ -39,7 +39,7 @@ test('every nav item belongs to exactly one space, matching the Orbit informatio
     home: ['Map', 'Needs attention', 'Agent requests'],
     gateway: ['Servers', 'Skills', 'Import queue', 'Browsers', 'Clients', 'Capabilities', 'Loadouts', 'Routes', 'Code Mode'],
     catalog: ['Discover', 'Create', 'Skills', 'Artifacts', 'Snippets', 'Bundles', 'Sources', 'Publishing', 'Jobs', 'Uploads'],
-    workspace: ['Devices', 'Sessions', 'Projects', 'Stash', 'Files'],
+    workspace: ['Devices', 'Sessions', 'Stash', 'Files'],
     observe: ['Activity', 'Logs', 'Traces', 'Host'],
   })
   assert.deepEqual(consoleNavItems.map((item) => item.id), consoleSpaces.flatMap((space) => space.items.map((item) => item.id)))
@@ -76,7 +76,6 @@ test('spaceForPath maps pill routes and space-only routes, and leaves settings s
   assert.equal(spaceForPath('/skills'), 'catalog')
   assert.equal(spaceForPath('/loadouts'), 'gateway')
   assert.equal(spaceForPath('/devices'), 'workspace')
-  assert.equal(spaceForPath('/projects'), 'workspace')
   assert.equal(spaceForPath('/usage'), 'observe')
   assert.equal(spaceForPath('/settings/core'), null)
   assert.equal(spaceForPath('/docs'), null)
@@ -87,7 +86,6 @@ test('direct route manifest fails closed for unknown routes and gates known ones
   assert.equal(capabilityForPath('/settings/core'), 'platform.manage')
   assert.equal(capabilityForPath('/depot'), 'scope.read')
   assert.equal(capabilityForPath('/administration'), 'platform.manage')
-  assert.equal(capabilityForPath('/projects'), 'scope.read')
   assert.equal(capabilityForPath('/stash'), 'scope.read')
   assert.equal(capabilityForPath('/gateway'), 'platform.manage')
   assert.equal(capabilityForPath('/not-a-product-route'), undefined)
@@ -102,7 +100,7 @@ test('only Skills admits a project-bound session without a durable authority pro
 
 test('every shipped app/(admin) route resolves to a capability instead of locking itself out', () => {
   const routes = shippedAdminRoutes()
-  assert.ok(routes.includes('/projects') && routes.includes('/stash') && routes.includes('/settings/services') && !routes.includes('/settings/services/example'), `route enumeration must read the real app tree, saw: ${routes.join(', ')}`)
+  assert.ok(routes.includes('/stash') && routes.includes('/settings/services') && !routes.includes('/settings/services/example'), `route enumeration must read the real app tree, saw: ${routes.join(', ')}`)
   const unresolved = routes.filter((route) => capabilityForPath(route) === undefined)
   assert.deepEqual(unresolved, [], 'a shipped route with no manifest entry is unreachable for every principal')
   const open = routes.filter((route) => capabilityForPath(route) === null)
@@ -117,7 +115,7 @@ test('every shipped app/(admin) route resolves to a capability instead of lockin
 test('workspace routes stay reachable for a plain member and admin routes do not', () => {
   const member = ['scope.read', 'scope.operate']
   const reachable = shippedAdminRoutes().filter((route) => { const required = capabilityForPath(route); return required !== null && required !== undefined && member.includes(required) })
-  for (const route of ['/', '/projects', '/stash', '/depot', '/library', '/agents']) assert.ok(reachable.includes(route), `${route} must be reachable for a member`)
+  for (const route of ['/', '/stash', '/depot', '/library', '/agents']) assert.ok(reachable.includes(route), `${route} must be reachable for a member`)
   for (const route of ['/administration', '/settings', '/logs', '/browsers']) assert.ok(!reachable.includes(route), `${route} must not be reachable for a member`)
 })
 

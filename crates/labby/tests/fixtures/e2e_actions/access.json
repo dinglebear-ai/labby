@@ -35,6 +35,9 @@
     },
     "access.gateway_credential.revoke": {
       "team_id": "bootstrap-initial-team"
+    },
+    "access.team_project.assign": {
+      "team_id": "bootstrap-initial-team"
     }
   }
 }

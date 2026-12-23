@@ -455,7 +455,6 @@ mod tests {
                 "membership.manage",
                 "platform",
             ),
-            ("projects", "projects.get", "scope.read", "project"),
         ] {
             let projected = actions
                 .iter()
@@ -533,27 +532,6 @@ mod tests {
             assert_eq!(add.required_capability.as_deref(), Some("platform.manage"));
             assert!(add.requires_admin);
         }
-        let projects = actions
-            .iter()
-            .find(|item| item.service == "projects" && item.action == "projects.archive")
-            .expect("projects.archive");
-        assert_eq!(
-            projects.required_capability.as_deref(),
-            Some("scope.manage")
-        );
-        assert!(
-            !projects.destructive,
-            "archive is reversible through projects.activate"
-        );
-        let activate = actions
-            .iter()
-            .find(|item| item.service == "projects" && item.action == "projects.activate")
-            .expect("projects.activate");
-        assert_eq!(
-            activate.required_capability.as_deref(),
-            Some("scope.manage")
-        );
-        assert!(!activate.destructive);
     }
 }
 
@@ -591,7 +569,6 @@ pub(crate) fn dispatch_required_capability(
 ) -> Option<labby_primitives::access::Capability> {
     match service {
         "access" => crate::dispatch::access::required_capability(action),
-        "projects" => crate::dispatch::projects::required_capability(action),
         "stash" => crate::dispatch::file_stash::required_capability(action),
         #[cfg(feature = "gateway")]
         "gateway" => {
@@ -623,7 +600,6 @@ pub(crate) fn dispatch_required_capability(
 fn dispatch_resource_family(service: &str) -> Option<&'static str> {
     Some(match service {
         "access" => "platform",
-        "projects" => "project",
         "stash" => "stash",
         "gateway" => "gateway",
         _ => return None,
@@ -654,8 +630,6 @@ fn authority_metadata(service: &str, action: &str, requires_admin: bool) -> Auth
             && matches!(action, "access.team.list" | "access.project.effective.list")
         {
             "caller_membership_projection"
-        } else if service == "projects" && action == "projects.list" {
-            "team_project_membership"
         } else {
             "transport"
         },

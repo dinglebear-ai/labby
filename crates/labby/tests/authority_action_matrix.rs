@@ -2,8 +2,8 @@
 //!
 //! `fixtures/authority_action_expectations.json` holds one reviewed row per
 //! `service:action` for every catalog action of the capability-evaluated
-//! services (`access`, `gateway`, `stash`, `projects`), giving an allow/deny
-//! decision for six principals
+//! services (`access`, `gateway`, `stash`), giving an allow/deny decision for
+//! six principals
 //! relative to one Team-owned resource (personal authorization instead targets
 //! each caller's own personal resource):
 //!
@@ -17,7 +17,7 @@
 //!
 //! * NOT live-dispatched. In-process dispatch is not reachable from an
 //!   integration test: `labby::access` is a private module and
-//!   `labby::dispatch::{access,projects}::dispatch`
+//!   `labby::dispatch::access::dispatch`
 //!   are `pub(crate)`; the only exported entrypoints are the `dispatch_unbound`
 //!   registry fallbacks, which deny every non-probe action without an identity.
 //!   The live-binary harness (`support/live_labby`, `support/live_identity`)
@@ -53,7 +53,7 @@ const EXPECTATIONS: &str = include_str!("fixtures/authority_action_expectations.
 
 /// Services whose actions are authorized through the shared capability
 /// evaluator and therefore need a per-action expectations row.
-const MATRIX_SERVICES: [&str; 4] = ["access", "gateway", "stash", "projects"];
+const MATRIX_SERVICES: [&str; 3] = ["access", "gateway", "stash"];
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq)]
 #[serde(rename_all = "snake_case")]

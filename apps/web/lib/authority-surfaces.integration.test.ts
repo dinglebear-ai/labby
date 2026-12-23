@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 
-import { listProjects } from './projects/client.ts'
+import { assertGatewayAuthorityCurrent, captureGatewayAuthority, gatewayRequestInit } from './api/gateway-request.ts'
 import { __resetAuthorityContextForTests } from './auth/authority-context.ts'
 import { __setBrowserSessionStateForTests, loadBrowserSession, selectSessionWorkspace } from './auth/session-store.ts'
 
@@ -33,33 +33,39 @@ function pendingUntilAborted() {
   })
 }
 
-test('project requests carry the active workspace and are bound to the session authority', async () => {
+/** One request bound to the active workspace, as the metrics client makes them. */
+async function workspaceRequest(): Promise<unknown> {
+  const authority = captureGatewayAuthority()
+  try {
+    const response = await fetch('/v1/gateway', gatewayRequestInit('gateway.usage.metrics', {}, undefined, authority.signal))
+    const value: unknown = await response.json()
+    assertGatewayAuthorityCurrent(authority.generation)
+    return value
+  } finally {
+    authority.finish()
+  }
+}
+
+test('workspace requests carry the active workspace and are bound to the session authority', async () => {
   authenticate()
   const requests: Request[] = []
   globalThis.fetch = async (input, init) => {
-    const request = new Request(new URL(String(input), 'http://labby.test'), init)
-    requests.push(request)
-    return Response.json([])
+    requests.push(new Request(new URL(String(input), 'http://labby.test'), init))
+    return Response.json({})
   }
-  await listProjects()
-  assert.deepEqual(requests.map(request => new URL(request.url).pathname), ['/v1/projects/'])
-  for (const request of requests) {
-    assert.equal(request.credentials, 'include')
-    assert.equal(new URL(request.url).search, '', 'workspace selection must not be carried in the URL')
-    assert.ok(request.signal instanceof AbortSignal && !request.signal.aborted, 'every request must be abortable by the authority context')
-  }
+  await workspaceRequest()
+  assert.equal(requests.length, 1)
+  const [request] = requests
+  assert.equal(request.credentials, 'include')
+  assert.equal(request.headers.get('x-labby-team-id'), 'team-owner')
+  assert.equal(new URL(request.url).search, '', 'workspace selection must not be carried in the URL')
+  assert.equal(request.signal.aborted, false)
 })
 
-test('personal and outsider denials remain errors on the project surface', async () => {
-  authenticate()
-  globalThis.fetch = async () => Response.json({ kind: 'not_found' }, { status: 404 })
-  await assert.rejects(listProjects(), /failed \(404\)/)
-})
-
-test('workspace switching aborts stale project requests', async () => {
+test('workspace switching aborts stale requests', async () => {
   authenticate()
   pendingUntilAborted()
-  const pending = listProjects()
+  const pending = workspaceRequest()
   selectSessionWorkspace({ teamId: 'team-admin' })
   await assert.rejects(pending, error => error instanceof DOMException && error.name === 'AbortError')
 })
@@ -67,7 +73,7 @@ test('workspace switching aborts stale project requests', async () => {
 test('a server-side authority change observed on session refresh aborts stale requests', async () => {
   authenticate()
   pendingUntilAborted()
-  const pending = listProjects()
+  const pending = workspaceRequest()
   globalThis.fetch = async () => Response.json({
     authenticated: true, user: { sub: 'principal-1' }, expires_at: 999, csrf_token: 'csrf-2',
     principal_id: 'principal-1', organization_id: 'org-1',
@@ -97,14 +103,8 @@ test('a transport-only session refresh does not abort in-flight workspace reques
       init?.signal?.addEventListener('abort', () => reject(init.signal?.reason), { once: true })
     })
   }
-  const pending = listProjects()
+  const pending = workspaceRequest()
   await loadBrowserSession()
-  release?.(Response.json([{ project_id: 'p', team_id: 'team-owner', name: 'P', status: 'active', role: 'owner', policy_epoch: 1, can_manage: true }]))
-  assert.deepEqual((await pending).map(row => row.project_id), ['p'])
-})
-
-test('runtime unavailable responses remain explicit failures', async () => {
-  authenticate()
-  globalThis.fetch = async () => Response.json({ kind: 'runtime_unavailable' }, { status: 503 })
-  await assert.rejects(listProjects(), /failed \(503\)/)
+  release?.(Response.json({ calls: 1 }))
+  assert.deepEqual(await pending, { calls: 1 })
 })

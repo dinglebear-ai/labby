@@ -352,9 +352,9 @@ fn builtin_service_annotations(service: &RegisteredService) -> ToolAnnotations {
         // Stash mutates only Labby-owned local state. Its mixed action set is
         // neither read-only nor uniformly idempotent, and delete is destructive.
         "stash" => (false, derived_destructive, false, false),
+        "access" => (false, derived_destructive, false, false),
         "skills" => (true, derived_destructive, true, true),
         "doctor" => (false, derived_destructive, true, true),
-        "access" | "projects" => (false, derived_destructive, false, false),
         "browser" | "gateway" | "setup" | "snippets" | "artifacts" | "bundles" | "jobs"
         | "sources" | "uploads" | "artifact_publish" | "depot_publish" | "skill_sources" => {
             (false, derived_destructive, false, true)
@@ -1130,7 +1130,6 @@ mod tests {
     /// rather than a silent conservative default.
     const EXPECTED_SERVICE_ANNOTATIONS: &[(&str, bool, bool, bool, bool)] = &[
         ("access", false, false, false, false),
-        ("projects", false, false, false, false),
         ("doctor", false, false, true, true),
         ("artifact_publish", false, false, false, true),
         ("artifacts", false, true, false, true),
@@ -1416,10 +1415,6 @@ mod tests {
             "jobs",
             "lab_admin",
             "mcp_app",
-            // Projects is caller-bound with no destructive or platform-admin
-            // action, so a non-execute caller may reach it and the durable
-            // Team role decides, exactly as for `access`.
-            "projects",
             "sources",
             "uploads",
             "gateway_status",

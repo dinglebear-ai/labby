@@ -70,7 +70,6 @@ pub mod access_credentials;
 #[cfg(feature = "gateway")]
 pub mod agent_host;
 pub(crate) mod owner_link;
-pub mod projects;
 
 /// `GET /v1/catalog` — filtered service+action catalog for the ⌘K palette.
 pub mod catalog;

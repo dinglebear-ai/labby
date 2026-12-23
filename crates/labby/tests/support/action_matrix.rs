@@ -418,7 +418,6 @@ fn approved_fixture(name: &str) -> bool {
             | "gateway"
             | "jobs"
             | "lab_admin"
-            | "projects"
             | "server_logs"
             | "setup"
             | "skill_sources"

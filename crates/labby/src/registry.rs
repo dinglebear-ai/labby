@@ -583,14 +583,6 @@ fn build_registry(apply_runtime_conditions: bool) -> ToolRegistry {
     reg.register_caller_bound(RegisteredService::bootstrap_operator(
     ));
 
-    reg.register_caller_bound(RegisteredService::bootstrap_operator(
-        "projects",
-        "Create and manage Team-owned Projects",
-        "administration",
-        crate::dispatch::projects::ACTIONS,
-        dispatch_fn!(crate::dispatch::projects::dispatch_unbound),
-    ));
-
     reg.register(RegisteredService::bootstrap_operator(
         crate::dispatch::depot_publish::SERVICE,
         "Publish skill archives through a protected Team Artifact authority",
@@ -1090,7 +1082,6 @@ mod tests {
         let http_router_services: std::collections::HashSet<&'static str> = {
             let mut s = std::collections::HashSet::new();
             s.insert("access");
-            s.extend(["projects"]);
             s.insert("browser");
             #[cfg(feature = "gateway")]
             s.insert("gateway");

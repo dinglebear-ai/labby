@@ -77,6 +77,13 @@ identifiers were removed. Commit links remain the authoritative historical recor
   `config.toml` are ignored and kept. If a `[[virtual_servers]]` entry hides a
   built-in service, or some of its surfaces or actions, Labby refuses to load the
   file until the entry is deleted, so nothing hidden becomes reachable silently.
+- **access (breaking):** the `projects` service is gone: `projects.list`, `.create`,
+  `.get`, `.update`, `.archive`, and `.activate`, the `projects` MCP tool,
+  `POST /v1/projects`, and the Projects page. The default Project that access
+  checks, credentials, Loadouts, protected routes, Artifacts, and Skills are
+  bound to stays, and so do any other Projects already in the access store.
+  Archive any Project whose access should end before upgrading, because no action
+  archives one afterwards.
 
 ### Changed
 

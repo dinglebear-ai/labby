@@ -309,7 +309,6 @@ async fn every_api_action_reaches_live_http_or_proves_auth_denial() {
         let mut outcomes = BTreeMap::new();
         for (service, path, action) in [
             ("access", "/v1/access/admin", "access.team.list"),
-            ("projects", "/v1/projects", "projects.list"),
         ] {
             let (status, body) = post_action(
                 &client,
