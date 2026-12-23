@@ -4589,6 +4589,55 @@ async fn gateway_mcp_restart_records_a_failed_restart_as_last_error() {
     assert!(!view.runtime.connected);
 }
 
+/// A restart answered 429 says why the server is down without counting toward
+/// the circuit breaker, and the next one is refused while the hold lasts.
+#[tokio::test]
+async fn gateway_mcp_restart_answered_429_is_not_a_breaker_failure() {
+    use crate::upstream::types::{UpstreamCapability, UpstreamHealth};
+    let server = MockServer::start().await;
+    Mock::given(wiremock::matchers::method("POST"))
+        .respond_with(ResponseTemplate::new(429).insert_header("retry-after", "40"))
+        .mount(&server)
+        .await;
+    let dir = tempfile::tempdir().expect("tempdir");
+    let runtime = GatewayRuntimeHandle::default();
+    let manager = GatewayManager::new(dir.path().join("config.toml"), runtime.clone());
+    let name = "restart-limited";
+    let mut config = upstream_fixture(name, Some(format!("{}/mcp", server.uri())), None);
+    config.enabled = true;
+    manager.replace_config_for_tests(vec![config]).await;
+    let pool = std::sync::Arc::new(crate::upstream::pool::UpstreamPool::new());
+    runtime.swap(Some(std::sync::Arc::clone(&pool))).await;
+
+    let params = json!({"name": name, "wait_ms": 20_000});
+    let value = dispatch_with_manager(&manager, "gateway.mcp.restart", params.clone())
+        .await
+        .expect("the restart completes although the upstream answers 429");
+    assert_eq!(value["completed"], true, "{value}");
+    assert!(
+        value["gateway"]["runtime"]["last_error"]
+            .as_str()
+            .is_some_and(|error| error.contains("429")),
+        "{value}"
+    );
+    assert_eq!(
+        pool.upstream_capability_health(name, UpstreamCapability::Tools)
+            .await,
+        Some(UpstreamHealth::Healthy)
+    );
+    let sent = server.received_requests().await.expect("recorded").len();
+
+    let error = dispatch_with_manager(&manager, "gateway.mcp.restart", params)
+        .await
+        .expect_err("held");
+    assert_eq!(error.kind(), "rate_limited", "{error:?}");
+    assert_eq!(
+        server.received_requests().await.expect("recorded").len(),
+        sent,
+        "a held restart sends nothing"
+    );
+}
+
 /// A stdio stand-in whose child exits before answering `server/discover`,
 /// which is how the live harness's owned upstream (`raise SystemExit`) fails:
 /// the connect ends as `connection closed: discover response`.

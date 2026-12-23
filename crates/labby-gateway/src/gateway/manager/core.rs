@@ -838,6 +838,7 @@ impl GatewayManager {
             CapabilityCallError::Cancelled { .. } => PublishedResourceReadError::Cancelled,
             CapabilityCallError::NotExposed { .. } => PublishedResourceReadError::Unavailable,
             CapabilityCallError::Mcp { .. }
+            | CapabilityCallError::RateLimited { .. }
             | CapabilityCallError::Transport { .. }
             | CapabilityCallError::Protocol { .. }
             | CapabilityCallError::InputRequiredRoundsExceeded { .. }

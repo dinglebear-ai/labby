@@ -80,6 +80,10 @@ pub enum UpstreamEventError {
     /// The upstream's result exceeded Labby's response-size cap.
     #[error("upstream event result exceeded the response size limit")]
     ResponseTooLarge,
+    /// Not sent: a 429 hold keeps the gateway from connecting to the
+    /// upstream until the wait MESSAGE names (`retry after N s`).
+    #[error("{message}")]
+    RateLimited { message: String },
 }
 
 /// One upstream's advertised events, still under the upstream's own names.
@@ -359,8 +363,9 @@ impl UpstreamPool {
                 capabilities.clone(),
             ) => connected,
         };
-        let (peer, routes, _, _, active_calls) =
-            connected.ok_or(UpstreamEventError::Unavailable)?;
+        let (peer, routes, _, _, active_calls) = connected.map_err(|rate_limited| {
+            rate_limited.map_or(UpstreamEventError::Unavailable, capability_error)
+        })?;
         if !peer_declares_events(&peer) {
             return Err(UpstreamEventError::Unavailable);
         }
@@ -503,6 +508,18 @@ impl UpstreamPool {
             .ok_or(UpstreamEventError::Unavailable)
     }
 
+    /// ERROR, a failed connect for an event call: rate limited when it is a
+    /// 429 or a hold, else unavailable.
+    fn event_connect_error(
+        &self,
+        config: &UpstreamConfig,
+        subject: &str,
+        error: &anyhow::Error,
+    ) -> UpstreamEventError {
+        self.rate_limited_connect_error(config, subject, &error.to_string())
+            .map_or(UpstreamEventError::Unavailable, capability_error)
+    }
+
     /// The identity-scoped peer for an event call, mirroring Skills.
     async fn event_peer(
         &self,
@@ -518,11 +535,11 @@ impl UpstreamPool {
             self.ensure_lazy_upstream_entry(config).await;
             self.acquire_subject_peer(config, subject)
                 .await
-                .map_err(|_| UpstreamEventError::Unavailable)?
+                .map_err(|error| self.event_connect_error(config, subject, &error))?
         } else {
             self.ensure_connection_for_upstream(config, subject, None)
                 .await
-                .map_err(|_| UpstreamEventError::Unavailable)?;
+                .map_err(|error| self.event_connect_error(config, "", &error))?;
             self.acquire_peer(&config.name, UpstreamCapability::Tools, "events")
                 .await
                 .ok_or(UpstreamEventError::Unavailable)?
@@ -597,6 +614,7 @@ fn capability_error(error: super::CapabilityCallError) -> UpstreamEventError {
         E::Mcp { data, .. } => UpstreamEventError::Upstream(*data),
         E::Timeout { .. } => UpstreamEventError::Timeout,
         E::QueueSaturated { .. } => UpstreamEventError::Busy,
+        E::RateLimited { message } => UpstreamEventError::RateLimited { message },
         E::ResponseTooLarge { .. } => UpstreamEventError::ResponseTooLarge,
         E::Cancelled { .. } => UpstreamEventError::Cancelled,
         _ => UpstreamEventError::Transport,

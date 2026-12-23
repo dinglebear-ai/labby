@@ -104,7 +104,12 @@ impl UpstreamPool {
                     key.clone(),
                 )
                 .await
-                .ok_or_else(|| "upstream task connection unavailable".to_string())?;
+                .map_err(|rate_limited| {
+                    rate_limited.map_or_else(
+                        || "upstream task connection unavailable".to_string(),
+                        |held| held.to_string(),
+                    )
+                })?;
             let connection = self
                 .relay_connections
                 .write()
