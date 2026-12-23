@@ -1859,7 +1859,7 @@ mod tests {
         let plan = store.approve_identity_moves(request(), true).await.unwrap();
         assert!(plan.is_blocked());
         assert_eq!(plan.blocked_without_address, [ana.clone()]);
-        assert!(plan.without_address.is_empty());
+        assert_eq!(plan.without_address, Vec::<String>::new());
         assert_eq!(
             sign_in(&store, "owner-new", "owner@corp.example").await,
             MoveOutcome::NotExpected
