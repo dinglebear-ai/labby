@@ -51,7 +51,7 @@ See [HTTP auth modes](../../docs/runtime/OAUTH.md),
 | `session`, `static_session` (`http-axum`), `project_session` | Provider-bound sessions, process-local static-bearer browser sessions, and durable Project-bound browser sessions. |
 | `browser_authority`, `reauth`, `reauth_browser` (`http-axum`) | Revalidated browser grants and purpose-bound reauthentication proofs; the consuming policy supplies authorization. |
 | `depot_delegation`, `managed_depot_delegation` | Separate exact-operation delegation protocols and Ed25519 signers. Signing does not authorize the request or activate managed mode. |
-| `transport_grant`, `trusted_host` | Bound encrypted transport grants and verification of delegated host identity; HTTP middleware is feature-gated. |
+| `trusted_host` | Verification of delegated host identity; HTTP middleware is feature-gated. |
 | `upstream` (`upstream-oauth-rmcp`) | Outbound OAuth managers, encrypted stores, single-flight refresh, per-subject client cache, and runtime builders. |
 | `error`, `util`, `pages` (`http-axum`) | Typed failures, shared security helpers, and escaped human-facing OAuth documents. |
 

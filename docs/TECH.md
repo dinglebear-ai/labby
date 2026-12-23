@@ -81,13 +81,12 @@ The current Rust workspace is composed of:
 - `labby-openapi` — OpenAPI parsing/projection and hardened outbound execution
 - `labby-primitives` — leaf metadata and security primitives
 - `labby-runtime` — reusable runtime/config/skills contracts
-- `labby-tailcat` — experimental native supervisor for the Tailcat helper
 - `labby-web` — embedded static web assets and resolution helpers
 - `labby-winjob` — Windows process containment and verified filesystem primitives
 - `labby-js-heap` — memory limit of the Code Mode engine
 - `xtask` — repository automation
 
-The root workspace has 16 members. The binary should compose these crates; leaf/shared crates should not reach back into product surface code. `tools/verification` is explicitly excluded and has its own workspace and lockfile. See [Development Workflow](./dev/DEVELOPMENT.md) for package-specific gates.
+The root workspace has 15 members. The binary should compose these crates; leaf/shared crates should not reach back into product surface code. `tools/verification` is explicitly excluded and has its own workspace and lockfile. See [Development Workflow](./dev/DEVELOPMENT.md) for package-specific gates.
 
 ## Feature Gating
 

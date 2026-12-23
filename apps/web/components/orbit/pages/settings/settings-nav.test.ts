@@ -15,25 +15,23 @@ test('settings pages follow the prototype groups in order', () => {
     'Overview', 'Core', 'Surfaces', 'Features', 'Agent provider', 'Advanced',
     'People and admins', 'Teams', 'Credentials', 'Sign-in providers',
     'Doctor', 'Notifications',
-    'Tailcat', 'OAuth relay', 'Extract', 'Depot providers',
+    'OAuth relay', 'Extract', 'Depot providers',
     'Setup', 'Service and updates', 'Backup and restore', 'Design system',
   ])
   assert.equal(new Set(SETTINGS_PAGES.map((page) => page.href)).size, SETTINGS_PAGES.length)
 })
 
-test('settings offers People and admins and Tailcat only to a configured admin', () => {
+test('settings offers People and admins only to a configured admin', () => {
   const labels = (session: BrowserSessionState) => settingsPagesFor(session).map((page) => page.label)
   assert.equal(labels({ status: 'unauthenticated' }).includes('People and admins'), false)
   assert.equal(labels(authenticated({ isAdmin: false })).includes('Notifications'), false)
   // platform.manage alone: the server refuses the page's writes and its allowlist reads.
   const platformAdmin = labels(authenticated({ isAdmin: true, isConfiguredAdmin: false }))
   assert.equal(platformAdmin.includes('People and admins'), false)
-  assert.equal(platformAdmin.includes('Tailcat'), false)
   assert.equal(platformAdmin.includes('Notifications'), true)
   assert.equal(platformAdmin.includes('Depot providers'), true)
   const configuredAdmin = labels(authenticated({ isAdmin: true, isConfiguredAdmin: true }))
   assert.equal(configuredAdmin.includes('People and admins'), true)
-  assert.equal(configuredAdmin.includes('Tailcat'), true)
 })
 
 test('settings selects one page for the overview and nested routes', () => {

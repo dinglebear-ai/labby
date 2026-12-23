@@ -91,19 +91,6 @@ group, and Windows Job Object ownership without routing through the aggregate
 gateway catalog. It does not own product config rendering or `.env` writes;
 those are injected by the host through `GatewayConfigStore`.
 
-### `crates/labby-tailcat`
-
-`labby-tailcat` is an experimental native supervisor for the pinned Go Tailcat
-helper and its bounded control protocol. It reuses the gateway's process-group
-guard. The matching browser transport lives in `packages/labby-tailcat-browser`;
-Go source and its dependency lock live in `tools/tailcat-bridge`.
-
-The supervisor crate does not mount product routes or authorize browser access.
-The `labby` product implements pairing and the restricted MCP projection; the
-browser transport and Depot assets provide the integration described in the
-[Tailcat browser guide](guides/TAILCAT_BROWSER.md). The experimental transport
-remains explicitly enabled by the operator.
-
 ### `crates/labby-browser`
 
 `labby-browser` owns the surface-neutral browser bridge runtime and persistence. Product registration and HTTP/MCP adapters remain in `labby`.

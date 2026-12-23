@@ -72,11 +72,10 @@ does not exclude web assets or Skills.
 | `lab-admin` | Compiles internal onboarding audit support; runtime registration also requires enablement. |
 | `api-docs` | Utoipa-backed API schema generation; distinct from gateway OpenAPI upstream support. |
 | `systemd` | Optional Unix `sd-notify` integration. |
-| `tailcat` | Gateway plus native Tailcat transport composition; native availability is checked separately. |
 | `codemode-microsandbox` | Gateway plus the Code Mode Microsandbox SDK backend. |
 | `openapi-mcp` | Builds the separate OpenAPI MCP stdio adapter without requiring `gateway`. |
 | `proxy-testkit` | Gateway/auth test hooks and the `stdio-mcp-fixture` binary; test support only. |
-| `all` | `lab-admin`, `api-docs`, `gateway-host`, `fs`, `systemd`, `skills`, and `tailcat`. |
+| `all` | `lab-admin`, `api-docs`, `gateway-host`, `fs`, `systemd`, and `skills`. |
 
 Cargo's `--all-features` also enables `codemode-microsandbox`,
 `openapi-mcp`, and `proxy-testkit`; it is broader than `--features all`. No-default-feature builds
@@ -205,9 +204,7 @@ HTTP startup rejects a non-loopback bind without authentication. The browser
 UI auth setting does not disable configured bearer/OAuth auth on `/v1` or
 `/mcp`. With `fs`, HTTP mount policy also considers API authentication;
 stdio exposure relies on controlling who can launch or reach the process.
-File Stash registers only on Linux at runtime. Tailcat's native helper is
-supported on Linux and macOS and requires its configured authentication and
-validated helper artifacts; compiling the feature does not enable it.
+File Stash registers only on Linux at runtime.
 
 Hosted shutdown drains the listener within bounded time and stops owned
 runtime workers, including the Code Mode runner pool. The binary runs the

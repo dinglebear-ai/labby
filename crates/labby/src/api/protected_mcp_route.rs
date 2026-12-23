@@ -61,7 +61,7 @@ fn team_admission_unavailable(stage: &'static str) -> axum::response::Response {
         .into_response()
 }
 
-pub(crate) async fn protected_mcp_route_entry(
+async fn protected_mcp_route_entry(
     state: AppState,
     mut request: Request<Body>,
     route: crate::config::ProtectedMcpRouteConfig,

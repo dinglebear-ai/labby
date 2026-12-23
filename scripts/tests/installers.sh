@@ -232,6 +232,32 @@ test_artifact_retention_keeps_only_current_and_rollback() {
     [ "$($home/bin/labby)" = release-v3 ] || fail "bounded retention broke offline rollback"
 }
 
+test_install_removes_only_retired_tailcat_companions() {
+    local case_root="$test_root/retired-companions"
+    local fixtures="$case_root/fixtures" fake_bin="$case_root/fake-bin" home="$case_root/home" artifact
+    mkdir -p "$fixtures" "$home/bin/tailcat"
+    make_release "$fixtures" v1.0.0 release-v1
+    make_fake_tools "$fake_bin" "$fixtures"
+    printf 'mine' > "$home/bin/tailcat/notes"
+    run_installer "$home" "$fixtures" "$fake_bin" LABBY_INSTALL_VERSION=v1.0.0 >/dev/null 2>&1
+    [ -f "$home/bin/tailcat/notes" ] || fail "installer removed an unrelated tailcat directory"
+    rm "$home/bin/tailcat/notes"
+    printf '{}' > "$home/bin/tailcat/manifest.json"
+    run_installer "$home" "$fixtures" "$fake_bin" LABBY_INSTALL_VERSION=v1.0.0 >/dev/null 2>&1
+    [ ! -e "$home/bin/tailcat" ] || fail "installer kept retired tailcat companions"
+
+    # A rollback to a release that shipped companions brings them back.
+    artifact=$(find "$home/bin/.labby-install/artifacts" -mindepth 1 -maxdepth 1 -type d)
+    mkdir "$artifact/tailcat"
+    printf '{}' > "$artifact/tailcat/manifest.json"
+    make_release "$fixtures" v2.0.0 release-v2
+    run_installer "$home" "$fixtures" "$fake_bin" LABBY_INSTALL_VERSION=v2.0.0 >/dev/null 2>&1
+    [ ! -e "$home/bin/tailcat" ] || fail "upgrade restored retired tailcat companions"
+    run_installer "$home" "$fixtures" "$fake_bin" LABBY_INSTALL_ROLLBACK=1 >/dev/null 2>&1
+    [ "$("$home/bin/labby")" = release-v1 ] || fail "rollback did not restore the prior binary"
+    [ -f "$home/bin/tailcat/manifest.json" ] || fail "rollback did not restore the prior release's companions"
+}
+
 test_durability_barrier_failure_prevents_activation() {
     local case_root="$test_root/durability" fixtures="$test_root/durability/fixtures"
     local fake_bin="$test_root/durability/fake-bin" home="$test_root/durability/home"
@@ -1384,6 +1410,7 @@ fi
 
 test_installers_share_a_process_level_transaction_lock
 test_artifact_retention_keeps_only_current_and_rollback
+test_install_removes_only_retired_tailcat_companions
 test_durability_barrier_failure_prevents_activation
 test_launchd_integrates_updates_after_health_check
 test_root_installer_is_self_contained_when_piped_from_arbitrary_cwd

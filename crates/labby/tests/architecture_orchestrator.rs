@@ -84,8 +84,6 @@ const SHARED_NON_SERVICES: &[&str] = &[
     "agent_events",
     // Durable session identity and messages share the notice store.
     "agent_messages",
-    // Tailcat owns transport pairing/session lifecycle, not an action service.
-    "tailcat",
     "helpers",
     "redact",
     "path_safety",

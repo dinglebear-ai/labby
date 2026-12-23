@@ -27,7 +27,6 @@ pub(crate) mod onepassword;
 mod paths;
 pub(crate) mod secret_files;
 pub mod skill_sources;
-pub mod tailcat;
 #[cfg(feature = "gateway")]
 pub(crate) mod watch;
 
@@ -381,9 +380,6 @@ pub struct LabConfig {
     /// Ephemeral stdio MCP proxy defaults.
     #[serde(default)]
     pub proxy: crate::proxy::config::ProxyPreferences,
-    /// Opt-in native browser transport; contains no credentials.
-    #[serde(default)]
-    pub tailcat: tailcat::TailcatPreferences,
     /// Logging preferences (overridden by `LABBY_LOG` / `LABBY_LOG_FORMAT` env vars).
     #[serde(default)]
     pub log: LogPreferences,
@@ -2470,7 +2466,6 @@ pub(crate) const OWNED_TOP_LEVEL_KEYS: &[&str] = &[
     "output",
     "mcp",
     "proxy",
-    "tailcat",
     "log",
     "local_logs",
     "api",
@@ -3526,6 +3521,14 @@ oauth = { mode = "authorization_code_pkce", registration = { strategy = "dynamic
     #[test]
     fn leftover_dev_containers_table_does_not_block_startup() {
         let raw = "[dev_containers]\nenabled = true\n\n[mcp]\nport = 9876\n";
+        validate_top_level_extension_boundary(raw).unwrap();
+        let config: LabConfig = toml::from_str(raw).unwrap();
+        config.validate().unwrap();
+    }
+
+    #[test]
+    fn leftover_tailcat_table_does_not_block_startup() {
+        let raw = "[tailcat]\nenabled = true\n\n[mcp]\nport = 9876\n";
         validate_top_level_extension_boundary(raw).unwrap();
         let config: LabConfig = toml::from_str(raw).unwrap();
         config.validate().unwrap();
