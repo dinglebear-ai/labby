@@ -16,7 +16,7 @@ This directory documents Labby's current first-party product services. The gener
 | `gateway` | [GATEWAY.md](./GATEWAY.md) |
 | gateway upstream runtime | [UPSTREAM.md](./UPSTREAM.md) |
 | `lab_admin` | [LAB_ADMIN.md](./LAB_ADMIN.md) |
-| Assistant provider capabilities | [PHOENIX_ASSISTANT.md](./PHOENIX_ASSISTANT.md) |
+| Phoenix, the assistant in the web UI | [PHOENIX_ASSISTANT.md](./PHOENIX_ASSISTANT.md) |
 | `proxy` | [../guides/STDIO_MCP_PROXY.md](../guides/STDIO_MCP_PROXY.md) |
 | `server_logs` | [SERVER_LOGS.md](./SERVER_LOGS.md) |
 | `setup` | [SETUP.md](./SETUP.md) |

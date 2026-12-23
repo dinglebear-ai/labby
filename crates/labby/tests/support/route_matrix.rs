@@ -125,7 +125,7 @@ pub(crate) const SECURITY_INVARIANTS: &[SecurityInvariant] = &[
     },
 ];
 
-// Reviewed union: three multi-user service routes, the Phoenix assistant route,
+// Reviewed union: three multi-user service routes,
 // four desktop handoff routes, owner-link consume, the GET/POST Depot publish
 // pair, native CLI metadata, and the handler-authenticated
 // POST /auth/bearer-session exchange, and the admin-only GET /v1/notifications
@@ -137,9 +137,9 @@ pub(crate) const SECURITY_INVARIANTS: &[SecurityInvariant] = &[
 // and the admin-only GET /v1/agent-host AHP WebSocket upgrade, its relay to a
 // linked Labby (GET /v1/agent-host/peers/{name}), and its
 // POST account-action dispatch.
-pub(crate) const PINNED_ROUTE_COUNT: usize = 149;
+pub(crate) const PINNED_ROUTE_COUNT: usize = 148;
 pub(crate) const PINNED_METHOD_PATH_SHA256: &str =
-    "98c923d9c723ddc181ff742af38f941db33dde9a552e622dd16a372404fa834f";
+    "90fcd0fff3d2b0044410f5ed85a212afcc11130f5167fa916b385874b4adcb2e";
 
 const MESSAGE_BRIDGE_PROOF: &str = "/v1/notifications/agent/message-bridge-proof";
 

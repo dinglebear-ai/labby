@@ -135,19 +135,6 @@
 # No env var override; config-file only.
 # root = "~/.labby/workspace"              # default: ~/.labby/workspace
 
-# ── Phoenix Assistant ────────────────────────────────────────────────────────
-#
-# Without the agent host, Phoenix can launch a container-local Codex App Server.
-# It runs in a read-only sandbox.
-
-[phoenix]
-# enabled = true
-# provider = "codex_app_server"           # default
-# command = "/home/labby/.local/bin/codex"
-# codex_home = "/home/labby/.codex"
-# workspace_root = "/home/labby"
-# model = "gpt-5.6-sol"
-
 # ── Gateway Spawn Guard ───────────────────────────────────────────────────────
 #
 # The gateway only allows known-safe runtimes and transports (npx, uvx, docker,

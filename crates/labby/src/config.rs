@@ -542,9 +542,6 @@ pub struct LabConfig {
         skip_serializing_if = "skill_sources::SkillsPreferences::is_empty"
     )]
     pub skills: skill_sources::SkillsPreferences,
-    /// Container-local Codex App Server used by the Phoenix assistant.
-    #[serde(default)]
-    pub phoenix: PhoenixPreferences,
     /// Operator-approved Dev Container image provisioning and build-network catalog.
     #[serde(default)]
     pub dev_containers: dev_containers::DevContainerPreferences,
@@ -610,74 +607,6 @@ pub struct LabConfig {
 impl Default for LabConfig {
     fn default() -> Self {
         toml::from_str("").expect("the empty built-in LabConfig must deserialize")
-    }
-}
-
-/// Backend used by the Phoenix assistant.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum PhoenixProvider {
-    /// Launch a container-local Codex App Server.
-    #[default]
-    CodexAppServer,
-    /// Retired OpenAI-compatible endpoint. Still parsed so an existing
-    /// `config.toml` loads; Phoenix then reports why it is unavailable.
-    #[serde(rename = "openai_compatible")]
-    OpenAiCompatible,
-}
-
-/// Operator-owned launch boundary for Phoenix.
-///
-/// Every local path is resolved inside the Labby runtime environment. The browser
-/// never supplies an executable, Codex home, or workspace path.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct PhoenixPreferences {
-    /// Phoenix stays unavailable until an operator explicitly enables it.
-    #[serde(default)]
-    pub enabled: bool,
-    /// Backend selected by the operator.
-    #[serde(default)]
-    pub provider: PhoenixProvider,
-    /// Absolute path to the Codex CLI installed in the Labby container.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub command: Option<PathBuf>,
-    /// Isolated Codex home owned by the Labby container.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub codex_home: Option<PathBuf>,
-    /// Read-only working directory visible to Phoenix.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub workspace_root: Option<PathBuf>,
-    /// Optional pinned model. Omission uses the container's Codex default.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub model: Option<String>,
-}
-
-impl PhoenixPreferences {
-    fn validate(&self) -> Result<(), ConfigError> {
-        if !self.enabled {
-            return Ok(());
-        }
-        if self.provider == PhoenixProvider::CodexAppServer {
-            let paths = [&self.command, &self.codex_home, &self.workspace_root];
-            if paths
-                .iter()
-                .any(|path| path.as_ref().is_none_or(|path| !path.is_absolute()))
-            {
-                return Err(ConfigError::InvalidProxyConfig {
-                    reason: "invalid [phoenix] configuration: enabled Codex App Server provider requires absolute command, codex_home, and workspace_root paths".into(),
-                });
-            }
-        }
-        if self.model.as_ref().is_some_and(|model| {
-            model.is_empty() || model.len() > 128 || model.contains(char::is_whitespace)
-        }) {
-            return Err(ConfigError::InvalidProxyConfig {
-                reason: "invalid [phoenix] configuration: model must be a bounded identifier"
-                    .into(),
-            });
-        }
-        Ok(())
     }
 }
 
@@ -843,7 +772,6 @@ impl LabConfig {
             });
         }
         self.code_mode.validate()?;
-        self.phoenix.validate()?;
         self.skills
             .validate()
             .map_err(|reason| ConfigError::InvalidProxyConfig {
@@ -912,15 +840,13 @@ impl LabConfig {
     /// transport killed the response first and discarded a tool call that had
     /// already succeeded.
     ///
-    /// Two more inner deadlines ride on a single hosted request and are covered
+    /// One more inner deadline rides on a single hosted request and is covered
     /// the same way: a Code Mode run (`code_mode.timeout_ms`, carried by the
-    /// `/mcp` request that started it) and a Phoenix turn, which
-    /// holds its request for the fixed turn limit.
+    /// `/mcp` request that started it).
     pub fn http_request_timeout(&self) -> Duration {
         self.upstream_request_timeout()
             .max(self.upstream_relay_timeout())
             .max(Duration::from_millis(self.code_mode.timeout_ms))
-            .max(crate::dispatch::phoenix::TURN_TIMEOUT)
             .saturating_add(HTTP_REQUEST_TIMEOUT_MARGIN)
     }
 
@@ -2600,7 +2526,6 @@ pub(crate) const OWNED_TOP_LEVEL_KEYS: &[&str] = &[
     "code_mode",
     "mcp_apps",
     "artifacts",
-    "phoenix",
     "skill_library",
     "skills",
     "upstream_request_timeout_ms",
@@ -3649,38 +3574,17 @@ oauth = { mode = "authorization_code_pkce", registration = { strategy = "dynamic
         assert!(error.to_string().contains("config_version 999"));
     }
 
+    /// The backends `[phoenix]` configured are gone; a file that still has the
+    /// table, valid before or not, must load.
     #[test]
-    fn phoenix_requires_operator_owned_absolute_paths_when_enabled() {
-        let disabled: LabConfig = toml::from_str("[phoenix]\nenabled = false\n").unwrap();
-        disabled.validate().unwrap();
-
-        let missing: LabConfig = toml::from_str("[phoenix]\nenabled = true\n").unwrap();
-        assert!(
-            missing
-                .validate()
-                .unwrap_err()
-                .to_string()
-                .contains("[phoenix]")
-        );
-
-        let configured: LabConfig = toml::from_str(
-            "[phoenix]\nenabled = true\ncommand = \"/home/labby/.local/bin/codex\"\ncodex_home = \"/home/labby/.codex\"\nworkspace_root = \"/home/labby\"\nmodel = \"gpt-5.6-sol\"\n",
-        )
-        .unwrap();
-        let mut configured = configured;
-        if cfg!(windows) {
-            configured.phoenix.command = Some("C:/labby/codex.exe".into());
-            configured.phoenix.codex_home = Some("C:/labby/.codex".into());
-            configured.phoenix.workspace_root = Some("C:/labby".into());
+    fn retired_phoenix_table_still_loads() {
+        for table in [
+            "[phoenix]\nenabled = false\n",
+            "[phoenix]\nenabled = true\ncommand = \"/usr/bin/codex\"\ncodex_home = \"/home/labby/.codex\"\nworkspace_root = \"/home/labby\"\nmodel = \"gpt-5.6-sol\"\n",
+            "[phoenix]\nenabled = true\nprovider = \"openai_compatible\"\n",
+        ] {
+            parse_snapshot(table).unwrap();
         }
-        configured.validate().unwrap();
-
-        // Retired, but a config file that names it must still load.
-        let openai_compatible: LabConfig = toml::from_str(
-            "[phoenix]\nenabled = true\nprovider = \"openai_compatible\"\nmodel = \"chatgpt-browser-medium\"\n",
-        )
-        .unwrap();
-        openai_compatible.validate().unwrap();
     }
 
     #[test]
@@ -5707,23 +5611,6 @@ upstream_request_timeout_ms = 60000
             http > Duration::from_millis(cfg.code_mode.timeout_ms),
             "http timeout {http:?} must exceed the Code Mode deadline {} ms",
             cfg.code_mode.timeout_ms
-        );
-    }
-
-    /// A Phoenix turn holds its HTTP request until it ends, up to a limit that
-    /// is fixed product policy rather than configuration.
-    #[test]
-    fn http_request_timeout_covers_a_phoenix_turn() {
-        let cfg = toml::from_str::<LabConfig>(
-            "upstream_request_timeout_ms = 60000\nupstream_relay_timeout_ms = 60000\n",
-        )
-        .expect("config parses");
-        cfg.validate().expect("config validates");
-        let bound = crate::dispatch::phoenix::TURN_TIMEOUT;
-        assert!(
-            cfg.http_request_timeout() > bound,
-            "http timeout {:?} must exceed the Phoenix turn limit {bound:?}",
-            cfg.http_request_timeout()
         );
     }
 

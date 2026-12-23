@@ -596,10 +596,6 @@ pub fn build_route_descriptors() -> Vec<RouteDescriptor> {
         crate::api::services::access::descriptors(),
     ));
     routes.extend(prefixed(
-        "/v1/phoenix",
-        crate::api::services::phoenix::descriptors(),
-    ));
-    routes.extend(prefixed(
         "/v1/projects",
         crate::api::services::projects::descriptors(),
     ));
