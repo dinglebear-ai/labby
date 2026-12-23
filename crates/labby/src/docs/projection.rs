@@ -224,35 +224,24 @@ fn build_env_reference(services: &[ServiceDoc]) -> Vec<EnvDoc> {
         auth_env("LABBY_AUTH_CODEX_ISSUER_COMPATIBILITY", false, false, "false", "Temporary compatibility switch for clients without RFC 9207 response issuer support"),
         auth_env("LABBY_AUTH_MACHINE_CLIENTS_JSON", false, true, "[]", "Preregistered machine-client definitions"),
         auth_env("LABBY_AUTH_ENTERPRISE_ISSUERS_JSON", false, true, "[]", "Trusted enterprise issuer definitions"),
-        // Agent execution provider. `agents`/`tasks` are caller-bound services
-        // with synthetic registry metadata and no PluginMeta, so the variables
-        // their executor reads are declared here against the code constants.
+        // Phoenix has no PluginMeta, so the variables its OpenAI-compatible
+        // provider reads are declared here against the code constants.
         EnvDoc {
-            service: "agents".to_string(),
-            env_var: crate::dispatch::phoenix_openai::PROTOCOL_ENV.to_string(),
-            required: false,
-            secret: false,
-            description: "Built-in Agent provider protocol: openai uses standard models and chat/completions endpoints; phoenix also uses provider session extensions. Omitted retains legacy phoenix behavior; select openai for a standard provider"
-                .to_string(),
-            example: "openai".to_string(),
-            default_port: None,
-        },
-        EnvDoc {
-            service: "agents".to_string(),
+            service: "phoenix".to_string(),
             env_var: crate::dispatch::phoenix_openai::BASE_URL_ENV.to_string(),
             required: false,
             secret: false,
-            description: "OpenAI-compatible provider base URL used by Agent and Agent Task execution; must be reachable from the Labby process and carry no credentials, query, or fragment"
+            description: "OpenAI-compatible provider base URL Phoenix can use; must be reachable from the Labby process and carry no credentials, query, or fragment"
                 .to_string(),
             example: "http://127.0.0.1:43871/v1".to_string(),
             default_port: None,
         },
         EnvDoc {
-            service: "agents".to_string(),
+            service: "phoenix".to_string(),
             env_var: crate::dispatch::phoenix_openai::API_KEY_ENV.to_string(),
             required: false,
             secret: true,
-            description: "Bearer credential sent to the OpenAI-compatible Agent execution provider when it requires one"
+            description: "Bearer credential sent to Phoenix's OpenAI-compatible provider when it requires one"
                 .to_string(),
             example: "<labby_phoenix_openai_api_key>".to_string(),
             default_port: None,
@@ -1128,7 +1117,7 @@ mod tests {
         }
     }
 
-    /// Every `LABBY_*` variable the Agent execution provider reads from the
+    /// Every `LABBY_*` variable the Phoenix provider reads from the
     /// environment must appear in the generated reference, so operators and
     /// the settings env schema learn about it from product metadata rather
     /// than from a service doc alone. Test-only hooks are documented in

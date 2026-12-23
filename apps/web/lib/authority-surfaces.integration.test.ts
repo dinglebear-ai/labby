@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 
-import { listAgents, listTasks } from './agent-tasks/client.ts'
 import { listProjects } from './projects/client.ts'
 import { __resetAuthorityContextForTests } from './auth/authority-context.ts'
 import { __setBrowserSessionStateForTests, loadBrowserSession, selectSessionWorkspace } from './auth/session-store.ts'
@@ -34,18 +33,16 @@ function pendingUntilAborted() {
   })
 }
 
-test('project, agent, and task requests carry the active workspace and are bound to the session authority', async () => {
+test('project requests carry the active workspace and are bound to the session authority', async () => {
   authenticate()
   const requests: Request[] = []
   globalThis.fetch = async (input, init) => {
     const request = new Request(new URL(String(input), 'http://labby.test'), init)
     requests.push(request)
-    return Response.json(request.url.includes('/projects/') ? [] : { agents: [], tasks: [] })
+    return Response.json([])
   }
   await listProjects()
-  await listAgents()
-  await listTasks()
-  assert.deepEqual(requests.map(request => new URL(request.url).pathname), ['/v1/projects/', '/v1/agents/', '/v1/tasks/'])
+  assert.deepEqual(requests.map(request => new URL(request.url).pathname), ['/v1/projects/'])
   for (const request of requests) {
     assert.equal(request.credentials, 'include')
     assert.equal(new URL(request.url).search, '', 'workspace selection must not be carried in the URL')
@@ -53,22 +50,18 @@ test('project, agent, and task requests carry the active workspace and are bound
   }
 })
 
-test('personal and outsider denials remain errors across project, agent, and task surfaces', async () => {
+test('personal and outsider denials remain errors on the project surface', async () => {
   authenticate()
   globalThis.fetch = async () => Response.json({ kind: 'not_found' }, { status: 404 })
   await assert.rejects(listProjects(), /failed \(404\)/)
-  await assert.rejects(listAgents(), /failed \(404\)/)
-  await assert.rejects(listTasks(), /failed \(404\)/)
 })
 
-test('workspace switching aborts stale project, agent, and task requests', async () => {
-  for (const load of [listProjects, listAgents, listTasks]) {
-    authenticate()
-    pendingUntilAborted()
-    const pending = load()
-    selectSessionWorkspace({ teamId: 'team-admin' })
-    await assert.rejects(pending, error => error instanceof DOMException && error.name === 'AbortError')
-  }
+test('workspace switching aborts stale project requests', async () => {
+  authenticate()
+  pendingUntilAborted()
+  const pending = listProjects()
+  selectSessionWorkspace({ teamId: 'team-admin' })
+  await assert.rejects(pending, error => error instanceof DOMException && error.name === 'AbortError')
 })
 
 test('a server-side authority change observed on session refresh aborts stale requests', async () => {
@@ -113,6 +106,5 @@ test('a transport-only session refresh does not abort in-flight workspace reques
 test('runtime unavailable responses remain explicit failures', async () => {
   authenticate()
   globalThis.fetch = async () => Response.json({ kind: 'runtime_unavailable' }, { status: 503 })
-  await assert.rejects(listAgents(), /failed \(503\)/)
-  await assert.rejects(listTasks(), /failed \(503\)/)
+  await assert.rejects(listProjects(), /failed \(503\)/)
 })

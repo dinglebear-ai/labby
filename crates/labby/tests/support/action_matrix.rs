@@ -3,10 +3,10 @@ use std::sync::OnceLock;
 
 use serde::Deserialize;
 
-pub(crate) const EXPECTED_ACTIONS: usize = 327;
+pub(crate) const EXPECTED_ACTIONS: usize = 299;
 pub(crate) const EXPECTED_CLI_ACTIONS: usize = 69;
-pub(crate) const EXPECTED_MCP_ACTIONS: usize = 320;
-pub(crate) const EXPECTED_API_ACTIONS: usize = 321;
+pub(crate) const EXPECTED_MCP_ACTIONS: usize = 292;
+pub(crate) const EXPECTED_API_ACTIONS: usize = 293;
 pub(crate) const EXPECTED_WEB_ACTIONS: usize = 124;
 pub(crate) const EXPECTED_SHARED_CLI_MCP_API_ACTIONS: usize = 69;
 
@@ -411,7 +411,6 @@ fn approved_fixture(name: &str) -> bool {
         service,
         "artifacts"
             | "access"
-            | "agents"
             | "browser"
             | "bundles"
             | "doctor"
@@ -428,7 +427,6 @@ fn approved_fixture(name: &str) -> bool {
             | "snippets"
             | "sources"
             | "stash"
-            | "tasks"
             | "uploads"
     ) && matches!(purpose, "readonly" | "workflow" | "destructive")
 }

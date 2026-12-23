@@ -460,8 +460,6 @@ mod tests {
                 "platform",
             ),
             ("projects", "projects.get", "scope.read", "project"),
-            ("agents", "agents.delete", "scope.delete", "agent"),
-            ("tasks", "tasks.result", "scope.read", "task"),
             (
                 "dev_containers",
                 "dev_containers.reconcile",
@@ -603,8 +601,6 @@ pub(crate) fn dispatch_required_capability(
 ) -> Option<labby_primitives::access::Capability> {
     match service {
         "access" => crate::dispatch::access::required_capability(action),
-        "agents" => crate::dispatch::agents::required_capability(action),
-        "tasks" => crate::dispatch::tasks::required_capability(action),
         "projects" => crate::dispatch::projects::required_capability(action),
         "dev_containers" => crate::dispatch::dev_containers::required_capability(
             action,
@@ -641,8 +637,6 @@ pub(crate) fn dispatch_required_capability(
 fn dispatch_resource_family(service: &str) -> Option<&'static str> {
     Some(match service {
         "access" => "platform",
-        "agents" => "agent",
-        "tasks" => "task",
         "projects" => "project",
         "dev_containers" => "dev_container",
         "stash" => "stash",

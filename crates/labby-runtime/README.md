@@ -3,7 +3,7 @@
 `labby-runtime` is the internal, surface-neutral domain and runtime layer shared
 by the product, gateway, Code Mode, and authentication crates. It owns stable
 contracts and executable behavior: Artifact persistence/materialization, Skill
-verification, authority checks, bounded Agent/Task execution, and shared I/O
+verification, authority checks, and shared I/O
 helpers. It is not limited to data transfer objects.
 
 The dependency direction is toward [labby-primitives](../labby-primitives/Cargo.toml)
@@ -25,8 +25,6 @@ moving behavior across this boundary.
 | `artifacts::provider::{ArtifactProvider, ArtifactAcquisition}` | Verified metadata/payload acquisition, local providers, and guarded remote HTTP acquisition. |
 | `skills::{SkillId, SkillDescriptor, SkillProvider, ValidatedSkill}` | Provider-neutral Skill identity, lazy reads, compatibility, and existing SEP-2640 validation. |
 | `authority::{AuthorityEpochVector, AuthorityBinding, AuthorityLease}` | Validated authority snapshots and short-lived, resource-bound leases. |
-| `agent_runtime::{AgentAuthority, AgentExecutor, ExecutionGuard}` | Injected authority/execution effects, cancellation, resource bounds, and checks at safe boundaries. |
-| `task_runtime::{TaskLedger, TaskScheduler}` | Owner-scoped scheduling and durable, fenced attempt settlement/recovery. |
 | `dev_container` | Approved-template launch/observation admission checks without executing a host engine. |
 | `dev_container_runtime::ContainerRuntime` | Injected container effects, launch validation, and reconciliation against durable intent. |
 | `dev_container_image_runtime::{ContainerImageRuntime, ApprovedProvisionCatalog}` | Approved image-build recipes, asynchronous effect handles, and wait/recovery seams. |
@@ -123,18 +121,10 @@ The [Skills extension contract](../../docs/contracts/skills-extension.md) and
 [conformance tests](tests/skills_contract_conformance.rs) own exact wire rules,
 budgets, and rediscovery error guidance.
 
-## Authority, execution, and recovery
+## Authority and dev containers
 
 Authority leases bind a Principal, owner scope, capability, method/resource,
-optional intent, expiration, and epoch fingerprint. Agent execution validates
-pinned definitions and bindings, consults the current authority clock/epochs,
-and checks cancellation/revocation at safe boundaries. The runtime enforces the
-hard execution deadline and final commit check; `AgentExecutor::cancel` must
-settle external resources within a bounded cleanup period.
-
-`TaskScheduler` limits attempts per owner. `TaskLedger` implementations own
-acquisition, fenced settlement, and expired-attempt recovery. The runtime
-revalidates authority before durable success settlement. A valid dispatch-time
+optional intent, expiration, and epoch fingerprint. A valid dispatch-time
 snapshot cannot extend a lease or authorize a later commit after revocation.
 
 Dev Container admission checks approved images, resources, and host capabilities.
@@ -144,9 +134,8 @@ runtime returns typed failures. `ContainerImageRuntime` separates launch,
 provision, stop, publish, cleanup/discard, and operation waiting; consumers own
 the real engine and durable orchestration around those effects.
 
-See [Agent/Task behavior](../../docs/services/AGENT_TASKS.md),
-[Tasks](../../docs/services/TASKS.md), and
-[Dev Containers](../../docs/services/DEV_CONTAINERS.md) for product composition.
+See [Dev Containers](../../docs/services/DEV_CONTAINERS.md) for product
+composition.
 
 ## I/O, errors, and platform boundaries
 
@@ -183,7 +172,6 @@ Run from the workspace root with the pinned toolchain:
 cargo check -p labby-runtime --all-targets
 cargo nextest run -p labby-runtime
 cargo nextest run -p labby-runtime --lib artifacts::
-cargo nextest run -p labby-runtime --lib agent_runtime::
 cargo nextest run -p labby-runtime --lib dev_container_runtime::
 cargo nextest run -p labby-runtime --test artifact_interchange_conformance
 cargo nextest run -p labby-runtime --test skills_contract_conformance --test sep_2640_uri_conformance

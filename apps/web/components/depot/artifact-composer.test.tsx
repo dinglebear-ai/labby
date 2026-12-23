@@ -47,7 +47,7 @@ test('Create renders the prototype head and cards above the composer without ena
   assert.match(html, /aria-label="What do you want to make\?"/)
   for (const title of ['Skill', 'Snippet', 'Loadout', 'Bundle', 'Agent']) assert.match(html, new RegExp(`class="catalog-tile-title">${title}<`))
   // Snippet, Loadout and Agent open the pages that own them; Skill and Bundle switch the composer.
-  for (const href of ['/snippets/', '/loadouts/', '/agents/']) assert.match(html, new RegExp(`href="${href}" class="catalog-tile"`))
+  for (const href of ['/snippets/', '/loadouts/']) assert.match(html, new RegExp(`href="${href}" class="catalog-tile"`))
   assert.match(html, /aria-label="Creation workspace"/)
   assert.match(html, /<button type="button" class="catalog-tile" aria-pressed="true">/)
   assert.doesNotMatch(html, /data-console-hero/)
@@ -74,9 +74,9 @@ test('Create renders the prototype head and cards above the composer without ena
   assert.match(html, /Passing · \d+\/\d+ checks|Needs work · \d+\/\d+ checks/)
 })
 
-test('Create card filter narrows the five choices by name and purpose', async () => {
+test('Create card filter narrows the choices by name and purpose', async () => {
   const { matchCreateChoices } = await import('@/components/orbit/pages/catalog/create-page')
-  assert.equal(matchCreateChoices('').length, 5)
+  assert.equal(matchCreateChoices('').length, 4)
   assert.deepEqual(matchCreateChoices('tool').map(choice => choice.id), ['snippet', 'loadout'])
   assert.deepEqual(matchCreateChoices('zzz'), [])
 })

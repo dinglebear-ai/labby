@@ -10,6 +10,8 @@ use std::collections::HashMap;
 use std::sync::Mutex;
 use std::time::Instant;
 
+#[cfg(feature = "gateway")]
+use rmcp::model::ProtocolVersion;
 use rmcp::model::{DetailedTask, GetTaskResult, TaskStatus};
 use rmcp::service::RequestContext;
 use rmcp::{ErrorData, RoleServer};
@@ -32,6 +34,21 @@ pub(crate) const TOOL_TASK_TTL_MS: u64 = 10 * 60 * 1000;
 /// so the request itself keeps bounding that caller's concurrency.
 #[cfg(feature = "gateway")]
 pub(crate) const MAX_TOOL_TASKS_PER_OWNER: usize = 4;
+#[cfg(feature = "gateway")]
+pub(crate) const POLL_INTERVAL_MS: u64 = 1000;
+
+/// Whether this request's client negotiated the MCP Tasks extension.
+#[cfg(feature = "gateway")]
+pub(crate) fn tasks_negotiated(context: &RequestContext<RoleServer>) -> bool {
+    context
+        .meta
+        .protocol_version()
+        .is_some_and(|version| version >= ProtocolVersion::V_2026_07_28)
+        && context
+            .meta
+            .client_capabilities()
+            .is_some_and(|capabilities| capabilities.supports_tasks())
+}
 
 /// rmcp's `TaskManager` owns status, results, TTL, and cancellation; this
 /// adds only the owner binding Labby enforces and a per-owner in-flight cap.
@@ -99,10 +116,11 @@ mod promote {
     use tokio_util::sync::CancellationToken;
     use tracing::Instrument as _;
 
-    use super::{MAX_TOOL_TASKS_PER_OWNER, TOOL_TASK_PREFIX, TOOL_TASK_TTL_MS, lock};
+    use super::{
+        MAX_TOOL_TASKS_PER_OWNER, POLL_INTERVAL_MS, TOOL_TASK_PREFIX, TOOL_TASK_TTL_MS, lock,
+    };
     use crate::mcp::codemode_input::{InputAsk, serve_ask_on_task};
     use crate::mcp::codemode_input_inline::{InlineInput, RunFuture, run_with_inline_input};
-    use crate::mcp::native_tasks::POLL_INTERVAL_MS;
     use crate::mcp::runtime::McpRouteRuntime;
     use crate::mcp::server::{LabMcpServer, LabRequestCancellation};
 

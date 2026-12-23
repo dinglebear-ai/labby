@@ -18,9 +18,7 @@ use super::read::resolve_principal;
 use super::store::{AccessStore, map_sqlite_error};
 
 const ACTION_SCHEMA_VERSION: u16 = 1;
-/// Default lease for request-scoped actions. Long-running execution actions
-/// raise it to their runtime bound through
-/// [`ActionAuthoritySpec::with_lease_lifetime_millis`].
+/// Lease for request-scoped actions.
 const LEASE_LIFETIME_MILLIS: u64 = 30_000;
 
 /// Trusted action registry entry supplied by the product dispatcher.
@@ -29,10 +27,6 @@ pub(crate) struct ActionAuthoritySpec {
     action: ActionRef,
     resource_family: ResourceFamily,
     capability: Capability,
-    /// Lease lifetime the dispatcher needs for this action. The shared lease
-    /// contract still caps it, so an overlong declaration fails at issue time
-    /// instead of producing an unbounded lease.
-    lease_lifetime_millis: u64,
 }
 
 impl ActionAuthoritySpec {
@@ -47,15 +41,7 @@ impl ActionAuthoritySpec {
             action,
             resource_family,
             capability,
-            lease_lifetime_millis: LEASE_LIFETIME_MILLIS,
         }
-    }
-
-    /// Require a lease that covers `millis` of execution, for actions whose
-    /// runtime is checked against the lease at safe boundaries.
-    pub(crate) fn with_lease_lifetime_millis(mut self, millis: u64) -> Self {
-        self.lease_lifetime_millis = millis;
-        self
     }
 }
 
@@ -173,10 +159,6 @@ impl AuthorityRequest {
         }
     }
 
-    pub(crate) fn bound_team(&self) -> Option<&str> {
-        self.ceiling.bound_team.as_deref()
-    }
-
     pub(crate) fn identity(&self) -> &VerifiedIdentity {
         &self.identity
     }
@@ -241,7 +223,6 @@ pub(crate) fn authorize_action_in_transaction(
         })
         .ok_or(AccessStoreError::NotAuthorized)?;
     let capability = spec.capability;
-    let lease_lifetime_millis = spec.lease_lifetime_millis;
     if !ceiling.allows(capability)
         || ceiling.bound_team.as_ref().is_some_and(
             |team| !matches!(resource.owner(), OwnerScope::Team(id) if id.as_str() == team),
@@ -273,7 +254,7 @@ pub(crate) fn authorize_action_in_transaction(
         &resolved.epochs,
         issued_at_millis,
         issued_at_millis
-            .checked_add(lease_lifetime_millis)
+            .checked_add(LEASE_LIFETIME_MILLIS)
             .ok_or(AccessStoreError::MalformedVocabulary)?,
         safe_boundaries,
     )
@@ -338,46 +319,6 @@ impl AccessStore {
             Ok(result)
         }).await
     }
-}
-
-/// Resolve the pinned executable and its authority in one durable snapshot.
-/// Definition mutations do not advance owner epochs, so separate reads could
-/// otherwise accept a definition revoked between those reads.
-pub(crate) async fn refresh_agent_authority_epochs(
-    store: &AccessStore,
-    identity: VerifiedIdentity,
-    owner: OwnerScope,
-    definition: labby_primitives::agent::AgentDefinition,
-) -> AccessStoreResult<AuthorityEpochVector> {
-    store
-        .with_connection(move |connection| {
-            let transaction = connection
-                .transaction_with_behavior(TransactionBehavior::Deferred)
-                .map_err(map_sqlite_error)?;
-            let current = transaction
-                .query_row(
-                    "SELECT owner_kind,owner_id,version,definition_json,state,authority_epoch,publication_epoch FROM agent_definitions WHERE agent_id=?1 AND state!='deleted'",
-                    [&definition.id],
-                    super::agent::decode,
-                )
-                .optional()
-                .map_err(map_sqlite_error)?;
-            if current.as_ref() != Some(&definition)
-                || definition.state != labby_primitives::agent::AgentState::Active
-                || definition.owner != owner
-            {
-                return Err(AccessStoreError::NotAuthorized);
-            }
-            let resolved = resolve_authority(
-                &transaction,
-                &identity,
-                &owner,
-                Capability::ScopeOperate,
-            )?;
-            transaction.commit().map_err(map_sqlite_error)?;
-            Ok(resolved.epochs)
-        })
-        .await
 }
 
 /// Resolve the caller's personal owner scope from verified durable identity facts. This avoids
@@ -715,9 +656,6 @@ pub(super) fn collapse_denial(error: AccessStoreError) -> AccessStoreError {
 mod tests {
     use labby_auth::Authenticator;
     use labby_primitives::access::{ActionRef, ProjectId, ResourceFamily, TeamId};
-    use labby_primitives::agent::{
-        AgentDefinition, AgentRevision, AgentState, RunningRevocationPolicy,
-    };
     use labby_runtime::authority::{AuthorityLeaseError, AuthoritySafeBoundary};
 
     use super::*;
@@ -741,52 +679,6 @@ mod tests {
             OwnerScope::Team(TeamId::new("bootstrap-initial-team").unwrap()),
             ResourceFamily::Task,
             ResourceId::new("task-1").unwrap(),
-        )
-    }
-
-    fn agent_definition() -> AgentDefinition {
-        let digest = format!("sha256:{}", "a".repeat(64));
-        AgentDefinition {
-            id: "agent-1".into(),
-            owner: OwnerScope::Team(TeamId::new("bootstrap-initial-team").unwrap()),
-            revision: AgentRevision {
-                version: 1,
-                content_digest: digest.clone(),
-                repository_digest: digest.clone(),
-                image_digest: digest.clone(),
-                harness_digest: digest.clone(),
-                loadout_digest: digest,
-                catalog_generation: "catalog-1".into(),
-                credential_references: vec![],
-            },
-            state: AgentState::Active,
-            required_capabilities: vec![],
-            authority_epoch: 1,
-            publication_epoch: 1,
-            revocation_policy: RunningRevocationPolicy::StopAtSafeBoundary,
-        }
-    }
-
-    fn agent_request(identity: VerifiedIdentity) -> AuthorityRequest {
-        let action = ActionRef::new("agents", "agents.create").unwrap();
-        AuthorityRequest::new(
-            identity,
-            ActionAuthoritySpec::SCHEMA_VERSION,
-            action.clone(),
-            ResourceRef::new(
-                OwnerScope::Team(TeamId::new("bootstrap-initial-team").unwrap()),
-                ResourceFamily::Agent,
-                ResourceId::new("agent-1").unwrap(),
-            ),
-            AuthorityCeiling::trusted_local(),
-            None,
-            1_000,
-            vec![AuthoritySafeBoundary::BeforeCommit],
-            vec![ActionAuthoritySpec::new(
-                action,
-                ResourceFamily::Agent,
-                Capability::ScopeRead,
-            )],
         )
     }
 
@@ -835,56 +727,6 @@ mod tests {
              INSERT INTO team_memberships VALUES('member-membership','bootstrap-local','bootstrap-initial-team','member-1','member','active',2,'bootstrap-owner',10,10,NULL);"
         ).await.unwrap();
         (directory, store, owner, identity("member-subject"))
-    }
-
-    fn run_request(identity: VerifiedIdentity, lease_lifetime_millis: u64) -> AuthorityRequest {
-        let action = ActionRef::new("agents", "agents.run").unwrap();
-        AuthorityRequest::new(
-            identity,
-            ActionAuthoritySpec::SCHEMA_VERSION,
-            action.clone(),
-            ResourceRef::new(
-                OwnerScope::Team(TeamId::new("bootstrap-initial-team").unwrap()),
-                ResourceFamily::Agent,
-                ResourceId::new("agent-1").unwrap(),
-            ),
-            AuthorityCeiling::trusted_local(),
-            None,
-            1_000,
-            vec![AuthoritySafeBoundary::BeforeDispatch],
-            vec![
-                ActionAuthoritySpec::new(action, ResourceFamily::Agent, Capability::ScopeOperate)
-                    .with_lease_lifetime_millis(lease_lifetime_millis),
-            ],
-        )
-    }
-
-    #[tokio::test]
-    async fn authorize_action_lease_covers_agent_runtime_bound() {
-        use labby_runtime::agent_runtime::AGENT_MAX_RUNTIME_MILLIS;
-        use labby_runtime::authority::MAX_AUTHORITY_LEASE_MILLIS;
-
-        let (_directory, store, owner, _member) = fixture().await;
-        let lease = authorize_action(&store, run_request(owner.clone(), AGENT_MAX_RUNTIME_MILLIS))
-            .await
-            .unwrap();
-        assert!(lease.expires_at_millis() - lease.issued_at_millis() >= AGENT_MAX_RUNTIME_MILLIS);
-        // The default request lease stays short.
-        let default_lease = authorize_action(&store, agent_request(owner.clone()))
-            .await
-            .unwrap();
-        assert_eq!(
-            default_lease.expires_at_millis() - default_lease.issued_at_millis(),
-            LEASE_LIFETIME_MILLIS
-        );
-        // A declaration beyond the shared contract maximum is malformed
-        // registry state, never a silently clamped or unbounded lease.
-        assert!(matches!(
-            authorize_action(&store, run_request(owner, MAX_AUTHORITY_LEASE_MILLIS + 1))
-                .await
-                .unwrap_err(),
-            AccessStoreError::MalformedVocabulary
-        ));
     }
 
     #[tokio::test]
@@ -1019,42 +861,6 @@ mod tests {
         store.execute_test_statement("UPDATE platform_administrators SET status='revoked',revoked_at=11 WHERE principal_id='bootstrap-owner';").await.unwrap();
         let denial = authorize_action(&store, make_request(owner, personal_resource)).await;
         assert!(matches!(denial, Err(AccessStoreError::NotAuthorized)));
-    }
-
-    #[tokio::test]
-    async fn revoked_team_membership_cannot_be_raced_with_agent_mutation() {
-        let (_directory, store, _owner, member) = fixture().await;
-        assert!(
-            authorize_action(&store, agent_request(member.clone()))
-                .await
-                .is_ok()
-        );
-
-        store
-            .execute_test_statement(
-                "UPDATE team_memberships SET status='revoked',membership_epoch=membership_epoch+1,updated_at=11,revoked_at=11 WHERE membership_id='member-membership';",
-            )
-            .await
-            .unwrap();
-
-        assert!(matches!(
-            store
-                .authorize_and_put_agent_definition(
-                    agent_request(member),
-                    agent_definition(),
-                    "member-1".into(),
-                    12,
-                )
-                .await,
-            Err(AccessStoreError::NotAuthorized)
-        ));
-        assert!(
-            store
-                .get_agent_definition("agent-1".into())
-                .await
-                .unwrap()
-                .is_none()
-        );
     }
 
     fn project_request(identity: VerifiedIdentity, capability: Capability) -> AuthorityRequest {

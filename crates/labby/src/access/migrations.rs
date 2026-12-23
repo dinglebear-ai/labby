@@ -1739,7 +1739,8 @@ BEGIN
 END;
 ";
 
-/// Durable Agent definitions, sessions, and Task ledger.
+/// Agent definitions, sessions, and Task ledger. The Agents and Tasks services
+/// are retired; the tables stay so existing stores keep opening unchanged.
 pub(super) const AGENT_TASK_SCHEMA: &str = "
 CREATE TABLE agent_definitions (
     agent_id TEXT PRIMARY KEY,
@@ -2068,10 +2069,9 @@ CREATE INDEX dev_container_instances_launch_manifest_idx
     ON dev_container_instances(launch_manifest_digest);
 ";
 
-/// v8 adds only tables a shipped feature consumes: recurring Task schedules
-/// (`tasks.schedule_*`) and dev-container image drafts, builds, and
-/// publications. Session evidence and Task-input tables are not part of v8;
-/// Agent and Task payloads live in the content-addressed payload store.
+/// v8 added only tables a shipped feature consumed: recurring Task schedules
+/// (since retired, tables kept) and dev-container image drafts, builds, and
+/// publications. Session evidence and Task-input tables are not part of v8.
 fn install_v8_expansion(connection: &Connection) -> AccessStoreResult<()> {
     connection
         .execute_batch(TASK_SCHEDULE_SCHEMA)

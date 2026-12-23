@@ -12,7 +12,7 @@ test('settings pages follow the prototype groups in order', () => {
   const listed = SETTINGS_PAGES.filter((page) => !page.unlisted)
   assert.deepEqual([...new Set(listed.map((page) => page.group))], ['Gateway', 'Access', 'Health', 'Connections', 'Lifecycle'])
   assert.deepEqual(listed.map((page) => page.label), [
-    'Overview', 'Core', 'Surfaces', 'Features', 'Agent provider', 'Advanced',
+    'Overview', 'Core', 'Surfaces', 'Features', 'Phoenix provider', 'Advanced',
     'People and admins', 'Teams', 'Credentials', 'Sign-in providers',
     'Doctor', 'Notifications',
     'Tailcat', 'OAuth relay', 'Extract', 'Depot providers',

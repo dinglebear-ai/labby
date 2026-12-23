@@ -693,17 +693,6 @@ async fn assert_mcp_transition_readback(
             }
             true
         }
-        "agents:agents.create" | "agents:agents.delete" => {
-            let (ok, text) = read("agents", "agents.list", serde_json::json!({})).await;
-            assert!(ok, "{key} readback: {text}");
-            let present = text.contains("matrix-agent");
-            assert_eq!(
-                present,
-                key.ends_with("create"),
-                "{key} agent visibility did not follow the mutation: {text}"
-            );
-            true
-        }
         "projects:projects.create"
         | "projects:projects.update"
         | "projects:projects.archive"

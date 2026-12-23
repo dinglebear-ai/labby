@@ -39,7 +39,7 @@ test('every nav item belongs to exactly one space, matching the Orbit informatio
     home: ['Map', 'Needs attention', 'Agent requests'],
     gateway: ['Servers', 'Skills', 'Import queue', 'Browsers', 'Clients', 'Capabilities', 'Loadouts', 'Routes', 'Virtual servers', 'Code Mode'],
     catalog: ['Discover', 'Create', 'Skills', 'Artifacts', 'Snippets', 'Bundles', 'Sources', 'Publishing', 'Jobs', 'Uploads'],
-    workspace: ['Devices', 'Sessions', 'Definitions', 'Tasks', 'Projects', 'Dev containers', 'Stash', 'Files'],
+    workspace: ['Devices', 'Sessions', 'Projects', 'Dev containers', 'Stash', 'Files'],
     observe: ['Activity', 'Logs', 'Traces', 'Host'],
   })
   assert.deepEqual(consoleNavItems.map((item) => item.id), consoleSpaces.flatMap((space) => space.items.map((item) => item.id)))
@@ -118,7 +118,7 @@ test('every shipped app/(admin) route resolves to a capability instead of lockin
 test('workspace routes stay reachable for a plain member and admin routes do not', () => {
   const member = ['scope.read', 'scope.operate']
   const reachable = shippedAdminRoutes().filter((route) => { const required = capabilityForPath(route); return required !== null && required !== undefined && member.includes(required) })
-  for (const route of ['/', '/projects', '/stash', '/depot', '/library', '/agents', '/tasks', '/dev-containers']) assert.ok(reachable.includes(route), `${route} must be reachable for a member`)
+  for (const route of ['/', '/projects', '/stash', '/depot', '/library', '/agents', '/dev-containers']) assert.ok(reachable.includes(route), `${route} must be reachable for a member`)
   for (const route of ['/administration', '/settings', '/logs', '/browsers']) assert.ok(!reachable.includes(route), `${route} must not be reachable for a member`)
 })
 

@@ -43,9 +43,6 @@ pub(crate) fn browser(subject: &str) -> VerifiedIdentity {
 /// Open a fresh access store with one bootstrapped owner (a platform admin
 /// whose personal owner scope is `personal/bootstrap-owner`).
 pub(crate) async fn fixture() -> (tempfile::TempDir, AccessStore, VerifiedIdentity) {
-    // The harness digest is derived from the provider URL at create time;
-    // no test connects to this address unless it drives execution.
-    crate::dispatch::phoenix_openai::install_test_base_url("http://127.0.0.1:9/v1");
     let directory = secure_tempdir();
     let store = AccessStore::open(directory.path().join("access.db"))
         .await

@@ -1,13 +1,13 @@
 'use client'
 
 import { useCallback, useEffect, useState } from 'react'
-import { Archive, Clock3, FolderKanban, Plus } from 'lucide-react'
+import { Archive, FolderKanban, Plus } from 'lucide-react'
 
 import { AppHeader } from '@/components/app-header'
 import { OrbitBadge, OrbitButton, OrbitCard, OrbitPageHead, OrbitToolbar } from '@/components/orbit/orbit-page'
 import { Input } from '@/components/ui/input'
 import { isAbortError } from '@/lib/api/service-action-client'
-import { authorityIdentity, selectSessionWorkspace, useBrowserSession } from '@/lib/auth/session'
+import { authorityIdentity, useBrowserSession } from '@/lib/auth/session'
 import { archiveProject, createProject, listProjects, type ProjectView } from '@/lib/projects/client'
 
 function failureMessage(reason: unknown, fallback: string) {
@@ -135,7 +135,6 @@ export function ProjectsPage() {
                     <span>{row.role}</span>
                     <span>policy {row.policy_epoch}</span>
                     <span className="ws-tile-actions">
-                      <a className="orbit-btn orbit-btn-outline" href="/tasks/" aria-label={`Tasks for ${row.name}`} onClick={(event) => { try { selectSessionWorkspace({ teamId: row.team_id, projectId: row.project_id }) } catch (reason) { event.preventDefault(); setError(failureMessage(reason, 'Project workspace unavailable')) } }}><Clock3 aria-hidden="true" />Tasks</a>
                       <OrbitButton icon={<Archive />} aria-label={`Archive ${row.name}`} disabled={!row.can_manage || busy === key} onClick={() => void archive(row)}>Archive</OrbitButton>
                     </span>
                   </span>

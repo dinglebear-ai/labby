@@ -16,7 +16,7 @@ use crate::{
     },
 };
 
-const TURN_TIMEOUT: Duration = Duration::from_mins(5);
+pub(crate) const TURN_TIMEOUT: Duration = Duration::from_mins(5);
 const MAX_INPUT_BYTES: usize = 32 * 1024;
 const MAX_ATTACHMENTS: usize = 4;
 const MAX_ATTACHMENT_BYTES: usize = 5 * 1024 * 1024;

@@ -714,9 +714,7 @@ fn build_v1_router(
     }
     if api_auth_configured {
         v1 = v1.nest("/access/admin", services::access::routes(state.clone()));
-        v1 = v1.nest("/agents", services::agents::routes(state.clone()));
         v1 = v1.nest("/phoenix", services::phoenix::routes(state.clone()));
-        v1 = v1.nest("/tasks", services::tasks::routes(state.clone()));
         v1 = v1.nest("/projects", services::projects::routes(state.clone()));
         v1 = v1.nest(
             "/dev-containers",
@@ -1658,11 +1656,9 @@ mod tests {
         let path = match service {
             "fs" => "/v1/fs/list".to_string(),
             "stash" => "/v1/stash/stats".to_string(),
-            name @ ("access" | "agents" | "dev_containers" | "projects" | "tasks" | "artifacts"
-            | "browser" | "bundles" | "doctor" | "gateway" | "jobs" | "server_logs"
-            | "setup" | "skill_sources" | "snippets" | "sources" | "uploads") => {
-                service_dispatch_path(name)
-            }
+            name @ ("access" | "dev_containers" | "projects" | "artifacts" | "browser"
+            | "bundles" | "doctor" | "gateway" | "jobs" | "server_logs" | "setup"
+            | "skill_sources" | "snippets" | "sources" | "uploads") => service_dispatch_path(name),
             unknown => panic!(
                 "registered service `{unknown}` has no reviewed HTTP auth probe; add its mounted dispatch route or explicitly classify it as MCP-only"
             ),

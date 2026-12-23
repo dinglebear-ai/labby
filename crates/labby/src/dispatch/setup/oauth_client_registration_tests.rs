@@ -316,7 +316,7 @@ async fn signed_oauth_descriptor_calls_are_observed_per_client_and_principal() {
     assert_eq!(
         crate::dispatch::setup::readiness::state_for_identity(store.clone(), identity.clone())
             .await
-            .unwrap()["checks"][3]["status"],
+            .unwrap()["checks"][1]["status"],
         "pending"
     );
     client
@@ -327,7 +327,7 @@ async fn signed_oauth_descriptor_calls_are_observed_per_client_and_principal() {
     assert_eq!(
         crate::dispatch::setup::readiness::state_for_identity(store.clone(), identity.clone())
             .await
-            .unwrap()["checks"][3]["status"],
+            .unwrap()["checks"][1]["status"],
         "pending"
     );
     drop(client.cancel().await);
@@ -353,7 +353,7 @@ async fn signed_oauth_descriptor_calls_are_observed_per_client_and_principal() {
     assert_eq!(
         crate::dispatch::setup::readiness::state_for_identity(store.clone(), identity.clone())
             .await
-            .unwrap()["checks"][3]["status"],
+            .unwrap()["checks"][1]["status"],
         "pending"
     );
     let client = claude_live
@@ -369,7 +369,7 @@ async fn signed_oauth_descriptor_calls_are_observed_per_client_and_principal() {
     assert_eq!(
         crate::dispatch::setup::readiness::state_for_identity(store.clone(), identity.clone())
             .await
-            .unwrap()["checks"][3]["status"],
+            .unwrap()["checks"][1]["status"],
         "verified"
     );
     // Expiring the supplemental observation does not revoke the primary OAuth
@@ -463,7 +463,7 @@ async fn signed_oauth_descriptor_calls_are_observed_per_client_and_principal() {
     assert_eq!(
         crate::dispatch::setup::readiness::state_for_identity(store, identity)
             .await
-            .unwrap()["checks"][3]["status"],
+            .unwrap()["checks"][1]["status"],
         "pending"
     );
     stop.cancel();

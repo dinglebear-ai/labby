@@ -117,8 +117,7 @@ only the explicit active context; roles never float into another Team.
 | Project and Project membership | Team | TeamOwner or TeamAdmin; final owner rules apply |
 | Gateway policy, Loadout, upstream exposure, runtime binding | Team, Project, Personal where supported | scope administrator; host/process settings remain PlatformAdmin |
 | Stash object | Team, Project, Personal | scope administrator; exact landed principal-Stash contract is the integration base |
-| Agent definition and credential reference | Team, Project, Personal | scope administrator; secret bytes remain in the secret owner |
-| Task and Job | Team, Project, Personal | owner-scope operator; creator alone is not authority |
+| Job | Team, Project, Personal | owner-scope operator; creator alone is not authority |
 | Dev Container definition, instance, and lease | Team, Project, Personal | owner-scope operator; privileged host capabilities default deny |
 
 Ownership is typed and immutable during ordinary update. Transfer is a
@@ -366,10 +365,9 @@ HTTP API:
   accept them as same-origin query parameters because links cannot attach
   headers. A body or query value takes precedence over the header. `personal`
   is the default and must not carry an `owner_id`; `team` requires one.
-- `owner_kind` and `owner_id` action params select the owner for the `agents`,
-  `tasks`, and `dev_containers` services. `tasks` and `dev_containers` accept
-  `installation`, `team`, `project`, and `personal`; `agents` accepts `team`,
-  `project`, and `personal`.
+- `owner_kind` and `owner_id` action params select the owner for the
+  `dev_containers` service, which accepts `installation`, `team`, `project`,
+  and `personal`.
 
 MCP:
 
@@ -385,8 +383,8 @@ MCP:
   `{"kind": "team", "id": "<team_id>"}`, selects the File Stash owner for MCP
   resource reads. A malformed selection is rejected before any authority
   lookup.
-- `owner_kind` and `owner_id` params select the owner for the `agents`,
-  `tasks`, and `dev_containers` tools exactly as over HTTP.
+- `owner_kind` and `owner_id` params select the owner for the
+  `dev_containers` tool exactly as over HTTP.
 
 CLI:
 

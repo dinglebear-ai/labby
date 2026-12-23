@@ -1,7 +1,7 @@
 'use client'
 
 import * as React from 'react'
-import { Bot, FileCode2, Layers, Package, PencilLine, Sparkles } from 'lucide-react'
+import { FileCode2, Layers, Package, PencilLine, Sparkles } from 'lucide-react'
 
 import { AppHeader } from '@/components/app-header'
 import { ArtifactComposer, type ArtifactComposerHead } from '@/components/depot/artifact-composer'
@@ -22,13 +22,12 @@ type CreateChoice = {
   href?: string
 }
 
-/** The prototype's five Create cards, each wired to the place that really makes it. */
+/** The prototype's Create cards, each wired to the place that really makes it. */
 export const CREATE_CHOICES: readonly CreateChoice[] = [
   { id: 'skill', icon: <Sparkles />, tone: 'pink', title: 'Skill', badge: 'Composer', description: 'Frontmatter, markdown and validation as you type. The composer also writes agents, commands, hooks, MCP and prompts.', foot: 'Opens the composer below', mode: 'artifact' },
   { id: 'snippet', icon: <FileCode2 />, tone: 'accent', title: 'Snippet', badge: 'Workflow builder', description: 'Chain tool calls with parameter forms, or save a Code Mode run.', foot: 'Opens Snippets', href: '/snippets/' },
   { id: 'loadout', icon: <Layers />, tone: 'accent', title: 'Loadout', badge: 'Pick tools', description: 'Choose the tools a caller gets, from every server at once.', foot: 'Opens Loadouts', href: '/loadouts/' },
   { id: 'bundle', icon: <Package />, tone: 'accent', title: 'Bundle', badge: 'Advanced', description: 'Group artifact references into a bundle draft you can copy or download.', foot: 'Opens the composer below', mode: 'bundle' },
-  { id: 'agent', icon: <Bot />, tone: 'pink', title: 'Agent', badge: 'Definition', description: 'Instructions, model and loadout for an agent you can run or schedule.', foot: 'Opens Agents', href: '/agents/' },
 ]
 
 export function matchCreateChoices(query: string): readonly CreateChoice[] {

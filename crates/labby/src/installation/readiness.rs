@@ -26,40 +26,31 @@ const MAX_AGE_SECONDS: u64 = 24 * 60 * 60;
 #[serde(rename_all = "snake_case")]
 pub(crate) enum Check {
     GatewayAuthenticated,
-    AgentProvider,
-    AgentRun,
     SelectedClients,
     CatalogSearch,
     McpToolCall,
 }
 
-const REQUIRED: [Check; 6] = [
+const REQUIRED: [Check; 4] = [
     Check::GatewayAuthenticated,
-    Check::AgentProvider,
-    Check::AgentRun,
     Check::SelectedClients,
     Check::CatalogSearch,
     Check::McpToolCall,
 ];
 
-#[derive(Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct AgentRunEvidence {
-    agent_id: String,
-    version: u64,
-    session_id: String,
-}
+/// Checks earlier versions recorded for the built-in Agents. Their evidence is
+/// dropped when a saved journal is read, so the journal still opens.
+const RETIRED_CHECKS: [&str; 2] = ["agent_provider", "agent_run"];
 
+// Unknown fields are allowed: evidence saved by earlier versions carries an
+// `agent_run` field.
 #[derive(Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 struct Evidence {
     verified_at: u64,
     configuration_digest: String,
     resource_id: String,
     #[serde(default)]
     deferred: bool,
-    #[serde(default)]
-    agent_run: Option<AgentRunEvidence>,
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -126,7 +117,6 @@ fn configuration_digest(root: &Path, check: Check) -> Result<String, ToolError> 
         root.join("config.toml")
     };
     let sections: &[&str] = match check {
-        Check::AgentProvider | Check::AgentRun => &[],
         Check::GatewayAuthenticated | Check::SelectedClients => &["auth", "mcp", "public_urls"],
         Check::CatalogSearch => &["depot"],
         Check::McpToolCall => &["upstream", "gateway", "mcp", "protected_mcp_routes"],
@@ -152,12 +142,6 @@ fn configuration_digest(root: &Path, check: Check) -> Result<String, ToolError> 
         }
     }
     let relevant = |key: &str| match check {
-        Check::AgentProvider | Check::AgentRun => matches!(
-            key,
-            "LABBY_PHOENIX_OPENAI_BASE_URL"
-                | "LABBY_PHOENIX_OPENAI_API_KEY"
-                | "LABBY_AGENT_PROVIDER_PROTOCOL"
-        ),
         Check::GatewayAuthenticated | Check::SelectedClients => {
             key.starts_with("LABBY_AUTH_")
                 || key.starts_with("LABBY_OAUTH_")
@@ -251,7 +235,15 @@ fn read(root: &Path, subject: &str) -> Result<Journal, ToolError> {
         .join("first-use")
         .join(format!("{}.json", subject_key(subject)?));
     match super::secure_file::read_private(&path) {
-        Ok(bytes) => serde_json::from_slice(&bytes).map_err(failure),
+        Ok(bytes) => {
+            let mut saved: Value = serde_json::from_slice(&bytes).map_err(failure)?;
+            for section in ["checks", "attempts"] {
+                if let Some(entries) = saved.get_mut(section).and_then(Value::as_object_mut) {
+                    entries.retain(|check, _| !RETIRED_CHECKS.contains(&check.as_str()));
+                }
+            }
+            serde_json::from_value(saved).map_err(failure)
+        }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Journal::default()),
         Err(error) => Err(failure(error)),
     }
@@ -384,7 +376,6 @@ pub(crate) fn record_verified_with_expected_digest_for_store(
         check,
         resource_id,
         now()?,
-        None,
         Some(expected_digest),
         None,
     )
@@ -407,44 +398,10 @@ pub(crate) fn record_verified_if_unchanged_for_store(
         check,
         resource_id,
         now()?,
-        None,
         Some(&expected.digest),
         Some(&expected.attempt),
     )
 }
-pub(crate) fn record_agent_run_if_unchanged_for_store(
-    store: &crate::access::AccessStore,
-    subject: &str,
-    agent_id: &str,
-    version: u64,
-    session_id: &str,
-    expected: CheckFingerprint,
-) -> Result<(), ToolError> {
-    if expected.check != Check::AgentRun
-        || agent_id.is_empty()
-        || agent_id.len() > 256
-        || session_id.is_empty()
-        || session_id.len() > 256
-        || version == 0
-    {
-        return Err(failure("invalid Agent verification identity"));
-    }
-    record_evidence_at(
-        &store.storage_dir(),
-        subject,
-        Check::AgentRun,
-        session_id,
-        now()?,
-        Some(AgentRunEvidence {
-            agent_id: agent_id.into(),
-            version,
-            session_id: session_id.into(),
-        }),
-        Some(&expected.digest),
-        Some(&expected.attempt),
-    )
-}
-
 /// Record using the owning access store's installation root. This preserves
 /// isolation for remote, multi-installation and disposable test stores.
 pub(crate) fn record_verified_for_store(
@@ -454,38 +411,6 @@ pub(crate) fn record_verified_for_store(
     resource_id: &str,
 ) -> Result<(), ToolError> {
     record_at(&store.storage_dir(), subject, check, resource_id, now()?)
-}
-
-#[cfg(test)]
-pub(crate) fn record_agent_run_for_store(
-    store: &crate::access::AccessStore,
-    subject: &str,
-    agent_id: &str,
-    version: u64,
-    session_id: &str,
-) -> Result<(), ToolError> {
-    if agent_id.is_empty()
-        || agent_id.len() > 256
-        || session_id.is_empty()
-        || session_id.len() > 256
-        || version == 0
-    {
-        return Err(failure("invalid Agent verification identity"));
-    }
-    record_evidence_at(
-        &store.storage_dir(),
-        subject,
-        Check::AgentRun,
-        session_id,
-        now()?,
-        Some(AgentRunEvidence {
-            agent_id: agent_id.into(),
-            version,
-            session_id: session_id.into(),
-        }),
-        None,
-        None,
-    )
 }
 
 pub(crate) fn invalidate_verified_for_store(
@@ -521,8 +446,7 @@ async fn current_state(
             crate::dispatch::access_errors::map_store_error("setup", error, identity_required)
         })?;
     let principal = principal.id().to_owned();
-    let inspection_store = store.clone();
-    let (mut state, agent_evidence) = tokio::task::spawn_blocking(move || {
+    let state = tokio::task::spawn_blocking(move || {
         if defer_clients {
             let root = store.storage_dir();
             let _lock = journal_lock(&root, principal.as_str())?;
@@ -534,7 +458,6 @@ async fn current_state(
                     configuration_digest: String::new(),
                     resource_id: "no-external-clients-selected".into(),
                     deferred: true,
-                    agent_run: None,
                 },
             );
             let path = root
@@ -552,56 +475,10 @@ async fn current_state(
             Check::GatewayAuthenticated,
             "authenticated-request",
         )?;
-        let state = snapshot_at(&store.storage_dir(), principal.as_str(), now()?)?;
-        let agent_evidence = read(&store.storage_dir(), principal.as_str())?
-            .checks
-            .get(&Check::AgentRun)
-            .and_then(|evidence| evidence.agent_run.clone());
-        Ok::<_, ToolError>((state, agent_evidence))
+        snapshot_at(&store.storage_dir(), principal.as_str(), now()?)
     })
     .await
     .map_err(failure)??;
-    if let Some(check) = state
-        .checks
-        .iter_mut()
-        .find(|check| check.check == Check::AgentRun && check.status == CheckStatus::Verified)
-    {
-        let valid = if let Some(evidence) = agent_evidence {
-            let definition = inspection_store
-                .get_agent_definition(evidence.agent_id.clone())
-                .await
-                .map_err(|error| {
-                    crate::dispatch::access_errors::map_store_error(
-                        "setup",
-                        error,
-                        identity_required,
-                    )
-                })?;
-            let session = inspection_store
-                .get_agent_session_status(evidence.agent_id, evidence.session_id)
-                .await
-                .map_err(|error| {
-                    crate::dispatch::access_errors::map_store_error(
-                        "setup",
-                        error,
-                        identity_required,
-                    )
-                })?;
-            definition.is_some_and(|definition| {
-                definition.revision.version == evidence.version
-                    && definition.state == labby_primitives::agent::AgentState::Active
-            }) && session.as_deref() == Some("completed")
-        } else {
-            false
-        };
-        if !valid {
-            check.status = CheckStatus::NeedsRecheck;
-        }
-    }
-    state.ready = state
-        .checks
-        .iter()
-        .all(|check| matches!(check.status, CheckStatus::Verified | CheckStatus::Deferred));
     to_json(state)
 }
 
@@ -627,26 +504,15 @@ fn record_at(
     resource_id: &str,
     verified_at: u64,
 ) -> Result<(), ToolError> {
-    record_evidence_at(
-        root,
-        subject,
-        check,
-        resource_id,
-        verified_at,
-        None,
-        None,
-        None,
-    )
+    record_evidence_at(root, subject, check, resource_id, verified_at, None, None)
 }
 
-#[allow(clippy::too_many_arguments)] // Optional operation fencing accompanies legacy receipt writers.
 fn record_evidence_at(
     root: &Path,
     subject: &str,
     check: Check,
     resource_id: &str,
     verified_at: u64,
-    agent_run: Option<AgentRunEvidence>,
     expected_digest: Option<&str>,
     expected_attempt: Option<&str>,
 ) -> Result<(), ToolError> {
@@ -676,7 +542,6 @@ fn record_evidence_at(
             configuration_digest: expected_digest.unwrap_or(&current_digest).to_owned(),
             resource_id: resource_id.into(),
             deferred: false,
-            agent_run,
         },
     );
     let path = root
@@ -752,7 +617,6 @@ mod tests {
             expected.check,
             "real-result",
             at,
-            None,
             Some(&expected.digest),
             Some(&expected.attempt),
         )
@@ -761,18 +625,18 @@ mod tests {
     #[test]
     fn newer_failed_attempt_fences_older_success_and_survives_reload() {
         let root = tempfile::tempdir().unwrap();
-        let old = begin_verification_at(root.path(), "user", Check::AgentProvider).unwrap();
-        let latest = begin_verification_at(root.path(), "user", Check::AgentProvider).unwrap();
+        let old = begin_verification_at(root.path(), "user", Check::McpToolCall).unwrap();
+        let latest = begin_verification_at(root.path(), "user", Check::McpToolCall).unwrap();
         fail_verification_at(root.path(), "user", latest).unwrap();
         assert!(complete_attempt(root.path(), "user", old, 10).is_err());
         assert_eq!(
-            snapshot_at(root.path(), "user", 11).unwrap().checks[1].status,
+            snapshot_at(root.path(), "user", 11).unwrap().checks[3].status,
             CheckStatus::Pending
         );
-        let latest = begin_verification_at(root.path(), "user", Check::AgentProvider).unwrap();
+        let latest = begin_verification_at(root.path(), "user", Check::McpToolCall).unwrap();
         complete_attempt(root.path(), "user", latest, 12).unwrap();
         assert_eq!(
-            snapshot_at(root.path(), "user", 13).unwrap().checks[1].status,
+            snapshot_at(root.path(), "user", 13).unwrap().checks[3].status,
             CheckStatus::Verified
         );
     }
@@ -780,10 +644,11 @@ mod tests {
     #[test]
     fn invalidation_fences_inflight_and_attempts_are_principal_and_check_scoped() {
         let root = tempfile::tempdir().unwrap();
-        let doomed = begin_verification_at(root.path(), "user", Check::AgentRun).unwrap();
-        let unrelated = begin_verification_at(root.path(), "other", Check::AgentRun).unwrap();
-        let provider = begin_verification_at(root.path(), "user", Check::AgentProvider).unwrap();
-        invalidate_at(root.path(), "user", Check::AgentRun).unwrap();
+        let doomed = begin_verification_at(root.path(), "user", Check::SelectedClients).unwrap();
+        let unrelated =
+            begin_verification_at(root.path(), "other", Check::SelectedClients).unwrap();
+        let provider = begin_verification_at(root.path(), "user", Check::McpToolCall).unwrap();
+        invalidate_at(root.path(), "user", Check::SelectedClients).unwrap();
         assert!(complete_attempt(root.path(), "user", doomed, 10).is_err());
         complete_attempt(root.path(), "other", unrelated, 10).unwrap();
         complete_attempt(root.path(), "user", provider, 10).unwrap();
@@ -795,7 +660,7 @@ mod tests {
         let first = begin_verification_at(root.path(), "user", Check::CatalogSearch).unwrap();
         preserve_catalog_verification_at(root.path(), "user", first).unwrap();
         assert_eq!(
-            snapshot_at(root.path(), "user", 11).unwrap().checks[4].status,
+            snapshot_at(root.path(), "user", 11).unwrap().checks[2].status,
             CheckStatus::Pending
         );
         record_at(root.path(), "user", Check::CatalogSearch, "public", 10).unwrap();
@@ -804,19 +669,19 @@ mod tests {
         preserve_catalog_verification_at(root.path(), "user", latest).unwrap();
         assert!(preserve_catalog_verification_at(root.path(), "user", old).is_err());
         let state = snapshot_at(root.path(), "user", 11).unwrap();
-        assert_eq!(state.checks[4].status, CheckStatus::Verified);
-        assert_eq!(state.checks[4].verified_at, Some(10));
+        assert_eq!(state.checks[2].status, CheckStatus::Verified);
+        assert_eq!(state.checks[2].verified_at, Some(10));
         assert_eq!(
             snapshot_at(root.path(), "user", 11 + MAX_AGE_SECONDS)
                 .unwrap()
-                .checks[4]
+                .checks[2]
                 .status,
             CheckStatus::NeedsRecheck
         );
         let failure = begin_verification_at(root.path(), "user", Check::CatalogSearch).unwrap();
         fail_verification_at(root.path(), "user", failure).unwrap();
         assert_eq!(
-            snapshot_at(root.path(), "user", 11).unwrap().checks[4].status,
+            snapshot_at(root.path(), "user", 11).unwrap().checks[2].status,
             CheckStatus::Pending
         );
     }
@@ -829,7 +694,7 @@ mod tests {
         complete_attempt(root.path(), "user", latest, 10).unwrap();
         fail_verification_at(root.path(), "user", old).unwrap();
         assert_eq!(
-            snapshot_at(root.path(), "user", 11).unwrap().checks[4].status,
+            snapshot_at(root.path(), "user", 11).unwrap().checks[2].status,
             CheckStatus::Verified
         );
         let changed = begin_verification_at(root.path(), "user", Check::CatalogSearch).unwrap();
@@ -839,9 +704,34 @@ mod tests {
     }
 
     #[test]
+    fn journal_with_retired_agent_checks_still_opens() {
+        let root = tempfile::tempdir().unwrap();
+        record_at(root.path(), "user", Check::McpToolCall, "tool", 10).unwrap();
+        let mut value = serde_json::to_value(read(root.path(), "user").unwrap()).unwrap();
+        let mut evidence = value["checks"]["mcp_tool_call"].clone();
+        value["checks"]["mcp_tool_call"]["agent_run"] = Value::Null;
+        value["checks"]["agent_provider"] = evidence.clone();
+        evidence["agent_run"] =
+            serde_json::json!({"agent_id": "starter", "version": 1, "session_id": "session-1"});
+        value["checks"]["agent_run"] = evidence;
+        value["attempts"] = serde_json::json!({"agent_run": "attempt-1"});
+        let path = root
+            .path()
+            .join("first-use")
+            .join(format!("{}.json", subject_key("user").unwrap()));
+        super::super::secure_file::replace_journal(&path, &serde_json::to_vec(&value).unwrap())
+            .unwrap();
+        let state = snapshot_at(root.path(), "user", 11).unwrap();
+        assert_eq!(state.checks.len(), REQUIRED.len());
+        assert_eq!(state.checks[3].status, CheckStatus::Verified);
+        begin_verification_at(root.path(), "user", Check::SelectedClients).unwrap();
+        assert_eq!(read(root.path(), "user").unwrap().attempts.len(), 1);
+    }
+
+    #[test]
     fn legacy_journal_without_attempts_remains_readable() {
         let root = tempfile::tempdir().unwrap();
-        record_at(root.path(), "user", Check::AgentProvider, "model", 10).unwrap();
+        record_at(root.path(), "user", Check::McpToolCall, "model", 10).unwrap();
         let mut value = serde_json::to_value(read(root.path(), "user").unwrap()).unwrap();
         value.as_object_mut().unwrap().remove("attempts");
         let path = root
@@ -851,38 +741,35 @@ mod tests {
         super::super::secure_file::replace_journal(&path, &serde_json::to_vec(&value).unwrap())
             .unwrap();
         assert_eq!(
-            snapshot_at(root.path(), "user", 11).unwrap().checks[1].status,
+            snapshot_at(root.path(), "user", 11).unwrap().checks[3].status,
             CheckStatus::Verified
         );
-        let latest = begin_verification_at(root.path(), "user", Check::AgentProvider).unwrap();
+        let latest = begin_verification_at(root.path(), "user", Check::McpToolCall).unwrap();
         complete_attempt(root.path(), "user", latest, 12).unwrap();
         assert!(!read(root.path(), "user").unwrap().attempts.is_empty());
     }
 
     #[tokio::test]
     async fn authenticated_identity_owns_its_state_and_unknown_identity_is_denied() {
-        let (_root, store, identity) = crate::dispatch::agents::test_support::fixture().await;
+        let (_root, store, identity) = crate::access::test_support::fixture().await;
         let state = state_for_identity(store.clone(), identity).await.unwrap();
         assert_eq!(state["checks"][0]["status"], "verified");
         assert_eq!(state["checks"][1]["status"], "pending");
         assert_eq!(state["ready"], false);
-        let error = state_for_identity(
-            store,
-            crate::dispatch::agents::test_support::browser("unknown"),
-        )
-        .await
-        .unwrap_err();
+        let error = state_for_identity(store, crate::access::test_support::browser("unknown"))
+            .await
+            .unwrap_err();
         assert_eq!(error.kind(), "forbidden");
         assert!(state_action(&serde_json::json!({"principal_id":"bootstrap-owner"})).is_err());
     }
 
     #[tokio::test]
     async fn explicit_no_clients_choice_is_deferred_and_never_connection_proof() {
-        let (_root, store, identity) = crate::dispatch::agents::test_support::fixture().await;
+        let (_root, store, identity) = crate::access::test_support::fixture().await;
         let state = defer_clients_for_identity(store.clone(), identity.clone())
             .await
             .unwrap();
-        assert_eq!(state["checks"][3]["status"], "deferred");
+        assert_eq!(state["checks"][1]["status"], "deferred");
         assert_eq!(state["ready"], false);
         for check in REQUIRED
             .into_iter()
@@ -891,9 +778,8 @@ mod tests {
             record_verified_for_store(&store, "bootstrap-owner", check, "actual-result").unwrap();
         }
         let state = state_for_identity(store.clone(), identity).await.unwrap();
-        assert_eq!(state["ready"], false);
-        assert_eq!(state["checks"][2]["status"], "needs_recheck");
-        assert_eq!(state["checks"][3]["status"], "deferred");
+        assert_eq!(state["ready"], true);
+        assert_eq!(state["checks"][1]["status"], "deferred");
         invalidate_verified_for_store(&store, "bootstrap-owner", Check::SelectedClients).unwrap();
         assert!(
             !snapshot_at(&store.storage_dir(), "bootstrap-owner", now().unwrap())
@@ -902,63 +788,10 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn agent_completion_requires_current_revision_and_completed_durable_session() {
-        use crate::dispatch::agents::{self, test_support};
-        let (_root, store, identity) = test_support::fixture().await;
-        let context = test_support::agent_context(&store, &identity);
-        agents::dispatch(context.clone(), "agents.create", serde_json::json!({"agent_id":"starter", "owner_kind":"personal", "owner_id":"bootstrap-owner", "instructions":"test"})).await.unwrap();
-        let definition = store
-            .get_agent_definition("starter".into())
-            .await
-            .unwrap()
-            .unwrap();
-        store
-            .create_agent_session(
-                "session-1".into(),
-                definition,
-                "bootstrap-owner".into(),
-                "test-authority".into(),
-                999_999,
-                1,
-            )
-            .await
-            .unwrap();
-        record_agent_run_for_store(&store, "bootstrap-owner", "starter", 1, "session-1").unwrap();
-        let incomplete = state_for_identity(store.clone(), identity.clone())
-            .await
-            .unwrap();
-        assert_eq!(incomplete["checks"][2]["status"], "needs_recheck");
-        store
-            .set_agent_session_status(
-                "starter".into(),
-                "session-1".into(),
-                "admitted".into(),
-                "completed".into(),
-            )
-            .await
-            .unwrap();
-        let complete = state_for_identity(store.clone(), identity.clone())
-            .await
-            .unwrap();
-        assert_eq!(complete["checks"][2]["status"], "verified");
-        agents::dispatch(
-            context,
-            "agents.update",
-            serde_json::json!({"agent_id":"starter", "instructions":"changed"}),
-        )
-        .await
-        .unwrap();
-        // Simulate an old proof surviving a failed post-commit invalidation.
-        record_agent_run_for_store(&store, "bootstrap-owner", "starter", 1, "session-1").unwrap();
-        let changed = state_for_identity(store, identity).await.unwrap();
-        assert_eq!(changed["checks"][2]["status"], "needs_recheck");
-    }
-
     #[test]
-    fn unrelated_mcp_changes_preserve_provider_and_agent_proof() {
+    fn unrelated_upstream_changes_preserve_client_proof() {
         let root = tempfile::tempdir().unwrap();
-        record_at(root.path(), "user", Check::AgentRun, "session-1", 10).unwrap();
+        record_at(root.path(), "user", Check::SelectedClients, "session-1", 10).unwrap();
         std::fs::write(
             root.path().join("config.toml"),
             "[[upstream]]\nname='new-server'\nurl='https://server.example/mcp'\n",
@@ -966,16 +799,16 @@ mod tests {
         .unwrap();
         std::fs::write(root.path().join(".env"), "UPSTREAM_SECRET=changed\n").unwrap();
         assert_eq!(
-            snapshot_at(root.path(), "user", 11).unwrap().checks[2].status,
+            snapshot_at(root.path(), "user", 11).unwrap().checks[1].status,
             CheckStatus::Verified
         );
         std::fs::write(
             root.path().join(".env"),
-            "LABBY_PHOENIX_OPENAI_API_KEY=changed\n",
+            "LABBY_AUTH_SQLITE_PATH=/changed/auth.db\n",
         )
         .unwrap();
         assert_eq!(
-            snapshot_at(root.path(), "user", 11).unwrap().checks[2].status,
+            snapshot_at(root.path(), "user", 11).unwrap().checks[1].status,
             CheckStatus::NeedsRecheck
         );
     }
@@ -984,12 +817,12 @@ mod tests {
     fn required_checks_resume_and_are_isolated_between_principals() {
         let root = tempfile::tempdir().unwrap();
         assert!(!snapshot_at(root.path(), "user", 10).unwrap().ready);
-        record_at(root.path(), "user", Check::AgentRun, "session-1", 10).unwrap();
+        record_at(root.path(), "user", Check::SelectedClients, "session-1", 10).unwrap();
         let partial = snapshot_at(root.path(), "user", 11).unwrap();
         assert!(!partial.ready);
-        assert_eq!(partial.checks[2].status, CheckStatus::Verified);
+        assert_eq!(partial.checks[1].status, CheckStatus::Verified);
         assert_eq!(
-            snapshot_at(root.path(), "other", 11).unwrap().checks[2].status,
+            snapshot_at(root.path(), "other", 11).unwrap().checks[1].status,
             CheckStatus::Pending
         );
         for check in REQUIRED {
@@ -1001,25 +834,25 @@ mod tests {
     #[test]
     fn changed_configuration_expired_or_future_evidence_requires_recheck() {
         let root = tempfile::tempdir().unwrap();
-        record_at(root.path(), "user", Check::AgentRun, "session-1", 10).unwrap();
+        record_at(root.path(), "user", Check::SelectedClients, "session-1", 10).unwrap();
         assert_eq!(
-            snapshot_at(root.path(), "user", 9).unwrap().checks[2].status,
+            snapshot_at(root.path(), "user", 9).unwrap().checks[1].status,
             CheckStatus::NeedsRecheck
         );
         assert_eq!(
             snapshot_at(root.path(), "user", 11 + MAX_AGE_SECONDS)
                 .unwrap()
-                .checks[2]
+                .checks[1]
                 .status,
             CheckStatus::NeedsRecheck
         );
         std::fs::write(
             root.path().join(".env"),
-            "LABBY_PHOENIX_OPENAI_BASE_URL=https://provider.example/v1\n",
+            "LABBY_PUBLIC_URL=https://labby.example\n",
         )
         .unwrap();
         assert_eq!(
-            snapshot_at(root.path(), "user", 11).unwrap().checks[2].status,
+            snapshot_at(root.path(), "user", 11).unwrap().checks[1].status,
             CheckStatus::NeedsRecheck
         );
     }
@@ -1027,10 +860,10 @@ mod tests {
     #[test]
     fn failed_reverification_cannot_leave_previous_success_visible() {
         let root = tempfile::tempdir().unwrap();
-        record_at(root.path(), "user", Check::AgentRun, "session-1", 10).unwrap();
-        invalidate_at(root.path(), "user", Check::AgentRun).unwrap();
+        record_at(root.path(), "user", Check::SelectedClients, "session-1", 10).unwrap();
+        invalidate_at(root.path(), "user", Check::SelectedClients).unwrap();
         assert_eq!(
-            snapshot_at(root.path(), "user", 11).unwrap().checks[2].status,
+            snapshot_at(root.path(), "user", 11).unwrap().checks[1].status,
             CheckStatus::Pending
         );
     }
@@ -1038,8 +871,8 @@ mod tests {
     #[test]
     fn empty_result_and_blank_principal_cannot_create_evidence() {
         let root = tempfile::tempdir().unwrap();
-        assert!(record_at(root.path(), "user", Check::AgentRun, " ", 10).is_err());
-        assert!(record_at(root.path(), " ", Check::AgentRun, "session-1", 10).is_err());
+        assert!(record_at(root.path(), "user", Check::SelectedClients, " ", 10).is_err());
+        assert!(record_at(root.path(), " ", Check::SelectedClients, "session-1", 10).is_err());
         assert!(!root.path().join("first-use").exists());
     }
 
@@ -1048,7 +881,7 @@ mod tests {
     fn journals_are_private_and_symlinked_evidence_is_rejected() {
         use std::os::unix::fs::{PermissionsExt, symlink};
         let root = tempfile::tempdir().unwrap();
-        record_at(root.path(), "user", Check::AgentRun, "session-1", 10).unwrap();
+        record_at(root.path(), "user", Check::SelectedClients, "session-1", 10).unwrap();
         let directory = root.path().join("first-use");
         let path = directory.join(format!("{}.json", subject_key("user").unwrap()));
         assert_eq!(
@@ -1063,13 +896,20 @@ mod tests {
         std::fs::rename(&path, &target).unwrap();
         symlink(&target, &path).unwrap();
         assert!(snapshot_at(root.path(), "user", 11).is_err());
-        assert!(record_at(root.path(), "user", Check::AgentRun, "session-2", 11).is_err());
+        assert!(record_at(root.path(), "user", Check::SelectedClients, "session-2", 11).is_err());
     }
 
     #[test]
     fn corrupted_evidence_fails_closed_and_ids_cannot_escape_root() {
         let root = tempfile::tempdir().unwrap();
-        record_at(root.path(), "../../user", Check::AgentRun, "session-1", 10).unwrap();
+        record_at(
+            root.path(),
+            "../../user",
+            Check::SelectedClients,
+            "session-1",
+            10,
+        )
+        .unwrap();
         let path = root
             .path()
             .join("first-use")

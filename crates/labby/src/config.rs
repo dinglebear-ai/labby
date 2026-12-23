@@ -913,15 +913,13 @@ impl LabConfig {
     ///
     /// Two more inner deadlines ride on a single hosted request and are covered
     /// the same way: a Code Mode run (`code_mode.timeout_ms`, carried by the
-    /// `/mcp` request that started it) and a synchronous `agents.run`, which
-    /// holds its request for the fixed Agent runtime bound.
+    /// `/mcp` request that started it) and a Phoenix turn, which
+    /// holds its request for the fixed turn limit.
     pub fn http_request_timeout(&self) -> Duration {
         self.upstream_request_timeout()
             .max(self.upstream_relay_timeout())
             .max(Duration::from_millis(self.code_mode.timeout_ms))
-            .max(Duration::from_millis(
-                labby_runtime::agent_runtime::AGENT_MAX_RUNTIME_MILLIS,
-            ))
+            .max(crate::dispatch::phoenix::TURN_TIMEOUT)
             .saturating_add(HTTP_REQUEST_TIMEOUT_MARGIN)
     }
 
@@ -5710,19 +5708,19 @@ upstream_request_timeout_ms = 60000
         );
     }
 
-    /// A synchronous `agents.run` holds its HTTP request for the whole Agent
-    /// runtime bound, which is fixed product policy rather than configuration.
+    /// A Phoenix turn holds its HTTP request until it ends, up to a limit that
+    /// is fixed product policy rather than configuration.
     #[test]
-    fn http_request_timeout_covers_the_agent_runtime_bound() {
+    fn http_request_timeout_covers_a_phoenix_turn() {
         let cfg = toml::from_str::<LabConfig>(
             "upstream_request_timeout_ms = 60000\nupstream_relay_timeout_ms = 60000\n",
         )
         .expect("config parses");
         cfg.validate().expect("config validates");
-        let bound = Duration::from_millis(labby_runtime::agent_runtime::AGENT_MAX_RUNTIME_MILLIS);
+        let bound = crate::dispatch::phoenix::TURN_TIMEOUT;
         assert!(
             cfg.http_request_timeout() > bound,
-            "http timeout {:?} must exceed the Agent runtime bound {bound:?}",
+            "http timeout {:?} must exceed the Phoenix turn limit {bound:?}",
             cfg.http_request_timeout()
         );
     }

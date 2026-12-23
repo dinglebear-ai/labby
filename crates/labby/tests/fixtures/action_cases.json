@@ -6634,41 +6634,6 @@
   }
 },
 {
-    "service": "agents",
-    "action": "agents.models.list",
-    "canonical_action": null,
-    "applicable_surfaces": [
-        "mcp",
-        "api"
-    ],
-    "applicable_features": [
-        "all",
-        "api-docs",
-        "base",
-        "default",
-        "fs",
-        "gateway-host",
-        "lab-admin",
-        "no-default",
-        "skills"
-    ],
-    "scenario_kind": "live_invoke",
-    "scenario_id": "live_invoke::agents::agents_models_list",
-    "minimum_evidence": "live_error_path",
-    "setup_ref": "disposable-home",
-    "fixture_params": {
-        "fixture": "isolated_agents_readonly",
-        "parameters": {
-            "owner_kind": "$fixture.owner_kind",
-            "owner_id": "$fixture.owner_id"
-        }
-    },
-    "required": true,
-    "exclusion_reason": null,
-    "persistence_class": "none",
-    "scenario_owner": "surface_action_runner"
-},
-{
     "service": "setup",
     "action": "clients.session.revoke",
     "canonical_action": null,

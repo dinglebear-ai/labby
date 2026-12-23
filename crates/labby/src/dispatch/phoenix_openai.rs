@@ -7,26 +7,6 @@ use crate::dispatch::error::ToolError;
 
 pub(crate) const BASE_URL_ENV: &str = "LABBY_PHOENIX_OPENAI_BASE_URL";
 pub(crate) const API_KEY_ENV: &str = "LABBY_PHOENIX_OPENAI_API_KEY";
-pub(crate) const PROTOCOL_ENV: &str = "LABBY_AGENT_PROVIDER_PROTOCOL";
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum ProviderProtocol {
-    OpenAi,
-    Phoenix,
-}
-
-impl ProviderProtocol {
-    pub(crate) fn parse(value: Option<&str>) -> Result<Self, ToolError> {
-        match value {
-            None | Some("phoenix") => Ok(Self::Phoenix),
-            Some("openai") => Ok(Self::OpenAi),
-            _ => Err(ToolError::InvalidParam {
-                param: PROTOCOL_ENV.into(),
-                message: "Provider protocol must be openai or phoenix".into(),
-            }),
-        }
-    }
-}
 
 const REQUEST_TIMEOUT: Duration = Duration::from_mins(5);
 const SESSION_REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
@@ -38,19 +18,15 @@ const MAX_SUCCESS_BODY_BYTES: usize = 100 * 1024 * 1024;
 
 #[derive(Clone)]
 pub(crate) struct OpenAiBackend {
-    protocol: ProviderProtocol,
     http: Client,
     base_url: Url,
     api_key: Option<String>,
     session_api: bool,
 }
 
-/// One chat turn. Pinned Agent instructions travel as `System` and caller
-/// input as `User`, so the provider's role boundary keeps the caller from
-/// rewriting the revision inside a shared prompt.
+/// One chat turn.
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum ChatMessage<'a> {
-    System(&'a str),
     User(&'a str),
     Assistant(&'a str),
 }
@@ -58,52 +34,15 @@ pub(crate) enum ChatMessage<'a> {
 impl ChatMessage<'_> {
     fn to_value(self) -> Value {
         match self {
-            Self::System(content) => json!({"role": "system", "content": content}),
             Self::Assistant(content) => json!({"role": "assistant", "content": content}),
             Self::User(content) => json!({"role": "user", "content": content}),
         }
     }
 }
 
-/// Process-wide provider base URL for unit tests. The crate forbids unsafe
-/// code and `std::env::set_var` is unsafe in edition 2024, so tests that need
-/// a resolvable harness digest pin the URL here instead of mutating the
-/// environment. Nothing connects to it unless a test drives execution.
-#[cfg(test)]
-static TEST_BASE_URL: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-
-/// Pin the provider base URL for every later `from_env` in this process.
-/// Building the HTTP client needs a process-level TLS provider, which the
-/// test binary does not install on its own.
-#[cfg(test)]
-pub(crate) fn install_test_base_url(url: &str) {
-    drop(rustls::crypto::ring::default_provider().install_default());
-    drop(TEST_BASE_URL.set(url.to_owned()));
-}
-
 impl OpenAiBackend {
-    pub(crate) fn for_access_store(
-        store: &crate::access::AccessStore,
-    ) -> Result<Option<Self>, ToolError> {
-        #[cfg(test)]
-        if let Some(base_url) = TEST_BASE_URL.get() {
-            return Self::from_url(base_url, None).map(Some);
-        }
-        let (base_url, key, protocol) =
-            crate::dispatch::setup::agent_provider_configuration(store)?;
-        let protocol = ProviderProtocol::parse(protocol.as_deref())?;
-        base_url
-            .map(|url| Self::from_url_with_protocol(&url, key, protocol))
-            .transpose()
-    }
-
     pub(crate) fn from_env() -> Option<Self> {
-        #[cfg(test)]
-        if let Some(base_url) = TEST_BASE_URL.get() {
-            return Self::from_url(base_url, None).ok();
-        }
         let base_url = env::var(BASE_URL_ENV).ok()?;
-        // Persistent Assistant owns Phoenix sessions independently of Agent mode.
         match Self::from_url(&base_url, env::var(API_KEY_ENV).ok()) {
             Ok(backend) => Some(backend),
             Err(error) => {
@@ -118,14 +57,6 @@ impl OpenAiBackend {
     }
 
     pub(crate) fn from_url(base_url: &str, api_key: Option<String>) -> Result<Self, ToolError> {
-        Self::from_url_with_protocol(base_url, api_key, ProviderProtocol::Phoenix)
-    }
-
-    pub(crate) fn from_url_with_protocol(
-        base_url: &str,
-        api_key: Option<String>,
-        protocol: ProviderProtocol,
-    ) -> Result<Self, ToolError> {
         let mut base_url = Url::parse(base_url).map_err(|_| invalid_endpoint())?;
         if !matches!(base_url.scheme(), "http" | "https")
             || !base_url.has_host()
@@ -153,19 +84,14 @@ impl OpenAiBackend {
                 unavailable(format!("failed to build Phoenix HTTP client: {error}"))
             })?;
         Ok(Self {
-            protocol,
             http,
             base_url,
-            session_api: protocol == ProviderProtocol::Phoenix,
+            session_api: true,
             api_key: api_key.and_then(|value| {
                 let value = value.trim();
                 (!value.is_empty()).then(|| value.to_owned())
             }),
         })
-    }
-
-    pub(crate) fn protocol(&self) -> ProviderProtocol {
-        self.protocol
     }
 
     pub(crate) fn standard(base_url: &str, api_key: Option<String>) -> Result<Self, ToolError> {
@@ -467,10 +393,9 @@ mod tests {
         drop(rustls::crypto::ring::default_provider().install_default());
         let backend = OpenAiBackend::from_url("http://127.0.0.1:43871/v1", None).unwrap();
         assert_eq!(backend.base_url().as_str(), "http://127.0.0.1:43871/v1/");
-        assert_eq!(
-            backend.protocol(),
-            ProviderProtocol::Phoenix,
-            "legacy Assistant constructor retains session lifecycle"
+        assert!(
+            backend.uses_session_api(),
+            "the configured provider keeps its session lifecycle"
         );
         let normalized = OpenAiBackend::from_url("https://example.test/v1///", None).unwrap();
         assert_eq!(normalized.base_url().as_str(), "https://example.test/v1/");

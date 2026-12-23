@@ -581,22 +581,6 @@ fn build_registry(apply_runtime_conditions: bool) -> ToolRegistry {
     ));
 
     reg.register_caller_bound(RegisteredService::bootstrap_operator(
-        "agents",
-        "Create, manage, and run owner-scoped Agents",
-        "automation",
-        crate::dispatch::agents::ACTIONS,
-        dispatch_fn!(crate::dispatch::agents::dispatch_unbound),
-    ));
-
-    reg.register_caller_bound(RegisteredService::bootstrap_operator(
-        "tasks",
-        "Create and operate owner-scoped Agent Tasks",
-        "automation",
-        crate::dispatch::tasks::ACTIONS,
-        dispatch_fn!(crate::dispatch::tasks::dispatch_unbound),
-    ));
-
-    reg.register_caller_bound(RegisteredService::bootstrap_operator(
         "dev_containers",
         "Create and manage isolated development containers",
         "administration",
@@ -1089,7 +1073,7 @@ mod tests {
 
     #[test]
     fn retired_services_never_register() {
-        for retired in ["acp", "device", "deploy", "marketplace"] {
+        for retired in ["acp", "agents", "device", "deploy", "marketplace", "tasks"] {
             assert!(
                 !registry_has_service(retired),
                 "{retired} has been retired from the gateway host"
@@ -1111,7 +1095,7 @@ mod tests {
         let http_router_services: std::collections::HashSet<&'static str> = {
             let mut s = std::collections::HashSet::new();
             s.insert("access");
-            s.extend(["agents", "tasks", "dev_containers", "projects"]);
+            s.extend(["dev_containers", "projects"]);
             s.insert("browser");
             #[cfg(feature = "gateway")]
             s.insert("gateway");

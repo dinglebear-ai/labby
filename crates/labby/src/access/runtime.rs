@@ -539,18 +539,6 @@ impl AccessRuntime {
                 ),
             );
         }
-        let schedule_state = Arc::downgrade(&runtime.state);
-        crate::dispatch::tasks::schedules::start(move || {
-            let schedule_state = schedule_state.clone();
-            async move {
-                let state = schedule_state.upgrade()?;
-                let state = state.lock().await;
-                Some(match &*state {
-                    RuntimeState::Ready { store, .. } => Some(store.clone()),
-                    _ => None,
-                })
-            }
-        });
         runtime
     }
 

@@ -112,14 +112,14 @@ The current `access.db` contains these tables (source file in parentheses when n
 | Projects | `projects`, `project_memberships`, `project_membership_epochs`, `project_loadouts`, `project_policy_publications` |
 | Teams and platform | `groups` (Teams are `kind = 'team'`), `team_memberships`, `team_invitations`, `team_project_assignments`, `platform_administrators`, `gateway_team_credential_bindings` |
 | Authority projection | `authority_outbox_sequences`, `authority_projection_outbox` |
-| Agents and tasks | `agent_definitions`, `agent_definition_audit`, `agent_sessions`, `agent_tasks`, `agent_task_audit` |
+| Retired Agents and Tasks (kept for existing stores, no reader or writer) | `agent_definitions`, `agent_definition_audit`, `agent_sessions`, `agent_tasks`, `agent_task_audit` |
 | Bootstrap and product credentials (`credential_schema.rs`) | `access_installations`, `access_tombstones`, `bootstrap_proofs`, `project_credentials`, `credential_idempotency` |
 | Dev containers (`dev_container.rs`) | `dev_container_templates`, `dev_container_instances`, `dev_container_ledger`, `dev_container_owner_quotas` |
-| Recurring tasks | `agent_task_schedules`, `agent_task_schedule_occurrences`, `agent_task_schedule_attempts` |
+| Retired recurring tasks | `agent_task_schedules`, `agent_task_schedule_occurrences`, `agent_task_schedule_attempts` |
 | Container image state | `dev_container_template_drafts`, `dev_container_template_environment`, `dev_container_image_builds`, `dev_container_published_images`, `dev_container_launch_manifests` |
 | Artifact distribution (`artifact_distribution.rs`) | `artifact_authorities`, `artifact_publisher_policies`, `artifact_source_policies`, `artifact_assignment_distributions`, `artifact_mirrors`, `artifact_subscriptions` |
 | Audit | `access_audit` |
-| Task schedules (v8, `migrations.rs`) | `agent_task_schedules`, `agent_task_schedule_occurrences`, `agent_task_schedule_attempts` |
+| Retired Task schedules (v8, `migrations.rs`) | `agent_task_schedules`, `agent_task_schedule_occurrences`, `agent_task_schedule_attempts` |
 | Container images (v8, `migrations.rs`) | `dev_container_template_drafts`, `dev_container_template_environment`, `dev_container_image_builds`, `dev_container_published_images`, `dev_container_launch_manifests` |
 | Local Artifact distribution (v9, `artifact_distribution.rs`) | `artifact_authorities`, `artifact_publisher_policies`, `artifact_source_policies`, `artifact_assignment_distributions`, `artifact_mirrors`, `artifact_subscriptions` |
 

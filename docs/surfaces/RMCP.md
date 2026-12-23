@@ -146,14 +146,9 @@ network servers.
   stay within 15 seconds and one third of the request timeout. A server retry
   hint above that cap stops reconnection; Labby never reconnects earlier than
   a server hint or replays an uncertain POST.
-- Modern clients declaring the Tasks extension receive a standard MCP Task
-  from native `tasks.queue`. `tasks.create` and ordinary non-Tasks calls retain
-  their existing responses. Task get/cancel reuse the durable Agent Task runtime,
-  current route and owner checks, and creator-only result authorization. Handles
-  expire 24 hours after job creation and recommend polling no faster than once
-  per second. Native tasks have no interactive input requests, so update rejects.
-  Long `codemode` runs can also become process-scoped, non-durable
-  `labby:tooltask:` Tasks backed by rmcp's `TaskManager` (see Code Mode).
+- Long `codemode` runs can become process-scoped, non-durable `labby:tooltask:`
+  MCP Tasks for clients declaring the Tasks extension. They are backed by rmcp's
+  `TaskManager` (see Code Mode).
 - Immutable embedded contract resources carry a 60-second private cache lifetime.
   Dynamic catalogs, application resources, and authorization-dependent state keep
   their existing cache policy.
