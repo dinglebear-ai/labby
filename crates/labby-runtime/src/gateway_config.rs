@@ -932,7 +932,7 @@ pub struct UpstreamConfig {
 
 /// `address`, parsed, when it is the agent host of the Labby behind the
 /// HTTP(S) `url`: a WebSocket on the same origin whose path is
-/// `{prefix}/v1/agent-host`, for a prefix `url` is also under.
+/// `{prefix}/v1/agent-host`, for a prefix that `url` is or is under.
 fn agent_host_for(address: &str, url: &str) -> Option<url::Url> {
     let (address, url) = (url::Url::parse(address).ok()?, url::Url::parse(url).ok()?);
     let prefix = address.path().strip_suffix("/v1/agent-host")?;
@@ -944,7 +944,7 @@ fn agent_host_for(address: &str, url: &str) -> Option<url::Url> {
         && url
             .path()
             .strip_prefix(prefix)
-            .is_some_and(|rest| rest.starts_with('/'))
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
         && address.username().is_empty()
         && address.password().is_none()
         && address.query().is_none()
@@ -1497,7 +1497,7 @@ impl UpstreamConfig {
             .map(Some)
             .ok_or_else(|| ConfigError::InvalidTransport {
                 name: self.name.clone(),
-                reason: "agent_host_url must be the ws:// or wss:// address of the Labby this http(s) url reaches: the same host, port and security, and a path of PREFIX/v1/agent-host where url is under PREFIX/".to_string(),
+                reason: "agent_host_url must be the ws:// or wss:// address of the Labby this http(s) url reaches: the same host, port and security, and a path of PREFIX/v1/agent-host where url is PREFIX or under PREFIX/".to_string(),
             })
     }
 
@@ -3304,6 +3304,10 @@ CF-Access-Client-Secret="CF_CLIENT_SECRET"
         for (url, address) in [
             (mcp, "wss://proxy.example/labby-b/v1/agent-host"),
             (mcp, "wss://proxy.example:443/labby-b/v1/agent-host"),
+            (
+                "https://proxy.example/labby-b",
+                "wss://proxy.example/labby-b/v1/agent-host",
+            ),
             (
                 "http://10.0.0.5:8765/b/mcp/x",
                 "ws://10.0.0.5:8765/b/v1/agent-host",

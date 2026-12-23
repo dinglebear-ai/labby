@@ -118,7 +118,7 @@ agent_host_url = "wss://proxy/labby-b/v1/agent-host"
 
 It replaces the worked-out address. Because the relay sends the link token there, it must
 have the same host, port and security as `url`, and a path of `PREFIX/v1/agent-host` where
-`url` is under `PREFIX/`. Set it in `config.toml`, in `gateway.add`'s `spec`, or with
+`url` is `PREFIX` or under `PREFIX/`. Set it in `config.toml`, in `gateway.add`'s `spec`, or with
 `gateway.update`'s `patch.agent_host_url` (`null` removes it). When `gateway.update` moves
 `url`, the address stays only if the new `url` is `PREFIX/mcp` or under `PREFIX/mcp/`;
 otherwise it is removed, and you set it again.
