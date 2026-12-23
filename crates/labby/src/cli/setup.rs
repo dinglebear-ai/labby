@@ -203,8 +203,9 @@ pub enum SetupCommand {
 
 #[derive(Debug, Args)]
 pub struct IdentityMoveArgs {
-    /// Approve the moves and sign everyone out. Without it, only show who
-    /// would move.
+    /// Approve the moves. A change of login signs everyone out; a later
+    /// correction, only the people it affects. Without it, only show who would
+    /// move.
     #[arg(long)]
     pub confirm: bool,
     /// The address a person has at the new login, when it is unknown or
@@ -221,10 +222,7 @@ fn parse_person(value: &str) -> Result<(String, String), String> {
         .split_once('=')
         .map(|(principal, email)| (principal.trim(), email.trim()))
         .filter(|(principal, email)| {
-            !principal.is_empty()
-                && email
-                    .split_once('@')
-                    .is_some_and(|(name, domain)| !name.is_empty() && !domain.is_empty())
+            !principal.is_empty() && labby_auth::config::is_plausible_email(email)
         })
         .map(|(principal, email)| (principal.to_owned(), email.to_owned()))
         .ok_or_else(|| "expected PRINCIPAL=EMAIL".to_owned())
@@ -1528,7 +1526,14 @@ mod tests {
                 ..
             })
         ));
-        for person in ["ana@corp.example", "member-1=", "=a@b", "member-1=ana"] {
+        for person in [
+            "ana@corp.example",
+            "member-1=",
+            "=a@b",
+            "member-1=ana",
+            "member-1=ana@@corp.example",
+            "member-1=ana b@corp.example",
+        ] {
             assert!(parse(&["--person", person]).is_err(), "{person}");
         }
     }

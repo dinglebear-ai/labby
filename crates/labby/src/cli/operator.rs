@@ -59,8 +59,8 @@ pub enum IdentityCommand {
     ///
     /// Run it with the gateway stopped, after changing the login settings and
     /// before starting again. It shows who would move; --confirm approves it
-    /// and signs everyone out. Each person is then recognized once, by the
-    /// address the new login verified, within 30 days.
+    /// and, if the login changes, signs everyone out. Each person is then
+    /// recognized once, by the address the new login verified, within 30 days.
     Move(setup::IdentityMoveArgs),
 }
 

@@ -729,7 +729,10 @@ fn oauth_credentials_absent_with(config: &LabConfig, env: impl Fn(&str) -> Optio
     let auth = config.auth.as_ref();
     let provider =
         env("LABBY_AUTH_PROVIDER").or_else(|| auth.and_then(|auth| auth.provider.clone()));
-    if matches!(provider.as_deref(), Some("authelia" | "linear" | "oidc")) {
+    let selected = provider
+        .as_deref()
+        .and_then(labby_auth::config::InboundProviderKind::parse);
+    if selected.is_some_and(|kind| kind != labby_auth::config::InboundProviderKind::Google) {
         return false;
     }
     !configured(

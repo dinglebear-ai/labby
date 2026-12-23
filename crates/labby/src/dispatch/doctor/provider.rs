@@ -15,7 +15,15 @@ pub async fn live_probe(config: Option<&labby_auth::config::AuthConfig>) -> Find
     };
     let provider = match config.selected_inbound_provider() {
         Ok(provider @ (InboundProvider::Authelia(_) | InboundProvider::Oidc(_))) => provider,
-        _ => {
+        Err(error) => {
+            return Finding {
+                service: "auth".into(),
+                check: "auth:live-provider-probe".into(),
+                severity: Severity::Warn,
+                message: format!("kind=config_error; {error}"),
+            };
+        }
+        Ok(InboundProvider::Google(_) | InboundProvider::Linear(_)) => {
             return Finding {
                 service: "auth".into(),
                 check: "auth:live-provider-probe".into(),
@@ -52,7 +60,10 @@ pub async fn live_probe(config: Option<&labby_auth::config::AuthConfig>) -> Find
             InboundProvider::Oidc(login) => {
                 labby_auth::oidc_login::OidcProvider::live_probe(login, redirect).await
             }
-            InboundProvider::Google(_) | InboundProvider::Linear(_) => Ok(()),
+            other => Err(labby_auth::error::AuthError::Config(format!(
+                "there is no live probe for {}",
+                other.kind().as_str()
+            ))),
         }
     };
     match tokio::time::timeout(std::time::Duration::from_secs(35), probe).await
@@ -77,7 +88,7 @@ pub async fn live_probe(config: Option<&labby_auth::config::AuthConfig>) -> Find
                 check: "auth:live-provider-probe".into(),
                 severity: Severity::Fail,
                 message: format!(
-                    "kind={}; provider discovery/JWKS probe failed; verify issuer reachability and the configured trust policy",
+                    "kind={}; provider discovery/JWKS probe failed: {error}; verify issuer reachability and the configured trust policy",
                     error.kind()
                 ),
             }

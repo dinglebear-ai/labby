@@ -1408,11 +1408,7 @@ fn provider_finding(is_oauth: bool, setting: Option<&str>) -> Finding {
     const INVALID: &str =
         "LABBY_AUTH_PROVIDER is invalid; expected google, authelia, linear, or oidc";
     match setting {
-        Some(provider)
-            if labby_auth::config::InboundProviderKind::ALL
-                .iter()
-                .any(|kind| kind.as_str() == provider) =>
-        {
+        Some(provider) if labby_auth::config::InboundProviderKind::parse(provider).is_some() => {
             auth_finding(
                 "auth:provider",
                 Severity::Ok,

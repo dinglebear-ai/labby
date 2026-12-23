@@ -1955,12 +1955,9 @@ pub(crate) fn resolve_auth_with_env(
     // An explicit provider selection owns precedence across configuration
     // sources. Settings of the providers that are not selected must not make an
     // env override appear ambiguous.
-    let provider = merged
+    if let Some(selected) = merged
         .get("LABBY_AUTH_PROVIDER")
-        .map(|value| value.to_ascii_lowercase());
-    if let Some(selected) = labby_auth::config::InboundProviderKind::ALL
-        .into_iter()
-        .find(|kind| Some(kind.as_str()) == provider.as_deref())
+        .and_then(|value| labby_auth::config::InboundProviderKind::parse(value))
     {
         for other in labby_auth::config::InboundProviderKind::ALL {
             if other != selected {
