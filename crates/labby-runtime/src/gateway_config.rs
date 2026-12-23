@@ -1086,7 +1086,9 @@ fn looks_like_path_or_endpoint(normalized: &str, lower: &str) -> bool {
     })
 }
 
-fn is_http_token_byte(byte: u8) -> bool {
+/// RFC 9110 `tchar`: a byte allowed in an HTTP header name.
+#[must_use]
+pub fn is_http_token_byte(byte: u8) -> bool {
     byte.is_ascii_alphanumeric()
         || matches!(
             byte,

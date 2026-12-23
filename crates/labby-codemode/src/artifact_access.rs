@@ -33,7 +33,7 @@ struct Record {
     receipt: CodeModeArtifactReceipt,
 }
 
-fn unavailable() -> ToolError {
+pub(crate) fn unavailable() -> ToolError {
     ToolError::Sdk {
         sdk_kind: "not_found".into(),
         message: "artifact is unavailable or not owned by this caller".into(),

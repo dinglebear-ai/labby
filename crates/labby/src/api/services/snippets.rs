@@ -10,9 +10,10 @@ use serde_json::Value;
 
 use crate::api::error::ApiError;
 use crate::api::oauth::AuthContext;
-use crate::api::services::helpers::{dispatch_meta_from_headers, handle_action_with_meta};
+use crate::api::services::helpers::{
+    dispatch_meta_from_headers, handle_action_with_meta, has_admin_scope, require_action_admin,
+};
 use crate::api::{ActionRequest, state::AppState};
-use crate::dispatch::error::ToolError;
 
 pub fn routes(_state: AppState) -> crate::api::route_registry::RouteGroup {
     use crate::api::route_registry::RouteGroup;
@@ -28,45 +29,6 @@ pub(crate) fn descriptors() -> Vec<crate::api::route_registry::RouteDescriptor> 
     ]
 }
 
-fn snippets_action_requires_admin(action: &str) -> bool {
-    let bare = action.strip_prefix("snippets.").unwrap_or(action);
-    if bare == "help" || bare == "schema" {
-        return false;
-    }
-    crate::dispatch::snippets::ACTIONS
-        .iter()
-        .find(|spec| spec.name == action)
-        .map(|spec| spec.requires_admin)
-        .unwrap_or(true)
-}
-
-fn has_admin_scope(auth: Option<&Extension<AuthContext>>) -> bool {
-    auth.is_some_and(|ctx| ctx.0.scopes.iter().any(|scope| scope == "lab:admin"))
-}
-
-fn require_snippets_admin(
-    action: &str,
-    request_id: Option<&str>,
-    auth: Option<&Extension<AuthContext>>,
-) -> Result<(), ToolError> {
-    if !snippets_action_requires_admin(action) || has_admin_scope(auth) {
-        return Ok(());
-    }
-
-    tracing::warn!(
-        surface = "api",
-        service = "snippets",
-        action,
-        request_id,
-        kind = "forbidden",
-        "snippets action rejected: lab:admin scope required"
-    );
-    Err(ToolError::Sdk {
-        sdk_kind: "forbidden".to_string(),
-        message: format!("action `{action}` requires `lab:admin` scope"),
-    })
-}
-
 async fn handle(
     State(state): State<AppState>,
     peer: Option<Extension<ConnectInfo<SocketAddr>>>,
@@ -75,7 +37,13 @@ async fn handle(
     Json(req): Json<ActionRequest>,
 ) -> Result<Json<Value>, ApiError> {
     let request_id = headers.get("x-request-id").and_then(|v| v.to_str().ok());
-    require_snippets_admin(&req.action, request_id, auth.as_ref())?;
+    require_action_admin(
+        "snippets",
+        crate::dispatch::snippets::ACTIONS,
+        &req.action,
+        request_id,
+        auth.as_ref(),
+    )?;
     let manager = state.gateway_manager.clone();
     let execution_caller = auth.as_ref().map_or(
         crate::dispatch::gateway::code_mode::CodeModeCaller::TrustedLocal,

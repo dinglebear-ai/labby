@@ -13,6 +13,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
+use crate::skills::{SKILL_MD_FILE, first_party_skill_uri};
+
 use super::canonical_json;
 use super::local_io::{
     SnapshotFile, read_json, sync_directory, write_bytes_atomic_with_faults,
@@ -2082,7 +2084,7 @@ fn receipt_facts(state: &LibrarySnapshot, receipt: &LibraryReceipt) -> LibraryMu
     let active_revision_id = record.and_then(|record| record.active_revision_id.clone());
     let canonical_uri = record
         .filter(|record| record.active_revision_id.is_some())
-        .map(|record| format!("skill://labby/{}/SKILL.md", record.name));
+        .map(|record| first_party_skill_uri(&record.name, SKILL_MD_FILE));
     LibraryMutationReceiptFacts {
         active_revision_id,
         canonical_uri,

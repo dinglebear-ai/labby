@@ -38,6 +38,10 @@ use std::time::Duration;
 use chacha20poly1305::aead::{Aead, KeyInit};
 use chacha20poly1305::{ChaCha20Poly1305, Nonce};
 
+use labby_gateway::files_transfer::{
+    FORM_FORBIDDEN_HEADERS, is_valid_form_name, is_valid_target_path,
+};
+use labby_runtime::gateway_config::is_http_token_byte;
 use rmcp::model::{
     CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, ErrorData, MetaObject,
     RequestMetaObject, RequestStateCodec, SealOptions,
@@ -773,10 +777,7 @@ fn validate_target(
             return Err("a target must give exactly one of url and path");
         }
         (None, Some(path)) if relayed => {
-            if !path
-                .as_str()
-                .is_some_and(labby_gateway::files_transfer::is_valid_target_path)
-            {
+            if !path.as_str().is_some_and(is_valid_target_path) {
                 return Err("a target's path is not valid");
             }
         }
@@ -786,10 +787,12 @@ fn validate_target(
                  gateway that carries the bytes itself",
             );
         }
-        // Labby sends a relayed url itself and checks its scheme and address
-        // then, under the operator's target policy.
-        (Some(url), None) if relayed => validate_relayed_url(url)?,
-        (Some(url), None) => validate_url(url)?,
+        // Labby sends a relayed url itself, so the operator's target policy may
+        // allow http; the transfer checks its scheme and address again then.
+        (Some(url), None) => validate_url(
+            url,
+            relayed && settings().target_policy.allow_private_url_targets,
+        )?,
     }
 
     match present(target, "credentials").and_then(Value::as_str) {
@@ -825,31 +828,12 @@ fn validate_target(
     }
 }
 
-fn validate_url(url: &Value) -> Result<(), &'static str> {
+fn validate_url(url: &Value, allow_http: bool) -> Result<(), &'static str> {
     let url = url.as_str().ok_or("a target's url is not a string")?;
     if url.len() > 8192 {
         return Err("a target's url is too long");
     }
     let parsed = url::Url::parse(url).map_err(|_| "a target's url is not an absolute URL")?;
-    if parsed.scheme() != "https" {
-        return Err("a target's url is not https");
-    }
-    if !parsed.username().is_empty() || parsed.password().is_some() {
-        return Err("a target's url carries a user name or password");
-    }
-    if parsed.host_str().is_none_or(str::is_empty) {
-        return Err("a target's url has no host");
-    }
-    Ok(())
-}
-
-fn validate_relayed_url(url: &Value) -> Result<(), &'static str> {
-    let url = url.as_str().ok_or("a target's url is not a string")?;
-    if url.len() > 8192 {
-        return Err("a target's url is too long");
-    }
-    let parsed = url::Url::parse(url).map_err(|_| "a target's url is not an absolute URL")?;
-    let allow_http = settings().target_policy.allow_private_url_targets;
     if !(parsed.scheme() == "https" || (allow_http && parsed.scheme() == "http")) {
         return Err("a target's url is not https");
     }
@@ -889,16 +873,6 @@ const FORBIDDEN_HEADERS: &[&str] = &[
     "via",
 ];
 
-/// Headers that must not appear beside a multipart `form`, because the client
-/// builds the body and its framing.
-const FORM_FORBIDDEN_HEADERS: &[&str] = &[
-    "content-type",
-    "content-encoding",
-    "content-range",
-    "content-digest",
-    "repr-digest",
-];
-
 const MAX_HEADERS: usize = 16;
 
 fn validate_headers(headers: &Value, has_form: bool) -> Result<(), &'static str> {
@@ -912,7 +886,7 @@ fn validate_headers(headers: &Value, has_form: bool) -> Result<(), &'static str>
         let value = value
             .as_str()
             .ok_or("a target header value is not a string")?;
-        if name.is_empty() || name.len() > 128 || !name.bytes().all(is_header_token_byte) {
+        if name.is_empty() || name.len() > 128 || !name.bytes().all(is_http_token_byte) {
             return Err("a target header name is not valid");
         }
         if value.len() > 4096
@@ -934,28 +908,6 @@ fn validate_headers(headers: &Value, has_form: bool) -> Result<(), &'static str>
         }
     }
     Ok(())
-}
-
-/// RFC 9110 `tchar`.
-fn is_header_token_byte(byte: u8) -> bool {
-    byte.is_ascii_alphanumeric()
-        || matches!(
-            byte,
-            b'!' | b'#'
-                | b'$'
-                | b'%'
-                | b'&'
-                | b'\''
-                | b'*'
-                | b'+'
-                | b'-'
-                | b'.'
-                | b'^'
-                | b'_'
-                | b'`'
-                | b'|'
-                | b'~'
-        )
 }
 
 fn validate_upload_members(target: &Map<String, Value>) -> Result<(), &'static str> {
@@ -996,7 +948,7 @@ fn validate_form(form: &Value) -> Result<(), &'static str> {
     let file_field = present(form, "fileField")
         .and_then(Value::as_str)
         .ok_or("an upload form has no fileField")?;
-    if !is_form_name(file_field) {
+    if !is_valid_form_name(file_field) {
         return Err("an upload form's fileField is not valid");
     }
     let fields = present(form, "fields")
@@ -1022,7 +974,7 @@ fn validate_form(form: &Value) -> Result<(), &'static str> {
         let value = present(field, "value")
             .and_then(Value::as_str)
             .ok_or("an upload form field has no value")?;
-        if !is_form_name(name) || name.len() > 128 || name == file_field {
+        if !is_valid_form_name(name) || name.len() > 128 || name == file_field {
             return Err("an upload form field name is not valid");
         }
         if value.len() > 8192 || value.bytes().any(|byte| matches!(byte, b'\r' | b'\n' | 0)) {
@@ -1034,13 +986,6 @@ fn validate_form(form: &Value) -> Result<(), &'static str> {
         return Err("an upload form is too large");
     }
     Ok(())
-}
-
-fn is_form_name(name: &str) -> bool {
-    !name.is_empty()
-        && !name
-            .chars()
-            .any(|ch| ch.is_control() || matches!(ch, '"' | '\\'))
 }
 
 fn validate_download_members(target: &Map<String, Value>) -> Result<(), &'static str> {

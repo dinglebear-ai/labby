@@ -581,11 +581,11 @@ mod origin_meta_tests {
     fn first_party_entries_carry_no_origin_meta() {
         // Labby's own skills need no cross-origin scoping hint, and an absent
         // `_meta` must serialize away entirely rather than as an empty object.
-        let listing = crate::skills::list_first_party_skills();
-        for entry in &listing.skills {
-            assert!(entry.meta.is_none());
+        let bundled = crate::skills::bundled_skills();
+        for skill in &bundled {
+            assert!(skill.entry.meta.is_none());
         }
-        let encoded = serde_json::to_value(&listing.skills[0]).expect("serializes");
+        let encoded = serde_json::to_value(&bundled[0].entry).expect("serializes");
         assert!(encoded.get("_meta").is_none());
     }
 }

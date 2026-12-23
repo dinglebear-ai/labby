@@ -32,6 +32,7 @@ use std::process::Stdio;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
+use labby_runtime::skills::{SKILL_MD_FILE, first_party_skill_uri};
 use serde::Serialize;
 
 use crate::config::skill_sources::{GitSkillSourceConfig, SkillsPreferences};
@@ -619,10 +620,7 @@ fn source_skills(
             };
             SourceSkill {
                 description: skill_description(&dir),
-                uri: format!(
-                    "skill://{}/{name}/SKILL.md",
-                    labby_runtime::skills::FIRST_PARTY_ORIGIN
-                ),
+                uri: first_party_skill_uri(&name, SKILL_MD_FILE),
                 name,
                 status,
                 reason,
@@ -977,11 +975,10 @@ fn skill_dirs(root: &Path) -> Vec<String> {
         // The folder itself must be a real directory: a symlinked folder could
         // point outside the checkout, and `join` would follow it.
         .filter(|entry| real_dir(&entry.path()))
-        .filter(|entry| {
-            std::fs::symlink_metadata(entry.path().join("SKILL.md")).is_ok_and(|m| m.is_file())
+        .filter_map(|entry| {
+            let name = entry.file_name().to_str()?.to_string();
+            super::local::is_checkout_skill(&name, &entry.path()).then_some(name)
         })
-        .filter_map(|entry| entry.file_name().to_str().map(str::to_string))
-        .filter(|name| !name.starts_with('.'))
         .collect::<Vec<_>>();
     names.sort();
     names
