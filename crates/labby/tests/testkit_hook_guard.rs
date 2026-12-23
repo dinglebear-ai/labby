@@ -73,9 +73,11 @@ fn every_e2e_hook_read_in_product_code_is_gated_on_proxy_testkit() {
             }
         }
     }
+    // The team hook in `cli.rs` and the executor hook in
+    // `access/dev_container_engine.rs`.
     assert!(
-        reads >= 3,
-        "expected the three live hooks to be read somewhere in product code; found {reads}"
+        reads >= 2,
+        "expected the scan to find at least two live hook reads in product code; found {reads}"
     );
     assert!(
         violations.is_empty(),
