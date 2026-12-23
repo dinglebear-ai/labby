@@ -30,6 +30,11 @@ front of that listener and configure public MCP routes in Labby.
 - Forward `/.well-known/oauth-protected-resource/<route>` to Labby.
 - Forward `/.well-known/ai-catalog.json` and `<route>/server-card` to Labby
   without authentication (SEP-2127 Server Cards; see `docs/surfaces/MCP.md`).
+- Forward `<route>/labby-files/*` (the files relay; see `docs/surfaces/MCP.md`)
+  with `GET`, `PUT` and `POST`, keep `Authorization`, `Content-Length` and
+  `Range`, and allow request bodies up to `[mcp.files].max_file_bytes` (256 MiB
+  by default). The last path segment is a secret ticket: leave this path out of
+  proxy access logs.
 - Forward `/auth/oidc/callback` unchanged when Authelia is selected. Disable
   request-target/query logging on OAuth callbacks: authorization `code`,
   `state`, and provider error parameters must not enter proxy access logs,
@@ -76,6 +81,24 @@ server {
         proxy_pass http://labby:8765;
         proxy_set_header Host $host;
         proxy_set_header X-Forwarded-Proto $scheme;
+    }
+
+    # Files relay uploads need more than nginx's 1 MiB default. Match
+    # [mcp.files].max_file_bytes.
+    client_max_body_size 256m;
+
+    # The last path segment of a files relay request is a secret ticket.
+    location ~ /labby-files/ {
+        access_log off;
+        proxy_pass http://labby:8765;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_buffering off;
+        proxy_request_buffering off;
+        gzip off;
+        proxy_read_timeout 1h;
+        proxy_send_timeout 1h;
     }
 
     location / {

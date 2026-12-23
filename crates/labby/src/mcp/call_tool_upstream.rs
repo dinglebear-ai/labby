@@ -480,6 +480,7 @@ impl LabMcpServer {
                     upstream,
                     oauth_subject: files_trace.oauth_subject.as_deref(),
                     caller: crate::mcp::files_relay::RelayCaller::from_auth(
+                        &self.route_scope,
                         auth_context_from_extensions(&context.extensions),
                     ),
                     arguments: arguments.as_ref(),

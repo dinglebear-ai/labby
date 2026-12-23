@@ -4,10 +4,11 @@
 //! host sends the artifacts to an upstream's upload targets, and fetches the
 //! files a tool returns and saves them as artifacts. Every client rule of
 //! SEP-3635 applies (see `crate::files_transfer`): one upload round per call,
-//! a failed transfer means the tool did not run, and no target, header or
+//! a failed upload means the tool did not run, and no target, header or
 //! byte reaches the run, its trace or a log.
 
 use std::collections::HashSet;
+use std::time::Duration;
 
 use labby_auth::upstream::cache::OauthClientCache;
 use labby_runtime::gateway_config::UpstreamConfig;
@@ -36,7 +37,7 @@ impl FilesCall<'_> {
     async fn credential_for(
         &self,
         targets: &[&serde_json::Map<String, Value>],
-    ) -> UpstreamCredential {
+    ) -> Result<UpstreamCredential, TransferError> {
         let includes = targets
             .iter()
             .any(|target| target.get("credentials").and_then(Value::as_str) == Some("include"));
@@ -44,7 +45,7 @@ impl FilesCall<'_> {
             files_transfer::upstream_credential(self.config, self.oauth_subject, self.oauth_cache)
                 .await
         } else {
-            UpstreamCredential::default()
+            Ok(UpstreamCredential::default())
         }
     }
 
@@ -92,7 +93,7 @@ impl FilesCall<'_> {
             return Err("the upload request leaves out a file this call sends");
         }
         let (mcp_url, has_address) = self.mcp_url();
-        let credential = self.credential_for(&targets).await;
+        let credential = self.credential_for(&targets).await.map_err(describe)?;
         for target in targets {
             if !has_address
                 && (target.get("path").is_some_and(|path| !path.is_null())
@@ -135,8 +136,10 @@ impl FilesCall<'_> {
     }
 
     /// Fetch the files a result offers, save each as an artifact, and put
-    /// their handles in place of the targets: `_meta[files].saved`.
-    pub(crate) async fn save_downloads(&self, result: &mut CallToolResult) {
+    /// their handles in place of the targets: `_meta[files].saved`. The tool
+    /// has already run, so fetching them all may delay its result by `limit`
+    /// at most; files not fetched by then are reported as not saved.
+    pub(crate) async fn save_downloads(&self, result: &mut CallToolResult, limit: Duration) {
         let Some(downloads) = take_downloads(result) else {
             return;
         };
@@ -165,13 +168,12 @@ impl FilesCall<'_> {
         // dropped silently.
         let omitted = targets.split_off(targets.len().min(MAX_DOWNLOADS));
         let (mcp_url, has_address) = self.mcp_url();
-        let target_refs: Vec<&serde_json::Map<String, Value>> = targets.iter().collect();
-        let credential = self.credential_for(&target_refs).await;
+        let deadline = tokio::time::Instant::now() + limit;
         let mut saved = Vec::new();
         let mut failed = Vec::new();
         for target in &targets {
             match self
-                .save_one(target, artifacts, &mcp_url, has_address, &credential)
+                .save_one(target, artifacts, &mcp_url, has_address, deadline)
                 .await
             {
                 Ok(file) => saved.push(file),
@@ -209,7 +211,7 @@ impl FilesCall<'_> {
         artifacts: &labby_codemode::file_handles::RunArtifacts,
         mcp_url: &url::Url,
         has_address: bool,
-        credential: &UpstreamCredential,
+        deadline: tokio::time::Instant,
     ) -> Result<labby_codemode::file_handles::SavedFile, &'static str> {
         if !has_address
             && (target.get("path").is_some_and(|path| !path.is_null())
@@ -235,31 +237,38 @@ impl FilesCall<'_> {
             .and_then(|digest| digest.get("value"))
             .and_then(Value::as_str)
             .map(str::to_owned);
-        let resolved = files_transfer::resolve_target(
-            &Value::Object(target.clone()),
-            Direction::Download,
-            mcp_url,
-            credential,
-            TargetPolicy::default(),
-        )
-        .map_err(describe)?;
-        let open = files_transfer::open_download(&resolved, None, TargetPolicy::default())
-            .await
+        let fetch = async {
+            let credential = self.credential_for(&[target]).await.map_err(describe)?;
+            let resolved = files_transfer::resolve_target(
+                &Value::Object(target.clone()),
+                Direction::Download,
+                mcp_url,
+                &credential,
+                TargetPolicy::default(),
+            )
             .map_err(describe)?;
-        // A saved artifact is the whole file: a target that answers with a
-        // range (say, one that sets its own `Range` header) is not saved,
-        // because its bytes cannot be checked against `size` and `digest`.
-        if open.status != reqwest::StatusCode::OK {
-            return Err("the target returned only part of the file");
-        }
-        let mut stream = open.into_checked_stream(size, digest, artifacts.max_bytes());
-        let mut bytes = Vec::with_capacity(usize::try_from(size).unwrap_or(0).min(1 << 20));
-        use futures::StreamExt as _;
-        while let Some(chunk) = stream.next().await {
-            bytes.extend_from_slice(
-                &chunk.map_err(|_| "its bytes failed the size or digest check")?,
-            );
-        }
+            let open = files_transfer::open_download(&resolved, None, TargetPolicy::default())
+                .await
+                .map_err(describe)?;
+            // A saved artifact is the whole file: a target that answers with a
+            // range (say, one that sets its own `Range` header) is not saved,
+            // because its bytes cannot be checked against `size` and `digest`.
+            if open.status != reqwest::StatusCode::OK {
+                return Err("the target returned only part of the file");
+            }
+            let mut stream = open.into_checked_stream(size, digest, artifacts.max_bytes());
+            let mut bytes = Vec::with_capacity(usize::try_from(size).unwrap_or(0).min(1 << 20));
+            use futures::StreamExt as _;
+            while let Some(chunk) = stream.next().await {
+                bytes.extend_from_slice(
+                    &chunk.map_err(|_| "its bytes failed the size or digest check")?,
+                );
+            }
+            Ok(bytes)
+        };
+        let bytes = tokio::time::timeout_at(deadline, fetch)
+            .await
+            .map_err(|_| "it was not fetched in time")??;
         artifacts
             .save(name, mime_type, &bytes)
             .await
@@ -270,9 +279,8 @@ impl FilesCall<'_> {
 fn describe(error: TransferError) -> &'static str {
     match error {
         TransferError::Refused(reason) | TransferError::Mismatch(reason) => reason,
-        TransferError::Unreachable => "the target could not be reached",
+        TransferError::Unreachable => "the transfer broke off before the target answered",
         TransferError::Status(_) => "the target did not accept the transfer",
-        TransferError::TooLarge => "the file is larger than allowed",
     }
 }
 

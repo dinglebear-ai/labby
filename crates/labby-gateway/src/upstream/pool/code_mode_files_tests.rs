@@ -4,6 +4,9 @@ use labby_codemode::{CodeModeCaller, ToolScope};
 use wiremock::matchers::{body_bytes, header, method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
+/// Long enough that no test below runs into it by accident.
+const LIMIT: Duration = Duration::from_secs(60);
+
 fn config(server: &MockServer) -> UpstreamConfig {
     UpstreamConfig {
         url: Some(format!("{}/mcp", server.uri())),
@@ -140,7 +143,7 @@ async fn a_partial_download_is_not_saved() {
         json!({"downloads": [{"path": "/out/1", "credentials": "omit",
             "headers": {"Range": "bytes=0-1"}, "mimeType": "text/plain", "size": 3}]}),
     )])));
-    call.save_downloads(&mut result).await;
+    call.save_downloads(&mut result, LIMIT).await;
     let meta = serde_json::to_value(result.meta.as_ref().unwrap()).unwrap();
     assert_eq!(meta[FILES]["saved"], json!([]));
     assert_eq!(meta[FILES]["failed"].as_array().unwrap().len(), 1);
@@ -177,7 +180,7 @@ async fn files_past_the_per_result_cap_are_reported_not_dropped() {
         FILES.to_owned(),
         json!({ "downloads": downloads }),
     )])));
-    call.save_downloads(&mut result).await;
+    call.save_downloads(&mut result, LIMIT).await;
     let meta = serde_json::to_value(result.meta.as_ref().unwrap()).unwrap();
     assert_eq!(
         meta[FILES]["saved"].as_array().unwrap().len(),
@@ -229,7 +232,7 @@ async fn a_returned_file_is_saved_as_an_artifact_and_its_target_removed() {
             "size": 3,
         }]}),
     )])));
-    call.save_downloads(&mut result).await;
+    call.save_downloads(&mut result, LIMIT).await;
     let meta = serde_json::to_value(result.meta.as_ref().unwrap()).unwrap();
     let saved = &meta[FILES]["saved"];
     assert!(
@@ -246,4 +249,75 @@ async fn a_returned_file_is_saved_as_an_artifact_and_its_target_removed() {
         meta[FILES]["failed"][0]["reason"],
         "the target did not accept the transfer"
     );
+}
+
+#[tokio::test]
+async fn an_include_target_without_its_configured_credential_sends_nothing() {
+    let server = MockServer::start().await;
+    let store = tempfile::tempdir().unwrap();
+    let artifacts = artifacts(&store);
+    let files = one_upload(&artifacts, b"hello").await;
+    let config = UpstreamConfig {
+        bearer_token_env: Some("LABBY_TEST_FILES_TOKEN_NEVER_SET".into()),
+        ..config(&server)
+    };
+    let call = FilesCall {
+        files: &files,
+        config: &config,
+        oauth_subject: None,
+        oauth_cache: None,
+    };
+    let error = call
+        .send(&json!([{"fileId": "f1", "path": "/storage/k1", "credentials": "include"}]))
+        .await
+        .unwrap_err();
+    assert!(server.received_requests().await.unwrap().is_empty());
+    assert_eq!(
+        error,
+        "Labby's credential for the upstream is not available"
+    );
+}
+
+#[tokio::test]
+async fn stalled_downloads_do_not_hold_back_a_finished_result() {
+    // Accepts connections (through the backlog) and never answers.
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let store = tempfile::tempdir().unwrap();
+    let artifacts = artifacts(&store);
+    let files = CodeModeFiles {
+        uploads: Vec::new(),
+        artifacts: Some(artifacts.clone()),
+    };
+    let config = UpstreamConfig {
+        url: Some(format!("http://{}/mcp", listener.local_addr().unwrap())),
+        ..super::super::testsupport::named_test_upstream_config("files-upstream")
+    };
+    let call = FilesCall {
+        files: &files,
+        config: &config,
+        oauth_subject: None,
+        oauth_cache: None,
+    };
+    let downloads: Vec<Value> = (0..2)
+        .map(|i| {
+            json!({"path": format!("/out/{i}"), "credentials": "omit",
+                "name": format!("f{i}.txt"), "mimeType": "text/plain", "size": 1})
+        })
+        .collect();
+    let mut result = CallToolResult::success(vec![ContentBlock::text("done")]);
+    result.meta = Some(rmcp::model::MetaObject(serde_json::Map::from_iter([(
+        FILES.to_owned(),
+        json!({ "downloads": downloads }),
+    )])));
+    tokio::time::timeout(
+        Duration::from_secs(10),
+        call.save_downloads(&mut result, Duration::from_millis(200)),
+    )
+    .await
+    .expect("the downloads stop at their limit");
+    let meta = serde_json::to_value(result.meta.as_ref().unwrap()).unwrap();
+    assert_eq!(meta[FILES]["saved"], json!([]));
+    let failed = meta[FILES]["failed"].as_array().unwrap();
+    assert_eq!(failed.len(), 2, "{failed:?}");
+    assert_eq!(result.content[0], ContentBlock::text("done"));
 }

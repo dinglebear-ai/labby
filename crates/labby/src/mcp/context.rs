@@ -288,41 +288,7 @@ impl LabMcpServer {
 
     #[cfg(feature = "gateway")]
     pub(crate) async fn route_team_credential_valid(&self, upstream: &str) -> bool {
-        let Some((team_id, binding_id, generation)) =
-            self.route_scope.team_credential_binding(upstream)
-        else {
-            return self.route_scope.team_credential_subject().is_none();
-        };
-        let store = match self.access_runtime.store().await {
-            Ok(store) => store,
-            Err(error) => {
-                tracing::warn!(
-                    surface = "mcp",
-                    service = "gateway",
-                    cause = %error,
-                    kind = "service_unavailable",
-                    "team credential store unavailable; route credential treated as invalid"
-                );
-                return false;
-            }
-        };
-        let binding = match store
-            .get_team_gateway_credential_binding(team_id.to_owned(), upstream.to_owned())
-            .await
-        {
-            Ok(binding) => binding,
-            Err(error) => {
-                tracing::warn!(
-                    surface = "mcp",
-                    service = "gateway",
-                    cause = %error,
-                    kind = "service_unavailable",
-                    "team credential binding lookup failed; route credential treated as invalid"
-                );
-                return false;
-            }
-        };
-        team_credential_binding_matches(binding.as_ref(), binding_id, generation)
+        team_credential_valid(&self.route_scope, &self.access_runtime, upstream).await
     }
 
     #[cfg(feature = "gateway")]
@@ -352,6 +318,50 @@ impl LabMcpServer {
             None => None,
         }
     }
+}
+
+/// Whether a Team route's credential binding for `upstream` is still current.
+/// Always true on a route bound to no Team.
+#[cfg(feature = "gateway")]
+pub(crate) async fn team_credential_valid(
+    route_scope: &crate::mcp::route_scope::McpRouteScope,
+    access_runtime: &crate::access::AccessRuntime,
+    upstream: &str,
+) -> bool {
+    let Some((team_id, binding_id, generation)) = route_scope.team_credential_binding(upstream)
+    else {
+        return route_scope.team_credential_subject().is_none();
+    };
+    let store = match access_runtime.store().await {
+        Ok(store) => store,
+        Err(error) => {
+            tracing::warn!(
+                surface = "mcp",
+                service = "gateway",
+                cause = %error,
+                kind = "service_unavailable",
+                "team credential store unavailable; route credential treated as invalid"
+            );
+            return false;
+        }
+    };
+    let binding = match store
+        .get_team_gateway_credential_binding(team_id.to_owned(), upstream.to_owned())
+        .await
+    {
+        Ok(binding) => binding,
+        Err(error) => {
+            tracing::warn!(
+                surface = "mcp",
+                service = "gateway",
+                cause = %error,
+                kind = "service_unavailable",
+                "team credential binding lookup failed; route credential treated as invalid"
+            );
+            return false;
+        }
+    };
+    team_credential_binding_matches(binding.as_ref(), binding_id, generation)
 }
 
 #[cfg(feature = "gateway")]
