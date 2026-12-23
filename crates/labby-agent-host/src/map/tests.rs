@@ -3755,6 +3755,32 @@ async fn a_stopped_turns_late_start_ends_the_agents_own() {
     assert!(f.chat_state().active_turn.is_none());
 }
 
+/// The same start can come before the agent's own turn shows.
+#[tokio::test]
+async fn an_agents_turn_taken_over_by_a_stopped_one_does_not_stay_open() {
+    let f = Fixture::new().await;
+    let opened = agent_opens(&f, &text_chunk("agent_message_chunk", "By the way"));
+    f.mapper.with(&f.session, |live| {
+        live.mapper().begin_local("t1", 0, super::Shown::default())
+    });
+    f.mapper.publish(&f.host.dispatcher(), &f.session, opened);
+    assert!(f.chat_state().active_turn.is_none());
+}
+
+/// An edit a client made while the agent took the first text stays pending.
+#[tokio::test]
+async fn a_taken_steer_leaves_a_later_edit_pending() {
+    let f = Fixture::new().await;
+    let dispatcher = f.host.dispatcher();
+    client_starts(&f, "t1");
+    let edit = serde_json::from_value(pending("steering", "p1", "the edit")).unwrap();
+    dispatcher.dispatch(&f.chat, edit).unwrap();
+    let first = json!({"text": "look here", "origin": {"kind": "user"}});
+    assert!(super::steer_taken(&dispatcher, &f.chat, Some("p1"), &first));
+    let left = f.chat_state().steering_message.unwrap();
+    assert_eq!(left.message.text, "the edit");
+}
+
 /// A steer sent beside the agent's own turn, which then became a client's.
 #[tokio::test]
 async fn a_steer_beside_a_turn_a_client_took_over_goes_out_once() {

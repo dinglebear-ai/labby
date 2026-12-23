@@ -428,11 +428,17 @@ impl AcpMapper {
                 (Some(channel), Ok(action)) => {
                     let Err(error) = dispatcher.dispatch(channel, action) else {
                         if child.is_none() && kind == "chat/turnStarted" {
-                            self.with(session, |live| {
+                            let turn = text(&raw, "turnId").unwrap_or_default();
+                            let over = self.with(session, |live| {
                                 live.shown = true;
-                                live.mapper()
-                                    .note_shown(text(&raw, "turnId").unwrap_or_default());
+                                live.mapper().note_shown(turn);
+                                live.mapper().took_over(turn)
                             });
+                            if over {
+                                // By a turn the client has stopped since.
+                                let end = json!({"type": "chat/turnCancelled", "turnId": turn, "duration": 0});
+                                self.publish(dispatcher, session, vec![end]);
+                            }
                         }
                         continue;
                     };
@@ -448,7 +454,9 @@ impl AcpMapper {
                     if kind == "chat/turnStarted"
                         && let Some(id) = text(&raw, "queuedMessageId")
                     {
-                        steer_taken(dispatcher, channel, Some(id), field(&raw, "message"));
+                        if !steer_taken(dispatcher, channel, Some(id), field(&raw, "message")) {
+                            pass_through(dispatcher, session, json!({"unmapped": raw}));
+                        }
                     }
                 }
                 _ => {
@@ -954,8 +962,15 @@ impl AcpMapper {
         let origin = text(params, "origin");
         if origin.is_some_and(|origin| self.with(session, |live| live.mapper().took_over(origin))) {
             // It went beside the agent's own turn, which a client's took over.
-            if let Some(chat) = self.chat_of(dispatcher, session) {
-                steer_taken(dispatcher, &chat, pending, message);
+            let noted = self
+                .chat_of(dispatcher, session)
+                .is_some_and(|chat| steer_taken(dispatcher, &chat, pending, message));
+            if !noted {
+                pass_through(
+                    dispatcher,
+                    session,
+                    json!({"method": "_session/steering", "answer": params}),
+                );
             }
             return;
         }
@@ -2091,9 +2106,20 @@ fn agent_result(dispatcher: &Dispatcher, session: &SessionId) -> Value {
 }
 
 /// The agent took a steer that can have no turn of its own, because a client's
-/// is open: say so there, and do not send it again.
-fn steer_taken(dispatcher: &Dispatcher, chat: &str, pending: Option<&str>, message: &Value) {
+/// is open: say so there, and do not send it again. Text a client has edited
+/// since stays pending. Returns whether the chat says so.
+fn steer_taken(
+    dispatcher: &Dispatcher,
+    chat: &str,
+    pending: Option<&str>,
+    message: &Value,
+) -> bool {
+    let waiting = dispatcher
+        .chat_state(chat)
+        .and_then(|state| state.steering_message)
+        .filter(|steering| serde_json::to_value(&steering.message).ok().as_ref() == Some(message));
     let removed = pending
+        .filter(|id| waiting.is_some_and(|steering| steering.id == *id))
         .map(|id| json!({"type": "chat/pendingMessageRemoved", "kind": "steering", "id": id}));
     let open = dispatcher
         .chat_state(chat)
@@ -2103,14 +2129,17 @@ fn steer_taken(dispatcher: &Dispatcher, chat: &str, pending: Option<&str>, messa
         let part = turns::notification_part(&format!("The agent also got: {said}"), &json!({}));
         json!({"type": "chat/responsePart", "turnId": turn.id, "part": part})
     });
-    for action in removed.into_iter().chain(note) {
-        let applied = serde_json::from_value(action)
+    let apply = |action: Value| {
+        serde_json::from_value(action)
             .map_err(|error| error.to_string())
-            .and_then(|action| dispatcher.dispatch(chat, action));
-        if let Err(error) = applied {
-            tracing::warn!(surface = "agent_host", error, "steer not shown");
-        }
+            .and_then(|action| dispatcher.dispatch(chat, action))
+            .inspect_err(|error| tracing::debug!(surface = "agent_host", error, "steer not noted"))
+            .is_ok()
+    };
+    if let Some(removed) = removed {
+        apply(removed);
     }
+    note.is_some_and(apply)
 }
 
 /// A split released after a client edited its steering message must not
