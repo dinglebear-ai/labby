@@ -92,7 +92,8 @@ fn supports_target(command: &super::Command) -> bool {
             | super::operator::AuthCommand::Status
             | super::operator::AuthCommand::Logout => true,
             #[cfg(feature = "gateway")]
-            super::operator::AuthCommand::Provider { .. } => true,
+            super::operator::AuthCommand::Provider { .. }
+            | super::operator::AuthCommand::Account(_) => true,
             _ => false,
         },
         #[cfg(feature = "gateway")]
@@ -117,6 +118,23 @@ fn supports_target(command: &super::Command) -> bool {
 mod snippet_target_tests {
     use super::*;
     use crate::cli::snippets::{SnippetTestArgs, SnippetsArgs, SnippetsCommand};
+
+    /// A token must reach the server that was named, so these follow `--server`.
+    #[test]
+    fn agent_account_commands_follow_a_configured_remote() {
+        use clap::Parser as _;
+        for command in [
+            &["list"][..],
+            &["add", "claude", "home"],
+            &["remove", "home"],
+            &["default", "home"],
+            &["check", "home"],
+        ] {
+            let args = ["labby", "auth", "account"].iter().chain(command);
+            let cli = super::super::Cli::parse_from(args);
+            assert!(supports_target(&cli.command), "{command:?}");
+        }
+    }
 
     #[test]
     fn executable_snippets_select_the_cli_daemon() {

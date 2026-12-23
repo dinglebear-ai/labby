@@ -93,28 +93,50 @@ pub struct RemoveArgs {
 }
 
 pub async fn run(args: AccountArgs, config: &LabConfig, format: OutputFormat) -> Result<ExitCode> {
-    // Reached before any prompt, so nobody types a token for a dead server.
+    if let AccountCommand::Add(args) = &args.command {
+        refuse_token_as_name(&args.label)?;
+    }
     let live = live_gateway::detect(config, "cli")
         .await?
         .ok_or_else(daemon_unavailable)?;
+    // Asked before any prompt, so nobody types a token for a server that
+    // would refuse it.
+    let accounts = list_accounts(&live).await?;
     let (action, params, yes) = match args.command {
-        AccountCommand::List => ("list", json!({}), false),
+        AccountCommand::List => {
+            let listed = |_, _| async move { Ok(accounts) };
+            let action = "agent_host.accounts.list".to_owned();
+            return run_action_command(SERVICE, action, json!({}), format, listed).await;
+        }
         AccountCommand::Add(args) => {
             let mut params = json!({ "provider": args.provider.as_str(), "label": args.label });
             if args.provider == AccountProvider::Claude {
-                params["token"] = Value::String(read_token()?);
+                params["token"] = Value::String(read_token(live.server_url())?);
             }
             ("add", params, false)
         }
-        AccountCommand::Remove(args) => (
-            "remove",
-            account_param(&live, &args.account).await?,
-            args.yes,
-        ),
-        AccountCommand::Default(account) => {
-            ("set_default", account_param(&live, &account).await?, false)
+        AccountCommand::Remove(args) => {
+            let account = find_account(&accounts, &args.account)?;
+            if !args.yes && interactive_allowed() {
+                eprintln!(
+                    "Remove the {} account `{}` from {}, with its stored login.",
+                    account["provider"].as_str().unwrap_or_default(),
+                    account["label"].as_str().unwrap_or_default(),
+                    live.server_url(),
+                );
+            }
+            ("remove", json!({ "account_id": account["id"] }), args.yes)
         }
-        AccountCommand::Check(account) => ("check", account_param(&live, &account).await?, false),
+        AccountCommand::Default(wanted) => (
+            "set_default",
+            json!({ "account_id": find_account(&accounts, &wanted)?["id"] }),
+            false,
+        ),
+        AccountCommand::Check(wanted) => (
+            "check",
+            json!({ "account_id": find_account(&accounts, &wanted)?["id"] }),
+            false,
+        ),
     };
     let action = format!("{SERVICE}.accounts.{action}");
     let send = |action: String, params: Value| async move {
@@ -126,11 +148,33 @@ pub async fn run(args: AccountArgs, config: &LabConfig, format: OutputFormat) ->
         }
         Ok(result)
     };
-    if action.ends_with(".remove") {
-        run_confirmable_action_command(SERVICE, ACTIONS, action, params, yes, format, send).await
-    } else {
-        run_action_command(SERVICE, action, params, format, send).await
+    run_confirmable_action_command(SERVICE, ACTIONS, action, params, yes, format, send).await
+}
+
+/// The caller's accounts on the server.
+async fn list_accounts(live: &LiveGateway) -> Result<Value, ToolError> {
+    live.dispatch_agent_host_action("agent_host.accounts.list", json!({}))
+        .await
+        .map_err(|error| match error.kind() {
+            "route_not_found" => ToolError::Sdk {
+                sdk_kind: "not_found".into(),
+                message: format!(
+                    "The Labby at {} does not run agent sessions, so it keeps no agent accounts.",
+                    live.server_url()
+                ),
+            },
+            _ => error,
+        })
+}
+
+/// A token pasted where the name goes would be stored and listed in plain text.
+fn refuse_token_as_name(label: &str) -> Result<()> {
+    if label.trim().starts_with("sk-ant-") {
+        return Err(token_error(
+            "That is a token, not a name. Give the account a name; the token is asked for separately. This token may now be in your shell history, so make a new one.",
+        ));
     }
+    Ok(())
 }
 
 /// Whether an added account was filed under the server's static bearer token.
@@ -146,17 +190,9 @@ fn daemon_unavailable() -> ToolError {
     }
 }
 
-async fn account_param(live: &LiveGateway, wanted: &AccountRef) -> Result<Value, ToolError> {
-    let accounts = live
-        .dispatch_agent_host_action("agent_host.accounts.list", json!({}))
-        .await?;
-    Ok(json!({ "account_id": find_account(&accounts, wanted)? }))
-}
-
-/// The id of the listed account `wanted` names, by id or by its exact name.
-fn find_account(accounts: &Value, wanted: &AccountRef) -> Result<String, ToolError> {
-    let field = |account: &Value, name: &str| account[name].as_str().map(str::to_owned);
-    let named = |key: &str| -> Vec<String> {
+/// The listed account `wanted` names, by id or by its exact name.
+fn find_account<'a>(accounts: &'a Value, wanted: &AccountRef) -> Result<&'a Value, ToolError> {
+    let named = |key: &str| -> Vec<&'a Value> {
         accounts
             .as_array()
             .into_iter()
@@ -167,7 +203,6 @@ fn find_account(accounts: &Value, wanted: &AccountRef) -> Result<String, ToolErr
                     .is_none_or(|provider| account["provider"].as_str() == Some(provider.as_str()))
                     && account[key].as_str() == Some(wanted.account.trim())
             })
-            .filter_map(|account| field(account, "id"))
             .collect()
     };
     let mut found = named("id");
@@ -175,7 +210,7 @@ fn find_account(accounts: &Value, wanted: &AccountRef) -> Result<String, ToolErr
         found = named("label");
     }
     match found.as_slice() {
-        [id] => Ok(id.clone()),
+        [account] => Ok(account),
         [] => Err(ToolError::Sdk {
             sdk_kind: "not_found".into(),
             message: format!(
@@ -195,7 +230,7 @@ fn find_account(accounts: &Value, wanted: &AccountRef) -> Result<String, ToolErr
 
 /// A Claude token from a hidden prompt, or from standard input when that is
 /// not a terminal.
-fn read_token() -> Result<String> {
+fn read_token(server: &str) -> Result<String> {
     use std::io::{IsTerminal as _, Read as _};
 
     let stdin = std::io::stdin();
@@ -205,6 +240,7 @@ fn read_token() -> Result<String> {
                 "A Claude token is typed into a prompt, which --no-input, --json or a redirected stderr turns off. Pipe it to standard input instead.",
             ));
         }
+        eprintln!("The token goes to {server}, which keeps it encrypted.");
         return Ok(dialoguer::Password::new()
             .with_prompt("Claude token (from `claude setup-token`; not shown)")
             .interact()
@@ -265,15 +301,15 @@ mod tests {
     fn an_account_is_found_by_name_or_id() {
         let accounts = accounts();
         assert_eq!(
-            find_account(&accounts, &wanted("home", None)).unwrap(),
+            find_account(&accounts, &wanted("home", None)).unwrap()["id"],
             "id-3"
         );
         assert_eq!(
-            find_account(&accounts, &wanted("id-2", None)).unwrap(),
+            find_account(&accounts, &wanted("id-2", None)).unwrap()["id"],
             "id-2"
         );
         assert_eq!(
-            find_account(&accounts, &wanted("work", Some(AccountProvider::Codex))).unwrap(),
+            find_account(&accounts, &wanted("work", Some(AccountProvider::Codex))).unwrap()["id"],
             "id-2"
         );
     }
@@ -329,7 +365,7 @@ mod tests {
     /// Accounts are filed under the signed-in caller, so they go to the agent
     /// host's own route with that sign-in.
     #[tokio::test]
-    async fn a_named_account_is_looked_up_on_the_server() {
+    async fn accounts_are_read_from_the_agent_host_route() {
         use wiremock::matchers::{body_partial_json, header, method, path};
         use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -345,7 +381,30 @@ mod tests {
             .mount(&server)
             .await;
         let live = live_gateway::tests::test_gateway(server.uri(), Some("test-token".to_owned()));
-        let params = account_param(&live, &wanted("home", None)).await.unwrap();
-        assert_eq!(params, json!({ "account_id": "id-3" }));
+        assert_eq!(list_accounts(&live).await.unwrap(), accounts());
+    }
+
+    #[tokio::test]
+    async fn a_server_without_agent_sessions_is_named_as_such() {
+        use wiremock::{Mock, MockServer, ResponseTemplate, matchers::path};
+
+        let server = MockServer::start().await;
+        Mock::given(path("/v1/agent-host"))
+            .respond_with(
+                ResponseTemplate::new(404)
+                    .set_body_json(json!({"kind": "route_not_found", "message": "no such route"})),
+            )
+            .mount(&server)
+            .await;
+        let live = live_gateway::tests::test_gateway(server.uri(), None);
+        let error = list_accounts(&live).await.unwrap_err();
+        assert_eq!(error.kind(), "not_found");
+        assert!(error.to_string().contains("does not run agent sessions"));
+    }
+
+    #[test]
+    fn a_token_is_refused_as_an_account_name() {
+        assert!(refuse_token_as_name(" sk-ant-made-up").is_err());
+        assert!(refuse_token_as_name("work").is_ok());
     }
 }

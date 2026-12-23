@@ -104,12 +104,12 @@ test('removing an account asks first', async () => {
     return Response.json(codex)
   })
   try {
-    await page.click('Remove work')
+    await page.click('Remove Codex work')
     assert.equal(page.calls.some((call) => call.action === 'agent_host.accounts.remove'), false)
     await page.click('Remove account')
     assert.deepEqual(page.calls.find((call) => call.action === 'agent_host.accounts.remove')?.params, { account_id: 'id-2' })
-    assert.equal(page.button('Remove work'), undefined)
-    assert.ok(page.button('Remove personal'))
+    assert.equal(page.button('Remove Codex work'), undefined)
+    assert.ok(page.button('Remove Claude personal'))
   } finally { await page.unmount() }
 })
 
@@ -120,10 +120,10 @@ test('checking and choosing a default act on that account', async () => {
     return Response.json({ ...codex, is_default: true })
   })
   try {
-    assert.equal(page.button('Make personal the default'), undefined)
-    await page.click('Check work')
+    assert.equal(page.button('Make Claude personal the default'), undefined)
+    await page.click('Check Codex work')
     assert.match(page.container.querySelector('[role=alert]')?.textContent ?? '', /not signed in/)
-    await page.click('Make work the default')
+    await page.click('Make Codex work the default')
     assert.deepEqual(page.calls.find((call) => call.action === 'agent_host.accounts.set_default')?.params, { account_id: 'id-2' })
   } finally { await page.unmount() }
 })

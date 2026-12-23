@@ -24,6 +24,9 @@ import { SettingsPageHead } from './settings-nav'
 
 const PROVIDER_NAMES: Record<AgentProvider, string> = { claude: 'Claude', codex: 'Codex' }
 
+/** A Claude and a Codex account can share a name, so both parts are said. */
+const named = (account: AgentAccount): string => `${PROVIDER_NAMES[account.provider]} ${account.label}`
+
 type Notice = { ok: boolean; text: string }
 
 function loadFailure(reason: unknown): string {
@@ -48,15 +51,18 @@ export function AgentAccountsSettingsPage(): React.ReactElement {
   const [removing, setRemoving] = useState<AgentAccount>()
   // The token stays in its field, out of React state, and is cleared once saved.
   const token = useRef<HTMLInputElement>(null)
+  // Only the newest list counts, so a slow older one never brings back a removed account.
+  const latestLoad = useRef(0)
 
   const load = useCallback(async (signal?: AbortSignal): Promise<void> => {
+    const turn = ++latestLoad.current
     try {
       const listed = await listAgentAccounts(signal)
-      if (signal?.aborted) return
+      if (signal?.aborted || turn !== latestLoad.current) return
       setAccounts(listed)
       setLoadError(undefined)
     } catch (reason) {
-      if (signal?.aborted || isAbortError(reason)) return
+      if (signal?.aborted || turn !== latestLoad.current || isAbortError(reason)) return
       setLoadError(loadFailure(reason))
     }
   }, [])
@@ -71,6 +77,10 @@ export function AgentAccountsSettingsPage(): React.ReactElement {
     event.preventDefault()
     const secret = token.current?.value.trim() ?? ''
     const name = label.trim()
+    if (name.startsWith('sk-ant-')) {
+      setAddError('That is a token, not a name. Paste it into the token field and give the account a name.')
+      return
+    }
     if (adding || !name || (provider === 'claude' && !secret)) return
     setAdding(true)
     setAddError(undefined)
@@ -137,7 +147,7 @@ export function AgentAccountsSettingsPage(): React.ReactElement {
               control={
                 <>
                   <OrbitButton
-                    aria-label={`Check ${account.label}`}
+                    aria-label={`Check ${named(account)}`}
                     disabled={busy !== undefined}
                     onClick={() => void run(account, async () => {
                       const health = await checkAgentAccount(account.id)
@@ -146,7 +156,7 @@ export function AgentAccountsSettingsPage(): React.ReactElement {
                   >Check</OrbitButton>
                   {account.is_default ? null : (
                     <OrbitButton
-                      aria-label={`Make ${account.label} the default`}
+                      aria-label={`Make ${named(account)} the default`}
                       disabled={busy !== undefined}
                       onClick={() => void run(account, async () => {
                         await setDefaultAgentAccount(account.id)
@@ -155,7 +165,7 @@ export function AgentAccountsSettingsPage(): React.ReactElement {
                       })}
                     >Make default</OrbitButton>
                   )}
-                  <OrbitButton aria-label={`Remove ${account.label}`} disabled={busy !== undefined} onClick={() => setRemoving(account)}>Remove</OrbitButton>
+                  <OrbitButton aria-label={`Remove ${named(account)}`} disabled={busy !== undefined} onClick={() => setRemoving(account)}>Remove</OrbitButton>
                 </>
               }
             />
@@ -223,7 +233,7 @@ export function AgentAccountsSettingsPage(): React.ReactElement {
 
       <ActionConfirmationDialog
         open={removing !== undefined}
-        title={`Remove ${removing?.label ?? 'this account'}?`}
+        title={`Remove ${removing ? named(removing) : 'this account'}?`}
         description={removing?.provider === 'codex'
           ? 'Labby deletes this Codex login. Sessions that use it can no longer start.'
           : 'Labby deletes the stored token. Sessions that use it can no longer start. The token itself stays valid at Anthropic.'}
