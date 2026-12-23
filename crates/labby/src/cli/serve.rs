@@ -2265,7 +2265,7 @@ async fn bind_http_listener(host: &str, port: u16) -> Result<tokio::net::TcpList
 
 /// Host part of the URL that reaches a listener bound to `address`. A wildcard
 /// bind is reached over loopback.
-fn listener_host(address: std::net::SocketAddr) -> String {
+fn listener_host(address: SocketAddr) -> String {
     use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
     match address.ip() {
