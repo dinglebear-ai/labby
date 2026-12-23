@@ -39,6 +39,8 @@ struct Answers {
     token_delay: Duration,
     /// Access tokens numbered lower than this get a 401, expired or not.
     accepted_from: usize,
+    /// Whether that 401 carries a `WWW-Authenticate` header.
+    challenge: bool,
     /// The whole answer to `get_user`.
     raw_lookup: Option<ResponseTemplate>,
     /// `get_user` fails when false.
@@ -67,6 +69,7 @@ impl Fixture {
             raw_token: None,
             token_delay: Duration::ZERO,
             accepted_from: 0,
+            challenge: true,
             raw_lookup: None,
             lookup: true,
             delay: Duration::ZERO,
@@ -354,8 +357,12 @@ async fn worker(answers: Arc<Mutex<Answers>>) -> MockServer {
                     .get("authorization")
                     .is_none_or(|value| value != bearer.as_str())
             {
-                return ResponseTemplate::new(401)
-                    .insert_header("www-authenticate", "Bearer error=\"invalid_token\"");
+                let refusal = ResponseTemplate::new(401);
+                return if answers.challenge {
+                    refusal.insert_header("www-authenticate", "Bearer error=\"invalid_token\"")
+                } else {
+                    refusal
+                };
             }
             let result = match body["method"].as_str() {
                 Some("initialize") => serde_json::json!({
@@ -656,6 +663,19 @@ async fn an_access_token_dropped_early_is_renewed_once_through_the_grant() {
     assert_eq!(fixture.refresh(&token).await.unwrap_err(), try_again());
     assert_eq!(fixture.answers.lock().unwrap().refreshes, 2);
 
+    // Also when a 401 says nothing but its status, at the lookup or before it.
+    let (fixture, token) = Fixture::overdue_with_a_live_access_token().await;
+    fixture.answer(|answers| answers.raw_lookup = Some(ResponseTemplate::new(401)));
+    assert_eq!(fixture.refresh(&token).await.unwrap_err(), try_again());
+    assert_eq!(fixture.answers.lock().unwrap().refreshes, 2);
+    let (fixture, token) = Fixture::overdue_with_a_live_access_token().await;
+    fixture.answer(|answers| {
+        answers.accepted_from = 2;
+        answers.challenge = false;
+    });
+    fixture.refresh(&token).await.unwrap();
+    assert_eq!(fixture.answers.lock().unwrap().refreshes, 2);
+
     // Renewing does not help: that says nothing about the user.
     let (fixture, token) = Fixture::overdue_with_a_live_access_token().await;
     fixture.answer(|answers| answers.accepted_from = usize::MAX);
@@ -740,12 +760,16 @@ async fn an_unusable_lookup_answer_proves_nothing_and_renews_nothing() {
     };
     let text = |text: &str| serde_json::json!([{"type": "text", "text": text}]);
     for (name, answer) in [
-        ("401 with no challenge", ResponseTemplate::new(401)),
         (
             "403",
             ResponseTemplate::new(403).insert_header("www-authenticate", "Bearer"),
         ),
+        ("403 with no challenge", ResponseTemplate::new(403)),
         ("429", ResponseTemplate::new(429)),
+        (
+            "500 that mentions a 401",
+            ResponseTemplate::new(500).set_body_string("HTTP 401 Unauthorized"),
+        ),
         ("malformed", json(200, "{nope".into())),
         (
             "tool error that names the user",

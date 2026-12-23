@@ -298,7 +298,7 @@ impl McpLogin {
     }
 
     /// The user `access_token` belongs to. `InvalidAccessToken` only when the
-    /// upstream answered 401 with a bearer challenge.
+    /// upstream answered 401.
     async fn current_user(&self, access_token: &str) -> Result<LinearUser, AuthError> {
         use rmcp::ServiceExt;
         use rmcp::model::CallToolRequestParams;
@@ -316,16 +316,16 @@ impl McpLogin {
         config.auth_header = Some(access_token.to_string());
         let transport = StreamableHttpClientTransport::with_client(self.http.clone(), config);
         let call = async {
-            let client =
-                ().serve(transport)
-                    .await
-                    .map_err(|error| error.is_authorization_required())?;
+            let client = ().serve(transport).await.map_err(|error| login_refused(&error))?;
             let mut arguments = serde_json::Map::new();
             arguments.insert("query".into(), "me".into());
             let result = client
                 .call_tool(CallToolRequestParams::new("get_user").with_arguments(arguments))
                 .await
-                .map_err(|error| error.is_authorization_required());
+                .map_err(|error| match &error {
+                    rmcp::ServiceError::TransportSend(error) => refused(error),
+                    _ => false,
+                });
             client.cancel().await.ok();
             result
         };
@@ -515,6 +515,35 @@ impl McpLogin {
         .await
         .map_err(|error| AuthError::Storage(format!("save Linear MCP grant: {error}")))
     }
+}
+
+/// Whether starting the session failed because the upstream answered 401.
+fn login_refused(error: &rmcp::service::ClientInitializeError) -> bool {
+    use rmcp::service::ClientInitializeError;
+    match error {
+        ClientInitializeError::TransportError { error, .. } => refused(error),
+        ClientInitializeError::LegacyFallbackFailed { fallback, .. } => login_refused(fallback),
+        _ => false,
+    }
+}
+
+/// Whether a request failed because the upstream answered 401. rmcp's own check
+/// needs a `WWW-Authenticate` header; without one it reports the status only at
+/// the start of its message.
+fn refused(error: &rmcp::transport::DynamicTransportError) -> bool {
+    use rmcp::transport::streamable_http_client::StreamableHttpError;
+    std::iter::successors(Some(error as &(dyn std::error::Error + 'static)), |error| {
+        error.source()
+    })
+    .any(
+        |error| match error.downcast_ref::<StreamableHttpError<reqwest::Error>>() {
+            Some(StreamableHttpError::AuthRequired(_)) => true,
+            Some(StreamableHttpError::UnexpectedServerResponse(answer)) => {
+                answer.starts_with("HTTP 401 ")
+            }
+            _ => false,
+        },
+    )
 }
 
 #[cfg(test)]
