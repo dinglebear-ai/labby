@@ -548,9 +548,7 @@ mod tests {
         state::AppState,
     };
     use crate::config::{LabConfig, UpstreamConfig};
-    use crate::dispatch::gateway::config_store::{
-        load_gateway_config, test_gateway_manager, write_gateway_config,
-    };
+    use crate::dispatch::gateway::config_store::{load_gateway_config, test_gateway_manager};
     use crate::dispatch::gateway::manager::{GatewayManager, GatewayRuntimeHandle};
     use crate::registry::build_default_registry;
 

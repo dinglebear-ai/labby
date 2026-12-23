@@ -355,8 +355,13 @@ async fn leftover_virtual_server_tables_load_and_survive_a_write() {
 
     let cfg = load_gateway_config(&path).expect("load config");
     write_gateway_config(&path, &cfg).expect("write config");
-    let written = std::fs::read_to_string(&path).expect("read config");
-    assert!(written.contains(LEFTOVER), "{written}");
+    // The write interleaves its own sections, so compare the parsed tables.
+    let parse = |raw: &str| toml::from_str::<toml::Table>(raw).expect("valid TOML");
+    let before = parse(LEFTOVER);
+    let after = parse(&std::fs::read_to_string(&path).expect("read config"));
+    for key in ["virtual_servers", "quarantined_virtual_servers"] {
+        assert_eq!(after.get(key), before.get(key), "{key} must be kept");
+    }
 }
 
 // T7 — reload availability: unaffected upstream catalog entries and their live
