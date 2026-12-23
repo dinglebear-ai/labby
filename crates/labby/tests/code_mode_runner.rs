@@ -1661,6 +1661,11 @@ fn a_run_that_ran_out_of_memory_says_so_whatever_error_ended_it() {
             "Error: mine",
         ),
         (
+            format!("async () => {{ {recovered} throw new Error('a tool was out of memory') }}"),
+            "server_error",
+            "Error: a tool was out of memory",
+        ),
+        (
             format!(
                 "async () => {{ {recovered} \
                  throw new Error(JSON.stringify({{ kind: 'not_found', message: 'gone' }})) }}"

@@ -2,6 +2,7 @@ use super::*;
 use sha2::{Digest, Sha256};
 use std::collections::VecDeque;
 use std::mem::size_of;
+use std::time::Duration;
 
 pub(super) type Metadata = (
     Option<String>,
@@ -13,7 +14,18 @@ pub(super) type Metadata = (
 const MAX_ENTRIES: usize = 128;
 const MAX_BYTES: usize = 8 * 1024 * 1024;
 const MAX_ENTRY_BYTES: usize = MAX_BYTES / 4;
-type Entry = (String, String, bool, Result<Metadata, ToolError>, usize);
+/// How long a check that took too long is not tried again. Every Code Mode run
+/// builds its catalog first, and would wait for that check each time.
+const SLOW_CHECK_KEPT: Duration = Duration::from_mins(5);
+/// The last field is when an answer that may change is to be asked for again.
+type Entry = (
+    String,
+    String,
+    bool,
+    Result<Metadata, ToolError>,
+    usize,
+    Option<Instant>,
+);
 struct Cache {
     entries: VecDeque<Entry>,
     bytes: usize,
@@ -80,6 +92,25 @@ fn metadata_bytes(metadata: &Result<Metadata, ToolError>) -> usize {
     }
 }
 impl Cache {
+    fn get(
+        &mut self,
+        name: &str,
+        revision: &str,
+        builtin: bool,
+        now: Instant,
+    ) -> Option<Result<Metadata, ToolError>> {
+        let index = self.entries.iter().position(|entry| {
+            entry.0 == name
+                && entry.1 == revision
+                && entry.2 == builtin
+                && entry.5.is_none_or(|until| now < until)
+        })?;
+        let entry = self.entries.remove(index)?;
+        let metadata = entry.3.clone();
+        self.entries.push_back(entry);
+        Some(metadata)
+    }
+
     fn insert(
         &mut self,
         name: String,
@@ -109,7 +140,11 @@ impl Cache {
             }
         }
         self.bytes += charge;
-        let entry = (name, digest, builtin, metadata, charge);
+        let until = metadata
+            .as_ref()
+            .is_err_and(may_pass_next_time)
+            .then(|| Instant::now() + SLOW_CHECK_KEPT);
+        let entry = (name, digest, builtin, metadata, charge, until);
         if previous.is_some() {
             self.entries.push_back(entry);
         } else {
@@ -126,6 +161,14 @@ pub(super) fn digest(body: &str) -> String {
 /// snippet itself.
 pub(super) fn may_pass_next_time(error: &ToolError) -> bool {
     !matches!(error, ToolError::InvalidParam { .. })
+}
+/// Whether a listing keeps this answer: not when another snippet, a busy host
+/// or the runner is why there is none.
+fn is_kept(metadata: &Result<Metadata, ToolError>) -> bool {
+    metadata
+        .as_ref()
+        .err()
+        .is_none_or(|error| !may_pass_next_time(error) || error.kind() == "invalid_param")
 }
 pub(super) fn metadata(
     name: &str,
@@ -147,18 +190,10 @@ pub(super) fn metadata(
             .lock()
             .map_err(|_| ToolError::internal_message("snippet metadata cache poisoned"))
     };
-    let mut entries = lock()?;
-    if let Some(index) = entries
-        .entries
-        .iter()
-        .position(|entry| entry.0 == name && entry.1 == revision && entry.2 == builtin)
-    {
-        let entry = entries.entries.remove(index).expect("entries hit position");
-        let metadata = entry.3.clone();
-        entries.entries.push_back(entry);
+    let kept = lock()?.get(name, &revision, builtin, Instant::now());
+    if let Some(metadata) = kept {
         return metadata;
     }
-    drop(entries);
     let metadata = (|| {
         if builtin && !has_frontmatter(body) {
             return Err(ToolError::InvalidParam {
@@ -176,7 +211,7 @@ pub(super) fn metadata(
             digest.clone(),
         ))
     })();
-    if !metadata.as_ref().is_err_and(may_pass_next_time) {
+    if is_kept(&metadata) {
         lock()?.insert(name.to_string(), revision, builtin, metadata.clone());
     }
     metadata

@@ -403,7 +403,7 @@ fn run_code_mode_runner() -> Result<RunnerLoopOutcome, CodeModeRunnerError> {
     let done = run_script(&runtime, &console, &code, &proxy).map_err(|mut failure| {
         // An engine that was refused memory can blame something else, mostly
         // inside `eval` or `new Function`.
-        if runtime.ran_out_of_memory() && !failure.error.message.contains("out of memory") {
+        if runtime.ran_out_of_memory() && !failure.error.message.starts_with(js::OUT_OF_MEMORY) {
             failure.error.message = format!(
                 "{} during this run, which ended with: {}",
                 js::OUT_OF_MEMORY,

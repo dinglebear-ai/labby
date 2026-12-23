@@ -333,10 +333,10 @@ pub(crate) fn compile(code: &str) -> Option<SnippetProblem> {
 /// The runner was ready, so the time most likely went into this snippet, and the
 /// caller sees an `invalid_param` as for any other fault in it. But a busy or
 /// suspended host looks the same, so it is not a [`ToolError::InvalidParam`],
-/// which a listing would remember as the snippet's own fault.
+/// which a listing would remember for good as the snippet's own fault.
 pub(crate) fn took_too_long(timeout: Duration) -> ToolError {
     let message = format!(
-        "snippet takes longer than {} seconds to check",
+        "snippet takes longer than {} seconds to check; if the server is busy, try again",
         timeout.as_secs()
     );
     let extra = serde_json::Map::from_iter([("param".to_string(), "body".into())]);
