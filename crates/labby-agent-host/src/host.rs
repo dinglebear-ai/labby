@@ -35,16 +35,18 @@ pub use server::{Connection, Connector, Dispatcher, Host, agent_info, default_ag
 pub(crate) use dispatchable::{file_uri, new_chat_uri};
 pub(crate) use state::WorkerChat;
 
-use crate::{AccountId, ProviderEvent, SessionId};
+use crate::{AccountId, ForkPoint, ProviderEvent, SessionId};
 
 /// Work for one session, run in order on that session's queue.
 #[derive(Debug)]
 enum Job {
     /// Start the adapter for a new session: resume `resume`, the agent's own
-    /// session id, when given, then apply the client's starting `config`.
+    /// session id, or copy `fork` when given, then apply the client's starting
+    /// `config`.
     Create {
         account: Option<AccountId>,
         resume: Option<String>,
+        fork: Option<ForkPoint>,
         config: serde_json::Map<String, serde_json::Value>,
     },
     /// Stop the adapter and forget the session. `attached` says whether it
@@ -63,6 +65,8 @@ enum Job {
     PersistExtras,
     /// Tell the agent whether the session is archived, if it is stopped.
     Archive,
+    /// Tell the agent the title a client gave the session.
+    Rename,
 }
 
 /// What a [`Mapper`] works with: the provider runtime, a handle that

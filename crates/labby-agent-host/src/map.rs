@@ -33,6 +33,8 @@ mod prompt;
 mod subagents;
 mod turns;
 
+pub(crate) use cursors::CURSORS_KEY;
+
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
@@ -47,7 +49,8 @@ use tokio::time::Instant;
 
 use crate::host::{Dispatcher, MapContext, Mapper};
 use crate::provider::{
-    AGENT_STATE_METHOD, HISTORY_LOADED_METHOD, HISTORY_STARTED_METHOD, MARK, REQUEST_SETTLED_METHOD,
+    AGENT_STATE_METHOD, AUTH_STATUS_METHOD, HISTORY_LOADED_METHOD, HISTORY_STARTED_METHOD, MARK,
+    OFFERS_METHOD, QUOTA_STATUS_METHOD, REQUEST_SETTLED_METHOD,
 };
 use crate::{ProviderEvent, ProviderEventSink, ProviderRuntime, SessionId};
 
@@ -2315,15 +2318,26 @@ pub(crate) fn suggest(dispatcher: &Dispatcher, session: &SessionId, suggestions:
     set_meta(dispatcher, session, offers::SUGGESTIONS_KEY, suggestions);
 }
 
+/// The session `_meta` keys that hold what the agent said of its login and its
+/// quota (ACP `auth/status` and `quota/status`), and which of `fork`, `delete`
+/// and `title` it offers.
+const AUTH_KEY: &str = "acpAuth";
+const QUOTA_KEY: &str = "acpQuota";
+const OFFERS_KEY: &str = "acpOffers";
+
+/// Forget what only the last run of the agent said.
+pub(crate) fn forget_run(dispatcher: &Dispatcher, session: &SessionId) {
+    suggest(dispatcher, session, Vec::new());
+    for key in [AUTH_KEY, QUOTA_KEY, OFFERS_KEY] {
+        set_meta(dispatcher, session, key, None);
+    }
+}
+
 /// Set or remove a session `_meta` key of the host's own, which the next
 /// passthrough leaves there.
 fn set_meta(dispatcher: &Dispatcher, session: &SessionId, key: &str, value: Option<Value>) {
     let uri = dispatcher.session_uri(session);
-    let shown = dispatcher
-        .session_state(&uri)
-        .and_then(|state| state.meta)
-        .and_then(|meta| meta.get(key).cloned());
-    if shown == value {
+    if meta_of(dispatcher, session, key) == value {
         return;
     }
     let changed = dispatcher.update_meta(&uri, |meta| {
@@ -2340,6 +2354,17 @@ fn set_meta(dispatcher: &Dispatcher, session: &SessionId, key: &str, value: Opti
             "session metadata skipped"
         );
     }
+}
+
+fn meta_of(dispatcher: &Dispatcher, session: &SessionId, key: &str) -> Option<Value> {
+    dispatcher
+        .session_state(&dispatcher.session_uri(session))
+        .and_then(|state| state.meta)
+        .and_then(|meta| meta.get(key).cloned())
+}
+
+fn has_meta(dispatcher: &Dispatcher, session: &SessionId, key: &str) -> bool {
+    meta_of(dispatcher, session, key).is_some()
 }
 
 impl<P> Mapper<P> for AcpMapper
@@ -2599,6 +2624,24 @@ impl AcpMapper {
                         .await;
                 }
                 "session/update" => self.session_update(dispatcher, session, &params),
+                AUTH_STATUS_METHOD => {
+                    set_meta(dispatcher, session, AUTH_KEY, Some(params));
+                }
+                QUOTA_STATUS_METHOD => {
+                    set_meta(dispatcher, session, QUOTA_KEY, Some(params));
+                }
+                OFFERS_METHOD => {
+                    let offers = params.get("offers").cloned();
+                    set_meta(dispatcher, session, OFFERS_KEY, offers);
+                }
+                // Only once this session has asked: the login of a process
+                // whose sessions bring their own says nothing of them.
+                "auth/status_update" if has_meta(dispatcher, session, AUTH_KEY) => {
+                    set_meta(dispatcher, session, AUTH_KEY, Some(params));
+                }
+                "quota/status_update" if has_meta(dispatcher, session, QUOTA_KEY) => {
+                    set_meta(dispatcher, session, QUOTA_KEY, Some(params));
+                }
                 _ => {
                     if method == AGENT_STATE_METHOD {
                         self.agent_state(dispatcher, session, &params);

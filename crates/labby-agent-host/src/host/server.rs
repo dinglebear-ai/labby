@@ -23,7 +23,7 @@ use super::state::{ConnId, Core, RpcError, rpc_error};
 use super::{Job, MapContext, Mapper};
 use crate::mcp_token::McpTokens;
 use crate::{
-    AccountId, AccountResolver, OwnerId, ProviderEvent, ProviderKind, ProviderRuntime,
+    AccountId, AccountResolver, ForkPoint, OwnerId, ProviderEvent, ProviderKind, ProviderRuntime,
     SessionExtras, SessionId, SessionRecord, SessionStore, StartSession,
 };
 
@@ -450,6 +450,16 @@ where
     let Some(id) = message.get("id").cloned() else {
         return;
     };
+    if method == "disposeSession" && wants_delete(&raw) {
+        // The agent may take a while, or have to start for it. The client's
+        // other messages do not wait behind that.
+        let inner = Arc::clone(inner);
+        tokio::spawn(async move {
+            let outcome = command(&inner, conn, &method, &raw).await;
+            inner.dispatcher.lock().send(conn, reply(&id, outcome));
+        });
+        return;
+    }
     let outcome = command(inner, conn, &method, &raw).await;
     let close =
         matches!(&outcome, Err(error) if error.code == ahp_codes::UNSUPPORTED_PROTOCOL_VERSION);
@@ -512,6 +522,12 @@ where
             if method == "resolveSessionConfig" {
                 return resolve_session_config(inner, conn, raw).await;
             }
+            if method == "disposeSession" && wants_delete(raw) {
+                let channel = raw["channel"].as_str().unwrap_or_default();
+                return delete_session(inner, conn, channel)
+                    .await
+                    .map(|()| Value::Null);
+            }
             if method == "createSession" {
                 id_is_free(inner, raw).await?;
                 resume_is_free(inner, conn, raw).await?;
@@ -519,6 +535,11 @@ where
             ready_command(inner, conn, method, raw)
         }
     }
+}
+
+/// Whether a `disposeSession` asks to delete the session with its agent too.
+fn wants_delete(raw: &Value) -> bool {
+    raw.pointer("/_meta/acp/delete") == Some(&Value::Bool(true))
 }
 
 fn ready_command<S, P, A, M>(
@@ -642,10 +663,24 @@ where
     M: Mapper<P>,
 {
     let p: CreateSessionParams = params(raw)?;
+    let ClientAcp {
+        resume,
+        fork,
+        mut extras,
+    } = client_acp(p.meta.as_ref())?;
+    let source = match fork {
+        Some((uri, cursor)) => Some(inner.dispatcher.lock().fork_source(conn, &uri, cursor)?),
+        None => None,
+    };
     let agents = inner.dispatcher.lock().agents();
     let name = p
         .provider
         .clone()
+        .or_else(|| {
+            source
+                .as_ref()
+                .map(|source| source.provider.as_str().to_owned())
+        })
         .or_else(|| agents.first().map(|agent| agent.provider.clone()))
         .unwrap_or_default();
     let agent = agents.iter().find(|agent| agent.provider == name);
@@ -657,7 +692,7 @@ where
             format!("unknown provider {name:?}"),
         ));
     };
-    let directories = p.working_directories.unwrap_or_default();
+    let mut directories = p.working_directories.unwrap_or_default();
     let multiple = agent
         .capabilities
         .as_ref()
@@ -682,12 +717,37 @@ where
         }
     };
     let mut config = p.config.clone().unwrap_or_default();
-    let account = config
+    let mut account = config
         .remove(crate::accounts::ACCOUNT_CONFIG_KEY)
         .as_ref()
         .and_then(Value::as_str)
         .map(AccountId::new);
-    let (resume, extras) = client_acp(p.meta.as_ref())?;
+    let mut point = None;
+    if let Some(source) = source {
+        // A copy lives with the original: same agent, login and folders.
+        if source.provider != provider
+            || (account.is_some() && account != source.account)
+            || (!directories.is_empty() && directories != source.directories)
+        {
+            return Err(rpc_error(
+                rpc_codes::INVALID_PARAMS,
+                "a fork keeps the provider, account and working directories of its session",
+            ));
+        }
+        account = source.account;
+        directories = source.directories;
+        if extras.mcp_servers.is_empty() {
+            extras.mcp_servers = source.extras.mcp_servers;
+        }
+        if extras.system_prompt.is_none() {
+            extras.system_prompt = source.extras.system_prompt;
+            extras.instructions_delivered = source.extras.instructions_delivered;
+        }
+        for (key, value) in source.extras.settings {
+            config.entry(key).or_insert(value);
+        }
+        point = Some(source.point);
+    }
     inner
         .storm
         .admit(&inner.limits)
@@ -702,6 +762,7 @@ where
         Job::Create {
             account,
             resume,
+            fork: point,
             config,
         },
     )?;
@@ -792,15 +853,23 @@ where
         .map_err(|error| rpc_error(rpc_codes::INTERNAL_ERROR, error.to_string()))
 }
 
+/// What a client's `_meta.acp` asks of a new session.
+#[derive(Default)]
+struct ClientAcp {
+    /// The agent's session to go on with.
+    resume: Option<String>,
+    /// The host session to copy, and the agent's cursor to copy up to.
+    fork: Option<(String, Option<String>)>,
+    extras: SessionExtras,
+}
+
 /// What a client asks of the agent's ACP session under `createSession`'s
 /// `_meta.acp`: `sessionId` resumes that session instead of starting one, and
 /// `mcpServers` and `systemPrompt` go to the agent as ACP defines them.
-fn client_acp(
-    meta: Option<&serde_json::Map<String, Value>>,
-) -> Result<(Option<String>, SessionExtras), RpcError> {
+fn client_acp(meta: Option<&serde_json::Map<String, Value>>) -> Result<ClientAcp, RpcError> {
     let invalid = |message: &str| rpc_error(rpc_codes::INVALID_PARAMS, message);
     let Some(acp) = meta.and_then(|meta| meta.get("acp")) else {
-        return Ok((None, SessionExtras::default()));
+        return Ok(ClientAcp::default());
     };
     let acp = acp
         .as_object()
@@ -809,6 +878,28 @@ fn client_acp(
         None | Some(Value::Null) => None,
         Some(Value::String(id)) if !id.is_empty() => Some(id.clone()),
         Some(_) => return Err(invalid("_meta.acp.sessionId must be a non-empty string")),
+    };
+    let fork = match acp.get("fork") {
+        None | Some(Value::Null) => None,
+        Some(fork) => {
+            let source = fork["session"].as_str().map(str::to_owned);
+            let cursor = match &fork["cursorId"] {
+                Value::Null => Some(None),
+                Value::String(id) => Some(Some(id.clone())),
+                _ => None,
+            };
+            let (Some(source), Some(cursor)) = (source, cursor) else {
+                return Err(invalid(
+                    "_meta.acp.fork must be {session, cursorId?} with strings",
+                ));
+            };
+            if resume.is_some() {
+                return Err(invalid(
+                    "_meta.acp.fork and _meta.acp.sessionId exclude each other",
+                ));
+            }
+            Some((source, cursor))
+        }
     };
     let mcp_servers = match acp.get("mcpServers") {
         None | Some(Value::Null) => Vec::new(),
@@ -828,14 +919,15 @@ fn client_acp(
             ));
         }
     };
-    Ok((
+    Ok(ClientAcp {
         resume,
-        SessionExtras {
+        fork,
+        extras: SessionExtras {
             mcp_servers,
             system_prompt,
             ..SessionExtras::default()
         },
-    ))
+    })
 }
 
 /// Set the values a client gave `createSession` before the session is ready,
@@ -1139,9 +1231,10 @@ async fn run_session<S, P, A, M>(
             Job::Create {
                 account,
                 resume,
+                fork,
                 config,
             } => {
-                let outcome = attach(&inner, &uri, account, resume).await;
+                let outcome = attach(&inner, &uri, account, resume, fork).await;
                 if outcome.is_ok() {
                     apply_start_config(&inner, &uri, &session, &config).await;
                 }
@@ -1246,6 +1339,13 @@ async fn run_session<S, P, A, M>(
                 core.settle_archive(&uri);
             }
             Job::Archive => sync_archive(&inner, &uri).await,
+            Job::Rename => {
+                // Apart from the queue: a message need not wait for a title.
+                let due = inner.dispatcher.lock().take_rename(&uri, true);
+                if let Some(due) = due {
+                    tokio::spawn(rename(Arc::clone(&inner), uri.clone(), due));
+                }
+            }
             Job::Action { channel, action } => {
                 if !ensure_attached(&inner, &uri, &channel, &action).await {
                     continue;
@@ -1259,6 +1359,106 @@ async fn run_session<S, P, A, M>(
             }
         }
     }
+}
+
+/// Tell a session's agent the title a client gave it, one title at a time, so
+/// that the last one stays.
+async fn rename<S, P, A, M>(
+    inner: Arc<Inner<S, P, A, M>>,
+    uri: String,
+    due: (SessionRecord, String),
+) where
+    S: SessionStore + 'static,
+    P: ProviderRuntime + 'static,
+    A: AccountResolver + 'static,
+    M: Mapper<P>,
+{
+    let mut due = Some(due);
+    while let Some((record, title)) = due {
+        if let Some(agent_session) = &record.provider_session_id {
+            let result = async {
+                let account = inner
+                    .accounts
+                    .resolve(&record.owner, record.provider, record.account.as_ref())
+                    .await?;
+                inner
+                    .provider
+                    .set_title(record.provider, &account, agent_session, &title)
+                    .await
+            }
+            .await;
+            match result {
+                Ok(stored) => {
+                    let stored = stored.unwrap_or_else(|| title.clone());
+                    inner
+                        .dispatcher
+                        .lock()
+                        .show_stored_title(&uri, &title, &stored);
+                }
+                Err(error) => {
+                    tracing::warn!(
+                        surface = "agent_host",
+                        session = %record.id,
+                        kind = error.kind(),
+                        "the agent did not take its session's title"
+                    );
+                    crate::map::pass_through(
+                        &inner.dispatcher,
+                        &record.id,
+                        json!({"method": "session/titleChanged", "title": title, "error": error.to_string()}),
+                    );
+                }
+            }
+        }
+        due = inner.dispatcher.lock().take_rename(&uri, false);
+    }
+}
+
+/// Delete a session from its agent's own history, then here. One the agent
+/// cannot delete stays as it is.
+async fn delete_session<S, P, A, M>(
+    inner: &Arc<Inner<S, P, A, M>>,
+    conn: ConnId,
+    uri: &str,
+) -> Result<(), RpcError>
+where
+    S: SessionStore + 'static,
+    P: ProviderRuntime + 'static,
+    A: AccountResolver + 'static,
+    M: Mapper<P>,
+{
+    let record = inner.dispatcher.lock().deletable(conn, uri)?;
+    if let Some((record, agent_session)) =
+        record.and_then(|record| Some((record.clone(), record.provider_session_id?)))
+    {
+        let failed = |error: crate::AgentHostError| {
+            rpc_error(
+                rpc_codes::INTERNAL_ERROR,
+                format!("the agent did not delete the session: {error}"),
+            )
+        };
+        let account = inner
+            .accounts
+            .resolve(&record.owner, record.provider, record.account.as_ref())
+            .await
+            .map_err(failed)?;
+        // ACP: the agent ends the session's work itself.
+        let deleted = inner
+            .provider
+            .delete_session(record.provider, &account, &agent_session)
+            .await
+            .map_err(failed)?;
+        if !deleted {
+            return Err(rpc_error(
+                rpc_codes::INVALID_REQUEST,
+                format!(
+                    "the {} agent cannot delete a session; dispose it without _meta.acp.delete to remove it here only",
+                    record.provider.as_str()
+                ),
+            ));
+        }
+    }
+    inner.dispatcher.lock().dispose_session(conn, uri)
 }
 
 /// Archive or unarchive a stopped session with its agent, as its clients did
@@ -1362,7 +1562,7 @@ where
     };
     let account = record.as_ref().and_then(|r| r.account.clone());
     let resume = record.and_then(|r| r.provider_session_id);
-    match attach(inner, uri, account, resume).await {
+    match attach(inner, uri, account, resume, None).await {
         Ok(_) => {
             // What the action itself is about to set needs no going back to.
             let changing = match action {
@@ -1565,6 +1765,7 @@ async fn attach<S, P, A, M>(
     uri: &str,
     account: Option<AccountId>,
     resume: Option<String>,
+    fork: Option<ForkPoint>,
 ) -> Result<SessionRecord, String>
 where
     S: SessionStore + 'static,
@@ -1623,6 +1824,7 @@ where
         &directories,
         account,
         resume,
+        fork,
         extras,
         created_at.is_none(),
     )
@@ -1713,6 +1915,7 @@ async fn launch<S, P, A, M>(
     directories: &[PathBuf],
     account: Option<AccountId>,
     resume: Option<String>,
+    fork: Option<ForkPoint>,
     extras: SessionExtras,
     fresh: bool,
 ) -> Result<(AccountId, crate::StartedSession), String>
@@ -1722,8 +1925,9 @@ where
     A: AccountResolver + 'static,
     M: Mapper<P>,
 {
-    // A new run of the agent starts with no suggestions.
-    crate::map::suggest(&inner.dispatcher, id, Vec::new());
+    // A new run of the agent starts with no suggestions, and says anew what it
+    // offers and who is signed in to it.
+    crate::map::forget_run(&inner.dispatcher, id);
     let cwd = match directories.first() {
         Some(cwd) => cwd.clone(),
         None => {
@@ -1768,6 +1972,7 @@ where
             cwd,
             mcp_servers,
             resume,
+            fork,
             extras,
         })
         .await

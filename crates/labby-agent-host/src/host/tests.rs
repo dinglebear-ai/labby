@@ -178,6 +178,23 @@ impl ProviderRuntime for Provider {
     fn forget(&self, session_id: &SessionId) {
         self.0.lock().unwrap().push(format!("forget {session_id}"));
     }
+    async fn set_title(
+        &self,
+        _: ProviderKind,
+        account: &AccountLaunch,
+        id: &str,
+        title: &str,
+    ) -> Result<Option<String>> {
+        let account = &account.account_id;
+        self.0
+            .lock()
+            .unwrap()
+            .push(format!("title {id} {title} {account}"));
+        if id.starts_with("acp-slow") {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        Ok(Some(title.to_owned()))
+    }
     async fn set_archived(
         &self,
         _: ProviderKind,
@@ -1973,3 +1990,4 @@ async fn archiving_follows_the_session_to_its_stopped_agent_and_survives_a_resta
 }
 
 mod archive;
+mod manage;

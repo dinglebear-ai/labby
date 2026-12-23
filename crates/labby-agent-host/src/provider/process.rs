@@ -147,10 +147,13 @@ struct PendingRequest {
 pub(super) enum Follow {
     /// Only hand it to the caller.
     Nothing,
-    /// For `session/new`: route the answer's `sessionId` to this host session.
+    /// For `session/new` and `session/fork`: route the answer's `sessionId` to this host session.
     Register(SessionId, OwnerId),
     /// For `session/load`: tell this host session that its replay is over.
     Replay(SessionId),
+    /// Tell this host session the answer as a notification of this name, in
+    /// order with what the agent sends next.
+    Tell(SessionId, &'static str),
 }
 
 /// Where an adapter session's messages go.
@@ -656,6 +659,11 @@ impl AdapterProcess {
         }
     }
 
+    /// Whether every session on this process is one owner's.
+    pub(super) fn has_single_owner(&self) -> bool {
+        !single_owner_targets(&lock(&self.routing)).is_empty()
+    }
+
     pub(super) fn session_count(&self) -> usize {
         lock(&self.routing).routes.len()
     }
@@ -964,6 +972,15 @@ async fn read_stdout(
                         params,
                     };
                     send(&events, over).await;
+                }
+                if let (Follow::Tell(session_id, method), Ok(result)) = (&pending.follow, &outcome)
+                {
+                    let told = ProviderEvent::Notification {
+                        session_id: session_id.clone(),
+                        method: (*method).to_owned(),
+                        params: result.clone(),
+                    };
+                    send(&events, told).await;
                 }
                 let created = match &outcome {
                     Ok(result) => result.get("sessionId").and_then(Value::as_str),

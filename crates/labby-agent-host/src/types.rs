@@ -260,8 +260,19 @@ pub struct StartSession {
     pub mcp_servers: Vec<McpEndpoint>,
     /// Adapter session id to resume instead of creating a new one.
     pub resume: Option<String>,
+    /// Another adapter session of the same account to copy instead.
+    pub fork: Option<ForkPoint>,
     /// What the client added to the session.
     pub extras: SessionExtras,
+}
+
+/// Where a new session branches off another one (ACP `session/fork`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ForkPoint {
+    /// The adapter's id of the session to copy.
+    pub provider_session_id: String,
+    /// The position to copy up to; all of it when `None`.
+    pub cursor_id: Option<String>,
 }
 
 /// What a client adds to an agent's ACP session at `createSession`, under
@@ -428,6 +439,29 @@ pub trait ProviderRuntime: Send + Sync {
     ) -> impl Future<Output = Result<bool>> + Send {
         std::future::ready(Ok(false))
     }
+
+    /// Give a session a title with its agent, running or not. Returns the
+    /// title the agent stored, or `None` when it takes none.
+    fn set_title(
+        &self,
+        _provider: ProviderKind,
+        _account: &AccountLaunch,
+        _provider_session_id: &str,
+        _title: &str,
+    ) -> impl Future<Output = Result<Option<String>>> + Send {
+        std::future::ready(Ok(None))
+    }
+
+    /// Remove a session, running or not, from its agent's own history.
+    /// `false` when the agent cannot, and nothing was changed.
+    fn delete_session(
+        &self,
+        _provider: ProviderKind,
+        _account: &AccountLaunch,
+        _provider_session_id: &str,
+    ) -> impl Future<Output = Result<bool>> + Send {
+        std::future::ready(Ok(false))
+    }
 }
 
 impl<T: ProviderRuntime + ?Sized> ProviderRuntime for std::sync::Arc<T> {
@@ -482,6 +516,25 @@ impl<T: ProviderRuntime + ?Sized> ProviderRuntime for std::sync::Arc<T> {
         archived: bool,
     ) -> impl Future<Output = Result<bool>> + Send {
         (**self).set_archived(provider, account, provider_session_id, archived)
+    }
+
+    fn set_title(
+        &self,
+        provider: ProviderKind,
+        account: &AccountLaunch,
+        provider_session_id: &str,
+        title: &str,
+    ) -> impl Future<Output = Result<Option<String>>> + Send {
+        (**self).set_title(provider, account, provider_session_id, title)
+    }
+
+    fn delete_session(
+        &self,
+        provider: ProviderKind,
+        account: &AccountLaunch,
+        provider_session_id: &str,
+    ) -> impl Future<Output = Result<bool>> + Send {
+        (**self).delete_session(provider, account, provider_session_id)
     }
 }
 

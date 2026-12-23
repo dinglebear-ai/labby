@@ -38,6 +38,7 @@ fn start_request(session: &str, provider: ProviderKind, account: AccountLaunch) 
             bearer: SecretValue::new("not-a-real-token"),
         }],
         resume: None,
+        fork: None,
         extras: crate::SessionExtras::default(),
     }
 }

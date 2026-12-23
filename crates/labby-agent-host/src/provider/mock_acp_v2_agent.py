@@ -9,6 +9,7 @@ profile in MOCK_ACP_PROFILE. It speaks version 2 only:
   "configOptions" are what session/set_config_option changes and answers;
 - "started", "resumed", "prompt": the steps it takes after it answered
   session/new, before it answers session/resume, and for each session/prompt.
+- "on": for any method, {"steps": [...], "result": {...}} or with "error".
 
 A step is a list whose first item names it:
 
@@ -79,7 +80,12 @@ def handle(message):
     params = message.get("params") or {}
     if method is None or request_id is None:
         return
-    if method == "initialize":
+    if method in profile.get("on", {}):
+        script = profile["on"][method]
+        take(script.get("steps", []), params.get("sessionId"))
+        send({"id": request_id, **({"error": script["error"]} if "error" in script
+                                   else {"result": script.get("result", {})})})
+    elif method == "initialize":
         if params.get("protocolVersion") != 2:
             send({"id": request_id, "error": {"code": -32022, "message": "Unsupported protocol version"}})
             return

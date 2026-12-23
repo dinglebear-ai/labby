@@ -92,7 +92,7 @@ pub(super) fn v1_view(result: &Value) -> Value {
         // `session: {}` promises these.
         capabilities["loadSession"] = json!(true);
         let mut offered = json!({"resume": {}, "close": {}, "list": {}});
-        for name in ["archive", "systemPrompt"] {
+        for name in ["archive", "delete", "fork", "systemPrompt", "title"] {
             if let Some(value) = session.get(name).filter(|value| value.is_object()) {
                 offered[name] = value.clone();
             }
@@ -100,6 +100,12 @@ pub(super) fn v1_view(result: &Value) -> Value {
         capabilities["sessionCapabilities"] = offered;
         capabilities["promptCapabilities"] = present(&session["prompt"]);
         capabilities["mcpCapabilities"] = present(&session["mcp"]);
+    }
+    if let Some(auth) = result["capabilities"].get("auth") {
+        capabilities["auth"] = auth.clone();
+    }
+    if let Some(quota) = result["capabilities"].get("quota") {
+        capabilities["quota"] = quota.clone();
     }
     json!({
         "protocolVersion": result["protocolVersion"],
@@ -303,13 +309,15 @@ impl Translator {
     ) -> Result<(String, Value, Asked)> {
         let mut name = method;
         let asked = match method {
-            "session/new" | "session/load" | "session/resume" => {
+            "session/new" | "session/fork" | "session/load" | "session/resume" => {
                 open_params(&mut params, stdio)?;
                 if method == "session/load" {
                     name = "session/resume";
                     params["replayFrom"] = json!({"type": "start"});
                 }
-                Asked::Setup(text(&params, "sessionId").map(str::to_owned))
+                // A fork's `sessionId` is the session it copies.
+                let named = text(&params, "sessionId").filter(|_| method != "session/fork");
+                Asked::Setup(named.map(str::to_owned))
             }
             "session/set_config_option" => {
                 if params.get("type").is_none() {

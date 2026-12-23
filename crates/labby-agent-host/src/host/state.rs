@@ -28,7 +28,7 @@ use super::dispatchable::{
 };
 use super::replay::{DedupeWindow, ReplayRing};
 use super::{Job, Limits};
-use crate::{OwnerId, ProviderKind, SessionExtras, SessionId, SessionRecord};
+use crate::{AccountId, ForkPoint, OwnerId, ProviderKind, SessionExtras, SessionId, SessionRecord};
 
 /// Bits of `status` that carry activity rather than flags.
 const ACTIVITY_MASK: u32 = (1 << 5) - 1;
@@ -91,7 +91,20 @@ pub(super) struct SessionEntry {
     /// What the client added at `createSession`, and the settings a restarted
     /// agent goes back to.
     pub(super) extras: SessionExtras,
+    /// The title a client gave the session that its agent has yet to hear.
+    renamed: Option<String>,
+    /// The agent is being told one.
+    renaming: bool,
     jobs: mpsc::UnboundedSender<Job>,
+}
+
+/// What a fork takes over from the session it copies.
+pub(super) struct ForkSource {
+    pub(super) provider: ProviderKind,
+    pub(super) account: Option<AccountId>,
+    pub(super) directories: Vec<String>,
+    pub(super) extras: SessionExtras,
+    pub(super) point: ForkPoint,
 }
 
 impl SessionEntry {
@@ -700,6 +713,8 @@ impl Core {
                 last_activity: Instant::now(),
                 record,
                 extras: SessionExtras::default(),
+                renamed: None,
+                renaming: false,
                 jobs,
             },
         );
@@ -865,6 +880,115 @@ impl Core {
                     "error": {"errorType": "creationFailed", "message": message},
                 })),
             ),
+        }
+    }
+
+    /// Where a new session of this client branches off its session `uri`: at
+    /// the listed position `cursor`, or with all of it.
+    pub(super) fn fork_source(
+        &self,
+        conn: ConnId,
+        uri: &str,
+        cursor: Option<String>,
+    ) -> Result<ForkSource, RpcError> {
+        if kind_of(uri) != Some(Kind::Session) || self.visible_inc(conn, uri).is_none() {
+            return Err(not_found(uri));
+        }
+        let entry = &self.sessions[uri];
+        let record = entry.record.as_ref();
+        let Some((record, provider_session_id)) =
+            record.and_then(|record| Some((record, record.provider_session_id.clone()?)))
+        else {
+            return Err(rpc_error(
+                rpc_codes::INVALID_REQUEST,
+                "the session to fork has not started yet",
+            ));
+        };
+        if let Some(id) = &cursor {
+            let listed = entry
+                .state
+                .meta
+                .as_ref()
+                .and_then(|meta| meta.get(crate::map::CURSORS_KEY))
+                .and_then(Value::as_array);
+            let usable = listed.into_iter().flatten().any(|listed| {
+                listed["cursorId"] == json!(id)
+                    && listed["chat"] == json!(entry.state.default_chat)
+                    && listed["capabilities"]["fork"].is_object()
+            });
+            if !usable {
+                return Err(rpc_error(
+                    rpc_codes::INVALID_PARAMS,
+                    "the agent does not offer a fork at this cursor",
+                ));
+            }
+        }
+        Ok(ForkSource {
+            provider: entry.provider,
+            account: record.account.clone(),
+            directories: entry.state.working_directories.clone().unwrap_or_default(),
+            extras: entry.extras.clone(),
+            point: ForkPoint {
+                provider_session_id,
+                cursor_id: cursor,
+            },
+        })
+    }
+
+    /// The index row of a session this client may delete with its agent, or
+    /// `None` for one that never got as far as an agent.
+    pub(super) fn deletable(
+        &self,
+        conn: ConnId,
+        uri: &str,
+    ) -> Result<Option<SessionRecord>, RpcError> {
+        if kind_of(uri) != Some(Kind::Session) || self.visible_inc(conn, uri).is_none() {
+            return Err(not_found(uri));
+        }
+        let entry = &self.sessions[uri];
+        if entry.state.lifecycle == SessionLifecycle::Creating {
+            return Err(rpc_error(
+                rpc_codes::INVALID_REQUEST,
+                "session is not ready",
+            ));
+        }
+        Ok(entry.record.clone())
+    }
+
+    /// The title a client gave the session last and the agent has yet to hear,
+    /// with the session's row. The caller then tells the agent, and asks again
+    /// until there is none; `None` also when another caller does so already
+    /// (`first`), or when no agent has the session.
+    pub(super) fn take_rename(
+        &mut self,
+        uri: &str,
+        first: bool,
+    ) -> Option<(SessionRecord, String)> {
+        let entry = self.sessions.get_mut(uri)?;
+        if first && entry.renaming {
+            return None;
+        }
+        let record = entry.record.clone();
+        let due = entry
+            .renamed
+            .take()
+            .and_then(|title| record.map(|record| (record, title)));
+        entry.renaming = due.is_some();
+        due
+    }
+
+    /// The agent stored `title` as `stored`. Show that, unless the title has
+    /// changed since.
+    pub(super) fn show_stored_title(&mut self, uri: &str, title: &str, stored: &str) {
+        let current = self
+            .sessions
+            .get(uri)
+            .is_some_and(|entry| entry.renamed.is_none() && entry.state.title == title);
+        if current && stored != title {
+            self.commit_internal(
+                uri,
+                action(json!({"type": "session/titleChanged", "title": stored})),
+            );
         }
     }
 
@@ -1320,6 +1444,13 @@ impl Core {
                         | StateAction::SessionWorkingDirectoryRemoved(_)
                         | StateAction::SessionWorkingDirectoryReplaced(_)
                 );
+                if source == Source::Client
+                    && let StateAction::SessionTitleChanged(change) = action
+                    && let Some(entry) = self.sessions.get_mut(channel)
+                {
+                    entry.renamed = Some(change.title.clone());
+                    self.enqueue(channel, Job::Rename);
+                }
                 if indexed && self.sessions[channel].record.is_some() {
                     self.enqueue(channel, Job::Persist);
                 }

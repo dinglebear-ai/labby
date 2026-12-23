@@ -139,6 +139,7 @@ impl Mock {
                     bearer: SecretValue::new("not-a-real-token"),
                 }],
                 resume: resume.map(str::to_owned),
+                fork: None,
                 extras: crate::SessionExtras::default(),
             })
             .await
@@ -247,6 +248,7 @@ async fn refuses_a_relative_working_directory() {
             cwd: PathBuf::from("relative/dir"),
             mcp_servers: Vec::new(),
             resume: None,
+            fork: None,
             extras: crate::SessionExtras::default(),
         })
         .await;

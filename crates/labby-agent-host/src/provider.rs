@@ -81,6 +81,13 @@ pub(crate) const MAX_SUBAGENTS: usize = 1024;
 /// `systemPrompt`.
 pub const INSTRUCTIONS_IN_PROMPT_METHOD: &str = "_labby/instructions_in_prompt";
 
+/// ACP requests whose answers also reach clients, as notifications of the same
+/// name.
+pub(crate) const AUTH_STATUS_METHOD: &str = "auth/status";
+pub(crate) const QUOTA_STATUS_METHOD: &str = "quota/status";
+/// Tells the mapper which of `fork`, `delete` and `title` the agent offers.
+pub(crate) const OFFERS_METHOD: &str = "_labby/offers";
+
 use process::{AdapterProcess, Follow, Lease};
 
 /// Shuts an adapter down unless initialisation finished, including when the
@@ -147,18 +154,21 @@ impl Drop for RouteGuard<'_> {
 }
 
 use crate::{
-    AccountId, AccountLaunch, AgentHostError, McpEndpoint, ProviderEvent, ProviderEventSink,
-    ProviderKind, ProviderRuntime, Result, SessionId, StartSession, StartedSession,
+    AccountId, AccountLaunch, AgentHostError, ForkPoint, McpEndpoint, ProviderEvent,
+    ProviderEventSink, ProviderKind, ProviderRuntime, Result, SessionId, StartSession,
+    StartedSession,
 };
 
 /// Claude account variables that select a login per session, not a process.
 const CLAUDE_SESSION_ENV: &[&str] = &["CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY"];
 
-/// Where an agent says that it archives sessions.
+/// Where an agent says that it archives, deletes and renames sessions.
 const ARCHIVE_CAPABILITY: &str = "/sessionCapabilities/archive";
+const DELETE_CAPABILITY: &str = "/sessionCapabilities/delete";
+const TITLE_CAPABILITY: &str = "/sessionCapabilities/title";
 
-/// How long an agent may take to archive or unarchive a session.
-const ARCHIVE_TIMEOUT: Duration = Duration::from_secs(10);
+/// How long an agent may take to archive, rename or delete a session.
+const MANAGE_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// How long an agent may take to say whether it has a session.
 const STATUS_TIMEOUT: Duration = Duration::from_secs(5);
@@ -320,9 +330,10 @@ pub struct AcpProviderRuntime {
     instructions: Mutex<HashMap<SessionId, String>>,
     /// Host sessions whose instructions a prompt has carried.
     instructed: Mutex<HashSet<SessionId>>,
-    /// Whether each provider's agent keeps an archive, as it last said when it
-    /// started, so one that keeps none is not started to be asked again.
-    archives: Mutex<HashMap<ProviderKind, bool>>,
+    /// Which of [`ARCHIVE_CAPABILITY`] and the like each provider's agent has,
+    /// as it last said when it started, so one without is not started to be
+    /// asked again.
+    offers: Mutex<HashMap<ProviderKind, Vec<&'static str>>>,
     /// Providers whose agent turned ACP v2 down, so it is not offered again,
     /// with the `agentInfo` it had: another one means that it was updated.
     v1_only: Mutex<HashMap<ProviderKind, Value>>,
@@ -351,7 +362,7 @@ impl AcpProviderRuntime {
             starting: Mutex::default(),
             instructions: Mutex::default(),
             instructed: Mutex::default(),
-            archives: Mutex::default(),
+            offers: Mutex::default(),
             v1_only: Mutex::default(),
             stopped: AtomicBool::new(false),
         }
@@ -578,7 +589,11 @@ impl AcpProviderRuntime {
                 } else {
                     process.set_initialize_result(result);
                 }
-                lock(&self.archives).insert(key.provider, process.advertises(ARCHIVE_CAPABILITY));
+                let offered = [ARCHIVE_CAPABILITY, DELETE_CAPABILITY, TITLE_CAPABILITY]
+                    .into_iter()
+                    .filter(|pointer| process.advertises(pointer))
+                    .collect();
+                lock(&self.offers).insert(key.provider, offered);
                 guard.disarm();
                 return Ok(Launch::Ready(process));
             }
@@ -660,19 +675,11 @@ impl AcpProviderRuntime {
         request: &StartSession,
         params: Map<String, Value>,
     ) -> Result<(String, Value)> {
+        if let Some(point) = &request.fork {
+            return self.fork(process, request, point, params).await;
+        }
         let Some(provider_session_id) = &request.resume else {
-            let register = Follow::Register(request.session_id.clone(), request.owner.clone());
-            let result = process
-                .request("session/new", Value::Object(params), register)
-                .await?;
-            let id = result
-                .get("sessionId")
-                .and_then(Value::as_str)
-                .map(str::to_owned);
-            let id = id.ok_or_else(|| {
-                AgentHostError::Provider("session/new answer has no sessionId".into())
-            })?;
-            return Ok((id, result));
+            return create(process, request, "session/new", params).await;
         };
         // ACP: check the capability before calling either method.
         let method = if process.advertises("/loadSession") {
@@ -715,32 +722,78 @@ impl AcpProviderRuntime {
         {
             tracing::warn!(kind = error.kind(), "adapter session/unarchive failed");
         }
-        let replays = method == "session/load";
-        let follow = if replays {
-            Follow::Replay(request.session_id.clone())
+        let result = if method == "session/load" {
+            self.load(process, &request.session_id, params).await?
         } else {
-            Follow::Nothing
+            process
+                .request(method, Value::Object(params), Follow::Nothing)
+                .await?
         };
-        if replays {
-            self.history_marker(&request.session_id, HISTORY_STARTED_METHOD, json!({}))
-                .await;
-        }
-        // The reader ends the replay as it reads the answer, between the last
-        // replayed update and the first current one.
-        let result = process.request(method, Value::Object(params), follow).await;
-        if replays && result.is_err() {
-            // Also when no answer came, so the replay is never left open.
-            // Its partial turns are dropped.
-            self.history_marker(
-                &request.session_id,
-                HISTORY_LOADED_METHOD,
-                json!({"failed": true}),
-            )
-            .await;
-        }
-        let result = result?;
         route.keep();
         Ok((provider_session_id.clone(), result))
+    }
+
+    /// `session/load`: open a session and show its history.
+    async fn load(
+        &self,
+        process: &AdapterProcess,
+        session_id: &SessionId,
+        params: Map<String, Value>,
+    ) -> Result<Value> {
+        self.history_marker(session_id, HISTORY_STARTED_METHOD, json!({}))
+            .await;
+        // The reader ends the replay as it reads the answer, between the last
+        // replayed update and the first current one.
+        let follow = Follow::Replay(session_id.clone());
+        let result = process
+            .request("session/load", Value::Object(params), follow)
+            .await;
+        if result.is_err() {
+            // Also when no answer came, so the replay is never left open.
+            // Its partial turns are dropped.
+            self.history_marker(session_id, HISTORY_LOADED_METHOD, json!({"failed": true}))
+                .await;
+        }
+        result
+    }
+
+    /// `session/fork`: open a copy of another session. The answer has none of
+    /// the copied history, so load it where the agent can. A copy whose history
+    /// does not load goes on without showing it, and says so.
+    async fn fork(
+        &self,
+        process: &AdapterProcess,
+        request: &StartSession,
+        point: &ForkPoint,
+        params: Map<String, Value>,
+    ) -> Result<(String, Value)> {
+        if !process.advertises("/sessionCapabilities/fork") {
+            return Err(AgentHostError::InvalidRequest(format!(
+                "the {} agent cannot fork a session",
+                process.provider().as_str()
+            )));
+        }
+        let mut forking = params.clone();
+        forking.insert("sessionId".to_owned(), json!(point.provider_session_id));
+        if let Some(cursor) = &point.cursor_id {
+            forking.insert("cursorId".to_owned(), json!(cursor));
+        }
+        let (id, result) = create(process, request, "session/fork", forking).await?;
+        if !process.advertises("/loadSession") {
+            return Ok((id, result));
+        }
+        let mut params = params;
+        params.insert("sessionId".to_owned(), json!(id));
+        match self.load(process, &request.session_id, params).await {
+            Ok(loaded) => Ok((id, loaded)),
+            Err(error @ AgentHostError::ProviderExited(_)) => Err(error),
+            Err(error) => {
+                let why = json!({"sessionId": id, "error": error.to_string()});
+                self.history_marker(&request.session_id, "session/load", why)
+                    .await;
+                Ok((id, result))
+            }
+        }
     }
 
     /// Ask an agent that can say so whether it still has the session, so one
@@ -869,6 +922,18 @@ impl ProviderRuntime for AcpProviderRuntime {
                 return Err(error);
             }
         };
+        let offered: Vec<&str> = ["fork", "delete", "title"]
+            .into_iter()
+            .filter(|name| process.advertises(&format!("/sessionCapabilities/{name}")))
+            .collect();
+        if !offered.is_empty() {
+            self.history_marker(
+                &request.session_id,
+                OFFERS_METHOD,
+                json!({ "offers": offered }),
+            )
+            .await;
+        }
         {
             let mut sessions = lock(&self.sessions);
             // Checked under the sessions lock that shutdown clears, so a
@@ -882,6 +947,9 @@ impl ProviderRuntime for AcpProviderRuntime {
                 };
                 sessions.insert(request.session_id.clone(), entry);
                 unpublished.publish();
+                if session_env.is_empty() {
+                    self.ask_account_state(&process, &request.session_id);
+                }
                 return Ok(StartedSession {
                     provider_session_id,
                     result,
@@ -988,22 +1056,57 @@ impl ProviderRuntime for AcpProviderRuntime {
         provider_session_id: &str,
         archived: bool,
     ) -> Result<bool> {
-        if lock(&self.archives).get(&provider) == Some(&false) {
-            return Ok(false);
+        let (method, params) = archive_request(provider_session_id, archived);
+        self.manage(provider, account, ARCHIVE_CAPABILITY, method, params)
+            .await
+            .map(|answer| answer.is_some())
+    }
+
+    async fn set_title(
+        &self,
+        provider: ProviderKind,
+        account: &AccountLaunch,
+        provider_session_id: &str,
+        title: &str,
+    ) -> Result<Option<String>> {
+        let params = json!({ "sessionId": provider_session_id, "title": title });
+        let answer = self
+            .manage(
+                provider,
+                account,
+                TITLE_CAPABILITY,
+                "session/set_title",
+                params,
+            )
+            .await?;
+        Ok(answer.map(|answer| {
+            let stored = answer.get("title").and_then(Value::as_str);
+            stored.unwrap_or(title).to_owned()
+        }))
+    }
+
+    async fn delete_session(
+        &self,
+        provider: ProviderKind,
+        account: &AccountLaunch,
+        provider_session_id: &str,
+    ) -> Result<bool> {
+        let params = json!({ "sessionId": provider_session_id });
+        let answer = self
+            .manage(
+                provider,
+                account,
+                DELETE_CAPABILITY,
+                "session/delete",
+                params,
+            )
+            .await;
+        match answer {
+            Ok(answer) => Ok(answer.is_some()),
+            // ACP: one the agent does not have counts as deleted.
+            Err(AgentHostError::Provider(error)) if is_unknown_session(&error) => Ok(true),
+            Err(error) => Err(error),
         }
-        let (key, _) = split_account(provider, account);
-        let lease = self.process(key).await?;
-        let process = Arc::clone(lease.process());
-        let result = if process.advertises(ARCHIVE_CAPABILITY) {
-            archive(&process, provider_session_id, archived)
-                .await
-                .map(|()| true)
-        } else {
-            Ok(false)
-        };
-        drop(lease);
-        self.stop_if_idle(&process).await;
-        result
     }
 
     fn forget(&self, session_id: &SessionId) {
@@ -1013,6 +1116,58 @@ impl ProviderRuntime for AcpProviderRuntime {
 }
 
 impl AcpProviderRuntime {
+    /// Send a request about one of an agent's sessions, open or not, starting
+    /// the agent for it if need be. `None` when it lacks `capability`.
+    async fn manage(
+        &self,
+        provider: ProviderKind,
+        account: &AccountLaunch,
+        capability: &'static str,
+        method: &str,
+        params: Value,
+    ) -> Result<Option<Value>> {
+        let known = lock(&self.offers).get(&provider).cloned();
+        if known.is_some_and(|offered| !offered.contains(&capability)) {
+            return Ok(None);
+        }
+        let (key, _) = split_account(provider, account);
+        let lease = self.process(key).await?;
+        let process = Arc::clone(lease.process());
+        let result = if process.advertises(capability) {
+            managed(&process, method, params).await.map(Some)
+        } else {
+            Ok(None)
+        };
+        drop(lease);
+        self.stop_if_idle(&process).await;
+        result
+    }
+
+    /// Ask an agent that can say so who is signed in to it and what is left of
+    /// its quota, without holding up the session's start. The answers are the
+    /// whole process's, so only where one owner has it, and never where each
+    /// session brings its own login.
+    fn ask_account_state(&self, process: &Arc<AdapterProcess>, session_id: &SessionId) {
+        for (capability, method) in [
+            ("/auth/status", AUTH_STATUS_METHOD),
+            ("/quota", QUOTA_STATUS_METHOD),
+        ] {
+            if !process.advertises(capability) || !process.has_single_owner() {
+                continue;
+            }
+            let process = Arc::clone(process);
+            let session_id = session_id.clone();
+            tokio::spawn(async move {
+                let asked = process.request(method, json!({}), Follow::Tell(session_id, method));
+                match tokio::time::timeout(STATUS_TIMEOUT, asked).await {
+                    Ok(Ok(_)) => {}
+                    Ok(Err(error)) => tracing::debug!(%error, method, "adapter status failed"),
+                    Err(_) => tracing::debug!(method, "adapter status timed out"),
+                }
+            });
+        }
+    }
+
     /// Close a session, and archive it with its agent first if asked to.
     /// Returns whether the agent archived it.
     async fn close_with(&self, session_id: &SessionId, archived: bool) -> Result<bool> {
@@ -1071,30 +1226,56 @@ impl AcpProviderRuntime {
     }
 }
 
+/// Open a session the agent names in its answer: `session/new` or
+/// `session/fork`.
+async fn create(
+    process: &AdapterProcess,
+    request: &StartSession,
+    method: &str,
+    params: Map<String, Value>,
+) -> Result<(String, Value)> {
+    let register = Follow::Register(request.session_id.clone(), request.owner.clone());
+    let result = process
+        .request(method, Value::Object(params), register)
+        .await?;
+    let id = result
+        .get("sessionId")
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+        .ok_or_else(|| AgentHostError::Provider(format!("the {method} answer has no sessionId")))?;
+    Ok((id, result))
+}
+
 /// Whether an agent's error is ACP's "resource not found".
 fn is_unknown_session(error: &str) -> bool {
     serde_json::from_str::<Value>(error).is_ok_and(|error| error["code"] == -32002)
 }
 
-/// ACP `session/archive` and `session/unarchive`, which only an agent with
+/// ACP `session/archive` or `session/unarchive`, which only an agent with
 /// [`ARCHIVE_CAPABILITY`] takes.
-async fn archive(
-    process: &AdapterProcess,
-    provider_session_id: &str,
-    archived: bool,
-) -> Result<()> {
+fn archive_request(provider_session_id: &str, archived: bool) -> (&'static str, Value) {
     let method = if archived {
         "session/archive"
     } else {
         "session/unarchive"
     };
-    let request = process.request(
-        method,
-        json!({ "sessionId": provider_session_id }),
-        Follow::Nothing,
-    );
-    match tokio::time::timeout(ARCHIVE_TIMEOUT, request).await {
-        Ok(answer) => answer.map(|_| ()),
+    (method, json!({ "sessionId": provider_session_id }))
+}
+
+async fn archive(
+    process: &AdapterProcess,
+    provider_session_id: &str,
+    archived: bool,
+) -> Result<()> {
+    let (method, params) = archive_request(provider_session_id, archived);
+    managed(process, method, params).await.map(drop)
+}
+
+/// A request about a session in the agent's history, answered in time.
+async fn managed(process: &AdapterProcess, method: &str, params: Value) -> Result<Value> {
+    let request = process.request(method, params, Follow::Nothing);
+    match tokio::time::timeout(MANAGE_TIMEOUT, request).await {
+        Ok(answer) => answer,
         Err(_) => Err(AgentHostError::Provider(format!(
             "the {} adapter did not answer {method} in time",
             process.provider().as_str()
@@ -1344,6 +1525,8 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 
 #[cfg(all(test, unix))]
 mod conformance_tests;
+#[cfg(all(test, unix))]
+mod session_tests;
 #[cfg(test)]
 mod tests;
 #[cfg(all(test, unix))]

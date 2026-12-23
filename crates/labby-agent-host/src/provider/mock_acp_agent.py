@@ -88,7 +88,15 @@ def handle(message):
     params = message.get("params") or {}
     if request_id is None:
         return  # A notification: never answered.
-    if method == "initialize" and profile.get("only_v1") and params.get("protocolVersion") != 1:
+    if method in profile.get("on", {}):
+        # {"updates": [...], "result": {...}} or {"error": {...}}, for any method.
+        script = profile["on"][method]
+        for update in script.get("updates", []):
+            send({"jsonrpc": "2.0", "method": "session/update",
+                  "params": {"sessionId": params.get("sessionId"), "update": update}})
+        answer = {"error": script["error"]} if "error" in script else {"result": script["result"]}
+        send({"jsonrpc": "2.0", "id": request_id, **answer})
+    elif method == "initialize" and profile.get("only_v1") and params.get("protocolVersion") != 1:
         if profile["only_v1"] == "exit":
             sys.exit(1)
         if profile["only_v1"] == "silent":

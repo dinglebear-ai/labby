@@ -407,6 +407,7 @@ fn start(session: &str, resume: Option<&str>) -> StartSession {
         cwd: PathBuf::from("/tmp"),
         mcp_servers: Vec::new(),
         resume: resume.map(str::to_owned),
+        fork: None,
         extras: crate::SessionExtras::default(),
     }
 }
