@@ -22,8 +22,6 @@ use rmcp::model::{
     TaskStatusNotificationParams,
 };
 use rmcp::service::{ClientServiceExt, RxJsonRpcMessage, TxJsonRpcMessage};
-#[cfg(unix)]
-use rmcp::transport::streamable_http_client::StreamableHttpClientTransport;
 use rmcp::transport::streamable_http_client::StreamableHttpClientWorker;
 use rmcp::transport::{Transport, TransportAdapterIdentity, WorkerTransport};
 use rmcp::{ClientHandler, RoleClient};
@@ -33,8 +31,7 @@ use labby_runtime::gateway_config::{UpstreamConfig, UpstreamLifecycle, UpstreamT
 
 use super::super::auth::{required_bearer_token, websocket_authorization_header};
 use super::super::http_client;
-#[cfg(unix)]
-use super::super::transport::unix_socket::{LabbyUnixSocketHttpClient, request_uri};
+use super::super::transport::unix_socket;
 use super::super::transport::websocket::{
     WebSocketTransportConfig, connect as connect_websocket_transport, parse_ws_url,
 };
@@ -381,14 +378,13 @@ pub(super) fn connect_upstream_with_handler_and_notifications<'a, H: ClientHandl
                 .await
             }
             Some(UpstreamTransport::UnixSocket) => {
-                let url = config.url.as_deref().ok_or_else(|| {
-                    anyhow::anyhow!("upstream {} Unix socket transport has no url", config.name)
-                })?;
-                connect_unix_socket_upstream(
-                    url,
+                let (client, url) = unix_socket::client(config)?;
+                connect_http_upstream_with_notifications(
+                    &url,
                     config,
                     subject,
                     oauth_client_cache,
+                    Some(&client),
                     handler,
                     notification_interceptor.clone(),
                     budgets,
@@ -460,211 +456,6 @@ pub(super) async fn connect_upstream(
         HttpTransportBudgets::default(),
     )
     .await
-}
-
-#[cfg(unix)]
-async fn connect_unix_socket_upstream<H: ClientHandler + Clone>(
-    url: &str,
-    config: &UpstreamConfig,
-    subject: Option<&str>,
-    oauth_client_cache: Option<&OauthClientCache>,
-    handler: H,
-    notification_interceptor: Option<RelayNotificationInterceptor>,
-    budgets: HttpTransportBudgets,
-) -> anyhow::Result<(UpstreamConnection<H>, Vec<rmcp::model::Tool>)> {
-    let socket_path = config.socket_path.as_deref().ok_or_else(|| {
-        anyhow::anyhow!(
-            "upstream {} Unix socket transport has no socket_path",
-            config.name
-        )
-    })?;
-
-    if config.lifecycle == Some(UpstreamLifecycle::Initialize) {
-        return connect_unix_socket_upstream_once(
-            url,
-            socket_path,
-            config,
-            subject,
-            oauth_client_cache,
-            handler,
-            LifecycleAttempt::LegacyInitialize,
-            notification_interceptor,
-            budgets,
-        )
-        .await;
-    }
-
-    match connect_unix_socket_upstream_once(
-        url,
-        socket_path,
-        config,
-        subject,
-        oauth_client_cache,
-        handler.clone(),
-        LifecycleAttempt::Modern,
-        notification_interceptor.clone(),
-        budgets,
-    )
-    .await
-    {
-        Ok(connection) => Ok(connection),
-        Err(error) => {
-            let Some(attempt) = compatibility_retry(&error, LifecycleTransport::Network) else {
-                return Err(error);
-            };
-            log_fallback(&config.name, "unix_socket", attempt, &error);
-            connect_unix_socket_upstream_once(
-                url,
-                socket_path,
-                config,
-                subject,
-                oauth_client_cache,
-                handler,
-                attempt,
-                notification_interceptor,
-                budgets,
-            )
-            .await
-        }
-    }
-}
-
-#[cfg(unix)]
-async fn connect_unix_socket_upstream_once<H: ClientHandler>(
-    url: &str,
-    socket_path: &str,
-    config: &UpstreamConfig,
-    subject: Option<&str>,
-    oauth_client_cache: Option<&OauthClientCache>,
-    handler: H,
-    lifecycle: LifecycleAttempt,
-    notification_interceptor: Option<RelayNotificationInterceptor>,
-    budgets: HttpTransportBudgets,
-) -> anyhow::Result<(UpstreamConnection<H>, Vec<rmcp::model::Tool>)> {
-    tracing::info!(
-        surface = "dispatch", service = "upstream.pool",
-        upstream = %config.name, transport = "unix_socket",
-        action = "upstream.connect.start", target = %upstream_target_redacted(config),
-        "upstream connect start",
-    );
-
-    let request_uri = request_uri(url).map_err(|error| {
-        anyhow::anyhow!(
-            "invalid Unix socket upstream URL for {}: {error}",
-            config.name
-        )
-    })?;
-    let mut transport_config = budgets.config(&request_uri, max_transport_response_bytes());
-    transport_config.custom_headers = configured_custom_headers(config)?;
-    let socket_client =
-        LabbyUnixSocketHttpClient::new(socket_path, url, max_transport_response_bytes());
-
-    let service = if config.oauth.is_some() {
-        let subject = subject.ok_or_else(|| {
-            anyhow::anyhow!(
-                "upstream {} requires an authenticated subject; discovery must be request-scoped",
-                config.name
-            )
-        })?;
-        let cache = oauth_client_cache.ok_or_else(|| {
-            anyhow::anyhow!(
-                "upstream {} requires OAuth but no auth client cache is registered",
-                config.name
-            )
-        })?;
-        let socket_client = socket_client.with_scope_challenge_handler(
-            cache
-                .scope_challenge_handler(config, subject)
-                .map_err(|error| anyhow::anyhow!("oauth_required: {error}"))?,
-        );
-        let auth_client = cache
-            .get_or_build_capped(config, subject, socket_client)
-            .await
-            .map_err(|error| anyhow::anyhow!("oauth_required: {error}"))?;
-        let transport = StreamableHttpClientTransport::with_client(auth_client, transport_config);
-        let transport =
-            OrderedRelayNotificationTransport::new(transport, notification_interceptor.clone());
-        match lifecycle {
-            LifecycleAttempt::Modern => UpstreamClientService::Direct(
-                handler
-                    .serve_with_lifecycle::<_, _, TransportAdapterIdentity>(
-                        transport,
-                        lifecycle.mode(),
-                    )
-                    .await?,
-            ),
-            LifecycleAttempt::LegacyInitialize => UpstreamClientService::Versioned(
-                VersionedClientHandler::new(handler, legacy_protocol_version())
-                    .serve_with_lifecycle::<_, _, TransportAdapterIdentity>(
-                        transport,
-                        lifecycle.mode(),
-                    )
-                    .await?,
-            ),
-        }
-    } else {
-        transport_config.auth_header = config
-            .bearer_token_env
-            .as_deref()
-            .map(required_bearer_token)
-            .transpose()?;
-        let transport = StreamableHttpClientTransport::with_client(socket_client, transport_config);
-        let transport = OrderedRelayNotificationTransport::new(transport, notification_interceptor);
-        match lifecycle {
-            LifecycleAttempt::Modern => UpstreamClientService::Direct(
-                handler
-                    .serve_with_lifecycle::<_, _, TransportAdapterIdentity>(
-                        transport,
-                        lifecycle.mode(),
-                    )
-                    .await?,
-            ),
-            LifecycleAttempt::LegacyInitialize => UpstreamClientService::Versioned(
-                VersionedClientHandler::new(handler, legacy_protocol_version())
-                    .serve_with_lifecycle::<_, _, TransportAdapterIdentity>(
-                        transport,
-                        lifecycle.mode(),
-                    )
-                    .await?,
-            ),
-        }
-    };
-
-    let peer = service.peer().clone();
-    let tools = catalog_pagination::list_tools(&peer, DISCOVERY_TIMEOUT, MAX_UPSTREAM_TOOLS)
-        .await
-        .map_err(|error| anyhow::anyhow!(error.bounded_text()))?;
-    tracing::info!(
-        surface = "dispatch", service = "upstream.pool",
-        upstream = %config.name, transport = "unix_socket",
-        action = "upstream.connect.finish", tool_count = tools.len(),
-        "upstream connect finish",
-    );
-
-    Ok((
-        UpstreamConnection::new_with_client_service(
-            service,
-            None,
-            peer,
-            UpstreamRuntimeMetadata::default(),
-        ),
-        tools,
-    ))
-}
-
-#[cfg(not(unix))]
-async fn connect_unix_socket_upstream<H: ClientHandler + Clone>(
-    _url: &str,
-    config: &UpstreamConfig,
-    _subject: Option<&str>,
-    _oauth_client_cache: Option<&OauthClientCache>,
-    _handler: H,
-    _notification_interceptor: Option<RelayNotificationInterceptor>,
-) -> anyhow::Result<(UpstreamConnection<H>, Vec<rmcp::model::Tool>)> {
-    anyhow::bail!(
-        "upstream {} uses unix_socket, which is unsupported on this platform",
-        config.name
-    )
 }
 
 pub(super) async fn connect_websocket_upstream<H: ClientHandler + Clone>(

@@ -200,7 +200,8 @@ pub(crate) use checked_call_input::{
 };
 pub use completion::CompletionCatalogGeneration;
 pub(crate) use connect_stdio::connect_direct_stdio;
-use helpers::{DEFAULT_RELAY_TIMEOUT, DEFAULT_REQUEST_TIMEOUT};
+use helpers::DEFAULT_RELAY_TIMEOUT;
+pub(super) use helpers::DEFAULT_REQUEST_TIMEOUT;
 pub use helpers::{
     UPSTREAM_PROMPT_LISTING_ERROR_PREFIX, UPSTREAM_RESOURCE_LISTING_ERROR_PREFIX,
     UpstreamCachedSummary, in_process_upstream_name, redact_resource_uri_for_logging,

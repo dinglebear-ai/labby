@@ -1,269 +1,79 @@
-//! rmcp Unix-domain socket transport adapter.
+//! HTTP client for an upstream behind a Unix-domain socket.
 //!
-//! Socket I/O, HTTP framing, sessions, SSE, and native message decoding stay
-//! owned by rmcp's `UnixSocketHttpClient`. This adapter only applies Labby's
-//! established defensive SEP-2243 method/name headers at the final wire
-//! boundary, matching the reqwest HTTP adapter.
+//! Only the connection differs from an HTTP upstream: `BodyCappedHttpClient`
+//! handles the messages, so rate limits, response budgets, scope challenges and
+//! SEP-2243 headers follow the same rules on both.
 
-use std::collections::HashMap;
-use std::sync::Arc;
+use labby_runtime::gateway_config::UpstreamConfig;
 
-use reqwest::header::{HeaderName, HeaderValue};
-use rmcp::model::ClientJsonRpcMessage;
-use rmcp::transport::UnixSocketHttpClient;
-use rmcp::transport::common::http_header::{HEADER_MCP_METHOD, HEADER_MCP_NAME};
-use rmcp::transport::streamable_http_client::{
-    StreamableHttpClient, StreamableHttpError, StreamableHttpPostResponse,
-    StreamableHttpResponseLimits,
-};
+/// A client that sends every request to the upstream's socket, and the URL to
+/// ask it for. That URL gives the request target and `Host`; it is always
+/// `http`, because the socket itself carries no TLS.
+#[cfg(unix)]
+pub(crate) fn client(config: &UpstreamConfig) -> anyhow::Result<(reqwest::Client, String)> {
+    let name = &config.name;
+    let socket_path = config.socket_path.as_deref().ok_or_else(|| {
+        anyhow::anyhow!("upstream {name} Unix socket transport has no socket_path")
+    })?;
+    let url = config
+        .url
+        .as_deref()
+        .ok_or_else(|| anyhow::anyhow!("upstream {name} Unix socket transport has no url"))?;
+    let mut url = url::Url::parse(url)
+        .map_err(|error| anyhow::anyhow!("invalid Unix socket upstream URL for {name}: {error}"))?;
+    url.set_scheme("http")
+        .map_err(|()| anyhow::anyhow!("invalid Unix socket upstream URL for {name}"))?;
 
-use super::super::http_client;
-
-#[derive(Clone)]
-pub(crate) struct LabbyUnixSocketHttpClient {
-    inner: UnixSocketHttpClient,
-    max_response_bytes: usize,
-    scope_challenge_handler: Option<labby_auth::upstream::manager::OauthScopeChallengeHandler>,
+    // Linux writes an abstract socket's name after a leading NUL byte.
+    let address = match socket_path.strip_prefix('@') {
+        Some(abstract_name) => format!("\0{abstract_name}"),
+        None => socket_path.to_string(),
+    };
+    // Needed before any client is built: see `UpstreamPool::new`.
+    drop(rustls::crypto::ring::default_provider().install_default());
+    let client = reqwest::Client::builder()
+        .unix_socket(address)
+        .connect_timeout(super::super::pool::DEFAULT_REQUEST_TIMEOUT)
+        .redirect(reqwest::redirect::Policy::none())
+        .build()?;
+    Ok((client, url.into()))
 }
 
-pub(crate) fn request_uri(authority_uri: &str) -> anyhow::Result<String> {
-    let parsed = url::Url::parse(authority_uri)?;
-    let mut request_uri = parsed.path().to_string();
-    if request_uri.is_empty() {
-        request_uri.push('/');
-    }
-    if let Some(query) = parsed.query() {
-        request_uri.push('?');
-        request_uri.push_str(query);
-    }
-    Ok(request_uri)
+#[cfg(not(unix))]
+pub(crate) fn client(config: &UpstreamConfig) -> anyhow::Result<(reqwest::Client, String)> {
+    anyhow::bail!(
+        "upstream {} uses unix_socket, which is unsupported on this platform",
+        config.name
+    )
 }
 
-impl LabbyUnixSocketHttpClient {
-    pub(crate) fn new(socket_path: &str, authority_uri: &str, max_response_bytes: usize) -> Self {
-        Self {
-            inner: UnixSocketHttpClient::new(socket_path, authority_uri),
-            max_response_bytes,
-            scope_challenge_handler: None,
-        }
-    }
-
-    pub(crate) fn with_scope_challenge_handler(
-        mut self,
-        handler: labby_auth::upstream::manager::OauthScopeChallengeHandler,
-    ) -> Self {
-        self.scope_challenge_handler = Some(handler);
-        self
-    }
-
-    /// rmcp reports a budget breach as `ResponseBodyTooLarge`; keep Labby's
-    /// stable `response_too_large` token so `classify_upstream_error` and the
-    /// resource error mapping do not see it as a connectivity failure.
-    fn normalize_budget_error<T>(
-        result: Result<
-            T,
-            StreamableHttpError<<UnixSocketHttpClient as StreamableHttpClient>::Error>,
-        >,
-    ) -> Result<T, StreamableHttpError<<UnixSocketHttpClient as StreamableHttpClient>::Error>> {
-        result.map_err(|error| match error {
-            StreamableHttpError::ResponseBodyTooLarge { max_size } => StreamableHttpError::Client(
-                rmcp::transport::common::unix_socket::UnixSocketError::Io(std::io::Error::other(
-                    format!("response_too_large: response body exceeded {max_size} bytes"),
-                )),
-            ),
-            other => other,
-        })
-    }
-
-    fn observe_scope_challenge<T>(
-        &self,
-        result: &Result<
-            T,
-            StreamableHttpError<<UnixSocketHttpClient as StreamableHttpClient>::Error>,
-        >,
-    ) {
-        if let (Some(handler), Err(StreamableHttpError::InsufficientScope(error))) =
-            (&self.scope_challenge_handler, result)
-        {
-            if let Some(scope) = labby_auth::upstream::manager::required_scope_from_challenge(
-                &error.www_authenticate_header,
-            ) {
-                handler(scope);
-            }
-        }
-    }
-
-    /// Labby's explicit transport budget replaces rmcp's default 16 MiB JSON
-    /// ceiling (Skills responses may legitimately reach 24 MiB). Error bodies
-    /// keep rmcp's 64 KiB diagnostic ceiling or the tighter configured budget.
-    fn response_limits(&self, max_sse_event_size: usize) -> StreamableHttpResponseLimits {
-        let mut limits = StreamableHttpResponseLimits::default();
-        limits.max_sse_event_size = max_sse_event_size;
-        limits.max_json_response_size = self.max_response_bytes;
-        limits.max_error_response_size =
-            limits.max_error_response_size.min(self.max_response_bytes);
-        limits
-    }
-
-    fn enrich_headers(
-        message: &ClientJsonRpcMessage,
-        mut headers: HashMap<HeaderName, HeaderValue>,
-    ) -> HashMap<HeaderName, HeaderValue> {
-        headers.retain(|name, _| {
-            !name.as_str().eq_ignore_ascii_case(HEADER_MCP_METHOD)
-                && !name.as_str().eq_ignore_ascii_case(HEADER_MCP_NAME)
-        });
-        if let Some(method) = http_client::jsonrpc_method_header(message) {
-            headers.insert(HeaderName::from_static("mcp-method"), method);
-        }
-        if let Some(name) = http_client::jsonrpc_name_header(message) {
-            headers.insert(HeaderName::from_static("mcp-name"), name);
-        }
-        headers
-    }
-}
-
-impl StreamableHttpClient for LabbyUnixSocketHttpClient {
-    type Error = <UnixSocketHttpClient as StreamableHttpClient>::Error;
-
-    async fn post_message(
-        &self,
-        uri: Arc<str>,
-        message: ClientJsonRpcMessage,
-        session_id: Option<Arc<str>>,
-        auth_header: Option<String>,
-        custom_headers: HashMap<HeaderName, HeaderValue>,
-    ) -> Result<StreamableHttpPostResponse, StreamableHttpError<Self::Error>> {
-        let limits =
-            self.response_limits(StreamableHttpResponseLimits::default().max_sse_event_size);
-        self.post_message_with_response_limits(
-            uri,
-            message,
-            session_id,
-            auth_header,
-            custom_headers,
-            limits,
-        )
-        .await
-    }
-
-    async fn post_message_with_max_sse_event_size(
-        &self,
-        uri: Arc<str>,
-        message: ClientJsonRpcMessage,
-        session_id: Option<Arc<str>>,
-        auth_header: Option<String>,
-        custom_headers: HashMap<HeaderName, HeaderValue>,
-        max_sse_event_size: usize,
-    ) -> Result<StreamableHttpPostResponse, StreamableHttpError<Self::Error>> {
-        let limits = self.response_limits(max_sse_event_size);
-        self.post_message_with_response_limits(
-            uri,
-            message,
-            session_id,
-            auth_header,
-            custom_headers,
-            limits,
-        )
-        .await
-    }
-
-    async fn post_message_with_response_limits(
-        &self,
-        uri: Arc<str>,
-        message: ClientJsonRpcMessage,
-        session_id: Option<Arc<str>>,
-        auth_header: Option<String>,
-        custom_headers: HashMap<HeaderName, HeaderValue>,
-        limits: StreamableHttpResponseLimits,
-    ) -> Result<StreamableHttpPostResponse, StreamableHttpError<Self::Error>> {
-        // The transport-config JSON limit never widens Labby's budget.
-        let limits = self.response_limits(limits.max_sse_event_size);
-        let custom_headers = Self::enrich_headers(&message, custom_headers);
-        let result = self
-            .inner
-            .post_message_with_response_limits(
-                uri,
-                message,
-                session_id,
-                auth_header,
-                custom_headers,
-                limits,
-            )
-            .await;
-        let result = Self::normalize_budget_error(result);
-        self.observe_scope_challenge(&result);
-        result
-    }
-
-    async fn delete_session(
-        &self,
-        uri: Arc<str>,
-        session_id: Arc<str>,
-        auth_header: Option<String>,
-        custom_headers: HashMap<HeaderName, HeaderValue>,
-    ) -> Result<(), StreamableHttpError<Self::Error>> {
-        let result = self
-            .inner
-            .delete_session(uri, session_id, auth_header, custom_headers)
-            .await;
-        let result = Self::normalize_budget_error(result);
-        self.observe_scope_challenge(&result);
-        result
-    }
-
-    async fn get_stream(
-        &self,
-        uri: Arc<str>,
-        session_id: Option<Arc<str>>,
-        last_event_id: Option<String>,
-        auth_header: Option<String>,
-        custom_headers: HashMap<HeaderName, HeaderValue>,
-    ) -> Result<
-        futures::stream::BoxStream<'static, Result<sse_stream::Sse, sse_stream::Error>>,
-        StreamableHttpError<Self::Error>,
-    > {
-        let result = self
-            .inner
-            .get_stream(uri, session_id, last_event_id, auth_header, custom_headers)
-            .await;
-        let result = Self::normalize_budget_error(result);
-        self.observe_scope_challenge(&result);
-        result
-    }
-
-    async fn get_stream_with_max_sse_event_size(
-        &self,
-        uri: Arc<str>,
-        session_id: Option<Arc<str>>,
-        last_event_id: Option<String>,
-        auth_header: Option<String>,
-        custom_headers: HashMap<HeaderName, HeaderValue>,
-        max_sse_event_size: usize,
-    ) -> Result<
-        futures::stream::BoxStream<'static, Result<sse_stream::Sse, sse_stream::Error>>,
-        StreamableHttpError<Self::Error>,
-    > {
-        let result = self
-            .inner
-            .get_stream_with_max_sse_event_size(
-                uri,
-                session_id,
-                last_event_id,
-                auth_header,
-                custom_headers,
-                max_sse_event_size,
-            )
-            .await;
-        let result = Self::normalize_budget_error(result);
-        self.observe_scope_challenge(&result);
-        result
-    }
-}
-
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
+    use std::collections::HashMap;
+    use std::path::Path;
+    use std::sync::Arc;
+
+    use labby_runtime::gateway_config::UpstreamTransport;
+    use rmcp::model::ClientJsonRpcMessage;
+    use rmcp::transport::streamable_http_client::{
+        StreamableHttpClient as _, StreamableHttpError, StreamableHttpPostResponse,
+    };
+
     use super::*;
+    use crate::upstream::http_client::BodyCappedHttpClient;
+
+    fn socket_config(socket: &Path, url: &str) -> UpstreamConfig {
+        let mut config = crate::upstream::pool::testsupport::test_upstream_config();
+        config.transport = Some(UpstreamTransport::UnixSocket);
+        config.socket_path = Some(socket.to_string_lossy().into_owned());
+        config.url = Some(url.to_string());
+        config
+    }
+
+    fn capped(socket: &Path, max_bytes: usize) -> BodyCappedHttpClient {
+        let config = socket_config(socket, "http://local.test/mcp");
+        BodyCappedHttpClient::new(client(&config).unwrap().0, max_bytes)
+    }
 
     #[tokio::test]
     async fn unix_scope_challenge_is_observed_without_replaying_the_request() {
@@ -310,21 +120,23 @@ mod tests {
             });
             let observed = Arc::new(std::sync::Mutex::new(Vec::new()));
             let recorded = Arc::clone(&observed);
-            let client = LabbyUnixSocketHttpClient::new(
-                socket.to_str().unwrap(),
-                "http://local.test/mcp",
-                1024,
-            )
-            .with_scope_challenge_handler(Arc::new(move |scope| {
-                recorded.lock().unwrap().push(scope)
-            }));
+            let client =
+                capped(&socket, 1024).with_scope_challenge_handler(Arc::new(move |scope| {
+                    recorded.lock().unwrap().push(scope)
+                }));
             let request = serde_json::from_value(
                 serde_json::json!({"jsonrpc":"2.0","id":1,"method":"tools/list"}),
             )
             .unwrap();
             let result = tokio::time::timeout(
                 std::time::Duration::from_secs(5),
-                client.post_message("/mcp".into(), request, None, None, HashMap::new()),
+                client.post_message(
+                    "http://local.test/mcp".into(),
+                    request,
+                    None,
+                    None,
+                    HashMap::new(),
+                ),
             )
             .await
             .unwrap();
@@ -341,64 +153,17 @@ mod tests {
     }
 
     #[test]
-    fn request_uri_preserves_path_and_query_without_authority() {
+    fn the_url_keeps_its_host_path_and_query_and_is_plain_http() {
+        let url = |url: &str| {
+            client(&socket_config(Path::new("/tmp/mcp.sock"), url))
+                .unwrap()
+                .1
+        };
         assert_eq!(
-            request_uri("http://cortex.internal/mcp?tenant=infra").expect("valid URL"),
-            "/mcp?tenant=infra"
+            url("http://cortex.internal/mcp?tenant=infra"),
+            "http://cortex.internal/mcp?tenant=infra"
         );
-        assert_eq!(
-            request_uri("http://cortex.internal").expect("valid URL"),
-            "/"
-        );
-    }
-
-    #[test]
-    fn defensive_headers_replace_stale_method_and_name_values() {
-        let message: ClientJsonRpcMessage = serde_json::from_value(serde_json::json!({
-            "jsonrpc": "2.0",
-            "id": 7,
-            "method": "tools/call",
-            "params": {
-                "name": "unix_echo",
-                "arguments": {}
-            }
-        }))
-        .expect("valid MCP request");
-        let headers = HashMap::from([
-            (
-                HeaderName::from_static("mcp-method"),
-                HeaderValue::from_static("wrong/method"),
-            ),
-            (
-                HeaderName::from_static("mcp-name"),
-                HeaderValue::from_static("wrong-name"),
-            ),
-            (
-                HeaderName::from_static("x-labby-test"),
-                HeaderValue::from_static("present"),
-            ),
-        ]);
-
-        let headers = LabbyUnixSocketHttpClient::enrich_headers(&message, headers);
-
-        assert_eq!(
-            headers
-                .get(&HeaderName::from_static("mcp-method"))
-                .and_then(|value| value.to_str().ok()),
-            Some("tools/call")
-        );
-        assert_eq!(
-            headers
-                .get(&HeaderName::from_static("mcp-name"))
-                .and_then(|value| value.to_str().ok()),
-            Some("unix_echo")
-        );
-        assert_eq!(
-            headers
-                .get(&HeaderName::from_static("x-labby-test"))
-                .and_then(|value| value.to_str().ok()),
-            Some("present")
-        );
+        assert_eq!(url("https://cortex.internal"), "http://cortex.internal/");
     }
 
     #[tokio::test]
@@ -428,15 +193,11 @@ mod tests {
             stream.write_all(head.as_bytes()).await.unwrap();
             stream.write_all(&body).await.unwrap();
         });
-        let client = LabbyUnixSocketHttpClient::new(
-            socket.to_str().unwrap(),
-            "http://localhost/mcp",
-            24 * 1024 * 1024,
-        );
+        let client = capped(&socket, 24 * 1024 * 1024);
         let response = tokio::time::timeout(
             std::time::Duration::from_secs(10),
             client.post_message(
-                "/mcp".into(),
+                "http://local.test/mcp".into(),
                 serde_json::from_value(
                     serde_json::json!({"jsonrpc":"2.0","id":1,"method":"skills/list","params":{}}),
                 )
@@ -500,19 +261,21 @@ mod tests {
             "params": {}
         }))
         .expect("valid request");
-        let client = LabbyUnixSocketHttpClient::new(
-            socket_path.to_string_lossy().as_ref(),
-            "http://cap.internal/mcp",
-            128,
-        );
+        let client = capped(&socket_path, 128);
         let error = client
-            .post_message(Arc::from("/mcp"), message, None, None, HashMap::new())
+            .post_message(
+                Arc::from("http://local.test/mcp"),
+                message,
+                None,
+                None,
+                HashMap::new(),
+            )
             .await
             .expect_err("oversized response must fail before JSON decoding");
         assert!(
             error
                 .to_string()
-                .contains("response_too_large: response body exceeded 128 bytes"),
+                .contains("response_too_large: declared 1024 bytes, max 128"),
             "unexpected error: {error}"
         );
 

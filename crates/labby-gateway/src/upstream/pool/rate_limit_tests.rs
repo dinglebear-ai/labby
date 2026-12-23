@@ -170,6 +170,71 @@ async fn a_429_on_connect_holds_the_next_connect_without_a_request() {
     );
 }
 
+/// The same over a Unix socket, where the 429 also carries a JSON-RPC error.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_429_over_a_unix_socket_holds_the_next_connect() {
+    use wiremock::{Mock, MockServer, Request, ResponseTemplate, matchers::method};
+
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(|request: &Request| {
+            let request: serde_json::Value = request.body_json().expect("JSON");
+            ResponseTemplate::new(429)
+                .insert_header("retry-after", "40")
+                .set_body_json(serde_json::json!({
+                    "jsonrpc": "2.0",
+                    "id": request["id"],
+                    "error": {"code": -32000, "message": "slow down"}
+                }))
+        })
+        .mount(&server)
+        .await;
+    let directory = tempfile::tempdir().expect("tempdir");
+    let socket = directory.path().join("mcp.sock");
+    let listener = tokio::net::UnixListener::bind(&socket).expect("bind");
+    let address = *server.address();
+    let bridge = tokio::spawn(async move {
+        while let Ok((mut client, _)) = listener.accept().await {
+            tokio::spawn(async move {
+                let mut tcp = tokio::net::TcpStream::connect(address).await?;
+                tokio::io::copy_bidirectional(&mut client, &mut tcp).await
+            });
+        }
+    });
+    let requests = || async { server.received_requests().await.expect("recorded").len() };
+
+    let config = labby_runtime::gateway_config::UpstreamConfig {
+        name: "made-up-tracker".into(),
+        transport: Some(labby_runtime::gateway_config::UpstreamTransport::UnixSocket),
+        socket_path: Some(socket.to_string_lossy().into_owned()),
+        url: Some("http://tracker.internal/mcp".into()),
+        command: None,
+        ..super::super::testsupport::test_upstream_config()
+    };
+    let pool = super::super::UpstreamPool::new();
+    pool.upstream_config_fingerprints.insert(
+        config.name.clone(),
+        crate::gateway::code_mode::catalog_cache::fingerprint(&config),
+    );
+    let connect = || async {
+        pool.acquire_or_connect_subject(&config, "made-up-subject")
+            .await
+            .expect_err("rate limited")
+            .to_string()
+    };
+
+    let first = connect().await;
+    assert!(is_rate_limited(&first), "got: {first}");
+    let sent = requests().await;
+    assert!(sent > 0);
+
+    let left = named_wait(&connect().await).expect("names the wait");
+    assert!(left <= Duration::from_secs(40) && left >= Duration::from_secs(38));
+    assert_eq!(requests().await, sent);
+    bridge.abort();
+}
+
 /// After a hold ends, a lazy connect that succeeds forgets the strikes, so
 /// the next 429 starts again at fifteen seconds instead of doubling on.
 #[tokio::test]

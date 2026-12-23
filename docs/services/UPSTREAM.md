@@ -102,9 +102,9 @@ x-labby-tenant = "infrastructure"
 
 Filesystem paths work on Unix targets. Linux also supports abstract `@name` notation, for example `socket_path = "@cortex-mcp"`. The gateway and upstream must share the same socket namespace, directly or through a bind mount. Unix sockets are same-host transports; cross-node and Tailscale traffic remains HTTP/TCP.
 
-Unix-socket upstreams use rmcp's native `UnixSocketHttpClient` for socket I/O, HTTP/1.1 framing, Streamable HTTP sessions, and SSE. Labby keeps only a thin gateway adapter around that client so the established defensive SEP-2243 `Mcp-Method`/`Mcp-Name` derivation remains identical to the TCP HTTP path. The configured `url` is split deliberately: its authority becomes the HTTP `Host` header, while only its path and query are sent as the request target (for example `http://cortex.local/mcp?tenant=infra` becomes `POST /mcp?tenant=infra`).
+Unix-socket upstreams use the same client as HTTP/TCP ones; only its connection goes to the socket instead of the network. The socket carries plain HTTP, also when `url` says `https`. The configured `url` is split deliberately: its authority becomes the HTTP `Host` header, while only its path and query are sent as the request target (for example `http://cortex.local/mcp?tenant=infra` becomes `POST /mcp?tenant=infra`).
 
-The same gateway policies remain in force as for HTTP/TCP: bounded ordinary response bodies, bounded SSE events, request/discovery deadlines, one bounded lifecycle fallback from `server/discover` to legacy `initialize`, bearer or OAuth credentials, custom headers, relay notifications, and explicit cancellation. The relay-cancellation side channel uses the same rmcp-backed Unix client rather than a second socket implementation.
+The same gateway policies remain in force as for HTTP/TCP: bounded ordinary response bodies, bounded SSE events, request/discovery deadlines, one bounded lifecycle fallback from `server/discover` to legacy `initialize`, bearer or OAuth credentials, custom headers, relay notifications, and explicit cancellation. The relay-cancellation side channel uses the same Unix client. A redirect is not followed over a Unix socket.
 
 A failed Unix socket degrades only that upstream. Startup/refresh discovery records an unhealthy catalog entry and sanitized `last_error`, while healthy upstreams remain connected and routable. With `[gateway].auto_reconnect = true`, the standard reprobe loop retries the failed socket with the same jitter/backoff and circuit-breaker rules as other non-OAuth upstreams. Structured logs use `transport = "unix_socket"`, redacted targets, classified failure `kind`, and connect/reprobe timing; filesystem socket paths are not emitted as log targets.
 
@@ -331,10 +331,8 @@ a changed upstream definition clears the hold. The values are not configurable
 A 429 on a pooled call, on a relayed tool, prompt or resource request, on lazy
 connect, on a relay connect, on a heartbeat, on a restart, on an Events call or
 on a pooled extension request records the hold and does not count toward the
-[circuit breaker](#circuit-breaker). An HTTP upstream's 429 counts whatever its
-body: one that carries a JSON-RPC error is still a rate limit. Over a Unix socket
-the transport passes such a body on as the upstream's JSON-RPC error, without
-the status, so it holds nothing.
+[circuit breaker](#circuit-breaker). A 429 counts whatever its body: one that
+carries a JSON-RPC error is still a rate limit.
 
 Legacy `resources/subscribe` stops at the first 429. The heartbeat still sends its
 `tools/list` during a hold, and a relayed extension request records no breaker
