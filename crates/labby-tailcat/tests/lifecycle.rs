@@ -137,10 +137,15 @@ async fn assert_dead(pid: u32) {
 /// run. The bridge's own child must be reaped, so `assert_dead` stays strict.
 async fn assert_descendant_dead(pid: u32) {
     for _ in 0..100 {
+        if labby_gateway::process::unix::send_signal(pid, None).is_err() {
+            return;
+        }
         let output = std::process::Command::new("ps")
             .args(["-o", "stat=", "-p", &pid.to_string()])
             .output()
             .expect("ps reports the descendant's state");
+        // A `ps` without these options says nothing of the descendant.
+        assert_eq!(String::from_utf8_lossy(&output.stderr), "", "ps failed");
         let state = String::from_utf8(output.stdout).expect("process state is UTF-8");
         let state = state.trim();
         if state.is_empty() || state.starts_with('Z') {
