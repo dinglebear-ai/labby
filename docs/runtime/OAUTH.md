@@ -166,7 +166,8 @@ clients ask for `lab:read lab`.
 
 Somebody suspended in Labby is refused as well, also when they come back with a
 second account at the login that has the same address or a `name+tag` form of it.
-Labby notes the address at a person's second sign-in or first renewal. A
+Labby notes the address at a person's second sign-in or first renewal, so
+somebody suspended before that is known by it only once they try again. A
 sign-in whose subject already belongs to somebody from another login is refused.
 To let a suspended person back in, add them to another Team or make them a
 platform administrator. If their address went to somebody else, stop the gateway
@@ -257,6 +258,8 @@ To correct or extend an approval, stop the gateway and run the command again
 with `--person` or `--skip` for that account. An earlier decision holds until
 then. If the wrong person already got the account, the run takes it back
 (`taken_back`) and ends that person's sign-ins; everybody else stays signed in.
+Skipping a suspended account does not do that, because its sign-in is what keeps
+its person out; name whose account it is instead.
 An access token or a pairing credential they already hold works until it expires,
 at most one hour and one day by default. Naming somebody who already signed in at
 the new login ends their sign-ins too, and they have the account from their next
