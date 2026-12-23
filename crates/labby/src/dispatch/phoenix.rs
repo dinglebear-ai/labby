@@ -1324,14 +1324,6 @@ async fn list_models(runtime: &AppServerRuntime) -> Result<Value, ToolError> {
     Ok(json!({"models": models}))
 }
 
-fn attachments_present(attachments: Option<&Value>) -> bool {
-    match attachments {
-        None | Some(Value::Null) => false,
-        Some(Value::Array(values)) => !values.is_empty(),
-        Some(_) => true,
-    }
-}
-
 fn push_message(session: &mut Session, role: &'static str, text: String) {
     session.messages.push(Message {
         role,
