@@ -2934,8 +2934,7 @@
     "canonical_action": null,
     "applicable_surfaces": [
       "mcp",
-      "api",
-      "web_ui"
+      "api"
     ],
     "applicable_features": [
       "all",
@@ -3471,8 +3470,7 @@
     "canonical_action": null,
     "applicable_surfaces": [
       "mcp",
-      "api",
-      "web_ui"
+      "api"
     ],
     "applicable_features": [
       "all",

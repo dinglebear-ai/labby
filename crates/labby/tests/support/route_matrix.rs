@@ -136,9 +136,9 @@ pub(crate) const SECURITY_INVARIANTS: &[SecurityInvariant] = &[
 // and the admin-only GET /v1/agent-host AHP WebSocket upgrade, its relay to a
 // linked Labby (GET /v1/agent-host/peers/{name}), and its
 // POST account-action dispatch.
-pub(crate) const PINNED_ROUTE_COUNT: usize = 151;
+pub(crate) const PINNED_ROUTE_COUNT: usize = 129;
 pub(crate) const PINNED_METHOD_PATH_SHA256: &str =
-    "30af5c683f2c6ba9115cebdd1826db9267d212fb64c53ab255f3b7f64819d8e2";
+    "3e830f4d355daef05d91d1744e759e98749dbd44dd1d016ed5500f148cc4cc3c";
 
 const MESSAGE_BRIDGE_PROOF: &str = "/v1/notifications/agent/message-bridge-proof";
 
