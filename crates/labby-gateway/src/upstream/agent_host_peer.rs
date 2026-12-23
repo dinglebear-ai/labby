@@ -36,8 +36,8 @@ fn invalid(message: String) -> ToolError {
 /// The peer's agent host address for an upstream's MCP address, `ws` or
 /// `wss` by the upstream's scheme. A path ending in `/mcp` keeps what comes
 /// before it, a reverse-proxy prefix (`/labby-a/mcp` → `/labby-a/v1/agent-host`).
-/// A path under `/mcp/`, or of one segment, is a protected route
-/// (`/mcp/team-skills`), and the peer's agent host is at its origin root. Any
+/// A path under `/mcp/` is a protected route (`/mcp/team-skills`), and the
+/// peer's agent host is at its origin root, as it is for a URL with no path. Any
 /// other path does not say where a proxy prefix ends, and is refused: the
 /// origin root can be another Labby, which must not get this link's token.
 /// Such a link sets `agent_host_url`.
@@ -61,7 +61,7 @@ pub fn agent_host_url(mcp_url: &str) -> Result<url::Url, ToolError> {
     let path = url.path().trim_end_matches('/');
     let prefix = if let Some(prefix) = path.strip_suffix("/mcp") {
         prefix
-    } else if path.starts_with("/mcp/") || path.matches('/').count() <= 1 {
+    } else if path.starts_with("/mcp/") || path.is_empty() {
         ""
     } else {
         return Err(invalid(format!(
@@ -215,15 +215,14 @@ mod tests {
             "wss://labby.example/v1/agent-host"
         );
         assert_eq!(
-            agent_host_url("https://labby.example/svc")
-                .unwrap()
-                .as_str(),
+            agent_host_url("https://labby.example").unwrap().as_str(),
             "wss://labby.example/v1/agent-host"
         );
         // The proxy's own root may be another Labby.
         for unclear in [
             "https://proxy.example/labby-b/mcp/team-skills",
             "https://proxy.example/labby-b/svc",
+            "https://proxy.example/labby-b",
         ] {
             let error = agent_host_url(unclear).unwrap_err();
             assert!(error.to_string().contains("agent_host_url"), "{error}");

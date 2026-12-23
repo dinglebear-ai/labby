@@ -841,8 +841,9 @@ pub struct UpstreamConfig {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub headers_env: BTreeMap<String, String>,
     /// Agent host WebSocket of the Labby this upstream links to, when it
-    /// cannot be worked out from `url`: a protected route behind a proxy
-    /// prefix (`https://proxy/labby-b/mcp/team-skills` needs
+    /// cannot be worked out from `url`, whose path neither ends in `/mcp` nor
+    /// is under `/mcp/`, such as a protected route behind a proxy prefix
+    /// (`https://proxy/labby-b/mcp/team-skills` needs
     /// `wss://proxy/labby-b/v1/agent-host`). The relay sends the link's bearer
     /// token there, so it must share `url`'s origin and proxy prefix.
     #[serde(default, skip_serializing_if = "Option::is_none")]
