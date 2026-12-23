@@ -387,24 +387,6 @@
     "default_port": null
   },
   {
-    "service": "phoenix",
-    "env_var": "LABBY_PHOENIX_OPENAI_API_KEY",
-    "required": false,
-    "secret": true,
-    "description": "Bearer credential sent to Phoenix's OpenAI-compatible provider when it requires one",
-    "example": "<labby_phoenix_openai_api_key>",
-    "default_port": null
-  },
-  {
-    "service": "phoenix",
-    "env_var": "LABBY_PHOENIX_OPENAI_BASE_URL",
-    "required": false,
-    "secret": false,
-    "description": "OpenAI-compatible provider base URL Phoenix can use; must be reachable from the Labby process and carry no credentials, query, or fragment",
-    "example": "http://127.0.0.1:43871/v1",
-    "default_port": null
-  },
-  {
     "service": "proxy",
     "env_var": "LABBY_GW_UPSTREAM_STDERR",
     "required": false,
