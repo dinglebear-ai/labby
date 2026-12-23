@@ -460,8 +460,6 @@ mod tests {
                 "platform",
             ),
             ("projects", "projects.get", "scope.read", "project"),
-            ("agents", "agents.delete", "scope.delete", "agent"),
-            ("tasks", "tasks.result", "scope.read", "task"),
         ] {
             let projected = actions
                 .iter()
@@ -597,8 +595,6 @@ pub(crate) fn dispatch_required_capability(
 ) -> Option<labby_primitives::access::Capability> {
     match service {
         "access" => crate::dispatch::access::required_capability(action),
-        "agents" => crate::dispatch::agents::required_capability(action),
-        "tasks" => crate::dispatch::tasks::required_capability(action),
         "projects" => crate::dispatch::projects::required_capability(action),
         "stash" => crate::dispatch::file_stash::required_capability(action),
         #[cfg(feature = "gateway")]
@@ -631,8 +627,6 @@ pub(crate) fn dispatch_required_capability(
 fn dispatch_resource_family(service: &str) -> Option<&'static str> {
     Some(match service {
         "access" => "platform",
-        "agents" => "agent",
-        "tasks" => "task",
         "projects" => "project",
         "stash" => "stash",
         "gateway" => "gateway",

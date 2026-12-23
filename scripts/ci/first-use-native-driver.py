@@ -107,34 +107,6 @@ def bootstrap():
             time.sleep(0.25)
 
 
-def agent(gateway: Gateway):
-    owner = gateway.principal()
-    provider_url = required("LABBY_QUALIFICATION_PROVIDER_URL")
-    parsed = urllib.parse.urlsplit(provider_url)
-    if not parsed.hostname or parsed.scheme not in {"https", "http"} or parsed.username or parsed.password or parsed.query or parsed.fragment:
-        raise qualification.QualificationError("provider URL is invalid")
-    if parsed.scheme == "http" and parsed.hostname not in {"localhost", "127.0.0.1", "::1"}:
-        raise qualification.QualificationError("qualification provider requires HTTPS or loopback")
-    protocol = os.environ.get("LABBY_QUALIFICATION_PROVIDER_PROTOCOL", "openai")
-    if protocol not in {"openai", "phoenix"}:
-        raise qualification.QualificationError("provider protocol must be openai or phoenix")
-    gateway.action("setup", "settings.env.update", {"section": "agents", "confirm": True, "entries": [
-        {"key": "LABBY_AGENT_PROVIDER_PROTOCOL", "value": protocol},
-        {"key": "LABBY_PHOENIX_OPENAI_BASE_URL", "value": provider_url},
-        {"key": "LABBY_PHOENIX_OPENAI_API_KEY", "value": os.environ.get("LABBY_QUALIFICATION_PROVIDER_KEY", "")},
-    ]})
-    models = gateway.action("agents", "agents.models.list", {"owner_kind": "personal", "owner_id": owner})
-    model = required("LABBY_QUALIFICATION_MODEL")
-    if model not in models.get("models", []):
-        raise qualification.QualificationError("selected model is not offered by the connected provider")
-    identifier = "first-use-qualification"
-    gateway.action("agents", "agents.create", {"agent_id": identifier, "owner_kind": "personal", "owner_id": owner,
-        "model": model, "instructions": "Respond concisely to the user. This is a bounded first-use connection test."})
-    result = gateway.action("agents", "agents.run", {"agent_id": identifier, "input": "Reply with one short sentence confirming that you can respond."})
-    if result.get("status") != "completed" or not isinstance(result.get("output"), str) or not result["output"].strip():
-        raise qualification.QualificationError("starter Agent did not complete with real text output")
-
-
 def clients(gateway: Gateway):
     selected = json.loads(required("LABBY_QUALIFICATION_SELECTED_CLIENTS"))
     if selected:

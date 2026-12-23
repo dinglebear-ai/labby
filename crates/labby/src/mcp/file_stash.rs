@@ -108,7 +108,7 @@ impl LabMcpServer {
         context: &RequestContext<RoleServer>,
     ) -> Result<serde_json::Value, ToolError> {
         match service {
-            "agents" | "tasks" | "projects" => {
+            "projects" => {
                 let identity = verified_identity_from_extensions(&context.extensions)
                     .cloned()
                     .ok_or_else(forbidden)?;
@@ -116,53 +116,18 @@ impl LabMcpServer {
                 ceiling.bound_team = self.route_scope.bound_team_id().map(str::to_owned);
                 // Store lifecycle failures are typed outages, never denials.
                 let store = self.access_runtime.store().await.map_err(|error| {
-                    crate::dispatch::access_errors::map_runtime_error(
-                        match service {
-                            "agents" => "agents",
-                            "tasks" => "tasks",
-                            _ => "projects",
-                        },
-                        error,
-                    )
+                    crate::dispatch::access_errors::map_runtime_error("projects", error)
                 })?;
-                match service {
-                    "agents" => {
-                        crate::dispatch::agents::dispatch(
-                            crate::dispatch::agents::AgentDispatchContext {
-                                store,
-                                identity,
-                                ceiling,
-                            },
-                            action,
-                            params,
-                        )
-                        .await
-                    }
-                    "tasks" => {
-                        crate::dispatch::tasks::dispatch(
-                            crate::dispatch::tasks::TaskDispatchContext {
-                                store,
-                                identity,
-                                ceiling,
-                            },
-                            action,
-                            params,
-                        )
-                        .await
-                    }
-                    _ => {
-                        crate::dispatch::projects::dispatch(
-                            crate::dispatch::projects::ProjectDispatchContext {
-                                store,
-                                identity,
-                                ceiling,
-                            },
-                            action,
-                            params,
-                        )
-                        .await
-                    }
-                }
+                crate::dispatch::projects::dispatch(
+                    crate::dispatch::projects::ProjectDispatchContext {
+                        store,
+                        identity,
+                        ceiling,
+                    },
+                    action,
+                    params,
+                )
+                .await
             }
             "stash" => {
                 let recipient = if action == "stash.grants.create" {

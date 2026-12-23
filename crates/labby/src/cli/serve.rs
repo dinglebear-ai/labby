@@ -1629,8 +1629,9 @@ async fn run_http(
     // Bind once before the router captures AppState. Port zero and hostname
     // resolution must use the socket the server will actually serve.
     let (state, tcp_listener) = if matches!(transport, Transport::Http) {
-        let (listener, destination) = bind_http_listener(host, port).await?;
-        (state.with_phoenix_mcp_url(destination), Some(listener))
+        let listener = bind_http_listener(host, port).await?;
+        let host = listener_host(listener.local_addr()?);
+        (state.with_listener_host(host), Some(listener))
     } else {
         (state, None)
     };
@@ -2054,7 +2055,7 @@ mod update_shutdown_tests {
     }
 }
 
-async fn bind_http_listener(host: &str, port: u16) -> Result<(tokio::net::TcpListener, String)> {
+async fn bind_http_listener(host: &str, port: u16) -> Result<tokio::net::TcpListener> {
     let addr = bind_addr(host, port);
     tracing::info!(
         subsystem = "api_server",
@@ -2063,33 +2064,35 @@ async fn bind_http_listener(host: &str, port: u16) -> Result<(tokio::net::TcpLis
         transport = "http",
         "binding HTTP listener"
     );
-    let listener = bind_or_reclaim(&addr, port).await?;
-    let destination = crate::dispatch::phoenix::listener_mcp_url(listener.local_addr()?);
-    Ok((listener, destination))
+    bind_or_reclaim(&addr, port).await
+}
+
+/// Host part of the URL that reaches a listener bound to `address`. A wildcard
+/// bind is reached over loopback.
+fn listener_host(address: SocketAddr) -> String {
+    use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+
+    match address.ip() {
+        IpAddr::V4(ip) if ip.is_unspecified() => Ipv4Addr::LOCALHOST.to_string(),
+        IpAddr::V6(ip) if ip.is_unspecified() => format!("[{}]", Ipv6Addr::LOCALHOST),
+        IpAddr::V4(ip) => ip.to_string(),
+        IpAddr::V6(ip) => format!("[{ip}]"),
+    }
 }
 
 #[cfg(test)]
-mod phoenix_listener_binding_tests {
-    #[tokio::test]
-    async fn ephemeral_binding_supplies_a_reachable_phoenix_endpoint() {
-        for host in ["127.0.0.1", "::1"] {
-            let (listener, url) = super::bind_http_listener(host, 0).await.unwrap();
-            let address = listener.local_addr().unwrap();
-            assert_ne!(address.port(), 0);
-            assert_eq!(url, format!("http://{address}/mcp"));
-            let destination = url
-                .strip_prefix("http://")
-                .unwrap()
-                .strip_suffix("/mcp")
-                .unwrap();
-            let stream = tokio::time::timeout(
-                std::time::Duration::from_secs(1),
-                tokio::net::TcpStream::connect(destination),
-            )
-            .await
-            .unwrap()
-            .unwrap();
-            assert_eq!(stream.peer_addr().unwrap(), address);
+mod listener_host_tests {
+    #[test]
+    fn preserves_specific_addresses_and_normalizes_wildcards() {
+        for (address, expected) in [
+            ("127.0.0.1:9123", "127.0.0.1"),
+            ("192.0.2.42:9123", "192.0.2.42"),
+            ("0.0.0.0:9123", "127.0.0.1"),
+            ("[::1]:9123", "[::1]"),
+            ("[2001:db8::42]:9123", "[2001:db8::42]"),
+            ("[::]:9123", "[::1]"),
+        ] {
+            assert_eq!(super::listener_host(address.parse().unwrap()), expected);
         }
     }
 }
@@ -3248,9 +3251,9 @@ fn build_mcp_service(
     mcp_config: &crate::config::McpPreferences,
     notifier: PeerNotifier,
 ) -> Result<StreamableHttpService<LabMcpServer, NeverSessionManager>> {
-    // Admit only this bound endpoint for the native Phoenix client. Keep the
-    // additional host scoped to root MCP, not protected upstream routes.
-    let local_host: Vec<_> = state.phoenix_runtime.local_mcp_host().into_iter().collect();
+    // Admit the address this listener is bound to. Keep the additional host
+    // scoped to root MCP, not protected upstream routes.
+    let local_host: Vec<_> = state.listener_host.clone().into_iter().collect();
     build_mcp_service_with_scope(
         state,
         mcp_config,
@@ -4179,14 +4182,14 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn phoenix_listener_host_is_admitted_without_other_hosts() {
-        for (url, accepted) in [
-            ("http://192.0.2.42:9123/mcp", "192.0.2.42:9123"),
-            ("http://192.0.2.42:80/mcp", "192.0.2.42"),
-            ("http://192.0.2.42:80/mcp", "192.0.2.42:80"),
-            ("http://[2001:db8::42]:9123/mcp", "[2001:db8::42]:9123"),
+    async fn listener_host_is_admitted_without_other_hosts() {
+        for (listener_host, accepted) in [
+            ("192.0.2.42", "192.0.2.42:9123"),
+            ("192.0.2.42", "192.0.2.42"),
+            ("192.0.2.42", "192.0.2.42:80"),
+            ("[2001:db8::42]", "[2001:db8::42]:9123"),
         ] {
-            let state = AppState::new().with_phoenix_mcp_url(url);
+            let state = AppState::new().with_listener_host(listener_host);
             let service = super::build_mcp_service(
                 &state,
                 &McpPreferences::default(),
@@ -4205,7 +4208,7 @@ mod tests {
                     .header("host", host)
                     .header("content-type", "application/json")
                     .header("accept", "application/json, text/event-stream")
-                    .body(Body::from(r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2026-07-28","capabilities":{},"clientInfo":{"name":"phoenix-host-test","version":"1"}}}"#))
+                    .body(Body::from(r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2026-07-28","capabilities":{},"clientInfo":{"name":"listener-host-test","version":"1"}}}"#))
                     .unwrap()
             ).await.unwrap();
                 assert_eq!(response.status(), expected, "Host {host}");

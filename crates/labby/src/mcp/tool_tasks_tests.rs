@@ -55,6 +55,12 @@ async fn slow(value: u64) -> Result<CallToolResult, rmcp::ErrorData> {
     Ok(ok(value))
 }
 
+#[tokio::test]
+async fn tasks_capability_is_available_without_an_upstream_pool() {
+    let (_directory, server, _, _) = server_fixture().await;
+    assert!(server.get_info().capabilities.supports_tasks());
+}
+
 #[tokio::test(start_paused = true)]
 async fn tool_task_fast_run_stays_complete() {
     let (_directory, server, _store, owner) = server_fixture().await;

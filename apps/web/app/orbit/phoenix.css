@@ -104,13 +104,6 @@
   color: var(--aurora-text-muted);
 }
 
-.phoenix-subtitle {
-  display: block;
-  overflow: hidden;
-  white-space: nowrap;
-  text-overflow: ellipsis;
-}
-
 .phoenix-ctx-meter { display: inline-flex; align-items: center; gap: 6px; font-variant-numeric: tabular-nums; }
 .phoenix-ctx { height: 4px; width: 80px; border-radius: var(--radius-pill); background: var(--aurora-control-surface); overflow: hidden; }
 .phoenix-ctx > span { display: block; height: 100%; background: var(--aurora-accent-pink); transition: width 240ms var(--motion-ease-out); }

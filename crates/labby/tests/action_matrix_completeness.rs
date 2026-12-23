@@ -507,19 +507,16 @@ fn feature_shape_intent_is_explicit_without_the_live_harness() {
 fn independently_defined_feature_shapes_match_intent_projections() {
     let base = BTreeSet::from([
         "access",
-        "agents",
         "artifact_publish",
         "projects",
         "doctor",
         "server_logs",
         "setup",
         "stash",
-        "tasks",
     ]);
     let gateway = BTreeSet::from([
         "artifacts",
         "access",
-        "agents",
         "browser",
         "bundles",
         "artifact_publish",
@@ -534,7 +531,6 @@ fn independently_defined_feature_shapes_match_intent_projections() {
         "skill_sources",
         "stash",
         "uploads",
-        "tasks",
     ]);
     let shapes = BTreeMap::from([
         ("base", base.clone()),
@@ -546,7 +542,6 @@ fn independently_defined_feature_shapes_match_intent_projections() {
             "fs",
             BTreeSet::from([
                 "access",
-                "agents",
                 "artifact_publish",
                 "doctor",
                 "fs",
@@ -554,7 +549,6 @@ fn independently_defined_feature_shapes_match_intent_projections() {
                 "server_logs",
                 "setup",
                 "stash",
-                "tasks",
             ]),
         ),
         (
@@ -562,7 +556,6 @@ fn independently_defined_feature_shapes_match_intent_projections() {
             BTreeSet::from([
                 "artifacts",
                 "access",
-                "agents",
                 "bundles",
                 "artifact_publish",
                 "doctor",
@@ -574,14 +567,12 @@ fn independently_defined_feature_shapes_match_intent_projections() {
                 "skill_sources",
                 "stash",
                 "uploads",
-                "tasks",
             ]),
         ),
         (
             "lab-admin",
             BTreeSet::from([
                 "access",
-                "agents",
                 "artifact_publish",
                 "doctor",
                 "lab_admin",
@@ -589,7 +580,6 @@ fn independently_defined_feature_shapes_match_intent_projections() {
                 "server_logs",
                 "setup",
                 "stash",
-                "tasks",
             ]),
         ),
         (
@@ -597,7 +587,6 @@ fn independently_defined_feature_shapes_match_intent_projections() {
             BTreeSet::from([
                 "browser",
                 "access",
-                "agents",
                 "artifact_publish",
                 "doctor",
                 "fs",
@@ -614,7 +603,6 @@ fn independently_defined_feature_shapes_match_intent_projections() {
                 "skill_sources",
                 "stash",
                 "uploads",
-                "tasks",
             ]),
         ),
     ]);

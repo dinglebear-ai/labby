@@ -29,7 +29,6 @@ pub(crate) use crate::installation::readiness;
 mod secret_mask;
 use crate::installation::secure_file;
 mod settings;
-pub(crate) use settings::agent_provider_configuration;
 mod state;
 mod token;
 mod types;

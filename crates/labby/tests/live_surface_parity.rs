@@ -47,7 +47,6 @@ fn every_current_multi_surface_service_has_a_parity_partition() {
             BTreeSet::from([
                 "artifacts",
                 "access",
-                "agents",
                 "browser",
                 "bundles",
                 "doctor",
@@ -61,7 +60,6 @@ fn every_current_multi_surface_service_has_a_parity_partition() {
                 "snippets",
                 "sources",
                 "stash",
-                "tasks",
                 "uploads"
             ])
         );

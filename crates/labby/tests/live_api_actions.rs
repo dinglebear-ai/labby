@@ -263,111 +263,6 @@ async fn prepare_authority_action(
         if intent.action == "access.gateway_credential.revoke" {
             drop(post_action(client, base, "/v1/access/admin", "access.gateway_credential.bind", serde_json::json!({"team_id":team_id.unwrap(),"upstream_name":"matrix-upstream","binding_id":format!("binding-{action_id}")}), true).await);
         }
-    } else if intent.service == "agents" {
-        let agent_id = format!("matrix-{action_id}");
-        params["agent_id"] = serde_json::Value::String(agent_id.clone());
-        if intent.action != "agents.create" {
-            let fixture = &action_scenarios::fixtures()["agents"];
-            let mut create = serde_json::Map::new();
-            for name in ["owner_kind", "owner_id", "instructions"] {
-                create.insert(name.to_owned(), fixture.parameters[name].clone());
-            }
-            create.insert("agent_id".into(), agent_id.into());
-            drop(
-                post_action(
-                    client,
-                    base,
-                    "/v1/agents",
-                    "agents.create",
-                    serde_json::Value::Object(create),
-                    true,
-                )
-                .await,
-            );
-        }
-        if matches!(
-            intent.action.as_str(),
-            "agents.session.status" | "agents.session.cancel"
-        ) {
-            let (_, body) = post_action(
-                client,
-                base,
-                "/v1/agents",
-                "agents.run",
-                serde_json::json!({
-                    "agent_id": params["agent_id"],
-                    "input": "Inspect the isolated Agent fixture",
-                    "idempotency_key": format!("status-prerequisite-{action_id}"),
-                }),
-                true,
-            )
-            .await;
-            let response: serde_json::Value = serde_json::from_slice(&body).unwrap();
-            params["session_id"] = response["session_id"].clone();
-        }
-    } else if intent.service == "tasks" {
-        let task_id = format!("matrix-{action_id}");
-        let agent_id = format!("matrix-agent-{action_id}");
-        params["task_id"] = serde_json::Value::String(task_id.clone());
-        params["agent_id"] = serde_json::Value::String(agent_id.clone());
-        let agents = &action_scenarios::fixtures()["agents"];
-        let mut create_agent = serde_json::Map::new();
-        for name in ["owner_kind", "owner_id", "instructions"] {
-            create_agent.insert(name.to_owned(), agents.parameters[name].clone());
-        }
-        create_agent.insert("agent_id".into(), agent_id.into());
-        drop(
-            post_action(
-                client,
-                base,
-                "/v1/agents",
-                "agents.create",
-                serde_json::Value::Object(create_agent),
-                true,
-            )
-            .await,
-        );
-        if intent.action != "tasks.create" {
-            drop(post_action(client, base, "/v1/tasks", "tasks.create", serde_json::json!({"task_id":task_id,"idempotency_key":format!("idem-{action_id}"),"owner_kind":"personal","owner_id":"bootstrap-owner","agent_id":params["agent_id"],"input":"matrix task input"}), true).await);
-        }
-        if intent.action == "tasks.result" {
-            drop(
-                post_action(
-                    client,
-                    base,
-                    "/v1/tasks",
-                    "tasks.queue",
-                    serde_json::json!({"task_id":params["task_id"]}),
-                    true,
-                )
-                .await,
-            );
-            for _ in 0..100 {
-                let (status, body) = post_action(
-                    client,
-                    base,
-                    "/v1/tasks",
-                    "tasks.get",
-                    serde_json::json!({"task_id":params["task_id"]}),
-                    true,
-                )
-                .await;
-                if status.is_success()
-                    && serde_json::from_slice::<serde_json::Value>(&body)
-                        .ok()
-                        .and_then(|value| value["state"].as_str().map(str::to_owned))
-                        .is_some_and(|state| {
-                            matches!(
-                                state.as_str(),
-                                "succeeded" | "failed" | "cancelled" | "expired"
-                            )
-                        })
-                {
-                    break;
-                }
-                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-            }
-        }
     }
     params
 }
@@ -396,7 +291,6 @@ async fn every_api_action_reaches_live_http_or_proves_auth_denial() {
         let mut guard = live_labby::LiveLabbyBuilder::new()
             .env("LABBY_MCP_HTTP_TOKEN", SECRET_CANARY)
             .env("LABBY_E2E_BOOTSTRAP_STATIC_OWNER", "1")
-            .env("LABBY_E2E_DETERMINISTIC_EXECUTORS", "1")
             .existing_root(owned_root.path())
             // The matrix seeds unreachable upstreams. Its pure snippet declares
             // tools: [] so native execution needs no catalog probes in raw mode.
@@ -415,8 +309,6 @@ async fn every_api_action_reaches_live_http_or_proves_auth_denial() {
         let mut outcomes = BTreeMap::new();
         for (service, path, action) in [
             ("access", "/v1/access/admin", "access.team.list"),
-            ("agents", "/v1/agents", "agents.list"),
-            ("tasks", "/v1/tasks", "tasks.list"),
             ("projects", "/v1/projects", "projects.list"),
         ] {
             let (status, body) = post_action(
@@ -727,7 +619,6 @@ async fn every_api_action_reaches_live_http_or_proves_auth_denial() {
             "every API service needs an invalid/error path"
         );
         let required_destructive_denials = BTreeSet::from([
-            "agents".into(),
             "browser".into(),
             "gateway".into(),
             "setup".into(),

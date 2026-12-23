@@ -224,8 +224,8 @@ Because every schema crossing costs the operator an approved offline
 migration, the schema version is bumped only when a shipped feature reads or
 writes the new tables. Tables with no reader or writer outside the migration
 code do not justify a bump. Schema v8 added recurring Task schedules
-(`tasks.schedule_*`) and the image tables of the since-removed Dev Containers
-service; those tables remain, unused, until another change needs a new version.
+and the image tables of the Dev Containers service. Both services were since
+removed; their tables remain, unused, until another change needs a new version.
 Schema v9 adds consumed local Artifact distribution state. Pairing and network
 delivery remain outside that schema; the migration suite pins the current table set.
 

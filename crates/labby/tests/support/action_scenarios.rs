@@ -175,7 +175,6 @@ pub(crate) fn disposition(intent: &CaseIntent) -> Disposition {
 pub(crate) fn fixtures() -> BTreeMap<String, ServiceFixture> {
     let values = [
         include_str!("../fixtures/e2e_actions/access.json"),
-        include_str!("../fixtures/e2e_actions/agents.json"),
         include_str!("../fixtures/e2e_actions/doctor.json"),
         include_str!("../fixtures/e2e_actions/artifact_publish.json"),
         include_str!("../fixtures/e2e_actions/browser.json"),
@@ -187,7 +186,6 @@ pub(crate) fn fixtures() -> BTreeMap<String, ServiceFixture> {
         include_str!("../fixtures/e2e_actions/setup.json"),
         include_str!("../fixtures/e2e_actions/snippets.json"),
         include_str!("../fixtures/e2e_actions/stash.json"),
-        include_str!("../fixtures/e2e_actions/tasks.json"),
         include_str!("../fixtures/e2e_actions/artifacts.json"),
         include_str!("../fixtures/e2e_actions/sources.json"),
         include_str!("../fixtures/e2e_actions/skill_sources.json"),
@@ -714,9 +712,7 @@ pub(crate) fn dedicated_contract_accepts_for(
     // Team's resource is refused by the multi-user boundary this PR enforces.
     // That refusal is the point, not a gap: the API journey drives the same
     // action to its durable state change under an owner it actually holds.
-    if surface == Surface::Mcp
-        && (key.starts_with("access:") || key.starts_with("agents:") || key.starts_with("tasks:"))
-    {
+    if surface == Surface::Mcp && key.starts_with("access:") {
         return error_kind == "forbidden";
     }
     if key.starts_with("artifacts:") && surface == Surface::Mcp {
@@ -765,8 +761,7 @@ fn dedicated_contract_for(key: &str, surface: Surface) -> Option<(&'static str, 
             None
         };
     }
-    if surface == Surface::Mcp
-        && (key.starts_with("access:") || key.starts_with("agents:") || key.starts_with("tasks:"))
+    if surface == Surface::Mcp && (key.starts_with("access:")   )
     {
         return Some((
             "requires_owner_scope_membership_covered_by_api_journey",

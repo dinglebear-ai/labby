@@ -30,10 +30,6 @@ class FakeGateway:
         self.calls.append((action, params))
         if action == "readiness.state":
             return {"checks": [{"check": "selected_clients", "status": "verified" if getattr(self, "clients_verified", False) else "pending"}]}
-        if action == "agents.models.list":
-            return {"models": ["verified-model"]}
-        if action == "agents.run":
-            return {"status": "completed", "output": "Real-provider output fixture"}
         if action.endswith("verification.tools"):
             return {"tools": [{"name": "version", "reviewFingerprint": "review"}]}
         if action.endswith("verification.call"):
@@ -68,21 +64,6 @@ class DriverTests(unittest.TestCase):
             self.assertTrue(started.exists(), 'the descendant fixture never started')
             time.sleep(1.1)
             self.assertFalse(marker.exists(), 'a client descendant survived the outer deadline')
-
-    def test_agent_uses_settings_and_current_identity_and_real_run(self):
-        gateway = FakeGateway()
-        with patch.dict(os.environ, {"LABBY_QUALIFICATION_PROVIDER_URL": "https://provider.example.com/v1", "LABBY_QUALIFICATION_PROVIDER_KEY": "protected", "LABBY_QUALIFICATION_MODEL": "verified-model"}):
-            driver.agent(gateway)
-        self.assertEqual([call[0] for call in gateway.calls], ["settings.env.update", "agents.models.list", "agents.create", "agents.run"])
-        self.assertEqual(gateway.calls[2][1]["owner_id"], "authenticated-owner")
-        self.assertIn({"key": "LABBY_AGENT_PROVIDER_PROTOCOL", "value": "openai"}, gateway.calls[0][1]["entries"])
-
-    def test_wrong_provider_model_cannot_create_agent(self):
-        gateway = FakeGateway()
-        with patch.dict(os.environ, {"LABBY_QUALIFICATION_PROVIDER_URL": "https://provider.example.com/v1", "LABBY_QUALIFICATION_MODEL": "invented"}):
-            with self.assertRaises(driver.qualification.QualificationError):
-                driver.agent(gateway)
-        self.assertNotIn("agents.create", [call[0] for call in gateway.calls])
 
     def test_discovery_mcp_requires_reviewed_revision_and_safe_tool_operation(self):
         with tempfile.TemporaryDirectory() as directory:

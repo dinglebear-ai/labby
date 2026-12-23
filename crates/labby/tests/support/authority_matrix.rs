@@ -120,7 +120,6 @@ pub(crate) fn classify_labby(action: &CatalogAction) -> Option<AuthorityClassifi
             (ResourceFamily::Platform, INSTALLATION, false)
         }
         "access" => (ResourceFamily::Project, USER_OWNED, false),
-        "agents" => (ResourceFamily::Agent, USER_OWNED, false),
         "artifact_publish" => (ResourceFamily::Library, PROJECT_OWNED, true),
         "artifacts" | "bundles" | "sources" | "uploads" => {
             (ResourceFamily::Library, USER_OWNED, true)
@@ -136,7 +135,6 @@ pub(crate) fn classify_labby(action: &CatalogAction) -> Option<AuthorityClassifi
         "jobs" => (ResourceFamily::Task, USER_OWNED, true),
         "projects" => (ResourceFamily::Project, TEAM_OWNED, false),
         "stash" => (ResourceFamily::Stash, USER_OWNED, false),
-        "tasks" => (ResourceFamily::Task, USER_OWNED, false),
         "doctor" | "fs" | "lab_admin" | "server_logs" | "setup" | "skill_sources" => {
             (ResourceFamily::Platform, INSTALLATION, false)
         }

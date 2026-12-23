@@ -415,12 +415,6 @@ pub fn schema_response() -> SettingsSchemaResponse {
                 advanced: false,
             },
             SettingsSectionSpec {
-                id: "agents",
-                label: "Agent provider",
-                description: "Connect the OpenAI-compatible provider that executes Labby's built-in Agents.",
-                advanced: false,
-            },
-            SettingsSectionSpec {
                 id: "surfaces",
                 label: "Surfaces",
                 description: "How browsers and MCP clients reach this gateway, including public URLs and allowed origins.",
@@ -480,41 +474,6 @@ const ADMIN_EMAILS_KEY: &str = "LABBY_AUTH_ADMIN_EMAIL";
 pub fn settings_fields() -> Vec<SettingsFieldSpec> {
     let mut fields = vec![
         admin_emails_field(),
-        enum_env(
-            "agents",
-            "LABBY_AGENT_PROVIDER_PROTOCOL",
-            "Agent provider protocol",
-            "Choose OpenAI for standard /models and /chat/completions APIs. Choose Phoenix only for a provider supporting Phoenix's /sessions extension. Existing installations without this setting retain Phoenix behavior. New Agent runs use changes immediately.",
-            vec![
-                SettingsOption {
-                    value: "openai",
-                    label: "OpenAI-compatible API",
-                },
-                SettingsOption {
-                    value: "phoenix",
-                    label: "Phoenix session extension",
-                },
-            ],
-            Some("openai"),
-        ),
-        editable(
-            "agents",
-            "LABBY_PHOENIX_OPENAI_BASE_URL",
-            "Agent provider URL",
-            "Base URL of the OpenAI-compatible API that Labby Agents call from the gateway server. The address must be reachable from that server, not only from this browser. New Agent runs use the saved connection immediately. Existing runs keep their original connection; restart Labby to update other provider consumers.",
-            SettingsBackend::Env,
-            SettingsControl::Url,
-            SettingsApplyMode::Restart,
-            None,
-            Some("https://provider.example.com/v1"),
-        ),
-        secret_env_editable(
-            "agents",
-            "LABBY_PHOENIX_OPENAI_API_KEY",
-            "Agent provider API key",
-            "Credential sent by the Labby server to the Agent provider. Leave blank only if the provider explicitly supports unauthenticated access. The saved value is never shown again. New Agent runs use the saved connection immediately. Existing runs keep their original connection; restart Labby to update other provider consumers.",
-            None,
-        ),
         editable(
             "core",
             "LABBY_MCP_HTTP_HOST",
@@ -988,16 +947,6 @@ pub fn settings_fields() -> Vec<SettingsFieldSpec> {
             Some("1048576"),
         ),
     ]);
-    for field in &mut fields {
-        if matches!(
-            field.key,
-            "LABBY_PHOENIX_OPENAI_BASE_URL"
-                | "LABBY_PHOENIX_OPENAI_API_KEY"
-                | "LABBY_AGENT_PROVIDER_PROTOCOL"
-        ) {
-            field.apply_mode = SettingsApplyMode::Partial;
-        }
-    }
     fields.extend(readonly_fields());
     fields
 }
@@ -2083,93 +2032,7 @@ fn is_editable_core_env(key: &str) -> bool {
             | "LABBY_LOG_FORMAT"
             | "LABBY_PUBLIC_URL"
             | "LABBY_MCP_GATEWAY_URL"
-            | "LABBY_PHOENIX_OPENAI_BASE_URL"
-            | "LABBY_PHOENIX_OPENAI_API_KEY"
-            | "LABBY_AGENT_PROVIDER_PROTOCOL"
     )
-}
-
-/// Resolve the shared provider for a new Agent operation without mutating the
-/// process environment. Service-manager overrides retain their precedence.
-#[cfg(test)]
-pub(crate) fn agent_provider_values(
-    store: &crate::access::AccessStore,
-) -> Result<(Option<String>, Option<String>), ToolError> {
-    let saved = agent_provider_saved_values(store)?;
-    Ok((
-        saved
-            .get(crate::dispatch::phoenix_openai::BASE_URL_ENV)
-            .cloned(),
-        saved
-            .get(crate::dispatch::phoenix_openai::API_KEY_ENV)
-            .cloned(),
-    ))
-}
-
-pub(crate) fn agent_provider_configuration(
-    store: &crate::access::AccessStore,
-) -> Result<(Option<String>, Option<String>, Option<String>), ToolError> {
-    let saved = agent_provider_saved_values(store)?;
-    Ok((
-        saved
-            .get(crate::dispatch::phoenix_openai::BASE_URL_ENV)
-            .cloned(),
-        saved
-            .get(crate::dispatch::phoenix_openai::API_KEY_ENV)
-            .cloned(),
-        saved
-            .get(crate::dispatch::phoenix_openai::PROTOCOL_ENV)
-            .cloned(),
-    ))
-}
-
-fn agent_provider_saved_values(
-    store: &crate::access::AccessStore,
-) -> Result<BTreeMap<String, String>, ToolError> {
-    let path = store.storage_dir().join(".env");
-    let bytes = match super::secure_file::read_private(&path) {
-        Ok(bytes) => bytes,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Vec::new(),
-        Err(error) => {
-            tracing::warn!(
-                error_kind = ?error.kind(),
-                raw_os_error = error.raw_os_error(),
-                "protected Agent provider configuration read failed"
-            );
-            return Err(ToolError::Sdk {
-                sdk_kind: "provider_configuration_unavailable".into(),
-                message: "The protected Agent provider configuration could not be read".into(),
-            });
-        }
-    };
-    let mut saved = BTreeMap::new();
-    for pair in dotenvy::from_read_iter(bytes.as_slice()) {
-        let (key, value) = pair.map_err(|_| ToolError::Sdk {
-            sdk_kind: "provider_configuration_invalid".into(),
-            message: "The protected Agent provider configuration is malformed".into(),
-        })?;
-        if saved.insert(key, value).is_some() {
-            return Err(ToolError::Sdk {
-                sdk_kind: "provider_configuration_invalid".into(),
-                message: "The protected Agent provider configuration contains duplicate keys"
-                    .into(),
-            });
-        }
-    }
-    for key in [
-        crate::dispatch::phoenix_openai::BASE_URL_ENV,
-        crate::dispatch::phoenix_openai::API_KEY_ENV,
-        crate::dispatch::phoenix_openai::PROTOCOL_ENV,
-    ] {
-        if crate::dispatch::helpers::env_set_outside_dotenv(key) {
-            if let Some(value) = crate::dispatch::helpers::env_non_empty(key) {
-                saved.insert(key.into(), value);
-            } else {
-                saved.remove(key);
-            }
-        }
-    }
-    Ok(saved)
 }
 
 #[cfg(test)]
@@ -2178,7 +2041,7 @@ mod tests {
     use std::collections::{BTreeSet, HashMap};
 
     #[test]
-    fn provider_protocol_schema_is_populated_and_validated() {
+    fn settings_schema_is_populated() {
         let fields = settings_fields();
         for field in &fields {
             assert_ne!(field.label.trim(), "");
@@ -2191,69 +2054,6 @@ mod tests {
                 }
             }
         }
-        let protocol = fields
-            .iter()
-            .find(|field| field.key == "LABBY_AGENT_PROVIDER_PROTOCOL")
-            .unwrap();
-        assert!(validate_string_field(protocol, "openai").is_ok());
-        assert!(validate_string_field(protocol, "phoenix").is_ok());
-        assert!(validate_string_field(protocol, "auto").is_err());
-        assert!(validate_string_field(protocol, "").is_err());
-        assert_eq!(
-            crate::dispatch::phoenix_openai::ProviderProtocol::parse(None).unwrap(),
-            crate::dispatch::phoenix_openai::ProviderProtocol::Phoenix
-        );
-    }
-
-    #[tokio::test]
-    async fn provider_configuration_resolves_protocol_with_connection() {
-        let (_root, store, _) = crate::access::test_support::fixture().await;
-        let path = store.storage_dir().join(".env");
-        super::super::secure_file::replace_journal(&path, b"LABBY_PHOENIX_OPENAI_BASE_URL=https://standard.example/v1\nLABBY_AGENT_PROVIDER_PROTOCOL=openai\n").unwrap();
-        crate::dispatch::helpers::with_env_keys_set_outside_dotenv(BTreeSet::new(), || {
-            let (url, key, mode) = agent_provider_configuration(&store).unwrap();
-            assert_eq!(url.as_deref(), Some("https://standard.example/v1"));
-            assert_eq!(key, None);
-            assert_eq!(mode.as_deref(), Some("openai"));
-        });
-    }
-
-    #[tokio::test]
-    async fn new_agent_connections_follow_saved_values_and_preserve_service_overrides() {
-        let (_root, store, _) = crate::access::test_support::fixture().await;
-        let path = store.storage_dir().join(".env");
-        super::super::secure_file::replace_journal(&path, b"LABBY_PHOENIX_OPENAI_BASE_URL=https://saved.example/v1\nLABBY_PHOENIX_OPENAI_API_KEY=saved-secret\n").unwrap();
-        let empty = BTreeSet::new();
-        crate::dispatch::helpers::with_env_keys_set_outside_dotenv(empty, || {
-            assert_eq!(
-                agent_provider_values(&store).unwrap(),
-                (
-                    Some("https://saved.example/v1".into()),
-                    Some("saved-secret".into())
-                )
-            );
-        });
-        crate::dispatch::helpers::with_env_override(
-            HashMap::from([(
-                "LABBY_PHOENIX_OPENAI_BASE_URL".into(),
-                "https://managed.example/v1".into(),
-            )]),
-            || {
-                crate::dispatch::helpers::with_env_keys_set_outside_dotenv(
-                    BTreeSet::from(["LABBY_PHOENIX_OPENAI_BASE_URL".into()]),
-                    || {
-                        assert_eq!(
-                            agent_provider_values(&store).unwrap().0.as_deref(),
-                            Some("https://managed.example/v1")
-                        );
-                    },
-                );
-            },
-        );
-        super::super::secure_file::replace_journal(&path, b"MALFORMED private-secret LINE\n")
-            .unwrap();
-        let error = agent_provider_values(&store).unwrap_err().to_string();
-        assert!(!error.contains("private-secret"));
     }
 
     #[test]
@@ -2741,13 +2541,7 @@ mod tests {
     #[test]
     fn env_schema_marks_supported_settings_editable() {
         let specs = env_schema().unwrap();
-        for key in [
-            "LABBY_LOG",
-            "LABBY_PUBLIC_URL",
-            "LABBY_MCP_GATEWAY_URL",
-            "LABBY_PHOENIX_OPENAI_BASE_URL",
-            "LABBY_PHOENIX_OPENAI_API_KEY",
-        ] {
+        for key in ["LABBY_LOG", "LABBY_PUBLIC_URL", "LABBY_MCP_GATEWAY_URL"] {
             assert!(
                 specs.iter().find(|spec| spec.key == key).unwrap().editable,
                 "{key} should be editable"

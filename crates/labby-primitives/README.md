@@ -22,7 +22,6 @@ backend. [`lib.rs`](src/lib.rs) is the public module index; the
 | [`canonical_json`](src/canonical_json.rs), [`digest`](src/digest.rs) | Canonical encoding, fingerprints, and validated SHA-256 digest literals |
 | [`ssrf`](src/ssrf.rs) | Shared static HTTPS/host/IP preflight policy and URL redaction |
 | [`mcp`](src/mcp.rs), [`trace`](src/trace.rs) | Private MCP identifiers, optional-catalog error prefixes, and validated trace/correlation metadata |
-| [`agent`](src/agent.rs), [`task`](src/task.rs) | Revision, session, intent, and lifecycle contracts |
 
 ## Metadata and wire compatibility
 
@@ -115,9 +114,6 @@ become tenant, routing, capability, or authentication authority. See the
 
 ## Lifecycle data and state ownership
 
-Agent definitions pin revisions, digests, capabilities, epochs, and sessions.
-Task contracts describe intents, owner/project consistency, transitions,
-attempt leases, and settlement; these are Agent Tasks rather than Depot jobs.
 Constructing a value does not launch a resource or enforce a daemon's runtime
 policy.
 

@@ -1,32 +1,5 @@
 [
   {
-    "service": "agents",
-    "env_var": "LABBY_AGENT_PROVIDER_PROTOCOL",
-    "required": false,
-    "secret": false,
-    "description": "Built-in Agent provider protocol: openai uses standard models and chat/completions endpoints; phoenix also uses provider session extensions. Omitted retains legacy phoenix behavior; select openai for a standard provider",
-    "example": "openai",
-    "default_port": null
-  },
-  {
-    "service": "agents",
-    "env_var": "LABBY_PHOENIX_OPENAI_API_KEY",
-    "required": false,
-    "secret": true,
-    "description": "Bearer credential sent to the OpenAI-compatible Agent execution provider when it requires one",
-    "example": "<labby_phoenix_openai_api_key>",
-    "default_port": null
-  },
-  {
-    "service": "agents",
-    "env_var": "LABBY_PHOENIX_OPENAI_BASE_URL",
-    "required": false,
-    "secret": false,
-    "description": "OpenAI-compatible provider base URL used by Agent and Agent Task execution; must be reachable from the Labby process and carry no credentials, query, or fragment",
-    "example": "http://127.0.0.1:43871/v1",
-    "default_port": null
-  },
-  {
     "service": "auth",
     "env_var": "LABBY_AUTHELIA_CA_CERT_PATH",
     "required": false,

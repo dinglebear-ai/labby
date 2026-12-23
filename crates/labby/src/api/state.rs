@@ -121,8 +121,9 @@ pub struct AppState {
     /// startup replaces it after resolving and observing the configured store.
     pub(crate) access_runtime: Arc<crate::access::AccessRuntime>,
     pub(crate) file_stash_runtime: Arc<crate::file_stash::FileStashRuntime>,
-    /// Container-local Codex App Server adapter for Phoenix.
-    pub(crate) phoenix_runtime: Arc<crate::dispatch::phoenix::PhoenixRuntime>,
+    /// Host of the bound HTTP listener, which root `/mcp` accepts beside the
+    /// loopback names and configured hosts. Unset without a TCP listener.
+    pub(crate) listener_host: Option<String>,
     /// Subsystems that started degraded. Defaults to the process-wide record
     /// written by `labby serve`; tests inject an isolated instance.
     pub(crate) subsystem_health: Arc<crate::runtime_health::SubsystemHealth>,
@@ -219,7 +220,7 @@ impl AppState {
             http_bind_host: None,
             access_runtime: Arc::new(crate::access::AccessRuntime::blocked_unavailable()),
             file_stash_runtime: Arc::new(crate::file_stash::FileStashRuntime::blocked()),
-            phoenix_runtime: Arc::new(crate::dispatch::phoenix::PhoenixRuntime::default()),
+            listener_host: None,
             subsystem_health: crate::runtime_health::SubsystemHealth::process(),
             access_bootstrap_proof: None,
             access_credential_adapter: None,
@@ -327,21 +328,14 @@ impl AppState {
             Default::default(),
             Default::default(),
         ));
-        self.phoenix_runtime = Arc::new(crate::dispatch::phoenix::PhoenixRuntime::new(
-            config.phoenix.clone(),
-        ));
         self.config = Arc::new(config);
         self
     }
 
-    /// Point Phoenix's container-local Codex process at this listener's MCP endpoint.
+    /// Record the host clients on this machine use to reach the bound listener.
     #[must_use]
-    pub(crate) fn with_phoenix_mcp_url(mut self, url: impl Into<Arc<str>>) -> Self {
-        self.phoenix_runtime =
-            Arc::new(crate::dispatch::phoenix::PhoenixRuntime::new_with_mcp_url(
-                self.config.phoenix.clone(),
-                url,
-            ));
+    pub(crate) fn with_listener_host(mut self, host: impl Into<String>) -> Self {
+        self.listener_host = Some(host.into());
         self
     }
 

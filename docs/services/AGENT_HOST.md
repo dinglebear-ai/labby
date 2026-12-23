@@ -30,8 +30,8 @@ is absent from the generated catalogs for now.
 
 Labby mounts `/v1/agent-host` only when the binary has the `gateway` feature,
 API authentication is configured, and Labby is not the integrated trusted
-host. Otherwise the route answers 404 and Phoenix falls back to its Codex App
-Server provider (see [Phoenix](PHOENIX_ASSISTANT.md)). The host starts once
+host. Otherwise the route answers 404 and [Phoenix](PHOENIX_ASSISTANT.md) says that
+this Labby does not run the agent host. The host starts once
 per process, so a change to `[agent_host]` needs a Labby restart.
 
 `claude-agent-acp` and `codex-acp` must be on the `PATH` of the user that runs

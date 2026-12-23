@@ -120,7 +120,7 @@ resolved credentials changed.
 | Applies on reload | Needs a restart |
 | --- | --- |
 | `[[upstream]]`, pending and tombstoned imports | `[mcp]`, `[api]`, `[web]`, `[auth]`, `[admin]`, `[oauth]` |
-| `upstream_request_timeout_ms`, `upstream_relay_timeout_ms` | `[public_urls]`, `[proxy]`, `[workspace]`, `[phoenix]` |
+| `upstream_request_timeout_ms`, `upstream_relay_timeout_ms` | `[public_urls]`, `[proxy]`, `[workspace]` |
 | `[code_mode]`, `[mcp_apps]` | `[log]` other than `filter`, `[local_logs]` |
 | `[gateway]`, including `upstream_max_response_bytes`, `upstream_stderr_level` and `upstream_discovery_concurrency` | `[services]` other than `built_in_upstream_apis_enabled` |
 | `[[virtual_servers]]`, loadouts and protected routes not bound to a gateway subset | `[[openapi.specs]]`, `[depot]`, `[artifacts]`, `gateway_import_mode` |
@@ -178,8 +178,6 @@ environment is an external override and stays authoritative until restart.
   connections used by durable Skill Library imports.
 - `[[skills.sources]]`: git repositories whose skills Labby serves and keeps
   in sync. See [Git skill sources](#git-skill-sources).
-- `[phoenix]`: enablement, provider selection, and launch preferences for the
-  Phoenix assistant.
 - `[agent_host.claude]` and `[agent_host.codex]`: the ACP adapter the
   [agent host](../services/AGENT_HOST.md) starts for each provider, as
   `command`, optional `args` and optional `env`. A provider left out runs
@@ -242,36 +240,10 @@ and its legacy Depot configuration requirement.
 
 ## Phoenix Assistant
 
-Phoenix is disabled by default. Its default `provider = "codex_app_server"`
-requires absolute `command`, `codex_home`, and `workspace_root` paths when
-enabled. Those paths resolve in
-the Labby runtime environment and must point to the Codex executable, its
-isolated account/configuration directory, and a container-owned workspace.
-Phoenix starts Codex through `codex app-server --stdio`, performs the versioned
-initialize handshake, and uses `thread/start` followed by
-`turn/start`. It forces `approvalPolicy = "never"` and `sandbox = "read-only"`;
-App Server requests that need interactive approval are rejected instead of
-being forwarded to the browser.
-
-The HTTP surface is `POST /v1/phoenix`. It requires a verified Labby identity,
-uses the browser session CSRF token for session and turn mutations, and maps
-opaque Phoenix session IDs to Codex thread IDs on the server. Codex paths,
-credentials, and thread IDs are never returned to the browser. Each Codex
-session owns a persistent App Server child. The opaque browser-to-thread
-mapping and session state are process scoped and reset when Labby restarts;
-the current adapter does not restore them through `thread/resume`.
-
-Provision the Codex binary and authenticate the isolated `codex_home` inside
-the gateway host before setting `enabled = true`. Do not point this section
-at a mounted developer home or a remote App Server. The annotated example in
-[../../.config/config.example.toml](../../.config/config.example.toml) uses the
-Codex binary and home installed by `labby setup --provision`.
-
-The alternative `provider = "openai_compatible"` uses the operator-configured
-`LABBY_PHOENIX_OPENAI_BASE_URL` and optional secret
-`LABBY_PHOENIX_OPENAI_API_KEY`. It does not require Codex launch paths.
-`model` is an optional bounded identifier shared by the provider selection.
-The App Server process and sandbox behavior above applies to the Codex provider.
+Phoenix runs on the [agent host](../services/AGENT_HOST.md) and has no
+configuration section of its own. `[phoenix]` configured the retired Codex App
+Server and OpenAI-compatible backends; a config file that still has the table
+loads, and Labby ignores it.
 
 ## Depot Discovery Configuration
 

@@ -1,7 +1,8 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 
-import { PhoenixAgentHost, agentHostAttachments, type AgentHostClient } from './phoenix-agent-host.ts'
+import { PhoenixAgentHost, agentHostAttachments, openPhoenixHost, type AgentHostClient } from './phoenix-agent-host.ts'
+import { PhoenixApiError } from './phoenix-client.ts'
 import { projectAgentHostChat, type AgentHostChat } from './phoenix-agent-host-projection.ts'
 
 const startedAt = '2026-12-19T10:00:00.000Z'
@@ -114,7 +115,6 @@ test('Phoenix starts a session, then steers and stops it, through AHP actions', 
   const host = fakeHost()
   const phoenix = new PhoenixAgentHost(async () => host.client, async () => ['claude'])
   const status = await phoenix.status()
-  assert.equal(status.service, 'agent-host')
   assert.equal(status.available, true)
   assert.deepEqual((await phoenix.models()).models.map((model) => model.model), ['claude'])
 
@@ -169,7 +169,9 @@ test('a tool that completes without success reads as failed, with its error', ()
 test('the agent host counts as available only for agents the caller has an account for', async () => {
   const host = fakeHost()
   const none = new PhoenixAgentHost(async () => host.client, async () => [])
-  assert.equal((await none.status()).available, false)
+  const status = await none.status()
+  assert.equal(status.available, false)
+  assert.match(status.reason ?? '', /no Claude or Codex account/)
   assert.deepEqual((await none.models()).models, [])
   const codexOnly = new PhoenixAgentHost(async () => host.client, async () => ['codex'])
   assert.equal((await codexOnly.status()).available, false)
@@ -182,11 +184,24 @@ test('a configured agent that brings its own login needs no account', async () =
   ])
   const noAccounts = new PhoenixAgentHost(async () => host.client, async () => [])
   assert.equal((await noAccounts.status()).available, true)
-  // It does not count as an account, so Phoenix keeps the Codex App Server.
-  assert.equal(await noAccounts.hasAccountAgent(), false)
-  const withClaude = new PhoenixAgentHost(async () => host.client, async () => ['claude'])
-  await withClaude.status()
-  assert.equal(await withClaude.hasAccountAgent(), true)
+  assert.deepEqual((await noAccounts.models()).models.map((model) => model.model), ['happier'])
+})
+
+test('Phoenix names the reason when the host has no agents or the accounts cannot be read', async () => {
+  const empty = new PhoenixAgentHost(async () => fakeHost('ready', []).client, async () => [])
+  assert.match((await empty.status()).reason ?? '', /has no agents to run/)
+  const unread = new PhoenixAgentHost(async () => fakeHost().client, async () => { throw new Error('database is locked') })
+  assert.match((await unread.status()).reason ?? '', /could not read your agent accounts: database is locked/)
+})
+
+test('an agent host that cannot be opened or never answers reports why', async () => {
+  const refused = { status: async () => { throw new Error('socket closed') } }
+  const failing = (status: number) => async () => { throw new PhoenixApiError(status, 'refused') }
+  await assert.rejects(openPhoenixHost(refused, failing(404)), /does not run the agent host/)
+  await assert.rejects(openPhoenixHost(refused, failing(403)), /administrator sign-in: refused/)
+  await assert.rejects(openPhoenixHost(refused, failing(503)), /could not reach the agent host: refused/)
+  await assert.rejects(openPhoenixHost(refused, async () => []), /passes WebSocket connections.*socket closed/)
+  await assert.rejects(openPhoenixHost({ status: () => new Promise(() => undefined) }, async () => [], 20), /did not answer within 0\.02 seconds/)
 })
 
 test('the context report from the host feeds the context meter', async () => {

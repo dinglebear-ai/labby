@@ -2365,7 +2365,7 @@ mod tests {
                 crate::mcp::route_scope::McpRouteScope::protected_subset_with_capabilities(
                     "project-route",
                     [upstream],
-                    ["fs", "setup", "artifact_publish", "artifacts", "tasks"],
+                    ["fs", "setup", "artifact_publish", "artifacts"],
                     crate::mcp::route_scope::McpRouteCapabilityGates::from_loadout(
                         &GatewayLoadoutConfig {
                             expose_tools,
@@ -2423,42 +2423,6 @@ mod tests {
                         serde_json::from_str(&result.content[0].as_text().unwrap().text).unwrap();
                     assert_eq!(envelope["error"]["kind"], "route_scope_denied", "{tool}");
                 }
-            }
-            if expose_tools {
-                let mut task_context = context.clone();
-                task_context.meta = rmcp::model::RequestMetaObject::with_client_context(
-                    rmcp::model::ProtocolVersion::V_2026_07_28,
-                    rmcp::model::Implementation::new("bound-task-test", "1"),
-                    rmcp::model::ClientCapabilities::builder()
-                        .enable_tasks()
-                        .build(),
-                );
-                let seed = serde_json::json!({"task_id":"example"});
-                assert_eq!(
-                    running
-                        .service()
-                        .native_task_seed(&seed, &task_context)
-                        .await
-                        .unwrap_err()
-                        .kind(),
-                    "forbidden"
-                );
-                task_context
-                    .extensions
-                    .get_mut::<axum::http::request::Parts>()
-                    .unwrap()
-                    .extensions
-                    .remove::<ProjectAccessObservation>();
-                assert_ne!(
-                    running
-                        .service()
-                        .native_task_seed(&seed, &task_context)
-                        .await
-                        .unwrap_err()
-                        .kind(),
-                    "forbidden",
-                    "the same legacy request must reach the fixture's unavailable store"
-                );
             }
             #[cfg(feature = "skills")]
             if expose_tools {

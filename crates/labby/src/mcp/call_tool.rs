@@ -2139,7 +2139,6 @@ impl LabMcpServer {
                 return Ok(response);
             }
 
-            let mut native_task = None;
             tracing::debug!(
                 surface = "mcp",
                 service,
@@ -2314,27 +2313,8 @@ impl LabMcpServer {
             } else if self.registry.dispatch_capability(&service)
                 == Some(crate::registry::DispatchCapability::CallerBound)
             {
-                // A call Code Mode dispatched answers its run, not the client,
-                // so it never negotiates a task handle of its own.
-                let seed = if service == "tasks"
-                    && action == "tasks.queue"
-                    && crate::mcp::native_tasks::native_tasks_negotiated(&context)
-                    && !native_code_mode_dispatch(&context)
-                {
-                    Box::pin(self.native_task_seed(&params, &context))
-                        .await
-                        .map(Some)
-                } else {
-                    Ok(None)
-                };
-                match seed {
-                    Ok(seed) => {
-                        native_task = seed;
-                        self.dispatch_caller_bound_service(&service, &action, params, &context)
-                            .await
-                    }
-                    Err(error) => Err(error),
-                }
+                self.dispatch_caller_bound_service(&service, &action, params, &context)
+                    .await
             } else if service == "gateway" {
                 #[cfg(feature = "gateway")]
                 {
@@ -2538,13 +2518,6 @@ impl LabMcpServer {
                 input_tokens,
             );
             self.trace_dispatch_outcome(&context, &service, &action, elapsed_ms, outcome);
-            if result.is_error != Some(true)
-                && let Some(task) = native_task
-            {
-                return Ok(CallToolResponse::Task(rmcp::model::CreateTaskResult::new(
-                    task,
-                )));
-            }
             return Ok(result.into());
         }
 
@@ -2710,19 +2683,6 @@ impl LabMcpServer {
                 None,
             )),
         }
-    }
-}
-
-/// Whether Code Mode dispatched this call on behalf of its run.
-fn native_code_mode_dispatch(context: &RequestContext<RoleServer>) -> bool {
-    #[cfg(feature = "gateway")]
-    {
-        crate::mcp::codemode_native::is_native_code_mode_dispatch(context)
-    }
-    #[cfg(not(feature = "gateway"))]
-    {
-        let _ = context;
-        false
     }
 }
 

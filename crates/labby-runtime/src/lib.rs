@@ -14,7 +14,6 @@
 //! `labby-auth` and `labby-codemode`, which never touch them.
 
 pub mod agent_error;
-pub mod agent_runtime;
 /// Surface-neutral Artifact domain and local runtime implementation.
 pub mod artifacts;
 /// Typed, versioned authority epochs and short-lived execution leases.
@@ -41,7 +40,6 @@ pub mod redact;
 pub mod response_body;
 pub mod secure_atomic_file;
 pub mod skills;
-pub mod task_runtime;
 pub mod usage_actor;
 
 pub use helpers::{env_non_empty, home_dir, lab_home};

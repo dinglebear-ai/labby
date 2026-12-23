@@ -83,7 +83,7 @@ const KINDS: &[&str] = &[
     "relay_forwarder_init_failed",
     "unavailable",
     "protocol_error",
-    // policy (Agent execution)
+    // policy (authority moved mid-call)
     "authority_changed",
     // bridge
     "bridge_transport_error",

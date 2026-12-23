@@ -1,4 +1,3 @@
-mod agent;
 mod artifact_distribution;
 mod authority;
 mod authorization;
@@ -74,10 +73,6 @@ mod read;
 mod resolver;
 mod runtime;
 mod store;
-mod task;
-pub(crate) mod task_schedule;
-pub(crate) use task::TaskRecord;
-pub(crate) use task_schedule::ScheduleAdmission;
 mod team;
 pub(crate) use team::{ManageTeamProjectInput, ManagedProjectSnapshot};
 mod team_provision;
@@ -127,7 +122,7 @@ pub(crate) use artifact_distribution::{
 #[allow(unused_imports)]
 pub(crate) use authority::{
     ActionAuthoritySpec, AuthorityCeiling, AuthorityRequest, authorize_action,
-    refresh_agent_authority_epochs, refresh_authority_epochs, resolve_personal_owner,
+    refresh_authority_epochs, resolve_personal_owner,
 };
 #[allow(unused_imports)]
 pub(crate) use authorization::{

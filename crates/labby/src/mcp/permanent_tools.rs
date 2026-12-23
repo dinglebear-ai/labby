@@ -366,7 +366,7 @@ fn builtin_service_annotations(service: &RegisteredService) -> ToolAnnotations {
         "stash" => (false, derived_destructive, false, false),
         "skills" => (true, derived_destructive, true, true),
         "doctor" => (false, derived_destructive, true, true),
-        "access" | "agents" | "tasks" | "projects" => (false, derived_destructive, false, false),
+        "access" | "projects" => (false, derived_destructive, false, false),
         "browser" | "gateway" | "setup" | "snippets" | "artifacts" | "bundles" | "jobs"
         | "sources" | "uploads" | "artifact_publish" | "depot_publish" | "skill_sources" => {
             (false, derived_destructive, false, true)
@@ -1153,9 +1153,6 @@ mod tests {
     /// rather than a silent conservative default.
     const EXPECTED_SERVICE_ANNOTATIONS: &[(&str, bool, bool, bool, bool)] = &[
         ("access", false, false, false, false),
-        // `agents.delete` is destructive, so the tool-level union carries it.
-        ("agents", false, true, false, false),
-        ("tasks", false, false, false, false),
         ("projects", false, false, false, false),
         ("doctor", false, false, true, true),
         ("artifact_publish", false, false, false, true),
@@ -1441,10 +1438,8 @@ mod tests {
 
         // Reachable by a caller with `can_execute() == false` at hop 2.
         // Arbitrary browser callbacks require execute permission at downstream hops.
-        // `agents` is absent: `agents.delete` is destructive, so the tool's
-        // `destructiveHint` union is true and a downstream hop requires
-        // execute permission for the whole tool. Narrowing this set follows
-        // the shared metadata; only widening it needs a fresh review.
+        // Narrowing this set follows the shared metadata; only widening it
+        // needs a fresh review.
         let expected_callable = [
             "access",
             "artifact_publish",
@@ -1455,10 +1450,9 @@ mod tests {
             "mcp_app",
             // Projects is caller-bound with no destructive or platform-admin
             // action, so a non-execute caller may reach it and the durable
-            // Team role decides, exactly as for `access` and `tasks`.
+            // Team role decides, exactly as for `access`.
             "projects",
             "sources",
-            "tasks",
             "uploads",
             "gateway_status",
             CODE_MODE_READ_TOOL_NAME,

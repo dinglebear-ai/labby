@@ -7,11 +7,8 @@ pub(crate) mod agent_events;
 // sealer shares agent_events' at-rest key handling.
 #[cfg(feature = "gateway")]
 pub mod agent_host;
-pub(crate) mod agent_llm;
 #[cfg(feature = "gateway")]
 pub(crate) mod agent_messages;
-pub(crate) mod agent_payloads;
-pub(crate) mod agents;
 #[cfg(feature = "skills")]
 pub(crate) mod artifact_control;
 #[cfg(feature = "skills")]
@@ -36,7 +33,6 @@ pub mod error;
 pub(crate) mod execution_catalog;
 pub mod file_stash;
 pub mod fs;
-pub mod fs_atomic;
 #[cfg(feature = "gateway")]
 pub mod gateway;
 pub mod helpers;
@@ -44,9 +40,6 @@ pub mod lab_admin;
 #[cfg(feature = "gateway")]
 pub mod oauth_subject;
 pub mod path_safety;
-pub(crate) mod phoenix;
-pub(crate) mod phoenix_openai;
-pub(crate) mod phoenix_runtime;
 pub(crate) mod projects;
 pub mod redact;
 #[cfg(feature = "skills")]
@@ -63,6 +56,5 @@ pub mod skill_sources;
 pub mod skills;
 #[cfg(feature = "gateway")]
 pub mod snippets;
-pub(crate) mod tasks;
 #[cfg(feature = "gateway")]
 pub mod upstream;
