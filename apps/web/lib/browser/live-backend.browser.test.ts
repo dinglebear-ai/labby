@@ -131,8 +131,7 @@ async function addGatewayThroughUi(page: Page, name: string) {
     if (request.method() === 'POST') observedPosts.push(`${new URL(request.url()).pathname}:${request.postData() ?? ''}`)
   }
   page.on('request', observePost)
-  await page.getByRole('button', { name: 'Gateway actions, search and filters', exact: true }).click()
-  await page.getByRole('menuitem', { name: 'Add server', exact: true }).click()
+  await page.getByRole('button', { name: 'Add server', exact: true }).click()
   const dialog = page.getByRole('dialog', { name: 'Add server' })
   await dialog.getByLabel('Name').fill(name)
   await dialog.getByLabel('URL').fill('http://127.0.0.1:9/mcp')
