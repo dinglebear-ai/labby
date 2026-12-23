@@ -3,12 +3,12 @@ use std::sync::OnceLock;
 
 use serde::Deserialize;
 
-pub(crate) const EXPECTED_ACTIONS: usize = 299;
+pub(crate) const EXPECTED_ACTIONS: usize = 275;
 pub(crate) const EXPECTED_CLI_ACTIONS: usize = 69;
-pub(crate) const EXPECTED_MCP_ACTIONS: usize = 292;
-pub(crate) const EXPECTED_API_ACTIONS: usize = 293;
-pub(crate) const EXPECTED_WEB_ACTIONS: usize = 124;
-pub(crate) const EXPECTED_SHARED_CLI_MCP_API_ACTIONS: usize = 67;
+pub(crate) const EXPECTED_MCP_ACTIONS: usize = 268;
+pub(crate) const EXPECTED_API_ACTIONS: usize = 272;
+pub(crate) const EXPECTED_WEB_ACTIONS: usize = 89;
+pub(crate) const EXPECTED_SHARED_CLI_MCP_API_ACTIONS: usize = 69;
 
 const INTENT_JSON: &str = include_str!("../fixtures/action_cases.json");
 const MULTI_USER_INTENT_JSON: &str = include_str!("../fixtures/multi_user_action_cases.json");
@@ -400,19 +400,15 @@ fn approved_fixture(name: &str) -> bool {
         "artifacts"
             | "access"
             | "browser"
-            | "bundles"
             | "doctor"
             | "gateway"
-            | "jobs"
             | "lab_admin"
             | "server_logs"
             | "setup"
             | "skill_sources"
             | "skills"
             | "snippets"
-            | "sources"
             | "stash"
-            | "uploads"
     ) && matches!(purpose, "readonly" | "workflow" | "destructive")
 }
 

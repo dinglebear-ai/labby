@@ -365,12 +365,10 @@ async fn auth_browser_login(
 async fn auth_callback(
     State(state): State<AppState>,
     ConnectInfo(addr): ConnectInfo<SocketAddr>,
-    headers: HeaderMap,
     query: Query<labby_auth::types::CallbackQuery>,
 ) -> Result<impl IntoResponse, LabAuthError> {
     Ok(labby_auth::authorize::callback(
         State(app_auth_state(&state)?),
-        headers,
         labby_auth::authorize::RemoteAddr(addr),
         query,
     )
@@ -486,7 +484,6 @@ fn build_v1_router(
         get(service_actions),
     );
     v1 = v1.nest("/catalog", services::catalog::routes(state.clone()));
-    v1 = v1.nest("/depot", services::depot::routes(state.clone()));
     #[cfg(target_os = "linux")]
     if api_auth_configured
         && state.enabled_services.contains("stash")
@@ -513,14 +510,6 @@ fn build_v1_router(
                     "/skill_sources",
                     services::skill_sources::routes(state.clone()),
                 );
-            }
-            for service in ["bundles", "jobs", "sources", "uploads"] {
-                if state.enabled_services.contains(service) {
-                    v1 = v1.nest(
-                        &format!("/{service}"),
-                        services::remote_control::routes(service, state.clone()),
-                    );
-                }
             }
         }
     } else {
@@ -1096,52 +1085,7 @@ pub(crate) fn build_router_with_external_auth(
                     RouteAuth::BrowserSession,
                 ),
                 post(crate::api::browser_session::auth_logout),
-            )
-            .route(
-                RouteDescriptor::new(
-                    "GET",
-                    "/auth/reauth/return",
-                    "reauth_return",
-                    "oauth",
-                    RouteAuth::Public,
-                ),
-                get(crate::api::browser_session::reauth_return),
             );
-        if credential_auth_configured {
-            let reauth_routes = crate::api::route_registry::RouteGroup::empty()
-                .route(
-                    RouteDescriptor::new(
-                        "POST",
-                        "/auth/reauth",
-                        "reauth_start",
-                        "oauth",
-                        RouteAuth::BrowserSession,
-                    ),
-                    post(crate::api::browser_session::reauth_start),
-                )
-                .route(
-                    RouteDescriptor::new(
-                        "GET",
-                        "/auth/reauth/{interaction}",
-                        "reauth_poll",
-                        "oauth",
-                        RouteAuth::BrowserSession,
-                    ),
-                    get(crate::api::browser_session::reauth_poll),
-                )
-                .route(
-                    RouteDescriptor::new(
-                        "DELETE",
-                        "/auth/reauth/{interaction}",
-                        "reauth_cancel",
-                        "oauth",
-                        RouteAuth::BrowserSession,
-                    ),
-                    axum::routing::delete(crate::api::browser_session::reauth_cancel),
-                )
-                .map_router(|router| router.route_layer(make_auth_layer(true)));
-            route_group = route_group.merge(reauth_routes);
-        }
         let local_session_routes = services::local_session::routes(state.clone())
             .map_router(|router| router.route_layer(make_auth_layer(true)));
         route_group = route_group.merge(local_session_routes);
@@ -1565,14 +1509,14 @@ mod tests {
     /// MCP-only service. Every other entry must resolve to a mounted route and be
     /// rejected by the shared authentication layer before its handler runs.
     fn registry_http_auth_probe(service: &str) -> Option<(Method, String)> {
-        if service == "lab_admin" || crate::dispatch::depot_publish::is_publish_service(service) {
+        if service == "lab_admin" {
             return None;
         }
         let path = match service {
             "stash" => "/v1/stash/stats".to_string(),
             name @ ("access" | "artifacts" | "browser"
-            | "bundles" | "doctor" | "gateway" | "jobs" | "server_logs" | "setup"
-            | "skill_sources" | "snippets" | "sources" | "uploads") => service_dispatch_path(name),
+            | "doctor" | "gateway" | "server_logs" | "setup"
+            | "skill_sources" | "snippets") => service_dispatch_path(name),
             unknown => panic!(
                 "registered service `{unknown}` has no reviewed HTTP auth probe; add its mounted dispatch route or explicitly classify it as MCP-only"
             ),
@@ -1615,8 +1559,7 @@ mod tests {
         for service in registry.services() {
             let Some((method, path)) = registry_http_auth_probe(service.name) else {
                 assert!(
-                    service.name == "lab_admin"
-                        || crate::dispatch::depot_publish::is_publish_service(service.name),
+                    service.name == "lab_admin",
                     "only reviewed MCP-only services may omit an HTTP route"
                 );
                 continue;

@@ -44,9 +44,6 @@ use std::path::{Path, PathBuf};
 /// they are the common substrate, not peers. See `dispatch/CLAUDE.md` § "Shared subsystems".
 const SHARED_NON_SERVICES: &[&str] = &[
     // Shared subsystems (not 4-file action-dispatched services):
-    // `depot` backs provider discovery projected through the `artifacts`
-    // service; it is not itself a registered product service.
-    "depot",
     // Durable notice authorization and delivery are shared API/MCP runtime
     // operations; this subsystem declares no action-dispatched service catalog.
     "codemode_notices",
@@ -145,19 +142,11 @@ const ALLOWED_EDGES: &[(&str, &str)] = &[
     // canonical Artifact action catalog for surface filtering; it does not
     // own or dispatch Artifact mutations.
     ("skills", "artifacts"),
-    // skill_library → artifact_control: the local transactional library owns
-    // the process-scoped provider-neutral relay used by remote Artifact
-    // discovery and acquisition.
-    ("skill_library", "artifact_control"),
     // skill_library → artifact_distribution: the authenticated Skill Library
     // surface and its follow reconciler invoke the shared managed-mirror
     // coordinator, which owns the AccessStore + ArtifactStore saga for pin,
     // follow, fork, and revocation purge.
     ("skill_library", "artifact_distribution"),
-    // skill_library → remote_control: the authenticated Skill Library surface
-    // delegates provider-neutral remote Artifact actions to their canonical
-    // transport dispatcher after resolving authority through artifact_control.
-    ("skill_library", "remote_control"),
     // snippets → gateway: snippets reuses gateway::code_mode (the shared JS
     //   execution kernel) plus the GatewayManager handle. The Arch-M2
     //   relocation of code_mode to a top-level peer is DEFERRED, so this edge

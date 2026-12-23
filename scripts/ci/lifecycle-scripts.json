@@ -16,7 +16,6 @@
     "scripts/check-version-sync.sh",
     "scripts/kache-gate-selftest.sh",
     "scripts/kache-gate.sh",
-    "scripts/qualify-unified-depot.sh",
     "scripts/ci/check-lifecycle-scripts.sh",
     "scripts/ci/install-pinned-cargo-deny.sh",
     "scripts/ci/labby-live-e2e.sh",

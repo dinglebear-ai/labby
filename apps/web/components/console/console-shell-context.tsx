@@ -78,16 +78,14 @@ export function useIsDesktop(): boolean {
 }
 
 /**
- * The map a route shows, if the viewport and caller allow it. The gateway and
- * fleet maps read admin-only gateway actions; the Discover galaxy reads the
- * catalog any reader may search.
+ * The map a route shows, if the viewport and caller allow it. The maps read
+ * admin-only gateway actions.
  */
 export function canShowMap(pathname: string, desktop: boolean, capabilities: readonly string[] | undefined, mock: boolean): MapKind | null {
   const kind = mapKindForPath(pathname)
   if (!kind || !desktop) return null
   if (mock) return kind
-  const needed = kind === 'galaxy' ? 'scope.read' : 'platform.manage'
-  return capabilities?.includes(needed) ? kind : null
+  return capabilities?.includes('platform.manage') ? kind : null
 }
 
 export function ConsoleShellProvider({ children }: { children: React.ReactNode }) {

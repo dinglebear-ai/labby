@@ -122,7 +122,6 @@ axum.workspace = true
 http-body-util.workspace = true
 hyper = { version = "1.9", features = ["client", "server", "http1", "http2"] }
 hyper-util = { version = "0.1.20", features = ["client-legacy", "http1", "http2", "tokio"] }
-hyper-rustls = { version = "0.27.9", default-features = false, features = ["http1", "http2", "native-tokio", "ring", "tls12"] }
 tower.workspace = true
 tower-http.workspace = true
 utoipa = { workspace = true, optional = true }

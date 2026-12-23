@@ -35,6 +35,10 @@ impl McpRouteCapabilityGates {
     }
 }
 
+/// Upstream name that marks a protected route as the Team's own: a first OAuth
+/// call there admits the caller as a Team member.
+pub(crate) const TEAM_UPSTREAM: &str = "team-depot";
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) enum McpRouteScope {
     #[default]
@@ -231,20 +235,8 @@ impl McpRouteScope {
 
     pub(crate) fn allows_service(&self, service: &str) -> bool {
         match self {
-            Self::Root => !crate::dispatch::depot_publish::is_publish_service(service),
-            Self::ProtectedSubset {
-                services,
-                upstreams,
-                expose_tools,
-                ..
-            } => {
-                if crate::dispatch::depot_publish::is_publish_service(service) {
-                    *expose_tools
-                        && upstreams.contains(crate::dispatch::depot_publish::REQUIRED_UPSTREAM)
-                } else {
-                    services.contains(service)
-                }
-            }
+            Self::Root => true,
+            Self::ProtectedSubset { services, .. } => services.contains(service),
         }
     }
 
@@ -405,8 +397,6 @@ mod tests {
     fn root_allows_everything() {
         let scope = McpRouteScope::Root;
         assert!(scope.allows_service("gateway"));
-        assert!(!scope.allows_service("artifact_publish"));
-        assert!(!scope.allows_service("depot_publish"));
         assert!(scope.allows_upstream("gateway-alpha"));
         assert!(scope.exposes_tools());
         assert!(scope.exposes_resources());
@@ -415,39 +405,6 @@ mod tests {
         assert!(scope.exposes_code_mode());
         assert!(scope.is_root());
         assert_eq!(scope.label(), "root");
-    }
-
-    #[test]
-    fn artifact_publish_is_owned_only_by_team_depot_protected_routes() {
-        let allowed = McpRouteScope::protected_subset("linear", ["team-depot"], ["skills"], false);
-        let wrong_upstream =
-            McpRouteScope::protected_subset("linear", ["catalog-depot"], ["skills"], false);
-        assert!(allowed.allows_service("artifact_publish"));
-        assert!(allowed.allows_service("depot_publish"));
-        assert!(!wrong_upstream.allows_service("artifact_publish"));
-        assert!(!wrong_upstream.allows_service("depot_publish"));
-    }
-
-    #[test]
-    fn explicit_publish_service_cannot_bypass_team_route_capabilities() {
-        for (upstream, expose_tools, expected) in [
-            ("catalog-depot", true, false),
-            ("team-depot", false, false),
-            ("team-depot", true, true),
-        ] {
-            let scope = McpRouteScope::protected_subset_with_capabilities(
-                "team",
-                [upstream],
-                ["artifact_publish", "depot_publish", "skills"],
-                McpRouteCapabilityGates {
-                    expose_tools,
-                    ..McpRouteCapabilityGates::all(false)
-                },
-            );
-            assert_eq!(scope.allows_service("artifact_publish"), expected);
-            assert_eq!(scope.allows_service("depot_publish"), expected);
-            assert!(scope.allows_service("skills"));
-        }
     }
 
     #[test]

@@ -84,6 +84,17 @@ identifiers were removed. Commit links remain the authoritative historical recor
   bound to stays, and so do any other Projects already in the access store.
   Archive any Project whose access should end before upgrading, because no action
   archives one afterwards.
+- **depot:** the built-in Depot client is gone: the Discover, sources, jobs,
+  uploads, bundles, and Depot administration pages; the `artifact_publish`,
+  `sources`, `jobs`, `uploads`, and `bundles` services; the remote `artifacts.*`
+  actions; Depot sources in Code Mode search; `/v1/depot/*`; signed Depot
+  delegation and access projection; the `/auth/reauth` step-up flow that only
+  Depot administration used; and the Depot ingestion monitor with its Apprise
+  alerts. Connect Depot as an ordinary MCP upstream instead. Local Artifacts,
+  the Skill library, managed copies, and repository sources are unchanged.
+  Existing databases and config files still open: `[depot]` tables, `depot`
+  Artifact sources, and retired Code Mode search source names are ignored, and
+  `[depot.private_hosts]` still applies until `[artifacts.private_hosts]` is set.
 
 ### Changed
 

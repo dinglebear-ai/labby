@@ -1,7 +1,7 @@
 ---
 title: "Access Control Progress"
 created: "2026-08-22"
-updated: "2026-08-23"
+updated: "2026-12-23"
 status: "historical-progress"
 ---
 
@@ -360,12 +360,12 @@ Milestone 0A implementation evidence: `labby-auth` now emits one transport-indep
 - [x] managed mirror preserves source authority and never acquires ownership.
 - [x] managed pin.
 - [x] follow/subscription state.
-- [x] auto-approved update reauthorization. The serve-owned follow reconciler polls `auto_approved` subscriptions and reauthorizes every exact revision before applying it.
+- [ ] auto-approved update. No configured source reports new revisions, so `artifacts.follow_managed` accepts only `pinned`; `artifacts.follow_update` applies one caller-supplied exact revision with fresh authorization.
 - [x] personal fork.
 - [ ] detached export authorization. The existing secret-safe exact-acquisition export primitive is tested, but no distribution-authorized product action invokes it yet.
 - [ ] reshare authorization. Policy evaluation exists, but no reshare operation is wired.
 - [x] license/publication/takedown intersection.
-- [x] revocation states. The follow reconciler moves managed mirrors to `access_revoked`/`source_withdrawn`, pauses following, purges managed bytes, and retries a purge that failed after restriction until the mirror reaches `removed`. Source-withdrawal detection currently reads Depot heads only; `repository:` sources get access revocation but no withdrawal check.
+- [x] revocation states. The follow reconciler moves managed mirrors whose owner or assignment lost access to `access_revoked`, pauses following, purges managed bytes, and retries a purge that failed after restriction until the mirror reaches `removed`. `repository:` sources get access revocation but no withdrawal check.
 
 ### Phase 10: Personal Labby pairing/remote transfer
 

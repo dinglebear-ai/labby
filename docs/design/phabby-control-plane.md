@@ -1,11 +1,15 @@
 ---
 title: "Phabby Shared Control Plane"
-status: accepted-target
+status: superseded
 created: "2026-08-22"
-updated: "2026-08-23"
+updated: "2026-12-23"
 ---
 
 # Phabby Shared Control Plane
+
+> **Superseded on 2026-12-23.** This target depended on Labby integrating Depot
+> directly. Labby has no built-in Depot client and no Phabby delivery contract; Depot connects like any other
+> MCP upstream. This record is kept for its history and is not a current target.
 
 Phabby is the accepted target for one open-source Phoenix/OTP human control
 plane shared by personal Labby and hosted Depot. This is a migration target,

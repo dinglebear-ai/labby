@@ -8,24 +8,24 @@ import { Button } from './button'
 import { DropdownMenu, DropdownMenuTrigger } from './dropdown-menu'
 
 test('icon-led Button derives an accessible name and tooltip from its text', () => {
-  const markup = renderToStaticMarkup(<Button><Search />Discover</Button>)
+  const markup = renderToStaticMarkup(<Button><Search />Browse</Button>)
 
-  assert.match(markup, /aria-label="Discover"/)
-  assert.match(markup, /title="Discover"/)
+  assert.match(markup, /aria-label="Browse"/)
+  assert.match(markup, /title="Browse"/)
   assert.match(markup, /data-slot="button"/)
 })
 
 test('Button preserves explicit labels and supports asChild links', () => {
   const explicit = renderToStaticMarkup(
-    <Button aria-label="Search the catalog" title="Catalog search"><Search />Discover</Button>,
+    <Button aria-label="Search the catalog" title="Catalog search"><Search />Browse</Button>,
   )
   assert.match(explicit, /aria-label="Search the catalog"/)
   assert.match(explicit, /title="Catalog search"/)
 
-  const link = renderToStaticMarkup(<Button asChild><a href="/depot"><Search />Discover</a></Button>)
-  assert.match(link, /href="\/depot"/)
-  assert.match(link, /aria-label="Discover"/)
-  assert.match(link, /title="Discover"/)
+  const link = renderToStaticMarkup(<Button asChild><a href="/library"><Search />Browse</a></Button>)
+  assert.match(link, /href="\/library"/)
+  assert.match(link, /aria-label="Browse"/)
+  assert.match(link, /title="Browse"/)
 })
 
 test('DropdownMenuTrigger derives its accessible name and tooltip', () => {

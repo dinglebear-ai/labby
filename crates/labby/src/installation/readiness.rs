@@ -27,20 +27,19 @@ const MAX_AGE_SECONDS: u64 = 24 * 60 * 60;
 pub(crate) enum Check {
     GatewayAuthenticated,
     SelectedClients,
-    CatalogSearch,
     McpToolCall,
 }
 
-const REQUIRED: [Check; 4] = [
+const REQUIRED: [Check; 3] = [
     Check::GatewayAuthenticated,
     Check::SelectedClients,
-    Check::CatalogSearch,
     Check::McpToolCall,
 ];
 
-/// Checks earlier versions recorded for the built-in Agents. Their evidence is
-/// dropped when a saved journal is read, so the journal still opens.
-const RETIRED_CHECKS: [&str; 2] = ["agent_provider", "agent_run"];
+/// Checks earlier versions recorded for the built-in Agents and the built-in
+/// Depot search. Their evidence is dropped when a saved journal is read, so the
+/// journal still opens.
+const RETIRED_CHECKS: [&str; 3] = ["agent_provider", "agent_run", "catalog_search"];
 
 // Unknown fields are allowed: evidence saved by earlier versions carries an
 // `agent_run` field.
@@ -118,7 +117,6 @@ fn configuration_digest(root: &Path, check: Check) -> Result<String, ToolError> 
     };
     let sections: &[&str] = match check {
         Check::GatewayAuthenticated | Check::SelectedClients => &["auth", "mcp", "public_urls"],
-        Check::CatalogSearch => &["depot"],
         Check::McpToolCall => &["upstream", "gateway", "mcp", "protected_mcp_routes"],
     };
     let mut referenced_env = std::collections::BTreeSet::new();
@@ -147,11 +145,6 @@ fn configuration_digest(root: &Path, check: Check) -> Result<String, ToolError> 
                 || key.starts_with("LABBY_OAUTH_")
                 || key.starts_with("LABBY_MCP_HTTP_")
                 || matches!(key, "LABBY_PUBLIC_URL" | "LABBY_MCP_PUBLIC_URL")
-        }
-        Check::CatalogSearch => {
-            key.starts_with("LABBY_DEPOT_")
-                || key.starts_with("DEPOT_")
-                || referenced_env.contains(key)
         }
         Check::McpToolCall => key.starts_with("LABBY_GATEWAY_") || referenced_env.contains(key),
     };
@@ -255,7 +248,6 @@ pub(crate) struct CheckFingerprint {
     check: Check,
     digest: String,
     attempt: String,
-    previous: Option<Evidence>,
 }
 
 pub(crate) fn begin_verification_for_store(
@@ -274,11 +266,7 @@ fn begin_verification_at(
     let _lock = journal_lock(root, subject)?;
     let digest = configuration_digest(root, check)?;
     let mut journal = read(root, subject)?;
-    let previous = if check == Check::CatalogSearch {
-        journal.checks.get(&check).cloned()
-    } else {
-        journal.checks.remove(&check)
-    };
+    journal.checks.remove(&check);
     let attempt = uuid::Uuid::new_v4().to_string();
     journal.attempts.insert(check, attempt.clone());
     save(root, subject, &journal)?;
@@ -286,67 +274,7 @@ fn begin_verification_at(
         check,
         digest,
         attempt,
-        previous,
     })
-}
-
-/// A healthy empty search can retain earlier real-result qualification. It
-/// never creates new evidence or refreshes its timestamp/expiry.
-pub(crate) fn preserve_catalog_verification_for_store(
-    store: &crate::access::AccessStore,
-    subject: &str,
-    expected: CheckFingerprint,
-) -> Result<(), ToolError> {
-    preserve_catalog_verification_at(&store.storage_dir(), subject, expected)
-}
-
-fn preserve_catalog_verification_at(
-    root: &Path,
-    subject: &str,
-    expected: CheckFingerprint,
-) -> Result<(), ToolError> {
-    if expected.check != Check::CatalogSearch {
-        return Err(failure("not a catalog verification"));
-    }
-    let _lock = journal_lock(root, subject)?;
-    let mut journal = read(root, subject)?;
-    if journal.attempts.get(&expected.check) != Some(&expected.attempt) {
-        return Err(failure("A newer verification superseded this check"));
-    }
-    if configuration_digest(root, expected.check)? != expected.digest {
-        return Err(failure("Configuration changed during verification"));
-    }
-    if let Some(previous) = expected
-        .previous
-        .filter(|e| e.configuration_digest == expected.digest)
-    {
-        journal.checks.insert(expected.check, previous);
-        save(root, subject, &journal)?;
-    }
-    Ok(())
-}
-
-pub(crate) fn fail_verification_for_store(
-    store: &crate::access::AccessStore,
-    subject: &str,
-    expected: CheckFingerprint,
-) -> Result<(), ToolError> {
-    fail_verification_at(&store.storage_dir(), subject, expected)
-}
-
-fn fail_verification_at(
-    root: &Path,
-    subject: &str,
-    expected: CheckFingerprint,
-) -> Result<(), ToolError> {
-    let _lock = journal_lock(root, subject)?;
-    let mut journal = read(root, subject)?;
-    // An older failure cannot erase a newer successful attempt either.
-    if journal.attempts.get(&expected.check) == Some(&expected.attempt) {
-        journal.checks.remove(&expected.check);
-        save(root, subject, &journal)?;
-    }
-    Ok(())
 }
 
 fn save(root: &Path, subject: &str, journal: &Journal) -> Result<(), ToolError> {
@@ -623,20 +551,18 @@ mod tests {
     }
 
     #[test]
-    fn newer_failed_attempt_fences_older_success_and_survives_reload() {
+    fn newer_attempt_fences_older_success_and_survives_reload() {
         let root = tempfile::tempdir().unwrap();
         let old = begin_verification_at(root.path(), "user", Check::McpToolCall).unwrap();
         let latest = begin_verification_at(root.path(), "user", Check::McpToolCall).unwrap();
-        fail_verification_at(root.path(), "user", latest).unwrap();
         assert!(complete_attempt(root.path(), "user", old, 10).is_err());
         assert_eq!(
-            snapshot_at(root.path(), "user", 11).unwrap().checks[3].status,
+            snapshot_at(root.path(), "user", 11).unwrap().checks[2].status,
             CheckStatus::Pending
         );
-        let latest = begin_verification_at(root.path(), "user", Check::McpToolCall).unwrap();
         complete_attempt(root.path(), "user", latest, 12).unwrap();
         assert_eq!(
-            snapshot_at(root.path(), "user", 13).unwrap().checks[3].status,
+            snapshot_at(root.path(), "user", 13).unwrap().checks[2].status,
             CheckStatus::Verified
         );
     }
@@ -655,56 +581,19 @@ mod tests {
     }
 
     #[test]
-    fn healthy_empty_catalog_preserves_real_receipt_without_minting_or_extending_it() {
+    fn verification_rejects_configuration_changed_while_it_ran() {
         let root = tempfile::tempdir().unwrap();
-        let first = begin_verification_at(root.path(), "user", Check::CatalogSearch).unwrap();
-        preserve_catalog_verification_at(root.path(), "user", first).unwrap();
-        assert_eq!(
-            snapshot_at(root.path(), "user", 11).unwrap().checks[2].status,
-            CheckStatus::Pending
-        );
-        record_at(root.path(), "user", Check::CatalogSearch, "public", 10).unwrap();
-        let old = begin_verification_at(root.path(), "user", Check::CatalogSearch).unwrap();
-        let latest = begin_verification_at(root.path(), "user", Check::CatalogSearch).unwrap();
-        preserve_catalog_verification_at(root.path(), "user", latest).unwrap();
-        assert!(preserve_catalog_verification_at(root.path(), "user", old).is_err());
-        let state = snapshot_at(root.path(), "user", 11).unwrap();
-        assert_eq!(state.checks[2].status, CheckStatus::Verified);
-        assert_eq!(state.checks[2].verified_at, Some(10));
-        assert_eq!(
-            snapshot_at(root.path(), "user", 11 + MAX_AGE_SECONDS)
-                .unwrap()
-                .checks[2]
-                .status,
-            CheckStatus::NeedsRecheck
-        );
-        let failure = begin_verification_at(root.path(), "user", Check::CatalogSearch).unwrap();
-        fail_verification_at(root.path(), "user", failure).unwrap();
-        assert_eq!(
-            snapshot_at(root.path(), "user", 11).unwrap().checks[2].status,
-            CheckStatus::Pending
-        );
-    }
-
-    #[test]
-    fn older_catalog_failure_cannot_clear_newer_success_and_changed_configuration_is_rejected() {
-        let root = tempfile::tempdir().unwrap();
-        let old = begin_verification_at(root.path(), "user", Check::CatalogSearch).unwrap();
-        let latest = begin_verification_at(root.path(), "user", Check::CatalogSearch).unwrap();
-        complete_attempt(root.path(), "user", latest, 10).unwrap();
-        fail_verification_at(root.path(), "user", old).unwrap();
-        assert_eq!(
-            snapshot_at(root.path(), "user", 11).unwrap().checks[2].status,
-            CheckStatus::Verified
-        );
-        let changed = begin_verification_at(root.path(), "user", Check::CatalogSearch).unwrap();
-        std::fs::write(root.path().join("config.toml"), "[depot]\nenabled=false\n").unwrap();
-        assert!(preserve_catalog_verification_at(root.path(), "user", changed.clone()).is_err());
+        let changed = begin_verification_at(root.path(), "user", Check::McpToolCall).unwrap();
+        std::fs::write(
+            root.path().join("config.toml"),
+            "[gateway]\nname=\"changed\"\n",
+        )
+        .unwrap();
         assert!(complete_attempt(root.path(), "user", changed, 12).is_err());
     }
 
     #[test]
-    fn journal_with_retired_agent_checks_still_opens() {
+    fn journal_with_retired_checks_still_opens() {
         let root = tempfile::tempdir().unwrap();
         record_at(root.path(), "user", Check::McpToolCall, "tool", 10).unwrap();
         let mut value = serde_json::to_value(read(root.path(), "user").unwrap()).unwrap();
@@ -714,7 +603,8 @@ mod tests {
         evidence["agent_run"] =
             serde_json::json!({"agent_id": "starter", "version": 1, "session_id": "session-1"});
         value["checks"]["agent_run"] = evidence;
-        value["attempts"] = serde_json::json!({"agent_run": "attempt-1"});
+        value["checks"]["catalog_search"] = value["checks"]["agent_provider"].clone();
+        value["attempts"] = serde_json::json!({"agent_run": "attempt-1", "catalog_search": "attempt-2"});
         let path = root
             .path()
             .join("first-use")
@@ -723,7 +613,7 @@ mod tests {
             .unwrap();
         let state = snapshot_at(root.path(), "user", 11).unwrap();
         assert_eq!(state.checks.len(), REQUIRED.len());
-        assert_eq!(state.checks[3].status, CheckStatus::Verified);
+        assert_eq!(state.checks[2].status, CheckStatus::Verified);
         begin_verification_at(root.path(), "user", Check::SelectedClients).unwrap();
         assert_eq!(read(root.path(), "user").unwrap().attempts.len(), 1);
     }
@@ -741,7 +631,7 @@ mod tests {
         super::super::secure_file::replace_journal(&path, &serde_json::to_vec(&value).unwrap())
             .unwrap();
         assert_eq!(
-            snapshot_at(root.path(), "user", 11).unwrap().checks[3].status,
+            snapshot_at(root.path(), "user", 11).unwrap().checks[2].status,
             CheckStatus::Verified
         );
         let latest = begin_verification_at(root.path(), "user", Check::McpToolCall).unwrap();

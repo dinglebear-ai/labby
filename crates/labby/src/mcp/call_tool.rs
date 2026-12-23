@@ -24,95 +24,6 @@ use serde_json::Value;
 #[cfg(feature = "gateway")]
 use tracing::Instrument as _;
 
-#[cfg(test)]
-const MAX_DEPOT_PUBLISH_ARCHIVE_BYTES: usize = crate::dispatch::depot_publish::MAX_ARCHIVE_BYTES;
-#[cfg(test)]
-const MAX_DEPOT_PUBLISH_BASE64_BYTES: usize = crate::dispatch::depot_publish::MAX_BASE64_BYTES;
-
-#[cfg(test)]
-fn depot_publish_params(params: &Value) -> Result<(String, Vec<u8>, Option<String>), ToolError> {
-    let request = crate::dispatch::depot_publish::PublishRequest::from_wire(params)?;
-    Ok((request.filename, request.archive, request.namespace))
-}
-
-fn depot_publish_grant(
-    context: &RequestContext<RoleServer>,
-) -> Option<&labby_primitives::product_credential::BoundAccessGrant> {
-    let parts = context.extensions.get::<axum::http::request::Parts>()?;
-    let auth = parts
-        .extensions
-        .get::<labby_auth::auth_context::AuthContext>()?;
-    if !auth
-        .scopes
-        .iter()
-        .any(|scope| matches!(scope.as_str(), "lab" | "lab:admin"))
-    {
-        return None;
-    }
-    parts.extensions.get()
-}
-
-#[cfg(feature = "gateway")]
-async fn project_depot_publish_authorized(
-    server: &LabMcpServer,
-    context: &RequestContext<RoleServer>,
-) -> bool {
-    let ProjectExecutionBinding::Bound {
-        transport,
-        identity,
-    } = project_execution_binding(&context.extensions, SystemTime::now())
-    else {
-        return false;
-    };
-    let Some(manager) = server.gateway_manager.as_deref() else {
-        return false;
-    };
-    crate::mcp::bound_access::bind_artifact_publish_access_context(
-        server.access_runtime.as_ref(),
-        manager,
-        identity.clone(),
-        transport.core().route().route_name(),
-        transport.core().route().resource(),
-        transport.core().route().project_id(),
-    )
-    .await
-    .is_ok_and(|publish| publish.authorizes_publish_from(transport.core()))
-}
-
-#[cfg(feature = "gateway")]
-fn depot_publish_revalidator(
-    extensions: &rmcp::model::Extensions,
-) -> Option<&crate::mcp::bound_access::DepotPublishRevalidator> {
-    extensions
-        .get::<axum::http::request::Parts>()?
-        .extensions
-        .get()
-}
-
-#[cfg(feature = "gateway")]
-async fn revalidate_depot_publish(
-    server: &LabMcpServer,
-    context: &RequestContext<RoleServer>,
-) -> Result<
-    labby_primitives::product_credential::BoundAccessGrant,
-    crate::dispatch::depot::DepotError,
-> {
-    use crate::dispatch::depot::DepotError;
-    let original = depot_publish_grant(context).ok_or(DepotError::DelegationUnavailable)?;
-    let revalidator =
-        depot_publish_revalidator(&context.extensions).ok_or(DepotError::DelegationUnavailable)?;
-    let current = revalidator.authorize().await?;
-    if current != *original
-        || !server
-            .route_scope
-            .allows_service(crate::dispatch::depot_publish::SERVICE)
-        || !project_depot_publish_authorized(server, context).await
-    {
-        return Err(DepotError::DelegationUnavailable);
-    }
-    Ok(current)
-}
-
 use crate::dispatch::error::ToolError;
 #[cfg(feature = "gateway")]
 use crate::dispatch::gateway::manager::CallbackToolLookup;
@@ -794,22 +705,16 @@ impl LabMcpServer {
                 if request.name.as_ref() == super::session_messages::TOOL_NAME {
                     return Box::pin(self.call_messages(request, &context)).await;
                 }
-                // The owned shims honor the route's loadout like every other
+                // The owned call honors the route's loadout like every other
                 // direct tool call: a loadout that disables Tools disables them.
                 #[cfg(feature = "skills")]
-                let owned_shim = is_project_depot_publish_call(&request)
-                    || is_project_artifact_management_call(&request);
-                #[cfg(not(feature = "skills"))]
-                let owned_shim = is_project_depot_publish_call(&request);
+                let owned_shim = is_project_artifact_management_call(&request);
+                #[cfg(feature = "skills")]
                 if owned_shim
                     && let Some(response) =
                         self.direct_tool_route_scope_denial(&context, request.name.as_ref())
                 {
                     return Ok(response);
-                }
-                if is_project_depot_publish_call(&request) {
-                    return Box::pin(self.call_tool_response_dispatch_impl(request, context, true))
-                        .await;
                 }
                 #[cfg(feature = "skills")]
                 if is_project_artifact_management_call(&request) {
@@ -858,8 +763,7 @@ impl LabMcpServer {
         let upstream_request = Box::new(request.clone());
         let args = request.arguments.unwrap_or_default();
         let atomic_target = self.registry.resolve_atomic_action(&wire_name);
-        let is_atomic = atomic_target.is_some();
-        let (mut service, mut action, params) = match atomic_target {
+        let (service, action, params) = match atomic_target {
             Some((service, action)) => (
                 service.name.to_string(),
                 action.name.to_string(),
@@ -874,13 +778,6 @@ impl LabMcpServer {
                 args.get("params").cloned().unwrap_or(Value::Null),
             ),
         };
-        if !is_atomic
-            && crate::dispatch::depot_publish::resolve_call(&service, &action)
-                == crate::dispatch::depot_publish::CallResolution::Legacy
-        {
-            service = crate::dispatch::depot_publish::SERVICE.to_owned();
-            action = crate::dispatch::depot_publish::ACTION.to_owned();
-        }
         let instance = params
             .get("instance")
             .and_then(Value::as_str)
@@ -2096,37 +1993,7 @@ impl LabMcpServer {
                 route = "builtin",
                 "dispatch route selected"
             );
-            let result = if cfg!(feature = "gateway")
-                && crate::dispatch::depot_publish::is_publish_call(&service, &action)
-            {
-                #[cfg(feature = "gateway")]
-                {
-                    match (
-                    self.route_scope
-                        .allows_service(crate::dispatch::depot_publish::SERVICE),
-                    project_depot_publish_authorized(self, &context).await,
-                    depot_publish_grant(&context),
-                    self.route_runtime.depot(),
-                ) {
-                    (true, true, Some(_), Some(depot)) => match crate::dispatch::depot_publish::PublishRequest::from_wire(&params) {
-                        Ok(request) => crate::dispatch::depot_publish::publish(
-                                depot,
-                                request,
-                                || revalidate_depot_publish(self, &context),
-                            )
-                            .await
-                            .map_err(crate::dispatch::depot::publish_tool_error),
-                        Err(error) => Err(error),
-                    },
-                    _ => Err(ToolError::Forbidden {
-                        message: "Depot publishing requires a protected team route and a current project grant".into(),
-                        required_scopes: vec!["lab".into()],
-                    }),
-                }
-                }
-                #[cfg(not(feature = "gateway"))]
-                unreachable!("Depot publishing is gateway-only")
-            } else if cfg!(feature = "gateway") && service == "snippets" && {
+            let result = if cfg!(feature = "gateway") && service == "snippets" && {
                 #[cfg(feature = "gateway")]
                 {
                     crate::dispatch::snippets::dispatch::requires_execution_context(&action)
@@ -2635,17 +2502,6 @@ impl LabMcpServer {
     }
 }
 
-fn is_project_depot_publish_call(request: &CallToolRequestParams) -> bool {
-    request
-        .arguments
-        .as_ref()
-        .and_then(|arguments| arguments.get("action"))
-        .and_then(Value::as_str)
-        .is_some_and(|action| {
-            crate::dispatch::depot_publish::is_publish_call(request.name.as_ref(), action)
-        })
-}
-
 #[cfg(not(feature = "gateway"))]
 impl LabMcpServer {
     /// Resolve whether a built-in tool call needs RC-native MRTR elicitation.
@@ -2868,7 +2724,7 @@ fn is_project_artifact_management_call(request: &CallToolRequestParams) -> bool 
             .and_then(|arguments| arguments.get("action"))
             .and_then(Value::as_str)
             .is_some_and(|action| {
-                crate::dispatch::skill_library::catalog::LOCAL_ACTIONS
+                crate::dispatch::skill_library::catalog::ACTIONS
                     .iter()
                     .any(|candidate| candidate.name == action)
             })
@@ -2904,196 +2760,6 @@ mod project_artifact_routing_tests {
             "gateway",
             "artifacts.import",
         )));
-    }
-}
-
-#[cfg(test)]
-mod depot_publish_shim_tests {
-    use base64::Engine as _;
-    use rmcp::model::CallToolRequestParams;
-    use serde_json::json;
-
-    use super::{
-        MAX_DEPOT_PUBLISH_ARCHIVE_BYTES, MAX_DEPOT_PUBLISH_BASE64_BYTES, depot_publish_params,
-        is_project_depot_publish_call,
-    };
-
-    #[test]
-    fn archive_limit_rejects_one_extra_byte_before_decoding() {
-        let encoded = base64::engine::general_purpose::STANDARD.encode(vec![
-            0_u8;
-            MAX_DEPOT_PUBLISH_ARCHIVE_BYTES
-                + 1
-        ]);
-        assert!(encoded.len() > MAX_DEPOT_PUBLISH_BASE64_BYTES);
-        assert!(
-            depot_publish_params(&json!({
-                "filename": "skill.zip", "archive_base64": encoded,
-            }))
-            .is_err()
-        );
-    }
-
-    #[tokio::test]
-    async fn maximum_archive_reaches_handler_through_default_http_body_limit() {
-        use axum::{body::Body, http::Request};
-        use rmcp::model::{CallToolResponse, CallToolResult, ContentBlock};
-        use rmcp::transport::streamable_http_server::{
-            StreamableHttpServerConfig, StreamableHttpService, session::never::NeverSessionManager,
-        };
-        use std::sync::{
-            Arc,
-            atomic::{AtomicBool, Ordering},
-        };
-        use tower::ServiceExt as _;
-
-        #[derive(Clone)]
-        struct ArchiveProbe(Arc<AtomicBool>);
-        impl rmcp::ServerHandler for ArchiveProbe {
-            async fn call_tool(
-                &self,
-                request: CallToolRequestParams,
-                _context: rmcp::service::RequestContext<rmcp::RoleServer>,
-            ) -> Result<CallToolResponse, rmcp::ErrorData> {
-                let arguments = request.arguments.expect("arguments");
-                let (_, archive, _) =
-                    depot_publish_params(&arguments["params"]).expect("maximum archive is valid");
-                assert_eq!(archive.len(), MAX_DEPOT_PUBLISH_ARCHIVE_BYTES);
-                self.0.store(true, Ordering::SeqCst);
-                Ok(CallToolResult::success(vec![ContentBlock::text("accepted")]).into())
-            }
-        }
-
-        let reached = Arc::new(AtomicBool::new(false));
-        let probe = ArchiveProbe(Arc::clone(&reached));
-        let config = StreamableHttpServerConfig::default()
-            .with_legacy_session_mode(false)
-            .with_json_response(true);
-        let encoded = base64::engine::general_purpose::STANDARD
-            .encode(vec![0_u8; MAX_DEPOT_PUBLISH_ARCHIVE_BYTES]);
-        assert_eq!(encoded.len(), MAX_DEPOT_PUBLISH_BASE64_BYTES);
-        let body = serde_json::to_vec(&json!({
-            "jsonrpc": "2.0", "id": 1, "method": "tools/call",
-            "params": {"name": "depot_publish", "arguments": {
-                "action": "depot.publish_skill_archive",
-                "params": {
-                    "filename": format!("{}.zip", "a".repeat(251)),
-                    "namespace": "n".repeat(128),
-                    "archive_base64": encoded,
-                },
-            }},
-        }))
-        .unwrap();
-        assert!(body.len() < config.max_request_body_bytes);
-        let service = StreamableHttpService::new(
-            move || Ok(probe.clone()),
-            Arc::new(NeverSessionManager::default()),
-            config,
-        );
-        let response = service
-            .oneshot(
-                Request::post("http://localhost/mcp")
-                    .header("host", "localhost")
-                    .header("content-type", "application/json")
-                    .header("accept", "application/json, text/event-stream")
-                    .header("mcp-protocol-version", "2025-11-25")
-                    .body(Body::from(body))
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(response.status(), axum::http::StatusCode::OK);
-        // Drain the response so a lazy transport cannot make this a size-only assertion.
-        axum::body::to_bytes(Body::new(response.into_body()), 8192)
-            .await
-            .unwrap();
-        assert!(reached.load(Ordering::SeqCst));
-    }
-
-    #[cfg(feature = "gateway")]
-    #[tokio::test]
-    async fn publish_revalidator_requires_server_owned_transport_extension() {
-        use crate::mcp::bound_access::DepotPublishRevalidator;
-        use std::sync::{
-            Arc,
-            atomic::{AtomicUsize, Ordering},
-        };
-        let mut extensions = rmcp::model::Extensions::default();
-        assert!(super::depot_publish_revalidator(&extensions).is_none());
-        let (mut parts, _) = axum::http::Request::new(()).into_parts();
-        parts
-            .extensions
-            .insert(json!({"depotPublishRevalidator":true,"grant":"invented"}));
-        extensions.insert(parts.clone());
-        assert!(super::depot_publish_revalidator(&extensions).is_none());
-        let calls = Arc::new(AtomicUsize::new(0));
-        let observed = calls.clone();
-        parts
-            .extensions
-            .insert(DepotPublishRevalidator::new(move || {
-                observed.fetch_add(1, Ordering::SeqCst);
-                Box::pin(async { Err(crate::dispatch::depot::DepotError::DelegationUnavailable) })
-            }));
-        extensions.insert(parts);
-        let revalidator = super::depot_publish_revalidator(&extensions).unwrap();
-        assert!(revalidator.authorize().await.is_err());
-        assert!(revalidator.authorize().await.is_err());
-        assert_eq!(calls.load(Ordering::SeqCst), 2);
-    }
-
-    #[test]
-    fn only_exact_archive_publish_calls_enter_the_owned_path() {
-        let request = CallToolRequestParams::new("artifact_publish".to_owned()).with_arguments(
-            json!({"action":"artifacts.publish_skill_archive","params":{}})
-                .as_object()
-                .unwrap()
-                .clone(),
-        );
-        assert!(is_project_depot_publish_call(&request));
-        let legacy = CallToolRequestParams::new("depot_publish".to_owned()).with_arguments(
-            json!({"action":"depot.publish_skill_archive","params":{}})
-                .as_object()
-                .unwrap()
-                .clone(),
-        );
-        assert!(is_project_depot_publish_call(&legacy));
-        for (service, action) in [
-            ("depot_publish", "depot.tokens.create"),
-            ("team-depot", "depot.publish_skill_archive"),
-            ("artifact_publish", "depot.publish_skill_archive"),
-            ("depot_publish", "artifacts.publish_skill_archive"),
-        ] {
-            let request = CallToolRequestParams::new(service.to_owned()).with_arguments(
-                json!({"action":action,"params":{}})
-                    .as_object()
-                    .unwrap()
-                    .clone(),
-            );
-            assert!(!is_project_depot_publish_call(&request));
-        }
-    }
-
-    #[test]
-    fn publish_params_are_archive_only_and_fail_closed() {
-        let encoded = base64::engine::general_purpose::STANDARD.encode(b"archive");
-        let parsed = depot_publish_params(&json!({
-            "filename":"skill.zip",
-            "archive_base64":encoded,
-            "namespace":"team"
-        }))
-        .unwrap();
-        assert_eq!(parsed.0, "skill.zip");
-        assert_eq!(parsed.1, b"archive");
-        assert_eq!(parsed.2.as_deref(), Some("team"));
-
-        for params in [
-            json!({"filename":"skill.zip","archive_base64":"!!!"}),
-            json!({"filename":"../skill.zip","archive_base64":"YQ=="}),
-            json!({"filename":"skill.zip","archive_base64":"YQ==","source":"https://example.test"}),
-            json!({"filename":"skill.zip","archive_base64":""}),
-        ] {
-            assert!(depot_publish_params(&params).is_err(), "{params}");
-        }
     }
 }
 

@@ -183,85 +183,6 @@ impl AccessStore {
         .await
     }
 
-    pub(crate) async fn claim_authority_projection_batch(
-        &self,
-        now: i64,
-        limit: usize,
-    ) -> AccessStoreResult<Vec<super::outbox::PendingProjection>> {
-        self.with_connection(move |connection| super::outbox::claim(connection, now, limit))
-            .await
-    }
-    pub(crate) async fn authority_snapshot(
-        &self,
-        organization_id: String,
-    ) -> AccessStoreResult<Vec<super::outbox::AuthoritySnapshotRecord>> {
-        self.with_connection(move |connection| {
-            super::outbox::snapshot(connection, &organization_id)
-        })
-        .await
-    }
-    pub(crate) async fn authority_snapshot_checkpoint(
-        &self,
-        organization_id: String,
-    ) -> AccessStoreResult<super::outbox::AuthoritySnapshotCheckpoint> {
-        // Snapshot projection uses an independent WAL reader. A large
-        // organization therefore cannot monopolize the access store's single
-        // mutation connection while the fixed-cutoff read is materialized.
-        let path = Arc::clone(&self.path);
-        tokio::task::spawn_blocking(move || {
-            let mut connection = open_existing_current_connection(&path)?;
-            super::outbox::snapshot_checkpoint(&mut connection, &organization_id)
-        })
-        .await
-        .map_err(|error| AccessStoreError::Unavailable(error.to_string()))?
-    }
-    pub(crate) async fn authority_organizations(&self) -> AccessStoreResult<Vec<String>> {
-        self.with_connection(super::outbox::organizations).await
-    }
-    pub(crate) async fn acknowledge_authority_projection(
-        &self,
-        organization_id: String,
-        highest: u64,
-        digest: String,
-        now: i64,
-    ) -> AccessStoreResult<usize> {
-        self.with_connection(move |connection| {
-            super::outbox::acknowledge(connection, &organization_id, highest, &digest, now)
-        })
-        .await
-    }
-    pub(crate) async fn acknowledged_authority_projection(
-        &self,
-        organization_id: String,
-    ) -> AccessStoreResult<super::outbox::AuthorityAcknowledgement> {
-        self.with_connection(move |connection| {
-            super::outbox::acknowledged(connection, &organization_id)
-        })
-        .await
-    }
-    pub(crate) async fn release_failed_authority_projection(
-        &self,
-        organization_id: String,
-        through: u64,
-        now: i64,
-    ) -> AccessStoreResult<usize> {
-        self.with_connection(move |connection| {
-            super::outbox::release_failed(connection, &organization_id, through, now)
-        })
-        .await
-    }
-    pub(crate) async fn retain_authority_projection(
-        &self,
-        older_than: i64,
-    ) -> AccessStoreResult<usize> {
-        self.with_connection(move |connection| super::outbox::retain(connection, older_than))
-            .await
-    }
-    pub(crate) async fn authority_delivery_status(
-        &self,
-    ) -> AccessStoreResult<Vec<super::outbox::OrganizationDelivery>> {
-        self.with_connection(super::outbox::delivery_status).await
-    }
     fn file_stash_principal_gate(&self, principal: &str) -> Arc<tokio::sync::RwLock<()>> {
         let mut gates = self
             .file_stash_principal_gates
@@ -555,25 +476,6 @@ impl AccessStore {
     ) -> AccessStoreResult<SessionAuthoritySnapshot> {
         self.with_connection(move |connection| {
             super::read::session_authority(connection, &identity)
-        })
-        .await
-    }
-
-    pub(crate) async fn depot_delegation_authority(
-        &self,
-        identity: labby_auth::VerifiedIdentity,
-        project_id: String,
-        selected_team_id: Option<String>,
-        permission: super::Permission,
-    ) -> AccessStoreResult<super::authorization::DepotDelegationAuthoritySnapshot> {
-        self.with_connection(move |connection| {
-            super::authorization::depot_delegation_authority(
-                connection,
-                &identity,
-                &project_id,
-                selected_team_id.as_deref(),
-                permission,
-            )
         })
         .await
     }

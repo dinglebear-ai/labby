@@ -19,13 +19,8 @@ spec.loader.exec_module(driver)
 class FakeGateway:
     def __init__(self):
         self.calls = []
-        self.artifact = {"providerId": "public", "artifactId": "approved", "currentRevisionId": "revision",
-                         "mcpConnection": {"schemaVersion": "labby.mcp-connection/v1", "revisionId": "revision", "transport": "http", "authentication": "none", "url": "https://mcp.example.com/mcp"}}
     def principal(self):
         return "authenticated-owner"
-    def request(self, path, body):
-        self.calls.append((path, body))
-        return {"state": "complete", "coverageComplete": True, "failures": [], "items": [self.artifact]}
     def action(self, service, action, params):
         self.calls.append((action, params))
         if action == "readiness.state":
@@ -65,21 +60,38 @@ class DriverTests(unittest.TestCase):
             time.sleep(1.1)
             self.assertFalse(marker.exists(), 'a client descendant survived the outer deadline')
 
-    def test_discovery_mcp_requires_reviewed_revision_and_safe_tool_operation(self):
-        with tempfile.TemporaryDirectory() as directory:
-            env = {"LABBY_QUALIFICATION_ARTIFACT_ID": "approved", "LABBY_QUALIFICATION_REVISION_ID": "revision", "LABBY_QUALIFICATION_MCP_URL": "https://mcp.example.com/mcp", "LABBY_QUALIFICATION_QUERY": "approved", "LABBY_QUALIFICATION_TOKEN_FILE": str(Path(directory) / "token"), "LABBY_QUALIFICATION_TOOL": "version", "LABBY_QUALIFICATION_SELECTED_CLIENTS": "[]"}
+    def test_mcp_registers_the_approved_endpoint_and_verifies_a_reviewed_tool(self):
+        env = {"LABBY_QUALIFICATION_MCP_URL": "https://mcp.example.com/mcp", "LABBY_QUALIFICATION_TOOL": "version", "LABBY_QUALIFICATION_SELECTED_CLIENTS": "[]"}
+        gateway = FakeGateway()
+        with patch.dict(os.environ, env):
+            driver.mcp(gateway)
+        self.assertEqual([call[0] for call in gateway.calls], ["gateway.add", "gateway.test", "mcp.verification.tools", "mcp.verification.call"])
+        spec = gateway.calls[0][1]["spec"]
+        self.assertEqual(spec["url"], "https://mcp.example.com/mcp")
+        self.assertIsNone(spec["bearer_token_env"])
+        self.assertFalse(spec["proxy_resources"])
+        self.assertTrue(gateway.calls[-1][1]["approved"])
+        self.assertEqual(gateway.calls[-1][1]["expected_fingerprint"], "review")
+
+    def test_mcp_token_input_selects_bearer_authentication(self):
+        env = {"LABBY_QUALIFICATION_MCP_URL": "https://mcp.example.com/mcp", "LABBY_QUALIFICATION_MCP_TOKEN": "protected", "LABBY_QUALIFICATION_TOOL": "version", "LABBY_QUALIFICATION_SELECTED_CLIENTS": "[]"}
+        gateway = FakeGateway()
+        with patch.dict(os.environ, env):
+            driver.mcp(gateway)
+        params = gateway.calls[0][1]
+        self.assertEqual(params["spec"]["bearer_token_env"], "LABBY_GATEWAY_FIRST_USE_QUALIFICATION_TOKEN")
+        self.assertEqual(params["bearer_token_value"], "protected")
+
+    def test_mcp_rejects_an_unclean_or_blank_approval_before_any_write(self):
+        for change in ({"LABBY_QUALIFICATION_MCP_URL": "http://mcp.example.com/mcp"},
+                       {"LABBY_QUALIFICATION_MCP_URL": "https://user:secret@mcp.example.com/mcp"},
+                       {"LABBY_QUALIFICATION_MCP_TOKEN": " "}):
             gateway = FakeGateway()
-            with patch.dict(os.environ, env):
-                driver.discover(gateway)
-                driver.mcp(gateway)
-            self.assertEqual([call[0] for call in gateway.calls], ["/v1/depot/discover", "gateway.add", "gateway.test", "mcp.verification.tools", "mcp.verification.call"])
-            self.assertFalse(gateway.calls[1][1]["spec"]["proxy_resources"])
-            self.assertTrue(gateway.calls[-1][1]["approved"])
-            self.assertEqual(gateway.calls[-1][1]["expected_fingerprint"], "review")
-            gateway.artifact["currentRevisionId"] = "changed"
-            with patch.dict(os.environ, env):
+            env = {"LABBY_QUALIFICATION_MCP_URL": "https://mcp.example.com/mcp", "LABBY_QUALIFICATION_TOOL": "version", "LABBY_QUALIFICATION_SELECTED_CLIENTS": "[]", **change}
+            with self.subTest(change=change), patch.dict(os.environ, env):
                 with self.assertRaises(driver.qualification.QualificationError):
-                    driver.discover(gateway)
+                    driver.mcp(gateway)
+                self.assertEqual(gateway.calls, [])
 
     def test_actual_selected_cli_commands_are_bounded_and_need_gateway_observation(self):
         gateway = FakeGateway()

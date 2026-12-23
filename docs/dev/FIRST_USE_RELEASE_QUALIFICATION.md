@@ -34,16 +34,16 @@ The plan has these fields:
 
 | Field | Meaning |
 | --- | --- |
-| `conditions` | `fresh_machine`, `cold_caches`, `native_service`, `public_catalog`, `provider_cost_accepted`, all `true`; verified by the disposable image/runner owner. Selected clients additionally require `external_client_auth_ready` and `external_client_model_ready` both `true`. |
+| `conditions` | `fresh_machine`, `cold_caches`, `native_service`, `provider_cost_accepted`, all `true`; verified by the disposable image/runner owner. Selected clients additionally require `external_client_auth_ready` and `external_client_model_ready` both `true`. |
 | `state_root` | Actual native service state directory, absent before the run. |
 | `invoking_state_root` | Actual invoking user's `.labby`, absent before the run. |
 | `install_dir` | New installation target, absent before the run. |
 | `gateway_url` | Local gateway origin, without credentials, path, query, or fragment. |
 | `token_file` | New private raw-token file created by the authenticated bootstrap driver; owned by the invoking user, mode `0600`. |
 | `selected_clients` | Explicit list of `codex` and/or `claude-code`, or `[]` for Labby only. |
-| `stages` | Optional reviewed overrides for exactly `bootstrap`, `clients`, `discover`, `mcp`; each is an argv array. Omit to use the checked-in native driver. No shell-string interpretation. |
+| `stages` | Optional reviewed overrides for exactly `bootstrap`, `clients`, `mcp`; each is an argv array. Omit to use the checked-in native driver. No shell-string interpretation. |
 
-Driver integration is explicit because client interaction differs across supported images. The checked-in `scripts/ci/first-use-native-driver.py` provides the native bearer, Labby-only path; omit `stages` to use it. Selected-client variants register the protected bridge and gateway-issued observation sessions, then invoke actual supported Codex/Claude Code CLI processes after MCP approval. Registration alone never earns completion. No end-to-end run is claimed. The standard driver uses only binary-owned setup/settings/gateway operations. Override drivers must operate the released product's CLI/browser/API operations; they must not write readiness journals, mock providers/catalogs/MCP, seed success responses, bypass authentication, or manually edit `.env`/TOML to finish onboarding.
+Driver integration is explicit because client interaction differs across supported images. The checked-in `scripts/ci/first-use-native-driver.py` provides the native bearer, Labby-only path; omit `stages` to use it. Selected-client variants register the protected bridge and gateway-issued observation sessions, then invoke actual supported Codex/Claude Code CLI processes after MCP approval. Registration alone never earns completion. No end-to-end run is claimed. The standard driver uses only binary-owned setup/settings/gateway operations. Override drivers must operate the released product's CLI/browser/API operations; they must not write readiness journals, mock providers or MCP servers, seed success responses, bypass authentication, or manually edit `.env`/TOML to finish onboarding.
 
 The installer runs with `LABBY_INSTALL_NO_SETUP=1`, followed by the bootstrap driver using the actual activated binary. Each driver receives:
 
@@ -52,14 +52,14 @@ The installer runs with `LABBY_INSTALL_NO_SETUP=1`, followed by the bootstrap dr
 - `LABBY_QUALIFICATION_TOKEN_FILE`: private authenticated token output path.
 - `LABBY_QUALIFICATION_SELECTED_CLIENTS`: JSON selected-client list.
 
-Approve an existing public catalog selection before starting: `LABBY_QUALIFICATION_QUERY`, `LABBY_QUALIFICATION_ARTIFACT_ID`, `LABBY_QUALIFICATION_REVISION_ID`, `LABBY_QUALIFICATION_MCP_URL`, and `LABBY_QUALIFICATION_TOOL`. Optional `LABBY_QUALIFICATION_TOOL_ARGUMENTS` is a JSON object; `LABBY_QUALIFICATION_MCP_TOKEN` is required for bearer metadata. The driver requires exact metadata/revision/endpoint matches, enables tools only, and invokes the backend's eligible-tool verification operation with explicit approval. No generic README commands are executed. The gateway validates tool schema and read-only/non-destructive eligibility.
+Approve an existing public MCP server before starting: `LABBY_QUALIFICATION_MCP_URL` is its HTTPS endpoint, without credentials, query, or fragment, and `LABBY_QUALIFICATION_TOOL` names the tool to verify. Optional `LABBY_QUALIFICATION_TOOL_ARGUMENTS` is a JSON object. Set `LABBY_QUALIFICATION_MCP_TOKEN` when the server requires a bearer token; leave it unset otherwise. The driver registers exactly that endpoint with tools only and invokes the backend's eligible-tool verification operation with explicit approval. The gateway validates tool schema and read-only/non-destructive eligibility.
 
 For selected clients, supply `LABBY_QUALIFICATION_CODEX_MODEL` and/or `LABBY_QUALIFICATION_CLAUDE_MODEL` for already authenticated installed clients. The driver checks their installed help output before using reviewed noninteractive flags. It discovers the actual gateway MCP tool listing without a client-observation header, requires the approved read-only/non-destructive tool to be uniquely advertised, and limits the client invocation to that named tool and scalar arguments. It never directly invokes the bridge while pretending to be an external application. Codex uses read-only sandboxing, disables shell execution, inventories configured MCP servers, temporarily disables every server except Labby, and limits Labby to the approved tool. These overrides do not edit the user's client configuration. Claude disables built-in tools, allowlists the approved MCP tool, denies additional permission prompts, and caps API spending at one dollar. Each client process has a 60-second timeout, and gateway-observed completion is required afterward. Those additional model calls may incur charges; `provider_cost_accepted` covers them.
 
 Flags were checked against installed CLI help and the official [Codex reference](https://developers.openai.com/codex/cli/reference/) and [Claude Code reference](https://code.claude.com/docs/en/cli-reference). Client versions/auth/model readiness belong to the disposable image qualification matrix, not an unrecorded prerequisite.
 
 
-Provider credentials come from the runner's protected secret mechanism. Do not put secrets in plans or argv. Drivers must explicitly select or defer clients, obtain real results from the default Public Depot, approve an eligible MCP server, and perform its safe tool verification. Registered configuration alone is not external-client connection proof.
+Provider credentials come from the runner's protected secret mechanism. Do not put secrets in plans or argv. Drivers must explicitly select or defer clients, approve an eligible MCP server, and perform its safe tool verification. Registered configuration alone is not external-client connection proof.
 
 ## What the harness verifies
 
@@ -68,7 +68,7 @@ Provider credentials come from the runner's protected secret mechanism. Do not p
 3. Runs that verified installer with source fallback, local-candidate, rollback, and recovery escapes disabled. The installer independently verifies the binary release.
 4. Verifies the activated binary's digest against its protected activation receipt, `source=release`, and exact resolved tag.
 5. Runs all reviewed stage drivers with a common deadline; timeout terminates their process group.
-6. Reads `/v1/setup` `readiness.state` through authenticated, redirect-free HTTP. Every required proof must be fresh within this run. Catalog proof must name `public`. Selected clients cannot pass using deferral; deferral is allowed only for an explicit empty client selection.
+6. Reads `/v1/setup` `readiness.state` through authenticated, redirect-free HTTP. Every required proof must be fresh within this run. The five required checks are `gateway_authenticated`, `agent_provider`, `agent_run`, `selected_clients`, and `mcp_tool_call`. Selected clients cannot pass using deferral; deferral is allowed only for an explicit empty client selection.
 
 A `ready: true` alone does not pass the harness. Missing, repeated, pending, stale, future-dated, or resource-free proofs fail it. Provider/MCP output, bearer credentials, private resource IDs, and driver argv are omitted from reports.
 
@@ -86,4 +86,4 @@ python3 scripts/ci/test_first_use_native_driver.py
 python3 -m py_compile scripts/ci/qualify-first-use.py scripts/ci/first-use-native-driver.py
 ```
 
-These contract tests use synthetic evidence and receipts. They test rejection/reporting behavior only. No clean-machine first-use result, catalog availability, MCP invocation, or five-minute release claim is established by them.
+These contract tests use synthetic evidence and receipts. They test rejection/reporting behavior only. No clean-machine first-use result, MCP invocation, or five-minute release claim is established by them.

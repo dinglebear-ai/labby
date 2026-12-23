@@ -18,8 +18,7 @@ backend. [`lib.rs`](src/lib.rs) is the public module index; the
 | --- | --- |
 | [`action`](src/action.rs), [`plugin`](src/plugin.rs), [`plugin_ui`](src/plugin_ui.rs) | Action/schema descriptors, service metadata, and const-friendly field/UI declarations |
 | [`access`](src/access.rs), [`product_credential`](src/product_credential.rs) | Typed ownership/capability vocabulary, strict credential parsing, and injected verification/grant contracts |
-| [`authority_projection`](src/authority_projection.rs) | Versioned projection envelopes, record operations, acknowledgments, and structural bounds |
-| [`canonical_json`](src/canonical_json.rs), [`digest`](src/digest.rs) | Canonical encoding, fingerprints, and validated SHA-256 digest literals |
+| [`digest`](src/digest.rs) | Validated SHA-256 digest literals |
 | [`ssrf`](src/ssrf.rs) | Shared static HTTPS/host/IP preflight policy and URL redaction |
 | [`mcp`](src/mcp.rs), [`trace`](src/trace.rs) | Private MCP identifiers, optional-catalog error prefixes, and validated trace/correlation metadata |
 
@@ -45,35 +44,11 @@ names such as `lab://`, `lab:read`, `lab`, and `lab:admin` across the product
 rename. SDK compatibility re-exports in `labby-apis::core` refer to these same
 types; change the canonical definitions here rather than creating another copy.
 
-## Canonical JSON and digests
+## Digests
 
-`to_canonical_vec` and `canonical_value` produce compact UTF-8 JSON with object
-keys sorted by their UTF-8 bytes and deterministic string escaping. Numeric
-values must be integers; floats fail with `CanonicalJsonError` rather than
-acquiring an implementation-dependent signing or fingerprint representation.
-
-`fingerprint_hex` returns lowercase SHA-256 hex without an algorithm prefix.
-`canonical_json::digest` returns `Sha256Digest`, whose canonical wire form is
-`sha256:` followed by lowercase hex. Use the appropriate form for the owning
-contract; they are not interchangeable strings. Hashing establishes content
-identity, not the sender's authority or a signature's validity.
-
-This example follows the [canonical JSON tests](src/canonical_json.rs):
-
-```rust
-use labby_primitives::canonical_json::{fingerprint_hex, CanonicalJsonError};
-use serde_json::json;
-
-fn stable_fingerprint() -> Result<(), CanonicalJsonError> {
-    let first = json!({"z": 1, "a": true});
-    let reordered = json!({"a": true, "z": 1});
-    assert_eq!(fingerprint_hex(&first)?, fingerprint_hex(&reordered)?);
-    assert!(fingerprint_hex(&json!({"value": 1.5})).is_err());
-    Ok(())
-}
-```
-
-README code fences are explanatory; they are not included in Rustdoc doctests.
+`Sha256Digest` is the validated `sha256:` plus 64 lowercase hex literal used on
+wires and in durable state. A digest establishes content identity, not the
+sender's authority or a signature's validity.
 
 ## Security and authority boundaries
 

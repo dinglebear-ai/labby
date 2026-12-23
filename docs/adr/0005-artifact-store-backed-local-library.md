@@ -1,7 +1,7 @@
 ---
 title: "ADR 0005: Use the ArtifactStore-Backed Library as Labby's Local Artifact Authority"
 created: "2026-09-20"
-updated: "2026-09-20"
+updated: "2026-12-23"
 ---
 
 # ADR 0005: Use the ArtifactStore-Backed Library as Labby's Local Artifact Authority
@@ -39,9 +39,8 @@ live runtime capabilities, and presentation groupings remain explicit virtual
 or provider-backed projections rather than being copied merely because they are
 visible.
 
-Depot remains the registry and publication authority described by ADR 0002.
-Labby's Library owns the personal or tenant-local lifecycle and runtime
-integration.
+External registries keep their own publication authority. Labby's Library owns
+the personal or tenant-local lifecycle and runtime integration.
 
 ### Preserve the two durable storage layers
 
@@ -194,8 +193,8 @@ Library.
 This ADR records the proposed architecture from [GitHub issue
 #710](https://github.com/dinglebear-ai/labby/issues/710). It does not claim that
 the v2 Library schema, adapters, migration, unified UI contract, or built-in
-snippet packaging are implemented. ADR 0002 continues to govern the boundary
-between Labby's local product contracts and Depot's registry authority.
+snippet packaging are implemented. ADR 0002, which it originally built on, is
+superseded: Labby has no built-in Depot client.
 
 ## References
 
@@ -203,7 +202,6 @@ between Labby's local product contracts and Depot's registry authority.
 - [ADR 0002](./0002-labby-product-contracts-over-private-depot.md)
 - `docs/artifacts/spec.md`
 - `docs/artifacts/contract.md`
-- `docs/depot-unified-frontend.md`
 - `crates/labby-runtime/src/artifacts/`
 - `crates/labby-codemode/src/snippet/`
 - `crates/labby/src/dispatch/artifacts.rs`

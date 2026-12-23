@@ -3,7 +3,6 @@
 use std::net::{IpAddr, SocketAddr};
 use std::time::{Duration, Instant};
 
-use futures::StreamExt as _;
 use percent_encoding::{AsciiSet, CONTROLS, utf8_percent_encode};
 use reqwest::{Client, RequestBuilder, Response, Url};
 use tracing::{Level, event};
@@ -287,21 +286,6 @@ impl HttpClient {
         Self::decode(resp, &ctx).await
     }
 
-    /// GET a path and decode a response body that may not exceed `max_bytes`.
-    pub async fn get_json_bounded<T: serde::de::DeserializeOwned>(
-        &self,
-        path: &str,
-        max_bytes: usize,
-    ) -> Result<T, ApiError> {
-        let url = Url::parse(&self.url(path)?)
-            .map_err(|e| ApiError::Internal(format!("invalid url: {e}")))?;
-        let ctx = RequestLogContext::new("GET", &url);
-        let resp = self
-            .send(self.apply_auth(self.inner.get(url.clone())), &ctx)
-            .await?;
-        Self::decode_bounded(resp, &ctx, max_bytes).await
-    }
-
     /// GET a path with query parameters and decode JSON.
     ///
     /// # Errors
@@ -349,48 +333,6 @@ impl HttpClient {
         Self::decode(resp, &ctx).await
     }
 
-    /// POST JSON and decode a response body that may not exceed `max_bytes`.
-    pub async fn post_json_bounded<B: serde::Serialize + Sync, T: serde::de::DeserializeOwned>(
-        &self,
-        path: &str,
-        body: &B,
-        max_bytes: usize,
-    ) -> Result<T, ApiError> {
-        let url = Url::parse(&self.url(path)?)
-            .map_err(|e| ApiError::Internal(format!("invalid url: {e}")))?;
-        let ctx = RequestLogContext::new("POST", &url);
-        let resp = self
-            .send(
-                self.apply_auth(self.inner.post(url.clone()).json(body)),
-                &ctx,
-            )
-            .await?;
-        Self::decode_bounded(resp, &ctx, max_bytes).await
-    }
-
-    /// POST JSON with request-local headers and decode a bounded response.
-    pub async fn post_json_bounded_with_headers<
-        B: serde::Serialize + Sync,
-        T: serde::de::DeserializeOwned,
-    >(
-        &self,
-        path: &str,
-        body: &B,
-        headers: reqwest::header::HeaderMap,
-        max_bytes: usize,
-    ) -> Result<T, ApiError> {
-        let url = Url::parse(&self.url(path)?)
-            .map_err(|e| ApiError::Internal(format!("invalid url: {e}")))?;
-        let ctx = RequestLogContext::new("POST", &url);
-        let resp = self
-            .send(
-                self.apply_auth(self.inner.post(url.clone()).headers(headers).json(body)),
-                &ctx,
-            )
-            .await?;
-        Self::decode_bounded(resp, &ctx, max_bytes).await
-    }
-
     /// PUT a JSON body and decode the JSON response.
     ///
     /// # Errors
@@ -410,108 +352,6 @@ impl HttpClient {
             )
             .await?;
         Self::decode(resp, &ctx).await
-    }
-
-    /// PUT bounded opaque bytes and decode the JSON response.
-    ///
-    /// The caller owns the byte budget. This helper preserves server-held auth
-    /// and never logs the body or content-type value.
-    pub async fn put_bytes<T: serde::de::DeserializeOwned>(
-        &self,
-        path: &str,
-        bytes: Vec<u8>,
-        content_type: &str,
-    ) -> Result<T, ApiError> {
-        let url = Url::parse(&self.url(path)?)
-            .map_err(|e| ApiError::Internal(format!("invalid url: {e}")))?;
-        let ctx = RequestLogContext::new("PUT", &url);
-        let resp = self
-            .send(
-                self.apply_auth(
-                    self.inner
-                        .put(url.clone())
-                        .header(reqwest::header::CONTENT_TYPE, content_type)
-                        .header(reqwest::header::CONTENT_LENGTH, bytes.len())
-                        .body(bytes),
-                ),
-                &ctx,
-            )
-            .await?;
-        Self::decode(resp, &ctx).await
-    }
-
-    /// PUT opaque bytes and decode a response body that may not exceed `max_response_bytes`.
-    pub async fn put_bytes_bounded<T: serde::de::DeserializeOwned>(
-        &self,
-        path: &str,
-        bytes: Vec<u8>,
-        content_type: &str,
-        max_response_bytes: usize,
-    ) -> Result<T, ApiError> {
-        let url = Url::parse(&self.url(path)?)
-            .map_err(|e| ApiError::Internal(format!("invalid url: {e}")))?;
-        let ctx = RequestLogContext::new("PUT", &url);
-        let resp = self
-            .send(
-                self.apply_auth(
-                    self.inner
-                        .put(url.clone())
-                        .header(reqwest::header::CONTENT_TYPE, content_type)
-                        .header(reqwest::header::CONTENT_LENGTH, bytes.len())
-                        .body(bytes),
-                ),
-                &ctx,
-            )
-            .await?;
-        Self::decode_bounded(resp, &ctx, max_response_bytes).await
-    }
-
-    /// PUT an already-owned request body without copying it and decode a bounded JSON response.
-    pub async fn put_body_bounded<T: serde::de::DeserializeOwned>(
-        &self,
-        path: &str,
-        body: reqwest::Body,
-        content_length: Option<u64>,
-        content_type: &str,
-        max_response_bytes: usize,
-    ) -> Result<T, ApiError> {
-        let url = Url::parse(&self.url(path)?)
-            .map_err(|e| ApiError::Internal(format!("invalid url: {e}")))?;
-        let ctx = RequestLogContext::new("PUT", &url);
-        let mut request = self
-            .inner
-            .put(url.clone())
-            .header(reqwest::header::CONTENT_TYPE, content_type);
-        if let Some(content_length) = content_length {
-            request = request.header(reqwest::header::CONTENT_LENGTH, content_length);
-        }
-        let resp = self.send(self.apply_auth(request.body(body)), &ctx).await?;
-        Self::decode_bounded(resp, &ctx, max_response_bytes).await
-    }
-
-    /// PUT an owned body with request-local headers and decode a bounded response.
-    pub async fn put_body_bounded_with_headers<T: serde::de::DeserializeOwned>(
-        &self,
-        path: &str,
-        body: reqwest::Body,
-        content_length: Option<u64>,
-        content_type: &str,
-        headers: reqwest::header::HeaderMap,
-        max_response_bytes: usize,
-    ) -> Result<T, ApiError> {
-        let url = Url::parse(&self.url(path)?)
-            .map_err(|e| ApiError::Internal(format!("invalid url: {e}")))?;
-        let ctx = RequestLogContext::new("PUT", &url);
-        let mut request = self
-            .inner
-            .put(url.clone())
-            .headers(headers)
-            .header(reqwest::header::CONTENT_TYPE, content_type);
-        if let Some(content_length) = content_length {
-            request = request.header(reqwest::header::CONTENT_LENGTH, content_length);
-        }
-        let resp = self.send(self.apply_auth(request.body(body)), &ctx).await?;
-        Self::decode_bounded(resp, &ctx, max_response_bytes).await
     }
 
     /// PATCH a JSON body and decode the JSON response.
@@ -918,55 +758,6 @@ impl HttpClient {
         let err = Self::error_for_status(code, body);
         Self::log_error(ctx, &err);
         Err(err)
-    }
-
-    async fn decode_bounded<T: serde::de::DeserializeOwned>(
-        resp: Response,
-        ctx: &RequestLogContext,
-        max_bytes: usize,
-    ) -> Result<T, ApiError> {
-        let status = resp.status();
-        if resp
-            .content_length()
-            .is_some_and(|length| length > max_bytes as u64)
-        {
-            let error =
-                ApiError::Decode(format!("response body exceeds the {max_bytes} byte limit"));
-            Self::log_error(ctx, &error);
-            return Err(error);
-        }
-        let mut stream = resp.bytes_stream();
-        let mut body = Vec::new();
-        while let Some(chunk) = stream.next().await {
-            let chunk = chunk.map_err(|error| {
-                let error = ApiError::Decode(error.to_string());
-                Self::log_error(ctx, &error);
-                error
-            })?;
-            if body.len().saturating_add(chunk.len()) > max_bytes {
-                let error =
-                    ApiError::Decode(format!("response body exceeds the {max_bytes} byte limit"));
-                Self::log_error(ctx, &error);
-                return Err(error);
-            }
-            body.extend_from_slice(&chunk);
-        }
-        if status.is_success() {
-            let decoded =
-                serde_json::from_slice(&body).map_err(|error| ApiError::Decode(error.to_string()));
-            match &decoded {
-                Ok(_) => Self::log_finish(ctx, status.as_u16()),
-                Err(error) => Self::log_error(ctx, error),
-            }
-            decoded
-        } else {
-            let error = Self::error_for_status(
-                status.as_u16(),
-                String::from_utf8_lossy(&body).into_owned(),
-            );
-            Self::log_error(ctx, &error);
-            Err(error)
-        }
     }
 
     async fn send(

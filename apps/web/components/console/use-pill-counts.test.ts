@@ -8,9 +8,7 @@ test('pill counts come from the queue each pill names', () => {
     attention: 2,
     pairings: [{ status: 'pending' }, { status: 'approved' }, { status: 'pending' }],
     pendingImports: [{}, {}],
-    jobs: [{ status: 'failed' }, { status: 'running' }, { status: 'cancelled' }],
-    artifacts: [{ license: { reviewState: 'unreviewed' } }, { license: { reviewState: 'approved' } }, { license: { reviewState: 'disputed' } }],
-  }), { Attention: 2, Requests: 2, Imports: 2, Jobs: 1, Publishing: 2 })
+  }), { Attention: 2, Requests: 2, Imports: 2 })
 })
 
 test('an unloaded queue shows no count rather than zero', () => {

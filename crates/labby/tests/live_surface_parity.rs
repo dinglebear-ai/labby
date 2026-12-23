@@ -48,17 +48,13 @@ fn every_current_multi_surface_service_has_a_parity_partition() {
                 "artifacts",
                 "access",
                 "browser",
-                "bundles",
                 "doctor",
                 "gateway",
-                "jobs",
                 "server_logs",
                 "setup",
                 "skill_sources",
                 "snippets",
-                "sources",
                 "stash",
-                "uploads"
             ])
         );
     }

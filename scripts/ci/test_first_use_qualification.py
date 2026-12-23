@@ -18,8 +18,7 @@ spec.loader.exec_module(qualification)
 
 class HarnessTests(unittest.TestCase):
     def state(self):
-        return {"ready": True, "checks": [{"check": name, "status": "verified", "verified_at": 100,
-                                         "resource_id": "public" if name == "catalog_search" else "actual"}
+        return {"ready": True, "checks": [{"check": name, "status": "verified", "verified_at": 100, "resource_id": "actual"}
                                         for name in qualification.CHECKS]}
 
     def test_requires_all_fresh_real_checks(self):
@@ -47,11 +46,12 @@ class HarnessTests(unittest.TestCase):
         with self.assertRaises(qualification.QualificationError):
             qualification.validate_readiness(state, 100, ["codex"], 101)
 
-    def test_public_catalog_cannot_be_replaced_by_a_fixture_provider(self):
+    def test_unknown_or_retired_checks_are_rejected(self):
         state = self.state()
-        next(check for check in state["checks"] if check["check"] == "catalog_search")["resource_id"] = "private-fixture"
+        self.assertEqual(len(state["checks"]), 5)
+        state["checks"][0]["check"] = "catalog_search"
         with self.assertRaises(qualification.QualificationError):
-            qualification.validate_readiness(state, 100, [], 101)
+            qualification.validate_readiness(state, 100, ["codex"], 101)
 
     def test_private_token_rejects_shared_and_symlink_files(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -88,7 +88,7 @@ class HarnessTests(unittest.TestCase):
         from argparse import Namespace
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            plan = {"conditions": dict.fromkeys(("fresh_machine", "cold_caches", "native_service", "public_catalog", "provider_cost_accepted"), True),
+            plan = {"conditions": dict.fromkeys(("fresh_machine", "cold_caches", "native_service", "provider_cost_accepted"), True),
                     "selected_clients": [], "stages": {stage: ["true"] for stage in qualification.STAGES},
                     "state_root": str(root / "server"), "invoking_state_root": str(root / "user"),
                     "install_dir": str(root / "bin"), "token_file": str(root / "token"), "gateway_url": "http://127.0.0.1:8765"}
@@ -110,7 +110,7 @@ class HarnessTests(unittest.TestCase):
     def test_mutating_run_requires_disposable_marker_and_reports_failure(self):
         with tempfile.TemporaryDirectory() as directory:
             base = Path(directory)
-            plan = {"conditions": dict.fromkeys(("fresh_machine", "cold_caches", "native_service", "public_catalog", "provider_cost_accepted"), True),
+            plan = {"conditions": dict.fromkeys(("fresh_machine", "cold_caches", "native_service", "provider_cost_accepted"), True),
                     "selected_clients": [], "stages": {stage: ["true"] for stage in qualification.STAGES},
                     "state_root": "/unused/server", "invoking_state_root": "/unused/user",
                     "install_dir": "/unused/bin", "token_file": "/unused/token", "gateway_url": "http://127.0.0.1:8765"}

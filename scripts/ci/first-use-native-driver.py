@@ -117,25 +117,12 @@ def clients(gateway: Gateway):
     gateway.action("setup", "readiness.clients.defer", {})
 
 
-def discover(gateway: Gateway):
-    artifact_id = required("LABBY_QUALIFICATION_ARTIFACT_ID")
-    revision_id = required("LABBY_QUALIFICATION_REVISION_ID")
-    expected_url = required("LABBY_QUALIFICATION_MCP_URL")
-    page = gateway.request("/v1/depot/discover", {"provider": "public", "query": required("LABBY_QUALIFICATION_QUERY"), "kind": "mcp-server", "limit": 50})
-    if page.get("state") != "complete" or page.get("coverageComplete") is not True or page.get("failures") or not page.get("items"):
-        raise qualification.QualificationError("default public catalog did not return complete real results")
-    matches = [artifact for artifact in page["items"] if artifact.get("providerId") == "public" and artifact.get("artifactId") == artifact_id]
-    if len(matches) != 1:
-        raise qualification.QualificationError("approved catalog artifact was not found exactly once")
-    artifact = matches[0]
-    metadata = artifact.get("mcpConnection", {})
-    current = artifact.get("currentRevisionId") or artifact.get("currentRevision", {}).get("id")
-    if metadata.get("schemaVersion") != "labby.mcp-connection/v1" or metadata.get("transport") != "http" or metadata.get("authentication") not in {"none", "bearer"} or current != revision_id or metadata.get("revisionId") != revision_id or metadata.get("url") != expected_url:
-        raise qualification.QualificationError("approved revision has no matching supported installation metadata")
-    parsed = urllib.parse.urlsplit(expected_url)
+def approved_endpoint() -> str:
+    url = required("LABBY_QUALIFICATION_MCP_URL")
+    parsed = urllib.parse.urlsplit(url)
     if parsed.scheme != "https" or not parsed.hostname or parsed.username or parsed.password or parsed.query or parsed.fragment:
-        raise qualification.QualificationError("approved MCP metadata endpoint is invalid")
-    write_private(Path(required("LABBY_QUALIFICATION_TOKEN_FILE") + ".artifact.json"), json.dumps(metadata))
+        raise qualification.QualificationError("approved MCP endpoint is invalid")
+    return url
 
 
 def advertised_tools(gateway: Gateway) -> list[dict]:
@@ -256,19 +243,17 @@ def external_clients(gateway: Gateway, tool: str, arguments: dict):
 
 
 def mcp(gateway: Gateway):
-    metadata = json.loads(Path(required("LABBY_QUALIFICATION_TOKEN_FILE") + ".artifact.json").read_text())
-    if metadata.get("url") != required("LABBY_QUALIFICATION_MCP_URL") or metadata.get("revisionId") != required("LABBY_QUALIFICATION_REVISION_ID"):
-        raise qualification.QualificationError("approved MCP metadata changed")
+    url = approved_endpoint()
     name = "first-use-qualification"
-    spec = {"name": name, "url": metadata["url"], "command": None, "args": [], "bearer_token_env": None,
+    spec = {"name": name, "url": url, "command": None, "args": [], "bearer_token_env": None,
             "proxy_resources": False, "proxy_prompts": False, "proxy_skills": False, "proxy_mcp_ui": False}
     params = {"spec": spec, "confirm": True}
-    if metadata["authentication"] == "bearer":
+    if "LABBY_QUALIFICATION_MCP_TOKEN" in os.environ:
         spec["bearer_token_env"] = "LABBY_GATEWAY_FIRST_USE_QUALIFICATION_TOKEN"
         params["bearer_token_value"] = required("LABBY_QUALIFICATION_MCP_TOKEN")
     gateway.action("gateway", "gateway.add", params)
     gateway.action("gateway", "gateway.test", {"name": name, "confirm": True})
-    tools = gateway.action("setup", "mcp.verification.tools", {"name": name, "expected_url": metadata["url"]})
+    tools = gateway.action("setup", "mcp.verification.tools", {"name": name, "expected_url": url})
     tool = required("LABBY_QUALIFICATION_TOOL")
     if tool not in [entry.get("name") for entry in tools.get("tools", [])]:
         raise qualification.QualificationError("approved tool is not an exposed eligible verification tool")
@@ -279,7 +264,7 @@ def mcp(gateway: Gateway):
     fingerprint = reviewed[0].get("reviewFingerprint") if len(reviewed) == 1 else None
     if not isinstance(fingerprint, str) or not fingerprint:
         raise qualification.QualificationError("tool review returned no stable approval fingerprint")
-    result = gateway.action("setup", "mcp.verification.call", {"name": name, "expected_url": metadata["url"], "expected_fingerprint": fingerprint, "tool": tool, "arguments": arguments, "approved": True})
+    result = gateway.action("setup", "mcp.verification.call", {"name": name, "expected_url": url, "expected_fingerprint": fingerprint, "tool": tool, "arguments": arguments, "approved": True})
     if result.get("verified") is not True or result.get("server") != name or result.get("tool") != tool:
         raise qualification.QualificationError("approved MCP tool did not earn real verification evidence")
     external_clients(gateway, tool, arguments)

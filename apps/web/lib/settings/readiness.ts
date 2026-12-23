@@ -2,7 +2,7 @@ import { setupActionUrl } from '@/lib/api/gateway-config'
 import { performServiceAction } from '@/lib/api/service-action-client'
 import { SetupApiError } from '@/lib/api/setup-client'
 
-export const READINESS_CHECKS = ['gateway_authenticated', 'selected_clients', 'catalog_search', 'mcp_tool_call'] as const
+export const READINESS_CHECKS = ['gateway_authenticated', 'selected_clients', 'mcp_tool_call'] as const
 export type ReadinessCheckName = typeof READINESS_CHECKS[number]
 export type ReadinessCheck = {
   check: ReadinessCheckName

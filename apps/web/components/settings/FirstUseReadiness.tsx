@@ -13,8 +13,7 @@ import { SettingsCard } from './SettingsChrome'
 export const FIRST_USE_TASKS: Record<ReadinessCheckName, { label: string; description: string; href: string }> = {
   gateway_authenticated: { label: 'Labby is running and authenticated', description: 'This server accepted your current identity and found your active Labby account.', href: '/settings/doctor/' },
   selected_clients: { label: 'Connect your selected applications', description: 'Register Labby with the applications on your computer, finish their login, and verify their connection. Browser settings cannot configure applications on another computer.', href: '/settings/surfaces/' },
-  catalog_search: { label: 'Search Discover', description: 'Read the configured catalog and obtain real search results. Access denied and a catalog that is still indexing remain incomplete.', href: '/depot/' },
-  mcp_tool_call: { label: 'Add an MCP server and use a tool', description: 'Authorize a supported server, check its exposed tools, and approve a safe first tool call. Adding an artifact to Library does not complete this step.', href: '/gateways/' },
+  mcp_tool_call: { label: 'Add an MCP server and use a tool', description: 'Add a server, then open it and use Verify a tool call on its Catalog tab. It works with servers on an HTTPS address that need no OAuth sign-in.', href: '/gateways/' },
 }
 
 export function FirstUseReadiness(): React.ReactElement {

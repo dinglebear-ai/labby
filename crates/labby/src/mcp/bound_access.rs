@@ -19,51 +19,6 @@ use crate::registry::RegisteredService;
 const BIND_ATTEMPTS: usize = 3;
 static NEXT_CONTEXT_ID: AtomicU64 = AtomicU64::new(1);
 
-type DepotPublishRevalidationFuture = std::pin::Pin<
-    Box<
-        dyn Future<
-                Output = Result<
-                    labby_primitives::product_credential::BoundAccessGrant,
-                    crate::dispatch::depot::DepotError,
-                >,
-            > + Send,
-    >,
->;
-
-/// Request-owned live authority, supplied only by the protected HTTP adapter.
-/// Deliberately neither Debug nor serializable: its closure may hold credentials.
-#[derive(Clone)]
-pub(crate) struct DepotPublishRevalidator(
-    Arc<dyn Fn() -> DepotPublishRevalidationFuture + Send + Sync>,
-);
-
-impl DepotPublishRevalidator {
-    pub(crate) fn new<F>(authorize: F) -> Self
-    where
-        F: Fn() -> DepotPublishRevalidationFuture + Send + Sync + 'static,
-    {
-        Self(Arc::new(authorize))
-    }
-
-    pub(crate) async fn authorize(
-        &self,
-    ) -> Result<
-        labby_primitives::product_credential::BoundAccessGrant,
-        crate::dispatch::depot::DepotError,
-    > {
-        (self.0)().await
-    }
-}
-
-#[derive(Clone)]
-pub(crate) struct OAuthDelegationCredential {
-    pub(crate) issuer: String,
-    pub(crate) subject: String,
-    pub(crate) credential_id: String,
-    pub(crate) scopes: Vec<String>,
-    pub(crate) expires_at: u64,
-}
-
 #[derive(Clone, Copy, Eq, PartialEq)]
 pub(crate) struct BoundAccessContextId(u64);
 
@@ -112,49 +67,6 @@ impl TransportBoundAccessContext {
 
     pub(crate) fn core(&self) -> &BoundAccessContext {
         &self.core
-    }
-
-    pub(crate) fn oauth_depot_grant(
-        &self,
-        installation_id: &str,
-        credential: &OAuthDelegationCredential,
-        policy: &labby_gateway::gateway::manager::PublishedBootstrapPolicyLease,
-    ) -> Result<labby_primitives::product_credential::BoundAccessGrant, BoundAccessContextError>
-    {
-        let access = self.core.catalog.access();
-        if installation_id.is_empty()
-            || access.loadout_name != policy.loadout_id()
-            || self.core.route.route_name() != policy.route_id()
-            || self.core.route.project_id() != access.project_id
-            || credential.expires_at == 0
-        {
-            return Err(BoundAccessContextError::Unavailable);
-        }
-        Ok(labby_primitives::product_credential::BoundAccessGrant {
-            installation_id: installation_id.to_owned(),
-            issuer: credential.issuer.clone(),
-            subject: credential.subject.clone(),
-            principal_id: access.principal_id.clone(),
-            organization_id: access.organization_id.clone(),
-            project_id: access.project_id.clone(),
-            loadout_id: policy.loadout_id().to_owned(),
-            loadout_generation: policy.loadout_generation(),
-            assignment_generation: access.assignment_generation,
-            catalog_generation: policy.catalog_generation(),
-            route_id: policy.route_id().to_owned(),
-            route_generation: policy.route_generation(),
-            membership_epoch: access.shared_membership_policy_epoch(),
-            organization_policy_epoch: access.organization_policy_epoch,
-            project_policy_epoch: access.project_policy_epoch,
-            credential_id: credential.credential_id.clone(),
-            credential_generation: 1,
-            scopes: credential.scopes.clone(),
-            resource: policy.resource().to_owned(),
-            audience: policy.audience().to_owned(),
-            expires_at: credential.expires_at,
-            requires_admin: false,
-            destructive: false,
-        })
     }
 
     pub(crate) fn credential_instance_fingerprint(&self) -> &str {
@@ -303,13 +215,9 @@ impl BoundAccessContext {
             && self.route.same_publication_as(&other.route)
     }
 
-    /// Publishing and discovery ask different permissions of the same caller.
+    /// Execution and discovery ask different permissions of the same caller.
     /// Compare every other access fact plus the exact catalog/route publication;
     /// never weaken the general same-permission publication comparison.
-    pub(crate) fn authorizes_publish_from(&self, discovery: &Self) -> bool {
-        self.authorizes_from(discovery, Permission::ArtifactPublish)
-    }
-
     pub(crate) fn authorizes_from(&self, discovery: &Self, permission: Permission) -> bool {
         let access = self.catalog.access();
         let expected = discovery.catalog.access();
@@ -541,23 +449,6 @@ impl ProjectDiscoveryShadow<'_> {
             return None;
         };
         binding.validate_not_expired(now).ok()?;
-        if service.name == crate::dispatch::depot_publish::LEGACY_SERVICE {
-            // The provider-named alias remains callable for compatibility but
-            // is intentionally absent from new discovery responses.
-            return Some(false);
-        }
-        if service.name == crate::dispatch::depot_publish::SERVICE {
-            // This shim is owned by the protected route, not its published
-            // builtin service catalog. Share the exception with wire discovery
-            // and peer descriptor hashing, including credential expiry.
-            let loadout = binding.core().route().effective_loadout();
-            return Some(
-                loadout.expose_tools
-                    && loadout.upstreams.iter().any(|upstream| {
-                        upstream == crate::dispatch::depot_publish::REQUIRED_UPSTREAM
-                    }),
-            );
-        }
         if self.allows_builtin_service(service.name, now) != Some(true) {
             return Some(false);
         }
@@ -779,26 +670,6 @@ pub(crate) async fn bind_asset_use_access_context(
         resource,
         project_id,
         Permission::AssetUse,
-    )
-    .await
-}
-
-pub(crate) async fn bind_artifact_publish_access_context(
-    runtime: &AccessRuntime,
-    manager: &GatewayManager,
-    identity: VerifiedIdentity,
-    route_name: &str,
-    resource: &str,
-    project_id: &str,
-) -> Result<BoundAccessContext, BoundAccessContextError> {
-    bind_access_context_with_permission(
-        runtime,
-        manager,
-        identity,
-        route_name,
-        resource,
-        project_id,
-        Permission::ArtifactPublish,
     )
     .await
 }
@@ -1339,8 +1210,7 @@ mod tests {
         };
         manager.try_seed_config(config()).await.unwrap();
 
-        // Publishing is distinct from executing tools: Viewers may publish,
-        // but must not acquire AssetUse or project-management authority.
+        // Discovery alone must not grant a Viewer AssetUse.
         let store = runtime.store().await.unwrap();
         store
             .execute_test_statement(
@@ -1348,29 +1218,6 @@ mod tests {
             )
             .await
             .unwrap();
-        let viewer_discovery = bind_access_context(
-            &runtime,
-            &manager,
-            identity.clone(),
-            "project-route",
-            "https://mcp.example.com/project",
-            "bootstrap-default",
-        )
-        .await
-        .unwrap();
-        let viewer_publish = bind_artifact_publish_access_context(
-            &runtime,
-            &manager,
-            identity.clone(),
-            "project-route",
-            "https://mcp.example.com/project",
-            "bootstrap-default",
-        )
-        .await
-        .expect("Viewer must be allowed to publish artifacts");
-        assert!(viewer_publish.authorizes_publish_from(&viewer_discovery));
-        assert!(!viewer_publish.same_publication_as(&viewer_discovery));
-        assert!(!viewer_discovery.authorizes_publish_from(&viewer_publish));
         assert!(
             bind_asset_use_access_context(
                 &runtime,
@@ -1383,31 +1230,6 @@ mod tests {
             .await
             .is_err()
         );
-        store.execute_test_statement("UPDATE project_memberships SET status='disabled' WHERE project_id='bootstrap-default'").await.unwrap();
-        assert!(
-            bind_artifact_publish_access_context(
-                &runtime,
-                &manager,
-                identity.clone(),
-                "project-route",
-                "https://mcp.example.com/project",
-                "bootstrap-default",
-            )
-            .await
-            .is_err()
-        );
-        store.execute_test_statement("UPDATE project_memberships SET status='active',updated_at=updated_at+1 WHERE project_id='bootstrap-default'").await.unwrap();
-        let changed_publish = bind_artifact_publish_access_context(
-            &runtime,
-            &manager,
-            identity.clone(),
-            "project-route",
-            "https://mcp.example.com/project",
-            "bootstrap-default",
-        )
-        .await
-        .unwrap();
-        assert!(!changed_publish.authorizes_publish_from(&viewer_discovery));
         store
             .execute_test_statement(
                 "UPDATE project_memberships SET role='owner' WHERE project_id='bootstrap-default'",
@@ -1436,7 +1258,7 @@ mod tests {
         .await
         .expect("second binding");
 
-        let publish = bind_artifact_publish_access_context(
+        let execution = bind_asset_use_access_context(
             &runtime,
             &manager,
             identity.clone(),
@@ -1446,10 +1268,10 @@ mod tests {
         )
         .await
         .unwrap();
-        assert!(!publish.catalog.same_publication_as(&first.catalog));
+        assert!(!execution.catalog.same_publication_as(&first.catalog));
         assert!(
-            publish.authorizes_publish_from(&first),
-            "fresh ArtifactPublish must authorize unchanged AssetDiscover publication"
+            execution.authorizes_from(&first, Permission::AssetUse),
+            "fresh AssetUse must authorize unchanged AssetDiscover publication"
         );
         let discovery_only = bind_access_context(
             &runtime,
@@ -1462,10 +1284,10 @@ mod tests {
         .await
         .unwrap();
         assert!(
-            !discovery_only.authorizes_publish_from(&first),
+            !discovery_only.authorizes_from(&first, Permission::AssetUse),
             "discovery alone cannot authorize execution"
         );
-        let mut wrong_identity = bind_artifact_publish_access_context(
+        let mut wrong_identity = bind_asset_use_access_context(
             &runtime,
             &manager,
             identity.clone(),
@@ -1478,7 +1300,7 @@ mod tests {
         wrong_identity
             .credential_binding_fingerprint
             .push_str("different");
-        assert!(!wrong_identity.authorizes_publish_from(&first));
+        assert!(!wrong_identity.authorizes_from(&first, Permission::AssetUse));
 
         assert_eq!(
             first.catalog().access().permission,
@@ -1577,7 +1399,7 @@ mod tests {
             vec![Prompt::new("deploy-v2", Some("changed"), None)],
         )
         .await;
-        let changed_publish = bind_artifact_publish_access_context(
+        let changed_execution = bind_asset_use_access_context(
             &runtime,
             &manager,
             identity.clone(),
@@ -1588,7 +1410,7 @@ mod tests {
         .await
         .unwrap();
         assert!(
-            !changed_publish.authorizes_publish_from(&first),
+            !changed_execution.authorizes_from(&first, Permission::AssetUse),
             "a new catalog publication must invalidate the original authorization"
         );
         let changed_core = bind_access_context(
@@ -2287,19 +2109,10 @@ mod tests {
             Err(BoundAccessContextError::Unavailable)
         ));
 
-        // Route-owned publishing must appear identically on the wire and in
-        // peer hashes.
-        let registry = crate::registry::build_default_registry();
-        let publish_service = registry.service("artifact_publish").unwrap();
-        assert!(registry.service("depot_publish").is_none());
-        for (upstream, expose_tools, expected) in [
-            ("team-depot", true, true),
-            ("catalog-depot", true, false),
-            ("team-depot", false, false),
-        ] {
+        // The loadout's Tools switch must gate wire discovery, dispatch and
+        // peer hashes alike.
+        for expose_tools in [true, false] {
             let mut team_config = config();
-            team_config.upstream[0].name = upstream.into();
-            team_config.loadouts[0].upstreams = vec![upstream.into()];
             team_config.loadouts[0].expose_tools = expose_tools;
             manager.try_seed_config(team_config).await.unwrap();
             let core = bind_access_context(
@@ -2328,27 +2141,13 @@ mod tests {
                 )
                 .unwrap(),
             );
-            let shadow = ProjectDiscoveryShadow::Bound(&transport);
-            assert_eq!(
-                shadow.allows_builtin_service_descriptor(publish_service, current),
-                Some(expected)
-            );
-            assert_eq!(
-                shadow.allows_builtin_service_descriptor(
-                    publish_service,
-                    UNIX_EPOCH + std::time::Duration::from_secs(expiry),
-                ),
-                None,
-                "expired grants cannot advertise the route-owned shim"
-            );
-
             let mut server = project_shadow_test_server();
             server.transport_label = "http";
             server.route_scope =
                 crate::mcp::route_scope::McpRouteScope::protected_subset_with_capabilities(
                     "project-route",
-                    [upstream],
-                    ["doctor", "setup", "artifact_publish", "artifacts"],
+                    ["alpha"],
+                    ["doctor", "setup", "artifacts"],
                     crate::mcp::route_scope::McpRouteCapabilityGates::from_loadout(
                         &GatewayLoadoutConfig {
                             expose_tools,
@@ -2390,21 +2189,21 @@ mod tests {
                     via_session: false,
                     csrf_token: None,
                 });
+            #[cfg(feature = "skills")]
             if !expose_tools {
-                for (tool, action) in [
-                    ("artifact_publish", "artifacts.publish_skill_archive"),
-                    #[cfg(feature = "skills")]
-                    ("artifacts", "artifacts.list"),
-                ] {
-                    let call = rmcp::model::CallToolRequestParams::new(tool).with_arguments(
-                        serde_json::Map::from_iter([("action".into(), serde_json::json!(action))]),
+                {
+                    let call = rmcp::model::CallToolRequestParams::new("artifacts").with_arguments(
+                        serde_json::Map::from_iter([(
+                            "action".into(),
+                            serde_json::json!("artifacts.list"),
+                        )]),
                     );
                     let result = Box::pin(running.service().call_tool_impl(call, context.clone()))
                         .await
                         .unwrap();
                     let envelope: serde_json::Value =
                         serde_json::from_str(&result.content[0].as_text().unwrap().text).unwrap();
-                    assert_eq!(envelope["error"]["kind"], "route_scope_denied", "{tool}");
+                    assert_eq!(envelope["error"]["kind"], "route_scope_denied");
                 }
             }
             #[cfg(feature = "skills")]
@@ -2452,14 +2251,7 @@ mod tests {
                 .list_tools_impl(None, context)
                 .await
                 .unwrap();
-            assert_eq!(wire.tools, descriptors, "descriptor parity for {upstream}");
-            assert_eq!(
-                wire.tools
-                    .iter()
-                    .any(|tool| tool.name == "artifact_publish"),
-                expected
-            );
-            assert!(!wire.tools.iter().any(|tool| tool.name == "depot_publish"));
+            assert_eq!(wire.tools, descriptors, "expose_tools={expose_tools}");
         }
 
         manager.try_seed_config(config()).await.unwrap();

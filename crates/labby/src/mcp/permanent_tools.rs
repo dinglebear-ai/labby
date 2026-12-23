@@ -137,7 +137,7 @@ fn atomic_action_tool_name(service: &RegisteredService, action: &ActionSpec) -> 
 #[cfg(feature = "skills")]
 fn skill_action_schema() -> Arc<Map<String, Value>> {
     static MANAGEMENT: LazyLock<Arc<Map<String, Value>>> =
-        LazyLock::new(|| action_enum_schema(&crate::dispatch::artifacts::ACTIONS));
+        LazyLock::new(|| action_enum_schema(crate::dispatch::artifacts::ACTIONS));
     Arc::clone(&MANAGEMENT)
 }
 
@@ -355,8 +355,7 @@ fn builtin_service_annotations(service: &RegisteredService) -> ToolAnnotations {
         "access" => (false, derived_destructive, false, false),
         "skills" => (true, derived_destructive, true, true),
         "doctor" => (false, derived_destructive, true, true),
-        "browser" | "gateway" | "setup" | "snippets" | "artifacts" | "bundles" | "jobs"
-        | "sources" | "uploads" | "artifact_publish" | "depot_publish" | "skill_sources" => {
+        "browser" | "gateway" | "setup" | "snippets" | "artifacts" | "skill_sources" => {
             (false, derived_destructive, false, true)
         }
         // `server_logs` is operationally read-only, but advertising it as such
@@ -1131,20 +1130,15 @@ mod tests {
     const EXPECTED_SERVICE_ANNOTATIONS: &[(&str, bool, bool, bool, bool)] = &[
         ("access", false, false, false, false),
         ("doctor", false, false, true, true),
-        ("artifact_publish", false, false, false, true),
         ("artifacts", false, true, false, true),
         ("browser", false, true, false, true),
-        ("bundles", false, true, false, true),
         ("gateway", false, true, false, true),
-        ("jobs", false, false, false, true),
         ("lab_admin", true, false, true, false),
         ("server_logs", false, true, false, false),
         ("skill_sources", false, true, false, true),
         ("setup", false, true, false, true),
         ("snippets", false, true, false, true),
-        ("sources", false, false, false, true),
         ("stash", false, true, false, false),
-        ("uploads", false, false, false, true),
     ];
 
     /// Pinned action sets for services advertising `readOnlyHint: true`.
@@ -1332,7 +1326,7 @@ mod tests {
                 .as_array()
                 .expect("bounded action enum")
                 .len(),
-            41
+            20
         );
         let annotations = tool.annotations.as_ref().expect("mixed-operation hints");
         assert_eq!(annotations.read_only_hint, Some(false));
@@ -1406,13 +1400,9 @@ mod tests {
         // needs a fresh review.
         let expected_callable = [
             "access",
-            "artifact_publish",
             "doctor",
-            "jobs",
             "lab_admin",
             "mcp_app",
-            "sources",
-            "uploads",
             "gateway_status",
             CODE_MODE_READ_TOOL_NAME,
         ];

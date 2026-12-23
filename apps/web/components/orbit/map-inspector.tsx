@@ -4,7 +4,7 @@ import * as React from 'react'
 import { useRouter } from 'next/navigation'
 import useSWR from 'swr'
 import { toast } from 'sonner'
-import { Bot, Clock, Copy, MonitorSmartphone, Package, Sparkles, RotateCcw, ScanSearch, Server, ServerCog, ShieldCheck, Trash2, WandSparkles, Zap, type LucideIcon } from 'lucide-react'
+import { Bot, Clock, MonitorSmartphone, RotateCcw, ScanSearch, Server, ServerCog, ShieldCheck, Trash2, WandSparkles, Zap, type LucideIcon } from 'lucide-react'
 
 import { ActionConfirmationDialog } from '@/components/action-confirmation-dialog'
 import { connectionAge, formatHostBytes, useOverviewRuntime } from '@/components/dashboard/runtime-panels'
@@ -16,8 +16,6 @@ import { doctorApi } from '@/lib/api/doctor-client'
 import { gatewayAction } from '@/lib/api/gateway-client'
 import { fetchServerUsage, fetchUsageSlice } from '@/lib/api/metrics-client'
 import { useOptionalConsoleShell } from '@/components/console/console-shell-context'
-import { artifactInstallCommand } from '@/components/depot/install-command'
-import type { FederatedArtifact } from '@/lib/api/depot-client'
 import { OPEN_PHOENIX_EVENT } from '@/lib/command-palette-events'
 import { useDashboardMetrics } from '@/lib/hooks/use-dashboard-metrics'
 import { useGatewayMutations } from '@/lib/hooks/use-gateways'
@@ -328,49 +326,6 @@ export function HourInspector({ since, onClose }: { since: number; onClose: () =
       list={{ title: 'Top tools this hour', rows: (s?.top ?? []).map((tool) => ({ a: tool.tool.split('::').pop() ?? tool.tool, b: tool.calls.toLocaleString() })), empty: 'No calls this hour.' }}
       secondary={{ label: 'Ask Phoenix', run: () => window.dispatchEvent(new Event(OPEN_PHOENIX_EVENT)) }}
       primary={{ label: 'Open Logs', run: () => shell?.setLogsOpen(true) }}
-      onClose={onClose}
-    />
-  )
-}
-
-/** A catalog artifact picked in the Discover galaxy. */
-export function GalaxyInspector({ artifact, providerName, onClose }: { artifact: FederatedArtifact; providerName: string; onClose: () => void }) {
-  const kind = artifact.kind ?? artifact.descriptor?.kind ?? 'artifact'
-  const name = artifact.title ?? artifact.descriptor?.title ?? artifact.name ?? artifact.descriptor?.name ?? artifact.artifactId
-  const namespace = artifact.namespace ?? artifact.descriptor?.namespace
-  const install = artifactInstallCommand(artifact)
-  const behind = artifact.upstreamBehind ?? 0
-  const copy = async (text: string, label: string) => {
-    try {
-      await navigator.clipboard.writeText(text)
-      toast.success(`Copied ${label}`)
-    } catch {
-      toast.error(`Could not copy the ${label}.`)
-    }
-  }
-  return (
-    <OrbitInspector
-      icon={/mcp/i.test(kind) ? Package : Sparkles}
-      tone={/mcp/i.test(kind) ? 'protocol' : 'pink'}
-      title={name}
-      mono
-      meta={`${kind} · ${providerName}`}
-      badges={[
-        ...(behind ? [{ tone: 'accent' as const, label: 'Update available' }] : []),
-        ...(artifact.publisherVerified ? [{ tone: 'success' as const, label: 'Verified publisher' }] : []),
-        ...(artifact.publication?.visibility ? [{ tone: 'neutral' as const, label: artifact.publication.visibility }] : []),
-      ]}
-      fields={[
-        { label: 'Kind', value: kind },
-        { label: 'Where', value: providerName },
-        ...(namespace ? [{ label: 'Publisher', value: namespace, mono: true }] : []),
-        ...(artifact.updatedLabel ? [{ label: 'Updated', value: artifact.updatedLabel }] : []),
-        ...(artifact.metrics?.installs !== undefined ? [{ label: 'Installs', value: artifact.metrics.installs.toLocaleString() }] : []),
-        ...(artifact.description ?? artifact.descriptor?.description ? [{ label: 'About', value: artifact.description ?? artifact.descriptor?.description }] : []),
-      ]}
-      actions={install ? [{ label: 'Copy install command', icon: Copy, action: 'depot add', run: () => void copy(install, 'install command') }] : []}
-      secondary={{ label: 'Copy ID', run: () => void copy(artifact.artifactId, 'artifact ID') }}
-      primary={{ label: behind ? 'Update' : 'Open', href: `/depot?artifactProvider=${encodeURIComponent(artifact.providerId)}&artifact=${encodeURIComponent(artifact.artifactId)}` }}
       onClose={onClose}
     />
   )

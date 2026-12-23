@@ -4306,7 +4306,7 @@ Options:
       --source <SOURCES>
           Include a search source. Repeat or pass a comma-separated list
 
-          [possible values: personal_labby, team_depot, public_depot]
+          [possible values: personal_labby]
 
       --clear-sources
           Disable every search source

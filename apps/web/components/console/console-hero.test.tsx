@@ -14,17 +14,17 @@ test('hero icon is optional and decorative without replacing the page heading', 
   const ordinary = renderToStaticMarkup(<ConsoleHero eyebrow="Control plane" title="Gateway" actions={<button>Action</button>} />)
   assert.doesNotMatch(ordinary, /data-console-hero-icon/)
   assert.doesNotMatch(ordinary, /align-self:flex-start/)
-  const discover = renderToStaticMarkup(<ConsoleHero eyebrow="Depot" title="Discover" icon={<svg />} actions={<button>Publish</button>} />)
-  assert.match(discover, /data-console-hero-icon="1" aria-hidden="true"/)
-  assert.match(discover, /<h1[^>]*>Discover<\/h1>/)
-  assert.equal((discover.match(/<h1/g) ?? []).length, 1)
-  assert.match(discover, /align-self:flex-start/)
-  assert.match(discover, /flex:1 1 20rem/)
+  const identified = renderToStaticMarkup(<ConsoleHero eyebrow="Labby" title="Library" icon={<svg />} actions={<button>Publish</button>} />)
+  assert.match(identified, /data-console-hero-icon="1" aria-hidden="true"/)
+  assert.match(identified, /<h1[^>]*>Library<\/h1>/)
+  assert.equal((identified.match(/<h1/g) ?? []).length, 1)
+  assert.match(identified, /align-self:flex-start/)
+  assert.match(identified, /flex:1 1 20rem/)
   assert.doesNotMatch(ordinary, /flex:1 1 20rem/)
 })
 
 test('metric units stay separate from values and are omitted when not supplied', () => {
-  const markup = renderToStaticMarkup(<ConsoleHero eyebrow="Depot" title="Discover" stats={[
+  const markup = renderToStaticMarkup(<ConsoleHero eyebrow="Labby" title="Library" stats={[
     { label: 'Indexed', value: 26, suffix: 'artifacts' },
     { label: 'Sources', value: 2, suffix: 'connected backends' },
     { label: 'Last crawl', value: 'Not reported' },
@@ -37,7 +37,7 @@ test('metric units stay separate from values and are omitted when not supplied',
 
 test('long metric values stay on one line without hiding their full value', () => {
   const value = 'lime-technology-team/skills-team'
-  const markup = renderToStaticMarkup(<ConsoleHero eyebrow="Depot" title="Administration" stats={[{ label: 'Tenant / team', value }]} />)
+  const markup = renderToStaticMarkup(<ConsoleHero eyebrow="Labby" title="Teams" stats={[{ label: 'Tenant / team', value }]} />)
   const metric = markup.match(/<div data-console-hero-stat-value="1"[^>]*>/)?.[0]
   assert.ok(metric)
   assert.match(metric, /title="lime-technology-team\/skills-team"/)
@@ -55,14 +55,4 @@ test('default hero uses the measured full-screen description and stat strip geom
   assert.match(markup, /padding:11px 12px 12px/)
   assert.match(markup, /background:var\(--gw0-0_30\)/)
   assert.match(markup, /display:flex;flex-direction:column;gap:6px;line-height:normal/)
-})
-
-test('Discover uses the compact reference hero without changing other pages', () => {
-  const markup = renderToStaticMarkup(<ConsoleHero variant="discover" eyebrow="Depot" title="Discover" icon={<svg />} description="Reference description" stats={[{ label: 'Indexed', value: 26 }]}><div data-search-slot="true" /></ConsoleHero>)
-  assert.match(markup, /data-console-hero-variant="discover"/)
-  assert.match(markup, /padding:14px 24px 0/)
-  assert.match(markup, /width:44px;height:44px;margin-top:3px/)
-  assert.match(markup, /max-width:560px/)
-  assert.match(markup, /padding:11px 12px 12px;margin-top:14px/)
-  assert.match(markup, /<\/div><div data-search-slot="true"><\/div><\/div>$/)
 })

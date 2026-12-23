@@ -1,7 +1,7 @@
 ---
 title: "Setup Service"
 created: "2026-08-18"
-updated: "2026-10-04"
+updated: "2026-12-23"
 ---
 
 # Setup Service
@@ -181,7 +181,7 @@ Local host mutations are additionally constrained by the product's local-action 
 
 ### Config validation
 
-`setup check` and `setup repair` include a blocking `config` check. It loads `config.toml` through the same loader as `labby serve` and runs the startup validations that can stop serve or start it with a subsystem unavailable: Public Depot acquisition binding, local Depot credentials, Depot host policy, the Artifact control plane, and Skill Library exact-source adapter construction. It starts no listeners and makes no network calls. Adapter staging uses a temporary directory, never `LABBY_HOME`. On failure, `message` lists each problem as `fatal: <error chain>` (serve exits) or `degraded: <error chain>` (serve starts with Artifact services unavailable, or with the named `[[artifacts.sources]]` entry disabled on every Artifact path, for example because its `pinned_addresses` are not authorized for its host). `doctor system.checks` reports the same validation as `config:startup-validation`.
+`setup check` and `setup repair` include a blocking `config` check. It loads `config.toml` through the same loader as `labby serve` and runs the startup validations that can stop serve or start it with a subsystem unavailable: the `[artifacts.private_hosts]` policy, `[[artifacts.sources]]` admission, and Skill Library import adapter construction. It starts no listeners and makes no network calls. Adapter staging uses a temporary directory, never `LABBY_HOME`. On failure, `message` lists each problem as `fatal: <error chain>` (serve exits) or `degraded: <error chain>` (serve starts with Artifact services unavailable, or with the named `[[artifacts.sources]]` entry disabled, for example because its `pinned_addresses` are not authorized for its host). `doctor system.checks` reports the same validation as `config:startup-validation`.
 
 ### Access-store projection
 
@@ -224,12 +224,32 @@ configure or repair the Labby server host. Capability-affecting configuration
 problems are surfaced through `doctor capabilities.status`, Doctor, and the
 global admin warning surface.
 
-Settings includes a Notifications section for inbox retention, Depot failure
-polling, and optional Apprise delivery. These are environment-backed,
-restart-required settings with stale-write protection; `APPRISE_TOKEN` is
-write-only and is projected as a configured marker with an opaque fingerprint.
-The recent inbox is a separate admin-only HTTP feed. See
-[operator notifications](../OPERATIONS.md#operator-notifications).
+### First-use checks
+
+`readiness.state` reports five required checks for the signed-in owner:
+`gateway_authenticated`, `agent_provider`, `agent_run`, `selected_clients`, and
+`mcp_tool_call`. Each verified result is bound to the configuration it was
+earned under, so a relevant change asks for a new check. `selected_clients` can
+be deferred when no external client is selected.
+
+`mcp_tool_call` is earned on a server's **Catalog** tab in Gateway, under **Verify a
+tool call**. The page uses two administrator-only HTTP actions:
+
+1. `mcp.verification.tools` lists the exposed tools of one named upstream that
+   declare read-only, non-destructive behavior and take supported scalar
+   inputs. The caller sends the upstream name and the endpoint it reviewed.
+   Each tool carries a review fingerprint covering its schema, description,
+   annotations, and catalog publication.
+2. `mcp.verification.call` makes one approved call with that same fingerprint.
+   Labby rechecks the endpoint, exposure, schema, caller authorization, and
+   catalog publication before dispatch, and rejects configuration or runtime
+   changes during the call.
+
+A call has a 10-second deadline, an 8 KiB input limit, and a 16 KiB response
+limit. Only a completed, non-error result counts. The response names the
+tool and its response size; tool output is neither returned nor stored. Server annotations
+are hints, not trust decisions, so the caller approves the named tool, its
+inputs, and its destination.
 
 ## CLI
 

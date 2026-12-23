@@ -10,8 +10,6 @@ pub mod agent_host;
 #[cfg(feature = "gateway")]
 pub(crate) mod agent_messages;
 #[cfg(feature = "skills")]
-pub(crate) mod artifact_control;
-#[cfg(feature = "skills")]
 pub(crate) mod artifact_distribution;
 #[cfg(feature = "skills")]
 pub(crate) mod artifact_sources;
@@ -25,8 +23,6 @@ pub(crate) mod code_mode_authority;
 pub(crate) mod code_mode_search;
 #[cfg(feature = "gateway")]
 pub(crate) mod codemode_notices;
-pub mod depot;
-pub mod depot_publish;
 pub mod doctor;
 pub mod error;
 #[cfg(feature = "gateway")]
@@ -40,8 +36,6 @@ pub mod lab_admin;
 pub mod oauth_subject;
 pub mod path_safety;
 pub mod redact;
-#[cfg(feature = "skills")]
-pub mod remote_control;
 pub(crate) mod schema;
 pub mod security;
 pub mod server_logs;

@@ -425,7 +425,7 @@ pub enum GatewayCodeSearchConfigCommand {
         #[arg(
             long = "source",
             value_delimiter = ',',
-            value_parser = ["personal_labby", "team_depot", "public_depot"],
+            value_parser = ["personal_labby"],
             conflicts_with = "clear_sources"
         )]
         sources: Vec<String>,

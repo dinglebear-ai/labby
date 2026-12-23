@@ -23,8 +23,8 @@ export interface ArtifactAuthoringCheck {
 
 /**
  * Skill authoring checks. Validator errors for a field (`issues`) override a
- * heuristic pass so a blocking problem such as a tag over Depot's limit is
- * visible in the same list instead of only disabling Publish.
+ * heuristic pass so a blocking problem such as a tag over the size limit is
+ * visible in the same list instead of only disabling Save.
  */
 export function skillAuthoringChecks(metadata: ArtifactMetadata, content: string, issues: readonly ArtifactIssue[] = []): ArtifactAuthoringCheck[] {
   const name = metadata.name.trim()

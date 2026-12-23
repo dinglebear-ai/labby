@@ -4,7 +4,6 @@ import Link from 'next/link'
 import { usePathname } from 'next/navigation'
 import {
   Bell,
-  Compass,
   Gauge,
   Globe,
   History,
@@ -63,10 +62,9 @@ export const SETTINGS_PAGES: readonly SettingsPage[] = [
   { id: 's-creds', label: 'Credentials', href: '/settings/credentials/', icon: Lock, group: 'Access', sub: 'Where server and gateway credentials are kept. Values are never shown in the browser.' },
   { id: 's-auth', label: 'Sign-in providers', href: '/settings/sign-in/', icon: KeyRound, group: 'Access', sub: 'How operators sign in to this gateway.' },
   { id: 's-doctor', label: 'Doctor', href: '/settings/doctor/', icon: ShieldCheck, group: 'Health', sub: 'System, access, auth and capability checks for this gateway.' },
-  { id: 's-notif', label: 'Notifications', href: '/settings/notifications/', icon: Bell, group: 'Health', access: 'admin', sub: 'Record operational events in Labby and optionally send alerts through Apprise.' },
+  { id: 's-notif', label: 'Notifications', href: '/settings/notifications/', icon: Bell, group: 'Health', access: 'admin', sub: 'Operational events this Labby recorded earlier.' },
   { id: 's-relay', label: 'OAuth relay', href: '/settings/relay/', icon: Route, group: 'Connections', sub: 'Public OAuth callback relays this gateway uses.' },
   { id: 's-extract', label: 'Extract', href: '/settings/extract/', icon: ScanSearch, group: 'Connections', sub: 'Find service URLs and credentials on this host and SSH hosts, and apply them to a draft.' },
-  { id: 's-depot', label: 'Depot providers', href: '/settings/depot/', icon: Compass, group: 'Connections', access: 'admin', sub: 'Read and discovery provider connections. These providers do not select Administration’s server-owned Depot control authority.' },
   { id: 's-setup', label: 'Setup', href: '/settings/setup/', icon: Rocket, group: 'Lifecycle', sub: 'Setup works on a draft: change, review, commit, finalize. Same flow as labby setup.' },
   { id: 's-hostsvc', label: 'Service and updates', href: '/settings/service/', icon: Power, group: 'Lifecycle', sub: 'The running gateway process, and how to update or restart it.' },
   { id: 's-state', label: 'Backup and restore', href: '/settings/backup/', icon: History, group: 'Lifecycle', sub: 'Disaster-recovery bundles of this gateway’s durable state.' },

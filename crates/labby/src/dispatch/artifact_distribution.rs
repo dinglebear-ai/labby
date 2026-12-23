@@ -313,26 +313,6 @@ impl ManagedArtifactCoordinator {
         &self,
         request: ManagedArtifactFollowUpdateRequest,
     ) -> Result<ManagedArtifactInstallOutcome, ManagedArtifactDistributionError> {
-        self.apply_follow_update_with_policy(request, false).await
-    }
-
-    /// Apply one exact revision under an `auto_approved` follow subscription.
-    ///
-    /// Reauthorization is re-run per revision, so following never becomes standing permission for
-    /// future arbitrary revisions. The durable follow reconciler invokes this only after restoring
-    /// the subscription's trusted identity reference and rechecking current source policy.
-    pub(crate) async fn apply_auto_approved_follow_update(
-        &self,
-        request: ManagedArtifactFollowUpdateRequest,
-    ) -> Result<ManagedArtifactInstallOutcome, ManagedArtifactDistributionError> {
-        self.apply_follow_update_with_policy(request, true).await
-    }
-
-    async fn apply_follow_update_with_policy(
-        &self,
-        request: ManagedArtifactFollowUpdateRequest,
-        require_auto_approved: bool,
-    ) -> Result<ManagedArtifactInstallOutcome, ManagedArtifactDistributionError> {
         request.acquisition.validate()?;
         let source_artifact_id = request.acquisition.interchange.descriptor.id.clone();
         let source_revision_id = request.acquisition.interchange.revision.id.clone();
@@ -366,14 +346,6 @@ impl ManagedArtifactCoordinator {
                 "follow_subscription_pinned",
             ));
         }
-        if require_auto_approved
-            && subscription.update_policy != ArtifactSubscriptionUpdatePolicy::AutoApproved
-        {
-            return Err(ManagedArtifactDistributionError::State(
-                "follow_subscription_not_auto_approved",
-            ));
-        }
-
         let already_finalized = current.status == ManagedArtifactMirrorStatus::Active
             && current.operation_id == request.operation_id
             && current.source_revision_id == source_revision_id
@@ -746,7 +718,6 @@ pub(super) mod tests {
         check_follow_reconciliation(
             "bootstrap-owner",
             ManagedArtifactMirrorStatus::AccessRevoked,
-            None,
         )
         .await;
     }
@@ -756,26 +727,17 @@ pub(super) mod tests {
         check_follow_reconciliation(
             "bootstrap-owner",
             ManagedArtifactMirrorStatus::SourceWithdrawn,
-            None,
         )
         .await;
     }
 
     #[tokio::test]
     async fn mismatched_follow_owner_cannot_reconcile_or_purge() {
-        check_follow_reconciliation("other-owner", ManagedArtifactMirrorStatus::Active, None).await;
+        check_follow_reconciliation("other-owner", ManagedArtifactMirrorStatus::Active).await;
     }
 
-    pub(in crate::dispatch) async fn check_follow_reconciliation(
-        owner: &str,
-        restriction: ManagedArtifactMirrorStatus,
-        remote: Option<&crate::dispatch::artifact_control::ArtifactControlPlane>,
-    ) {
-        let provider = if remote.is_some() {
-            "depot:system"
-        } else {
-            "depot"
-        };
+    async fn check_follow_reconciliation(owner: &str, restriction: ManagedArtifactMirrorStatus) {
+        let provider = "depot:system";
         let (access_dir, access) = bootstrapped_access().await;
         if owner == "other-owner" {
             access.execute_test_statement("INSERT INTO principals VALUES('other-owner','bootstrap-local','user','active',NULL,1,1)").await.unwrap();
@@ -842,7 +804,7 @@ pub(super) mod tests {
                 )
                 .await
                 .unwrap();
-        } else if restriction == ManagedArtifactMirrorStatus::SourceWithdrawn && remote.is_none() {
+        } else if restriction == ManagedArtifactMirrorStatus::SourceWithdrawn {
             access
                 .put_artifact_source_policy(crate::access::ArtifactSourcePolicyRecord {
                     provider_authority: provider.into(),
@@ -863,18 +825,12 @@ pub(super) mod tests {
         }
         let runtime =
             crate::access::AccessRuntime::initialize(access_dir.path().join("access.db")).await;
-        let controls = crate::dispatch::artifact_control::ArtifactControlPlane::from_config(
-            &crate::config::ArtifactPreferences::default(),
-        )
-        .unwrap();
         let result =
             crate::dispatch::skill_library::follow_reconciler::reconcile_managed_authority(
                 &runtime,
                 &destination,
-                remote.unwrap_or(&controls),
                 installed.mirror.clone(),
                 30,
-                tokio::time::Instant::now() + std::time::Duration::from_secs(10),
             )
             .await;
         if restriction == ManagedArtifactMirrorStatus::Active {
@@ -1012,106 +968,6 @@ pub(super) mod tests {
                 .await
                 .unwrap(),
             Vec::<ManagedArtifactMirror>::new()
-        );
-    }
-
-    #[tokio::test]
-    async fn automatic_follow_update_requires_auto_approved_policy() {
-        let (_access_dir, access) = bootstrapped_access().await;
-        let source_dir = tempfile::tempdir().unwrap();
-        let source_package = tempfile::tempdir().unwrap();
-        std::fs::write(source_package.path().join("a.txt"), b"alpha").unwrap();
-        let source = ArtifactStore::new(source_dir.path().join("store")).unwrap();
-        let first_source = source
-            .import_local(
-                ArtifactImportRequest::new("resource", "upstream", "auto-follow-demo"),
-                source_package.path(),
-            )
-            .unwrap();
-        let first_acquisition = source_acquisition(&source, &first_source).await;
-        let policy_epoch = install_authority(&access, "depot", &first_source.descriptor.id).await;
-        let destination_dir = tempfile::tempdir().unwrap();
-        let destination =
-            Arc::new(ArtifactStore::new(destination_dir.path().join("store")).unwrap());
-        let coordinator = ManagedArtifactCoordinator::new(access.clone(), Arc::clone(&destination));
-        let installed = coordinator
-            .install(ManagedArtifactInstallRequest {
-                mirror_id: "mirror-auto".into(),
-                operation_id: "operation-auto-install".into(),
-                owner_principal_id: "bootstrap-owner".into(),
-                destination_id: None,
-                source_provider_authority: "depot".into(),
-                source_assignment_id: "assignment-test".into(),
-                source_scope: OwnerScope::Personal(
-                    labby_primitives::access::PrincipalId::new("bootstrap-owner").unwrap(),
-                ),
-                mode: ManagedArtifactMirrorMode::Followed,
-                policy_epoch,
-                update_policy: Some(ArtifactSubscriptionUpdatePolicy::Notify),
-                authorization: managed_authorization(),
-                now: 20,
-                acquisition: first_acquisition,
-            })
-            .await
-            .unwrap();
-        let initial_revision = installed.mirror.local_revision_id.clone().unwrap();
-        std::fs::write(source_package.path().join("a.txt"), b"beta").unwrap();
-        let second_source = source
-            .import_local(
-                ArtifactImportRequest::new("resource", "upstream", "auto-follow-demo"),
-                source_package.path(),
-            )
-            .unwrap();
-        let second_acquisition = source_acquisition(&source, &second_source).await;
-        let request = ManagedArtifactFollowUpdateRequest {
-            mirror_id: "mirror-auto".into(),
-            operation_id: "operation-auto-update".into(),
-            expected_local_revision_id: initial_revision.clone(),
-            policy_epoch,
-            now: 30,
-            acquisition: second_acquisition.clone(),
-        };
-        assert!(matches!(
-            coordinator
-                .apply_auto_approved_follow_update(request.clone())
-                .await,
-            Err(ManagedArtifactDistributionError::State(
-                "follow_subscription_not_auto_approved"
-            ))
-        ));
-        assert_eq!(
-            destination
-                .get(&first_source.descriptor.id)
-                .unwrap()
-                .current_revision_id,
-            initial_revision
-        );
-        access
-            .put_artifact_subscription(ManagedArtifactSubscription {
-                mirror_id: "mirror-auto".into(),
-                update_policy: ArtifactSubscriptionUpdatePolicy::AutoApproved,
-                last_observed_revision_id: Some(initial_revision.clone()),
-                last_applied_revision_id: Some(initial_revision.clone()),
-                last_checked_at: Some(31),
-                active: true,
-                updated_at: 31,
-            })
-            .await
-            .unwrap();
-        let applied = coordinator
-            .apply_auto_approved_follow_update(request)
-            .await
-            .unwrap();
-        assert_eq!(
-            applied.mirror.local_revision_id.as_deref(),
-            Some(second_source.current_revision_id.as_str())
-        );
-        assert_eq!(
-            destination
-                .get(&first_source.descriptor.id)
-                .unwrap()
-                .current_revision_id,
-            second_source.current_revision_id
         );
     }
 

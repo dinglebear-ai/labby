@@ -2539,7 +2539,6 @@ dependencies = [
  "hyper",
  "hyper-util",
  "rustls",
- "rustls-native-certs",
  "tokio",
  "tokio-rustls",
  "tower-service",
@@ -3158,7 +3157,6 @@ dependencies = [
  "hmac",
  "http-body-util",
  "hyper",
- "hyper-rustls",
  "hyper-util",
  "indicatif",
  "jiff 0.2.24",
@@ -3249,7 +3247,6 @@ dependencies = [
 name = "labby-apis"
 version = "2.11.0"
 dependencies = [
- "futures",
  "jiff 0.2.24",
  "labby-primitives",
  "percent-encoding",
@@ -3305,7 +3302,6 @@ dependencies = [
  "url",
  "uuid",
  "wiremock",
- "zeroize",
 ]
 
 [[package]]
@@ -3493,7 +3489,6 @@ dependencies = [
  "toml",
  "tracing",
  "tracing-subscriber",
- "unicode-normalization",
  "url",
 ]
 

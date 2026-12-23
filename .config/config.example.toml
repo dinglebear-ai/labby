@@ -349,19 +349,27 @@
 # Override: LABBY_ENABLE_ANDROID_SDK=1
 # install_android_sdk = false               # default: false
 
+# ── Artifact Sources ─────────────────────────────────────────────────────────
+#
+# Optional exact-revision repository source for `artifacts.import`. Labby writes
+# verified bytes beneath $LABBY_HOME/artifacts and does not depend on the source
+# afterwards. List every currently accepted endpoint address; a source
+# without a pin is disabled with a startup warning.
+#
+# [[artifacts.sources]]
+# id = "team-repo"
+# kind = "repository"
+# endpoint = "https://repo.internal/api/artifacts/exact"
+# pinned_addresses = ["10.0.0.5"]
+# bearer_token_env = "TEAM_REPO_TOKEN"
+#
+# Private pins need an exact grant: endpoint host name to its private addresses.
+# Public addresses need none. An invalid table stops startup.
+#
+# [artifacts.private_hosts]
+# "repo.internal" = ["10.0.0.5"]
+
 # ── Environment-only credentials ────────────────────────────────────────────
-#
-# Optional exact-revision Depot source for durable Skill Library imports.
-# The endpoint is the authenticated public edge; Labby writes verified bytes
-# beneath $LABBY_HOME/artifacts and does not depend on Depot after import.
-# Resolve and pin every currently accepted public edge address before rollout.
-#
-# [[skill_library.sources]]
-# id = "unraid-team-depot"
-# kind = "depot"
-# endpoint = "https://depot.example.invalid/artifacts/acquire"
-# pinned_addresses = ["203.0.113.10", "2001:db8::10"]
-# bearer_token_env = "UNRAID_TEAM_DEPOT_TOKEN"
 #
 # These MUST be set via environment variables (in ~/.labby/.env), not here:
 #
@@ -374,33 +382,3 @@
 #   *_USERNAME                — service usernames
 #   *_PASSWORD                — service passwords
 # The complete environment-only example is .config/.env.example.
-# Depot discovery is separate from exact-revision acquisition sources.
-# Enabled providers grant instance-shared read access; they do not grant writes.
-[depot]
-public_enabled = true
-
-# When the authoritative catalog runs beside Labby on the same host,
-# bind the reserved public provider to that loopback service. This
-# replaces the anonymous public catalog; it does not add a second copy whose
-# totals would be summed with the authoritative index.
-# read_project_id = "replace-with-bound-project-id"
-#
-# [depot.public_read_binding]
-# endpoint = "http://127.0.0.1:4101/"
-# bearer_token_env = "LABBY_DEPOT_CATALOG_READ_TOKEN"
-# deployment_id = "catalog-depot"
-#
-# [[artifacts.sources]]
-# id = "public"
-# kind = "depot"
-# endpoint = "https://depot.example.com/api/artifacts/exact"
-# control_plane_url = "https://depot.example.com"
-# bearer_token_env = "LABBY_DEPOT_CATALOG_READ_TOKEN"
-
-# [[depot.providers]]
-# id = "team"
-# name = "Team Depot"
-# endpoint = "https://depot.example.com"
-# enabled = true
-# auth_mode = "bearer"
-# bearer_token_env = "LABBY_DEPOT_TEAM_TOKEN"

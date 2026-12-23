@@ -20,8 +20,6 @@ mod google_successor_tests;
 mod identity_provider;
 mod migrations;
 mod oauth;
-mod reauth;
-mod reauth_browser;
 mod rows;
 mod tokens;
 use migrations::run_migrations;

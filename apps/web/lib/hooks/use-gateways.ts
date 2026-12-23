@@ -53,7 +53,7 @@ const DEFAULT_CODE_MODE_CONFIG: CodeModeConfig = {
   max_response_bytes: 24 * 1024,
   max_response_tokens: 6000,
   search: {
-    sources: ['personal_labby', 'team_depot', 'public_depot'],
+    sources: ['personal_labby'],
     kinds: ['tool', 'skill', 'command', 'prompt', 'subagent', 'snippet'],
   },
 }

@@ -35,7 +35,7 @@ class MigrationRehearsalTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "provenance"): MODULE.validate(manifest)
 
     def test_durable_content_drift_is_rejected(self):
-        connection = sqlite3.connect(self.paths["depot_post"]); connection.execute("UPDATE skills SET value='drift'"); connection.commit(); connection.close()
+        connection = sqlite3.connect(self.paths["labby_post"]); connection.execute("UPDATE projects SET value='drift'"); connection.commit(); connection.close()
         with self.assertRaisesRegex(ValueError, "changed durable inventory"): MODULE.generate(self.args())
 
     def test_missing_actual_table_is_rejected(self):

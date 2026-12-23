@@ -19,7 +19,7 @@ export interface ArtifactFrontmatterFieldSpec {
 export interface ArtifactMetadata {
   name: string
   description: string
-  /** Depot catalog tags. Provider artifact files do not inherit these automatically. */
+  /** Library tags. Provider artifact files do not inherit these automatically. */
   tags: string[]
   /** Portable Agent Skills fields kept for backwards-compatible drafts/WebMCP. */
   license: string
@@ -219,7 +219,7 @@ export function validateArtifactDraft(kind: ArtifactKind, metadata: ArtifactMeta
     issues.push(issue('name', 'error', 'Names cannot contain path separators.'))
   }
 
-  // Depot bounds descriptor tags to 64 entries of 1–64 UTF-8 bytes; surface that before publishing.
+  // Artifact descriptors bound tags to 64 entries of 1–64 UTF-8 bytes; surface that before saving.
   const tags = normalizeArtifactTags(metadata.tags)
   if (tags.length > ARTIFACT_TAG_LIMIT) issues.push(issue('tags', 'error', `Use at most ${ARTIFACT_TAG_LIMIT} tags.`))
   if (tags.some(tag => new TextEncoder().encode(tag).length > ARTIFACT_TAG_MAX_BYTES)) issues.push(issue('tags', 'error', `Tags cannot exceed ${ARTIFACT_TAG_MAX_BYTES} bytes each.`))

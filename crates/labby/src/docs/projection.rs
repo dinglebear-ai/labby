@@ -810,20 +810,10 @@ fn service_feature(service: &str, matrix: &FeatureMatrix) -> Option<String> {
 
 pub(super) fn service_surfaces(service: &str) -> SurfaceAvailability {
     SurfaceAvailability {
-        cli: !matches!(service, "stash" | "artifact_publish" | "depot_publish"),
+        cli: service != "stash",
         mcp: true,
         api: service_has_http_surface(service),
-        web_ui: matches!(
-            service,
-            "gateway"
-                | "setup"
-                | "artifacts"
-                | "sources"
-                | "jobs"
-                | "uploads"
-                | "bundles"
-                | "stash"
-        ),
+        web_ui: matches!(service, "gateway" | "setup" | "artifacts" | "stash"),
     }
 }
 

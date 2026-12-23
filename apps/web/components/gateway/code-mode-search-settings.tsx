@@ -20,16 +20,6 @@ const SOURCE_OPTIONS: ReadonlyArray<{
   description: string
 }> = [
   {
-    value: 'public_depot',
-    label: 'Public Depot',
-    description: 'Search the public Depot catalog, including its full skill index.',
-  },
-  {
-    value: 'team_depot',
-    label: 'Team Depot',
-    description: 'Search artifacts shared through this Labby instance’s team Depot connection.',
-  },
-  {
     value: 'personal_labby',
     label: 'Personal Labby',
     description: 'Search tools and artifacts available directly from this Labby instance.',
@@ -45,6 +35,7 @@ const KIND_OPTIONS: ReadonlyArray<{ value: CodeModeSearchKind; label: string }> 
   { value: 'snippet', label: 'Snippets' },
 ]
 
+/** Keeps the options this page offers; an older gateway config may still name retired sources. */
 function normalizeSearch(search: CodeModeSearchConfig): CodeModeSearchConfig {
   return {
     sources: SOURCE_OPTIONS.map(({ value }) => value).filter((value) => search.sources.includes(value)),

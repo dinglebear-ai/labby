@@ -9,7 +9,7 @@ use super::state::AppState;
 
 /// Whether a registry service has any HTTP API surface.
 pub(crate) fn service_has_http_surface(service: &str) -> bool {
-    service != "lab_admin" && !crate::dispatch::depot_publish::is_publish_service(service)
+    service != "lab_admin"
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -452,37 +452,6 @@ pub fn build_route_descriptors() -> Vec<RouteDescriptor> {
             RouteAuth::BrowserSession,
         ),
         RouteDescriptor::new(
-            "POST",
-            "/auth/reauth",
-            "reauth_start",
-            "oauth",
-            RouteAuth::BrowserSession,
-        )
-        .when("mounted only when credential authentication is configured"),
-        RouteDescriptor::new(
-            "GET",
-            "/auth/reauth/{interaction}",
-            "reauth_poll",
-            "oauth",
-            RouteAuth::BrowserSession,
-        )
-        .when("mounted only when credential authentication is configured"),
-        RouteDescriptor::new(
-            "DELETE",
-            "/auth/reauth/{interaction}",
-            "reauth_cancel",
-            "oauth",
-            RouteAuth::BrowserSession,
-        )
-        .when("mounted only when credential authentication is configured"),
-        RouteDescriptor::new(
-            "GET",
-            "/auth/reauth/return",
-            "reauth_return",
-            "oauth",
-            RouteAuth::Public,
-        ),
-        RouteDescriptor::new(
             "GET",
             APPS_LAUNCHER_ROUTE,
             "apps_launcher_page",
@@ -576,10 +545,6 @@ pub fn build_route_descriptors() -> Vec<RouteDescriptor> {
         crate::api::services::doctor::descriptors(),
     ));
     routes.extend(prefixed(
-        "/v1/depot",
-        crate::api::services::depot::descriptors(),
-    ));
-    routes.extend(prefixed(
         "/v1/setup",
         crate::api::services::setup::descriptors(),
     ));
@@ -616,13 +581,6 @@ pub fn build_route_descriptors() -> Vec<RouteDescriptor> {
         "/v1/artifacts",
         crate::api::services::skills::descriptors(),
     ));
-    #[cfg(feature = "skills")]
-    for service in ["bundles", "jobs", "sources", "uploads"] {
-        routes.extend(prefixed(
-            &format!("/v1/{service}"),
-            crate::api::services::remote_control::descriptors(service),
-        ));
-    }
     routes.extend(prefixed(
         "/v1/stash",
         crate::api::services::file_stash::descriptors(),

@@ -23,8 +23,8 @@ try:
 except ModuleNotFoundError:
     from scripts.ci.release_channel import identity
 
-CHECKS = {"gateway_authenticated", "selected_clients", "catalog_search", "mcp_tool_call"}
-STAGES = ("bootstrap", "clients", "discover", "mcp")
+CHECKS = {"gateway_authenticated", "selected_clients", "mcp_tool_call"}
+STAGES = ("bootstrap", "clients", "mcp")
 
 
 class QualificationError(Exception):
@@ -75,8 +75,6 @@ def validate_readiness(state: object, started_at: int, clients: list[str], now: 
             raise QualificationError(f"{name} proof is stale or has an invalid timestamp")
         if not isinstance(item.get("resource_id"), str) or not item["resource_id"].strip():
             raise QualificationError(f"{name} has no concrete result")
-        if name == "catalog_search" and item["resource_id"] != "public":
-            raise QualificationError("the default public catalog did not earn verified search evidence")
         # Resource IDs can identify private servers, users, or sessions. Reports
         # retain status and timestamp, never credentials or private identifiers.
         result[name] = {"status": "verified", "verified_at": timestamp}
@@ -136,7 +134,7 @@ def validate_plan(plan: object) -> dict:
     if not isinstance(plan, dict):
         raise QualificationError("qualification plan must be an object")
     conditions = plan.get("conditions")
-    required = {"fresh_machine", "cold_caches", "native_service", "public_catalog", "provider_cost_accepted"}
+    required = {"fresh_machine", "cold_caches", "native_service", "provider_cost_accepted"}
     if not isinstance(conditions, dict) or not required <= set(conditions) or set(conditions) - required - {"external_client_auth_ready", "external_client_model_ready"} or any(conditions.get(key) is not True for key in required) or any(not isinstance(value, bool) for value in conditions.values()):
         raise QualificationError("plan must explicitly declare supported fresh-machine starting conditions")
     clients = plan.get("selected_clients")
@@ -150,7 +148,7 @@ def validate_plan(plan: object) -> dict:
         stages = {stage: [sys.executable, driver, stage] for stage in STAGES}
         plan["stages"] = stages
     if not isinstance(stages, dict) or set(stages) != set(STAGES):
-        raise QualificationError("plan must provide exactly bootstrap, clients, discover, and mcp drivers")
+        raise QualificationError("plan must provide exactly bootstrap, clients, and mcp drivers")
     for argv in stages.values():
         if not isinstance(argv, list) or not argv or any(not isinstance(arg, str) or not arg or "\0" in arg for arg in argv):
             raise QualificationError("each driver must be a nonempty argv array; shell strings are unsupported")

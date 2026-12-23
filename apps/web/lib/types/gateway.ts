@@ -290,7 +290,7 @@ export interface SupportedService {
   default_port?: number | null
 }
 
-export type CodeModeSearchSource = 'personal_labby' | 'team_depot' | 'public_depot'
+export type CodeModeSearchSource = 'personal_labby'
 
 export type CodeModeSearchKind = 'tool' | 'skill' | 'command' | 'prompt' | 'subagent' | 'snippet'
 

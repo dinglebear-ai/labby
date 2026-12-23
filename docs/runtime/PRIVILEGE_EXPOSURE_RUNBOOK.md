@@ -1,7 +1,7 @@
 ---
 title: "Privilege Exposure Runbook"
 created: "2026-09-13"
-updated: "2026-09-13"
+updated: "2026-12-23"
 ---
 
 # Privilege Exposure Runbook
@@ -109,7 +109,7 @@ Rotate every credential an admin-scoped caller could read or replace:
   Replacing it and restarting every issuer invalidates issued access JWTs;
   browser sessions and database-backed refresh grants need separate revocation.
   See [OPERATIONS.md](../OPERATIONS.md#oauth-auth-state);
-- Depot tokens and every upstream bearer or API key stored in `.env`.
+- every `[[artifacts.sources]]` bearer token, and every upstream bearer or API key stored in `.env`.
 
 Do not rotate `LABBY_TOKEN_ENCRYPTION_KEY` as part of this step without a plan:
 without the old key, persisted provider credentials cannot be decrypted.

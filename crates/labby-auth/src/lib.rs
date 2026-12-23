@@ -18,7 +18,6 @@ mod browser_authority_tests;
 pub mod cimd;
 pub mod config;
 mod config_providers;
-pub mod depot_delegation;
 pub mod error;
 pub mod google;
 #[cfg(any(test, feature = "http-axum", feature = "upstream-oauth-rmcp"))]
@@ -29,7 +28,6 @@ mod linear;
 pub use linear::LinearProvider;
 #[cfg(all(feature = "http-axum", feature = "upstream-oauth-rmcp"))]
 pub(crate) mod linear_mcp;
-pub mod managed_depot_delegation;
 #[cfg(feature = "http-axum")]
 pub mod metadata;
 #[cfg(feature = "http-axum")]
@@ -40,11 +38,6 @@ mod oidc;
 pub mod project_session;
 #[cfg(feature = "http-axum")]
 mod provider_http;
-pub mod reauth;
-#[cfg(feature = "http-axum")]
-pub mod reauth_browser;
-#[cfg(test)]
-mod reauth_tests;
 #[cfg(feature = "http-axum")]
 mod remote;
 pub mod resource_registry;
