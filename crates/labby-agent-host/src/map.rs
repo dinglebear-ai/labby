@@ -428,7 +428,11 @@ impl AcpMapper {
                 (Some(channel), Ok(action)) => {
                     let Err(error) = dispatcher.dispatch(channel, action) else {
                         if child.is_none() && kind == "chat/turnStarted" {
-                            self.with(session, |live| live.shown = true);
+                            self.with(session, |live| {
+                                live.shown = true;
+                                live.mapper()
+                                    .note_shown(text(&raw, "turnId").unwrap_or_default());
+                            });
                         }
                         continue;
                     };
@@ -444,14 +448,7 @@ impl AcpMapper {
                     if kind == "chat/turnStarted"
                         && let Some(id) = text(&raw, "queuedMessageId")
                     {
-                        // The agent took this steer, so it must not go out again.
-                        let taken = json!({"type": "chat/pendingMessageRemoved", "kind": "steering", "id": id});
-                        if let Ok(taken) = serde_json::from_value(taken)
-                            && let Err(error) = dispatcher.dispatch(channel, taken)
-                        {
-                            tracing::debug!(surface = "agent_host", error, "steer already gone");
-                        }
-                        pass_through(dispatcher, session, json!({"unmapped": raw}));
+                        steer_taken(dispatcher, channel, Some(id), field(&raw, "message"));
                     }
                 }
                 _ => {
@@ -870,6 +867,13 @@ impl AcpMapper {
         }
         let claim = (message.clone(), origin.clone());
         let sent = self.with(context.session, |live| {
+            // It went out beside the agent's own turn, which is this one now.
+            if let Some((sent, Some(beside))) = live.steering.get(id)
+                && *sent == claim.0
+                && live.root.mapper().took_over(beside)
+            {
+                return true;
+            }
             live.steering.insert(id.to_owned(), claim.clone()) == Some(claim)
         });
         if sent {
@@ -948,6 +952,13 @@ impl AcpMapper {
         let pending = text(params, "pendingId").filter(|_| current);
         let message = field(params, "message");
         let origin = text(params, "origin");
+        if origin.is_some_and(|origin| self.with(session, |live| live.mapper().took_over(origin))) {
+            // It went beside the agent's own turn, which a client's took over.
+            if let Some(chat) = self.chat_of(dispatcher, session) {
+                steer_taken(dispatcher, &chat, pending, message);
+            }
+            return;
+        }
         let turn_id = uuid::Uuid::new_v4().to_string();
         let actions = self.with(session, |live| {
             // The agent took the steer into the prompt it was sent beside;
@@ -2077,6 +2088,29 @@ fn agent_result(dispatcher: &Dispatcher, session: &SessionId) -> Value {
         .and_then(|state| state.meta)
         .and_then(|mut meta| meta.remove("acpSession"))
         .unwrap_or(Value::Null)
+}
+
+/// The agent took a steer that can have no turn of its own, because a client's
+/// is open: say so there, and do not send it again.
+fn steer_taken(dispatcher: &Dispatcher, chat: &str, pending: Option<&str>, message: &Value) {
+    let removed = pending
+        .map(|id| json!({"type": "chat/pendingMessageRemoved", "kind": "steering", "id": id}));
+    let open = dispatcher
+        .chat_state(chat)
+        .and_then(|state| state.active_turn);
+    let note = open.map(|turn| {
+        let said = text(message, "text").unwrap_or_default();
+        let part = turns::notification_part(&format!("The agent also got: {said}"), &json!({}));
+        json!({"type": "chat/responsePart", "turnId": turn.id, "part": part})
+    });
+    for action in removed.into_iter().chain(note) {
+        let applied = serde_json::from_value(action)
+            .map_err(|error| error.to_string())
+            .and_then(|action| dispatcher.dispatch(chat, action));
+        if let Err(error) = applied {
+            tracing::warn!(surface = "agent_host", error, "steer not shown");
+        }
+    }
 }
 
 /// A split released after a client edited its steering message must not

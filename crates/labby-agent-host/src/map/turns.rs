@@ -117,6 +117,8 @@ struct TurnContext {
     id: String,
     /// The id the agent's own turn had before a client's took it over.
     was: Option<String>,
+    /// The chat shows it.
+    shown: bool,
     /// The call that shows its plans.
     plan: String,
     started_ms: i64,
@@ -152,6 +154,7 @@ impl TurnContext {
             plan: format!("{id}:plan"),
             id,
             was: None,
+            shown: false,
             started_ms,
             parts: Vec::new(),
             calls: HashMap::new(),
@@ -304,6 +307,20 @@ impl ChatMapper {
         self.turn.as_ref().map(|turn| turn.id.as_str())
     }
 
+    /// The chat shows the turn `id`.
+    pub(super) fn note_shown(&mut self, id: &str) {
+        if let Some(turn) = self.turn.as_mut().filter(|turn| turn.id == id) {
+            turn.shown = true;
+        }
+    }
+
+    /// Whether the open turn is a client's that took over the agent's own `id`.
+    pub(super) fn took_over(&self, id: &str) -> bool {
+        self.turn
+            .as_ref()
+            .is_some_and(|turn| turn.was.as_deref() == Some(id))
+    }
+
     /// The agent's own turn `id` could not show, because a client started `to`
     /// just before: go on in that one, whose prompt may have yet to go out.
     /// Returns the turn that shows what `id` had, if it was the agent's own.
@@ -320,12 +337,12 @@ impl ChatMapper {
     }
 
     /// Let the client's turn `to` go on with what the agent's own open turn
-    /// has. Returns whether the agent had one open.
+    /// has, when that never showed. Returns whether the agent had such a turn.
     fn take_over(&mut self, to: &str, shown: Shown) -> bool {
         let Some(turn) = self
             .turn
             .as_mut()
-            .filter(|turn| !turn.prompted && !turn.ahead && turn.origin.is_none())
+            .filter(|turn| !turn.prompted && !turn.ahead && !turn.shown && turn.origin.is_none())
         else {
             return false;
         };
@@ -518,7 +535,8 @@ impl ChatMapper {
             return Vec::new();
         }
         let mut actions = Vec::new();
-        // The host has this turn open, so one the agent opened never showed.
+        // A turn of the agent's own that shows is over for the chat: this one
+        // may have been stopped before the agent was ready.
         if !self.take_over(turn_id, shown.clone()) {
             if self.turn.is_some() {
                 actions = self.end("cancelled", started_ms, None);
@@ -1388,7 +1406,7 @@ impl ChatMapper {
 /// Most compactions whose last status is kept.
 const MAX_COMPACTIONS: usize = 64;
 
-fn notification_part(content: &str, acp: &Value) -> Value {
+pub(super) fn notification_part(content: &str, acp: &Value) -> Value {
     json!({
         "kind": "systemNotification",
         "content": content,

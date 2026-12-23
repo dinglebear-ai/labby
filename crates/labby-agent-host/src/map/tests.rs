@@ -3726,6 +3726,9 @@ async fn a_split_that_comes_too_late_leaves_the_clients_turn_alone() {
     client_starts(&f, "t2");
     f.mapper.publish(&dispatcher, &f.session, started);
     assert!(f.chat_state().steering_message.is_none());
+    let parts = f.chat_state().active_turn.unwrap().response_parts;
+    let parts = serde_json::to_value(parts).unwrap();
+    assert_eq!(parts[0]["content"], "The agent also got: look here");
     f.mapper.with(&f.session, |live| {
         live.mapper().begin_local("t2", 0, super::Shown::default())
     });
@@ -3735,6 +3738,59 @@ async fn a_split_that_comes_too_late_leaves_the_clients_turn_alone() {
     )
     .await;
     assert_eq!(f.chat_state().active_turn.unwrap().id, "t2");
+}
+
+/// Stop pressed while the agent starts leaves a start behind, which must not
+/// strand a turn the agent opened and showed since.
+#[tokio::test]
+async fn a_stopped_turns_late_start_ends_the_agents_own() {
+    let f = Fixture::new().await;
+    f.update(text_chunk("agent_message_chunk", "By the way"))
+        .await;
+    assert!(f.chat_state().active_turn.is_some());
+    let actions = f.mapper.with(&f.session, |live| {
+        live.mapper().begin_local("t1", 0, super::Shown::default())
+    });
+    f.mapper.publish(&f.host.dispatcher(), &f.session, actions);
+    assert!(f.chat_state().active_turn.is_none());
+}
+
+/// A steer sent beside the agent's own turn, which then became a client's.
+#[tokio::test]
+async fn a_steer_beside_a_turn_a_client_took_over_goes_out_once() {
+    let f = Fixture::new().await;
+    let opened = agent_opens(&f, &text_chunk("agent_message_chunk", "By the way"));
+    let own = opened[0]["turnId"].clone();
+    let dispatcher = f.host.dispatcher();
+    let steering = serde_json::from_value(pending("steering", "p1", "look here")).unwrap();
+    dispatcher.dispatch(&f.chat, steering).unwrap();
+    let steering = f.chat_state().steering_message.unwrap();
+    let message = serde_json::to_value(&steering.message).unwrap();
+    let context = MapContext {
+        provider: &f.adapter,
+        dispatcher: &dispatcher,
+        session: &f.session,
+    };
+    f.adapter.hold_steering();
+    f.mapper.steer(&context, &f.chat, "p1", &message).await;
+    client_starts(&f, "t1");
+    f.mapper.publish(&dispatcher, &f.session, opened);
+    f.mapper.with(&f.session, |live| {
+        live.mapper().begin_local("t1", 0, super::Shown::default())
+    });
+    f.mapper.send_waiting_steer(&context, &f.chat).await;
+    f.notify(
+        STEER_RESULT_METHOD,
+        json!({"pendingId": "p1", "message": message, "origin": own,
+            "result": {"outcome": "injected"}}),
+    )
+    .await;
+    f.mapper.send_waiting_steer(&context, &f.chat).await;
+    f.eventually(|f| !f.adapter.calls("_session/steering").is_empty())
+        .await;
+    assert_eq!(f.adapter.calls("_session/steering").len(), 1);
+    assert!(f.chat_state().steering_message.is_none());
+    assert_eq!(f.chat_state().active_turn.unwrap().id, "t1");
 }
 
 async fn replay_old(f: &Fixture) {
