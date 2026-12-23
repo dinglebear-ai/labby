@@ -1,7 +1,7 @@
 ---
 title: "Access Service"
 created: "2026-08-23"
-updated: "2026-09-30"
+updated: "2026-12-23"
 ---
 
 # Access Service
@@ -134,14 +134,27 @@ Access actions use the canonical agent error envelope
    removal fails with `service_unavailable` and the entry stays, so a retry
    revokes everything together.
 
-"No access yet" appears for an identity that signed in but is on neither the
-allowlist nor the admin list, for example one admitted by
+Until the owner has finished setup, accounts that are not listed in
+`LABBY_AUTH_ADMIN_EMAIL` see "No access yet" with a note that names that setting
+but not the addresses in it. To let another account finish setup, change the
+setting, restart Labby and reload the page. Where people sign in only with a
+token, the note says to run `labby setup` on the host and restart Labby.
+
+A listed administrator sees this page instead of the setup form while an
+[offline bootstrap](../guides/LOCAL_ACCESS_BOOTSTRAP.md) is pending, or when the
+access store was unavailable as Labby started. Run `labby doctor`, fix what it
+reports and restart Labby. In the second case people who already had access see
+this page too. A store that is locked, damaged, insecure, read-only or from a
+newer Labby gives an error instead of this page.
+
+Once Labby is set up, "No access yet" appears for an identity that signed in but
+is on neither the allowlist nor the admin list, for example one admitted by
 `LABBY_AUTH_ALLOWED_EMAIL_DOMAINS` alone; add the email with a role to admit
 it. For such a domain-only identity the web UI's no-access screen makes one
 read-only `GET /v1/catalog` so the [automatic Viewer policy](#automatic-viewer-membership)
-can run, then reloads the session. It also appears whenever admission could
-not complete — before owner bootstrap, or while the access store is
-unavailable — in which case the next session read retries.
+can run, then reloads the session. It also appears when admission could not
+be written to the access store, for example while it is busy; the next session
+read retries.
 
 ### Using a second account (for example work and personal)
 
