@@ -1,4 +1,4 @@
-//! Local-only in-box provisioning for the Incus/bare-metal Labby gateway.
+//! Local-only in-box provisioning for a dedicated Labby gateway host.
 //!
 //! This module is intentionally not routed through the setup action catalog:
 //! callers reach it only through `labby setup --provision`.
@@ -29,7 +29,7 @@ const TS_AUTHKEY_ENV: &str = "TS_AUTHKEY";
 const TS_HOSTNAME_ENV: &str = "LABBY_TAILSCALE_HOSTNAME";
 const TS_AUTHKEY_PATH: &str = "/run/labby-ts-authkey";
 const LABBY_ZPROFILE: &str = "/home/labby/.zprofile";
-const LABBY_IMAGE_YAML: &str = include_str!("../../../../../.config/incus/labby-image.yaml");
+const LABBY_HOST_YAML: &str = include_str!("../../../../../.config/provision/labby-host.yaml");
 const LABBY_USER_DIRS: &[&str] = &[
     "/home/labby/.labby",
     "/home/labby/.local/bin",
@@ -257,7 +257,7 @@ fn build_plan(skip_deps: bool) -> Vec<ProvisionAction> {
         }
         actions.push(ProvisionAction {
             privilege: Privilege::Root,
-            label: Cow::Borrowed("clean apt + npm caches (image bloat)"),
+            label: Cow::Borrowed("clean apt + npm caches"),
             kind: ActionKind::CacheCleanup,
         });
         if android_sdk_enabled() {
@@ -290,7 +290,7 @@ fn render_plan(actions: &[ProvisionAction]) -> String {
         out.push('\n');
     }
     out.push_str(
-        "\nIt will NOT:\n  - install or modify Incus\n  - touch any package outside the list above\n  - modify anything on the host outside this container\n  - transmit anything off-box except explicit package/runtime downloads\n",
+        "\nIt will NOT:\n  - touch any package outside the list above\n  - transmit anything off-box except explicit package/runtime downloads\n",
     );
     if actions
         .iter()
@@ -342,40 +342,40 @@ impl ProvisionAction {
                 run_checked("apt-get", &args).await?;
             }
             ActionKind::LabUser => {
-                run_image_provision_action("labby-user").await?;
+                run_provision_action("labby-user").await?;
             }
             ActionKind::Node => {
-                run_image_provision_action("node").await?;
+                run_provision_action("node").await?;
             }
             ActionKind::UvPython => {
-                run_image_provision_action("uv-python").await?;
+                run_provision_action("uv-python").await?;
             }
             ActionKind::RustGo => {
-                run_image_provision_action("rust-go").await?;
+                run_provision_action("rust-go").await?;
             }
             ActionKind::AgentClis => {
-                run_image_provision_action("agent-clis").await?;
+                run_provision_action("agent-clis").await?;
             }
             ActionKind::Mise => {
-                run_image_provision_action("mise").await?;
+                run_provision_action("mise").await?;
             }
             ActionKind::Chezmoi => {
-                run_image_provision_action("chezmoi").await?;
+                run_provision_action("chezmoi").await?;
             }
             ActionKind::Crgx => {
-                run_image_provision_action("crgx").await?;
+                run_provision_action("crgx").await?;
             }
             ActionKind::TailscaleInstall => {
-                run_image_provision_action("tailscale-install").await?;
+                run_provision_action("tailscale-install").await?;
             }
             ActionKind::TailscaleJoin => {
                 install_and_join_tailscale().await?;
             }
             ActionKind::CacheCleanup => {
-                run_image_provision_action("cache-cleanup").await?;
+                run_provision_action("cache-cleanup").await?;
             }
             ActionKind::AndroidSdk => {
-                run_image_provision_action("android-sdk").await?;
+                run_provision_action("android-sdk").await?;
             }
             ActionKind::HostService => {
                 drop(run_checked("systemctl", &["reset-failed", "labby.service"]).await);
@@ -554,44 +554,44 @@ async fn caches_cleaned() -> Result<bool, ToolError> {
 fn apt_floor() -> Vec<&'static str> {
     static PACKAGES: OnceLock<Vec<String>> = OnceLock::new();
     let packages = PACKAGES.get_or_init(|| {
-        parse_image_install_packages(LABBY_IMAGE_YAML)
-            .expect(".config/incus/labby-image.yaml must be constrained YAML")
+        parse_install_packages(LABBY_HOST_YAML)
+            .expect(".config/provision/labby-host.yaml must be constrained YAML")
     });
     assert!(
         !packages.is_empty(),
-        ".config/incus/labby-image.yaml must declare packages.sets action=install packages"
+        ".config/provision/labby-host.yaml must declare packages.sets action=install packages"
     );
     packages.iter().map(String::as_str).collect()
 }
 
 #[derive(Deserialize)]
-struct ImageDocument {
+struct HostDocument {
     #[serde(default)]
-    packages: ImagePackages,
+    packages: HostPackages,
     #[serde(default)]
-    actions: Vec<ImageAction>,
+    actions: Vec<HostAction>,
 }
 
 #[derive(Default, Deserialize)]
-struct ImagePackages {
+struct HostPackages {
     #[serde(default)]
-    sets: Vec<ImagePackageSet>,
+    sets: Vec<HostPackageSet>,
 }
 
 #[derive(Deserialize)]
-struct ImagePackageSet {
+struct HostPackageSet {
     action: String,
     #[serde(default)]
     packages: Vec<String>,
 }
 
 #[derive(Deserialize)]
-struct ImageAction {
+struct HostAction {
     action: String,
 }
 
-fn parse_image_install_packages(yaml: &str) -> Result<Vec<String>, String> {
-    let document: ImageDocument = super::constrained_yaml::parse(yaml)?;
+fn parse_install_packages(yaml: &str) -> Result<Vec<String>, String> {
+    let document: HostDocument = super::constrained_yaml::parse(yaml)?;
     Ok(document
         .packages
         .sets
@@ -601,27 +601,27 @@ fn parse_image_install_packages(yaml: &str) -> Result<Vec<String>, String> {
         .collect())
 }
 
-async fn run_image_provision_action(name: &str) -> Result<(), ToolError> {
-    let script = image_provision_action(name).ok_or_else(|| ToolError::Sdk {
+async fn run_provision_action(name: &str) -> Result<(), ToolError> {
+    let script = provision_action_script(name).ok_or_else(|| ToolError::Sdk {
         sdk_kind: "internal_error".into(),
         message: format!(
-            "missing LABBY_PROVISION_ACTION `{name}` in .config/incus/labby-image.yaml"
+            "missing LABBY_PROVISION_ACTION `{name}` in .config/provision/labby-host.yaml"
         ),
     })?;
     run_checked("bash", &["-lc", &script]).await?;
     Ok(())
 }
 
-fn image_provision_action(name: &str) -> Option<String> {
+fn provision_action_script(name: &str) -> Option<String> {
     let marker = format!("# LABBY_PROVISION_ACTION: {name}");
-    parse_image_action_scripts(LABBY_IMAGE_YAML)
-        .expect(".config/incus/labby-image.yaml must be constrained YAML")
+    parse_action_scripts(LABBY_HOST_YAML)
+        .expect(".config/provision/labby-host.yaml must be constrained YAML")
         .into_iter()
         .find(|script| script.lines().any(|line| line.trim() == marker))
 }
 
-fn parse_image_action_scripts(yaml: &str) -> Result<Vec<String>, String> {
-    let document: ImageDocument = super::constrained_yaml::parse(yaml)?;
+fn parse_action_scripts(yaml: &str) -> Result<Vec<String>, String> {
+    let document: HostDocument = super::constrained_yaml::parse(yaml)?;
     Ok(document
         .actions
         .into_iter()
@@ -636,7 +636,7 @@ async fn install_and_join_tailscale() -> Result<(), ToolError> {
     })?;
     let result = async {
         if !command_success("tailscale", &["version"]).await? {
-            run_image_provision_action("tailscale-install").await?;
+            run_provision_action("tailscale-install").await?;
         }
         write_tailscale_authkey(&authkey)?;
         let auth_arg = format!("--auth-key=file:{TS_AUTHKEY_PATH}");
@@ -955,19 +955,18 @@ mod tests {
         assert!(text.contains("[labby] install mise (user-space)"));
         assert!(text.contains("[labby] install chezmoi (user-space)"));
         assert!(text.contains("[labby] install crgx (user-space)"));
-        assert!(text.contains("[root] clean apt + npm caches (image bloat)"));
+        assert!(text.contains("[root] clean apt + npm caches"));
         assert!(text.contains("[root] install tailscale client"));
         assert!(text.contains("[root] write /etc/systemd/system/labby.service"));
         assert!(text.contains("It will NOT:"));
-        assert!(text.contains("install or modify Incus"));
     }
 
     #[test]
-    fn apt_floor_is_derived_from_incus_image_yaml() {
+    fn apt_floor_is_derived_from_host_yaml() {
         // android-sdk is intentionally NOT in the apt floor; it installs via
         // the LABBY_PROVISION_ACTION: android-sdk block when
         // LABBY_ENABLE_ANDROID_SDK=1, to keep the JVM + java deps out of the
-        // baked image.
+        // default install.
         assert_eq!(
             apt_floor(),
             vec![
@@ -991,7 +990,7 @@ mod tests {
 
     #[test]
     fn install_package_parser_ignores_non_install_sets() {
-        let packages = parse_image_install_packages(
+        let packages = parse_install_packages(
             r#"
 packages:
   manager: apt
@@ -1014,23 +1013,19 @@ files:
 
     #[test]
     fn constrained_yaml_rejects_duplicate_keys() {
-        assert!(
-            parse_image_install_packages("packages:\n  sets: []\npackages:\n  sets: []\n").is_err()
-        );
+        assert!(parse_install_packages("packages:\n  sets: []\npackages:\n  sets: []\n").is_err());
     }
 
     #[test]
     fn constrained_yaml_rejects_tags_aliases_and_excessive_depth() {
-        assert!(parse_image_install_packages("packages: !unsafe\n  sets: []\n").is_err());
-        assert!(
-            parse_image_install_packages("packages: &shared\n  sets: []\ncopy: *shared\n").is_err()
-        );
+        assert!(parse_install_packages("packages: !unsafe\n  sets: []\n").is_err());
+        assert!(parse_install_packages("packages: &shared\n  sets: []\ncopy: *shared\n").is_err());
         let deep = format!("{} value\n", "- ".repeat(40));
-        assert!(parse_image_install_packages(&deep).is_err());
+        assert!(parse_install_packages(&deep).is_err());
     }
 
     #[test]
-    fn provision_actions_are_derived_from_incus_image_yaml() {
+    fn provision_actions_are_derived_from_host_yaml() {
         for name in [
             "labby-user",
             "node",
@@ -1044,7 +1039,7 @@ files:
             "cache-cleanup",
             "android-sdk",
         ] {
-            let script = image_provision_action(name).expect("named action should exist");
+            let script = provision_action_script(name).expect("named action should exist");
             assert!(script.contains(&format!("LABBY_PROVISION_ACTION: {name}")));
         }
     }

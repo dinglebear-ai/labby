@@ -310,7 +310,6 @@ fn verification_workspace_changes_route_to_the_required_jobs() {
     assert_eq!(out["rust_compile"], "false");
     assert_eq!(out["rust_test"], "false");
     assert_eq!(out["web"], "false");
-    assert_eq!(out["incus"], "false");
     assert_eq!(out["release"], "false");
 
     // The product's M3 model imports verify-core and verify-scenario, so edits
@@ -357,7 +356,6 @@ fn docs_only_changes_skip_expensive_runtime_categories() {
     assert_eq!(out["rust_test"], "false");
     assert_eq!(out["web"], "false");
     assert_eq!(out["npm"], "false");
-    assert_eq!(out["incus"], "false");
     assert_eq!(out["security"], "false");
     assert_eq!(out["release"], "false");
     // Canonical prose participates in docs-check because the recipe also
@@ -492,7 +490,6 @@ fn npm_launcher_changes_enable_npm_checks_only() {
     assert_eq!(out["rust_compile"], "false");
     assert_eq!(out["rust_test"], "false");
     assert_eq!(out["web"], "false");
-    assert_eq!(out["incus"], "false");
     assert_eq!(out["security"], "false");
 }
 
@@ -505,14 +502,13 @@ fn server_json_changes_enable_npm_registry_checks() {
 }
 
 #[test]
-fn rust_changes_enable_compile_test_security_release_and_incus_contract() {
+fn rust_changes_enable_compile_test_security_and_release() {
     let out = classify("pull_request", &["crates/labby/src/dispatch/gateway.rs"]);
     assert_eq!(out["rust_compile"], "true");
     assert_eq!(out["rust_test"], "true");
     assert_eq!(out["security"], "true");
     assert_eq!(out["javascript_advisories"], "false");
     assert_eq!(out["release"], "true");
-    assert_eq!(out["incus"], "true");
     assert_eq!(out["web"], "false");
 }
 
@@ -536,7 +532,6 @@ fn nextest_policy_changes_run_the_full_rust_test_path() {
     let out = classify("pull_request", &[".config/nextest.toml"]);
     assert_eq!(out["rust_compile"], "true");
     assert_eq!(out["rust_test"], "true");
-    assert_eq!(out["incus"], "true");
     assert_eq!(out["release"], "true");
 }
 
@@ -549,11 +544,10 @@ fn configuration_examples_run_docs_checks() {
 }
 
 #[test]
-fn frontend_changes_enable_web_release_and_incus_without_rust_tests() {
+fn frontend_changes_enable_web_and_release_without_rust_tests() {
     let out = classify("pull_request", &["apps/web/app/page.tsx"]);
     assert_eq!(out["web"], "true");
     assert_eq!(out["release"], "true");
-    assert_eq!(out["incus"], "true");
     assert_eq!(out["rust_compile"], "false");
     assert_eq!(out["rust_test"], "false");
     assert_eq!(out["security"], "false");
@@ -820,7 +814,6 @@ fn release_workflow_changes_enable_the_release_contract() {
         "scripts/ci/test_dev_release_pr.py",
         "scripts/ci/test_dev_release_workflow.py",
         ".github/workflows/release.yml",
-        ".github/workflows/build-incus-image.yml",
         "scripts/ci/resolve-n-minus-one-baseline.py",
         "scripts/ci/qualify-first-use.py",
         "scripts/ci/first-use-native-driver.py",
@@ -840,7 +833,6 @@ fn unraid_plugin_changes_route_to_the_unraid_check() {
         "unraid/labby.plg",
         "unraid/source/usr/local/emhttp/plugins/labby/Labby.page",
         "scripts/ci/unraid-plugin-checksums.sh",
-        "scripts/ci/unraid-runtime-tests.sh",
     ] {
         let out = classify("pull_request", &[path]);
         assert_eq!(out["unraid"], "true", "{path} must enable unraid");
@@ -1248,14 +1240,6 @@ fn ci_workflow_uses_changed_path_classifier_and_stable_gate() {
         release.contains("skill --help") && release.contains("Read locally visible skills"),
         "Linux and macOS release artifacts must prove the compiled Skills surface"
     );
-    let incus_smoke = fs::read_to_string(repo_root().join("scripts/ci/smoke-incus-image.sh"))
-        .expect("read Incus smoke script");
-    assert!(
-        incus_smoke.contains("labby skill --help")
-            && incus_smoke.contains("Read locally visible skills"),
-        "the baked Incus binary must prove the compiled Skills surface"
-    );
-
     let test_build_job = workflow
         .split("  test-build:\n")
         .nth(1)
@@ -1779,7 +1763,7 @@ fn ci_contract_runs_inside_a_gating_job() {
 const STALE_CLASSIFIER: &str = r#"import argparse
 from pathlib import Path
 
-keys = "all docs docs_check workflow rust_compile rust_test web desktop npm incus security release".split()
+keys = "all docs docs_check workflow rust_compile rust_test web desktop npm security release".split()
 parser = argparse.ArgumentParser()
 parser.add_argument("--event", required=True)
 parser.add_argument("--output", type=Path, required=True)
@@ -2261,15 +2245,6 @@ fn release_tool_downloads_are_version_and_digest_pinned() {
     assert!(!registry.contains("auth-method:"));
     assert!(registry.contains("manifest-path: server.json"));
     assert!(registry.contains("MCP_PRIVATE_KEY"));
-    let incus = fs::read_to_string(repo_root().join(".github/workflows/build-incus-image.yml"))
-        .expect("read hosted Incus workflow");
-    assert!(incus.contains("distrobuilder_version=3.3.1"));
-    assert!(incus.contains(
-        "distrobuilder_sha256=6c411af7178bb55ef649c708f4f38fc3c30e6ecce901c08d8a389448a900a73a"
-    ));
-    assert!(incus.contains("go build -mod=vendor -trimpath"));
-    assert!(!incus.contains("snap install distrobuilder"));
-
     let config = fs::read_to_string(repo_root().join("release-please-config.json"))
         .expect("read release-please config");
     assert!(!config.contains("\"skip-github-release\": true"));
@@ -2314,101 +2289,6 @@ fn release_tool_downloads_are_version_and_digest_pinned() {
     // 11.19.1, so the pin is what keeps promotion off token auth.
     assert!(release.contains("npm install -g npm@"));
     assert!(npm_identity < artifact_upload);
-}
-
-#[test]
-fn rolling_incus_release_promotes_verified_immutable_assets_before_tag() {
-    let workflow = fs::read_to_string(repo_root().join(".github/workflows/build-incus-image.yml"))
-        .expect("read Incus image workflow");
-    assert!(
-        !workflow.contains("ROLLING_TAG"),
-        "candidate workflow must not mutate the public pointer"
-    );
-    let promotion = fs::read_to_string(repo_root().join("scripts/ci/promote-incus-pointer.sh"))
-        .expect("read Incus pointer promotion transaction");
-    assert!(workflow.contains("scripts/ci/upload-immutable-release-assets.sh -- \"${assets[@]}\""));
-    let upload = promotion
-        .find("release upload \"$release_tag\" \"$receipt/candidate/generation.json\"")
-        .expect("versioned release must receive the verified generation receipt");
-    let download = promotion
-        .find("release download \"$release_tag\" --dir \"$receipt/candidate\"")
-        .expect("versioned immutable assets must be downloaded before promotion");
-    let rolling_verify = promotion
-        .find("verify_generation \"$receipt/candidate\"")
-        .expect("rolling assets must be downloaded and manifest-verified");
-    let advance = promotion
-        .find("push_with_lease \"$GITHUB_SHA\"")
-        .expect("rolling tag must advance with compare-and-swap protection");
-    assert!(promotion.contains("git push --force-with-lease"));
-    assert!(promotion.contains("generation.json"));
-    assert!(!promotion.contains("release delete-asset"));
-    assert!(
-        download < rolling_verify && rolling_verify < upload && upload < advance,
-        "versioned assets must be downloaded, verified, and receipted before the tag advances"
-    );
-}
-
-/// Regression guard for lab-26zqj.
-///
-/// `publish-image` has no source dependency, so it is tempting to leave the
-/// checkout out. But `gh` resolves its target repository from git remotes,
-/// so without one every `gh release` call aborts with "failed to run git:
-/// fatal: not a git repository" — before uploading anything. That is how the
-/// Incus image asset silently stopped shipping after v1.8.5: the image built,
-/// the artifact checksum-verified, and then the first upload died, so every
-/// tag from v1.8.6 onward published without
-/// `labby-incus-x86_64-unknown-linux-gnu.tar.xz`. Nothing downstream noticed,
-/// because the missing asset only surfaces when someone tries to pin a newer
-/// `INCUS_IMAGE_VERSION`.
-///
-/// The ordering half matters just as much: `actions/checkout` cleans the
-/// workspace by default, so a checkout placed *after* `download-artifact`
-/// deletes `dist/` and breaks publication a second, different way.
-#[test]
-fn incus_publish_job_checks_out_before_downloading_artifacts() {
-    let workflow = fs::read_to_string(repo_root().join(".github/workflows/build-incus-image.yml"))
-        .expect("read Incus image workflow");
-    let publish = workflow
-        .find("publish-image:")
-        .expect("workflow must define the publish-image job");
-    let publish_section = &workflow[publish..];
-
-    let checkout = publish_section
-        .find("uses: actions/checkout@")
-        .expect("publish-image must check out: gh resolves the repo from git remotes, and the trailing `git tag`/`git push` needs a work tree");
-    let download = publish_section
-        .find("uses: actions/download-artifact@")
-        .expect("publish-image must download the built image artifact");
-    assert!(
-        checkout < download,
-        "checkout must precede download-artifact — checkout cleans the workspace and would delete dist/"
-    );
-
-    assert!(
-        publish_section.contains("GH_REPO: ${{ github.repository }}"),
-        "publish-image must pin GH_REPO so gh stays correct even if the checkout is reconfigured"
-    );
-}
-
-/// Regression guard for lab-k222n.
-///
-/// Regression guard for lab-bm6pc.
-///
-/// Incus marks a system container RUNNING before systemd's system bus is ready.
-/// The bootstrap uses `hostnamectl` and `systemctl`, so it must explicitly wait
-/// for the guest service manager after launch/start and before those calls.
-#[test]
-fn incus_bootstrap_waits_for_guest_systemd_before_systemctl_consumers() {
-    let script = fs::read_to_string(repo_root().join("scripts/incus-bootstrap.sh"))
-        .expect("read Incus bootstrap script");
-    assert!(
-        script.contains("\nwait_for_guest_systemd\nverify_container_substrate\n"),
-        "guest systemd readiness must precede bootstrap operations that consume the system bus"
-    );
-    assert!(
-        script.contains("systemctl is-system-running"),
-        "readiness must probe the guest system manager rather than only Incus RUNNING state"
-    );
 }
 
 #[test]

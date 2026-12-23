@@ -1,6 +1,6 @@
 //! Operator command groups. These adapters reuse the established operation handlers.
 
-use super::{incus, login, oauth, setup, update};
+use super::{login, oauth, setup, update};
 use clap::{Args, Subcommand};
 
 fn setup_action(command: setup::SetupCommand) -> super::Command {
@@ -108,12 +108,10 @@ pub struct HostArgs {
 pub enum HostCommand {
     /// Install this binary into the current user's executable directory.
     Install,
-    /// Update the host binary and, unless disabled, synchronize its Incus deployment.
+    /// Update the host binary.
     Update(HostUpdateArgs),
     /// Manage the host system service.
     Service(setup::HostServiceArgs),
-    /// Manage the Incus installation, binary synchronization, backups, and SSH trust.
-    Incus(HostIncusArgs),
 }
 
 #[derive(Debug, Args)]
@@ -153,24 +151,6 @@ pub enum AutoUpdateCommand {
     Status,
 }
 
-#[derive(Debug, Args)]
-pub struct HostIncusArgs {
-    #[command(subcommand)]
-    pub command: HostIncusCommand,
-}
-
-#[derive(Debug, Subcommand)]
-pub enum HostIncusCommand {
-    /// Bootstrap or converge the supported container.
-    Setup(Box<incus::IncusSetupArgs>),
-    /// Synchronize a binary and optional assets, then verify the runtime.
-    Sync(incus::IncusSyncArgs),
-    /// Validate or apply the container backup policy.
-    Backup(setup::IncusBackupArgs),
-    /// Bootstrap or verify container SSH trust.
-    Ssh(setup::IncusSshArgs),
-}
-
 impl HostArgs {
     pub fn operation(self) -> super::Command {
         match self.command {
@@ -191,18 +171,6 @@ impl HostArgs {
                 }
                 super::Command::Update(args.options)
             }
-            HostCommand::Incus(args) => match args.command {
-                HostIncusCommand::Setup(args) => super::Command::Incus(incus::IncusArgs {
-                    command: incus::IncusCommand::Setup(args),
-                }),
-                HostIncusCommand::Sync(args) => super::Command::Incus(incus::IncusArgs {
-                    command: incus::IncusCommand::Sync(args),
-                }),
-                HostIncusCommand::Backup(args) => {
-                    setup_action(setup::SetupCommand::Incusbackup(args))
-                }
-                HostIncusCommand::Ssh(args) => setup_action(setup::SetupCommand::IncusSsh(args)),
-            },
         }
     }
 }

@@ -64,7 +64,7 @@ Labby installation
     `-- supervised control-plane work
 ```
 
-Native packages and Incus images version the Rust binary and BEAM release
+Native packages version the Rust binary and BEAM release
 together. The release includes ERTS. Labby and Phabby expose independent
 health, readiness, and logs. CLI, MCP, and API remain usable when Phabby is
 unavailable, and a Phabby failure does not restart the gateway.

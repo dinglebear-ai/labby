@@ -166,7 +166,7 @@ test('accepts the signed Depot control target identity without treating bootstra
   const session = {
     contractVersion: 1,
     authenticated: true,
-    backend: { deploymentId: 'team-depot', backendId: 'tootie-incus', kind: 'hosted', mode: 'remote', accountId: 'lime-technology', tenantId: 'lime-technology-team', teamId: 'skills-team' },
+    backend: { deploymentId: 'team-depot', backendId: 'tootie-gateway', kind: 'hosted', mode: 'remote', accountId: 'lime-technology', tenantId: 'lime-technology-team', teamId: 'skills-team' },
     principal: { id: 'service-reader' },
     authority: { generation: 'a'.repeat(64), audience: 'https://depot.dinglebear.ai', actor: null, delegated: false },
     mutationPolicy: 'read_only',
@@ -174,7 +174,7 @@ test('accepts the signed Depot control target identity without treating bootstra
   await withFetch(json(session), async () => {
     const result = await depotSession()
     assert.equal(result.backend.deploymentId, 'team-depot')
-    assert.equal(result.backend.backendId, 'tootie-incus')
+    assert.equal(result.backend.backendId, 'tootie-gateway')
     assert.equal(result.backend.tenantId, 'lime-technology-team')
     assert.equal(result.backend.teamId, 'skills-team')
     assert.equal(result.mutationPolicy, 'read_only')

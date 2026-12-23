@@ -1,34 +1,13 @@
-image:
-  distribution: ubuntu
-  release: resolute
-  architecture: amd64
-  variant: default
-  name: labby-incus
-  description: Labby gateway Incus image {{ image.release }} {{ image.architecture }} ({{ image.serial }})
-  serial: local
-
-source:
-  downloader: debootstrap
-  same_as: gutsy
-  # LABBY_SUPPLY: ubuntu_snapshot
-  url: https://snapshot.ubuntu.com/ubuntu/20260904T000000Z/
-
+# What `labby setup --provision` installs on an Ubuntu 26.04 host.
+#
+# crates/labby/src/dispatch/setup/provision.rs embeds this file: the apt package
+# list comes from `packages.sets`, and each LABBY_PROVISION_ACTION block below is
+# run by name. scripts/ci/validate-supply-manifest.py checks every LABBY_SUPPLY
+# block against provision-supply.json.
 packages:
-  manager: apt
-  update: true
-  cleanup: true
-  # Source of truth for the Labby gateway apt floor. `labby setup --provision`
-  # derives its bare-metal package install/verification list from this install set.
   # android-sdk is intentionally NOT in this list — it pulls ~300 MiB of JVM +
   # java deps that only the claude-in-mobile MCP server needs. It installs via
   # the LABBY_PROVISION_ACTION: android-sdk block when LABBY_ENABLE_ANDROID_SDK=1.
-  repositories:
-    # Replace debootstrap's base entry so snapshot expiry options cannot conflict.
-    - name: sources.list
-      url: |-
-        deb [check-valid-until=no] https://snapshot.ubuntu.com/ubuntu/20260904T000000Z {{ image.release }} main restricted universe multiverse
-        deb [check-valid-until=no] https://snapshot.ubuntu.com/ubuntu/20260904T000000Z {{ image.release }}-updates main restricted universe multiverse
-        deb [check-valid-until=no] https://snapshot.ubuntu.com/ubuntu/20260904T000000Z {{ image.release }}-security main restricted universe multiverse
   sets:
     - action: install
       packages:
@@ -48,29 +27,7 @@ packages:
         - libcap-ng0
 
 actions:
-  - trigger: post-packages
-    action: |-
-      #!/usr/bin/env bash
-      set -euo pipefail
-      # LABBY_IMAGE_ACTION: incus-network
-      install -d -m 0755 /etc/netplan
-      cat > /etc/netplan/10-lxc.yaml <<'EOF'
-      network:
-        version: 2
-        ethernets:
-          eth0:
-            dhcp4: true
-            dhcp-identifier: mac
-      EOF
-      chmod 0600 /etc/netplan/10-lxc.yaml
-      mkdir -p /etc/systemd/system/multi-user.target.wants
-      ln -sfn /usr/lib/systemd/system/systemd-networkd.service \
-        /etc/systemd/system/multi-user.target.wants/systemd-networkd.service
-      ln -sfn /usr/lib/systemd/system/systemd-resolved.service \
-        /etc/systemd/system/multi-user.target.wants/systemd-resolved.service
-
-  - trigger: post-packages
-    action: |-
+  - action: |-
       #!/usr/bin/env bash
       set -euo pipefail
       # LABBY_PROVISION_ACTION: labby-user
@@ -99,8 +56,7 @@ actions:
       fi
       chown -R labby:labby /home/labby
 
-  - trigger: post-packages
-    action: |-
+  - action: |-
       #!/usr/bin/env bash
       set -euo pipefail
       # LABBY_PROVISION_ACTION: node
@@ -128,8 +84,7 @@ actions:
       ln -sfn "$dir/bin/npx" "$HOME/.local/bin/npx"
       '
 
-  - trigger: post-packages
-    action: |-
+  - action: |-
       #!/usr/bin/env bash
       set -euo pipefail
       # LABBY_PROVISION_ACTION: uv-python
@@ -150,14 +105,13 @@ actions:
       tar -xzf "$asset" -C "$tmp"
       install -m 0755 "$tmp/uv-x86_64-unknown-linux-gnu/uv" "$HOME/.local/bin/uv"
       install -m 0755 "$tmp/uv-x86_64-unknown-linux-gnu/uvx" "$HOME/.local/bin/uvx"
-      # Python comes from the immutable Ubuntu snapshot above; uv must not fetch
-      # a second, independently mutable managed-Python artifact.
+      # Python comes from the Ubuntu packages above; uv must not fetch a
+      # second, independently mutable managed-Python artifact.
       ln -sfn /usr/bin/python3 "$HOME/.local/bin/python"
       ln -sfn /usr/bin/python3 "$HOME/.local/bin/python3"
       '
 
-  - trigger: post-packages
-    action: |-
+  - action: |-
       #!/usr/bin/env bash
       set -euo pipefail
       # LABBY_PROVISION_ACTION: rust-go
@@ -186,8 +140,7 @@ actions:
       ln -sfn /usr/local/go/bin/go /usr/local/bin/go
       ln -sfn /usr/local/go/bin/gofmt /usr/local/bin/gofmt
 
-  - trigger: post-packages
-    action: |-
+  - action: |-
       #!/usr/bin/env bash
       set -euo pipefail
       # LABBY_PROVISION_ACTION: agent-clis
@@ -213,8 +166,7 @@ actions:
       install_verified @google/gemini-cli 0.58.0 sha512-++LtUYMcLE8dVxMcuwv6kIp8+h6z+std/7iVE+vSunkrwNDaWMFkWw/psv2RSySWjr2A1SsEEIGCK0xULWY2sA==
       '
 
-  - trigger: post-packages
-    action: |-
+  - action: |-
       #!/usr/bin/env bash
       set -euo pipefail
       # LABBY_PROVISION_ACTION: mise
@@ -230,8 +182,7 @@ actions:
       env MISE_VERSION=2026.9.1 MISE_INSTALL_PATH="$HOME/.local/bin/mise" sh "$installer"
       '
 
-  - trigger: post-packages
-    action: |-
+  - action: |-
       #!/usr/bin/env bash
       set -euo pipefail
       # LABBY_PROVISION_ACTION: chezmoi
@@ -247,8 +198,7 @@ actions:
       sh "$installer" -t v2.72.1 -b "$HOME/.local/bin"
       '
 
-  - trigger: post-packages
-    action: |-
+  - action: |-
       #!/usr/bin/env bash
       set -euo pipefail
       # LABBY_PROVISION_ACTION: crgx
@@ -268,18 +218,14 @@ actions:
       sh "$installer"
       '
 
-  - trigger: post-packages
-    action: |-
+  - action: |-
       #!/usr/bin/env bash
       set -euo pipefail
       # LABBY_PROVISION_ACTION: android-sdk
-      # Opt-in capability for the claude-in-mobile MCP server. Pulled out of the
-      # image apt floor because android-sdk drags in ~300 MiB of JVM + java deps
-      # that the gateway core does not need. The block guards itself on
-      # LABBY_ENABLE_ANDROID_SDK=1 because distrobuilder runs every post-packages
-      # action during image build — without this guard the packages would bake
-      # back into the image, defeating the slimming. provision.rs also gates the
-      # plan on the same env var so it only runs when explicitly requested.
+      # Opt-in capability for the claude-in-mobile MCP server. android-sdk drags
+      # in ~300 MiB of JVM + java deps that the gateway core does not need.
+      # provision.rs gates the plan on LABBY_ENABLE_ANDROID_SDK=1, and the block
+      # guards itself on the same variable.
       case "${LABBY_ENABLE_ANDROID_SDK:-0}" in
         1|true|yes|on|TRUE|YES|ON) ;;
         *) echo "android-sdk: skipping (set LABBY_ENABLE_ANDROID_SDK=1 to install)"; exit 0 ;;
@@ -287,8 +233,7 @@ actions:
       apt-get update
       apt-get install -y adb android-sdk android-sdk-platform-tools android-sdk-platform-tools-common android-sdk-build-tools
 
-  - trigger: post-packages
-    action: |-
+  - action: |-
       #!/usr/bin/env bash
       set -euo pipefail
       # LABBY_PROVISION_ACTION: tailscale-install
@@ -303,13 +248,12 @@ actions:
       fi
       rm -f /var/lib/tailscale/*.state /run/labby-ts-authkey
 
-  - trigger: post-packages
-    action: |-
+  - action: |-
       #!/usr/bin/env bash
       set -euo pipefail
       # LABBY_PROVISION_ACTION: cache-cleanup
       # Caches regenerate on demand (apt-get update re-pulls lists; npm install
-      # re-populates _cacache), so shipping them is pure image bloat. apt-get
+      # re-populates _cacache), so keeping them only uses disk. apt-get
       # clean drops /var/cache/apt/archives; the *.bin + lists removals drop
       # apt's pkgcache/srcpkgcache + downloaded package indexes; _cacache is
       # npm's download cache left behind by the agent-clis global install.
@@ -317,10 +261,3 @@ actions:
       rm -f /var/cache/apt/*.bin
       rm -rf /var/lib/apt/lists/*
       rm -rf /home/labby/.npm/_cacache
-
-files:
-  - generator: dump
-    path: /etc/labby-image-release
-    mode: "0644"
-    content: |-
-      {{ image.serial }}

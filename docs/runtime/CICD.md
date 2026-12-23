@@ -102,10 +102,8 @@ Those tests supplement, but do not replace, the real-process evidence lane.
 The shared Linux Rust setup installs `libcap-ng-dev` and probes `libcap-ng`
 through pkg-config so all-feature Microsandbox SDK links have their native
 capability library before compilation.
-The independent Incus builder installs the same development library in its
-custom setup command. Its image package floor includes `libcap-ng0` so the
-all-feature CLI can load the capability library during image smoke and normal
-provisioning.
+The host provisioning package floor includes `libcap-ng0` so the all-feature CLI
+can load the capability library.
 
 `ci.yml` starts with a `changes` job that runs `scripts/ci/changed_paths.py`.
 The classifier runs on every event, including fork pull requests, on
@@ -117,7 +115,7 @@ Independent policy, repository-contract, protected-docs and unconditional
 verification workflows also run.
 That classifier maps the changed file list into stable routing categories:
 `all`, `docs`, `docs_check`, `workflow`, `rust_compile`, `rust_test`, `web`,
-`browser_extension`, `desktop`, `npm`, `incus`, `security`,
+`browser_extension`, `desktop`, `npm`, `security`,
 `javascript_advisories`, `release`, `unraid`, and `verification`. Scheduled and manual runs enable every category so periodic/manual
 validation stays broad.
 
@@ -332,16 +330,13 @@ jobs when their changed-path category is enabled:
 | macOS updater lifecycle | `installer`, or `extended` with `rust_test` | shell installer contracts plus focused Rust self-update and gateway recovery tests on the native macOS runner; required by `ci-gate` |
 | MCP conformance | `mcp_conformance`, or `extended` with `rust_test` | two lanes, `auth` (Labby auth core, MCP authorization, OpenAI authentication) and `protocol` (specification oracles, dated suites, and the Events, Server Cards and File Uploads extension scenarios); each suite keeps running when another suite in its lane fails. Covers Labby's revision-pinned rmcp authenticated boundary, frozen `2026-07-28` requirements, expanded official suites, legacy transport checks, native Skills server/client scenarios, and the checked MCP/OpenAI auth denominator in `tools/verification/conformance/auth-requirements.json` |
 | MCP upstream drift | weekly/manual separate workflow | compares pinned MCP spec and rmcp commits, maps upstream changes to Labby code and required tests, and opens or updates one actionable issue |
-| Release metadata contract | `release` or `workflow` | required by `ci-gate`; version and Rust toolchain lockstep plus executable release hardening and seeded N-1 fixture permission tests before tagging; release builds do not run in PR CI |
-| Incus source contract | `incus` | runs ShellCheck and validates the Incus supply manifest, image-definition pins, install guidance, and rolling-pointer contract; image-changing PRs also run the separate image build and smoke workflow |
+| Release metadata contract | `release` or `workflow` | required by `ci-gate`; version and Rust toolchain lockstep plus executable release hardening and seeded N-1 fixture permission tests before tagging; also checks the pinned `labby setup --provision` downloads in `.config/provision/`; release builds do not run in PR CI |
 
 Every distributable or deployable Labby binary must include the `skills`
 feature. The Cargo feature graph makes `gateway` depend on `skills`, so the
 default `gateway-host`, the sealed `integrated-gateway`, and `all` profiles all
 include it. Featureless and non-gateway slices exist only to verify dependency
-boundaries. Release binaries run a packaged-artifact smoke. The independent
-Incus image smoke installs a candidate CLI after launch and proves its Skills
-surface works in the container.
+boundaries. Release binaries run a packaged-artifact smoke.
 The standalone Skills job runs the `skills::` test filter, covering shared
 registry/provider behavior as well as MCP adapters without gateway support.
 The `test` shards run every `skills_mcp_e2e` case on pull requests, and the
@@ -613,12 +608,6 @@ A dry run does not change the saved selection. The npm launcher uses its
 package version to select the matching channel and saves that selection with
 the installed binary.
 
-Incus substrate images contain no bundled product binary and have separate
-channel pointers. Automatic main builds use `incus-dev-SHA` and
-`labby-incus-dev`. Manual stable builds use `incus-SHA` and
-`labby-incus-latest`. Neither image channel becomes GitHub Latest.
-`scripts/incus-bootstrap.sh --channel dev --version latest` opts the installed CLI into dev.
-
 ### Stable release qualification
 
 1. Release Please prepares the version/changelog PR after green main CI. If
@@ -639,18 +628,14 @@ channel pointers. Automatic main builds use `incus-dev-SHA` and
    The N-1 matrix verifies that exact archive attestation before extraction,
    checks the archive sidecar, and records an archive-to-extracted-binary digest
    binding. It then invokes a platform-owned adapter for Unix on x86_64 and
-   ARM64, macOS, Incus, and host-service deployment. All five legs must pass.
+   ARM64, macOS, and host-service deployment. All four legs must pass.
    Except for the explicit
    first-release ARM64 source bootstrap above, N-1 is the newest published
    (non-draft, non-prerelease) `vX.Y.Z` release that is older than the
    candidate, merged into it, and carries the leg's archive and `.sha256`
    sidecar (`scripts/ci/resolve-n-minus-one-baseline.py`). Newer tags whose
    releases stayed drafts or never received assets are skipped; if no release
-   qualifies, the leg fails closed. Historical Incus baselines may embed mutable
-   dependency installer URLs; bootstrap prepares the checksum-verified pinned
-   Tailscale and ChezMoi versions before running their provisioning plans.
-   ChezMoi installation and its temporary installer participate in bootstrap
-   rollback. The archive installer accepts curl exit 22 or macOS exit 56 only
+   qualifies, the leg fails closed. The archive installer accepts curl exit 22 or macOS exit 56 only
    with an exact HTTP 404 for a missing public bundle, then still requires
    authenticated GitHub attestation verification before activation.
    The authenticated check is a bearer
@@ -741,27 +726,11 @@ than clobbering it. Publishers are idempotent and the aggregate
 incident remains open until observations match the manifest. Never create a
 replacement tag or bump the version merely to hide partial publication.
 
-### Independent Incus image
+Six releases from `v1.17.3` to `v2.3.2` carry an Incus image asset and a release
+manifest. Labby no longer builds one. The reconciler still checks those published assets against
+their manifests.
 
-`incus-image.yml` builds and smokes the image nightly (07:11 UTC) on `main`,
-and on manual dispatch, for example when an external supply source needs
-requalification. It no longer runs per pull request or push: the build takes
-about 45 minutes, and pull requests that change the image definition, pinned
-supply, bootstrap, or image build/smoke/promotion logic still run the
-`incus-contract` lint in CI. A nightly run skips a commit whose
-`incus-dev-<sha>` image is already published, since republishing an immutable
-tag would fail. A successful nightly or manual main run creates an immutable `incus-dev-<full commit SHA>` GitHub prerelease with a
-checksummed image manifest, attests and verifies the artifacts, and advances
-`labby-incus-dev` with a leased rollback-capable pointer update. A manual main
-run with `channel: stable` uses `incus-<full commit SHA>` and
-`labby-incus-latest`. Neither image channel becomes GitHub Latest. The image
-contains the container substrate and toolchains; bootstrap installs the selected
-Labby release. Normal `vX.Y.Z` releases never wait for or publish an image.
-Older version releases with an Incus asset remain covered by the reconciler's
-legacy manifest check.
-
-**Binary release tag formats:** stable `vX.Y.Z`, dev `vX.Y.Z-dev.N`. Independent Incus publication uses
-the distinct tags described above.
+**Binary release tag formats:** stable `vX.Y.Z`, dev `vX.Y.Z-dev.N`.
 
 **Version policy:** single version across the entire workspace. `labby` and
 `labby-apis` always share the same version number.
@@ -871,7 +840,7 @@ artifact. CI and release jobs build it once and pass the export to Rust jobs as
 a workflow artifact. Backend-only source builds remain valid without Node and
 embed an empty asset set; distributable builds must consume the generated
 export so the binary includes the Admin UI. `just web-build` creates the local
-export for full-product source builds and Incus syncs.
+export for full-product source builds.
 
 The Settings browser test builds a fresh static export with static mock data
 disabled before serving it locally and intercepting API responses. Other

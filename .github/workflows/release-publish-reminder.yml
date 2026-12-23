@@ -23,7 +23,7 @@ on:
   schedule:
     - cron: "23 */6 * * *"
   workflow_run:
-    workflows: ["Release", "release-please", "Incus image"]
+    workflows: ["Release", "release-please"]
     types: [completed]
   workflow_dispatch:
 
@@ -102,8 +102,8 @@ jobs:
             const body = [
               `${drafts.length} release${drafts.length === 1 ? ' is' : 's are'} sitting unpublished.`,
               '',
-              'The owning Release or Incus image workflow must complete its',
-              'qualification and publication gates before promoting this draft.',
+              'The owning Release workflow must complete its qualification',
+              'and publication gates before promoting this draft.',
               '',
               '| Tag | Waiting | Assets |',
               '| --- | --- | --- |',

@@ -51,7 +51,7 @@ jobs:
       - name: Enforce hosted workflow policy
         run: >-
           python scripts/ci/check_workflow_policy.py
-          --release-file-regex '(^|/)(release|dev-release|build-incus-image|incus-image)\.ya?ml$'
+          --release-file-regex '(^|/)(release|dev-release)\.ya?ml$'
           --allow-arm64
       - name: Verify workflow policy tests and Node toolchain sync
         run: |
@@ -92,7 +92,6 @@ jobs:
       unraid: ${{ steps.classify.outputs.unraid }}
       npm: ${{ steps.classify.outputs.npm }}
       tailcat: ${{ steps.classify.outputs.tailcat }}
-      incus: ${{ steps.classify.outputs.incus }}
       security: ${{ steps.classify.outputs.security }}
       javascript_advisories: ${{ steps.classify.outputs.javascript_advisories }}
       release: ${{ steps.classify.outputs.release }}
@@ -295,7 +294,6 @@ jobs:
         run: |
           if [ -f unraid/labby.plg ]; then
             scripts/ci/unraid-plugin-checksums.sh
-            scripts/ci/unraid-runtime-tests.sh
           else
             echo 'Unraid plugin assets are absent; skipping retired plugin checks.'
           fi
@@ -1597,28 +1595,12 @@ jobs:
         run: |
           bash scripts/check-version-sync.sh
           bash scripts/check-rust-toolchain-sync.sh
+      - name: Validate host provisioning supply pins
+        run: scripts/ci/validate-supply-manifest.py
       - name: Exercise release qualification contracts before tagging
         run: |
           python3 -m pip install --disable-pip-version-check PyYAML==6.0.2
-          python3 -m unittest scripts.ci.test_release_hardening scripts.ci.test_release_channels scripts.ci.test_dev_release_source scripts.ci.test_dev_release_pr scripts.ci.test_dev_release_workflow scripts.ci.test_incus_channels scripts.ci.test_release_observer scripts.ci.test_verifier_bootstrap scripts.ci.test_release_provenance_bundles scripts.ci.test_first_use_qualification scripts.ci.test_first_use_native_driver
-
-  incus-contract:
-    name: Incus source contract
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    needs: changes
-    if: ${{ needs.changes.outputs.incus == 'true' }}
-    steps:
-      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
-        with:
-          persist-credentials: false
-      - name: Validate Incus supply and rolling-pointer contracts
-        run: |
-          set -euo pipefail
-          # Match the image release job's lint severity before tagging.
-          shellcheck scripts/incus-bootstrap.sh scripts/ci/build-incus-image.sh scripts/ci/smoke-incus-image.sh
-          scripts/ci/validate-supply-manifest.py
-          python3 scripts/ci/test-incus-contract.py
+          python3 -m unittest scripts.ci.test_release_hardening scripts.ci.test_release_channels scripts.ci.test_dev_release_source scripts.ci.test_dev_release_pr scripts.ci.test_dev_release_workflow scripts.ci.test_provision_supply scripts.ci.test_release_observer scripts.ci.test_verifier_bootstrap scripts.ci.test_release_provenance_bundles scripts.ci.test_first_use_qualification scripts.ci.test_first_use_native_driver
 
   desktop-web:
     name: Labby desktop shell
@@ -1745,7 +1727,6 @@ jobs:
       - mcp-regressions
       - mcp-conformance
       - release-contract
-      - incus-contract
       - desktop-web
       - desktop-rust
       - gateway-slice-tests
@@ -1853,7 +1834,6 @@ jobs:
           require_success_or_skipped mcp-regressions "${{ needs.mcp-regressions.result }}"
           require_success_or_skipped mcp-conformance "${{ needs.mcp-conformance.result }}"
           require_success_or_skipped release-contract "${{ needs.release-contract.result }}"
-          require_success_or_skipped incus-contract "${{ needs.incus-contract.result }}"
           require_success_or_skipped desktop-web "${{ needs.desktop-web.result }}"
           require_success_or_skipped desktop-rust "${{ needs.desktop-rust.result }}"
           require_success_or_skipped gateway-slice-tests "${{ needs.gateway-slice-tests.result }}"

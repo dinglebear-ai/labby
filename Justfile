@@ -198,8 +198,7 @@ _install-labby-bin profile:
     echo "labby → $LABBY_BIN"
 
 # Build release-fast binary, copy it to the system service path, and restart the
-# system Labby gateway service. The primary self-hosted runtime is the Incus
-# system-container path; this source checkout shortcut assumes sudo access.
+# system Labby gateway service. This source checkout shortcut assumes sudo access.
 host-sync: web-build
     #!/usr/bin/env bash
     set -euo pipefail

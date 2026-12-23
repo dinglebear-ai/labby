@@ -2320,7 +2320,7 @@ pub struct TailscalePreferences {
 /// `[setup]` preferences: operator toggles for `labby setup --provision`.
 ///
 /// These are non-secret capabilities that provision can install on demand,
-/// kept out of the baked Incus image to slim it. Env overrides still apply.
+/// left out of the default plan to keep it small. Env overrides still apply.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SetupPreferences {

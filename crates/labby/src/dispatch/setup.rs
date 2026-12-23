@@ -18,7 +18,6 @@ mod constrained_yaml;
 mod dispatch;
 mod draft;
 pub(crate) mod host_service;
-pub(crate) mod incus;
 mod local_setup;
 #[cfg(feature = "gateway")]
 pub(crate) mod mcp_verification;
@@ -43,8 +42,6 @@ pub use access_bootstrap::{
     cleanup_prepare, complete_prepare, consume_prepare, inspect_prepare, prepare_access_bootstrap,
     recover_prepare, revoke_prepare, status_prepare,
 };
-#[cfg(target_os = "linux")]
-pub(crate) use bootstrap::bootstrap_at;
 pub use bootstrap::{
     BootstrapOutcome, bootstrap, bootstrap_action, ensure_oauth_encryption_key_at, should_bootstrap,
 };

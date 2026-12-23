@@ -262,10 +262,10 @@ mapping and session state are process scoped and reset when Labby restarts;
 the current adapter does not restore them through `thread/resume`.
 
 Provision the Codex binary and authenticate the isolated `codex_home` inside
-the Incus container before setting `enabled = true`. Do not point this section
+the gateway host before setting `enabled = true`. Do not point this section
 at a mounted developer home or a remote App Server. The annotated example in
 [../../.config/config.example.toml](../../.config/config.example.toml) uses the
-Codex binary and home already provisioned by the supported Incus image.
+Codex binary and home installed by `labby setup --provision`.
 
 The alternative `provider = "openai_compatible"` uses the operator-configured
 `LABBY_PHOENIX_OPENAI_BASE_URL` and optional secret

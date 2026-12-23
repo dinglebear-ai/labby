@@ -759,8 +759,8 @@ test_latest_selects_newest_release_with_platform_asset() {
     cat >"$fixtures/releases.json" <<'EOF'
 [
   {
-    "tag_name": "incus-v9",
-    "draft": false, "prerelease": false, "assets": [{"name": "labby-incus.tar.gz"}]
+    "tag_name": "image-v9",
+    "draft": false, "prerelease": false, "assets": [{"name": "labby-image.tar.gz"}]
   },
   {
     "tag_name": "v1.0.0",
@@ -811,7 +811,7 @@ JSON
     python3 - "$fixtures" <<'PYTHON'
 import json, pathlib, sys
 root=pathlib.Path(sys.argv[1])
-(root / "releases.json").write_text(json.dumps([{"tag_name":"incus", "draft":False, "prerelease":False, "assets":[]}] * 100))
+(root / "releases.json").write_text(json.dumps([{"tag_name":"image", "draft":False, "prerelease":False, "assets":[]}] * 100))
 (root / "releases-2.json").write_text(json.dumps([{"tag_name":"v1.0.0", "draft":False, "prerelease":False, "assets":[{"name":"lab-x86_64-unknown-linux-gnu.tar.gz"}]}]))
 PYTHON
     run_installer "$home" "$fixtures" "$fake_bin" >"$case_root/out" 2>"$case_root/err"

@@ -30,6 +30,12 @@ forbidden_paths=(
   config/acp-adapters.package.json
   config/acp-providers.docker.json
   plugins/scripts/acp-smoke-check
+  .config/incus
+  .github/workflows/build-incus-image.yml
+  .github/workflows/incus-image.yml
+  crates/labby/src/cli/incus.rs
+  crates/labby/src/dispatch/setup/incus.rs
+  scripts/incus-bootstrap.sh
   crates/labby-agent-host/src/acp.rs
   crates/labby-agent-host/src/acp
 )

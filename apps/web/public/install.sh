@@ -28,7 +28,7 @@
 #   LABBY_INSTALL_LOCAL_COMPANIONS version-matched Tailcat directory for a local candidate
 #   LABBY_INSTALL_NO_SETUP skip first-run setup after install (default: 0)
 #   LABBY_SETUP_ROLE      noninteractive role: server|client
-#   LABBY_SETUP_DEPLOYMENT server backend: native|incus
+#   LABBY_SETUP_DEPLOYMENT server backend: native
 #   LABBY_SETUP_HOST / LABBY_SETUP_PORT server listen address / port
 #   LABBY_SETUP_SERVER_URL client server URL
 #   LABBY_SETUP_PUBLIC_URL public browser/OAuth URL
