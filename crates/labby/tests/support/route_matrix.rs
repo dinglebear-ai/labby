@@ -139,7 +139,7 @@ pub(crate) const SECURITY_INVARIANTS: &[SecurityInvariant] = &[
 // POST account-action dispatch.
 pub(crate) const PINNED_ROUTE_COUNT: usize = 147;
 pub(crate) const PINNED_METHOD_PATH_SHA256: &str =
-    "30af5c683f2c6ba9115cebdd1826db9267d212fb64c53ab255f3b7f64819d8e2";
+    "e04732f7ced3dddd62f63c1df91a63b659b5c744bb65935b1b444740dde95d0e";
 
 const MESSAGE_BRIDGE_PROOF: &str = "/v1/notifications/agent/message-bridge-proof";
 
