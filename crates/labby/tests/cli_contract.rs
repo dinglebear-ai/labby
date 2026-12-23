@@ -78,6 +78,9 @@ fn representative_value(arg: &clap::Arg) -> String {
     {
         return value.get_name().to_owned();
     }
+    if arg.get_id() == "person" {
+        return "contract-principal=person@example.invalid".to_owned();
+    }
     let hint = arg
         .get_value_names()
         .and_then(|names| names.first())
@@ -683,6 +686,7 @@ fn leaf_plan(path: &str) -> Option<LeafPlan> {
         | "auth status"
         | "auth logout"
         | "auth bootstrap prepare"
+        | "auth identity move"
         | "auth bootstrap consume"
         | "auth bootstrap status"
         | "auth bootstrap recover"

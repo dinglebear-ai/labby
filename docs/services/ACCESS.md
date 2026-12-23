@@ -258,7 +258,8 @@ offline only and is not an HTTP or MCP action. Two steps are audited:
   30 days. It holds until a later run skips that Principal or names it with
   another address. A skipped
   Principal gets a deny row, which withdraws its earlier approval. A run that
-  gives a Principal to another address, or skips it, also removes the link that
+  gives a Principal to another address, or skips one that is not refused at
+  sign-in, also removes the link that
   the earlier approval created, or gives a link that was taken over back to its
   account, and ends the sign-ins of that identity.
 - `access.identity_move.consume` is its one use. At sign-in, before any session,
@@ -283,7 +284,8 @@ memberships, for somebody never in a Team), an identity whose subject belongs to
 a link of another issuer, and a store that cannot be read are all refused. An
 active platform administrator needs no membership. Somebody without a link is
 also refused when their address belongs to a refused Principal
-(`access.sign_in.address` rows hold its fingerprint) that the operator did not
+(`access.sign_in.address` and `access.identity_move.prepare` rows hold its
+fingerprint) that the operator did not
 skip, and as long as a refused Principal of an earlier login has no link here and
 was in no confirmed run (an approval, a deny or an `access.identity_move.list`
 row, which says that its address was unknown). The last of these does not end a
