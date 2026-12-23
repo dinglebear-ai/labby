@@ -2624,10 +2624,20 @@ mod tests {
             );
             let state = input.request_state.expect("Labby returns a request state");
             assert!(state.starts_with("lbfiles1."));
-            assert!(
-                !state.contains(FILES_UPSTREAM_STATE),
-                "the upstream's own state is sealed, not exposed"
-            );
+            // rmcp's codec signs but does not encrypt, so decode every
+            // segment: the upstream's inner state must not be recoverable, or
+            // a caller could resend it bare and skip the binding.
+            for segment in state.trim_start_matches("lbfiles1.").split('.') {
+                let decoded = base64::Engine::decode(
+                    &base64::engine::general_purpose::URL_SAFE_NO_PAD,
+                    segment,
+                )
+                .unwrap_or_default();
+                assert!(
+                    !String::from_utf8_lossy(&decoded).contains(FILES_UPSTREAM_STATE),
+                    "the upstream's own state is encrypted, not readable"
+                );
+            }
 
             // Member order differs on the retry: the binding is over the JSON
             // instance, not its spelling.

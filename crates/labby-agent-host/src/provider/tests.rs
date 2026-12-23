@@ -244,7 +244,7 @@ while IFS= read -r line; do
   id=$(id_of "$line"); method=$(method_of "$line")
   case "$method" in
     initialize)
-      ok "$id" "{\"protocolVersion\":1,\"agentCapabilities\":{\"loadSession\":true,\"mcpCapabilities\":{\"http\":true},\"sessionCapabilities\":{\"close\":{},\"list\":{}}},\"_meta\":{\"pid\":$$,\"codexHome\":\"${CODEX_HOME:-}\"}}" ;;
+      ok "$id" "{\"protocolVersion\":1,\"agentCapabilities\":{\"loadSession\":true,\"mcpCapabilities\":{\"http\":true},\"sessionCapabilities\":{\"close\":{},\"list\":{}}},\"_meta\":{\"pid\":$$,\"codexHome\":\"${CODEX_HOME:-}\",\"cwd\":\"$PWD\"}}" ;;
     session/new)
       n=$((n+1))
       ok "$id" "{\"sessionId\":\"s-$n\"}"
@@ -274,6 +274,12 @@ while IFS= read -r line; do
     test/noise)
       echo 'plain text with password=hunter22'
       printf '{"jsonrpc":"2.0","method":"_vendor/thing","params":{"x":1}}\n'
+      ok "$id" '{}' ;;
+    test/stderr)
+      echo "fetch failed with token=sk-ant-notreal-654321 in /home/alice/work" >&2
+      ok "$id" '{}' ;;
+    test/huge)
+      head -c 16777300 /dev/zero | tr '\0' a; echo
       ok "$id" '{}' ;;
     test/die) exit 3 ;;
     test/last) ok "$id" '{"last":true}'; exit 0 ;;
@@ -651,25 +657,56 @@ async fn a_second_resume_of_an_open_session_is_refused() {
     h.runtime.shutdown().await;
 }
 
+#[test]
+fn launch_paths_relative_to_labby_stay_put_when_codex_moves() {
+    let base = tempfile::tempdir().unwrap();
+    std::fs::create_dir(base.path().join("bin")).unwrap();
+    std::fs::write(base.path().join("adapter.mjs"), "").unwrap();
+    std::fs::write(base.path().join("bin").join("codex-acp"), "").unwrap();
+    let at = |name: &str| base.path().join(name).to_string_lossy().into_owned();
+    let anchored = |value: &str, program| process::anchored(value, base.path(), program);
+    // A script or program found from Labby's folder keeps resolving there.
+    assert_eq!(anchored("adapter.mjs", false), at("adapter.mjs"));
+    assert_eq!(anchored("bin/codex-acp", true), at("bin/codex-acp"));
+    // A bare program name is still looked up on PATH, and anything else
+    // passes through as given.
+    std::fs::write(base.path().join("node"), "").unwrap();
+    assert_eq!(anchored("node", true), "node");
+    assert_eq!(anchored("acp", false), "acp");
+    assert_eq!(anchored("/usr/bin/env", true), "/usr/bin/env");
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn codex_gets_a_process_per_account_and_claude_shares_one() {
     let h = harness();
     let rt = &h.runtime;
+    let homes = tempfile::tempdir().unwrap();
+    let (a, b) = (homes.path().join("a"), homes.path().join("b"));
+    std::fs::create_dir(&a).unwrap();
+    std::fs::create_dir(&b).unwrap();
+    let (a, b) = (a.to_str().unwrap(), b.to_str().unwrap());
     let home = |dir: &str| launch(dir, &[("CODEX_HOME", dir)]);
-    rt.start(start_request("a1", ProviderKind::Codex, home("/codex/a")))
+    rt.start(start_request("a1", ProviderKind::Codex, home(a)))
         .await
         .unwrap();
-    rt.start(start_request("a2", ProviderKind::Codex, home("/codex/a")))
+    rt.start(start_request("a2", ProviderKind::Codex, home(a)))
         .await
         .unwrap();
-    rt.start(start_request("b1", ProviderKind::Codex, home("/codex/b")))
+    rt.start(start_request("b1", ProviderKind::Codex, home(b)))
         .await
         .unwrap();
     assert_eq!(pid_of(rt, "a1"), pid_of(rt, "a2"));
     assert_ne!(pid_of(rt, "a1"), pid_of(rt, "b1"));
     let info = rt.agent_info(&SessionId::new("b1")).unwrap();
-    assert_eq!(info["_meta"]["codexHome"], "/codex/b");
+    assert_eq!(info["_meta"]["codexHome"], b);
+    // Codex reads `.codex/config.toml` in its working folder, so it runs in
+    // its own home rather than Labby's folder.
+    let cwd = info["_meta"]["cwd"].as_str().unwrap();
+    assert_eq!(
+        std::fs::canonicalize(cwd).unwrap(),
+        std::fs::canonicalize(b).unwrap()
+    );
 
     let token = |value: &str| launch(value, &[("CLAUDE_CODE_OAUTH_TOKEN", value)]);
     rt.start(start_request("c1", ProviderKind::Claude, token("tok-1")))
@@ -731,8 +768,20 @@ async fn stderr_output_and_unknown_messages_are_forwarded_redacted() {
         .request(&session, "test/noise", json!({}))
         .await
         .unwrap();
+    h.runtime
+        .request(&session, "test/stderr", json!({}))
+        .await
+        .unwrap();
     let mut seen = BTreeMap::new();
-    while !(seen.contains_key(OUTPUT_METHOD) && seen.contains_key("_vendor/thing")) {
+    let mut stderr = Vec::new();
+    // stderr written before the session exists is logged instead; the line
+    // `test/stderr` writes comes after it.
+    while !(seen.contains_key(OUTPUT_METHOD)
+        && seen.contains_key("_vendor/thing")
+        && stderr
+            .iter()
+            .any(|line: &String| line.contains("fetch failed")))
+    {
         if let ProviderEvent::Notification {
             method,
             params,
@@ -740,12 +789,13 @@ async fn stderr_output_and_unknown_messages_are_forwarded_redacted() {
         } = wait_for(&mut h.events, |_| true).await
         {
             assert_eq!(session_id, session);
+            if method == STDERR_METHOD {
+                stderr.push(params["line"].as_str().unwrap_or_default().to_owned());
+            }
             seen.insert(method, params);
         }
     }
-    // stderr can come before the session exists; it is then logged instead.
-    if let Some(params) = seen.get(STDERR_METHOD) {
-        let line = params["line"].as_str().unwrap_or_default();
+    for line in &stderr {
         assert!(
             !line.contains("sk-ant") && !line.contains("alice"),
             "{line}"
@@ -768,6 +818,41 @@ async fn stderr_output_and_unknown_messages_are_forwarded_redacted() {
     let error: Value = serde_json::from_str(&text).unwrap();
     assert_eq!(error["code"], -32601);
     assert!(!error["message"].as_str().unwrap().contains("bob"));
+    h.runtime.shutdown().await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn an_oversized_frame_stops_the_adapter_and_says_so() {
+    let mut h = harness();
+    h.runtime
+        .start(start_request("h1", ProviderKind::Codex, launch("x", &[])))
+        .await
+        .unwrap();
+    let session = SessionId::new("h1");
+    let failed = h.runtime.request(&session, "test/huge", json!({})).await;
+    assert!(
+        matches!(failed, Err(AgentHostError::ProviderExited(_))),
+        "{failed:?}"
+    );
+    let notice = wait_for(&mut h.events, |event| is_notification(event, OUTPUT_METHOD)).await;
+    let ProviderEvent::Notification { params, .. } = notice else {
+        unreachable!()
+    };
+    assert!(
+        params["line"].as_str().unwrap().contains("over"),
+        "{params}"
+    );
+    assert_eq!(params["truncated"], true);
+    wait_for(&mut h.events, |event| {
+        matches!(event, ProviderEvent::Exited { .. })
+    })
+    .await;
+    // The account's next session gets a fresh process.
+    h.runtime
+        .start(start_request("h2", ProviderKind::Codex, launch("x", &[])))
+        .await
+        .unwrap();
     h.runtime.shutdown().await;
 }
 
@@ -892,6 +977,38 @@ async fn stopping_an_adapter_also_stops_tools_it_left_running() {
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
     assert!(!alive, "the adapter's tool {pid} outlived it");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn shutdown_stops_running_adapters_and_their_tools() {
+    let dir = tempfile::tempdir().unwrap();
+    let pid_file = dir.path().join("tool.pid");
+    let env = BTreeMap::from([(
+        "LABBY_FAKE_PIDFILE".to_owned(),
+        pid_file.to_string_lossy().into_owned(),
+    )]);
+    let h = harness_with_env(env);
+    h.runtime
+        .start(start_request("h1", ProviderKind::Codex, launch("x", &[])))
+        .await
+        .unwrap();
+    let pid: u32 = std::fs::read_to_string(&pid_file)
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    assert!(pid_alive(pid).await, "the tool runs while its adapter does");
+    h.runtime.shutdown().await;
+    let mut alive = true;
+    for _ in 0..100 {
+        alive = pid_alive(pid).await;
+        if !alive {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(!alive, "the adapter's tool {pid} outlived shutdown");
 }
 
 #[cfg(unix)]

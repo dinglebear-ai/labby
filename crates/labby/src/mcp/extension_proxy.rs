@@ -17,14 +17,15 @@
 //! `labby_gateway::upstream::pool::extensions`.
 
 use labby_gateway::upstream::pool::extensions::{
-    ExtensionRoute, UPSTREAM_META_KEY, aggregate_extensions, client_declares_notification,
-    merge_missing, resolve_extension_route,
+    ExtensionRoute, UPSTREAM_META_KEY, UpstreamExtensionDeclaration, aggregate_extensions,
+    client_declares_notification, merge_missing, resolve_extension_route,
 };
 use labby_gateway::upstream::pool::{CapabilityCallError, UpstreamPool};
 use rmcp::model::{CustomNotification, CustomRequest, CustomResult, ErrorCode, ServerCapabilities};
 use rmcp::service::RequestContext;
 use rmcp::{ErrorData, RoleServer};
 use serde_json::{Value, json};
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use crate::mcp::files_extension::{
@@ -85,6 +86,11 @@ fn extension_call_error(upstream: &str, method: &str, error: &CapabilityCallErro
         CapabilityCallError::Cancelled { message } => {
             ErrorData::new(ErrorCode::INTERNAL_ERROR, message.clone(), data)
         }
+        // Never sent: the message names the wait.
+        CapabilityCallError::RateLimited { message } => ErrorData::internal_error(
+            message.clone(),
+            Some(json!({ "upstream": upstream, "method": method, "kind": "rate_limited" })),
+        ),
         other => ErrorData::internal_error(
             format!("upstream {upstream} extension request {method} failed: {other}"),
             data,
@@ -95,6 +101,31 @@ fn extension_call_error(upstream: &str, method: &str, error: &CapabilityCallErro
 impl LabMcpServer {
     async fn extension_pool(&self) -> Option<Arc<UpstreamPool>> {
         self.gateway_manager.as_ref()?.current_pool().await
+    }
+
+    /// The declaring upstreams this caller's route may reach for extension
+    /// methods. An extension method is a direct upstream operation like a
+    /// tool call, so it follows the same route policy: the upstream is on the
+    /// route, the loadout exposes Tools, and a Team route's credential binding
+    /// for it is still current. Advertisement and routing share this set.
+    async fn extension_visible_upstreams(
+        &self,
+        declarations: &[UpstreamExtensionDeclaration],
+    ) -> HashSet<String> {
+        let mut visible = HashSet::new();
+        if !self.route_scope.exposes_tools() {
+            return visible;
+        }
+        for declaration in declarations {
+            if self.route_scope.allows_upstream(&declaration.upstream)
+                && self
+                    .route_team_credential_valid(&declaration.upstream)
+                    .await
+            {
+                visible.insert(declaration.upstream.clone());
+            }
+        }
+        visible
     }
 
     /// Add the extension and experimental keys the caller's visible upstreams
@@ -109,7 +140,8 @@ impl LabMcpServer {
             return false;
         };
         let declarations = pool.upstream_extension_declarations().await;
-        let visible = |name: &str| self.route_scope.allows_upstream(name);
+        let visible_upstreams = self.extension_visible_upstreams(&declarations).await;
+        let visible = |name: &str| visible_upstreams.contains(name);
         let mut aggregated = aggregate_extensions(&declarations, visible);
         // Files is the one passed-through extension Labby takes part in, so
         // its entry is Labby's own reading of every visible upstream's
@@ -145,11 +177,12 @@ impl LabMcpServer {
     ) -> Option<Result<CustomResult, ErrorData>> {
         let pool = self.extension_pool().await?;
         let declarations = pool.upstream_extension_declarations().await;
+        let visible_upstreams = self.extension_visible_upstreams(&declarations).await;
         let hint = routing_hint(context, &request);
         let upstream = match resolve_extension_route(
             &request.method,
             &declarations,
-            |name| self.route_scope.allows_upstream(name),
+            |name| visible_upstreams.contains(name),
             hint.as_deref(),
         ) {
             ExtensionRoute::NotExtension => return None,
@@ -290,7 +323,7 @@ pub(crate) async fn notify_extension_peers(
     let failed = outcomes
         .into_iter()
         .filter_map(|(registration_id, delivered)| (!delivered).then_some(registration_id))
-        .collect::<std::collections::HashSet<_>>();
+        .collect::<HashSet<_>>();
     if failed.is_empty() {
         return;
     }

@@ -384,6 +384,24 @@ fn worktree_identity_readers_collect_their_hermetic_suite() {
 }
 
 #[test]
+fn acp_client_dispositions_check_runs_when_its_inputs_change() {
+    for event in ["pull_request", "push"] {
+        for path in [
+            "crates/labby-agent-host/src/provider/conformance_tests.rs",
+            "scripts/ci/test_acp_client_conformance.py",
+            "tools/verification/conformance/acp/client-requirements.json",
+        ] {
+            let out = classify(event, &[path]);
+            assert_eq!(out["docs_check"], "true", "{event} {path}");
+        }
+    }
+    let workflow = include_str!("../../../.github/workflows/ci.yml");
+    assert!(
+        workflow.contains("run: python3 -m unittest scripts/ci/test_acp_client_conformance.py")
+    );
+}
+
+#[test]
 fn historical_doc_work_products_skip_docs_check() {
     for path in [
         "docs/archive/retired-labby/README.md",
@@ -898,6 +916,11 @@ fn optional_pull_request_lanes_route_on_their_own_inputs() {
             &["codemode"],
             &["mcp_conformance"],
         ),
+        (
+            "crates/labby-js-heap/src/lib.rs",
+            &["codemode"],
+            &["mcp_conformance"],
+        ),
         // Product surfaces run the conformance lanes and the Code Mode smoke
         // through `extended` on main pushes and nightly, not on pull requests.
         (
@@ -909,6 +932,28 @@ fn optional_pull_request_lanes_route_on_their_own_inputs() {
             "crates/labby-auth/src/lib.rs",
             &["rust_test"],
             &["mcp_conformance", "lifecycle_conformance"],
+        ),
+        // The extension scenarios grade these modules directly, so their
+        // pull requests run the conformance lanes before merge.
+        (
+            "crates/labby/src/dispatch/agent_events/subscriptions.rs",
+            &["rust_test", "mcp_conformance"],
+            &["lifecycle_conformance"],
+        ),
+        (
+            "crates/labby/src/mcp/files_extension.rs",
+            &["rust_test", "mcp_conformance"],
+            &["lifecycle_conformance"],
+        ),
+        (
+            "crates/labby/src/api/server_card.rs",
+            &["rust_test", "mcp_conformance"],
+            &["lifecycle_conformance"],
+        ),
+        (
+            "crates/labby-gateway/src/upstream/pool/events.rs",
+            &["rust_test", "mcp_conformance"],
+            &["lifecycle_conformance"],
         ),
         (
             "tools/verification/conformance/expected-failures-dated.yaml",

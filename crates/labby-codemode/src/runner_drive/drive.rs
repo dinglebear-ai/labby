@@ -330,8 +330,8 @@ impl<H: CodeModeHost> CodeModeBroker<'_, H> {
                             }
                         }
                         CodeModeRunnerOutput::Idle { .. } => {}
-                        CodeModeRunnerOutput::ProtocolVersion { .. } => {
-                            return DriveOutcome::RunnerUnhealthy(ToolError::internal_message("unexpected runner version frame during execution").into());
+                        CodeModeRunnerOutput::ProtocolVersion { .. } | CodeModeRunnerOutput::Checked { .. } => {
+                            return DriveOutcome::RunnerUnhealthy(ToolError::internal_message("unexpected runner frame during execution").into());
                         }
                         CodeModeRunnerOutput::Done { result, logs, reuse_ready: qualified } => {
                             // A qualified runner must have consumed every reply.

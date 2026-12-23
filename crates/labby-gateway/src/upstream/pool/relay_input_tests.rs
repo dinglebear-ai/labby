@@ -138,13 +138,22 @@ async fn an_unanswered_parked_call_expires_after_the_relay_timeout() {
             .expect("first round"),
     );
     assert_eq!(fixture.pool.parked_relay_input_count(), 1);
+    // A refused retry leaves the entry where its expiry finds it.
+    let mut missing = CallToolRequestParams::new("ask_then_wait");
+    missing.request_state = first.request_state.clone();
+    fixture
+        .call(missing, CancellationToken::new())
+        .await
+        .expect_err("no inputResponses");
     tokio::time::timeout(WAIT, async {
-        while fixture.pool.parked_relay_input_count() > 0 {
+        while fixture.pool.parked_relay_input_count() > 0
+            || fixture.upstream.cancelled.load(Ordering::SeqCst) == 0
+        {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
     })
     .await
-    .expect("the pending entry expires");
+    .expect("the pending entry expires and the upstream is told to stop");
     let state = first.request_state.clone().expect("state");
     let (key, _) = only_request(&first);
     let error = fixture

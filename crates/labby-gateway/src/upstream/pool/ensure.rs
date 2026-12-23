@@ -879,6 +879,47 @@ mod tests {
     };
     use super::*;
 
+    /// A 429 on lazy connect holds the upstream but is not a breaker
+    /// failure: repeated 429s keep it routable and keep the `HTTP 429` text
+    /// that Code Mode reports as `rate_limited`.
+    #[tokio::test]
+    async fn repeated_lazy_connect_429s_keep_the_upstream_routable() {
+        use wiremock::matchers::method;
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(429))
+            .mount(&server)
+            .await;
+        let config = UpstreamConfig {
+            name: "made-up-tracker".into(),
+            url: Some(format!("{}/mcp", server.uri())),
+            command: None,
+            ..test_upstream_config()
+        };
+        let pool = UpstreamPool::new();
+        pool.seed_lazy_upstreams(std::slice::from_ref(&config))
+            .await;
+        for attempt in 0..=super::super::super::types::CIRCUIT_BREAKER_THRESHOLD {
+            let error = pool
+                .ensure_tools_for_upstream(&config, None, None)
+                .await
+                .expect_err("the fixture answers 429");
+            assert!(
+                super::super::rate_limit::is_rate_limited(&error.to_string()),
+                "attempt {attempt}: {error}"
+            );
+            // End the hold so the next attempt connects again.
+            pool.rate_limit_holds.clear("made-up-tracker", "");
+        }
+        assert!(
+            pool.upstream_tool_health("made-up-tracker")
+                .await
+                .is_none_or(|health| health.is_routable())
+        );
+    }
+
     #[tokio::test]
     async fn successful_empty_catalog_reuses_the_live_connection() {
         let pool = catalog_pool_with_server("empty", StaticCatalogServer::default()).await;

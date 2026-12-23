@@ -26,6 +26,8 @@ use crate::util::{
     timestamp_usize,
 };
 
+#[cfg(all(test, feature = "upstream-oauth-rmcp"))]
+mod linear_refresh_tests;
 mod refresh;
 mod refresh_replay;
 mod response;
@@ -35,7 +37,9 @@ use refresh::{
     RefreshClaimLease, RefreshClaimLeaseObserver, claim_refresh_token,
     refresh_claim_attempt_counter,
 };
-use refresh_replay::{await_cached_refresh_response, cached_refresh_response};
+use refresh_replay::{
+    await_cached_refresh_response, cached_refresh_response, join_claimed_refresh,
+};
 use response::{TokenEndpointError, TokenResponseWithCache, apply_token_cache_headers};
 
 pub async fn token(
@@ -2865,6 +2869,8 @@ mod tests {
 
         let first = app.clone().oneshot(request()).await.unwrap();
         assert_eq!(first.status(), StatusCode::OK);
+        // The replay must not promise the access token a new full life.
+        tokio::time::sleep(Duration::from_millis(1_100)).await;
         let first_body = axum::body::to_bytes(first.into_body(), usize::MAX)
             .await
             .unwrap();
@@ -2874,7 +2880,15 @@ mod tests {
         let replay_body = axum::body::to_bytes(replay.into_body(), usize::MAX)
             .await
             .unwrap();
-        assert_eq!(replay_body, first_body);
+        let mut first: serde_json::Value = serde_json::from_slice(&first_body).unwrap();
+        let mut replay: serde_json::Value = serde_json::from_slice(&replay_body).unwrap();
+        let first_life = first["expires_in"].take().as_u64().unwrap();
+        let replay_life = replay["expires_in"].take().as_u64().unwrap();
+        assert!(
+            (first_life - 30..first_life).contains(&replay_life),
+            "{replay_life} of {first_life}"
+        );
+        assert_eq!(replay, first);
     }
 
     #[tokio::test]

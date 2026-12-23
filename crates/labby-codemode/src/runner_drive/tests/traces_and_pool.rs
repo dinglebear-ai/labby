@@ -385,7 +385,7 @@ async fn run_via_pool_retries_pre_protocol_exit_on_fresh_runner() {
     let script = format!(
         r#"
 IFS= read -r hello
-printf '%s\n' '{{"type":"protocol_version","version":1}}'
+printf '%s\n' '{{"type":"protocol_version","version":2}}'
 if [ ! -e "{marker}" ]; then
   IFS= read -r _
   : > "{marker}"

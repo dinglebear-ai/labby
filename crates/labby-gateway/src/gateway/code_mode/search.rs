@@ -8,7 +8,9 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
-use labby_codemode::snippet::store::{SnippetInfo, builtin_snippet_dir, list_snippets};
+use labby_codemode::snippet::store::{
+    SnippetInfo, builtin_snippet_dir, list_snippets_with_diagnostics,
+};
 use labby_codemode::{
     CatalogDescriptor, CodeModeCaller, CodeModeSurface, CodeModeToolSafety, ToolScope, ToolsRender,
     WithheldTools,
@@ -422,8 +424,11 @@ async fn catalog_from_tools_with_generation(
         "rendered Code Mode TypeScript tool declarations"
     );
 
+    let mut incomplete = false;
     if include_snippets {
-        let snippets = snippet_metadata_for_catalog(manager, &snippet_fingerprint).await?;
+        let snippets;
+        (snippets, incomplete) =
+            snippet_metadata_for_catalog(manager, &snippet_fingerprint).await?;
         entries.extend(snippets.iter().map(CatalogDescriptor::snippet));
     }
 
@@ -438,7 +443,7 @@ async fn catalog_from_tools_with_generation(
     });
     let embedding_fingerprint = rendered_embedding_corpus_fingerprint(&entries);
 
-    // The catalog is injected as `const tools` into the javy runner and never
+    // The catalog is injected as `const tools` into the QuickJS runner and never
     // enters the model context, so it is served complete and uncapped.
     let catalog_json = serde_json::to_string(&entries).map_err(|err| ToolError::Sdk {
         sdk_kind: "internal_error".to_string(),
@@ -460,7 +465,9 @@ async fn catalog_from_tools_with_generation(
         serialized_size,
     };
     *flight.result.lock().await = Some(cache.clone());
-    manager.store_catalog_render_cache(cache).await;
+    if !incomplete {
+        manager.store_catalog_render_cache(cache).await;
+    }
 
     // Descriptor and lexical catalog reads do not depend on TEI. Semantic
     // ranking owns the bounded on-demand embedding work for this fingerprint.
@@ -475,29 +482,33 @@ async fn catalog_from_tools_with_generation(
     })
 }
 
+/// The snippets, and whether some are missing only until their check works. Such
+/// a list is not kept, and nor may anything built from it be.
 async fn snippet_metadata_for_catalog(
     manager: &GatewayManager,
     fingerprint: &str,
-) -> Result<Vec<SnippetInfo>, ToolError> {
+) -> Result<(Vec<SnippetInfo>, bool), ToolError> {
     if let Some(snippets) = manager.cached_snippet_metadata(fingerprint).await {
-        return Ok(snippets);
+        return Ok((snippets, false));
     }
 
     let lab_home = lab_home();
     let builtin_dir = builtin_snippet_dir();
-    let snippets = tokio::task::spawn_blocking(move || list_snippets(&lab_home, &builtin_dir))
-        .await
-        .map_err(|err| {
-            ToolError::internal_message(format!("snippet metadata task failed: {err}"))
-        })??;
+    let list = tokio::task::spawn_blocking(move || {
+        list_snippets_with_diagnostics(&lab_home, &builtin_dir)
+    })
+    .await
+    .map_err(|err| ToolError::internal_message(format!("snippet metadata task failed: {err}")))??;
 
-    manager
-        .store_snippet_metadata_cache(super::SnippetMetadataCache {
-            fingerprint: fingerprint.to_string(),
-            entries: snippets.clone(),
-        })
-        .await;
-    Ok(snippets)
+    if !list.incomplete {
+        manager
+            .store_snippet_metadata_cache(super::SnippetMetadataCache {
+                fingerprint: fingerprint.to_string(),
+                entries: list.snippets.clone(),
+            })
+            .await;
+    }
+    Ok((list.snippets, list.incomplete))
 }
 
 async fn snippet_directory_fingerprint(policy: &str) -> Result<Option<String>, ToolError> {

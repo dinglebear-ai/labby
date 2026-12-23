@@ -2,14 +2,10 @@ use super::*;
 
 #[test]
 fn native_bridge_rejects_oversized_ids_before_protocol_emission() {
-    let runtime = javy::Runtime::new(javy::Config::default()).expect("test runtime");
-    runtime.context().with(|cx| -> javy::quickjs::Result<()> {
+    let runtime = js::Runtime::new(js::Config::default()).expect("test runtime");
+    runtime.context().with(|cx| -> rquickjs::Result<()> {
         cx.globals().set(
-            "emit", javy::quickjs::Function::new(
-                cx.clone(), javy::quickjs::prelude::MutFn::new(|cx, args| {
-                    javy_emit_tool_call(javy::Args::hold(cx, args))
-                }),
-            )?,
+            "emit", rquickjs::Function::new(cx.clone(), js_emit_tool_call)?,
         )?;
         for id in [
             "x".repeat(crate::protocol::MAX_TOOL_ID_BYTES + 1),
@@ -31,21 +27,13 @@ fn native_bridge_rejects_oversized_ids_before_protocol_emission() {
 
 #[test]
 fn native_bridge_rejects_oversized_params_and_step_names_before_emission() {
-    let runtime = javy::Runtime::new(javy::Config::default()).expect("test runtime");
-    runtime.context().with(|cx| -> javy::quickjs::Result<()> {
+    let runtime = js::Runtime::new(js::Config::default()).expect("test runtime");
+    runtime.context().with(|cx| -> rquickjs::Result<()> {
         cx.globals().set(
-            "emitCall", javy::quickjs::Function::new(
-                cx.clone(), javy::quickjs::prelude::MutFn::new(|cx, args| {
-                    javy_emit_tool_call(javy::Args::hold(cx, args))
-                }),
-            )?,
+            "emitCall", rquickjs::Function::new(cx.clone(), js_emit_tool_call)?,
         )?;
         cx.globals().set(
-            "emitStep", javy::quickjs::Function::new(
-                cx.clone(), javy::quickjs::prelude::MutFn::new(|cx, args| {
-                    javy_emit_step_begin(javy::Args::hold(cx, args))
-                }),
-            )?,
+            "emitStep", rquickjs::Function::new(cx.clone(), js_emit_step_begin)?,
         )?;
         cx.globals().set("paramsLen", crate::protocol::MAX_TOOL_PARAMS_BYTES)?;
         cx.globals().set("stepName", "s".repeat(crate::protocol::MAX_STEP_NAME_BYTES + 1))?;

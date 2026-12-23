@@ -1,7 +1,7 @@
 [workspace]
 resolver = "3"
 exclude = ["tools/verification"]
-members = ["crates/labby-tailcat", "crates/labby-apis", "crates/labby", "crates/labby-auth", "crates/labby-browser", "crates/labby-agent-host", "crates/labby-codemode", "crates/labby-gateway", "crates/labby-model", "crates/labby-openapi", "crates/labby-web", "crates/labby-runtime", "crates/labby-winjob", "crates/labby-primitives", "crates/xtask"]
+members = ["crates/labby-tailcat", "crates/labby-apis", "crates/labby", "crates/labby-auth", "crates/labby-browser", "crates/labby-agent-host", "crates/labby-codemode", "crates/labby-gateway", "crates/labby-model", "crates/labby-openapi", "crates/labby-web", "crates/labby-runtime", "crates/labby-winjob", "crates/labby-js-heap", "crates/labby-primitives", "crates/xtask"]
 
 [workspace.package]
 version = "2.11.0"
@@ -15,6 +15,10 @@ repository = "https://github.com/dinglebear-ai/labby"
 authors = ["jmagar"]
 
 [workspace.dependencies]
+# Code Mode's JavaScript engine. Never below 0.15.0: older ones have the memory
+# bugs in RUSTSEC-2026-0709.
+rquickjs = { version = "0.15.0", features = ["allocator", "disable-assertions"] }
+
 # runtime
 tokio = { version = "1.52", features = [
   "rt-multi-thread",

@@ -197,7 +197,7 @@ tool calls, resources, OAuth selection, and injected provider capabilities.
 The gateway owns catalog projection, search/embedding caches, upstream error
 translation, and optional step-journal integration.
 
-`labby-codemode` owns JavaScript execution, Javy/QuickJS runner mechanics, warm
+`labby-codemode` owns JavaScript execution, QuickJS runner mechanics, warm
 runner pools, broker protocol, result shaping, artifacts, and snippets. A host
 using Code Mode must supply an executable/runner configuration supported by that
 crate; constructing a gateway manager does not turn an arbitrary executable into

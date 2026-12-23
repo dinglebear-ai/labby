@@ -1599,6 +1599,11 @@ impl Core {
         self.resumed.retain(|_, (held, _)| held != uri);
     }
 
+    /// Whether a disposed session still waits for its index row to go.
+    pub(super) fn is_disposing(&self, uri: &str) -> bool {
+        self.disposing.contains(uri)
+    }
+
     /// The session's index row with its title and working directories as the
     /// session state has them now, or `None` when it has no row yet.
     pub(super) fn refreshed_record(&mut self, uri: &str) -> Option<SessionRecord> {

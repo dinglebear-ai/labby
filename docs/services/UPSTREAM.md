@@ -1,7 +1,7 @@
 ---
 title: "Upstream MCP Proxy"
 created: "2026-07-30"
-updated: "2026-09-30"
+updated: "2026-12-20"
 ---
 
 # Upstream MCP Proxy
@@ -304,6 +304,28 @@ timeout. Notification responses keep their no-result semantics. See the
 [HTTP transport](../../crates/labby-gateway/src/upstream/http_client.rs) and
 [lifecycle classifier](../../crates/labby-gateway/src/upstream/pool/lifecycle_compat.rs).
 
+### Rate limits (HTTP 429)
+
+An HTTP 429 from an HTTP or Unix-socket upstream means "slow down", not a
+broken peer. Labby keeps a live connection and its catalog, and holds new
+connects for that `(upstream, subject)`: while the hold lasts, a caller that
+needs a new connection fails at once with `<upstream> is rate limiting this
+gateway (HTTP 429 Too Many Requests); retry after N s`, which Code Mode reports
+as kind `rate_limited`. A relayed tool, prompt, resource or extension request
+and an Events call report the same kind and message to the MCP client, and a
+task request that has to reconnect the message; a held request was never sent.
+The wait is the upstream's `Retry-After` delay-seconds (at most 15 minutes),
+otherwise 15 seconds doubling to 5 minutes. A successful connect or a changed
+upstream definition clears the hold. The values are not configurable
+([`pool/rate_limit.rs`](../../crates/labby-gateway/src/upstream/pool/rate_limit.rs)).
+
+A 429 on a pooled call, on lazy connect, on a relay connect, on a heartbeat,
+on an Events call or on a pooled extension request records the hold and does
+not count toward the [circuit breaker](#circuit-breaker). Legacy
+`resources/subscribe` stops at the first 429. The heartbeat still sends its
+`tools/list` during a hold, and a relayed extension request records no breaker
+result and no hold.
+
 ## Upstream OAuth (authorization_code + PKCE)
 
 OAuth upstream credentials are selected by explicit subject. Trusted-local and
@@ -485,6 +507,10 @@ A caller sees `oauth_needs_reauth` in any of these situations:
 - the refresh token was rejected with `invalid_grant`
 - decryption of the stored `token_blob` failed (operator rotated
   `LABBY_OAUTH_ENCRYPTION_KEY`)
+- an interactive credential records no issuer, or a different one; rows saved
+  before the rmcp 3.16 upgrade record none, so each interactive sign-in must
+  be repeated once after upgrading (unattended grants re-exchange by
+  themselves, see [RMCP.md](../surfaces/RMCP.md#fork-compatibility))
 
 Recovery is identical in all cases: start a new authorization via
 `POST /v1/gateway/oauth/start`.
@@ -681,6 +707,8 @@ Each upstream has independent health tracking.
 - Timeouts
 - Response size cap exceeded
 
+An HTTP 429 is not a failure: see [Rate limits](#rate-limits-http-429).
+
 ### Recovery
 
 A completed `isError: true` tool result or typed MCP application error proves
@@ -773,7 +801,7 @@ lab://upstream/remote-lab/lab://gateway/actions
 ### Operations
 
 - `resources/list` serves the cached per-upstream snapshot for regular upstreams and returns namespaced URIs. Labby refreshes that snapshot with a live `resources/list` on connect, reconnect, gateway reload, an upstream `resources/list_changed`, and when discovery finds a connected upstream with no snapshot yet. A snapshot older than 60 seconds on an upstream without a live `subscriptions/listen` stream is re-listed in the background while its current rows are served. OAuth subject-scoped upstreams are listed over the per-subject connection and cached with it under the same 60-second bound; an upstream `resources/list_changed` clears every subject's cached catalog for it.
-- A legacy upstream that declares `resources.subscribe` gets a legacy `resources/subscribe` for every URI in its cached resource listing over its shared pooled connection, at most 8 at a time within the discovery deadline. The URIs it accepts become subscribable downstream exactly as an acknowledged `subscriptions/listen` filter would make them, and are unsubscribed when the subscription generation is replaced (reconnect, reload, re-list).
+- A legacy upstream that declares `resources.subscribe` gets a legacy `resources/subscribe` for every URI in its cached resource listing over its shared pooled connection, at most 8 at a time within the discovery deadline. Each `resources/subscribe` takes the upstream's call permit; a 429 records a [hold](#rate-limits-http-429) and stops the remaining subscribes, and nothing is sent while the upstream is held. The URIs it accepts become subscribable downstream exactly as an acknowledged `subscriptions/listen` filter would make them. Subscriptions belong to the connection: a new generation (reconnect, reload, re-list) subscribes only URIs that no live generation on that connection already holds, and a URI is unsubscribed only when no live generation lists it any more.
 - Upstream `tools/list_changed` and `resources/list_changed` refreshes run on a worker per upstream, off the notification consumer, with a 250 ms coalescing window so a burst from one upstream collapses into one re-list. The downstream `list_changed` for that upstream is forwarded only after its refresh completes, and one upstream's slow re-list never delays another upstream's notifications. `prompts/list_changed` travels through the same worker and re-lists that upstream's cached prompt source (which Code Mode reads) before it is forwarded, so one upstream's notifications stay ordered with each other. Events for the *same* upstream are serialized: one arriving while that upstream's re-list is in flight waits for that refresh plus the coalescing window, bounded by `catalog_listing_timeout`.
 - `read_resource()` strips the prefix, identifies the upstream by name, and forwards the read only when the caller's route allows that upstream, any route Team credential validates, and the upstream is enabled with `proxy_resources = true`. The relay and pooled paths share this check. A read outside the route or from a tools-only upstream is reported as an unknown resource; an unvalidated Team credential is reported as `forbidden`.
 - Code Mode prompt metadata comes from each upstream's cached prompt listing, not a live `prompts/list` per run. A connected upstream with no listing yet gets a single-flight warm-up that the run waits on for at most 250 ms; a failed warm-up is retried after one minute. Unlike the published prompt catalog, this projection degrades per upstream.
@@ -800,9 +828,12 @@ contract. Pool side (`upstream/pool/extensions.rs`):
   capability projection. Relay connections are keyed by a SHA-256 fingerprint
   of the canonical (sorted) projection, so the key is bounded and independent
   of key order.
-- `custom_request_relayed` and `custom_request_pooled` forward an extension
-  request with the same timeout, cancellation, response-size cap, breaker and
-  error passthrough as other proxied requests.
+- `custom_request_pooled` forwards an extension request through the same
+  capability-call path as other proxied requests: one deadline for the permit
+  wait and the call, cancellation, the response-size cap, breaker and usage
+  records, the [429 hold](#rate-limits-http-429) and error passthrough.
+  `custom_request_relayed` has the timeout, cancellation, response-size cap and
+  error passthrough, but records no breaker result and no hold.
 - A relay connection forwards an upstream's extension notification only when
   the request's client declared the extension, adds
   `_meta["ai.dinglebear.labby/upstream"]` and keeps the upstream's own `_meta`.
@@ -814,7 +845,9 @@ itself rather than on `subscriptions/listen`. Once that connection is
 installed, its `tools/list_changed`, `prompts/list_changed` and
 `resources/list_changed` go through the same refresh-then-forward workers,
 `resources/updated` reaches resource subscribers, and extension notifications
-are published as `UpstreamNotificationEvent::Extension`. A `list_changed`
+are published as `UpstreamNotificationEvent::Extension`, except ones that name
+a request (a `progressToken`, `relatedRequestId` or `requestId` in `_meta` or
+`params`): those belong to one caller's request and are dropped. A `list_changed`
 that arrives between the first listing and installation is replayed on
 install. Progress and log messages on that connection have no owning request
 and are dropped. A legacy upstream on the pooled path still sees only its

@@ -1,6 +1,6 @@
 //! Deterministic snippet tests in the production parser and isolated runner.
 use super::store::{
-    ResolvedSnippet, code_for_snippet, merge_snippet_input, wrap_snippet_with_input_bounded,
+    ResolvedSnippet, load_code_for_snippet, merge_snippet_input, wrap_snippet_with_input_bounded,
 };
 use crate::error::ToolError;
 use crate::{CodeModeBroker, CodeModeCaller, CodeModeConfig, CodeModeSurface, ToolScope};
@@ -446,7 +446,7 @@ pub async fn run_fixture_in_pool(
             }
         }
     }
-    let code = code_for_snippet(snippet)?;
+    let (_, code) = load_code_for_snippet(snippet.clone()).await?;
     let mut fixture_input = serde_json::Map::from_iter(fixture.params.clone());
     match input {
         Value::Null => {}

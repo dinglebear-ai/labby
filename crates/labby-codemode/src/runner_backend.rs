@@ -1,4 +1,4 @@
-//! Resolve the process boundary used for the Javy/QuickJS runner.
+//! Resolve the process boundary used for the QuickJS runner.
 //!
 //! The default remains a direct self re-exec. Operators may opt into a
 //! Microsandbox microVM; only the runner crosses that boundary. MCP discovery,

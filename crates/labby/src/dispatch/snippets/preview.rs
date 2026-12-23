@@ -2,7 +2,8 @@
 use super::dispatch::SnippetDispatchContext;
 use super::execution::{digest, receipt_owner, snippet_execution_scope, value_digest};
 use super::store::{
-    ResolvedSnippet, builtin_snippet_dir, code_for_snippet, merge_snippet_input, resolve_snippet,
+    ResolvedSnippet, builtin_snippet_dir, load_code_for_snippet, merge_snippet_input,
+    resolve_snippet,
 };
 use crate::dispatch::error::ToolError;
 use crate::dispatch::gateway::manager::GatewayManager;
@@ -185,7 +186,7 @@ async fn prepare_resolved(
     previous: Option<&SnippetExecutionReceipt>,
 ) -> Result<PreparedSnippet, ToolError> {
     let name = snippet.name.clone();
-    let code = code_for_snippet(&snippet)?;
+    let (snippet, code) = load_code_for_snippet(snippet).await?;
     let provided_keys: Vec<String> = supplied
         .as_object()
         .map(|m| m.keys().cloned().collect())
@@ -286,7 +287,7 @@ async fn prepare_resolved(
         snippet_digest: digest(snippet.body.as_bytes()),
         input_digest: value_digest(&input),
         effective_scope_fingerprint: scope.fingerprint(),
-        runtime_version: format!("labby/{} (javy/quickjs)", env!("CARGO_PKG_VERSION")),
+        runtime_version: format!("labby/{} (quickjs)", env!("CARGO_PKG_VERSION")),
         tool_schema_digest,
     };
     let drift = previous

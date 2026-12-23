@@ -1499,7 +1499,7 @@ impl UpstreamPool {
                     "connect_error",
                     started.elapsed().as_millis(),
                 );
-                return self.held_relay_error(&config.name, subject).map(Err);
+                return self.held_connect_error(&config.name, subject).map(Err);
             };
             let (peer, routes, cancellation_sender, generation, active_call) = connection;
 
@@ -2037,7 +2037,7 @@ impl UpstreamPool {
                     "connect_error",
                     started.elapsed().as_millis(),
                 );
-                return self.held_relay_error(&config.name, subject).map(Err);
+                return self.held_connect_error(&config.name, subject).map(Err);
             };
             let (peer, routes, cancellation_sender, generation, active_call) = connection;
             let _stdio_inflight = super::stdio_transport::register_inflight(event, generation);
@@ -2485,7 +2485,7 @@ impl UpstreamPool {
                     "connect_error",
                     started.elapsed().as_millis(),
                 );
-                return self.held_relay_error(&config.name, subject).map(Err);
+                return self.held_connect_error(&config.name, subject).map(Err);
             };
             let (peer, routes, cancellation_sender, generation, active_call) = connection;
             let _stdio_inflight = super::stdio_transport::register_inflight(event, generation);
@@ -2725,14 +2725,10 @@ impl UpstreamPool {
         }
     }
 
-    /// Return a cached relay peer for one full [`RelayCacheKey`], or open and
-    /// cache a new relay connection. Mirrors `acquire_or_connect_subject`:
-    /// write-locked fast path with inline TTL + dead-transport eviction, then a
-    /// per-key single-flight slow path.
-    /// Why a relay connect gave nothing, when the reason is a 429 hold on
-    /// the upstream and SUBJECT: the caller is told it is rate limited, not
-    /// that the upstream is disconnected.
-    pub(super) fn held_relay_error(
+    /// Why a connect gave nothing, when the reason is a 429 hold on the
+    /// upstream and SUBJECT (`None` for the shared pool): the caller is told
+    /// it is rate limited, not that the upstream is disconnected.
+    pub(super) fn held_connect_error(
         &self,
         upstream: &str,
         subject: Option<&str>,
@@ -2744,6 +2740,10 @@ impl UpstreamPool {
             })
     }
 
+    /// Return a cached relay peer for one full [`RelayCacheKey`], or open and
+    /// cache a new relay connection. Mirrors `acquire_or_connect_subject`:
+    /// write-locked fast path with inline TTL + dead-transport eviction, then a
+    /// per-key single-flight slow path.
     pub(super) async fn acquire_or_connect_relay(
         &self,
         config: &UpstreamConfig,
@@ -4849,6 +4849,75 @@ mod tests {
             sent,
             "a held relayed call sends nothing"
         );
+    }
+
+    /// The other requests that connect a relay, and pooled event calls, give
+    /// the same answer as a tool call while a 429 holds connects.
+    #[tokio::test]
+    async fn held_events_and_extension_requests_report_rate_limited() {
+        use super::super::events::UpstreamEventError;
+
+        let (server, pool, config, gw_server) = relay_pool_answering(429).await;
+        pool.rate_limit_holds
+            .record(&config.name, "", "HTTP 429; retry after 40 s");
+
+        let extension = pool
+            .custom_request_relayed(
+                &config,
+                rmcp::model::CustomRequest::new("com.example/lookup", None),
+                gw_server.peer().clone(),
+                RequestId::Number(1),
+                CancellationToken::new(),
+                1,
+                relay_test_capabilities(),
+            )
+            .await
+            .expect("an answer, not `not connected`")
+            .expect_err("held");
+        assert!(
+            matches!(&extension, super::super::CapabilityCallError::RateLimited { message }
+                if super::super::rate_limit::named_wait(message).is_some()),
+            "{extension:?}"
+        );
+
+        let stream = pool
+            .stream_upstream_events(
+                &config,
+                None,
+                gw_server.peer().clone(),
+                1,
+                relay_test_capabilities(),
+                serde_json::json!({ "name": "build.finished" }),
+                RequestMetaObject::default(),
+                |_notification: CustomNotification| async { true },
+                CancellationToken::new(),
+            )
+            .await
+            .expect_err("held");
+        let poll = pool
+            .upstream_event_call(
+                &config,
+                None,
+                "events/poll",
+                serde_json::json!({ "name": "build.finished" }),
+                None,
+                None,
+            )
+            .await
+            .expect_err("held");
+        for error in [stream, poll] {
+            assert!(
+                matches!(&error, UpstreamEventError::RateLimited { message }
+                    if super::super::rate_limit::named_wait(message).is_some()),
+                "{error:?}"
+            );
+        }
+        assert_eq!(
+            server.received_requests().await.expect("recorded").len(),
+            0,
+            "held requests send nothing"
+        );
+        assert_eq!(pool.upstream_tool_last_error(&config.name).await, None);
     }
 
     /// Any other failed relay connect still counts toward the breaker and

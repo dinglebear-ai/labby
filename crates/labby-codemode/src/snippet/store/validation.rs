@@ -75,6 +75,14 @@ pub fn validate_snippet_body(name: &str, body: &str) -> Result<(), ToolError> {
 
 /// Validate executable snippet JavaScript against the Code Mode source-size contract.
 pub fn validate_snippet_code(code: &str) -> Result<(), ToolError> {
+    validate_snippet_code_by(code, crate::snippet_check::start_deadline())
+}
+
+/// [`validate_snippet_code`], waiting until `start_deadline` for its turn.
+pub(super) fn validate_snippet_code_by(
+    code: &str,
+    start_deadline: Instant,
+) -> Result<(), ToolError> {
     let code = normalize_snippet_code(code);
     if code.is_empty() {
         return Err(ToolError::InvalidParam {
@@ -91,39 +99,10 @@ pub fn validate_snippet_code(code: &str) -> Result<(), ToolError> {
         });
     }
 
-    // Parse the exact expression with the same QuickJS/Javy engine used by
-    // Code Mode, but never evaluate it. `compile_to_bytecode` declares a
-    // module and serializes bytecode only, so catalog discovery and explicit
-    // validation cannot execute snippet side effects. This closes the gap
-    // where a string could satisfy the cheap `async`/`=>` envelope check but
-    // still fail only when a real Code Mode execution tried to parse it.
-    let mut config = javy::Config::default();
-    config.memory_limit(64 * 1024 * 1024);
-    let runtime = javy::Runtime::new(config).map_err(|error| ToolError::Sdk {
-        sdk_kind: "internal_error".to_string(),
-        message: format!("unable to initialize JavaScript validator: {error}"),
-    })?;
-    // Keep generated delimiters on their own lines. A valid snippet may end
-    // in a // comment, which must not consume the validator's closing `);`.
-    let source = format!("export default (\n{code}\n);");
-    runtime
-        .compile_to_bytecode("snippet-validation.js", &source)
-        .map_err(|error| {
-            let mut message = error.to_string();
-            if message.len() > 1024 {
-                let mut end = 1024;
-                while !message.is_char_boundary(end) {
-                    end -= 1;
-                }
-                message.truncate(end);
-                message.push_str("...");
-            }
-            ToolError::InvalidParam {
-                message: format!("snippet JavaScript is invalid: {message}"),
-                param: "body".to_string(),
-            }
-        })?;
-    Ok(())
+    // This closes the gap where a string could satisfy the cheap
+    // `async`/`=>` envelope check but still fail only when a real Code Mode
+    // execution tried to parse it.
+    crate::snippet_check::check(code, start_deadline)
 }
 
 /// Strip the opening `---` frontmatter delimiter line, tolerating both LF and

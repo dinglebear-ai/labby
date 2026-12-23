@@ -366,7 +366,7 @@ pub(super) async fn refresh_token_grant(
         // instead of immediately turning ordinary concurrency into
         // `invalid_grant`. This wait holds no mutex and therefore cannot form a
         // provider-I/O convoy.
-        if let Some(response) = await_cached_refresh_response(
+        if let Some(response) = join_claimed_refresh(
             &state,
             &client_id,
             &refresh_token,
@@ -799,6 +799,76 @@ async fn complete_claimed_refresh(
     Ok(response)
 }
 
+/// The stored identity behind a local-policy refresh, still allowed `scope` by
+/// today's policy. Anything else ends every grant the subject has.
+async fn admitted_identity(
+    state: &AuthState,
+    binding: &crate::types::ProviderBinding,
+    subject: &str,
+    scope: &str,
+) -> Result<(String, i64), AuthError> {
+    let identity = state
+        .store
+        .current_verified_inbound_identity(&binding.identity_issuer, subject)
+        .await?;
+    let refusal = match identity {
+        None => "verified provider identity is unavailable; reauthorization required",
+        Some((email, verified_at)) => {
+            let scope_allowed = state.inbound_provider.kind()
+                != crate::config::InboundProviderKind::Linear
+                || state.config.linear_scope_allowed(&email, scope);
+            if scope_allowed && state.is_email_authorized(&email).await? {
+                return Ok((email, verified_at));
+            }
+            "provider subject is no longer authorized"
+        }
+    };
+    state
+        .store
+        .revoke_inbound_identity(&binding.identity_issuer, subject)
+        .await?;
+    Err(AuthError::OauthNeedsReauth(refusal.into()))
+}
+
+/// Ask the provider about the user again, without them, and record a yes.
+/// `false`: it did not answer, so nothing is known either way. `overdue`: the
+/// last yes is too old to issue anything on.
+async fn reverify_with_provider(
+    state: &AuthState,
+    binding: &crate::types::ProviderBinding,
+    subject: &str,
+    overdue: bool,
+) -> Result<bool, AuthError> {
+    #[cfg(feature = "upstream-oauth-rmcp")]
+    if let crate::oauth_provider::InboundProviderRuntime::Linear(linear) = &*state.inbound_provider
+    {
+        use crate::linear_mcp::Recheck;
+        match linear.recheck_user(state, subject, overdue).await {
+            Recheck::SameUser { email, asked_at } => {
+                state
+                    .store
+                    .reverify_inbound_identity(subject, &email, asked_at, binding)
+                    .await?;
+                info!(subject_id = %fingerprint(subject), "Linear vouched for a signed-in user again");
+            }
+            Recheck::NoGrant => {}
+            Recheck::NoAnswer => return Ok(false),
+        }
+    }
+    #[cfg(not(feature = "upstream-oauth-rmcp"))]
+    let _ = (state, binding, subject, overdue);
+    Ok(true)
+}
+
+/// Whether the provider can be asked about a signed-in user without them.
+fn can_reverify(state: &AuthState) -> bool {
+    match &*state.inbound_provider {
+        #[cfg(feature = "upstream-oauth-rmcp")]
+        crate::oauth_provider::InboundProviderRuntime::Linear(linear) => linear.can_recheck(state),
+        _ => false,
+    }
+}
+
 async fn complete_local_policy_refresh(
     state: &AuthState,
     refresh_token: &str,
@@ -808,39 +878,38 @@ async fn complete_local_policy_refresh(
     stored_resource: String,
     provider_binding: crate::types::ProviderBinding,
 ) -> Result<TokenResponse, AuthError> {
-    let identity = state
-        .store
-        .current_verified_inbound_identity(&provider_binding.identity_issuer, &stored.subject)
-        .await?;
-    let Some((email, verified_at)) = identity else {
-        state
-            .store
-            .revoke_inbound_identity(&provider_binding.identity_issuer, &stored.subject)
-            .await?;
-        return Err(AuthError::OauthNeedsReauth(
-            "verified provider identity is unavailable; reauthorization required".into(),
-        ));
+    let identity_ttl = state
+        .config
+        .inbound_identity_ttl(state.inbound_provider.kind());
+    let identity_deadline = |verified_at| {
+        expires_at(
+            verified_at,
+            identity_ttl,
+            &format!("{}_AUTH_REFRESH_TOKEN_TTL_SECS", state.config.env_prefix),
+        )
     };
-    let linear_scope_allowed = state.inbound_provider.kind()
-        != crate::config::InboundProviderKind::Linear
-        || state.config.linear_scope_allowed(&email, &stored.scope);
-    if !linear_scope_allowed || !state.is_email_authorized(&email).await? {
-        state
-            .store
-            .revoke_inbound_identity(&provider_binding.identity_issuer, &stored.subject)
-            .await?;
-        return Err(AuthError::OauthNeedsReauth(
-            "provider subject is no longer authorized".into(),
-        ));
+    let (_, mut verified_at) =
+        admitted_identity(state, &provider_binding, &stored.subject, &stored.scope).await?;
+    // Ask from halfway on, so an outage has half the window to pass before it
+    // costs anyone a refresh.
+    let half = i64::try_from(identity_ttl.as_secs() / 2).unwrap_or(i64::MAX);
+    if now_unix().saturating_sub(verified_at) >= half {
+        let overdue = identity_deadline(verified_at)? <= now_unix();
+        let answered =
+            reverify_with_provider(state, &provider_binding, &stored.subject, overdue).await?;
+        // Read back whatever the answer: meanwhile the email can have changed,
+        // the user can have signed in again, or an admin can have revoked them.
+        (_, verified_at) =
+            admitted_identity(state, &provider_binding, &stored.subject, &stored.scope).await?;
+        if !answered && identity_deadline(verified_at)? <= now_unix() {
+            return Err(AuthError::RateLimited {
+                message: "the identity provider did not answer; try again".into(),
+                retry_after_ms: 15_000,
+            });
+        }
     }
     let now = now_unix();
-    let provider_auth_expires_at = expires_at(
-        verified_at,
-        state
-            .config
-            .inbound_identity_ttl(state.inbound_provider.kind()),
-        &format!("{}_AUTH_REFRESH_TOKEN_TTL_SECS", state.config.env_prefix),
-    )?;
+    let provider_auth_expires_at = identity_deadline(verified_at)?;
     if provider_auth_expires_at <= now {
         state
             .store
@@ -850,6 +919,11 @@ async fn complete_local_policy_refresh(
             "provider authentication is too old; reauthorization required".into(),
         ));
     }
+    let refresh_expires_at = expires_at(
+        now,
+        state.config.refresh_token_ttl,
+        &format!("{}_AUTH_REFRESH_TOKEN_TTL_SECS", state.config.env_prefix),
+    )?;
     let replacement_refresh_token = random_token(24)?;
     let replacement = RefreshTokenRow {
         refresh_token: replacement_refresh_token.clone(),
@@ -859,12 +933,13 @@ async fn complete_local_policy_refresh(
         scope: stored.scope.clone(),
         provider_refresh_token: None,
         created_at: now,
-        expires_at: expires_at(
-            now,
-            state.config.refresh_token_ttl,
-            &format!("{}_AUTH_REFRESH_TOKEN_TTL_SECS", state.config.env_prefix),
-        )?
-        .min(provider_auth_expires_at),
+        // Every refresh checks the identity's own deadline above. A token that
+        // outlives it is useful only where the provider can be asked again.
+        expires_at: if can_reverify(state) {
+            refresh_expires_at
+        } else {
+            refresh_expires_at.min(provider_auth_expires_at)
+        },
     };
     let response = build_token_response(
         state,

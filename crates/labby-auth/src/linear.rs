@@ -141,6 +141,30 @@ mod client {
             Ok(url)
         }
 
+        /// Whether a sign-in left a grant that can answer about its user later.
+        /// A direct Linear app keeps none.
+        #[cfg(feature = "upstream-oauth-rmcp")]
+        pub(crate) fn can_recheck(&self, state: &crate::state::AuthState) -> bool {
+            self.mcp.is_some() && state.upstream_oauth_managers().is_some()
+        }
+
+        /// Ask Linear about `subject` again, through a grant their sign-ins left.
+        #[cfg(feature = "upstream-oauth-rmcp")]
+        pub(crate) async fn recheck_user(
+            &self,
+            state: &crate::state::AuthState,
+            subject: &str,
+            overdue: bool,
+        ) -> crate::linear_mcp::Recheck {
+            match (self.mcp.as_deref(), state.upstream_oauth_managers()) {
+                (Some(mcp), Some(managers)) => {
+                    mcp.recheck_user(managers, self.workspace_id, subject, overdue)
+                        .await
+                }
+                _ => crate::linear_mcp::Recheck::NoGrant,
+            }
+        }
+
         pub async fn exchange_code(
             &self,
             code: &str,

@@ -106,7 +106,7 @@ impl SharedCatalogBudget {
         }
     }
 
-    fn reserve(&self, bytes: usize) -> Result<(), CatalogPaginationError> {
+    pub(super) fn reserve(&self, bytes: usize) -> Result<(), CatalogPaginationError> {
         self.items
             .try_update(Ordering::AcqRel, Ordering::Acquire, |current| {
                 (current < self.item_limit).then_some(current + 1)
@@ -145,7 +145,7 @@ impl Write for ByteCounter {
     }
 }
 
-fn serialized_len<T: Serialize>(value: &T) -> usize {
+pub(super) fn serialized_len<T: Serialize>(value: &T) -> usize {
     let mut counter = ByteCounter(0);
     serde_json::to_writer(&mut counter, value).map_or(usize::MAX, |()| counter.0)
 }

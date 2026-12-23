@@ -93,10 +93,6 @@
         "reason": "Labby only delivers webhooks to https endpoints on public addresses, and the scenario's receiver is plain http on loopback, so no subscription can be created or verified here. The fixture's events_conformance_allow_callback_origin control widens only the fixture's own allowlist, not Labby's. Labby's signed delivery is covered by mcp_events_through_http_auth_and_signed_delivery."
       },
       {
-        "check": "sep-3415-mcp-name-missing-rejected",
-        "reason": "Labby only delivers webhooks to https endpoints on public addresses, and the scenario's receiver is plain http on loopback, so no subscription can be created or verified here. The fixture's events_conformance_allow_callback_origin control widens only the fixture's own allowlist, not Labby's. Labby's signed delivery is covered by mcp_events_through_http_auth_and_signed_delivery."
-      },
-      {
         "check": "sep-3415-mcp-param-mismatch-rejected",
         "reason": "Labby only delivers webhooks to https endpoints on public addresses, and the scenario's receiver is plain http on loopback, so no subscription can be created or verified here. The fixture's events_conformance_allow_callback_origin control widens only the fixture's own allowlist, not Labby's. Labby's signed delivery is covered by mcp_events_through_http_auth_and_signed_delivery."
       },

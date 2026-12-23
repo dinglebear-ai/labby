@@ -158,12 +158,24 @@ fn labby_owned_keys_are_never_taken_from_upstreams() {
             ("io.modelcontextprotocol/ui".to_owned(), JsonObject::new()),
             ("com.example/foo".to_owned(), JsonObject::new()),
         ]))
+        .enable_experimental_with(BTreeMap::from([
+            (
+                "io.modelcontextprotocol/events".to_owned(),
+                JsonObject::new(),
+            ),
+            ("com.example/bar".to_owned(), JsonObject::new()),
+        ]))
         .build();
     let declared = declaration_from_capabilities("alpha", &capabilities).unwrap();
     assert_eq!(
         declared.extensions.keys().collect::<Vec<_>>(),
         ["com.example/foo"]
     );
+    assert_eq!(
+        declared.experimental.keys().collect::<Vec<_>>(),
+        ["com.example/bar"]
+    );
+    assert!(!declared.owns_method("events/poll"));
     let mut own = Some(BTreeMap::from([(
         "com.example/foo".to_owned(),
         settings(json!({"labby": true})),

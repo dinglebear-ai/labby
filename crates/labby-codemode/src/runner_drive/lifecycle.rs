@@ -82,7 +82,7 @@ impl<H: CodeModeHost> CodeModeBroker<'_, H> {
         let deadline = tokio::time::Instant::now() + cfg.timeout;
         // Acquire a runner. With a host, use the shared warm pool (Perf H1): a
         // pooled runner amortizes the fork/startup cost across executions while
-        // still building a fresh `javy::Runtime` per `Start` (runner-side), so JS
+        // still building a fresh `js::Runtime` per `Start` (runner-side), so JS
         // state isolation holds. Without a host (some tests / standalone paths),
         // spawn a one-shot runner directly.
         match self.host {

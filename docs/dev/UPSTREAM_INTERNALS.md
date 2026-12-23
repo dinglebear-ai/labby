@@ -1,7 +1,7 @@
 ---
 title: "Upstream Runtime Maintenance Notes"
 created: "2026-09-28"
-updated: "2026-09-29"
+updated: "2026-12-20"
 ---
 
 # Upstream runtime maintenance notes
@@ -82,6 +82,14 @@ Dependency direction is `product adapters -> shared dispatch/gateway composition
 | `pool/prompts_list.rs` | Prompt listing + ownership lookup (`collect_upstream_prompts`, `find_prompt_owner`, …). |
 | `pool/prompts_get.rs` | `subject_scoped_prompts`, `get_prompt`, `subject_scoped_get_prompt`. |
 | `pool/prompts_exposure.rs` | `retain_exposed_prompts` — applies incarnation-checked compiled `expose_prompts` policies to an already-merged prompt list. |
+| `pool/rate_limit.rs` | Per-`(upstream, subject)` connect holds after an HTTP 429 (`RateLimitHolds`), the `retry after N s` message, and epoch fencing so a late 429 from a replaced definition holds nothing. See [Rate limits](../services/UPSTREAM.md#rate-limits-http-429). |
+| `pool/events.rs` | Proxied SEP-3415 Events. `events/list` reads only live connections that declared Events, never connects, and shares one deadline and byte budget across the fan-out; `events/poll`, `events/subscribe` and `events/unsubscribe` run through the capability-call skeleton; `events/stream` runs on the caller's relay connection behind a process-wide stream cap. |
+| `pool/extensions.rs` | Generic SEP-2133 extension and `experimental` passthrough: aggregation of declarations from shared connections, with Labby-owned keys filtered out of both maps. |
+| `pool/relay_custom_request.rs` | Extension requests Labby does not own: `custom_request_relayed` on the caller's relay connection, `custom_request_pooled` through the capability-call skeleton. |
+| `pool/relay_input.rs`, `pool/relay_input_park.rs`, `pool/relay_input_answer.rs` | Server-to-client requests a legacy upstream raises during a relayed call: forward to a legacy downstream session, or park the call behind a single-use `requestState` and return `input_required` to an MRTR client; driving, resuming, expiring and abandoning parked calls. `pool/relay_input_testkit.rs` holds their fixtures. |
+| `pool/legacy_client.rs` | Client-handler wrapper for legacy `initialize`; on a pooled connection, `PooledLegacyEvents` turns the connection's own notifications into bus events and drops request-scoped extension notifications. |
+| `pool/legacy_subscriptions.rs` | Legacy `resources/subscribe` over the pooled connection, counted per connection incarnation, under the call permit, stopping on a 429. |
+| `pool/task_route_error.rs` | Typed failure of a routed `tasks/get`/`tasks/update`/`tasks/cancel`; keeps an upstream JSON-RPC error verbatim. |
 | `pool/testsupport.rs` | Shared fixtures and mock servers, enabled by tests or the `testkit` feature (`pub(crate)`). |
 
 **The 500-LOC limit (tests included) remains the target and the rule for new
@@ -108,6 +116,15 @@ follow-up splits. All new files added to `pool/` must stay under 500 LOC.
 | `STDIO_DISCOVERY_TIMEOUT` | 60 seconds | `pool/helpers.rs` |
 | `DEFAULT_MAX_RESPONSE_BYTES` | 10 MiB ordinary response | `pool/helpers.rs` |
 | `DEFAULT_MAX_SKILL_RESPONSE_BYTES` | 24 MiB Skills wire response | `pool/helpers.rs` |
+| `FIRST_HOLD` / `LONGEST_HOLD` | 15 seconds, doubling to 5 minutes, after a 429 that names no wait | `pool/rate_limit.rs` |
+| `LONGEST_NAMED_HOLD` | 15 minutes, the longest `Retry-After` honoured | `pool/rate_limit.rs` |
+| `MOST_HOLDS` | 1024 `(upstream, subject)` holds | `pool/rate_limit.rs` |
+| `UPSTREAM_ERROR_PASSTHROUGH_CAP_BYTES` | 256 KiB retained upstream JSON-RPC error | `pool/capability_call.rs` |
+| `MAX_PROXIED_STREAMS` | 128 proxied `events/stream`s across all upstreams and callers | `pool/events.rs` |
+| `MAX_LIST_PAGES` / `MAX_LISTED_EVENTS` | 4 `events/list` pages and 256 events per upstream | `pool/events.rs` |
+| `DRAIN_WINDOW` | 50 ms wait for straggling stream notifications | `pool/events.rs` |
+| `LEGACY_SUBSCRIBE_CONCURRENCY` | 8 legacy `resources/subscribe` at once | `pool/legacy_subscriptions.rs` |
+| `MAX_PARKED_RELAY_INPUTS` | 256 parked relay calls | `pool/relay_input.rs` |
 
 ## Credential and lifecycle error boundaries
 

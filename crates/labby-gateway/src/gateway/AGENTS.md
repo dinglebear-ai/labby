@@ -29,7 +29,7 @@ Read `../upstream/AGENTS.md` before changing pool or transports. Preserve bounde
 
 ## Code Mode Rules
 
-Read `crates/labby-codemode/AGENTS.md` before changing the adapter. The live runtime is Javy/QuickJS via the runner protocol managed by `labby-codemode`; this directory only supplies discovery and tool-call capabilities through the gateway host implementation.
+Read `crates/labby-codemode/AGENTS.md` before changing the adapter. The live runtime is QuickJS via the runner protocol managed by `labby-codemode`; this directory only supplies discovery and tool-call capabilities through the gateway host implementation.
 
 ## Verification
 

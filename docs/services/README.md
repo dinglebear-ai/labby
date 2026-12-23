@@ -7,6 +7,7 @@ This directory documents Labby's current first-party product services. The gener
 | `access`, `projects`, owner bootstrap | [ACCESS.md](./ACCESS.md) |
 | `agents`, `tasks` | [AGENT_TASKS.md](./AGENT_TASKS.md) |
 | durable Task schedules and retries | [TASKS.md](./TASKS.md) |
+| agent host (`/v1/agent-host`, in development) | [AGENT_HOST.md](./AGENT_HOST.md) |
 | `artifacts`, `sources`, `jobs`, `uploads`, `bundles` | [SKILLS.md](./SKILLS.md) |
 | `browser` | [BROWSER.md](./BROWSER.md) |
 | `artifact_publish` | [ARTIFACT_PUBLISH.md](./ARTIFACT_PUBLISH.md) |

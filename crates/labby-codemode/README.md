@@ -1,7 +1,7 @@
 # labby-codemode
 
 Host-neutral Code Mode kernel for running JavaScript against a host-provided
-capability catalog. The crate owns the Javy/QuickJS runner, its broker protocol,
+capability catalog. The crate owns the QuickJS runner, its broker protocol,
 discovery helpers, snippets, artifacts, error contracts, and result shaping.
 The product gateway implements the host seam; this crate does not own upstream
 connections, OAuth lifecycle, MCP registration, or HTTP routing.
@@ -99,13 +99,13 @@ current user or root. A separate executable can instead be supplied through
 `RunnerSpawn { program, args }` and `RunnerPool::with_spawn`; that explicit seam
 uses the direct-process transport. The selected program must implement the same
 protocol. A new runner first receives `{"type":"protocol_version"}` and must reply
-with `{"type":"protocol_version","version":1}` before receiving user source,
+with `{"type":"protocol_version","version":2}` before receiving user source,
 including when an operator selects a separate executable. Missing, malformed or
 incompatible replies produce `runner_version_mismatch`. Shut down the host-owned pool with `RunnerPool::shutdown().await`.
 
 ## Runner lifecycle and broker protocol
 
-The pool reuses OS processes; every `Start` builds a fresh `javy::Runtime` and
+The pool reuses OS processes; every `Start` builds a fresh QuickJS runtime and
 resets sequence state. Never retain a JS runtime between callers. The runner
 also attempts to replace its working directory with a fresh jail subdirectory.
 That reset is best-effort: filesystem failures are non-fatal and can leave state
@@ -239,7 +239,7 @@ product enables this crate feature through `codemode-microsandbox` in its
 
 | Limit | Default or hard boundary |
 | --- | --- |
-| Source / JS heap / native stack | 1 MiB source ceiling; 64 MiB heap and 256 KiB stack per fresh runtime. |
+| Source / JS heap / native stack | 1 MiB source ceiling; 64 MiB heap and 256 KiB stack per fresh runtime. The heap limit covers all memory the engine requests ([`labby-js-heap`](../labby-js-heap)). |
 | Wall time | `CodeModeConfig.timeout_ms` defaults to 30 seconds; validated range is 1–300,000 ms. Response/settlement reserves share that deadline. |
 | Calls / one tool result | 512 ordinary calls, configurable up to 2,048; excess calls reject as `call_budget_exceeded`. A tool result over the default 8 MiB limit is rejected with `result_too_large` after the upstream call returns. |
 | `callTool` params | 8 MiB serialized per call (checked by the bridge and again by the host) and 64 MiB held by queued or in-flight calls per run; both reject as `budget_exceeded` without echoing the payload. |
@@ -257,7 +257,7 @@ resolved values. See [configuration](../../docs/runtime/CONFIG.md) for settings.
 
 Use the repository [Rust toolchain](../../rust-toolchain.toml) and workspace
 build prerequisites. The default backend is a self-reexecuted process with
-Javy/QuickJS linked into the binary, cleared environment, an isolated cwd,
+QuickJS linked into the binary, cleared environment, an isolated cwd,
 kill-on-drop, Unix process groups, and Windows Job Object containment. QuickJS
 has no ambient fetch, Node modules, or direct host filesystem API. Linux also attempts
 to disable process dumps. Tool authority and credentials stay in the parent.
@@ -304,7 +304,7 @@ have serialized repeated calls behind the global local-provider lock, and reusin
 `local_providers_allowed()` verbatim would have wrongly restricted them to
 admin-only. `describe()` alone was later revisited once catalog sizes grew large
 enough for the injection cost to matter (informally benchmarked with an ad-hoc
-`#[ignore]`d probe against a real `javy::Runtime`, not a checked-in regression
+`#[ignore]`d probe against a real QuickJS runtime, not a checked-in regression
 test: roughly 3x smaller injected payload, roughly 1.8x faster parse at 4,000
 tools — re-measure before treating these numbers as current) — solving the
 concerns the bead flagged as prerequisites: the

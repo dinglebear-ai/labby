@@ -45,7 +45,7 @@ fn verify_resource_pages(length: usize) {
         }})().catch(error => {{globalThis.result = JSON.stringify({{error: String(error)}});}});
         "#
     );
-    let runtime = javy::Runtime::new(javy::Config::default()).unwrap();
+    let runtime = crate::js::Runtime::new(crate::js::Config::default()).unwrap();
     runtime
         .context()
         .with(|cx| cx.eval::<(), _>(script))

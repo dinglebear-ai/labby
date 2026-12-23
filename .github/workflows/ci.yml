@@ -328,7 +328,6 @@ jobs:
           python3 -m pip install --disable-pip-version-check PyYAML==6.0.2
           python3 -m unittest scripts/ci/test_check_rust_coverage.py scripts/ci/test_ci_platform_policy.py scripts/ci/test_protected_doc_guard.py scripts/ci/test_release_hardening.py scripts/ci/test_release_observer.py scripts/ci/test_multi_user_migration_rehearsal.py
           python3 -m unittest scripts/ci/test_default_web_build.py
-          python3 -m unittest scripts/ci/test_acp_client_conformance.py
 
   lifecycle-static-analysis:
     name: Lifecycle script static analysis
@@ -974,7 +973,7 @@ jobs:
       }}
     env:
       RUSTFLAGS: ""
-    # Check the nine independent slices sequentially to keep this job within
+    # Check the ten independent slices sequentially to keep this job within
     # the hosted runner resource budget.
     steps:
       - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
@@ -1000,6 +999,8 @@ jobs:
         run: cargo check -p labby-web --all-targets --locked
       - name: labby-winjob
         run: cargo check -p labby-winjob --all-targets --locked
+      - name: labby-js-heap
+        run: cargo check -p labby-js-heap --all-targets --locked
 
   docs-check:
     name: Generated docs
@@ -1013,6 +1014,8 @@ jobs:
           persist-credentials: false
       - name: Test the exact worktree identity reader
         run: python3 crates/labby/tests/fixtures/snippets/worktree-identity.test.py
+      - name: Keep ACP client dispositions in step with the host tests
+        run: python3 -m unittest scripts/ci/test_acp_client_conformance.py
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
           name: gateway-admin-out

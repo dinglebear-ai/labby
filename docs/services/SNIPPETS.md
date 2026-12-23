@@ -1,7 +1,7 @@
 ---
 title: "Snippets Service"
 created: "2026-08-18"
-updated: "2026-12-19"
+updated: "2026-12-20"
 ---
 
 # Snippets Service
@@ -40,9 +40,17 @@ still cannot use nested snippet resolution to widen their authority.
 
 Any caller that may run Code Mode (the `lab` scope, or the local CLI/stdio
 owner) may run, create, and test snippets. Any caller may validate snippet
-source, because validation has no side effects. These actions
-(`snippets.exec`, `snippets.create`, `snippets.validate`, and `snippets.test`)
-do not need `lab:admin`. A read-only caller cannot create a snippet.
+source, because validation has no side effects. The JavaScript is parsed in a
+separate runner process, so a snippet that crashes the engine fails its own check
+and nothing else. Four checks run at once. One that cannot start within 10
+seconds fails, with `rate_limited` when others are in its way. A snippet that
+then takes longer than 10 seconds to check is invalid, and listings may leave it
+out until it changes or the gateway restarts. A listing waits once for all its
+snippets and leaves out any it could not read or check; the next listing or
+search tries those again. While one of them cannot be read, `codemode.search`
+rebuilds its catalog each time, which is slower: fix or remove the file.
+These actions (`snippets.exec`, `snippets.create`, `snippets.validate`, and
+`snippets.test`) do not need `lab:admin`. A read-only caller cannot create a snippet.
 
 A snippet grants nothing the caller does not already have. Every `callTool()`
 call in a snippet runs with the caller's own identity, capabilities, and route
@@ -69,9 +77,10 @@ destructive actions: a create installs code that later runs by name, and with
 `force` it overwrites a user snippet. The generated catalog lists the scope
 each action requires.
 
-When Code Mode is enabled, the native `snippets` router is the Code Mode
-`labby::snippets` tool (it stays on `tools/list` for callers that cannot run
-`codemode`, and direct calls keep working). Use its `help` and `schema` actions
+Where Code Mode serves the `labby` namespace (see
+[Code Mode](../dev/CODE_MODE.md)), the native `snippets` router is the Code Mode
+`labby::snippets` tool; elsewhere the router stays on `tools/list`, and direct
+calls keep working everywhere. Use its `help` and `schema` actions
 to discover the shared operation catalog, then call the selected action with
 `action` and `params`. This exposes the CLI's snippet operations without a
 local shell or SSH connection. Calls preserve the original caller and route
@@ -237,7 +246,7 @@ input; it never runs automatically to recover an incomplete receipt.
 
 ## Execution
 
-Snippet code must evaluate to an async arrow function and executes inside the same bounded Javy/QuickJS Code Mode runtime used by gateway Code Mode. Live execution resolves tool calls through the gateway catalog. Offline testing uses exact fixture rules without gateway discovery.
+Snippet code must evaluate to an async arrow function and executes inside the same bounded QuickJS Code Mode runtime used by gateway Code Mode. Live execution resolves tool calls through the gateway catalog. Offline testing uses exact fixture rules without gateway discovery.
 
 ## Fixture-First Testing
 
@@ -258,8 +267,9 @@ labby snippet test homelab-readonly-pulse --live
 The CLI reports a failing test with a nonzero exit status. With `--json`, its
 stdout remains the structured test report. Bulk tests retain diagnostics and
 metrics without multiplying full result payloads. A bulk run containing a snippet
-without a fixture fails rather than silently skipping it. Bulk tests run
-sequentially and are capped at 100 unique snippet names; an empty run fails.
+that has no fixture or does not load fails rather than silently skipping it. Bulk
+tests run sequentially and are capped at 100 unique snippet names; an empty run
+fails.
 
 The equivalent shared `snippets.test` parameters are a `name` (or `all: true`),
 an optional input object in `params`, and optionally a `fixture` object or

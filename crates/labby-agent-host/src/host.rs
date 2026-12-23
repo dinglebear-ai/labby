@@ -4,7 +4,7 @@
 //! The host serves AHP 1.1's root, session and chat channels to any number
 //! of connections and keeps their state with the `ahp` crate's reducers. It
 //! is generic over the crate's seams: it starts, resumes and stops adapters
-//! through a [`ProviderRuntime`], picks their account
+//! through a [`ProviderRuntime`](crate::ProviderRuntime), picks their account
 //! through an [`AccountResolver`](crate::AccountResolver), keeps the session
 //! index in a [`SessionStore`](crate::SessionStore), and leaves translating
 //! between AHP actions and ACP messages to a [`Mapper`].
@@ -27,14 +27,13 @@ mod state;
 use std::future::Future;
 
 use ahp_types::actions::StateAction;
-use serde_json::json;
 
 pub use owners::Limits;
 pub use server::{Connection, Connector, Dispatcher, Host, default_agents};
 
 pub(crate) use dispatchable::file_uri;
 
-use crate::{AccountId, ProviderEvent, ProviderRuntime, SessionId};
+use crate::{AccountId, ProviderEvent, SessionId};
 
 /// Work for one session, run in order on that session's queue.
 #[derive(Debug)]
@@ -96,39 +95,6 @@ pub trait Mapper<P>: Send + Sync + 'static {
     /// The session's idle adapter was closed; anything kept for the agent's
     /// requests in flight is gone with it.
     fn session_detached(&self, _session: &SessionId) {}
-}
-
-/// A mapper that sends client actions nowhere and every adapter message to
-/// clients verbatim under the session's `_meta.acp`, so nothing is dropped.
-/// Useful where no agent should be driven; [`crate::map::AcpMapper`] is the
-/// typed one.
-#[derive(Debug, Clone, Copy, Default)]
-pub struct Passthrough;
-
-impl<P: ProviderRuntime> Mapper<P> for Passthrough {
-    async fn client_action(
-        &self,
-        _context: MapContext<'_, P>,
-        _channel: &str,
-        _action: &StateAction,
-    ) {
-    }
-
-    async fn provider_event(&self, context: MapContext<'_, P>, event: ProviderEvent) {
-        let acp = match event {
-            ProviderEvent::Notification { method, params, .. } => {
-                json!({"method": method, "params": params})
-            }
-            ProviderEvent::Request {
-                request_id,
-                method,
-                params,
-                ..
-            } => json!({"method": method, "params": params, "requestId": request_id}),
-            ProviderEvent::Exited { reason, .. } => json!({"exited": reason}),
-        };
-        crate::map::pass_through(context.dispatcher, context.session, acp);
-    }
 }
 
 #[cfg(test)]
