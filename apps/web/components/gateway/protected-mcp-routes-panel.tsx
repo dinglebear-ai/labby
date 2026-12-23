@@ -131,7 +131,7 @@ function normalizedHost(value: string) {
 
 export function isHostWithOptionalPort(host: string) {
   if (/[/\\@?#\s]/.test(host)) return false
-  const match = /^(\[[0-9a-f:.]+\]|[^:\[\]]+)(?::(\d{1,5}))?$/i.exec(host)
+  const match = /^(\[[0-9a-f:.]+\]|[^:[\]]+)(?::(\d{1,5}))?$/i.exec(host)
   if (!match) return false
   const port = match[2]
   return port === undefined || (Number(port) >= 1 && Number(port) <= 65535)
