@@ -150,7 +150,7 @@ export function PhoenixAvailability() {
           showSession(thread)
           if (thread.running) setSending(true)
         }, (reason: unknown) => {
-          if (!controller.signal.aborted) setError(reason instanceof Error ? reason.message : 'Phoenix could not read this chat again')
+          if (!controller.signal.aborted && resumed === sessionIdRef.current) setError(reason instanceof Error ? reason.message : 'Phoenix could not read this chat again')
         })
       }
       const catalog = await chosen.api.models(controller.signal)
@@ -277,7 +277,8 @@ export function PhoenixAvailability() {
 
   const submit = (event: FormEvent) => {
     event.preventDefault()
-    if (sending && phoenixSupports(status, 'steer')) void steerTurn()
+    // Guidance goes to the turn that runs; a message for a new chat waits for its end.
+    if (sending && phoenixSupports(status, 'steer') && !newThreadOnSend) void steerTurn()
     else void sendTurn(input)
   }
 
@@ -472,6 +473,7 @@ export function PhoenixAvailability() {
     setSteering(false)
     setWorkflowNotice(undefined)
     setSessionId(undefined)
+    sessionIdRef.current = undefined
     setNewThreadOnSend(false)
     setMessages([])
     setEvents([])
@@ -579,7 +581,7 @@ export function PhoenixAvailability() {
           {!agentHost && models.length > 0 && <><button type="button" aria-label="Choose Phoenix model" title={selectedModel?.displayName ?? 'Choose model'} aria-expanded={modelMenuOpen} onClick={() => { setModelMenuOpen(!modelMenuOpen); setReasoningMenuOpen(false) }} className="orbit-icon-btn text-[11px] font-extrabold">AI</button><button type="button" aria-label="Choose Phoenix reasoning" title={effort || 'Choose reasoning'} aria-expanded={reasoningMenuOpen} onClick={() => { setReasoningMenuOpen(!reasoningMenuOpen); setModelMenuOpen(false) }} className="orbit-icon-btn"><Brain size={14}/></button></>}
           {!agentHost && modelMenuOpen && <div role="menu" aria-label="Phoenix models" className="absolute bottom-9 right-10 z-40 w-64 rounded-xl border border-aurora-border-strong bg-aurora-panel-strong p-1.5 shadow-2xl">{models.map((entry) => <button type="button" role="menuitemradio" aria-checked={entry.model === model} key={entry.id} onClick={() => { setModel(entry.model); setEffort(entry.defaultReasoningEffort); setNewThreadOnSend(Boolean(sessionId)); setModelMenuOpen(false) }} className="flex w-full gap-3 rounded-lg px-3 py-2 text-left hover:bg-aurora-hover-bg aria-[checked=true]:bg-aurora-accent-pink/10"><span className="pt-0.5 text-sm font-extrabold">AI</span><span><strong className={entry.model === model ? 'text-aurora-accent-pink' : 'text-aurora-text-primary'}>{entry.displayName}</strong><small className="block text-[11px] text-aurora-text-muted">{entry.description}</small></span></button>)}</div>}
           {reasoningMenuOpen && <div role="menu" aria-label="Phoenix reasoning efforts" className="absolute bottom-9 right-0 z-40 w-56 rounded-xl border border-aurora-border-strong bg-aurora-panel-strong p-1.5 shadow-2xl">{selectedModel?.supportedReasoningEfforts.map((option) => <button type="button" role="menuitemradio" aria-checked={option.reasoningEffort === effort} key={option.reasoningEffort} onClick={() => { setEffort(option.reasoningEffort); setNewThreadOnSend(Boolean(sessionId)); setReasoningMenuOpen(false) }} className="block w-full rounded-lg px-3 py-2 text-left hover:bg-aurora-hover-bg aria-[checked=true]:bg-aurora-accent-pink/10"><strong className={option.reasoningEffort === effort ? 'text-aurora-accent-pink' : 'text-aurora-text-primary'}>{option.reasoningEffort}</strong><small className="block text-[11px] text-aurora-text-muted">{option.description}</small></button>)}</div>}
-          {sending && canSteer && <button type="submit" data-variant="steer" aria-label="Steer Phoenix" disabled={(!input.trim() && attachments.length === 0) || steering} className="phoenix-send"><Send size={14}/></button>}
+          {sending && canSteer && !newThreadOnSend && <button type="submit" data-variant="steer" aria-label="Steer Phoenix" disabled={(!input.trim() && attachments.length === 0) || steering} className="phoenix-send"><Send size={14}/></button>}
           {sending && canInterrupt ? <button type="button" className="phoenix-send" disabled={!sessionId || interrupting} aria-label={interrupting ? 'Stopping Phoenix' : 'Stop Phoenix'} onClick={() => void interruptTurn()}><Square size={12} fill="currentColor"/></button> : <button type="submit" className="phoenix-send" disabled={sending || (!input.trim() && attachments.length === 0)} aria-label="Send message"><ArrowUp size={16}/></button>}
         </div>
       </form>

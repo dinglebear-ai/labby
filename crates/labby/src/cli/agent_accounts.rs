@@ -198,8 +198,9 @@ async fn sign_in(
         eprintln!("{}", sign_in_steps(&started));
         let result = tokio::select! {
             result = finish_sign_in(&live, &started, needs_code.then_some(ask_code)) => result?,
-            // Left alone, approving the page later would still add the account.
-            _ = tokio::signal::ctrl_c() => {
+            // Left alone, approving Codex's page later would still add the account.
+            // Claude's needs a code, and at its prompt Ctrl-C ends the command.
+            _ = tokio::signal::ctrl_c(), if !needs_code => {
                 cancel_sign_in(&live, &started).await;
                 return Err(ToolError::Sdk {
                     sdk_kind: "cancelled".into(),

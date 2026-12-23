@@ -116,10 +116,10 @@ export function AgentAccountsSettingsPage(): React.ReactElement {
     setAdding(true)
     setAddError(undefined)
     setLoginCommand(undefined)
-    // The form goes away for the steps, and the token field with it.
-    setHasToken(false)
     try {
       setSignIn({ start: await startAgentSignIn(wanted), name })
+      // The form makes way for the steps, and its token goes with it.
+      setHasToken(false)
     } catch (reason) {
       setAddError(getErrorMessage(reason, 'Could not start the sign-in.'))
     } finally {

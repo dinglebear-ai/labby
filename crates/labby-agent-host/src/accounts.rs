@@ -234,8 +234,15 @@ impl Accounts {
             }
         }
         let (owner, id) = (owner.clone(), account.clone());
-        self.blocking(move |connection| store::remove(connection, &owner, &id))
-            .await
+        let removed = self
+            .blocking(move |connection| store::remove(connection, &owner, &id))
+            .await?;
+        if removed.provider == ProviderKind::Codex {
+            // A sign-in that was just being stored can have made it again.
+            let home = codex::home(&self.codex_root, account)?;
+            tokio::fs::remove_dir_all(&home).await.ok();
+        }
+        Ok(removed)
     }
 
     /// How to sign a Codex account in again, for example after a revoked login.

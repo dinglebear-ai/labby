@@ -547,7 +547,7 @@ async fn keep(flow: Flow, token: Option<SecretValue>) -> Result<Account> {
             .map_err(super::join_error)??;
     }
     let Some(label) = label else {
-        return accounts
+        let kept = accounts
             .blocking(move |connection| match sealed {
                 Some(sealed) => store::reseal(connection, &owner, &id, &sealed),
                 None => store::get(connection, &id)?
@@ -555,6 +555,11 @@ async fn keep(flow: Flow, token: Option<SecretValue>) -> Result<Account> {
                     .ok_or_else(|| AgentHostError::NotFound(format!("account {id}"))),
             })
             .await;
+        if matches!(kept, Err(AgentHostError::NotFound(_))) {
+            // Removed just now, so the login must not stay either.
+            tokio::fs::remove_dir_all(&home).await.ok();
+        }
+        return kept;
     };
     let row = store::NewAccount {
         id,

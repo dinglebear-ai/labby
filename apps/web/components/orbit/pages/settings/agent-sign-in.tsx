@@ -69,7 +69,7 @@ export function AgentSignInSteps({ signIn, agentName, onDone, onFailed, onCancel
     } catch (reason) {
       if (signal.aborted || isAbortError(reason)) return
       const message = getErrorMessage(reason, 'The sign-in did not work. Start it again.')
-      if (typed !== undefined && reason instanceof AgentAccountsApiError && ['invalid_param', 'conflict'].includes(reason.code ?? '')) {
+      if (signIn.needs_code && reason instanceof AgentAccountsApiError && ['invalid_param', 'conflict'].includes(reason.code ?? '')) {
         setError(message)
         setWaiting(false)
       } else answers.current.onFailed(message)

@@ -20,10 +20,11 @@ async function openPanel() {
   const view = (id: string, running: boolean): PhoenixSession => ({ session_id: id, status: 'ready', provider: agents.get(id), messages: [{ role: 'user', text: `asked ${id}` }], running }) as PhoenixSession
   const running = new Set<string>()
   Object.assign(phoenixAgentHost(String(getBrowserSessionContextIdentity() ?? '')), {
-    status: async () => ({ enabled: true, available: true, service: 'agent-host', capabilities: { turn_lifecycle: ['interrupt'], unsupported: [] } }),
+    status: async () => ({ enabled: true, available: true, service: 'agent-host', capabilities: { turn_lifecycle: ['interrupt', 'steer'], unsupported: [] } }),
     hasAccountAgent: async () => true,
     models: async () => ({ models: ['claude', 'codex'].map((id) => ({ id, model: id, displayName: id === 'claude' ? 'Claude' : 'Codex', description: '', isDefault: id === 'claude', defaultReasoningEffort: '', supportedReasoningEfforts: [] })) }),
     list: async () => ({ sessions: [] }),
+    steer: async (id: string, text: string) => { calls.push(`steer ${id} ${text}`); return { session_id: id, status: 'steered' } },
     offered: async () => [mode],
     onChange: () => () => undefined,
     agentOf: (id: string) => agents.get(id),
@@ -63,6 +64,7 @@ async function openPanel() {
       await act(async () => choice.click())
       await settle()
     },
+    draft: () => document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Message Phoenix"]')!.value,
     menu: () => document.querySelector('.phoenix-agent-menu')?.textContent ?? '',
     send: async (text: string) => {
       const input = document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Message Phoenix"]')!
@@ -83,7 +85,11 @@ test('an agent picked while a turn runs gets the next message', async () => {
   try {
     await panel.pick('Plan')
     await panel.send('one')
+    await panel.send('hurry')
     await panel.pick('Codex')
+    await panel.send('two')
+    assert.equal(panel.draft(), 'two', 'a message for Codex waits until Claude is done')
+    assert.deepEqual(panel.calls.filter((call) => call.startsWith('steer')), ['steer ahp-session:/1 hurry'])
     await panel.endTurn()
     assert.equal(panel.shown(), 'Agent settings, Codex')
     await panel.send('two')
