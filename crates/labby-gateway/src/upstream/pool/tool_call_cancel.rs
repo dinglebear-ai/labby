@@ -89,7 +89,7 @@ impl Drop for CancelUpstreamOnDrop {
                     request_id = ?id,
                     action = "tool.cancel.notify",
                     outcome = "sent",
-                    "told upstream to cancel the abandoned tool call"
+                    "told upstream to cancel the abandoned request"
                 ),
                 Ok(Err(error)) => tracing::warn!(
                     upstream = %upstream,
@@ -97,14 +97,14 @@ impl Drop for CancelUpstreamOnDrop {
                     action = "tool.cancel.notify",
                     outcome = "failed",
                     error = %error,
-                    "could not tell upstream to cancel the abandoned tool call"
+                    "could not tell upstream to cancel the abandoned request"
                 ),
                 Err(_) => tracing::warn!(
                     upstream = %upstream,
                     request_id = ?id,
                     action = "tool.cancel.notify",
                     outcome = "timeout",
-                    "timed out telling upstream to cancel the abandoned tool call"
+                    "timed out telling upstream to cancel the abandoned request"
                 ),
             }
         });

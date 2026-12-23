@@ -356,14 +356,14 @@ mod tests {
     /// Real time: the capability-call budget is measured on `std` time.
     #[tokio::test]
     async fn a_queued_pooled_extension_request_has_one_deadline() {
-        let timeout = Duration::from_millis(400);
+        let timeout = Duration::from_secs(4);
         let pool = catalog_pool_with_server_and_timeout("ext", SlowExtension, Some(timeout)).await;
         let mut held = Vec::new();
         for _ in 0..pool.call_concurrency {
             held.push(pool.acquire_upstream_call_permit("ext").await.unwrap());
         }
         let release = tokio::spawn(async move {
-            tokio::time::sleep(Duration::from_millis(300)).await;
+            tokio::time::sleep(Duration::from_secs(2)).await;
             drop(held);
         });
         let started = std::time::Instant::now();
@@ -380,9 +380,9 @@ mod tests {
             matches!(outcome, Err(CapabilityCallError::Timeout { .. })),
             "{outcome:?}"
         );
-        // Two budgets would end at about 700 ms.
+        // Two budgets would end at about 6 s.
         assert!(
-            started.elapsed() < timeout + Duration::from_millis(200),
+            started.elapsed() < timeout + Duration::from_millis(1500),
             "{:?}",
             started.elapsed()
         );
