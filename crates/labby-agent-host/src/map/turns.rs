@@ -298,6 +298,18 @@ impl ChatMapper {
         self.turn.as_ref().map(|turn| turn.id.as_str())
     }
 
+    /// The open turn `id` could not show, because a client started `to` just
+    /// before: go on in that one, whose prompt has yet to go out. Returns
+    /// whether `id` was open.
+    pub(super) fn move_open(&mut self, id: &str, to: &str) -> bool {
+        let Some(turn) = self.turn.as_mut().filter(|turn| turn.id == id) else {
+            return false;
+        };
+        turn.id = to.to_owned();
+        turn.ahead = true;
+        true
+    }
+
     /// The turn the agent knows the active one as, which a steer split
     /// leaves behind.
     pub(super) fn active_origin_id(&self) -> Option<&str> {

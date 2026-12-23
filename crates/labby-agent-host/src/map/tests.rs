@@ -3526,19 +3526,8 @@ async fn a_replay_shows_above_a_message_that_was_never_sent() {
     f.send_turn("t1").await;
     f.eventually(|f| f.chat_state().turns.len() == 1).await;
     f.adapter.answer("start", Value::Null);
-    f.notify(HISTORY_STARTED_METHOD, json!({})).await;
-    f.update(text_chunk("user_message_chunk", "an old question"))
-        .await;
-    f.update(text_chunk("agent_message_chunk", "an old answer"))
-        .await;
-    f.notify(HISTORY_LOADED_METHOD, json!({})).await;
-    let texts: Vec<String> = f
-        .chat_state()
-        .turns
-        .iter()
-        .map(|turn| turn.message.text.clone())
-        .collect();
-    assert_eq!(texts, ["an old question", "hi"]);
+    replay_old(&f).await;
+    assert_eq!(turn_texts(&f), ["an old question", "hi"]);
 }
 
 /// A steer to a session with no agent starts one. When that fails, the message
@@ -3595,4 +3584,79 @@ async fn a_subagents_chat_can_be_marked_read() {
     f.dispatch_on(&chat, json!({"type": "chat/isReadChanged", "isRead": true}))
         .await;
     f.eventually(read).await;
+}
+
+/// Stop pressed while the agent still loads its session keeps the history.
+#[tokio::test]
+async fn a_replay_shows_above_a_message_cancelled_before_it_ended() {
+    let mut f = Fixture::restored().await;
+    f.adapter.hold_prompts();
+    f.start_turn("t1").await;
+    f.dispatch(json!({"type": "chat/turnCancelled", "turnId": "t1", "duration": 1}))
+        .await;
+    f.eventually(|f| f.chat_state().turns.len() == 1).await;
+    replay_old(&f).await;
+    assert_eq!(turn_texts(&f), ["an old question", "hi"]);
+}
+
+/// A resumed message whose turn shows only its first error did reach the agent.
+#[tokio::test]
+async fn a_message_sent_after_an_error_is_not_replayed_above_itself() {
+    let mut f = Fixture::restored().await;
+    f.adapter.answer("start", json!({"refuse": "no login"}));
+    f.send_turn("t1").await;
+    f.eventually(|f| f.chat_state().turns.len() == 1).await;
+    f.adapter.answer("start", Value::Null);
+    f.adapter.hold_prompts();
+    f.dispatch(json!({"type": "chat/turnResume", "turnId": "t1"}))
+        .await;
+    f.eventually(|f| f.adapter.calls("session/prompt").len() == 1)
+        .await;
+    f.dispatch(json!({"type": "chat/turnCancelled", "turnId": "t1", "duration": 1}))
+        .await;
+    f.eventually(|f| f.chat_state().turns.len() == 1).await;
+    f.feed(exited(&f)).await;
+    replay_old(&f).await;
+    assert_eq!(turn_texts(&f), ["hi"]);
+}
+
+/// A client's message can come between the agent's first words and the turn
+/// they open. Both show, in the client's turn.
+#[tokio::test]
+async fn a_turn_the_agent_opens_too_late_goes_on_in_the_clients() {
+    let f = Fixture::new().await;
+    let opened = f
+        .mapper
+        .with(&f.session, |live| {
+            live.mapper()
+                .map(&text_chunk("agent_message_chunk", "By the way"), 0)
+        })
+        .unwrap();
+    assert_eq!(opened[0]["type"], "chat/turnStarted");
+    let dispatcher = f.host.dispatcher();
+    let started = serde_json::from_value(json!({
+        "type": "chat/turnStarted", "turnId": "t1", "startedAt": "2026-12-19T00:00:00Z",
+        "message": {"text": "hi", "origin": {"kind": "user"}},
+    }))
+    .unwrap();
+    dispatcher.dispatch(&f.chat, started).unwrap();
+    f.mapper.publish(&dispatcher, &f.session, opened);
+    f.update(text_chunk("agent_message_chunk", ", hello")).await;
+    let active = f.chat_state().active_turn.unwrap();
+    assert_eq!(active.id, "t1");
+    assert_eq!(markdown(&active.response_parts), "By the way, hello");
+}
+
+async fn replay_old(f: &Fixture) {
+    f.notify(HISTORY_STARTED_METHOD, json!({})).await;
+    f.update(text_chunk("user_message_chunk", "an old question"))
+        .await;
+    f.update(text_chunk("agent_message_chunk", "an old answer"))
+        .await;
+    f.notify(HISTORY_LOADED_METHOD, json!({})).await;
+}
+
+fn turn_texts(f: &Fixture) -> Vec<String> {
+    let turns = f.chat_state().turns;
+    turns.iter().map(|turn| turn.message.text.clone()).collect()
 }

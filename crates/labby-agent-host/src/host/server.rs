@@ -314,8 +314,10 @@ where
                 };
                 let uri = dispatchable::session_uri(session.as_str());
                 if let ProviderEvent::Exited { reason, .. } = &event {
-                    inner.dispatcher.lock().exited(&uri, reason);
+                    // First: ending the turn can start the next message, and
+                    // with it an agent that has a token of its own.
                     inner.revoke_mcp(&session);
+                    inner.dispatcher.lock().exited(&uri, reason);
                 }
                 if matches!(&event, ProviderEvent::Notification { method, .. }
                     if method == crate::provider::INSTRUCTIONS_IN_PROMPT_METHOD)
@@ -1420,17 +1422,6 @@ where
 const SETTINGS_LOST: &str = "settingsLost";
 /// No agent could be started.
 const PROVIDER_UNAVAILABLE: &str = "providerUnavailable";
-
-/// Whether a turn holds nothing but [`fail_turn`]'s errors, so the agent never
-/// had its message and does not replay it.
-pub(crate) fn never_sent(turn: &ahp_types::state::Turn) -> bool {
-    use ahp_types::state::ResponsePart;
-    !turn.response_parts.is_empty()
-        && turn.response_parts.iter().all(|part| {
-            matches!(part, ResponsePart::Error(part)
-                if [SETTINGS_LOST, PROVIDER_UNAVAILABLE].contains(&part.error.error_type.as_str()))
-        })
-}
 
 /// Say why a steering message did not go out. It stays pending, so a client can
 /// send it again.

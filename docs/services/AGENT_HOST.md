@@ -105,11 +105,12 @@ Labbys link to each other as ordinary MCP upstreams. `GET /v1/agent-host/peers/{
 opens that Labby's `/v1/agent-host` with the link's own bearer token and copies text
 frames both ways, unchanged. A link URL ending in `/mcp` keeps what
 comes before it, so `https://proxy/labby-a/mcp` relays to
-`wss://proxy/labby-a/v1/agent-host`. A path under `/mcp/`, or of one segment, is taken as
-a protected route, so `https://labby/mcp/team-skills` relays to
-`wss://labby/v1/agent-host`. Any other path, such as a protected route behind a proxy
-prefix (`https://proxy/labby-b/mcp/team-skills`), doesn't say where the prefix ends, and
-Labby refuses to relay the link until you set the address on that upstream:
+`wss://proxy/labby-a/v1/agent-host`. A path under `/mcp/` is taken as a protected route,
+so `https://labby/mcp/team-skills` relays to `wss://labby/v1/agent-host`; if your proxy
+puts another Labby there, set the address below. Any other path, such as `/svc` or a
+protected route behind a proxy prefix (`https://proxy/labby-b/mcp/team-skills`), doesn't
+say where the prefix ends, and Labby refuses to relay the link until you set the address
+on that upstream:
 
 ```toml
 agent_host_url = "wss://proxy/labby-b/v1/agent-host"
@@ -225,7 +226,7 @@ above, so both versions share one mapper. What differs:
 | `state_update` | ends a turn: a prompt's on the `idle` that follows its work, with that update's stop reason, usage and error, and one the agent started by itself without the 15-second wait. `running` also opens a turn for such work. A repeated state changes nothing. After `unknown` the 15-second wait applies |
 | `session/resume` with `replayFrom` `start` | opens an existing session, always with its history, which ends at `replay_complete` |
 | messages by id | text goes on in the part that shows the message. AHP can only add to a part, so a message that is rewritten shows again below |
-| `tool_call_content_chunk`, `terminal_update`, `terminal_output_chunk` | the call's content as it grows, text and terminal output up to 19,900 characters each |
+| `tool_call_content_chunk`, `terminal_update`, `terminal_output_chunk` | the call's content as it grows, text and terminal output up to 19,900 characters each. A call keeps 256 blocks, and 4 MiB beyond its first; a session's open calls keep 64 MiB together. A note takes the place of what is left out |
 | a `diff` | a new file as an edit, any other patch as its text. Without a patch, the old and new text Happier puts in `_meta.happier`, else the paths it changed |
 | `session/request_permission` | its title and description go on the confirmation. One about a command or about no tool call shows as a call of its own, which its answer ends |
 | `$/cancel_request` for an open question | the host answers it as cancelled and closes the question; the turn goes on |
@@ -315,7 +316,8 @@ drops the session list but not the agents' own history.
 
 ## Contract
 
-- **Nothing is dropped from what the agent sends.** Any ACP notification,
+- **Nothing is dropped from what the agent sends**, except tool output past the
+  [ACP v2](#acp-v2) limits. Any ACP notification,
   `_meta` field or extension method without a typed AHP mapping goes to clients verbatim as
   `session/metaChanged` under `_meta.acp`. Provider events travel on a bounded
   channel that applies backpressure rather than discarding. Adapter stderr and

@@ -238,6 +238,11 @@ struct Live {
     refused: BTreeMap<String, String>,
     /// The slash commands the agent last listed.
     commands: Vec<Value>,
+    /// The chat has turns of this run of the agent.
+    shown: bool,
+    /// It has turns of an earlier run or its replayed history, so a replay
+    /// holds nothing new.
+    shown_before: bool,
     /// The host has the agent's session result. An option list or a mode the
     /// agent sends before that is newer than the result.
     attached: bool,
@@ -314,6 +319,7 @@ impl Live {
             chat: self.chat.take(),
             config: std::mem::take(&mut self.config),
             commands: std::mem::take(&mut self.commands),
+            shown_before: self.shown_before || self.shown,
             children: self.children.stopped(),
             cursors: std::mem::take(&mut self.cursors),
             ..Self::default()
@@ -400,10 +406,17 @@ impl AcpMapper {
             }),
         };
         let session_uri = dispatcher.session_uri(session);
+        // The agent's turn and the client's that its output goes on in.
+        let mut moved: Option<(Value, String)> = None;
         for mut raw in actions {
             let kind = text(&raw, "type").unwrap_or_default().to_owned();
             if kind == "chat/turnStarted" {
                 keep_newer_steer(dispatcher, chat.as_deref(), &mut raw);
+            }
+            if let Some((from, to)) = &moved
+                && raw.get("turnId") == Some(from)
+            {
+                raw["turnId"] = json!(to);
             }
             let channel = if kind.starts_with("session/") {
                 Some(session_uri.as_str())
@@ -413,15 +426,21 @@ impl AcpMapper {
             let parsed = serde_json::from_value::<StateAction>(raw.clone());
             match (channel, parsed) {
                 (Some(channel), Ok(action)) => {
-                    if let Err(error) = dispatcher.dispatch(channel, action) {
-                        applied = false;
-                        tracing::debug!(
-                            surface = "agent_host",
-                            kind,
-                            error,
-                            "mapped action skipped"
-                        );
+                    let Err(error) = dispatcher.dispatch(channel, action) else {
+                        if child.is_none() && kind == "chat/turnStarted" {
+                            self.with(session, |live| live.shown = true);
+                        }
+                        continue;
+                    };
+                    if child.is_none()
+                        && kind == "chat/turnStarted"
+                        && let Some(to) = self.move_open(dispatcher, session, channel, &raw)
+                    {
+                        moved = Some((field(&raw, "turnId").clone(), to));
+                        continue;
                     }
+                    applied = false;
+                    tracing::debug!(surface = "agent_host", kind, error, "mapped action skipped");
                 }
                 _ => {
                     applied = false;
@@ -430,6 +449,21 @@ impl AcpMapper {
             }
         }
         applied
+    }
+
+    /// A client's turn came just before the one the agent opened in `raw`: what
+    /// the agent sends shows in that one. Returns its id.
+    fn move_open(
+        &self,
+        dispatcher: &Dispatcher,
+        session: &SessionId,
+        chat: &str,
+        raw: &Value,
+    ) -> Option<String> {
+        let to = dispatcher.chat_state(chat)?.active_turn?.id;
+        let from = text(raw, "turnId")?;
+        self.with(session, |live| live.mapper().move_open(from, &to))
+            .then_some(to)
     }
 
     async fn start_turn<P>(
@@ -485,6 +519,7 @@ impl AcpMapper {
     ) where
         P: ProviderRuntime + Clone + 'static,
     {
+        self.with(session, |live| live.shown = true);
         self.spawn_request(
             provider,
             session,
@@ -811,7 +846,10 @@ impl AcpMapper {
                 "queuedMessageId": id,
             });
             self.with(context.session, |live| live.chat = Some(chat.to_owned()));
-            self.publish(context.dispatcher, context.session, vec![started]);
+            if !self.publish_in(context.dispatcher, context.session, None, vec![started]) {
+                // A client's turn came first; the steer follows its prompt.
+                return;
+            }
             self.start_turn(context, chat, &turn_id, message, Shown::default())
                 .await;
             return;
@@ -1447,9 +1485,8 @@ impl AcpMapper {
         }
     }
 
-    /// Show replayed turns in a chat with none of the agent's yet, above any
-    /// that never reached it. One that has some was reattached; its history is
-    /// already on screen.
+    /// Show replayed turns, above any message sent since. A chat that has turns
+    /// of an earlier run of the agent has its history on screen already.
     fn load_turns(
         &self,
         dispatcher: &Dispatcher,
@@ -1463,11 +1500,17 @@ impl AcpMapper {
                 live.children.get(id).map(|child| child.chat.clone())
             }),
         };
-        let unseen = chat
-            .and_then(|chat| dispatcher.chat_state(&chat))
-            .is_some_and(|state| state.turns.iter().all(crate::host::never_sent));
+        let unseen = match child {
+            None => self.with(session, |live| !live.shown_before),
+            Some(_) => chat
+                .and_then(|chat| dispatcher.chat_state(&chat))
+                .is_some_and(|state| state.turns.is_empty()),
+        };
         if turns.is_empty() || !unseen {
             return;
+        }
+        if child.is_none() {
+            self.with(session, |live| live.shown_before = true);
         }
         let loaded = json!({"type": "chat/turnsLoaded", "turns": turns});
         self.publish_in(dispatcher, session, child, vec![loaded]);

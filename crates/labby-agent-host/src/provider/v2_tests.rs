@@ -1111,7 +1111,7 @@ fn a_call_with_many_large_blocks_stops_growing_and_says_so() {
     assert_eq!(last.len(), 4);
     assert_eq!(
         last[3]["content"]["text"],
-        "[more content left out: this tool call sent too much]"
+        "[more content left out: too much to keep]"
     );
     // One block shows whatever its size, and the next call starts afresh.
     let large = json!({"sessionUpdate": "tool_call_update", "toolCallId": "c2",
@@ -1150,7 +1150,7 @@ fn a_call_with_too_many_blocks_says_so() {
     assert_eq!(shown.len(), 257);
     assert_eq!(
         shown[256]["content"]["text"],
-        "[more content left out: this tool call sent too much]"
+        "[more content left out: too much to keep]"
     );
 }
 
@@ -1210,4 +1210,23 @@ fn a_terminal_updates_extension_fields_go_on() {
     let exited = json!({"sessionUpdate": "terminal_update", "terminalId": "t1",
         "exitStatus": {"exitCode": 0}, "_meta": {"x": "kept"}});
     assert_eq!(told(&mut v2, exited)[0]["_meta"], json!({"x": "kept"}));
+}
+
+/// An agent need not say how a call it was stopped in ended.
+#[test]
+fn calls_left_unfinished_make_room_for_new_ones() {
+    let mut v2 = Translator::default();
+    let call = |id: &str| {
+        json!({"sessionUpdate": "tool_call_update", "toolCallId": id, "status": "in_progress",
+            "content": [{"type": "content",
+                "content": {"type": "image", "mimeType": "image/png", "data": "a".repeat(15 << 20)}}]})
+    };
+    agent_state(&mut v2, "running");
+    for id in ["c1", "c2", "c3", "c4"] {
+        told(&mut v2, call(id));
+    }
+    agent_stops(&mut v2, "cancelled");
+    agent_state(&mut v2, "running");
+    let shown = told(&mut v2, call("c5")).remove(0);
+    assert_eq!(shown["content"][0]["content"]["type"], "image");
 }

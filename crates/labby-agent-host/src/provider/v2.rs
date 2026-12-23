@@ -49,7 +49,7 @@ const MAX_BLOCKS: usize = 256;
 const MAX_CALL_BYTES: usize = 4 << 20;
 const MAX_SESSION_BYTES: usize = 64 << 20;
 /// Stands for the content a tool call had no room for.
-const LEFT_OUT: &str = "[more content left out: this tool call sent too much]";
+const LEFT_OUT: &str = "[more content left out: too much to keep]";
 /// Longest streamed text kept for a tool call's block or a terminal, in
 /// characters. The mapper shows 20,000, so how a command ended still fits.
 const MAX_TEXT: usize = 19_900;
@@ -172,6 +172,9 @@ struct Call {
     bytes: usize,
     /// [`LEFT_OUT`] stands at their end, and nothing more is kept.
     full: bool,
+    /// The work it was in ended without it. The agent may never say how the
+    /// call did, so it makes room for new ones.
+    left: bool,
 }
 
 impl Call {
@@ -529,6 +532,9 @@ impl Session {
                         outcome,
                     });
                 }
+                for call in self.calls.values_mut() {
+                    call.left = true;
+                }
                 // Those of finished calls, which can report after them.
                 let shown: HashSet<&str> = self
                     .calls
@@ -584,11 +590,12 @@ impl Session {
             update["status"] = json!(status);
         }
         let changed = content.is_some();
+        let room = self.make_room(&id, content.iter().flatten().map(size_of).sum());
         let tracked = self.calls.contains_key(&id) || self.calls.len() < MAX_TRACKED;
         let mut shown = None;
         if tracked {
-            let room = self.room(&id);
             let call = self.calls.entry(id.clone()).or_default();
+            call.left = false;
             if let Some(content) = content {
                 *call = Call::with(content, room);
             }
@@ -618,9 +625,10 @@ impl Session {
     fn call_chunk(&mut self, update: &Value) -> Option<Value> {
         let id = text(update, "toolCallId").unwrap_or_default().to_owned();
         let added = update.get("content").cloned().unwrap_or(Value::Null);
+        let room = self.make_room(&id, size_of(&added));
         let shown = if self.calls.contains_key(&id) || self.calls.len() < MAX_TRACKED {
-            let room = self.room(&id);
             let call = self.calls.entry(id.clone()).or_default();
+            call.left = false;
             if !call.append(added, room) && update.get("_meta").is_none() {
                 return None;
             }
@@ -639,11 +647,18 @@ impl Session {
         Some(whole)
     }
 
-    /// How many bytes of content the session's other calls leave for this one.
-    fn room(&self, id: &str) -> usize {
-        let others = self.calls.iter().filter(|(other, _)| *other != id);
-        let held: usize = others.map(|(_, call)| call.bytes).sum();
-        MAX_SESSION_BYTES.saturating_sub(held)
+    /// How many bytes of content the session's other calls leave for this one,
+    /// which wants `more`. Calls left unfinished go when that is too few.
+    fn make_room(&mut self, id: &str, more: usize) -> usize {
+        let own = self.calls.get(id).map_or(0, |call| call.bytes);
+        let held: usize = self.calls.values().map(|call| call.bytes).sum();
+        let room = MAX_SESSION_BYTES.saturating_sub(held - own);
+        if own + more <= room && self.calls.len() < MAX_TRACKED {
+            return room;
+        }
+        self.calls.retain(|other, call| other == id || !call.left);
+        let held: usize = self.calls.values().map(|call| call.bytes).sum();
+        MAX_SESSION_BYTES.saturating_sub(held - own)
     }
 
     /// Forget a finished call, and its terminals unless another call has them.
