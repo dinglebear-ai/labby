@@ -23,7 +23,7 @@ pub fn list_snippets_with_diagnostics(
         snippets: Vec::new(),
         diagnostics: Vec::new(),
         diagnostics_omitted: 0,
-        incomplete: false,
+        incomplete: None,
     };
     // One wait for the whole list, however many snippets need a check.
     let start_deadline = crate::snippet_check::start_deadline();
@@ -105,7 +105,13 @@ fn collect_snippets(
         };
         let metadata = read_snippet_body(&path)
             .and_then(|body| cache::metadata(stem, &body, source, format, start_deadline));
-        list.incomplete |= metadata.as_ref().is_err_and(cache::may_pass_next_time);
+        if let Err(error) = &metadata
+            && list.incomplete.is_none()
+            && cache::may_pass_next_time(error)
+            && !denied_until_permissions_change(&path)
+        {
+            list.incomplete = Some(format!("snippet `{stem}`: {}", error.user_message()));
+        }
         let (description, tags, inputs, tools, content_digest) = match metadata {
             Ok(metadata) => metadata,
             Err(error) => {
@@ -139,6 +145,15 @@ fn collect_snippets(
         });
     }
     Ok(names)
+}
+
+/// Whether only a new mode or owner can make this file readable. A symlink does
+/// not count, because its own mode says nothing about its target.
+fn denied_until_permissions_change(path: &Path) -> bool {
+    cfg!(unix)
+        && fs::symlink_metadata(path).is_ok_and(|metadata| metadata.is_file())
+        && fs::File::open(path)
+            .is_err_and(|error| error.kind() == std::io::ErrorKind::PermissionDenied)
 }
 
 const fn source_rank(source: SnippetSource) -> u8 {

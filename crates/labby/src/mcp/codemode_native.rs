@@ -58,7 +58,6 @@ pub(crate) fn is_native_code_mode_dispatch(context: &RequestContext<RoleServer>)
     context.extensions.get::<NativeCodeModeDispatch>().is_some()
 }
 
-/// Keeps one request registered for the length of a Code Mode run.
 /// The inner call's `_meta`: the outer caller's protocol version, client
 /// identity and capabilities, and nothing else from either request.
 fn caller_meta(context: &RequestContext<RoleServer>) -> Option<rmcp::model::RequestMetaObject> {
@@ -76,6 +75,7 @@ fn caller_meta(context: &RequestContext<RoleServer>) -> Option<rmcp::model::Requ
     (!meta.0.0.is_empty()).then_some(meta)
 }
 
+/// Keeps one request registered for the length of a Code Mode run.
 pub(crate) struct NativeRequestGuard(String);
 
 impl NativeRequestGuard {
@@ -310,6 +310,34 @@ mod tests {
         }
         context.extensions.insert(parts);
         context
+    }
+
+    /// Every member of a Team route has the same subject, so the run must say so,
+    /// or members would own, and read, each other's artifacts.
+    #[tokio::test]
+    async fn only_a_team_route_marks_its_code_mode_subject_as_shared() {
+        let mut team = McpRouteScope::protected_subset("team", ["alpha"], ["gateway"], true);
+        let McpRouteScope::ProtectedSubset { team_id, .. } = &mut team else {
+            unreachable!("a protected subset");
+        };
+        *team_id = Some("alpha".to_owned());
+        for (scope, shared) in [(team, true), (McpRouteScope::Root, false)] {
+            let (transport, _client) = tokio::io::duplex(256 * 1024);
+            let running = rmcp::service::serve_directly::<RoleServer, _, _, std::io::Error, _>(
+                server(scope, &[]).await,
+                transport,
+                None,
+            );
+            let context = admin_context(running.peer().clone(), false);
+            let (caller, _, _guards) = running
+                .service()
+                .mcp_code_mode_caller(&context, false, labby_codemode::ToolScope::default())
+                .await;
+            let host = caller.host_context().expect("an authenticated caller");
+            assert_eq!(host.shared_subject, shared);
+            let subject = if shared { "team:alpha" } else { "admin" };
+            assert_eq!(caller.subject(), Some(subject));
+        }
     }
 
     /// The namespace is offered only on an unnarrowed, non-Project route of a

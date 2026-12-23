@@ -229,8 +229,10 @@ and uploads it; the script never sees upload targets. When a tool returns a file
 the host saves it as a new artifact and the call returns
 `{ result, files: [{ artifactId, name, mimeType, size, sha256 }] }`; pass
 `files[0].artifactId` straight to the next tool that takes a file. Files that
-could not be saved are listed in `failedFiles` with a reason. A failed
-transfer means the tool did not run.
+could not be saved are listed in `failedFiles` with a reason. If sending a file
+fails, the tool did not run. A `failedFiles` entry means the tool did run and
+only saving its file failed: do not call it again just for that. If the call says
+the outcome is unknown, check before calling again.
 
 Artifacts are retained outputs, not permanent storage. Source defaults are
 8 MiB per file, 200 run directories, and 4 GiB total storage, with configuration

@@ -5,6 +5,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
+use super::files::Body;
+
 const MAX_CONTENT_BYTES: usize = 32 * 1024 * 1024;
 const MAX_CONTENT_ENTRIES: usize = 16;
 const MAX_LIST_STORES: usize = 8;
@@ -70,7 +72,7 @@ struct ContentEntry {
     path: PathBuf,
     digest: String,
     identity: FileIdentity,
-    content: Arc<str>,
+    content: Body,
 }
 
 fn content_cache() -> &'static Mutex<VecDeque<ContentEntry>> {
@@ -78,20 +80,20 @@ fn content_cache() -> &'static Mutex<VecDeque<ContentEntry>> {
     CACHE.get_or_init(|| Mutex::new(VecDeque::new()))
 }
 
-pub(super) fn content(path: &Path, digest: &str, identity: &FileIdentity) -> Option<Arc<str>> {
+pub(super) fn content(path: &Path, digest: &str, identity: &FileIdentity) -> Option<Body> {
     content_cache()
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
         .iter()
         .find(|entry| entry.path == path && entry.digest == digest && entry.identity == *identity)
-        .map(|entry| Arc::clone(&entry.content))
+        .map(|entry| entry.content.clone())
 }
 
 pub(super) fn remember_content(
     path: PathBuf,
     digest: String,
     identity: FileIdentity,
-    content: Arc<str>,
+    content: Body,
 ) {
     if content.len() > MAX_CONTENT_BYTES {
         return;
