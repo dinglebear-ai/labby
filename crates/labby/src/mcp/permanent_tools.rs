@@ -360,7 +360,7 @@ pub(crate) fn code_mode_full_annotations() -> ToolAnnotations {
 fn builtin_service_annotations(service: &RegisteredService) -> ToolAnnotations {
     let derived_destructive = service.actions.iter().any(|action| action.destructive);
     let (read_only, destructive, idempotent, open_world) = match service.name {
-        "fs" | "lab_admin" => (true, derived_destructive, true, false),
+        "lab_admin" => (true, derived_destructive, true, false),
         // Stash mutates only Labby-owned local state. Its mixed action set is
         // neither read-only nor uniformly idempotent, and delete is destructive.
         "stash" => (false, derived_destructive, false, false),
@@ -1073,7 +1073,7 @@ mod tests {
         // admits `"app"` is callable from any upstream widget the host renders.
         let registry = PermanentToolRegistry::new();
         let model_only = serde_json::json!(["model"]);
-        for name in ["gateway", "setup", "stash", "fs"] {
+        for name in ["gateway", "setup", "stash"] {
             let tool = registry.builtin_service_tool(
                 &service(name),
                 true,
@@ -1165,7 +1165,6 @@ mod tests {
         ("artifacts", false, true, false, true),
         ("browser", false, true, false, true),
         ("bundles", false, true, false, true),
-        ("fs", true, false, true, false),
         ("gateway", false, true, false, true),
         ("jobs", false, false, false, true),
         ("lab_admin", true, false, true, false),
@@ -1187,10 +1186,8 @@ mod tests {
     /// `doctor` trap: `system.checks` writes a probe file, which is why `doctor`
     /// is deliberately *not* in this list). Pinning the action set forces a
     /// re-audit whenever one is added.
-    const READ_ONLY_SERVICE_ACTIONS: &[(&str, &[&str])] = &[
-        ("fs", &["fs.list"]),
-        ("lab_admin", &["help", "schema", "onboarding.audit"]),
-    ];
+    const READ_ONLY_SERVICE_ACTIONS: &[(&str, &[&str])] =
+        &[("lab_admin", &["help", "schema", "onboarding.audit"])];
 
     fn expected_annotation_row(name: &str) -> Option<(bool, bool, bool, bool)> {
         EXPECTED_SERVICE_ANNOTATIONS
@@ -1265,7 +1262,7 @@ mod tests {
     /// The table→registry direction: a row for a renamed or removed service is
     /// as silent as a missing row. Only meaningful when every service feature is
     /// compiled, which is the authoritative build per the root `CLAUDE.md`.
-    #[cfg(all(feature = "gateway", feature = "fs", feature = "lab-admin"))]
+    #[cfg(all(feature = "gateway", feature = "lab-admin"))]
     #[test]
     fn every_reviewed_hint_row_names_a_live_service() {
         let registry = crate::registry::build_docs_registry();
@@ -1452,7 +1449,6 @@ mod tests {
             "access",
             "artifact_publish",
             "doctor",
-            "fs",
             "jobs",
             "lab_admin",
             "mcp_app",

@@ -8,7 +8,7 @@
 //!
 //! Service credentials and instance endpoints belong in `.env`. Non-secret
 //! operator preferences and defaults (logging, CORS, MCP transport, admin
-//! flags and workspace roots belong in `config.toml`.
+//! flags) belong in `config.toml`.
 //!
 //! Multi-instance services follow the `S_<LABEL>_URL` pattern: a service
 //! like `unraid` reads `UNRAID_URL` as the default instance and
@@ -39,7 +39,6 @@ pub(crate) use paths::{access_db_path, file_stash_root_path, home_dir};
 pub use paths::{
     codemode_journal_db_path, codemode_journal_enabled, config_toml_path, dotenv_path,
     task_routes_db_path, toml_candidates, usage_db_path, usage_telemetry_enabled,
-    workspace_root_for_home, workspace_root_path,
 };
 pub use secret_files::heal_env_file_permissions;
 
@@ -503,9 +502,6 @@ pub struct LabConfig {
     /// Web UI preferences.
     #[serde(default)]
     pub web: WebPreferences,
-    /// Shared Labby workspace root for the optional filesystem browser.
-    #[serde(default)]
-    pub workspace: WorkspacePreferences,
     /// Principal-scoped durable File Stash storage.
     #[serde(default)]
     pub file_stash: FileStashPreferences,
@@ -2112,16 +2108,6 @@ fn parse_web_ui_auth_disabled_bool(name: &str, value: &str) -> Result<bool> {
     }
 }
 
-/// Shared workspace root for Lab-managed files.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct WorkspacePreferences {
-    /// Root directory used by the supported filesystem browser.
-    /// Defaults to `~/.labby/workspace`.
-    #[serde(default)]
-    pub root: Option<PathBuf>,
-}
-
 /// The ACP adapters the agent host starts. Claude and Codex left out run
 /// the official adapter (`claude-agent-acp`, `codex-acp`) from `PATH`; any
 /// other `[agent_host.<name>]` table adds an ACP agent under that name.
@@ -2590,7 +2576,6 @@ pub(crate) const OWNED_TOP_LEVEL_KEYS: &[&str] = &[
     "local_logs",
     "api",
     "web",
-    "workspace",
     "file_stash",
     "dev_containers",
     "oauth",
@@ -3014,14 +2999,6 @@ pub(crate) fn config_json_value_for_path(cfg: &LabConfig, path: &str) -> serde_j
             serde_json::json!(
                 cfg.web
                     .assets_dir
-                    .as_ref()
-                    .map(|path| path.display().to_string())
-            )
-        }
-        "workspace.root" => {
-            serde_json::json!(
-                cfg.workspace
-                    .root
                     .as_ref()
                     .map(|path| path.display().to_string())
             )
@@ -5070,17 +5047,6 @@ mcp = true
     }
 
     #[test]
-    fn workspace_root_defaults_under_labby_home() {
-        let cfg = toml::from_str::<LabConfig>("").expect("empty config should parse");
-        let home = Path::new("/tmp/lab-home");
-
-        assert_eq!(
-            workspace_root_for_home(&cfg, home),
-            home.join(".labby").join("workspace")
-        );
-    }
-
-    #[test]
     fn file_stash_defaults_are_bounded_and_invalid_limits_fail_startup_validation() {
         let mut config = LabConfig::default();
         assert_eq!(config.file_stash.max_file_bytes, 104_857_600);
@@ -5170,19 +5136,12 @@ mcp = true
     }
 
     #[test]
-    fn workspace_root_reads_config_toml_value() {
-        let cfg = toml::from_str::<LabConfig>(
-            r#"
-[workspace]
-root = "/srv/labby-workspace"
-"#,
-        )
-        .expect("workspace config should parse");
-
-        assert_eq!(
-            workspace_root_for_home(&cfg, Path::new("/tmp/ignored")),
-            PathBuf::from("/srv/labby-workspace")
-        );
+    fn leftover_workspace_table_does_not_block_startup() {
+        let raw = "[workspace]\nroot = \"~/.labby/stash\"\n\n[mcp]\nport = 9876\n";
+        validate_top_level_extension_boundary(raw).unwrap();
+        let config: LabConfig = toml::from_str(raw).unwrap();
+        config.validate().unwrap();
+        assert_eq!(config.mcp.port, Some(9876));
     }
 
     #[test]

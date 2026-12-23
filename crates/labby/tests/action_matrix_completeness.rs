@@ -469,7 +469,6 @@ fn feature_shape_intent_is_explicit_without_the_live_harness() {
         "api-docs",
         "base",
         "default",
-        "fs",
         "gateway-host",
         "lab-admin",
         "no-default",
@@ -500,7 +499,6 @@ fn feature_shape_intent_is_explicit_without_the_live_harness() {
                     BTreeSet::from(["all".to_owned()])
                 );
             }
-            "fs" => assert!(intent.applicable_features.contains("fs")),
             "lab_admin" => assert!(intent.applicable_features.contains("lab-admin")),
             "artifacts" | "bundles" | "jobs" | "skill_sources" | "skills" | "sources"
             | "uploads" => {
@@ -556,22 +554,6 @@ fn independently_defined_feature_shapes_match_intent_projections() {
         ("default", gateway.clone()),
         ("gateway-host", gateway),
         (
-            "fs",
-            BTreeSet::from([
-                "access",
-                "agents",
-                "dev_containers",
-                "artifact_publish",
-                "doctor",
-                "fs",
-                "projects",
-                "server_logs",
-                "setup",
-                "stash",
-                "tasks",
-            ]),
-        ),
-        (
             "skills",
             BTreeSet::from([
                 "artifacts",
@@ -617,7 +599,6 @@ fn independently_defined_feature_shapes_match_intent_projections() {
                 "artifact_publish",
                 "doctor",
                 "dev_containers",
-                "fs",
                 "gateway",
                 "lab_admin",
                 "projects",
@@ -672,8 +653,6 @@ fn independently_defined_feature_shapes_match_intent_projections() {
         "all"
     } else if cfg!(feature = "gateway") {
         "gateway-host"
-    } else if cfg!(feature = "fs") {
-        "fs"
     } else if cfg!(feature = "skills") {
         "skills"
     } else if cfg!(feature = "lab-admin") {
@@ -804,18 +783,6 @@ fn security_invariants_are_independent_of_execution_intent() {
         BTreeSet::from([(false, false), (false, true), (true, false), (true, true)]),
         "all allowed admin x destructive combinations must remain covered"
     );
-    let preview = catalog
-        .iter()
-        .find(|a| a.key() == "fs:fs.preview")
-        .expect("fs.preview action");
-    assert!(preview.requires_http_subject);
-    assert!(!preview.surface_availability.cli);
-    assert!(
-        !preview.surface_availability.mcp,
-        "HTTP-only action must be denied in MCP discovery"
-    );
-    assert!(preview.surface_availability.api && preview.surface_availability.web_ui);
-
     let local_only = catalog
         .iter()
         .filter(|action| action.service == "lab_admin")
@@ -849,7 +816,6 @@ fn security_invariants_are_independent_of_execution_intent() {
         }
         assert!(
             intent.fixture_params.fixture == "catalog_metadata"
-                || intent.fixture_params.fixture == "fs_browser_subject"
                 || intent.fixture_params.fixture == "synthetic_external"
                 || intent.fixture_params.fixture.starts_with("isolated_"),
             "{key}: fixture may not use developer state or ambient credentials"

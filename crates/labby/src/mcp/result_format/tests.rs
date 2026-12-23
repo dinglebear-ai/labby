@@ -287,7 +287,7 @@ fn canonical_kind_round_trips_all_tool_error_kinds() {
 fn extract_error_info_preserves_http_only_from_json_fallback() {
     let serialized = serde_json::json!({
         "kind": "http_only",
-        "message": "fs.preview is not available on the MCP surface; use GET /v1/fs/preview"
+        "message": "readiness.state is not available on the MCP surface; use POST /v1/setup"
     })
     .to_string();
     let anyhow_error = anyhow::anyhow!(serialized);
@@ -297,7 +297,7 @@ fn extract_error_info_preserves_http_only_from_json_fallback() {
     assert_eq!(kind, "http_only");
     assert_eq!(
         message,
-        "fs.preview is not available on the MCP surface; use GET /v1/fs/preview"
+        "readiness.state is not available on the MCP surface; use POST /v1/setup"
     );
     assert!(extra.is_none());
 }

@@ -1149,13 +1149,8 @@ fn ci_workflow_uses_changed_path_classifier_and_stable_gate() {
         .and_then(|section| section.split("\n  gateway-slice-tests:").next())
         .expect("feature-slices job");
     assert!(
-        feature_slices.contains("if: matrix.slice == 'fs'"),
-        "the fs slice must execute its no-gateway regression in CI"
-    );
-    assert!(
-        feature_slices.contains(
-            "slice: [gateway, gateway-host, integrated-gateway, fs, skills, openapi-mcp]"
-        ),
+        feature_slices
+            .contains("slice: [gateway, gateway-host, integrated-gateway, skills, openapi-mcp]"),
         "CI must compile every distributable gateway profile and the standalone Skills and OpenAPI MCP slices"
     );
     assert!(
@@ -1165,9 +1160,9 @@ fn ci_workflow_uses_changed_path_classifier_and_stable_gate() {
     );
     assert!(
         feature_slices.contains(
-            "cargo test -p labby --no-default-features --features fs --locked --test doctor_proxy_preflight"
+            "cargo test -p labby --no-default-features --features skills --locked --test doctor_proxy_preflight"
         ),
-        "the fs slice must run the proxy preflight integration binary without gateway"
+        "the skills slice must run the proxy preflight integration binary without gateway"
     );
     assert!(
         feature_slices.contains("--features ${{ matrix.slice }} --lib --bins --locked"),

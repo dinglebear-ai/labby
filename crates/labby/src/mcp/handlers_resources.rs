@@ -3743,14 +3743,14 @@ mod tests {
         }
 
         let resources = [
-            Resource::new("lab://fs/actions", "fs/actions"),
+            Resource::new("lab://doctor/actions", "doctor/actions"),
             Resource::new("lab://setup/actions", "setup/actions"),
             Resource::new("lab://setup/nested/actions", "nested"),
             Resource::new("lab://catalog", "catalog"),
         ];
         assert_eq!(
             classify_builtin_action_resources_with(resources.iter(), |service| {
-                Some(service == "fs")
+                Some(service == "doctor")
             }),
             (2, 1),
             "only exact built-in action resources are classified"

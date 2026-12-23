@@ -80,7 +80,5 @@ pub mod test_support;
 pub mod testkit;
 #[cfg(unix)]
 pub(crate) mod unix_listener;
-#[cfg(feature = "fs")]
-pub mod workspace;
 
 pub use entrypoint::run;

@@ -6,11 +6,10 @@ Feature invariant status: clean.
 
 | Crate | Feature | Class | In Default | In All | Maps To | Dependencies |
 | --- | --- | --- | --- | --- | --- | --- |
-| labby | `all` | AggregateDefault | false | false | - | `lab-admin`<br>`api-docs`<br>`gateway-host`<br>`fs`<br>`systemd`<br>`skills`<br>`tailcat` |
+| labby | `all` | AggregateDefault | false | false | - | `lab-admin`<br>`api-docs`<br>`gateway-host`<br>`systemd`<br>`skills`<br>`tailcat` |
 | labby | `api-docs` | HelperInternal | false | true | - | `dep:utoipa` |
 | labby | `codemode-microsandbox` | IntentionalException | false | false | - | `gateway`<br>`labby-codemode/microsandbox-sdk` |
 | labby | `default` | AggregateDefault | false | false | - | `gateway-host` |
-| labby | `fs` | ProductSlice | false | true | - | `dep:walkdir`<br>`dep:globset` |
 | labby | `gateway` | ProductSlice | true | true | - | `dep:labby-codemode`<br>`dep:notify`<br>`dep:labby-gateway`<br>`dep:labby-openapi`<br>`labby-openapi?/mcp-schema`<br>`web-ui`<br>`skills` |
 | labby | `gateway-host` | IntentionalException | true | true | - | `gateway` |
 | labby | `integrated-gateway` | IntentionalException | false | false | - | `gateway` |

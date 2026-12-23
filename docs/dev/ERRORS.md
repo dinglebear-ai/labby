@@ -157,7 +157,7 @@ Supported code may emit additional stable kinds, including:
   authority and check partial work before starting a fresh run);
 - concurrency/state: `rate_limited`, `queue_saturated`, `budget_exceeded`,
   `quota_exceeded`, `restart_required`, `stale_suggestion`,
-  `merge_write_conflict`, `workspace_not_configured`;
+  `merge_write_conflict`;
 - access lifecycle: `access_setup_required` (the durable access store is not set
   up, so no authority decision can be made; `origin: validation`,
   `side_effects: none_expected`, `recovery.action: start_dependency` with
@@ -293,7 +293,7 @@ so the `oauth_needs_reauth` refinement below is preserved.
 - unknown resource: 404;
 - conflict/restart/stale/setup state, including `oauth_account_ambiguous`,
   `oauth_client_mismatch`, `oauth_shared_credential_protected`,
-  `workspace_not_configured`, `access_setup_required`, and
+  `access_setup_required`, and
   `authority_changed`: 409;
 - invalid input, confirmation, SSRF, or path validation: 422;
 - payload limits: 413;

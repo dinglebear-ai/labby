@@ -204,7 +204,7 @@ mod tests {
                         required_scopes: vec!["lab".into()],
                     });
                 }
-                Ok(vec![router("gateway", false), router("fs", true)])
+                Ok(vec![router("gateway", false), router("doctor", true)])
             })
         }
 
@@ -259,7 +259,7 @@ mod tests {
             .iter()
             .map(|tool| (tool.upstream_name.as_ref(), tool.tool.name.as_ref()))
             .collect::<Vec<_>>();
-        assert_eq!(names, [("labby", "gateway"), ("labby", "fs")]);
+        assert_eq!(names, [("labby", "gateway"), ("labby", "doctor")]);
 
         for (scope, surface) in [
             (ToolScope::default(), CodeModeSurface::Mcp),

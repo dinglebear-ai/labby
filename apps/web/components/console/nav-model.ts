@@ -12,7 +12,6 @@ import {
   Download,
   FileBadge,
   FileCode2,
-  Folder,
   FolderKanban,
   GitBranch,
   Layers,
@@ -149,7 +148,6 @@ const CONSOLE_SPACE_SOURCE: ConsoleSpaceSource[] = [
       { id: 'Projects', label: 'Projects', href: '/projects', icon: FolderKanban, capability: 'scope.read', tooltipDetail: 'project workspaces' },
       { id: 'DevContainers', label: 'Dev containers', href: '/dev-containers', icon: Container, capability: 'scope.operate', tooltipDetail: 'development containers' },
       { id: 'Stash', label: 'Stash', href: '/stash', icon: Archive, capability: 'scope.read', tooltipDetail: 'shared files' },
-      { id: 'Files', label: 'Files', href: '/files', icon: Folder, capability: 'scope.read', tooltipDetail: 'workspace files' },
     ],
   },
   {

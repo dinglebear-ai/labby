@@ -262,7 +262,7 @@ loadout = "sandbox"
         );
         for l in [
             GatewayLoadoutConfig {
-                services: vec!["fs".into()],
+                services: vec!["doctor".into()],
                 ..loadout()
             },
             GatewayLoadoutConfig {

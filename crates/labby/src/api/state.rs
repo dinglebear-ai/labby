@@ -100,11 +100,6 @@ pub struct AppState {
     pub embedded_web_assets: bool,
     /// Instant at which the server became ready (used by `/health` uptime_s).
     pub server_start: std::time::Instant,
-    /// Canonical absolute path of the configured workspace root, or
-    /// `None` when `workspace.root` is invalid at startup.
-    /// Backs the `dispatch/fs/` service (workspace filesystem browser).
-    #[allow(dead_code)] // Used by fs HTTP routes when that surface is mounted.
-    pub workspace_root: Option<Arc<PathBuf>>,
     /// When true, `/v1/*` skips auth middleware for hosted UI requests.
     pub web_ui_auth_disabled: bool,
     /// Static bearer token (LABBY_MCP_HTTP_TOKEN), if configured.
@@ -213,7 +208,6 @@ impl AppState {
             gateway_manager: None,
             web_assets_dir: None,
             embedded_web_assets: false,
-            workspace_root: None,
             web_ui_auth_disabled: false,
             bearer_token: None,
             http_bind_host: None,
@@ -504,17 +498,6 @@ impl AppState {
     #[must_use]
     pub fn web_assets_enabled(&self) -> bool {
         self.web_assets_dir.is_some() || self.embedded_web_assets
-    }
-
-    /// Attach the canonical workspace-root path for the filesystem browser
-    /// service. Callers should pass an already-canonicalized, existing
-    /// absolute path — the fs service assumes `starts_with` checks against
-    /// this value are sound.
-    #[must_use]
-    #[allow(dead_code)] // Called by `labby serve` when fs HTTP routes are enabled.
-    pub fn with_workspace_root(mut self, root: PathBuf) -> Self {
-        self.workspace_root = Some(Arc::new(root));
-        self
     }
 
     /// Disable auth on `/v1/*` while leaving `/mcp` auth unchanged.

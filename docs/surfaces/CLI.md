@@ -48,7 +48,7 @@ Help and completion work without a running gateway, a valid configuration file, 
 | `state` | Offline access migration and durable-state export, verification, and restore. |
 | `serve`, `mcp`, `proxy` | HTTP runtime, stdio MCP runtime, and explicitly selected ephemeral upstream proxy. |
 
-Feature-gated groups reflect the compiled binary. The optional `fs` capability remains an MCP/API/web service, not a standalone CLI tree.
+Feature-gated groups reflect the compiled binary.
 
 ```bash
 labby server add docs --url https://example.invalid/mcp

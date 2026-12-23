@@ -132,7 +132,7 @@ impl ActionEntry {
 
 /// Actions implemented only by authenticated HTTP adapters, never MCP discovery.
 pub(crate) fn http_only_action(service: &str, action: &str) -> bool {
-    (service == "setup"
+    service == "setup"
         && matches!(
             action,
             "clients.session.start"
@@ -141,8 +141,7 @@ pub(crate) fn http_only_action(service: &str, action: &str) -> bool {
                 | "readiness.clients.defer"
                 | "mcp.verification.tools"
                 | "mcp.verification.call"
-        ))
-        || (service == "fs" && action == "fs.preview")
+        )
 }
 
 /// Build a [`Catalog`] from the current tool registry.

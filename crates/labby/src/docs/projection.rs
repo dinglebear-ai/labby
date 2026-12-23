@@ -760,7 +760,7 @@ fn classify_lab_feature(
         FeatureClass::BaseCapability
     } else if matches!(
         feature,
-        "gateway" | "marketplace" | "fs" | "deploy" | "acp_registry" | "lab-admin"
+        "gateway" | "marketplace" | "deploy" | "acp_registry" | "lab-admin"
     ) {
         FeatureClass::ProductSlice
     } else if matches!(feature, "node-runtime" | "openapi-mcp") {
@@ -844,17 +844,13 @@ fn service_feature(service: &str, matrix: &FeatureMatrix) -> Option<String> {
 
 pub(super) fn service_surfaces(service: &str) -> SurfaceAvailability {
     SurfaceAvailability {
-        cli: !matches!(
-            service,
-            "fs" | "stash" | "artifact_publish" | "depot_publish"
-        ),
+        cli: !matches!(service, "stash" | "artifact_publish" | "depot_publish"),
         mcp: true,
         api: service_has_http_surface(service),
         web_ui: matches!(
             service,
             "gateway"
                 | "setup"
-                | "fs"
                 | "artifacts"
                 | "sources"
                 | "jobs"
@@ -1004,22 +1000,6 @@ mod tests {
             ui: None,
         };
         assert_eq!(sanitized_example(&env), "<service_api_key>");
-    }
-
-    // The fs.preview action only exists in builds with the `fs` feature.
-    #[cfg(feature = "fs")]
-    #[test]
-    fn action_catalog_exposes_fs_preview_as_http_only() {
-        let projection = build_docs_projection(&workspace_root().unwrap()).unwrap();
-        let preview = projection
-            .action_catalog
-            .iter()
-            .find(|action| action.service == "fs" && action.action == "fs.preview")
-            .unwrap();
-        assert!(preview.surface_availability.api);
-        assert!(preview.surface_availability.web_ui);
-        assert!(!preview.surface_availability.mcp);
-        assert!(preview.requires_http_subject);
     }
 
     #[test]

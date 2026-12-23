@@ -147,7 +147,6 @@ const WEB_ACTION_CLIENT_SOURCES: &[&str] = &[
     include_str!("../../../../apps/web/lib/api/skill-library-client.ts"),
     include_str!("../../../../apps/web/lib/api/artifact-control-client.ts"),
     include_str!("../../../../apps/web/components/skills/artifact-control-plane.tsx"),
-    include_str!("../../../../apps/web/lib/fs/client.ts"),
 ];
 
 /// Stash uses dedicated REST routes and its caller-bound action endpoint.
@@ -248,10 +247,6 @@ pub(super) fn build_action_catalog(services: &[RegisteredService]) -> Vec<Action
 fn canonical_actions_for_service<'a>(
     service: &'a RegisteredService,
 ) -> &'a [labby_primitives::action::ActionSpec] {
-    #[cfg(feature = "fs")]
-    if service.name == "fs" {
-        return crate::dispatch::fs::catalog::ACTIONS;
-    }
     service.actions
 }
 
@@ -263,11 +258,6 @@ fn action_surfaces(
     let mut surfaces = service_surfaces.clone();
     surfaces.cli = CLI_ACTION_BINDINGS.contains(&(service, action));
     surfaces.web_ui &= web_action_bound(service, action);
-    if service == "fs" && action == "fs.preview" {
-        surfaces.mcp = false;
-        surfaces.api = true;
-        surfaces.web_ui = true;
-    }
     if crate::catalog::http_only_action(service, action) {
         surfaces.mcp = false;
         surfaces.api = true;
@@ -278,11 +268,6 @@ fn action_surfaces(
 fn web_action_bound(service: &str, action: &str) -> bool {
     STASH_WEB_ACTION_BINDINGS.contains(&(service, action))
         || binding_literal_exists(WEB_ACTION_CLIENT_SOURCES, action)
-        || (service == "fs"
-            && action == "fs.preview"
-            && WEB_ACTION_CLIENT_SOURCES.iter().any(|source| {
-                source.contains("'/v1/fs/preview'") || source.contains("\"/v1/fs/preview\"")
-            }))
 }
 
 fn binding_literal_exists(sources: &[&str], action: &str) -> bool {
@@ -576,8 +561,6 @@ fn auth_posture(service: &str, action: &str, requires_admin: bool) -> String {
         } else {
             "HTTP-only authenticated personal identity; browser mutations require CSRF; caller-bound evidence grants no access".to_string()
         }
-    } else if service == "fs" && action == "fs.preview" {
-        "HTTP-only admin/browser session path; intentionally unavailable on MCP".to_string()
     } else if service == "gateway" && action == "gateway.oauth.authorize" {
         "requires authenticated personal identity and scope.manage; rejects shared credentials and subject overrides".to_string()
     } else if requires_admin {

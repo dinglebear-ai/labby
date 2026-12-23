@@ -31,7 +31,6 @@ labby_product_features=(
   "gateway-host"
   "integrated-gateway"
   "tailcat"
-  "fs"
   "skills"
   "all"
   "openapi-mcp"

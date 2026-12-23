@@ -200,13 +200,6 @@
       "manageCapability": "platform.manage"
     },
     {
-      "service": "fs",
-      "resourceFamily": "filesystem",
-      "readCapability": "platform.read",
-      "operateCapability": "platform.manage",
-      "manageCapability": "platform.manage"
-    },
-    {
       "service": "gateway",
       "resourceFamily": "gateway",
       "readCapability": "scope.read",

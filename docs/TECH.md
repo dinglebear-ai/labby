@@ -97,7 +97,7 @@ and keeps only empty compatibility aggregates plus test utilities.
 Current `labby` rules:
 
 - `default = ["gateway-host"]`
-- `all` enables `lab-admin`, `api-docs`, `gateway-host`, `fs`, `systemd`, and `skills`
+- `all` enables `lab-admin`, `api-docs`, `gateway-host`, `systemd`, and `skills`
 - `gateway-host` composes gateway support with the embedded web UI
 - `skills` enables Agent Skills over MCP support where the gateway is present
 - `doctor`, `server_logs`, `setup`, and `snippets` are always-on services

@@ -131,10 +131,6 @@ This is a global inventory, not the active runtime exposure. `Admin` and `Requir
 | `doctor` | `proxy.preflight` | false | false | false |  | `transport` | `-` | `-` |  | `DoctorReport` | cli, mcp, api |
 | `doctor` | `schema` | false | false | false |  | `transport` | `-` | `-` | `action*: string` | `Schema` | mcp, api |
 | `doctor` | `system.checks` | false | false | false |  | `transport` | `-` | `-` |  | `DoctorReport` | cli, mcp, api |
-| `fs` | `fs.list` | false | false | false |  | `transport` | `-` | `-` | `path: string` | `{entries: [{name, path, kind, size, modified, accessible}], truncated: bool}` | mcp, api |
-| `fs` | `fs.preview` | false | false | false |  | `transport` | `-` | `-` | `path*: string`<br>`max_bytes: integer` | `binary (streamed); mime from safe-MIME whitelist or application/octet-stream` | api, web |
-| `fs` | `help` | true | false | false |  | `transport` | `-` | `-` |  | `HelpPayload` | mcp, api |
-| `fs` | `schema` | true | false | false |  | `transport` | `-` | `-` | `action*: string` | `ActionSpec` | mcp, api |
 | `gateway` | `gateway.add` | false | false | true | lab:admin | `resource_capability` | `platform.manage` | `gateway` | `spec*: json`<br>`bearer_token_value: string`<br>`secret_env_values: object`<br>`protected_route: object` | `GatewayView` | cli, mcp, api, web |
 | `gateway` | `gateway.client_config.get` | false | false | true | lab:admin | `resource_capability` | `platform.manage` | `gateway` | `name*: string` | `McpClientConfigView` | mcp, api |
 | `gateway` | `gateway.clients.list` | false | false | true | lab:admin | `resource_capability` | `platform.manage` | `gateway` |  | `GatewayClientView[]` | cli, mcp, api, web |

@@ -9033,31 +9033,6 @@
           }
         }
       },
-      "FsActionRequest": {
-        "type": "object",
-        "required": [
-          "action"
-        ],
-        "properties": {
-          "action": {
-            "type": "string",
-            "enum": [
-              "fs.list"
-            ]
-          },
-          "params": {
-            "type": "object"
-          }
-        }
-      },
-      "FsFsListParams": {
-        "type": "object",
-        "properties": {
-          "path": {
-            "type": "string"
-          }
-        }
-      },
       "GatewayActionRequest": {
         "type": "object",
         "required": [

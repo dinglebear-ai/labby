@@ -231,16 +231,16 @@ test('SettingsScalarSection sends unset for cleared optional config field', asyn
   installDom()
   const configField: SettingsFieldSpec = {
     ...fields[0],
-    key: 'workspace.root',
-    label: 'Workspace root',
+    key: 'web.assets_dir',
+    label: 'Web assets directory',
     backend: 'config_toml',
     env_override: null,
   }
   const configState: SettingsState = {
     ...state,
-    values: { 'workspace.root': '/srv/lab' },
+    values: { 'web.assets_dir': '/srv/lab' },
     sources: {
-      'workspace.root': { source: 'config_toml', overridden_by_env: null },
+      'web.assets_dir': { source: 'config_toml', overridden_by_env: null },
     },
   }
   const originalEnvUpdate = setupApi.settingsEnvUpdate
@@ -265,7 +265,7 @@ test('SettingsScalarSection sends unset for cleared optional config field', asyn
     await click([...view.container.querySelectorAll('button')].find((button) => button.textContent?.includes('Save changes')) ?? null)
 
     await waitFor(() => assert.deepEqual(receivedEntries, [
-      { key: 'workspace.root', value: null, previous: '/srv/lab', unset: true },
+      { key: 'web.assets_dir', value: null, previous: '/srv/lab', unset: true },
     ]))
     await view.unmount()
   } finally {

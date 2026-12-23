@@ -579,9 +579,6 @@ async fn every_api_action_reaches_live_http_or_proves_auth_denial() {
             .prefix("api-actions-")
             .tempdir_in(&owned_parent)
             .unwrap();
-        let workspace = owned_root.path().join("workspace");
-        std::fs::create_dir_all(&workspace).unwrap();
-        std::fs::write(workspace.join("fixture.txt"), b"owned fixture\n").unwrap();
         let mut guard = live_labby::LiveLabbyBuilder::new()
             .env("LABBY_MCP_HTTP_TOKEN", SECRET_CANARY)
             .env("LABBY_E2E_BOOTSTRAP_STATIC_OWNER", "1")
@@ -589,7 +586,7 @@ async fn every_api_action_reaches_live_http_or_proves_auth_denial() {
             .existing_root(owned_root.path())
             // The matrix seeds unreachable upstreams. Its pure snippet declares
             // tools: [] so native execution needs no catalog probes in raw mode.
-            .config(format!("[workspace]\nroot = {:?}\n[code_mode]\nenabled = false\n", workspace))
+            .config("[code_mode]\nenabled = false\n")
             .start()
             .await
             .expect("live API daemon");
@@ -641,25 +638,7 @@ async fn every_api_action_reaches_live_http_or_proves_auth_denial() {
                 panic!("{} missing API recipe", intent.key())
             };
             let destructive = intent.scenario_kind == ScenarioKind::DestructiveIsolated;
-            let (status, bytes) = if intent.service == "fs" {
-                let route = match intent.action.as_str() {
-                    "fs.list" => "/v1/fs/list",
-                    "schema" => "/v1/fs/list?path=../escape",
-                    // help is a catalog contract and preview is owned by the
-                    // browser-subject route runner; both prove the live
-                    // published catalog without forging a browser subject.
-                    "help" | "fs.preview" => "/v1/catalog",
-                    other => panic!("unplanned fs API action {other}"),
-                };
-                let response = client
-                    .get(format!("{}{route}", guard.connection().base_url))
-                    .bearer_auth(SECRET_CANARY)
-                    .send()
-                    .await
-                    .unwrap();
-                let status = response.status();
-                (status, response.bytes().await.unwrap())
-            } else {
+            let (status, bytes) = {
                 let params = prepare_authority_action(
                     &client,
                     &guard.connection().base_url,

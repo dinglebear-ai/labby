@@ -1341,48 +1341,6 @@ async fn run_server(
         );
     }
 
-    // Wire the configured workspace root into AppState so the fs
-    // service serves `fs.list` / `fs.preview` without re-reading config
-    // per request. Failure is non-fatal: invalid root keeps fs calls on the
-    // structured `workspace_not_configured` path.
-    //
-    // Guarded by `feature = "fs"` so a build without fs cannot report the
-    // service as enabled at startup just because a `[workspace].root` is
-    // configured.
-    #[cfg(feature = "fs")]
-    {
-        let workspace_runtime = crate::workspace::WorkspaceRuntimeBuilder::new(
-            crate::workspace::WorkspaceRuntimeConfig {
-                root: config.workspace.root.clone(),
-                home: workspace_runtime_home(),
-            },
-        )
-        .build();
-        if let Some(root) = workspace_runtime.workspace_root() {
-            tracing::info!(
-                subsystem = "startup",
-                phase = "fs.workspace_root",
-                path = %root.display(),
-                "workspace filesystem browser enabled"
-            );
-            state = state.with_workspace_root(root.to_path_buf());
-        } else {
-            let detail = workspace_runtime
-                .workspace_root_error()
-                .unwrap_or("workspace root is invalid");
-            capability_health.record_degraded(
-                crate::runtime_health::WORKSPACE_UNAVAILABLE,
-                format!("filesystem browser is disabled: {detail}"),
-            );
-            tracing::warn!(
-                subsystem = "startup",
-                phase = "fs.workspace_root",
-                error = detail,
-                "workspace.root invalid; fs service disabled"
-            );
-        }
-    }
-
     if let Some(web_assets_dir) = web_assets_dir {
         tracing::info!(
             subsystem = "web_server",
@@ -1447,24 +1405,6 @@ async fn run_server(
     .await;
     file_stash_runtime.shutdown().await;
     result
-}
-
-#[cfg(feature = "fs")]
-fn workspace_runtime_home() -> Option<PathBuf> {
-    workspace_runtime_home_from_env_values(
-        std::env::var_os("HOME"),
-        std::env::var_os("USERPROFILE"),
-    )
-}
-
-#[cfg(feature = "fs")]
-fn workspace_runtime_home_from_env_values(
-    home: Option<std::ffi::OsString>,
-    userprofile: Option<std::ffi::OsString>,
-) -> Option<PathBuf> {
-    home.filter(|value| !value.is_empty())
-        .or_else(|| userprofile.filter(|value| !value.is_empty()))
-        .map(PathBuf::from)
 }
 
 fn resolve_web_assets_dir(web: &crate::config::WebPreferences) -> Option<PathBuf> {
@@ -3886,11 +3826,6 @@ fn find_listening_inode(path: &str, hex_port: &str) -> Option<u64> {
 #[cfg(test)]
 #[allow(clippy::panic)]
 mod tests {
-    #[cfg(feature = "fs")]
-    use std::ffi::OsString;
-    #[cfg(feature = "fs")]
-    use std::path::PathBuf;
-
     use axum::body::Body;
     use axum::http::{Request, StatusCode};
     use futures::StreamExt;
@@ -3898,8 +3833,6 @@ mod tests {
 
     #[cfg(feature = "gateway")]
     use super::stdio_guard_degrades_gateway;
-    #[cfg(feature = "fs")]
-    use super::workspace_runtime_home_from_env_values;
     use super::{
         McpArgs, PeerNotifier, ServeCommand, Transport, allowed_hosts, allowed_origins, bind_addr,
         build_http_router, filter_registry, initialize_selected_file_stash_runtime,
@@ -4144,28 +4077,6 @@ mod tests {
         assert!(!resolve_web_ui_auth_disabled(&WebPreferences::default(), true, false).unwrap());
         assert!(!resolve_web_ui_auth_disabled(&WebPreferences::default(), true, true).unwrap());
         assert!(!resolve_web_ui_auth_disabled(&WebPreferences::default(), false, false).unwrap());
-    }
-
-    #[cfg(feature = "fs")]
-    #[test]
-    fn workspace_runtime_home_uses_userprofile_when_home_is_absent() {
-        let resolved = workspace_runtime_home_from_env_values(
-            None,
-            Some(OsString::from("/tmp/lab-userprofile")),
-        );
-
-        assert_eq!(resolved, Some(PathBuf::from("/tmp/lab-userprofile")));
-    }
-
-    #[cfg(feature = "fs")]
-    #[test]
-    fn workspace_runtime_home_uses_userprofile_when_home_is_empty() {
-        let resolved = workspace_runtime_home_from_env_values(
-            Some(OsString::from("")),
-            Some(OsString::from("/tmp/lab-userprofile")),
-        );
-
-        assert_eq!(resolved, Some(PathBuf::from("/tmp/lab-userprofile")));
     }
 
     #[test]

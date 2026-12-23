@@ -834,15 +834,15 @@ jobs:
     # surfaces are deleted from the workspace. The matrix below covers every
     # supported standalone and composed Labby product slice.
     # Every slice compiles. The gateway-only suite runs in parallel shards
-    # below on extended runs; fs and skills run focused behavioral regressions for their
-    # feature boundaries.
+    # below on extended runs; skills runs focused behavioral regressions for its
+    # feature boundary.
     env:
       # lld only; see the `test` job for why CARGO_BUILD_JOBS must stay unset.
       RUSTFLAGS: "-C linker=clang -C link-arg=-fuse-ld=lld"
     strategy:
       fail-fast: false
       matrix:
-        slice: [gateway, gateway-host, integrated-gateway, fs, skills, openapi-mcp]
+        slice: [gateway, gateway-host, integrated-gateway, skills, openapi-mcp]
     steps:
       - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
         with:
@@ -878,14 +878,13 @@ jobs:
             cargo check -p labby --no-default-features \
               --features ${{ matrix.slice }} --all-targets --locked
           fi
-      - name: Run fs-slice proxy preflight regression
-        if: matrix.slice == 'fs'
-        run: cargo test -p labby --no-default-features --features fs --locked --test doctor_proxy_preflight
       - name: Run standalone skills-slice regressions
         if: matrix.slice == 'skills'
         run: |
           cargo test -p labby --no-default-features --features skills --locked skills::
           cargo test -p labby --no-default-features --features skills --locked skill_library
+          # This slice has no gateway, so it also covers the gateway-less preflight.
+          cargo test -p labby --no-default-features --features skills --locked --test doctor_proxy_preflight
 
   gateway-slice-tests:
     name: Gateway-only tests (${{ matrix.shard }})
