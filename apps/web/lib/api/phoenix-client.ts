@@ -46,6 +46,8 @@ export interface PhoenixSession {
   /** Agent host only: tool calls and questions that wait for the operator. */
   approvals?: PhoenixPendingApproval[]
   inputs?: PhoenixPendingInput[]
+  /** Agent host only: the agent the session runs. */
+  provider?: string
   /** Agent host only: a turn is running, whether or not this page started it. */
   running?: boolean
 }

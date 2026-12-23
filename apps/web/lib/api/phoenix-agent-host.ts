@@ -8,6 +8,7 @@ import { AhpClient, AhpStateMirror, type SubscriptionEvent } from '@microsoft/ag
 import { WebSocketTransport } from '@microsoft/agent-host-protocol/ws'
 import { performServiceAction } from './service-action-client.ts'
 import { PhoenixApiError, phoenixApi, type PhoenixAttachment, type PhoenixDiagnostics, type PhoenixModel, type PhoenixReview, type PhoenixSession, type PhoenixSessionList, type PhoenixSessionSummary, type PhoenixStatus, type PhoenixTurnControl } from './phoenix-client.ts'
+import { agentSettings, changeableSettings, reasonText, type PhoenixSetting, type PhoenixSettingValue, type PhoenixSettings } from './phoenix-agent-settings.ts'
 import { projectAgentHostChat, type AgentHostChat, type PhoenixPendingApproval } from './phoenix-agent-host-projection.ts'
 
 const ROOT = 'ahp-root://'
@@ -125,6 +126,12 @@ export class PhoenixAgentHost {
   private readonly listeners = new Set<() => void>()
   private readonly rejected = new Map<string, string>()
   private failure?: Error
+  /** Per session: what this page last asked for, and why it did not take. */
+  private readonly asked = new Map<string, Record<string, PhoenixSettingValue>>()
+  private readonly settingErrors = new Map<string, string>()
+  /** The sequence number each session's config was last read at. */
+  private readonly configSeq = new Map<string, number>()
+  private readonly settingViews = new Map<string, { config: unknown; view: PhoenixSettings }>()
 
   private providers?: Promise<string[]>
 
@@ -174,6 +181,8 @@ export class PhoenixAgentHost {
     this.chats.clear()
     const channels = [ROOT, ...[...this.subscribed].filter((uri) => uri !== ROOT)]
     this.subscribed.clear()
+    // Sequence numbers start over when the host does.
+    this.configSeq.clear()
     // A subscribe still pending on the replaced socket must not stand in for this one's.
     this.subscribing.clear()
     this.failure = undefined
@@ -196,15 +205,92 @@ export class PhoenixAgentHost {
     const action = envelope.action as StateAction & { turnId?: string }
     if (envelope.rejectionReason) {
       if (action.type === 'chat/turnStarted' && action.turnId) this.rejected.set(action.turnId, envelope.rejectionReason)
+      if (action.type === 'session/configChanged') this.settingErrors.set(envelope.channel, envelope.rejectionReason)
       this.changed()
       return
     }
     if (envelope.channel.startsWith('ahp-chat:')) {
       const current = this.chats.get(envelope.channel)
       if (current) this.chats.set(envelope.channel, chatReducer(current, action as ChatAction))
+    } else if (action.type === 'session/configChanged' && envelope.serverSeq <= (this.configSeq.get(envelope.channel) ?? -1)) {
+      // The config read since then already has it.
+      return
     } else {
+      const before = this.mirror.getSession(envelope.channel)?._meta?.acpSession
       this.mirror.apply(envelope)
+      if (action.type === 'session/configChanged' || action.type === 'session/metaChanged') this.noteSettings(envelope.channel, before)
     }
+    this.changed()
+  }
+
+  /** Keeps why a setting this page changed went back, and reads the choices again when the agent lists others. */
+  private noteSettings(sessionId: string, before: unknown) {
+    const state = this.mirror.getSession(sessionId)
+    const asked = this.asked.get(sessionId)
+    const told = state?._meta?.acp as { configId?: unknown; error?: unknown } | undefined
+    if (asked && state) {
+      const changed = Object.keys(asked)
+      if (changed.every((id) => state.config?.values[id] === asked[id])) {
+        this.settingErrors.delete(sessionId)
+      } else if (told?.error && changed.some((id) => id === told.configId && state.config?.values[id] !== asked[id])) {
+        this.settingErrors.set(sessionId, this.refusal(sessionId, String(told.configId), told.error))
+      }
+    }
+    const now = state?._meta?.acpSession
+    if (now !== before && JSON.stringify(now) !== JSON.stringify(before)) void this.readConfig(sessionId).catch(() => undefined)
+  }
+
+  private refusal(sessionId: string, id: string, reason: unknown): string {
+    const title = this.mirror.getSession(sessionId)?.config?.schema.properties[id]?.title || id
+    return `${title} was not changed: ${reasonText(reason)}`
+  }
+
+  /**
+   * Reads a watched session's config again. AHP has no action for a changed
+   * schema, so new choices come only with a snapshot.
+   */
+  private async readConfig(sessionId: string): Promise<void> {
+    const client = await this.connection()
+    const generation = this.generation
+    const { snapshot } = await client.request('subscribe', { channel: sessionId })
+    const current = this.mirror.getSession(sessionId)
+    if (!snapshot || !current || generation !== this.generation || !this.subscribed.has(sessionId)) return
+    this.configSeq.set(sessionId, snapshot.fromSeq)
+    this.mirror.applySnapshot({ ...snapshot, state: { ...current, config: (snapshot.state as typeof current).config } })
+    this.changed()
+  }
+
+  /** What `provider` offers for a new session. */
+  async offered(provider: string): Promise<PhoenixSetting[]> {
+    const client = await this.connection()
+    const { schema, values } = await client.request('resolveSessionConfig', { channel: ROOT, provider })
+    return agentSettings(schema, values)
+  }
+
+  /** The agent a watched session runs. */
+  agentOf(sessionId: string): string | undefined {
+    return this.mirror.getSession(sessionId)?.provider
+  }
+
+  /** What a watched session can change now. The same object until it differs. */
+  settings(sessionId: string): PhoenixSettings | undefined {
+    const config = this.mirror.getSession(sessionId)?.config
+    const error = this.settingErrors.get(sessionId)
+    const known = this.settingViews.get(sessionId)
+    if (known && known.config === config && known.view.error === error) return known.view
+    if (!config && !error) return undefined
+    const view = { settings: config ? changeableSettings(config.schema, config.values) : [], ...(error ? { error } : {}) }
+    this.settingViews.set(sessionId, { config, view })
+    return view
+  }
+
+  /** Asks a running session's agent for another value; a refusal shows up in `settings`. */
+  async configure(sessionId: string, id: string, value: PhoenixSettingValue): Promise<void> {
+    await this.subscribe(sessionId)
+    const client = await this.connection()
+    this.asked.set(sessionId, { [id]: value })
+    this.settingErrors.delete(sessionId)
+    client.dispatch(sessionId, { type: 'session/configChanged', config: { [id]: value } } as unknown as StateAction)
     this.changed()
   }
 
@@ -282,7 +368,8 @@ export class PhoenixAgentHost {
 
   private session(sessionId: string, chatUri: string): PhoenixSession {
     const view = this.view(chatUri)
-    return { session_id: sessionId, status: 'ready', messages: view.messages, events: view.events, approvals: view.approvals, inputs: view.inputs, running: view.running }
+    const provider = this.mirror.getSession(sessionId)?.provider
+    return { session_id: sessionId, status: 'ready', ...(provider ? { provider } : {}), messages: view.messages, events: view.events, approvals: view.approvals, inputs: view.inputs, running: view.running }
   }
 
   async status(): Promise<PhoenixStatus> {
@@ -338,12 +425,13 @@ export class PhoenixAgentHost {
     return { sessions }
   }
 
-  async start(model?: string): Promise<PhoenixSession> {
+  /** `model` is the agent to start, as `models` lists it, and `config` its settings. */
+  async start(model?: string, _effort?: string, _signal?: AbortSignal, config: Record<string, PhoenixSettingValue> = {}): Promise<PhoenixSession> {
     const folder = agentHostWorkingFolder()
     if (!folder) throw new Error('Choose a working folder on the host in Phoenix settings, then send again.')
     const client = await this.connection()
     const sessionId = `ahp-session:/${uuid()}`
-    await client.request('createSession', { channel: sessionId, workingDirectories: [folderUri(folder)], ...(model ? { provider: model } : {}) })
+    await client.request('createSession', { channel: sessionId, workingDirectories: [folderUri(folder)], ...(model ? { provider: model } : {}), ...(Object.keys(config).length ? { config } : {}) })
     try {
       await this.subscribe(sessionId)
       await this.waitFor(() => {
@@ -351,6 +439,10 @@ export class PhoenixAgentHost {
         if (String(state?.lifecycle) === 'failed') throw new Error(state?.creationError?.message ?? 'The agent host could not start the session')
         return String(state?.lifecycle) === 'ready' ? true : undefined
       })
+      // The settings came after the first snapshot. Without them the chat still works.
+      await this.readConfig(sessionId).catch(() => undefined)
+      const refused = Object.entries(this.mirror.getSession(sessionId)?._meta?.refusedConfig ?? {})
+      if (refused.length) this.settingErrors.set(sessionId, refused.map(([id, why]) => this.refusal(sessionId, id, why)).join(' '))
       const chat = await this.chatOf(sessionId)
       return this.session(sessionId, chat)
     } catch (reason) {
@@ -411,6 +503,7 @@ export class PhoenixAgentHost {
     const client = await this.connection()
     await client.request('disposeSession', { channel: sessionId })
     this.subscribed.delete(sessionId)
+    this.forgetSettings(sessionId)
     return { session_id: sessionId, status: 'closed' }
   }
 
@@ -423,10 +516,18 @@ export class PhoenixAgentHost {
     const client = this.client
     for (const uri of [chat, sessionId]) {
       if (!uri || !this.subscribed.has(uri)) continue
+      this.forgetSettings(uri)
       this.subscribed.delete(uri)
       this.chats.delete(uri)
       await client?.unsubscribe(uri).catch(() => undefined)
     }
+  }
+
+  private forgetSettings(sessionId: string) {
+    this.asked.delete(sessionId)
+    this.settingErrors.delete(sessionId)
+    this.configSeq.delete(sessionId)
+    this.settingViews.delete(sessionId)
   }
 
   /** Answers a tool call's approval with the option the operator picked. */
@@ -463,6 +564,10 @@ export class PhoenixAgentHost {
     this.subscribed.clear()
     this.chats.clear()
     this.rejected.clear()
+    this.asked.clear()
+    this.settingErrors.clear()
+    this.configSeq.clear()
+    this.settingViews.clear()
     this.providers = undefined
     this.mirror = new AhpStateMirror()
     this.failure = new Error('Phoenix closed its agent host connection')

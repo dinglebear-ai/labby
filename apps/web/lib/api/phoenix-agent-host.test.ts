@@ -211,16 +211,17 @@ test('a session the host fails to start reports its error and is released', asyn
  * Microsoft's real client over an in-memory socket, against a scripted host
  * that answers the handshake and subscriptions for one ready session.
  */
-async function scriptedHost() {
+async function scriptedHost(config?: () => Record<string, unknown>) {
   const { AhpClient, InMemoryTransport } = await import('@microsoft/agent-host-protocol/client')
   const [near, far] = InMemoryTransport.pair()
   const session = 'ahp-session:/s1'
   const chat = 'ahp-chat:/s1'
   const subscribes: string[] = []
   const dispatched: Array<Record<string, unknown>> = []
+  const created: Array<Record<string, unknown>> = []
   let seq = 0
   const snapshot = (uri: string) => uri === session
-    ? { resource: uri, fromSeq: seq, state: { provider: 'claude', title: '', status: 1, createdAt: startedAt, modifiedAt: startedAt, lifecycle: 'ready', chats: [], defaultChat: chat } }
+    ? { resource: uri, fromSeq: seq, state: { provider: 'claude', title: '', status: 1, createdAt: startedAt, modifiedAt: startedAt, lifecycle: 'ready', chats: [], defaultChat: chat, ...config?.() } }
     : { resource: uri, fromSeq: seq, state: { resource: uri, title: '', status: 1, modifiedAt: startedAt, turns: [] } }
   void (async () => {
     for (let frame = await far.recv(); frame; frame = await far.recv()) {
@@ -230,6 +231,8 @@ async function scriptedHost() {
       if (message.id === undefined) continue
       let result: unknown = null
       if (message.method === 'initialize') result = { protocolVersion: '1.1.0', serverSeq: seq, snapshots: [] }
+      if (message.method === 'resolveSessionConfig') result = { schema: modeSchema(['ask', 'code']), values: { mode: 'ask' } }
+      if (message.method === 'createSession') created.push(message.params)
       if (message.method === 'subscribe') {
         subscribes.push(message.params.channel)
         // Answer on a later tick, as a real socket does.
@@ -248,8 +251,10 @@ async function scriptedHost() {
     client.connect()
     return client as unknown as AgentHostClient
   }
-  return { open, session, chat, subscribes, dispatched, action, close: () => far.close() }
+  return { open, session, chat, subscribes, dispatched, created, action, close: () => far.close() }
 }
+
+const modeSchema = (choices: string[]) => ({ type: 'object', properties: { mode: { type: 'string', title: 'Mode', enum: choices, sessionMutable: true } } })
 
 const settle = () => new Promise((resolve) => setTimeout(resolve, 30))
 
@@ -297,4 +302,59 @@ test('after the socket is replaced, the session is subscribed again on the new o
   await settle()
   const read = await phoenix.read(second.session)
   assert.deepEqual(read.messages.map((message) => message.text), ['hi'])
+})
+
+test('a new chat is offered what its agent lists, and starts with the picks', async () => {
+  Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: { getItem: () => '/work', setItem: () => undefined, removeItem: () => undefined } })
+  const host = await scriptedHost(() => ({ config: { schema: modeSchema(['ask', 'code']), values: { mode: 'ask' } }, _meta: { refusedConfig: { mode: 'not for this account' } } }))
+  // Every session channel answers with the scripted session's state.
+  const phoenix = new PhoenixAgentHost(host.open, async () => ['claude'])
+  assert.deepEqual(await phoenix.offered('claude'), [{ id: 'mode', title: 'Mode', choices: [{ value: 'ask', label: 'ask' }, { value: 'code', label: 'code' }], value: 'ask' }])
+  const starting = phoenix.start('claude', undefined, undefined, { mode: 'code' })
+  starting.catch(() => undefined)
+  await settle()
+  assert.equal(host.created[0].provider, 'claude')
+  assert.deepEqual(host.created[0].config, { mode: 'code' })
+  host.close()
+})
+
+test('a changed setting goes to the agent, and one it refuses goes back with the reason', async () => {
+  const host = await scriptedHost(() => ({ config: { schema: modeSchema(['ask', 'code']), values: { mode: 'ask' } } }))
+  const phoenix = new PhoenixAgentHost(host.open, async () => ['claude'])
+  await phoenix.read(host.session)
+  const before = phoenix.settings(host.session)
+  assert.equal(before?.settings[0].value, 'ask')
+  assert.equal(phoenix.settings(host.session), before)
+  await phoenix.configure(host.session, 'mode', 'code')
+  await settle()
+  assert.deepEqual(host.dispatched[0], { type: 'session/configChanged', config: { mode: 'code' } })
+  // The host shows the change at once and takes it back when the agent refuses it.
+  host.action(host.session, { type: 'session/configChanged', config: { mode: 'code' } })
+  await settle()
+  assert.deepEqual([phoenix.settings(host.session)?.settings[0].value, phoenix.settings(host.session)?.error], ['code', undefined])
+  host.action(host.session, { type: 'session/configChanged', config: { mode: 'ask' } })
+  host.action(host.session, { type: 'session/metaChanged', _meta: { acp: { method: 'session/set_mode', configId: 'mode', error: { code: -32000, message: 'not now' } } } })
+  await settle()
+  assert.deepEqual([phoenix.settings(host.session)?.settings[0].value, phoenix.settings(host.session)?.error], ['ask', 'Mode was not changed: not now'])
+  // The same change again, and this time it holds.
+  await phoenix.configure(host.session, 'mode', 'code')
+  host.action(host.session, { type: 'session/configChanged', config: { mode: 'code' } })
+  await settle()
+  assert.equal(phoenix.settings(host.session)?.error, undefined)
+})
+
+test('choices that change during a chat are read again', async () => {
+  let choices = ['ask', 'code']
+  const host = await scriptedHost(() => ({ config: { schema: modeSchema(choices), values: { mode: 'ask' } } }))
+  const phoenix = new PhoenixAgentHost(host.open, async () => ['claude'])
+  await phoenix.read(host.session)
+  choices = ['ask', 'code', 'plan']
+  host.action(host.session, { type: 'session/metaChanged', _meta: { acpSession: { modes: 3 } } })
+  await settle()
+  assert.deepEqual(phoenix.settings(host.session)?.settings[0].choices.map((choice) => choice.value), choices)
+  // Any other news from the agent asks for nothing.
+  const reads = host.subscribes.length
+  host.action(host.session, { type: 'session/metaChanged', _meta: { acpSession: { modes: 3 }, acp: { method: 'session/status' } } })
+  await settle()
+  assert.equal(host.subscribes.length, reads)
 })

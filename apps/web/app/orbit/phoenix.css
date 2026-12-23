@@ -202,7 +202,7 @@
   gap: 10px;
   padding: 14px;
   border-radius: 16px;
-  background: rgba(12, 26, 36, 0.7);
+  background: color-mix(in srgb, var(--aurora-control-surface) 70%, transparent);
   border: 1px solid rgba(249, 168, 196, 0.35);
 }
 
@@ -241,7 +241,7 @@
   margin: 0 14px 14px;
   padding: 10px 10px 8px 12px;
   border-radius: var(--radius-1);
-  background: rgba(12, 26, 36, 0.75);
+  background: color-mix(in srgb, var(--aurora-control-surface) 75%, transparent);
   border: 1px solid rgba(249, 168, 196, 0.4);
   display: flex;
   flex-direction: column;
@@ -270,6 +270,72 @@
 .phoenix-composer-bar { position: relative; display: flex; align-items: center; gap: 6px; }
 .phoenix-composer-bar .orbit-icon-btn { width: 28px; height: 28px; border-radius: 8px; }
 .phoenix-composer-bar .orbit-icon-btn[aria-expanded='true'] { color: var(--aurora-accent-strong); background: var(--aurora-hover-bg); }
+
+/* Which agent, account and settings a chat runs with. The menu is portalled
+   out of the panel, which clips its overflow. */
+.phoenix-agent-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  max-width: 62%;
+  height: 28px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--aurora-text-muted);
+  font: 500 12px/1 var(--font-sans);
+  cursor: pointer;
+  transition: background-color 160ms, color 160ms;
+}
+
+.phoenix-agent-button:hover, .phoenix-agent-button[data-state='open'] { background: var(--aurora-hover-bg); color: var(--aurora-text-primary); }
+.phoenix-agent-button:focus-visible { outline: 2px solid var(--aurora-accent-primary); outline-offset: 1px; }
+.phoenix-agent-button svg { width: 14px; height: 14px; flex: none; }
+.phoenix-agent-button span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; line-height: 1.4; }
+.phoenix-agent-button strong { color: var(--aurora-text-primary); font-weight: 600; }
+
+.phoenix-agent-menu {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: min(340px, calc(100vw - 24px));
+  max-height: var(--radix-popover-content-available-height);
+  overflow-y: auto;
+  padding: 12px;
+  border-radius: 14px;
+  border-color: var(--aurora-border-strong);
+  background: var(--aurora-panel-strong);
+  box-shadow: var(--aurora-shadow-strong);
+}
+
+.phoenix-agent-row { display: grid; grid-template-columns: 96px minmax(0, 1fr); align-items: center; gap: 12px; }
+/* The agent decides which settings there are. */
+.phoenix-agent-row:first-child:not(:nth-last-child(2)) { padding-bottom: 10px; border-bottom: 1px solid var(--aurora-border-default); }
+.phoenix-agent-row label { color: var(--aurora-text-muted); font: 500 12px/1.3 var(--font-sans); overflow-wrap: anywhere; }
+.phoenix-agent-menu .phoenix-meta { margin: 4px 0 0; }
+
+.phoenix-agent-select {
+  width: 100%;
+  min-width: 0;
+  border-color: var(--aurora-border-default);
+  border-radius: 8px;
+  background: var(--aurora-control-surface);
+  color: var(--aurora-text-primary);
+  font: 600 12px/1.2 var(--font-sans);
+}
+
+.phoenix-agent-error {
+  margin: 4px 0 0;
+  color: var(--aurora-error);
+  font: 500 12px/1.4 var(--font-sans);
+  overflow-wrap: anywhere;
+}
+
+@media (pointer: coarse) {
+  .phoenix-agent-button, .phoenix-agent-menu .phoenix-agent-select { height: 44px; }
+}
 
 .phoenix-send {
   display: grid;

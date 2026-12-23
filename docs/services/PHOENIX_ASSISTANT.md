@@ -1,7 +1,7 @@
 ---
 title: Phoenix Assistant UI and App Server Event Contract
 created: "2026-09-16"
-updated: 2026-12-20
+updated: 2026-12-23
 ---
 
 # Phoenix Assistant UI and App Server Event Contract
@@ -11,9 +11,8 @@ can open Labby's agent host (`/v1/agent-host`, see [Agent host](AGENT_HOST.md)),
 Phoenix is an AHP client of it: it starts Claude or Codex sessions there,
 mirrors their state with the protocol's own reducers, and shows each tool
 approval and agent question for the operator to answer, since the host never
-approves by itself. The model picker then lists the host's agents; reviews,
-diagnostics and MCP App display stay with the Codex App Server provider, and a
-session's model is set when it starts. Sessions start in the working folder
+approves by itself. Reviews, diagnostics and MCP App display stay with the Codex
+App Server provider. Sessions start in the working folder
 on the host that the operator sets in Phoenix settings, and Phoenix stops
 watching a session when it leaves it, so the host can stop idle adapters.
 Phoenix uses the agent host only when it answers within 4 seconds and the
@@ -22,6 +21,19 @@ refused, slow, or no account) Phoenix falls back to that provider without
 showing the reason. A dropped connection is reopened with a new client id and
 fresh snapshots, not AHP reconnect replay, and a turn being sent when it drops
 fails.
+
+One button in the composer names the agent and its model, and opens every
+setting that agent offers: account, model, effort, mode and any option of its
+own. The names and choices are the agent's; Phoenix lists none itself.
+
+- **Before a chat**, the choices come from `resolveSessionConfig`. An agent
+  tells the host its settings only when a session starts, so until its first
+  chat there is only the account to choose. A setting left on "Agent's default"
+  is not sent. Phoenix keeps the picks for each agent until the page is closed.
+- **During a chat**, a pick changes the running session. The account can't change
+  there. When the agent refuses a change, the setting goes back to its old value and
+  Phoenix shows the agent's reason. Picking another agent starts a new chat with
+  the next message.
 
 The rest of this document describes the Codex App Server provider, where App
 Server is the event authority.
