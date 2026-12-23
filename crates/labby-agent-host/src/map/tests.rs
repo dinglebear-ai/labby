@@ -3452,7 +3452,6 @@ async fn work_the_agent_starts_after_its_answer_ends_once_quiet() {
     assert!(f.chat_state().active_turn.is_some());
 }
 
-/// Orderings that once left a question unseen or a turn open.
 /// The client's turn can come here after the agent that refused has exited.
 #[test]
 fn a_refused_message_stays_refused_when_the_agent_stops() {
@@ -3464,6 +3463,7 @@ fn a_refused_message_stays_refused_when_the_agent_stops() {
     assert_eq!(live.refused_turn, Some(("t1".into(), "why".into())));
 }
 
+/// Orderings that once left a question unseen or a turn open.
 mod edges;
 mod reports;
 

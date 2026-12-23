@@ -1257,3 +1257,38 @@ fn terminals_of_unfinished_calls_make_room_for_new_ones() {
     let shown = told(&mut v2, output(2000)).remove(0);
     assert_eq!(shown["toolCallId"], "c2000");
 }
+
+/// What the agent sent after the end of its work must not overtake the answer.
+#[tokio::test]
+async fn what_follows_an_answer_waits_until_it_is_in_line() {
+    for early in [false, true] {
+        let mut v2 = Translator::default();
+        let say = |state: &str| json!({"sessionId": "s", "update": {"sessionUpdate": "state_update", "state": state}});
+        v2.update(say("running"));
+        let (reply, answer) = oneshot::channel();
+        let mut opened = if early {
+            // The answer to the prompt comes after the work it started.
+            v2.update(
+                json!({"sessionId": "s", "update": {"sessionUpdate": "user_message",
+                "messageId": "u1", "content": []}}),
+            );
+            v2.update(say("idle"));
+            assert!(v2.opened("s").is_empty());
+            v2.prompt_taken("s", &json!({"messageId": "u1"}), reply)
+                .unwrap()
+        } else {
+            assert!(
+                v2.prompt_taken("s", &json!({"messageId": "u1"}), reply)
+                    .is_none()
+            );
+            v2.update(say("idle"));
+            v2.opened("s").pop().unwrap()
+        };
+        assert!(v2.opened("s").is_empty());
+        let (outcome, turnstile) = answer.await.unwrap();
+        assert_eq!(outcome.unwrap()["stopReason"], "end_turn");
+        assert_eq!(opened.try_recv(), Err(oneshot::error::TryRecvError::Empty));
+        drop(turnstile);
+        assert_eq!(opened.try_recv(), Err(oneshot::error::TryRecvError::Closed));
+    }
+}

@@ -239,7 +239,7 @@ bridge (MIT). Every state change goes through the `ahp` crate's reducers.
 | `chat/truncated` without `turnId`, then `chat/turnsLoaded`, from the host | the turns a client cut come back, because the agent did not go back: see [Going back](#going-back) |
 | `session/metaChanged` `_meta.acp` with `method` `session/status` | the answer to `session/status`, asked before a session is loaded or resumed when the agent advertises `sessionCapabilities.status`: `open` when the agent has it in memory, for anyone, else `saved`. A session the agent no longer has fails to start with that reason |
 | `session/titleChanged` from the host | `session_info_update` title, and the title the agent stored when it differs from the one it was given |
-| `session/titleChanged` from a client | `session/set_title`, when the agent offers it, one at a time so that the last title stays. The host keeps the title for every agent. When no agent of that kind has run since Labby started, the host cannot know what it offers, so the title waits for the session's next start. A title that the agent gave before a client's, or that it gives while the client's is on its way, does not come back; a new one after that shows. A refusal reaches clients under `_meta.acp` with `method` `session/titleChanged` |
+| `session/titleChanged` from a client | `session/set_title`, when the agent offers it, one at a time so that the last title stays. The host keeps the title for every agent. When no agent of that kind has run since Labby started, the host cannot know what it offers, so the title waits for the session's next start. A title that the agent gave before a client's, or that it gives while the client's is on its way, does not come back; a new one after that shows. When the host knew of no title from the agent, one that a replay tells before the agent has the client's counts as given before. A refusal reaches clients under `_meta.acp` with `method` `session/titleChanged` |
 | `disposeSession` with `_meta.acp.delete` `true` | `session/delete`: the agent removes its own history of the session too. A plain `disposeSession` only takes the session out of Labby. If the agent cannot delete, refuses or takes over 10 seconds, the command fails with that reason and the session stays. Asking again is safe: a session the agent no longer has counts as deleted. A client that disconnects meanwhile does not stop it |
 | `session/metaChanged` `_meta.acpOffers` | which of `fork`, `delete` and `title` this session's agent takes, so a client can show only what works. Missing means none, or not known yet: the host learns it when the session starts, and again after Labby restarts |
 | `session/metaChanged` `_meta.acpAuth` | the answer to `auth/status`, asked at each start when the agent offers it, then `auth/status_update`. Not asked for a Claude account whose token Labby gives each session: the process's own login says nothing about it. An agent process that sessions of several owners share is not asked either, and what its first owner was shown goes away when a second one joins |
@@ -277,14 +277,18 @@ undo it, where the agent offers that. Only [ACP v2](#acp-v2) agents can.
   waited is not sent and says why. To bring them back the host cuts the whole
   chat and loads all its turns again, so a client may see it empty for a moment.
   An agent that goes back after that minute still cuts the chat. Queued and
-  steering messages stay pending meanwhile, and go out after the next turn.
+  steering messages stay pending meanwhile, and go out after the next turn. When
+  a client stopped the last turn, queued ones wait until a client sends or
+  queues another message, also when the agent goes back. They also wait after a
+  turn that the agent ended as cancelled by itself, until the next one ends.
 - An agent that goes back by itself cuts the chat too. AHP can only cut between
   turns: when it goes back to inside one, that turn stays whole, with a note
   below it. The note also appears when the host cannot tell where the point is.
 - When the prompt that carried the session's instructions (`_meta.acp.systemPrompt`)
   is among the turns that went, they go out again with the next one. After a
   Labby restart the host no longer knows which one that was, so they go out again
-  after any cut, and with a fork at a cursor.
+  after any cut, and with a fork at a cursor. They also do when the agent goes
+  back by itself to a point that the host cannot place.
 - Files stay as they are, and so do the title and the settings. A subagent's chat
   is not cut.
 

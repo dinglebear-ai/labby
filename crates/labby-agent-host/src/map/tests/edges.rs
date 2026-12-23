@@ -598,3 +598,31 @@ fn an_agents_own_work_ends_beside_starting_sessions() {
 fn a_subagents_work_ends_beside_starting_sessions() {
     ends_beside_starting_sessions(true);
 }
+
+/// What a resumed turn gets is counted anew, below all it had.
+#[test]
+fn cursors_of_a_resumed_turn_go_by_their_place() {
+    use crate::map::{cursors::Cursors, turns::Side};
+    let mut cursors = Cursors::default();
+    let tell = |cursors: &mut Cursors, id: &str, side, depth| {
+        let update = json!({"cursorId": id, "capabilities": {"fork": {}},
+            "anchor": {"type": "agent_message", "messageId": id, "position": "before"}});
+        assert!(cursors.update(
+            None,
+            Some(("t1".into(), side)),
+            Some((depth, false)),
+            &update
+        ));
+    };
+    tell(&mut cursors, "early", Side::Before, 0);
+    tell(&mut cursors, "deep", Side::Inside, 5);
+    tell(&mut cursors, "middle", Side::Inside, 3);
+    cursors.reopen("t1");
+    tell(&mut cursors, "point", Side::Inside, 1);
+    tell(&mut cursors, "late", Side::Inside, 2);
+    cursors.remove(None, "point", &[]);
+    assert!(cursors.place("early").is_some() && cursors.place("deep").is_some());
+    assert!(cursors.place("point").is_none() && cursors.place("late").is_none());
+    cursors.remove(None, "deep", &[]);
+    assert!(cursors.place("middle").is_some());
+}

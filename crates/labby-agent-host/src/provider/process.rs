@@ -1041,12 +1041,14 @@ async fn read_stdout(
                 match (pending.asked, outcome) {
                     // Its work has only begun: the answer waits for its end.
                     (Asked::Prompt(session_id), Ok(result)) => {
-                        process.with_v2(|v2| {
+                        let opened = process.with_v2(|v2| {
                             // A dead one never says that the work has ended.
-                            if process.is_alive() {
-                                v2.prompt_taken(&session_id, &result, pending.reply);
-                            }
+                            let alive = process.is_alive();
+                            alive.then(|| v2.prompt_taken(&session_id, &result, pending.reply))
                         });
+                        if let Some(opened) = opened.flatten().flatten() {
+                            let _dropped = opened.await;
+                        }
                     }
                     (_, outcome) => {
                         let (turnstile, opened) = Turnstile::new();
@@ -1185,9 +1187,13 @@ async fn deliver(
         _ => None,
     };
     // Only for a routed session, so the translator keeps nothing for others.
-    let notices = match lock(&process.v2).as_mut() {
-        Some(v2) if method == v2::UPDATE_METHOD => v2.update(params),
-        _ => vec![(method, params)],
+    let (notices, opened) = match lock(&process.v2).as_mut() {
+        Some(v2) if method == v2::UPDATE_METHOD => {
+            let adapter_session = params.get("sessionId").and_then(Value::as_str);
+            let adapter_session = adapter_session.unwrap_or_default().to_owned();
+            (v2.update(params), v2.opened(&adapter_session))
+        }
+        _ => (vec![(method, params)], Vec::new()),
     };
     for session_id in targets {
         for (method, params) in &notices {
@@ -1212,6 +1218,9 @@ async fn deliver(
                 .settle(&session_id, Some((child, false)), events)
                 .await;
         }
+    }
+    for opened in opened {
+        let _dropped = opened.await;
     }
 }
 

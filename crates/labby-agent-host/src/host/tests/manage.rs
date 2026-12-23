@@ -85,11 +85,11 @@ async fn a_title_waits_for_an_agent_that_has_not_run_yet() {
     // What the agent says of old does not count until it has been told.
     let dispatcher = host.dispatcher();
     let title = || dispatcher.session_state("ahp-session:/s1").unwrap().title;
-    dispatcher.agent_titled("ahp-session:/s1", "Old");
+    dispatcher.agent_titled("ahp-session:/s1", "Old", false);
     assert_eq!(title(), "New");
     alice.dispatch(&chat, 2, turn("t1")).await;
     provider_saw(&provider, "stored acp-s1 New").await;
-    dispatcher.agent_titled("ahp-session:/s1", "Old");
+    dispatcher.agent_titled("ahp-session:/s1", "Old", false);
     assert_eq!(title(), "New");
     let mut calls = provider.calls().split_off(before.len());
     calls.retain(|call| !call.starts_with("extras"));

@@ -149,6 +149,9 @@ struct ChatEntry {
     subs: HashSet<ConnId>,
     /// For a subagent's chat, whether the agent lets a client stop its turn.
     cancellable: bool,
+    /// A client stopped its last turn. What is queued then waits until a client
+    /// goes on, whatever else ends a turn here.
+    held: bool,
 }
 
 /// What a subagent's chat shows beside its turns.
@@ -718,6 +721,7 @@ impl Core {
                 state: chat,
                 subs: HashSet::new(),
                 cancellable: false,
+                held: false,
             },
         );
         self.sessions.insert(
@@ -1043,16 +1047,22 @@ impl Core {
     }
 
     /// The agent says the session's title. A client's own wins over one the
-    /// agent gave before it, and over any while the agent is yet to be told.
-    pub(super) fn agent_titled(&mut self, uri: &str, title: &str) {
+    /// agent gave before it, and over any while the agent is yet to be told. One
+    /// from a replay can be from before it too.
+    pub(super) fn agent_titled(&mut self, uri: &str, title: &str, replayed: bool) {
         let Some(entry) = self.sessions.get_mut(uri) else {
             return;
         };
+        if entry.state.title == title {
+            self.agent_agrees(uri);
+            return;
+        }
         let replaced = &mut entry.extras.replaced_title;
         if replaced.as_deref() == Some(title) {
             return;
         }
-        let shown = !entry.renaming && entry.renamed.is_none();
+        let unknown = replayed && replaced.as_deref() == Some("");
+        let shown = !entry.renaming && entry.renamed.is_none() && !unknown;
         let kept = (!shown).then(|| title.to_owned());
         if *replaced != kept {
             *replaced = kept;
@@ -1063,6 +1073,20 @@ impl Core {
                 uri,
                 action(json!({"type": "session/titleChanged", "title": title})),
             );
+        }
+    }
+
+    /// The agent has the title that shows. What a client's title replaced stays
+    /// replaced, but one the host has not heard of is a newer one from now on.
+    fn agent_agrees(&mut self, uri: &str) {
+        let Some(entry) = self.sessions.get_mut(uri) else {
+            return;
+        };
+        entry.agent_title = Some(entry.state.title.clone());
+        let replaced = &mut entry.extras.replaced_title;
+        if replaced.as_deref() == Some("") {
+            *replaced = None;
+            self.enqueue(uri, Job::PersistExtras);
         }
     }
 
@@ -1081,12 +1105,16 @@ impl Core {
         let current = self.sessions.get(uri).is_some_and(|entry| {
             entry.inc == inc && entry.renamed.is_none() && entry.state.title == title
         });
-        if current && stored != title {
+        if !current {
+            return;
+        }
+        if stored != title {
             self.commit_internal(
                 uri,
                 action(json!({"type": "session/titleChanged", "title": stored})),
             );
         }
+        self.agent_agrees(uri);
     }
 
     pub(super) fn dispose_session(&mut self, conn: ConnId, uri: &str) -> Result<(), RpcError> {
@@ -1210,6 +1238,7 @@ impl Core {
                 state: chat,
                 subs: HashSet::new(),
                 cancellable: false,
+                held: false,
             },
         );
         self.commit_internal(
@@ -1609,10 +1638,10 @@ impl Core {
                 {
                     if source == Source::Client {
                         entry.renamed = Some(change.title.clone());
-                        let replaced = entry.agent_title.take();
-                        let kept = replaced.is_some();
+                        let replaced = &mut entry.extras.replaced_title;
+                        let kept = entry.agent_title.is_some() || replaced.is_none();
                         if kept {
-                            entry.extras.replaced_title = replaced;
+                            *replaced = Some(entry.agent_title.take().unwrap_or_default());
                         }
                         self.enqueue(channel, Job::Rename);
                         if kept {
@@ -1638,6 +1667,18 @@ impl Core {
                 self.publish_summary(channel);
             }
             Kind::Chat => {
+                let held = match (action, source) {
+                    (StateAction::ChatTurnCancelled(_), Source::Client) => Some(true),
+                    // The host starts a turn for what a client queued.
+                    (StateAction::ChatTurnStarted(_), Source::Client | Source::Host)
+                    | (StateAction::ChatPendingMessageSet(_), Source::Client) => Some(false),
+                    _ => None,
+                };
+                if let Some(held) = held
+                    && let Some(chat) = self.chats.get_mut(channel)
+                {
+                    chat.held = held;
+                }
                 // A mapper ends a turn early when steering splits it while the
                 // agent's prompt still runs; that completion marks itself.
                 let steered = |meta: Option<&Map<String, Value>>| {
@@ -1692,7 +1733,7 @@ impl Core {
             .sessions
             .get(&chat.session)
             .is_some_and(|s| s.state.lifecycle == SessionLifecycle::Ready);
-        if chat.state.active_turn.is_some() || !ready {
+        if chat.state.active_turn.is_some() || chat.held || !ready {
             return;
         }
         let Some(message) = chat
@@ -2084,6 +2125,7 @@ impl Core {
                 state: empty_chat(uri, &now()),
                 subs: HashSet::new(),
                 cancellable: false,
+                held: false,
             };
             self.chats.insert(uri.to_owned(), entry);
         }

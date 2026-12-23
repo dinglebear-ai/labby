@@ -59,6 +59,9 @@ const MAX_MESSAGES: usize = 256;
 
 pub(super) type Reply = oneshot::Sender<(std::result::Result<Value, Value>, Turnstile)>;
 
+/// Tells that an answer is in line, by the drop of its [`Turnstile`].
+pub(super) type InLine = oneshot::Receiver<()>;
+
 /// A message for the event channel: a notification's method and params.
 pub(super) type Notice = (String, Value);
 
@@ -130,6 +133,12 @@ fn text<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
     value.get(key).and_then(Value::as_str)
 }
 
+/// Answer a prompt. Returns what tells that the answer is in line.
+fn answer(reply: Reply, outcome: Value) -> Option<InLine> {
+    let (turnstile, opened) = Turnstile::new();
+    reply.send((Ok(outcome), turnstile)).ok().map(|()| opened)
+}
+
 fn update_notice(session_id: &str, update: Value) -> Notice {
     (
         UPDATE_METHOD.to_owned(),
@@ -155,6 +164,8 @@ struct Session {
     told: Option<&'static str>,
     /// Prompts the agent took, waiting for the work they started to end.
     held: Vec<Reply>,
+    /// Of the prompts the last update answered.
+    opened: Vec<InLine>,
     /// User messages since foreground work last ended.
     messages: HashSet<String>,
     /// The last work to end since a prompt was last sent.
@@ -289,7 +300,8 @@ impl Translator {
         self.sessions.retain(|id, session| {
             let kept = keep(id);
             if !kept {
-                session.settle(&json!({"stopReason": "cancelled"}));
+                // Nothing the adapter sent asks for these, so nothing waits.
+                let _no_order = session.settle(&json!({"stopReason": "cancelled"}));
             }
             kept
         });
@@ -347,18 +359,23 @@ impl Translator {
             // A prompt it settles here can have started all the same.
             session.stopping |= session.busy || !session.held.is_empty();
             if !session.busy {
-                session.settle(&json!({"stopReason": "cancelled"}));
+                // Nothing the adapter sent asks for these, so nothing waits.
+                let _no_order = session.settle(&json!({"stopReason": "cancelled"}));
             }
         }
     }
 
     /// The agent took a prompt: answer it as v1 does, once its work has ended.
-    pub(super) fn prompt_taken(&mut self, session_id: &str, result: &Value, reply: Reply) {
+    /// Returns what tells that an answer given now is in line.
+    pub(super) fn prompt_taken(
+        &mut self,
+        session_id: &str,
+        result: &Value,
+        reply: Reply,
+    ) -> Option<InLine> {
         let Some(session) = self.sessions.get_mut(session_id) else {
             // Closed since the prompt was sent.
-            let _receiver_gone =
-                reply.send((Ok(json!({"stopReason": "cancelled"})), Turnstile::default()));
-            return;
+            return answer(reply, json!({"stopReason": "cancelled"}));
         };
         let message_id = text(result, "messageId").map(str::to_owned);
         let within = |ids: &HashSet<String>| message_id.as_ref().is_some_and(|id| ids.contains(id));
@@ -376,10 +393,11 @@ impl Translator {
             _ => None,
         };
         match over {
-            Some(outcome) => {
-                let _receiver_gone = reply.send((Ok(outcome), Turnstile::default()));
+            Some(outcome) => answer(reply, outcome),
+            None => {
+                session.held.push(reply);
+                None
             }
-            None => session.held.push(reply),
         }
     }
 
@@ -420,6 +438,13 @@ impl Translator {
         }
         params["toolCall"] = call;
         params[MARK] = json!({"standalone": standalone});
+    }
+
+    /// What tells that the answers which the last update of a session gave are
+    /// in line.
+    pub(super) fn opened(&mut self, session_id: &str) -> Vec<InLine> {
+        let session = self.sessions.get_mut(session_id);
+        session.map_or_else(Vec::new, |session| std::mem::take(&mut session.opened))
     }
 
     /// A `session/update` as the v1 messages that say the same.
@@ -495,11 +520,13 @@ impl Translator {
 }
 
 impl Session {
-    /// Answer every prompt held for the work that ended.
-    fn settle(&mut self, outcome: &Value) {
-        for reply in self.held.drain(..) {
-            let _receiver_gone = reply.send((Ok(outcome.clone()), Turnstile::default()));
-        }
+    /// Answer every prompt held for the work that ended. What the adapter sent
+    /// after that can wait for the answers to be in line.
+    fn settle(&mut self, outcome: &Value) -> Vec<InLine> {
+        let answers = self.held.drain(..);
+        answers
+            .filter_map(|reply| answer(reply, outcome.clone()))
+            .collect()
     }
 
     /// Tell the mapper about a change of state. A repeated one is no news, but
@@ -542,7 +569,7 @@ impl Session {
                 // prompt sent after that cancel.
                 let stopped = std::mem::take(&mut self.stopping);
                 if !stopped || self.cancelled || outcome["stopReason"] != "cancelled" {
-                    self.settle(&outcome);
+                    self.opened = self.settle(&outcome);
                     self.ended = Some(Ended {
                         messages: std::mem::take(&mut self.messages),
                         outcome,

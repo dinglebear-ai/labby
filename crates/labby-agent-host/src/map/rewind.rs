@@ -288,8 +288,13 @@ impl AcpMapper {
                 show();
             }
             // Also what the agent did by itself until it went back.
-            removed.extend(self.cut(dispatcher, session, &chat, kept.as_deref()));
+            let since = self.cut(dispatcher, session, &chat, kept.as_deref());
+            let ended = !since.is_empty();
+            removed.extend(since);
             self.forget_removed(dispatcher, session, cursor_id, &removed, kept.is_none());
+            if ended {
+                dispatcher.consume_queued(&chat);
+            }
             return;
         }
         show();
@@ -309,12 +314,12 @@ impl AcpMapper {
         if !kept.as_ref().is_some_and(|(_, exact)| *exact) {
             self.say_went_back(dispatcher, session);
         }
-        let empty = kept.is_some_and(|(kept, _)| kept.is_none());
+        // Nor can the host tell what is left when it cannot place the point.
+        let empty = kept.is_none_or(|(kept, _)| kept.is_none());
         self.forget_removed(dispatcher, session, cursor_id, &removed, empty);
         // The turn that ended as cancelled for this did not start what is
-        // queued behind it. One that a client stopped does not either.
-        let stopped = self.with(session, |live| live.stopped.clone());
-        if !removed.is_empty() && stopped.is_none_or(|stopped| !removed.contains(&stopped)) {
+        // queued behind it.
+        if !removed.is_empty() {
             dispatcher.consume_queued(&chat);
         }
     }

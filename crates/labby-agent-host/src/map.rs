@@ -234,9 +234,6 @@ struct Live {
     chat: Option<String>,
     /// A turn a client cancelled, until the agent answers its prompt.
     cancelled: Option<String>,
-    /// The turn a client cancelled last. Its queued messages wait for the
-    /// client's next one.
-    stopped: Option<String>,
     /// A turn started before that answer came, or before the agent took the
     /// settings changed ahead of it or went back to an earlier point: its prompt
     /// waits, so the cancelled turn's last output cannot land in it and it runs
@@ -1618,7 +1615,7 @@ impl AcpMapper {
                 None => true,
             });
             if told {
-                dispatcher.agent_titled(&dispatcher.session_uri(session), title);
+                dispatcher.agent_titled(&dispatcher.session_uri(session), title, false);
             }
         }
         let extra = update.as_object().is_some_and(|fields| {
@@ -1664,7 +1661,7 @@ impl AcpMapper {
             // A load that failed partway shows no half-replayed history.
             self.load_turns(dispatcher, session, None, chat.turns);
             if let Some(title) = title {
-                dispatcher.agent_titled(&dispatcher.session_uri(session), &title);
+                dispatcher.agent_titled(&dispatcher.session_uri(session), &title, true);
             }
         }
         self.show_cursors(dispatcher, session);
@@ -2599,7 +2596,6 @@ where
                     // first, whose answer carries that turn's id.
                     // A turn the agent started by itself has no prompt to settle.
                     live.cancelled = live.mapper().active_prompt_id().map(str::to_owned);
-                    live.stopped = Some(cancelled.turn_id.clone());
                     live.root.heard = Some(Instant::now());
                     live.mapper().end_local(&cancelled.turn_id, now_ms())
                 });

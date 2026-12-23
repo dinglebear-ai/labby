@@ -5,6 +5,8 @@
 //! and `anchor`, and names the AHP chat it is in, with the turn that holds the
 //! message or tool call the anchor names.
 
+use std::cmp::Reverse;
+
 use serde_json::{Map, Value, json};
 
 use super::turns::{ChatMapper, Side, field, text};
@@ -32,8 +34,9 @@ struct Cursor {
     /// The turn it is at, and where in it.
     place: Option<(String, Side)>,
     /// How far down that turn, when that was known as it was announced. An
-    /// agent can announce positions in any order.
-    depth: Option<(usize, bool)>,
+    /// agent can announce positions in any order. First how often the turn went
+    /// on since: what it got later is below, and counted anew.
+    depth: Option<(Reverse<usize>, (usize, bool))>,
     /// It came from an agent whose protocol has `session/rewind`.
     v2: bool,
     /// The methods that take it now.
@@ -103,7 +106,7 @@ impl Cursors {
         if cursor.anchor.is_null() && anchor.is_object() {
             cursor.anchor = anchor.clone();
             cursor.place = place;
-            cursor.depth = depth;
+            cursor.depth = depth.map(|depth| (Reverse(0), depth));
         }
         if let Some(capabilities) = update.get("capabilities") {
             cursor.capabilities = capabilities.as_object().cloned().unwrap_or_default();
@@ -177,9 +180,16 @@ impl Cursors {
 
     /// The turn goes on, so what was after all of it no longer is.
     pub(super) fn reopen(&mut self, turn_id: &str) {
-        for (turn, side) in self.0.iter_mut().filter_map(|cursor| cursor.place.as_mut()) {
-            if turn == turn_id && *side == Side::After {
-                *side = Side::Inside;
+        for cursor in &mut self.0 {
+            if let Some((turn, side)) = &mut cursor.place
+                && turn == turn_id
+            {
+                if let Some((Reverse(went_on), _)) = &mut cursor.depth {
+                    *went_on += 1;
+                }
+                if *side == Side::After {
+                    *side = Side::Inside;
+                }
             }
         }
     }

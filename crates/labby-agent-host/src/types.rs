@@ -303,8 +303,9 @@ pub struct SessionExtras {
     /// The agent keeps the session in its own archive, as far as the host
     /// knows. While it differs from `archived` the agent has yet to be told.
     pub agent_archived: bool,
-    /// The title the agent gave the session before a client gave it one. The
-    /// agent can say it again, at each start or at any time, and is ignored.
+    /// The title the agent gave the session before a client gave it one, empty
+    /// when the host knows of none. The agent can say it again, at each start or
+    /// at any time, and is ignored.
     pub replaced_title: Option<String>,
 }
 

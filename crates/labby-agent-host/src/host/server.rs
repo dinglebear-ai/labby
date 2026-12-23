@@ -111,8 +111,8 @@ impl Dispatcher {
     }
 
     /// The agent says the session's title.
-    pub(crate) fn agent_titled(&self, uri: &str, title: &str) {
-        self.lock().agent_titled(uri, title);
+    pub(crate) fn agent_titled(&self, uri: &str, title: &str, replayed: bool) {
+        self.lock().agent_titled(uri, title, replayed);
     }
 
     /// Whether a client's title for the session has yet to reach its agent.
@@ -1468,8 +1468,9 @@ async fn rename<S, P, A, M>(
             // A title the agent gave earlier can still be on its way here.
             inner.mapper.caught_up(&record.id).await;
             match result {
-                Ok(stored) => {
-                    let stored = stored.unwrap_or_else(|| title.clone());
+                // It takes no titles.
+                Ok(None) => {}
+                Ok(Some(stored)) => {
                     inner
                         .dispatcher
                         .lock()

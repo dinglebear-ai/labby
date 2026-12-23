@@ -590,6 +590,40 @@ async fn an_agent_without_titles_does_not_bring_its_old_one_back() {
     assert_eq!(agent.sent("session/resume").len(), 1);
 }
 
+/// The agent named the session long ago, but the host hears of it only from a
+/// replay, after a client gave it another name.
+#[tokio::test]
+async fn a_title_first_told_in_a_replay_does_not_undo_a_clients() {
+    let files = tempfile::tempdir().unwrap();
+    let mut later = plain_answer();
+    let steps = later.as_array_mut().unwrap();
+    steps.insert(0, json!(["once", files.path().join("exit"), [["exit"]]]));
+    let mut named = plain_answer();
+    named.as_array_mut().unwrap().insert(1, titled("Newer"));
+    let profile = json!({
+        "prompts": [plain_answer(), later, named],
+        "resumed": [titled("Old"), ["update", {"sessionUpdate": "replay_complete"}]],
+    });
+    let mut agent = CustomAgent::start_as(MOCK_V2_AGENT, profile, true).await;
+    let chat = agent.chat.clone();
+    let ended = |agent: &CustomAgent| agent.dispatcher.chat_state(&chat).unwrap().turns.len();
+    say(&mut agent, &chat, "t1").await;
+    eventually(|| ended(&agent) == 1).await;
+    rename(&mut agent, "Mine").await;
+    for (count, id, title) in [
+        (2, "t2", "Mine"),
+        (3, "t3", "Mine"),
+        (4, "t4", "Mine"),
+        // One that it gives now is news.
+        (5, "t5", "Newer"),
+    ] {
+        say(&mut agent, &chat, id).await;
+        eventually(|| ended(&agent) == count).await;
+        assert_eq!(title_of(&agent), title, "{id}");
+    }
+    assert_eq!(agent.sent("session/resume").len(), 1);
+}
+
 #[tokio::test]
 async fn a_late_answer_on_who_is_signed_in_is_not_shown_to_two_people() {
     let profile = json!({
@@ -668,4 +702,116 @@ async fn who_is_signed_in_goes_when_another_person_brings_a_login() {
         assert_eq!(seen.unwrap(), told, "{owner}");
     }
     runtime.shutdown().await;
+}
+
+/// Nothing that the agent sends after a prompt's end is told before whoever
+/// asked has put the answer in line.
+#[tokio::test]
+async fn the_reader_waits_until_a_v2_answer_is_in_line() {
+    let state = |state: &str| json!(["update", {"sessionUpdate": "state_update", "state": state}]);
+    let user = json!(["update", {"sessionUpdate": "user_message", "messageId": "u1",
+        "content": [{"type": "text", "text": "hi"}]}]);
+    let answer = json!(["answer", "u1"]);
+    let (running, idle) = (state("running"), state("idle"));
+    for steps in [
+        [&answer, &running, &user, &idle],
+        // The work can end before the prompt is answered.
+        [&running, &user, &idle, &answer],
+    ] {
+        let mut steps: Vec<Value> = steps.into_iter().cloned().collect();
+        steps.push(titled("After"));
+        let dir = tempfile::tempdir().unwrap();
+        let profile = json!({"prompt": steps});
+        let (spec, _) = conformance_tests::scripted_agent(dir.path(), MOCK_V2_AGENT, &profile);
+        let config = ProviderConfig {
+            claude: spec,
+            acp_v2: true,
+            ..ProviderConfig::default()
+        };
+        let (sink, mut events) = tokio::sync::mpsc::channel(64);
+        let runtime = AcpProviderRuntime::new(config, sink);
+        let session = SessionId::new("s1");
+        let request = StartSession {
+            session_id: session.clone(),
+            owner: OwnerId::new("one"),
+            provider: ProviderKind::Claude,
+            account: AccountLaunch {
+                account_id: AccountId::new("default"),
+                env: BTreeMap::new(),
+            },
+            cwd: "/tmp".into(),
+            mcp_servers: Vec::new(),
+            resume: None,
+            fork: None,
+            extras: crate::SessionExtras::default(),
+        };
+        runtime.start(request).await.unwrap();
+        let prompt = json!({"prompt": [{"type": "text", "text": "hi"}]});
+        let (outcome, turnstile) = runtime
+            .request_in_order(&session, "session/prompt", prompt)
+            .await;
+        assert_eq!(outcome.unwrap()["stopReason"], "end_turn");
+        let mut after = async || {
+            while let Some(event) = events.recv().await {
+                if let ProviderEvent::Notification { params, .. } = event
+                    && params["update"]["title"] == "After"
+                {
+                    return;
+                }
+            }
+        };
+        let early = tokio::time::timeout(Duration::from_millis(300), after()).await;
+        assert!(early.is_err(), "told before the answer was in line");
+        drop(turnstile);
+        tokio::time::timeout(Duration::from_secs(10), after())
+            .await
+            .unwrap();
+        runtime.shutdown().await;
+    }
+}
+
+/// Once the agent has the client's title, another one is newer, wherever the
+/// host hears of it.
+#[tokio::test]
+async fn a_title_the_agent_got_after_a_clients_shows_from_a_replay_too() {
+    for takes in [true, false] {
+        let files = tempfile::tempdir().unwrap();
+        let mut later = plain_answer();
+        if !takes {
+            // It heard of the title in some other way.
+            later.as_array_mut().unwrap().insert(1, titled("Mine"));
+        }
+        let steps = later.as_array_mut().unwrap();
+        steps.push(json!(["wait_file", files.path().join("go")]));
+        steps.push(json!(["once", files.path().join("exit"), [["exit"]]]));
+        let session = if takes {
+            json!({"title": {}})
+        } else {
+            json!({})
+        };
+        let profile = json!({
+            "capabilities": {"session": session},
+            "prompts": [plain_answer(), later, plain_answer()],
+            "resumed": [titled("Newer"), ["update", {"sessionUpdate": "replay_complete"}]],
+            "on": {"session/set_title": {"result": {}}},
+        });
+        let mut agent = CustomAgent::start_as(MOCK_V2_AGENT, profile, true).await;
+        let chat = agent.chat.clone();
+        let ended = |agent: &CustomAgent| agent.dispatcher.chat_state(&chat).unwrap().turns.len();
+        say(&mut agent, &chat, "t1").await;
+        eventually(|| ended(&agent) == 1).await;
+        rename(&mut agent, "Mine").await;
+        eventually(|| !agent.dispatcher.is_renaming(CustomAgent::SESSION)).await;
+        say(&mut agent, &chat, "t2").await;
+        eventually(|| ended(&agent) == 2).await;
+        assert_eq!(title_of(&agent), "Mine");
+        std::fs::write(files.path().join("go"), "").unwrap();
+        // It exits while idle, and the next message starts it again.
+        eventually(|| files.path().join("exit").exists()).await;
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        say(&mut agent, &chat, "t3").await;
+        eventually(|| ended(&agent) == 3).await;
+        assert_eq!(agent.sent("session/resume").len(), 1);
+        assert_eq!(title_of(&agent), "Newer", "{takes}");
+    }
 }

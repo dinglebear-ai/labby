@@ -733,6 +733,104 @@ async fn a_queued_message_waits_when_the_client_stopped_the_turn() {
     assert_eq!(agent.sent("session/prompt").len(), 2);
 }
 
+/// The second exchange, which ends when a client stops it.
+fn stoppable() -> Value {
+    json!([
+        ["answer", "u2"],
+        state("running"),
+        user("u2"),
+        cursor("c2", "u2"),
+        says("m2"),
+        ["wait_for", "session/cancel"],
+        ["update", {"sessionUpdate": "state_update", "state": "idle", "stopReason": "cancelled"}],
+    ])
+}
+
+/// The client went on after it stopped a turn, so the queue does too.
+#[tokio::test]
+async fn an_older_stop_does_not_hold_what_is_queued_behind_a_later_turn() {
+    let go = Signals::new();
+    let mut third = exchange(3, &[]);
+    let steps = third.as_array_mut().unwrap();
+    steps.pop();
+    steps.extend([go.wait("go"), rewound("c2"), state("idle")]);
+    let profile = json!({"prompts": [exchange(1, &[]), stoppable(), third, exchange(4, &[])]});
+    let mut agent = after(1, profile).await;
+    act(&mut agent, turn("t2")).await;
+    eventually(|| turn_text(&agent, "t2").contains("m2")).await;
+    act(&mut agent, stop("t2")).await;
+    assert_eq!(act(&mut agent, turn("t3")).await, None);
+    eventually(|| turn_text(&agent, "t3").contains("m3")).await;
+    assert_eq!(act(&mut agent, queued("q1")).await, None);
+    go.give("go");
+    eventually(|| agent.sent("session/prompt").len() == 4).await;
+    eventually(|| shown(&agent).len() == 2 && !shown(&agent)[1].ends_with('…')).await;
+    assert_eq!(shown(&agent)[0], "t1");
+}
+
+/// The note that the agent went back is a turn of its own in an idle chat, and
+/// must not start what the client stopped.
+#[tokio::test]
+async fn the_note_that_the_agent_went_back_sends_nothing_after_a_stop() {
+    let mut second = stoppable();
+    second.as_array_mut().unwrap().push(rewound("unknown"));
+    let profile =
+        json!({"prompts": [exchange(1, &[]), second, exchange(3, &[]), exchange(4, &[])]});
+    let mut agent = after(1, profile).await;
+    act(&mut agent, turn("t2")).await;
+    eventually(|| turn_text(&agent, "t2").contains("m2")).await;
+    assert_eq!(act(&mut agent, queued("q1")).await, None);
+    act(&mut agent, stop("t2")).await;
+    eventually(|| shown(&agent).len() == 3).await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(agent.sent("session/prompt").len(), 2);
+    // It goes out once the client goes on.
+    assert_eq!(act(&mut agent, turn("t3")).await, None);
+    eventually(|| agent.sent("session/prompt").len() == 4).await;
+}
+
+/// The turn that the message waits for goes with the history, so nothing else
+/// tells of its end.
+#[tokio::test]
+async fn a_message_queued_behind_the_agents_own_turn_goes_out_after_a_cut() {
+    let go = Signals::new();
+    let steps = [
+        state("running"),
+        says("background"),
+        go.wait("go"),
+        rewound("c2"),
+        state("idle"),
+    ];
+    let profile = json!({
+        "prompts": exchanges(3),
+        "on": {"session/rewind": {"steps": steps}},
+    });
+    let mut agent = after(2, profile).await;
+    assert_eq!(act(&mut agent, cut(Some("t1"))).await, None);
+    eventually(|| shown(&agent).len() == 2).await;
+    assert_eq!(act(&mut agent, queued("q1")).await, None);
+    go.give("go");
+    eventually(|| agent.sent("session/prompt").len() == 3).await;
+    eventually(|| shown(&agent).len() == 2 && !shown(&agent)[1].ends_with('…')).await;
+    let said = turn_text(&agent, &shown(&agent)[1]);
+    assert!(said.contains("m3"), "{said}");
+}
+
+/// The host cannot tell whether the agent still has them.
+#[tokio::test]
+async fn instructions_go_out_again_when_the_agent_went_back_to_nobody_knows_where() {
+    let acp = json!({"systemPrompt": {"mode": "append",
+        "content": [{"type": "text", "text": "Be brief."}]}});
+    let profile = json!({"prompts": [
+        exchange(1, &[]), exchange(2, &[rewound("unknown")]), exchange(3, &[]), exchange(4, &[]),
+    ]});
+    let limit = Duration::from_mins(1);
+    let agent = CustomAgent::start_v2(MOCK_V2_AGENT, profile, acp, limit).await;
+    let agent = answered(agent, 4).await;
+    let first: Vec<Value> = (0..4).map(|prompt| first_text(&agent, prompt)).collect();
+    assert_eq!(first, ["Be brief.", "t2", "Be brief.", "t4"]);
+}
+
 /// What the agent said on its way back is what counts, not how it answers.
 #[tokio::test]
 async fn an_error_after_the_agent_went_back_changes_nothing() {
