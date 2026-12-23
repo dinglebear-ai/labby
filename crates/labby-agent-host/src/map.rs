@@ -441,6 +441,18 @@ impl AcpMapper {
                     }
                     applied = false;
                     tracing::debug!(surface = "agent_host", kind, error, "mapped action skipped");
+                    if kind == "chat/turnStarted"
+                        && let Some(id) = text(&raw, "queuedMessageId")
+                    {
+                        // The agent took this steer, so it must not go out again.
+                        let taken = json!({"type": "chat/pendingMessageRemoved", "kind": "steering", "id": id});
+                        if let Ok(taken) = serde_json::from_value(taken)
+                            && let Err(error) = dispatcher.dispatch(channel, taken)
+                        {
+                            tracing::debug!(surface = "agent_host", error, "steer already gone");
+                        }
+                        pass_through(dispatcher, session, json!({"unmapped": raw}));
+                    }
                 }
                 _ => {
                     applied = false;
@@ -460,10 +472,11 @@ impl AcpMapper {
         chat: &str,
         raw: &Value,
     ) -> Option<String> {
-        let to = dispatcher.chat_state(chat)?.active_turn?.id;
+        let open = dispatcher.chat_state(chat)?.active_turn?;
         let from = text(raw, "turnId")?;
-        self.with(session, |live| live.mapper().move_open(from, &to))
-            .then_some(to)
+        self.with(session, |live| {
+            live.mapper().move_open(from, &open.id, Shown::of(&open))
+        })
     }
 
     async fn start_turn<P>(
@@ -815,44 +828,45 @@ impl AcpMapper {
     where
         P: ProviderRuntime + Clone + 'static,
     {
-        let (origin, deferred) = self.with(context.session, |live| {
-            (
-                live.mapper().active_origin_id().map(str::to_owned),
-                live.deferred.is_some() || live.mapper().is_ahead(),
-            )
-        });
-        if deferred {
-            // A turn waits for the agent, a cancel or a settings change; the
-            // steer stays pending and is sent once that turn's prompt goes out.
-            return;
-        }
-        let starting = context
-            .dispatcher
-            .chat_state(chat)
-            .is_some_and(|state| state.active_turn.is_some());
-        if origin.is_none() && starting {
-            // The host just started a turn the mapper has yet to send; the
-            // steer stays pending and follows that turn's prompt.
+        // The prompt or the agent's own turn it goes into. A turn that waits for
+        // the agent, a cancel or a settings change leaves the steer pending; it
+        // is sent once that turn's prompt goes out.
+        let open = || {
+            self.with(context.session, |live| {
+                let waits = live.deferred.is_some() || live.mapper().is_ahead();
+                (live.mapper().active_origin_id().map(str::to_owned), waits)
+            })
+        };
+        let (mut origin, mut waits) = open();
+        if waits {
             return;
         }
         if origin.is_none() {
             // Nothing to steer: the message starts a turn of its own.
             let turn_id = uuid::Uuid::new_v4().to_string();
-            let started = json!({
+            let mut started = json!({
                 "type": "chat/turnStarted",
                 "turnId": turn_id,
                 "startedAt": turns::iso(now_ms()),
                 "message": message,
                 "queuedMessageId": id,
             });
-            self.with(context.session, |live| live.chat = Some(chat.to_owned()));
-            if !self.publish_in(context.dispatcher, context.session, None, vec![started]) {
-                // A client's turn came first; the steer follows its prompt.
+            keep_newer_steer(context.dispatcher, Some(chat), &mut started);
+            let started = serde_json::from_value(started)
+                .map_err(|error| error.to_string())
+                .and_then(|started| context.dispatcher.dispatch(chat, started));
+            let Err(error) = started else {
+                self.start_turn(context, chat, &turn_id, message, Shown::default())
+                    .await;
+                return;
+            };
+            tracing::debug!(surface = "agent_host", error, "steer starts no turn");
+            // Another turn came first. The steer goes into one the agent
+            // opened, and follows the prompt of a client's.
+            (origin, waits) = open();
+            if origin.is_none() || waits {
                 return;
             }
-            self.start_turn(context, chat, &turn_id, message, Shown::default())
-                .await;
-            return;
         }
         let claim = (message.clone(), origin.clone());
         let sent = self.with(context.session, |live| {

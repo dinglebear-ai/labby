@@ -656,9 +656,21 @@ impl Session {
         if own + more <= room && self.calls.len() < MAX_TRACKED {
             return room;
         }
-        self.calls.retain(|other, call| other == id || !call.left);
+        self.drop_left(id);
         let held: usize = self.calls.values().map(|call| call.bytes).sum();
         MAX_SESSION_BYTES.saturating_sub(held - own)
+    }
+
+    /// Forget the calls left unfinished, except `id`.
+    fn drop_left(&mut self, id: &str) {
+        let calls = self.calls.iter();
+        let left: Vec<String> = calls
+            .filter(|(other, call)| *other != id && call.left)
+            .map(|(other, _)| other.clone())
+            .collect();
+        for call in left {
+            self.drop_call(&call);
+        }
     }
 
     /// Forget a finished call, and its terminals unless another call has them.
@@ -709,7 +721,10 @@ impl Session {
             return vec![update];
         };
         if !self.terminals.contains_key(&id) && self.terminals.len() >= MAX_TRACKED {
-            return vec![update];
+            self.drop_left("");
+            if self.terminals.len() >= MAX_TRACKED {
+                return vec![update];
+            }
         }
         let changed = self.terminals.entry(id.clone()).or_default().patch(&update);
         let calls: Vec<String> = self.calls_with(&id).map(str::to_owned).collect();

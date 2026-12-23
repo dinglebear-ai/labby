@@ -3620,31 +3620,121 @@ async fn a_message_sent_after_an_error_is_not_replayed_above_itself() {
     assert_eq!(turn_texts(&f), ["hi"]);
 }
 
+/// The agent opens a turn by itself with `words`, which has yet to show.
+fn agent_opens(f: &Fixture, update: &Value) -> Vec<Value> {
+    let opened = f
+        .mapper
+        .with(&f.session, |live| live.mapper().map(update, 0))
+        .unwrap();
+    assert_eq!(opened[0]["type"], "chat/turnStarted");
+    opened
+}
+
+/// A client's turn as the host has it before the mapper starts it.
+fn client_starts(f: &Fixture, id: &str) {
+    let started = serde_json::from_value(json!({
+        "type": "chat/turnStarted", "turnId": id, "startedAt": "2026-12-19T00:00:00Z",
+        "message": {"text": "hi", "origin": {"kind": "user"}},
+    }))
+    .unwrap();
+    f.host.dispatcher().dispatch(&f.chat, started).unwrap();
+}
+
 /// A client's message can come between the agent's first words and the turn
 /// they open. Both show, in the client's turn.
 #[tokio::test]
 async fn a_turn_the_agent_opens_too_late_goes_on_in_the_clients() {
+    for prompt_first in [false, true] {
+        let f = Fixture::new().await;
+        let mut words = text_chunk("agent_message_chunk", "By the way");
+        words["messageId"] = json!("m1");
+        let opened = agent_opens(&f, &words);
+        client_starts(&f, "t1");
+        let begin = || {
+            f.mapper.with(&f.session, |live| {
+                live.mapper().begin_local("t1", 0, super::Shown::default())
+            })
+        };
+        if prompt_first {
+            assert_eq!(begin(), Vec::<Value>::new());
+        }
+        let dispatcher = f.host.dispatcher();
+        f.mapper.publish(&dispatcher, &f.session, opened);
+        if !prompt_first {
+            assert_eq!(begin(), Vec::<Value>::new());
+        }
+        let mut more = text_chunk("agent_message_chunk", ", hello");
+        more["messageId"] = json!("m1");
+        f.update(more).await;
+        let active = f.chat_state().active_turn.unwrap();
+        assert_eq!(active.id, "t1");
+        assert_eq!(markdown(&active.response_parts), "By the way, hello");
+        let anchor = json!({"type": "message", "messageId": "m1"});
+        let shown_in = f
+            .mapper
+            .with(&f.session, |live| live.mapper().turn_of(&anchor));
+        assert_eq!(shown_in.as_deref(), Some("t1"));
+    }
+}
+
+/// A resumed turn has parts already; what the agent adds comes after them.
+#[tokio::test]
+async fn an_agents_turn_goes_on_below_what_a_resumed_turn_shows() {
     let f = Fixture::new().await;
-    let opened = f
-        .mapper
-        .with(&f.session, |live| {
-            live.mapper()
-                .map(&text_chunk("agent_message_chunk", "By the way"), 0)
-        })
-        .unwrap();
-    assert_eq!(opened[0]["type"], "chat/turnStarted");
+    let opened = agent_opens(&f, &text_chunk("agent_message_chunk", "new"));
+    client_starts(&f, "t1");
     let dispatcher = f.host.dispatcher();
-    let started = serde_json::from_value(json!({
-        "type": "chat/turnStarted", "turnId": "t1", "startedAt": "2026-12-19T00:00:00Z",
-        "message": {"text": "hi", "origin": {"kind": "user"}},
-    }))
-    .unwrap();
-    dispatcher.dispatch(&f.chat, started).unwrap();
+    for part in ["t1:0", "t1:1"] {
+        let part = serde_json::from_value(json!({
+            "type": "chat/responsePart", "turnId": "t1",
+            "part": {"kind": "markdown", "id": part, "content": "old "},
+        }))
+        .unwrap();
+        dispatcher.dispatch(&f.chat, part).unwrap();
+    }
     f.mapper.publish(&dispatcher, &f.session, opened);
-    f.update(text_chunk("agent_message_chunk", ", hello")).await;
-    let active = f.chat_state().active_turn.unwrap();
-    assert_eq!(active.id, "t1");
-    assert_eq!(markdown(&active.response_parts), "By the way, hello");
+    f.update(text_chunk("agent_thought_chunk", "hm")).await;
+    f.update(text_chunk("agent_message_chunk", " words")).await;
+    let parts = f.chat_state().active_turn.unwrap().response_parts;
+    let parts = serde_json::to_value(parts).unwrap();
+    let shown: Vec<&Value> = parts
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|part| &part["content"])
+        .collect();
+    assert_eq!(shown, ["old ", "old ", "new", "hm", " words"]);
+}
+
+/// A client's turn can come while a steer splits the running one. The old
+/// prompt's answer must not end it, and the steer is not sent again.
+#[tokio::test]
+async fn a_split_that_comes_too_late_leaves_the_clients_turn_alone() {
+    let mut f = Fixture::new().await;
+    f.adapter.hold_prompts();
+    f.start_turn("t1").await;
+    let dispatcher = f.host.dispatcher();
+    let steering = serde_json::from_value(pending("steering", "p1", "look here")).unwrap();
+    dispatcher.dispatch(&f.chat, steering).unwrap();
+    let message = json!({"text": "look here", "origin": {"kind": "user"}});
+    let mut split = f.mapper.with(&f.session, |live| {
+        live.mapper().steer("s1", 0, &message, Some("p1"))
+    });
+    let started = split.split_off(1);
+    assert_eq!(started[0]["type"], "chat/turnStarted");
+    f.mapper.publish(&dispatcher, &f.session, split);
+    client_starts(&f, "t2");
+    f.mapper.publish(&dispatcher, &f.session, started);
+    assert!(f.chat_state().steering_message.is_none());
+    f.mapper.with(&f.session, |live| {
+        live.mapper().begin_local("t2", 0, super::Shown::default())
+    });
+    f.notify(
+        PROMPT_RESULT_METHOD,
+        json!({"turnId": "t1", "result": {"stopReason": "end_turn"}}),
+    )
+    .await;
+    assert_eq!(f.chat_state().active_turn.unwrap().id, "t2");
 }
 
 async fn replay_old(f: &Fixture) {

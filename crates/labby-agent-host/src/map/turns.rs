@@ -115,6 +115,10 @@ struct Call {
 #[derive(Debug)]
 struct TurnContext {
     id: String,
+    /// The id the agent's own turn had before a client's took it over.
+    was: Option<String>,
+    /// The call that shows its plans.
+    plan: String,
     started_ms: i64,
     parts: Vec<Part>,
     calls: HashMap<String, Call>,
@@ -145,7 +149,9 @@ struct TurnContext {
 impl TurnContext {
     fn open(id: String, started_ms: i64) -> Self {
         Self {
+            plan: format!("{id}:plan"),
             id,
+            was: None,
             started_ms,
             parts: Vec::new(),
             calls: HashMap::new(),
@@ -163,7 +169,7 @@ impl TurnContext {
 }
 
 /// What a turn that is resumed already shows.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub(super) struct Shown {
     pub(super) parts: usize,
     pub(super) usage: Map<String, Value>,
@@ -298,15 +304,49 @@ impl ChatMapper {
         self.turn.as_ref().map(|turn| turn.id.as_str())
     }
 
-    /// The open turn `id` could not show, because a client started `to` just
-    /// before: go on in that one, whose prompt has yet to go out. Returns
-    /// whether `id` was open.
-    pub(super) fn move_open(&mut self, id: &str, to: &str) -> bool {
-        let Some(turn) = self.turn.as_mut().filter(|turn| turn.id == id) else {
+    /// The agent's own turn `id` could not show, because a client started `to`
+    /// just before: go on in that one, whose prompt may have yet to go out.
+    /// Returns the turn that shows what `id` had, if it was the agent's own.
+    pub(super) fn move_open(&mut self, id: &str, to: &str, shown: Shown) -> Option<String> {
+        let turn = self.turn.as_ref()?;
+        if turn.was.as_deref() == Some(id) {
+            return Some(turn.id.clone());
+        }
+        if turn.id != id || !self.take_over(to, shown) {
+            return None;
+        }
+        self.turn.as_mut()?.ahead = true;
+        Some(to.to_owned())
+    }
+
+    /// Let the client's turn `to` go on with what the agent's own open turn
+    /// has. Returns whether the agent had one open.
+    fn take_over(&mut self, to: &str, shown: Shown) -> bool {
+        let Some(turn) = self
+            .turn
+            .as_mut()
+            .filter(|turn| !turn.prompted && !turn.ahead && turn.origin.is_none())
+        else {
             return false;
         };
-        turn.id = to.to_owned();
-        turn.ahead = true;
+        let was = std::mem::replace(&mut turn.id, to.to_owned());
+        turn.offset = shown.parts;
+        let own = std::mem::replace(&mut turn.usage, shown.usage);
+        for (key, value) in own {
+            match value {
+                Value::Object(own) if key == "_meta" => usage_meta(turn).extend(own),
+                value => match value.as_u64() {
+                    Some(count) => add_count(&mut turn.usage, &key, count),
+                    None => drop(turn.usage.insert(key, value)),
+                },
+            }
+        }
+        for (_, shown_in) in &mut self.messages {
+            if *shown_in == was {
+                to.clone_into(shown_in);
+            }
+        }
+        turn.was = Some(was);
         true
     }
 
@@ -477,16 +517,20 @@ impl ChatMapper {
             turn.ahead = false;
             return Vec::new();
         }
-        let mut actions = if self.turn.is_some() {
-            self.end("cancelled", started_ms, None)
-        } else {
-            Vec::new()
-        };
-        let mut turn = TurnContext::open(turn_id.to_owned(), started_ms);
-        turn.offset = shown.parts;
-        turn.usage = shown.usage;
-        turn.prompted = true;
-        self.turn = Some(turn);
+        let mut actions = Vec::new();
+        // The host has this turn open, so one the agent opened never showed.
+        if !self.take_over(turn_id, shown.clone()) {
+            if self.turn.is_some() {
+                actions = self.end("cancelled", started_ms, None);
+            }
+            let mut turn = TurnContext::open(turn_id.to_owned(), started_ms);
+            turn.offset = shown.parts;
+            turn.usage = shown.usage;
+            self.turn = Some(turn);
+        }
+        if let Some(turn) = self.turn.as_mut() {
+            turn.prompted = true;
+        }
         self.silenced = false;
         for part in std::mem::take(&mut self.notices) {
             actions.extend(self.system_notification(part).unwrap_or_default());
@@ -749,12 +793,11 @@ impl ChatMapper {
     /// land on the call they belong to.
     pub(super) fn split_waits(&self) -> bool {
         self.turn.as_ref().is_some_and(|turn| {
-            let plan = plan_id(&turn.id);
             self.open_forms > 0
                 || turn
                     .calls
                     .iter()
-                    .any(|(id, call)| *id != plan && !call.finished)
+                    .any(|(id, call)| *id != turn.plan && !call.finished)
         })
     }
 
@@ -1108,7 +1151,7 @@ impl ChatMapper {
     fn show_plans(&mut self, at: i64) -> Option<Vec<Value>> {
         let mut actions = Vec::new();
         let turn = self.turn.as_mut()?;
-        let id = plan_id(&turn.id);
+        let id = turn.plan.clone();
         let first = !turn.calls.contains_key(&id);
         let turn_id = turn.id.clone();
         let entries: Vec<Value> = turn
@@ -1304,7 +1347,7 @@ impl ChatMapper {
         };
         self.open_forms = 0;
         let mut actions = Vec::new();
-        let plan = plan_id(&turn.id);
+        let plan = turn.plan.clone();
         let left: Vec<String> = turn
             .calls
             .iter()
@@ -1414,10 +1457,6 @@ fn text_delta(turn_id: &str, part_id: &str, kind: PartKind, content: &str) -> Va
         "partId": part_id,
         "content": content,
     })
-}
-
-fn plan_id(turn_id: &str) -> String {
-    format!("{turn_id}:plan")
 }
 
 fn extend(target: &mut Value, extra: Map<String, Value>) {

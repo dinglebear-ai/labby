@@ -1230,3 +1230,28 @@ fn calls_left_unfinished_make_room_for_new_ones() {
     let shown = told(&mut v2, call("c5")).remove(0);
     assert_eq!(shown["content"][0]["content"]["type"], "image");
 }
+
+/// The terminals of calls left unfinished make room too.
+#[test]
+fn terminals_of_unfinished_calls_make_room_for_new_ones() {
+    let mut v2 = Translator::default();
+    let call = |call: usize, terminal: usize| {
+        json!({"sessionUpdate": "tool_call_update", "toolCallId": format!("c{call}"),
+            "status": "in_progress",
+            "content": [{"type": "terminal", "terminalId": format!("t{terminal}")}]})
+    };
+    let output = |terminal: usize| {
+        json!({"sessionUpdate": "terminal_output_chunk", "terminalId": format!("t{terminal}"),
+            "data": "aGk="})
+    };
+    agent_state(&mut v2, "running");
+    for n in 0..1024 {
+        told(&mut v2, call(n % 1000, n));
+        told(&mut v2, output(n));
+    }
+    agent_stops(&mut v2, "cancelled");
+    agent_state(&mut v2, "running");
+    told(&mut v2, call(2000, 2000));
+    let shown = told(&mut v2, output(2000)).remove(0);
+    assert_eq!(shown["toolCallId"], "c2000");
+}
