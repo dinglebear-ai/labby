@@ -972,10 +972,7 @@ impl Core {
             return None;
         }
         let record = entry.record.clone();
-        let due = entry
-            .renamed
-            .take()
-            .and_then(|title| record.map(|record| (record, title)));
+        let due = record.zip(entry.renamed.take());
         entry.renaming = due.is_some();
         due
     }

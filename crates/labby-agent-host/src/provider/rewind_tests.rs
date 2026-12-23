@@ -210,7 +210,7 @@ async fn a_cut_goes_only_where_the_agent_offers_one() {
     let refused = act(&mut agent, cut(Some("t1"))).await.unwrap();
     assert!(refused.contains("stop it first"), "{refused}");
     assert_eq!(shown(&agent), ["t1", "t2", "t3…"]);
-    assert!(agent.sent("session/rewind").is_empty());
+    assert_eq!(agent.sent("session/rewind"), Vec::<Value>::new());
 }
 
 /// The agent takes a stopped prompt all the same, and its message can come

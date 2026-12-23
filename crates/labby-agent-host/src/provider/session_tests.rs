@@ -101,7 +101,7 @@ async fn a_session_the_agent_does_not_delete_stays() {
         let answer = dispose(&mut agent, json!({"delete": true})).await;
         let why = answer["error"]["message"].as_str().unwrap();
         assert!(why.contains("cannot delete a session"), "{why}");
-        assert!(agent.sent("session/delete").is_empty());
+        assert_eq!(agent.sent("session/delete"), Vec::<Value>::new());
         // Only removing it from the host still works.
         let answer = dispose(&mut agent, json!({})).await;
         assert!(answer.get("error").is_none(), "{answer}");
@@ -142,7 +142,7 @@ async fn a_title_the_agent_refuses_says_so_and_one_it_cannot_take_stays_here() {
     for mut agent in both(json!({}), json!({}), on).await {
         agent.dispatch(CustomAgent::SESSION, rename.clone()).await;
         tokio::time::sleep(Duration::from_millis(100)).await;
-        assert!(agent.sent("session/set_title").is_empty());
+        assert_eq!(agent.sent("session/set_title"), Vec::<Value>::new());
         let state = agent.dispatcher.session_state(CustomAgent::SESSION);
         assert_eq!(state.unwrap().title, "Mine");
     }
@@ -162,8 +162,8 @@ async fn clients_see_who_is_signed_in_and_what_is_left() {
     }
     for agent in both(json!({}), json!({}), on).await {
         tokio::time::sleep(Duration::from_millis(100)).await;
-        assert!(agent.sent("auth/status").is_empty());
-        assert!(agent.sent("quota/status").is_empty());
+        assert_eq!(agent.sent("auth/status"), Vec::<Value>::new());
+        assert_eq!(agent.sent("quota/status"), Vec::<Value>::new());
     }
 }
 
@@ -284,7 +284,7 @@ async fn a_fork_goes_only_where_the_agent_offers_one() {
         let message = answer["error"]["message"].as_str().unwrap_or_default();
         assert!(message.contains(why), "{answer}");
     }
-    assert!(agent.sent("session/fork").is_empty());
+    assert_eq!(agent.sent("session/fork"), Vec::<Value>::new());
     let answer = fork(&mut agent, at("here"), json!({})).await;
     assert!(answer.get("error").is_none(), "{answer}");
     eventually(|| !agent.sent("session/resume").is_empty()).await;
@@ -303,6 +303,6 @@ async fn an_agent_that_cannot_fork_says_so() {
         };
         eventually(|| failed().is_some()).await;
         assert!(failed().unwrap().contains("cannot fork a session"));
-        assert!(agent.sent("session/fork").is_empty());
+        assert_eq!(agent.sent("session/fork"), Vec::<Value>::new());
     }
 }

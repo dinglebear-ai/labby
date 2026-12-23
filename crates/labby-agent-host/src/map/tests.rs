@@ -3893,6 +3893,6 @@ async fn a_link_that_is_no_web_address_is_not_offered() {
     let params = json!({"sessionId": "acp-s1", "mode": "url", "elicitationId": "l1",
         "message": "Open me", "url": "javascript://x/%0aalert(1)"});
     f.ask(9, "elicitation/create", params).await;
-    assert!(asked(&f).is_empty());
-    assert!(f.adapter.calls("respond").is_empty());
+    assert_eq!(asked(&f), Vec::<Value>::new());
+    assert_eq!(f.adapter.calls("respond"), Vec::<Value>::new());
 }

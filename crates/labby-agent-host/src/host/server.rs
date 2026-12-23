@@ -739,8 +739,7 @@ where
         .as_ref()
         .and_then(Value::as_str)
         .map(AccountId::new);
-    let mut point = None;
-    if let Some(source) = source {
+    let fork = if let Some(source) = source {
         // A copy lives with the original: same agent, login and folders.
         if source.provider != provider
             || (account.is_some() && account != source.account)
@@ -763,8 +762,10 @@ where
         for (key, value) in source.extras.settings {
             config.entry(key).or_insert(value);
         }
-        point = Some(source.point);
-    }
+        Some(source.point)
+    } else {
+        None
+    };
     inner
         .storm
         .admit(&inner.limits)
@@ -779,7 +780,7 @@ where
         Job::Create {
             account,
             resume,
-            fork: point,
+            fork,
             config,
         },
     )?;
