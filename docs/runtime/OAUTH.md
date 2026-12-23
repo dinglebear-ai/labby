@@ -152,8 +152,10 @@ Set `LABBY_AUTH_MODE=oauth`, `LABBY_AUTH_PROVIDER=oidc`,
 email and encryption key. The TOML equivalents under `[auth]` are
 `provider = "oidc"`, `oidc_issuer_url` and `oidc_client_id`. Settings of a
 provider that is not selected are ignored. Register the exact callback
-`https://<labby-host>/auth/oidc/callback` if the login keeps a list. The
-interactive setup CLI does not provision this provider.
+`https://<labby-host>/login` if the login keeps a list. Some logins keep only
+the host of the return address and always send the browser to `/login` there, so
+Labby uses that path. With such a login, `LABBY_PUBLIC_URL` cannot have a path of
+its own. The interactive setup CLI does not provision this provider.
 
 **Who gets in.** Such a login may let anybody create an account, so signing in
 there proves nothing by itself. Labby admits a person only when the login says
@@ -447,8 +449,8 @@ include /config/nginx/proxy.conf;
 ```
 
 These rules cover explicitly ported native callbacks. Apply the same preservation
-contract to the selected provider callback (`/auth/google/callback` or
-`/auth/oidc/callback`) and any authorization/consent route that returns a client
+contract to the selected provider callback (`/auth/google/callback`,
+`/auth/oidc/callback` or `/login`) and any authorization/consent route that returns a client
 redirect. Do not change unrelated proxy routes or disable browser TLS protections.
 Validate the proxy configuration before reloading it.
 
@@ -604,6 +606,7 @@ OAuth mode exposes:
 - `GET /authorize`
 - `GET /auth/google/callback`
 - `GET /auth/oidc/callback`
+- `GET /login` (only with `oidc`)
 - `GET /native/callback`
 - `POST /native/poll`
 - `POST /token`

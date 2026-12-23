@@ -807,7 +807,7 @@ pub(crate) mod tests {
         let mut provider = test_authelia_provider();
         provider.profile = &PUBLIC_CLIENT;
         provider.client_secret = String::new();
-        provider.redirect_uri = Url::parse("https://lab.example.com/auth/oidc/callback").unwrap();
+        provider.redirect_uri = Url::parse("https://lab.example.com/login").unwrap();
         provider
     }
 

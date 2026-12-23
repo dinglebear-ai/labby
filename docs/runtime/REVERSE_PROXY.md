@@ -30,7 +30,8 @@ front of that listener and configure public MCP routes in Labby.
 - Forward `/.well-known/oauth-protected-resource/<route>` to Labby.
 - Forward `/.well-known/ai-catalog.json` and `<route>/server-card` to Labby
   without authentication (SEP-2127 Server Cards; see `docs/surfaces/MCP.md`).
-- Forward `/auth/oidc/callback` unchanged when Authelia is selected. Disable
+- Forward `/auth/oidc/callback` unchanged when Authelia is selected, and
+  `/login` when `oidc` is. Disable
   request-target/query logging on OAuth callbacks: authorization `code`,
   `state`, and provider error parameters must not enter proxy access logs,
   traces, analytics, or error pages.
@@ -63,7 +64,8 @@ server {
     server_name mcp.example.com lab.example.com;
 
     # OAuth codes and state remain in the upstream request but never enter the
-    # edge access log. Both provider callbacks are fixed Labby routes.
+    # edge access log. The provider callbacks are fixed Labby routes; with the
+    # `oidc` provider the path is /login.
     location = /auth/oidc/callback {
         access_log off;
         proxy_pass http://labby:8765;

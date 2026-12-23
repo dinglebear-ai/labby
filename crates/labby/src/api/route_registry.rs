@@ -961,6 +961,11 @@ mod tests {
                 "/auth/oidc/callback",
                 "/auth/google/callback",
             ),
+            (
+                labby_auth::config::InboundProviderKind::Oidc,
+                "/login",
+                "/auth/oidc/callback",
+            ),
         ] {
             let routes = oauth_protocol_descriptors_for_provider(provider);
             assert!(routes.iter().any(|route| route.path == expected));

@@ -24,6 +24,9 @@ pub struct LinearMcpLogin {
 
 pub const GOOGLE_CALLBACK_PATH: &str = "/auth/google/callback";
 pub const AUTHELIA_CALLBACK_PATH: &str = "/auth/oidc/callback";
+/// Some logins keep only the origin of the return address and send the browser
+/// to `/login` there, so that is the return address Labby gives.
+pub const OIDC_CALLBACK_PATH: &str = "/login";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -46,6 +49,18 @@ impl InboundProviderKind {
             Self::Authelia => "authelia",
             Self::Linear => "linear",
             Self::Oidc => "oidc",
+        }
+    }
+
+    /// Where the provider sends the browser back to. Google's can be changed in
+    /// the older setup without `{PREFIX}_AUTH_PROVIDER`.
+    #[must_use]
+    pub const fn callback_path(self) -> &'static str {
+        match self {
+            Self::Google => GOOGLE_CALLBACK_PATH,
+            Self::Authelia => AUTHELIA_CALLBACK_PATH,
+            Self::Linear => LINEAR_CALLBACK_PATH,
+            Self::Oidc => OIDC_CALLBACK_PATH,
         }
     }
 

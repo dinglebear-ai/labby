@@ -47,13 +47,7 @@ pub struct AuthRouteSpec {
 /// product mounting, generated route metadata, and proxy projection.
 #[must_use]
 pub fn auth_route_specs(provider: crate::config::InboundProviderKind) -> Vec<AuthRouteSpec> {
-    let callback = match provider {
-        crate::config::InboundProviderKind::Google => "/auth/google/callback",
-        crate::config::InboundProviderKind::Authelia | crate::config::InboundProviderKind::Oidc => {
-            crate::config::AUTHELIA_CALLBACK_PATH
-        }
-        crate::config::InboundProviderKind::Linear => crate::config::LINEAR_CALLBACK_PATH,
-    };
+    let callback = provider.callback_path();
     vec![
         AuthRouteSpec {
             id: AuthRouteId::AuthorizationServerMetadata,
