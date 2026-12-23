@@ -5,8 +5,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use crate::skills::{
-    ResourceDigest, SkillEntry, SkillResource, ValidatedSkill, parse_skill_md_frontmatter,
-    validate_skill_entry_detailed,
+    SKILL_MD_FILE, SkillEntry, SkillResource, ValidatedSkill, first_party_skill_uri,
+    parse_skill_md_frontmatter, validate_skill_entry_detailed,
 };
 
 use super::local_io::SnapshotFile;
@@ -113,10 +113,7 @@ impl ArtifactStore {
             materialized.interchange.revision.parent_revision_id =
                 Some(record.current_revision_id.clone());
         }
-        let root = format!(
-            "skill://labby/{}/",
-            materialized.interchange.descriptor.name
-        );
+        let root = first_party_skill_uri(&materialized.interchange.descriptor.name, "");
         let files = materialized
             .resources
             .into_iter()
@@ -237,17 +234,12 @@ fn materialize_skill_bytes(
         validation::validate_json(metadata, "skill_metadata", 32_768, true)?;
     }
 
-    let root = format!("skill://labby/{name}");
     let resources_manifest = by_path
         .iter()
-        .map(|(path, bytes)| SkillResource {
-            uri: format!("{root}/{path}"),
-            digest: ResourceDigest::of_bytes(bytes).to_wire(),
-            size: bytes.len() as u64,
-        })
+        .map(|(path, bytes)| SkillResource::from_bytes(first_party_skill_uri(name, path), bytes))
         .collect();
     let entry = SkillEntry {
-        uri: format!("{root}/SKILL.md"),
+        uri: first_party_skill_uri(name, SKILL_MD_FILE),
         frontmatter,
         resources: Some(resources_manifest),
         meta: None,
@@ -256,7 +248,7 @@ fn materialize_skill_bytes(
         validate_skill_entry_detailed(&entry).map_err(|_| ArtifactError::SkillVerification)?;
     let resources = by_path
         .into_iter()
-        .map(|(path, bytes)| (format!("{root}/{path}"), bytes))
+        .map(|(path, bytes)| (first_party_skill_uri(name, &path), bytes))
         .collect();
     let interchange = interchange_from_validated_skill(&skill, &resources, provenance)?;
     Ok(MaterializedSkill {

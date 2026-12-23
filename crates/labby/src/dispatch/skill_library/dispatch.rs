@@ -13,6 +13,7 @@ use labby_runtime::artifacts::{
     LibraryMutationOutcome, LibrarySnapshot, LibraryTimestamp, SkillLibraryFile,
     SkillLibraryRecord, SkillTransactionBoundary, SkillVisibility,
 };
+use labby_runtime::skills::{SKILL_MD_FILE, first_party_skill_uri};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
@@ -1430,7 +1431,7 @@ fn summary(
             source: provenance_source(record.provenance_provider.as_deref()),
         },
         materialized,
-        canonical_uri: active.then(|| format!("skill://labby/{}/SKILL.md", record.name)),
+        canonical_uri: active.then(|| first_party_skill_uri(&record.name, SKILL_MD_FILE)),
         current_generation,
         published_library_version,
         allowed_actions: item_allowed_actions(can_mutate, active),

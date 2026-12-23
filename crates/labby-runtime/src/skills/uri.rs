@@ -37,6 +37,12 @@ pub const SKILL_MD_FILE: &str = "SKILL.md";
 /// it; enforced at config-validation time for upstreams with skills proxying on.
 pub const FIRST_PARTY_ORIGIN: &str = "labby";
 
+/// URI of one file of a skill Labby serves itself, by its path inside the skill.
+#[must_use]
+pub fn first_party_skill_uri(skill: &str, path: &str) -> String {
+    format!("{SKILL_URI_SCHEME}{FIRST_PARTY_ORIGIN}/{skill}/{path}")
+}
+
 /// A parsed `skill://` URI.
 ///
 /// Stores the whole `<skill-path>/<file-path>` and derives the first-segment

@@ -31,17 +31,13 @@ use std::time::Instant;
 
 use labby_runtime::skills::wire::{SkillEntry, SkillResource};
 use labby_runtime::skills::{
-    FIRST_PARTY_ORIGIN, ResourceDigest, limits, parse_skill_md_frontmatter,
+    SKILL_MD_FILE, first_party_skill_uri, limits, parse_skill_md_frontmatter,
 };
 
 use super::admission::{AdmissionLimits, AdmissionTotals};
 
 /// Largest single operator-provided file that will be served.
 const MAX_LOCAL_SKILL_FILE_BYTES: u64 = limits::MAX_SKILL_RESOURCE_BYTES as u64;
-
-/// Directory under `$LABBY_HOME` scanned for operator skills.
-#[cfg(test)]
-const LOCAL_SKILLS_DIR: &str = "skills";
 
 /// One operator-provided skill, read and digested in a single pass.
 #[derive(Debug, Clone)]
@@ -111,11 +107,6 @@ pub(crate) struct LocalLoadLimit {
     pub(crate) counters: LocalLoadCounters,
 }
 
-#[cfg(test)]
-fn local_skills_root() -> PathBuf {
-    labby_runtime::lab_home().join(LOCAL_SKILLS_DIR)
-}
-
 /// Collect every readable file under `dir`, relative to it.
 ///
 /// Refuses symlinks at any depth rather than resolving them: a link inside an
@@ -173,24 +164,8 @@ fn open_local_skill_file(
     {
         use std::os::unix::fs::MetadataExt as _;
 
-        use rustix::fs::{Mode, OFlags, openat};
-
-        let dir_flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
-        let mut parent = openat(rustix::fs::CWD, _root, dir_flags, Mode::empty())?;
         let relative = path.strip_prefix(_root).map_err(std::io::Error::other)?;
-        for component in relative.parent().into_iter().flat_map(Path::components) {
-            parent = openat(&parent, component.as_os_str(), dir_flags, Mode::empty())?;
-        }
-        let name = relative
-            .file_name()
-            .ok_or_else(|| std::io::Error::other("missing file name"))?;
-        let fd = openat(
-            &parent,
-            name,
-            OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK,
-            Mode::empty(),
-        )?;
-        let file = std::fs::File::from(fd);
+        let file = labby_runtime::path_safety::open_beneath_no_follow(_root, relative)?;
         let actual = file.metadata()?;
         if !actual.is_file() || actual.dev() != _expected.dev() || actual.ino() != _expected.ino() {
             return Err(std::io::Error::other("skill file changed before read"));
@@ -264,7 +239,7 @@ fn load_skill(
     }
     after_stat(dir);
 
-    let skill_md_uri = format!("skill://{FIRST_PARTY_ORIGIN}/{name}/SKILL.md");
+    let skill_md_uri = first_party_skill_uri(name, SKILL_MD_FILE);
     let mut resources = Vec::with_capacity(found.len());
     let mut files = BTreeMap::new();
     let mut skill_md = None;
@@ -334,19 +309,15 @@ fn load_skill(
             SkillLoadError::Invalid(format!("{} is not valid UTF-8", path.display()))
         })?;
         retained_bytes += body.len();
-        let uri = format!("skill://{FIRST_PARTY_ORIGIN}/{name}/{relative}");
+        let uri = first_party_skill_uri(name, &relative);
         // Digest computed from the same bytes that will be served.
         let hash_started = Instant::now();
-        let digest = ResourceDigest::of_bytes(body.as_bytes()).to_wire();
+        let resource = SkillResource::from_bytes(uri.clone(), body.as_bytes());
         counters.hash_nanos = counters
             .hash_nanos
             .saturating_add(hash_started.elapsed().as_nanos() as u64);
-        resources.push(SkillResource {
-            uri: uri.clone(),
-            digest,
-            size: body.len() as u64,
-        });
-        if relative == "SKILL.md" {
+        resources.push(resource);
+        if relative == SKILL_MD_FILE {
             skill_md = Some(body.clone());
         }
         files.insert(uri, body);
@@ -383,18 +354,6 @@ fn load_skill(
 enum SkillLoadError {
     Invalid(String),
     Limit(LocalLoadLimit),
-}
-
-/// Load every operator skill under `$LABBY_HOME/skills`.
-///
-/// An absent directory is the normal case and yields nothing. A skill that
-/// cannot be loaded is skipped with a warning rather than failing the scan —
-/// one bad directory must not cost an operator their other skills.
-#[cfg(test)]
-pub(crate) fn load_local_skills() -> BTreeMap<String, LocalSkill> {
-    load_local_skills_bounded(&local_skills_root(), None)
-        .expect("unbounded local loader cannot exceed a limit")
-        .skills
 }
 
 #[cfg(test)]
@@ -444,6 +403,13 @@ fn load_local_skills_bounded_with_hook(
         limits,
         after_stat,
     )
+}
+
+/// Whether the folder `name` at `dir` in a git checkout is a skill: not hidden,
+/// and holding a real `SKILL.md`. The caller checks that `dir` is a real folder.
+pub(super) fn is_checkout_skill(name: &str, dir: &Path) -> bool {
+    !name.starts_with('.')
+        && std::fs::symlink_metadata(dir.join(SKILL_MD_FILE)).is_ok_and(|meta| meta.is_file())
 }
 
 fn load_skill_roots_with_hook(
@@ -511,11 +477,7 @@ fn load_skill_roots_with_hook(
             let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
                 continue;
             };
-            if source.is_some()
-                && (name.starts_with('.')
-                    || !std::fs::symlink_metadata(path.join("SKILL.md"))
-                        .is_ok_and(|meta| meta.is_file()))
-            {
+            if source.is_some() && !is_checkout_skill(name, &path) {
                 // Not a skill: a repository's docs, sources, or `.git`.
                 continue;
             }

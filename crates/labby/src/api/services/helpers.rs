@@ -10,7 +10,7 @@
 
 use std::{future::Future, net::SocketAddr};
 
-use axum::{Json, http::HeaderMap};
+use axum::{Extension, Json, http::HeaderMap};
 use serde_json::Value;
 use tracing::Instrument;
 
@@ -44,6 +44,52 @@ pub fn dispatch_meta_from_headers<'a>(
         ip: peer_addr.map(|addr| addr.ip().to_string()),
         is_lab_admin: auth.map(|ctx| ctx.scopes.iter().any(|scope| scope == "lab:admin")),
     }
+}
+
+/// Whether the request carries `lab:admin`. A request without credentials does not.
+pub(crate) fn has_admin_scope(auth: Option<&Extension<AuthContext>>) -> bool {
+    auth.is_some_and(|ctx| ctx.0.scopes.iter().any(|scope| scope == "lab:admin"))
+}
+
+/// Whether `action` needs `lab:admin`. The built-in `help` and `schema` do not;
+/// an action missing from `actions` does, so an unknown name fails closed.
+pub(crate) fn action_requires_admin(service: &str, actions: &[ActionSpec], action: &str) -> bool {
+    let bare = action
+        .strip_prefix(service)
+        .and_then(|rest| rest.strip_prefix('.'))
+        .unwrap_or(action);
+    if matches!(bare, "help" | "schema") {
+        return false;
+    }
+    actions
+        .iter()
+        .find(|spec| spec.name == action)
+        .is_none_or(|spec| spec.requires_admin)
+}
+
+/// Refuse `action` before dispatch unless it is open or the caller is an admin.
+pub(crate) fn require_action_admin(
+    service: &'static str,
+    actions: &[ActionSpec],
+    action: &str,
+    request_id: Option<&str>,
+    auth: Option<&Extension<AuthContext>>,
+) -> Result<(), ToolError> {
+    if !action_requires_admin(service, actions, action) || has_admin_scope(auth) {
+        return Ok(());
+    }
+    tracing::warn!(
+        surface = "api",
+        service,
+        action,
+        request_id,
+        kind = "forbidden",
+        "{service} action rejected: lab:admin scope required"
+    );
+    Err(ToolError::Sdk {
+        sdk_kind: "forbidden".to_string(),
+        message: format!("action `{action}` requires `lab:admin` scope"),
+    })
 }
 
 /// Dispatch a service action request with unknown-action gate and logging.

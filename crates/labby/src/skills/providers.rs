@@ -12,7 +12,7 @@ use labby_runtime::skills::{
     ValidatedSkill, validate_skill_entry,
 };
 
-use super::{EMBEDDED_FILES, first_party_uri, local};
+use super::local;
 
 #[derive(Debug, Clone)]
 struct SnapshotSkill {
@@ -29,65 +29,39 @@ pub(crate) struct SnapshotSkillProvider {
 
 impl SnapshotSkillProvider {
     pub(crate) fn bundled() -> Self {
-        let mut grouped: BTreeMap<&str, Vec<(&str, &str)>> = BTreeMap::new();
-        for (name, path, body) in EMBEDDED_FILES {
-            grouped.entry(name).or_default().push((path, body));
-        }
-        let entries = super::build_first_party_skills();
-        let mut skills = BTreeMap::new();
-        for (name, skill) in entries {
-            let validated = match validate_skill_entry(&skill.entry) {
-                Ok(validated) => validated,
-                Err(reason) => {
-                    tracing::error!(skill = %name, reason = %reason.as_str(), "validated bundled registry produced an invalid provider entry");
-                    continue;
-                }
-            };
-            let Some(group) = grouped.remove(name.as_str()) else {
-                tracing::error!(skill = %name, "bundled provider entry has no embedded file group");
-                continue;
-            };
-            let files = group
-                .into_iter()
-                .map(|(path, body)| (first_party_uri(&name, path), body.to_string()))
-                .collect::<BTreeMap<_, _>>()
-                .into();
-            skills.insert(
-                skill.entry.uri.clone(),
-                Arc::new(SnapshotSkill { validated, files }),
-            );
-        }
-        for name in grouped.keys() {
-            tracing::error!(skill = %name, "embedded file group produced no bundled provider entry");
-        }
-        Self {
-            id: SkillProviderId::new(SkillProviderKind::Bundled, "labby"),
-            skills,
-        }
+        Self::from_skills(
+            SkillProviderId::new(SkillProviderKind::Bundled, "labby"),
+            super::bundled_skills(),
+        )
     }
 
     pub(crate) fn operator_local_from(
         local_skills: impl IntoIterator<Item = local::LocalSkill>,
     ) -> Self {
-        let skills = local_skills
+        Self::from_skills(
+            SkillProviderId::new(SkillProviderKind::OperatorLocal, "labby-home"),
+            local_skills,
+        )
+    }
+
+    fn from_skills(
+        id: SkillProviderId,
+        skills: impl IntoIterator<Item = local::LocalSkill>,
+    ) -> Self {
+        let skills = skills
             .into_iter()
-            .filter_map(|skill| {
-                let validated = match validate_skill_entry(&skill.entry) {
+            .filter_map(|local::LocalSkill { entry, files }| {
+                let validated = match validate_skill_entry(&entry) {
                     Ok(validated) => validated,
                     Err(reason) => {
-                        tracing::warn!(skill = %skill.entry.uri, reason = %reason.as_str(), "operator skill became invalid while constructing provider snapshot");
+                        tracing::warn!(provider = ?id.kind(), skill = %entry.uri, reason = %reason.as_str(), "skill became invalid while constructing provider snapshot");
                         return None;
                     }
                 };
-                let source_id = skill.entry.uri.clone();
-                let files = skill.files;
-                Some((source_id, Arc::new(SnapshotSkill { validated, files })))
+                Some((entry.uri, Arc::new(SnapshotSkill { validated, files })))
             })
             .collect();
-        Self {
-            id: SkillProviderId::new(SkillProviderKind::OperatorLocal, "labby-home"),
-            skills,
-        }
+        Self { id, skills }
     }
 
     fn requested_skill(

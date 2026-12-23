@@ -66,31 +66,7 @@ pub async fn read_receipted_artifact(
 
 #[cfg(unix)]
 fn open_contained(root: &Path, relative: &Path) -> Result<std::fs::File, ToolError> {
-    use nix::fcntl::{OFlag, open, openat};
-    use nix::sys::stat::Mode;
-    // Every untrusted component is opened relative to a held directory FD.
-    // NOFOLLOW and NONBLOCK reject symlink/FIFO races without unsafe code.
-    let directory_flags =
-        OFlag::O_RDONLY | OFlag::O_DIRECTORY | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC;
-    let mut directory = open(root, directory_flags, Mode::empty()).map_err(|_| unavailable())?;
-    let components = relative.components().collect::<Vec<_>>();
-    for (index, component) in components.iter().enumerate() {
-        let std::path::Component::Normal(name) = component else {
-            return Err(unavailable());
-        };
-        let flags = if index + 1 == components.len() {
-            OFlag::O_RDONLY | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC | OFlag::O_NONBLOCK
-        } else {
-            directory_flags
-        };
-        let descriptor =
-            openat(&directory, Path::new(name), flags, Mode::empty()).map_err(|_| unavailable())?;
-        if index + 1 == components.len() {
-            return Ok(std::fs::File::from(descriptor));
-        }
-        directory = descriptor;
-    }
-    Err(unavailable())
+    labby_runtime::path_safety::open_beneath_no_follow(root, relative).map_err(|_| unavailable())
 }
 
 #[cfg(not(unix))]
