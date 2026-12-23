@@ -553,9 +553,6 @@ fn build_registry(apply_runtime_conditions: bool) -> ToolRegistry {
         dispatch_fn!(crate::dispatch::access::dispatch_unbound),
     ));
 
-    reg.register_caller_bound(RegisteredService::bootstrap_operator(
-    ));
-
     reg.register(RegisteredService::bootstrap_operator(
         "browser",
         "Bridge browser-native WebMCP tools into Labby",
