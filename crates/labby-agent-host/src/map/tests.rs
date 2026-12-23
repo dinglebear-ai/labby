@@ -73,6 +73,8 @@ struct Adapter {
     /// Holds settings changes the same way.
     held_config: Arc<tokio::sync::Notify>,
     holding_config: Arc<std::sync::atomic::AtomicBool>,
+    /// What the agent still sends while it is closed, or fails to start.
+    last_words: Arc<Mutex<Option<(crate::ProviderEventSink, ProviderEvent)>>>,
 }
 
 impl Adapter {
@@ -128,6 +130,13 @@ impl Adapter {
         self.held_config.notify_one();
     }
 
+    async fn say_last_words(&self) {
+        let last = self.last_words.lock().unwrap().take();
+        if let Some((sink, event)) = last {
+            sink.send(event).await.unwrap();
+        }
+    }
+
     fn record(&self, method: &str, params: Value) {
         self.calls.lock().unwrap().push((method.to_owned(), params));
     }
@@ -137,6 +146,10 @@ impl ProviderRuntime for Adapter {
     async fn start(&self, request: StartSession) -> Result<StartedSession> {
         self.record("start", json!({"resume": request.resume}));
         let result = self.answers.lock().unwrap().get("start").cloned();
+        if let Some(why) = result.as_ref().and_then(|result| result["refuse"].as_str()) {
+            self.say_last_words().await;
+            return Err(crate::AgentHostError::Provider(why.to_owned()));
+        }
         Ok(StartedSession {
             provider_session_id: format!("acp-{}", request.session_id),
             result: result.unwrap_or(Value::Null),
@@ -206,6 +219,8 @@ impl ProviderRuntime for Adapter {
         Ok(())
     }
     async fn close(&self, _: &SessionId) -> Result<()> {
+        self.record("close", Value::Null);
+        self.say_last_words().await;
         Ok(())
     }
 }
@@ -2777,4 +2792,217 @@ async fn a_setting_another_one_resets_is_set_again() {
     assert_eq!(refused, []);
     assert_eq!(f.setting("effort"), "high");
     assert_eq!(f.setting("model"), "small");
+}
+
+fn changed(config: Value) -> Value {
+    json!({"type": "session/configChanged", "config": config})
+}
+
+fn message(turn: &str) -> Value {
+    json!({"type": "chat/turnStarted", "turnId": turn, "startedAt": "2026-12-22T00:00:00Z",
+        "message": {"text": "go", "origin": {"kind": "user"}}})
+}
+
+/// Whether a turn that ended says `words`.
+fn ended_with(f: &Fixture, words: &str) -> bool {
+    serde_json::to_string(&f.chat_state().turns)
+        .unwrap()
+        .contains(words)
+}
+
+/// One change of two settings, where one resets the other.
+#[tokio::test]
+async fn one_change_of_two_settings_keeps_both() {
+    let options = |model: &str, effort: &str| {
+        json!({"configOptions": [
+            select("effort", effort, &["low", "high"]), select("model", model, &["big", "small"]),
+        ]})
+    };
+    let mut f = Fixture::started_with(options("big", "low")).await;
+    f.pump();
+    f.adapter.hold_config(true);
+    f.dispatch_on(
+        "ahp-session:/s1",
+        changed(json!({"effort": "high", "model": "small"})),
+    )
+    .await;
+    f.eventually(|f| f.adapter.calls("session/set_config_option").len() == 1)
+        .await;
+    f.dispatch(message("t1")).await;
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    f.adapter
+        .answer("session/set_config_option", options("big", "high"));
+    f.adapter.release_config();
+    f.eventually(|f| f.adapter.calls("session/set_config_option").len() == 2)
+        .await;
+    // Changing the model puts the effort back.
+    f.adapter
+        .answer("session/set_config_option", options("small", "low"));
+    f.adapter.release_config();
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    f.adapter
+        .answer("session/set_config_option", options("small", "high"));
+    f.adapter.hold_config(false);
+    f.adapter.release_config();
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    assert_eq!(f.setting("model"), "small");
+    assert_eq!(
+        f.setting("effort"),
+        "high",
+        "prompts sent: {}, told: {}",
+        f.adapter.calls("session/prompt").len(),
+        serde_json::to_string(&f.chat_state().turns).unwrap()
+    );
+}
+
+/// A late answer says the change took, while the message still waits.
+#[tokio::test]
+async fn a_late_answer_that_took_does_not_fail_the_waiting_message() {
+    let mut f = Fixture::started_with(agent_with_modes()).await;
+    f.adapter.hold_config(true);
+    f.dispatch_on("ahp-session:/s1", changed(json!({"mode": "plan"})))
+        .await;
+    f.eventually(|f| f.adapter.calls("session/set_mode").len() == 1)
+        .await;
+    f.dispatch_on("ahp-session:/s1", changed(json!({"model": "sonnet"})))
+        .await;
+    f.dispatch(message("t1")).await;
+    f.eventually(|f| f.mapper.lock()[&f.session].deferred.is_some())
+        .await;
+    let changing = |f: &Fixture| {
+        f.mapper.with(&f.session, |live| {
+            live.changing.as_ref().unwrap().id.clone()
+        })
+    };
+    let mode = changing(&f);
+    f.notify(
+        CONFIG_RESULT_METHOD,
+        json!({"id": mode, "method": "session/set_mode",
+        "timedOut": true, "error": "the agent did not answer in time"}),
+    )
+    .await;
+    f.notify(
+        CONFIG_RESULT_METHOD,
+        json!({"id": mode, "method": "session/set_mode",
+        "late": true, "result": {}}),
+    )
+    .await;
+    assert_eq!(f.setting("mode"), "plan");
+    let model = changing(&f);
+    f.notify(
+        CONFIG_RESULT_METHOD,
+        json!({"id": model,
+        "method": "session/set_config_option", "result": {}}),
+    )
+    .await;
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    assert!(
+        !ended_with(&f, "was not sent"),
+        "mode is plan, model sonnet, yet: {:?}",
+        serde_json::to_string(&f.chat_state().turns)
+    );
+    assert_eq!(f.adapter.calls("session/prompt").len(), 1);
+}
+
+/// `replace` with every value, when the agent runs with an unlisted one.
+#[tokio::test]
+async fn replace_takes_a_current_value_the_agent_does_not_list() {
+    let mut start = agent_with_modes();
+    start["configOptions"][0]["currentValue"] = json!("preview");
+    let mut f = Fixture::started_with(start).await;
+    f.pump();
+    f.dispatch_on(
+        "ahp-session:/s1",
+        json!({"type": "session/configChanged", "replace": true,
+            "config": {"mode": "plan", "model": "preview"}}),
+    )
+    .await;
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    assert_eq!(f.adapter.calls("session/set_mode").len(), 1);
+}
+
+/// Half of a change was refused before the message came, half is pending.
+#[tokio::test]
+async fn a_message_behind_a_half_refused_change_is_not_sent() {
+    let mut f = Fixture::started_with(agent_with_modes()).await;
+    f.pump();
+    f.adapter.hold_config(true);
+    f.adapter
+        .answer("session/set_config_option", json!({"refuse": "no"}));
+    f.dispatch_on(
+        "ahp-session:/s1",
+        changed(json!({"mode": "plan", "model": "sonnet"})),
+    )
+    .await;
+    f.eventually(|f| f.adapter.calls("session/set_config_option").len() == 1)
+        .await;
+    f.adapter.release_config();
+    f.eventually(|f| f.adapter.calls("session/set_mode").len() == 1)
+        .await;
+    f.dispatch(message("t1")).await;
+    f.eventually(|f| f.mapper.lock()[&f.session].deferred.is_some())
+        .await;
+    f.adapter.release_config();
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    assert_eq!(f.adapter.calls("session/prompt").len(), 0);
+}
+
+/// A message sent before a change that is then refused.
+#[tokio::test]
+async fn a_refused_change_does_not_fail_a_message_sent_before_it() {
+    let mut f = Fixture::started_with(agent_with_modes()).await;
+    f.pump();
+    f.adapter.hold_prompts();
+    f.start_turn("t1").await;
+    f.dispatch(json!({"type": "chat/turnCancelled", "turnId": "t1", "duration": 1}))
+        .await;
+    f.eventually(|f| f.adapter.calls("session/cancel").len() == 1)
+        .await;
+    f.dispatch(message("t2")).await;
+    f.eventually(|f| f.mapper.lock()[&f.session].deferred.is_some())
+        .await;
+    f.adapter
+        .answer("session/set_mode", json!({"refuse": "not on this plan"}));
+    f.dispatch_on("ahp-session:/s1", changed(json!({"mode": "plan"})))
+        .await;
+    f.eventually(|f| f.acp_meta()["method"] == "session/set_mode")
+        .await;
+    f.adapter.release_prompt();
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    assert!(
+        !ended_with(&f, "a settings change before it failed"),
+        "t2 came first"
+    );
+    assert_eq!(f.adapter.calls("session/prompt").len(), 2);
+}
+
+#[tokio::test]
+async fn a_setting_the_other_resets_every_time_fails_the_waiting_message() {
+    let options = |model: &str| {
+        json!({"configOptions": [
+            select("effort", "low", &["low", "high"]), select("model", model, &["big", "small"]),
+        ]})
+    };
+    let mut f = Fixture::started_with(options("big")).await;
+    f.pump();
+    f.adapter
+        .answer("session/set_config_option", options("small"));
+    f.adapter.hold_config(true);
+    f.dispatch_on(
+        "ahp-session:/s1",
+        changed(json!({"effort": "high", "model": "small"})),
+    )
+    .await;
+    f.eventually(|f| f.adapter.calls("session/set_config_option").len() == 1)
+        .await;
+    f.dispatch(message("t1")).await;
+    f.eventually(|f| f.mapper.lock()[&f.session].deferred.is_some())
+        .await;
+    f.adapter.hold_config(false);
+    f.adapter.release_config();
+    f.eventually(|f| ended_with(f, "the agent set it to \\\"low\\\" instead"))
+        .await;
+    // Both, and the effort once more.
+    assert_eq!(f.adapter.calls("session/set_config_option").len(), 3);
+    assert_eq!(f.adapter.calls("session/prompt").len(), 0);
 }

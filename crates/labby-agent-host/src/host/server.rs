@@ -1287,7 +1287,10 @@ where
     // The agent runs with settings the person did not choose, perhaps one that
     // lets it do more: show that before it does anything.
     let starts = turn.is_some() || open_turn().is_none();
-    let held = inner.dispatcher.lock().hold_back(uri, starts);
+    let confirmed = inner
+        .mapper
+        .confirmed(&SessionId::new(session_id_of(uri).unwrap_or(uri)));
+    let held = inner.dispatcher.lock().hold_back(uri, starts, &confirmed);
     let Some((why, first)) = held else {
         return true;
     };
@@ -1471,6 +1474,8 @@ where
         )
     };
     let kept = (!extras.is_empty()).then(|| extras.clone());
+    // What the last agent sent after it stopped says nothing of the new one.
+    inner.mapper.session_detached(&id);
     let outcome = launch(
         inner,
         &id,

@@ -168,8 +168,8 @@ bridge (MIT). Every state change goes through the `ahp` crate's reducers.
 | `chat/responsePart` `systemNotification`, the update under `_meta.acp.compaction` | `compaction_update`, once per status change |
 | `chat/usage` `_meta.context` | `usage_update` |
 | `session/titleChanged` | `session_info_update` title |
-| the session config: `mode`, and each config option under its id, all `sessionMutable` | the `modes` and `configOptions` of the agent's session result |
-| `session/configChanged` from a client | `session/set_mode` or `session/set_config_option`, one at a time; a value the agent does not list is rejected, and a change it refuses or does not answer in 30 seconds goes back to its value, with the reason under `_meta.acp`. A message sent after a change waits for it, and is not sent if the change fails |
+| the session config: `mode`, and each config option under its id, all `sessionMutable` | the `modes` and `configOptions` of the agent's session result. When an option has the id or the category `mode`, that option sets the mode and `modes` is ignored |
+| `session/configChanged` from a client | `session/set_mode` or `session/set_config_option`, one at a time; a value the agent does not list is rejected, and a change it refuses or does not answer in 30 seconds goes back to its value, with the reason under `_meta.acp`. When one change names several settings and one resets another, the reset one is set once more. A message that starts a turn after a change waits for it, and is not sent if any part of the change fails. A steering message for a turn that already runs does not wait |
 | `createSession` `config` | the same calls, before the session is ready; each value that did not take is under `_meta.refusedConfig` with why |
 | `session/configChanged` from the host | `current_mode_update`, `config_option_update`; the latter lists every option, so it also replaces the config schema and `_meta.acpSession.configOptions` |
 | `chat/responsePart` `systemNotification`, severity under `_meta.acp.notice` | `notice` (the host advertises `session.notices`); between turns it shows as a short turn of its own, or in the next turn when the last one can still be resumed |
@@ -243,15 +243,15 @@ under `_meta.acpSession`. A config change on a session whose agent was stopped
 starts the agent again to apply it; if the agent cannot start, the reason
 reaches `_meta.acp` and the change goes back to the agent's value.
 
-A restarted agent is set back to the settings it had last confirmed before its
-next message goes out. If one does not go back, that message is not sent and
-the turn's error says which setting changed. When a settings change was what
-started the agent, the next message says so, unless that change set the lost
-setting again. A setting the agent refused or had stopped offering is
-forgotten. One it did not answer for is asked for again on its next start, and
-forgotten when it gets no answer the second time in a row, since it may be what
-stops the agent. All of a start's settings share one 30 second limit, since
-Stop waits behind them.
+A restarted agent is set back to the settings it had last confirmed, and to
+those `createSession` named that it took, before its next message goes out. If
+one does not go back, that message is not sent and the turn's error says which
+setting changed. When a settings change was what started the agent, the next
+message says so, unless that change set the lost setting again. A setting the
+agent refused or had stopped offering is forgotten. One it did not answer for
+is asked for again on its next start, and forgotten when it gets no answer the
+second time in a row, since it may be what stops the agent. All of a start's
+settings share one 30 second limit, since Stop waits behind them.
 
 An agent under its own `[agent_host.<name>]` runs with its own login, which
 every admin of this Labby shares. Naming an account for one is refused. The

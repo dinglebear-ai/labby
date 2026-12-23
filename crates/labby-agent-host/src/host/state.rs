@@ -1805,8 +1805,14 @@ impl Core {
 
     /// Why a message must not go out now, and whether it is the first held
     /// back for that: then a [`Job::EndHold`] must follow. `starts` says
-    /// whether the message would start a turn.
-    pub(super) fn hold_back(&mut self, uri: &str, starts: bool) -> Option<(String, bool)> {
+    /// whether the message would start a turn, and `confirmed` is what the agent
+    /// has: the session's own values can hold a change still on its way.
+    pub(super) fn hold_back(
+        &mut self,
+        uri: &str,
+        starts: bool,
+        confirmed: &Map<String, Value>,
+    ) -> Option<(String, bool)> {
         let entry = self.sessions.get_mut(uri)?;
         if let Some(why) = &entry.held {
             return Some((why.clone(), false));
@@ -1814,13 +1820,12 @@ impl Core {
         if !starts {
             return None;
         }
-        let values = entry.state.config.as_ref().map(|config| &config.values);
         let mut words = Vec::new();
         entry.lost.retain(|key, lost| {
             if lost.changing {
                 return true;
             }
-            let now = values.and_then(|values| values.get(key));
+            let now = confirmed.get(key);
             // A late answer can still have brought it back.
             if now != Some(&lost.wanted) {
                 let now = now.map_or_else(

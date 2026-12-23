@@ -21,15 +21,31 @@ fn options(result: &Value) -> &[Value] {
         .map_or(&[], Vec::as_slice)
 }
 
-/// Whether the agent's modes get their own property: not when a config
-/// option already takes the `mode` id, as agents that offer both do.
-fn modes_of(result: &Value) -> Option<&Value> {
-    let taken = options(result)
+/// A config option's id, when it can be a setting's key.
+fn option_id(option: &Value) -> Option<&str> {
+    option
+        .get("id")
+        .and_then(Value::as_str)
+        .filter(|id| !id.is_empty() && id.len() <= MAX_ID_BYTES)
+}
+
+/// The config option that sets the agent's mode, by its id or its category.
+fn mode_option(result: &Value) -> Option<&str> {
+    options(result)
         .iter()
-        .any(|option| option.get("id").and_then(Value::as_str) == Some(MODE_KEY));
+        .filter(|option| {
+            option.get("category").and_then(Value::as_str) == Some(MODE_KEY)
+                || option_id(option) == Some(MODE_KEY)
+        })
+        .find_map(option_id)
+}
+
+/// Whether the agent's modes get their own property: not when a config option
+/// sets the mode. ACP has clients then use that option and ignore the modes.
+fn modes_of(result: &Value) -> Option<&Value> {
     result
         .get("modes")
-        .filter(|modes| !taken && modes.is_object())
+        .filter(|modes| mode_option(result).is_none() && modes.is_object())
 }
 
 /// A select option's choices, flattening grouped choices.
@@ -99,11 +115,7 @@ pub(crate) fn session_config(result: &Value) -> Option<SessionConfigState> {
         }
     }
     for option in options(result) {
-        let Some(id) = option
-            .get("id")
-            .and_then(Value::as_str)
-            .filter(|id| !id.is_empty() && id.len() <= MAX_ID_BYTES)
-        else {
+        let Some(id) = option_id(option) else {
             continue;
         };
         if properties.len() >= MAX_SETTINGS {
@@ -174,6 +186,10 @@ pub(crate) fn refusal(config: &SessionConfigState, key: &str, value: &Value) -> 
             "session config property {key:?} is not sessionMutable"
         ));
     }
+    // An agent can run with a value it does not list.
+    if config.values.get(key) == Some(value) {
+        return None;
+    }
     if !fits(config, key, value) {
         return Some(format!(
             "session config property {key:?} takes a {}",
@@ -220,12 +236,18 @@ pub(crate) fn set_request(result: &Value, key: &str, value: &Value) -> (&'static
     }
 }
 
-/// The config values an ACP update reports, if it is one about them.
-pub(crate) fn update_values(update: &Value) -> Option<Map<String, Value>> {
+/// The config values an ACP update reports, if it is one about them; `result`
+/// gives the agent's session result, which says what setting the mode is.
+pub(crate) fn update_values(
+    update: &Value,
+    result: impl FnOnce() -> Value,
+) -> Option<Map<String, Value>> {
     match update.get("sessionUpdate").and_then(Value::as_str)? {
         "current_mode_update" => {
             let mode = update.get("currentModeId")?.clone();
-            Some(Map::from_iter([(MODE_KEY.to_owned(), mode)]))
+            let result = result();
+            let key = mode_option(&result).unwrap_or(MODE_KEY);
+            Some(Map::from_iter([(key.to_owned(), mode)]))
         }
         "config_option_update" => Some(values(update)),
         _ => None,

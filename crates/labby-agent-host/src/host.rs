@@ -109,8 +109,9 @@ pub trait Mapper<P>: Send + Sync + 'static {
     /// The session was disposed; forget anything kept for it.
     fn session_disposed(&self, _session: &SessionId) {}
 
-    /// The session's idle adapter was closed; anything kept for the agent's
-    /// requests in flight is gone with it.
+    /// The session's adapter was closed for being idle, or a new one is about
+    /// to start; anything kept for the last one's requests, and anything it
+    /// still sent after it stopped, is gone with it.
     fn session_detached(&self, _session: &SessionId) {}
 
     /// The session's adapter (re)started with this session result, whose
@@ -122,6 +123,12 @@ pub trait Mapper<P>: Send + Sync + 'static {
         result: serde_json::Value,
     ) -> serde_json::Value {
         result
+    }
+
+    /// The session config values the agent last confirmed, without a client's
+    /// change that is still on its way.
+    fn confirmed(&self, _session: &SessionId) -> serde_json::Map<String, serde_json::Value> {
+        serde_json::Map::new()
     }
 
     /// Set session config values on a just-started agent, one after another,
