@@ -179,7 +179,7 @@ globalThis.__labMainPromise = (async () => {{
     )
 }
 
-pub(super) enum JavyMainPromiseState {
+pub(super) enum JsMainPromiseState {
     Pending,
     /// The async function returned. `result` is the JSON-serialized return value,
     /// or None when the function returned undefined.
@@ -187,16 +187,17 @@ pub(super) enum JavyMainPromiseState {
     Rejected(String),
 }
 
-pub(super) fn javy_emit_tool_call(args: javy::Args<'_>) -> javy::quickjs::Result<u64> {
-    let (cx, args) = args.release();
+pub(super) fn js_emit_tool_call<'js>(
+    cx: Ctx<'js>,
+    args: Rest<rquickjs::Value<'js>>,
+) -> rquickjs::Result<u64> {
     let id_value = args
         .0
         .first()
-        .ok_or_else(|| javy_type_error(cx.clone(), "callTool id must be a non-empty string"))?;
-    let id = javy::val_to_string(&cx, id_value.clone())
-        .map_err(|err| javy::to_js_error(cx.clone(), err))?;
+        .ok_or_else(|| js_type_error(cx.clone(), "callTool id must be a non-empty string"))?;
+    let id = js::val_to_string(&cx, id_value.clone())?;
     if id.trim().is_empty() {
-        return Err(javy_type_error(
+        return Err(js_type_error(
             cx.clone(),
             "callTool id must be a non-empty string",
         ));
@@ -219,13 +220,13 @@ pub(super) fn javy_emit_tool_call(args: javy::Args<'_>) -> javy::quickjs::Result
         return Err(call_error_to_js(&cx, &error));
     }
     let params: Value = serde_json::from_str(&params_json).map_err(|err| {
-        javy_type_error(
+        js_type_error(
             cx.clone(),
             format!("callTool params must be JSON-serializable: {err}"),
         )
     })?;
     if !params.is_object() {
-        return Err(javy_type_error(
+        return Err(js_type_error(
             cx.clone(),
             "callTool params must be a JSON object",
         ));
@@ -244,19 +245,20 @@ pub(super) fn javy_emit_tool_call(args: javy::Args<'_>) -> javy::quickjs::Result
         params,
         full_result,
     })
-    .map_err(|err| javy_type_error(cx, err))?;
+    .map_err(|err| js_type_error(cx, err))?;
     Ok(seq)
 }
 
-pub(super) fn javy_emit_artifact_write(args: javy::Args<'_>) -> javy::quickjs::Result<u64> {
-    let (cx, args) = args.release();
+pub(super) fn js_emit_artifact_write<'js>(
+    cx: Ctx<'js>,
+    args: Rest<rquickjs::Value<'js>>,
+) -> rquickjs::Result<u64> {
     let path_value = args.0.first().ok_or_else(|| {
-        javy_type_error(cx.clone(), "writeArtifact path must be a non-empty string")
+        js_type_error(cx.clone(), "writeArtifact path must be a non-empty string")
     })?;
-    let path = javy::val_to_string(&cx, path_value.clone())
-        .map_err(|err| javy::to_js_error(cx.clone(), err))?;
+    let path = js::val_to_string(&cx, path_value.clone())?;
     if path.trim().is_empty() {
-        return Err(javy_type_error(
+        return Err(js_type_error(
             cx.clone(),
             "writeArtifact path must be a non-empty string",
         ));
@@ -265,25 +267,22 @@ pub(super) fn javy_emit_artifact_write(args: javy::Args<'_>) -> javy::quickjs::R
     let content_value = args
         .0
         .get(1)
-        .ok_or_else(|| javy_type_error(cx.clone(), "writeArtifact content must be a string"))?;
-    let content = javy::val_to_string(&cx, content_value.clone())
-        .map_err(|err| javy::to_js_error(cx.clone(), err))?;
+        .ok_or_else(|| js_type_error(cx.clone(), "writeArtifact content must be a string"))?;
+    let content = js::val_to_string(&cx, content_value.clone())?;
 
     let content_type = args
         .0
         .get(2)
         .filter(|value| !value.is_null() && !value.is_undefined())
-        .map(|value| javy::val_to_string(&cx, value.clone()))
-        .transpose()
-        .map_err(|err| javy::to_js_error(cx.clone(), err))?;
+        .map(|value| js::val_to_string(&cx, value.clone()))
+        .transpose()?;
 
     let encoding = args
         .0
         .get(3)
         .filter(|value| !value.is_null() && !value.is_undefined())
-        .map(|value| javy::val_to_string(&cx, value.clone()))
-        .transpose()
-        .map_err(|err| javy::to_js_error(cx.clone(), err))?;
+        .map(|value| js::val_to_string(&cx, value.clone()))
+        .transpose()?;
 
     let seq = next_runner_seq(&cx)?;
 
@@ -294,20 +293,21 @@ pub(super) fn javy_emit_artifact_write(args: javy::Args<'_>) -> javy::quickjs::R
         content_type,
         encoding,
     })
-    .map_err(|err| javy_type_error(cx, err))?;
+    .map_err(|err| js_type_error(cx, err))?;
     Ok(seq)
 }
 
-pub(super) fn javy_emit_snippet_resolve(args: javy::Args<'_>) -> javy::quickjs::Result<u64> {
-    let (cx, args) = args.release();
+pub(super) fn js_emit_snippet_resolve<'js>(
+    cx: Ctx<'js>,
+    args: Rest<rquickjs::Value<'js>>,
+) -> rquickjs::Result<u64> {
     let name_value = args
         .0
         .first()
-        .ok_or_else(|| javy_type_error(cx.clone(), "snippet name must be a non-empty string"))?;
-    let name = javy::val_to_string(&cx, name_value.clone())
-        .map_err(|err| javy::to_js_error(cx.clone(), err))?;
+        .ok_or_else(|| js_type_error(cx.clone(), "snippet name must be a non-empty string"))?;
+    let name = js::val_to_string(&cx, name_value.clone())?;
     if name.trim().is_empty() {
-        return Err(javy_type_error(
+        return Err(js_type_error(
             cx.clone(),
             "snippet name must be a non-empty string",
         ));
@@ -323,13 +323,13 @@ pub(super) fn javy_emit_snippet_resolve(args: javy::Args<'_>) -> javy::quickjs::
         .transpose()?
         .unwrap_or_else(|| "{}".to_string());
     let input: Value = serde_json::from_str(&input_json).map_err(|err| {
-        javy_type_error(
+        js_type_error(
             cx.clone(),
             format!("snippet input must be JSON-serializable: {err}"),
         )
     })?;
     if !input.is_object() {
-        return Err(javy_type_error(
+        return Err(js_type_error(
             cx.clone(),
             "snippet input must be a JSON object",
         ));
@@ -338,19 +338,20 @@ pub(super) fn javy_emit_snippet_resolve(args: javy::Args<'_>) -> javy::quickjs::
     let seq = next_runner_seq(&cx)?;
 
     runner_emit(CodeModeRunnerOutput::SnippetResolve { seq, name, input })
-        .map_err(|err| javy_type_error(cx, err))?;
+        .map_err(|err| js_type_error(cx, err))?;
     Ok(seq)
 }
 
-pub(super) fn javy_emit_step_begin(args: javy::Args<'_>) -> javy::quickjs::Result<u64> {
-    let (cx, args) = args.release();
+pub(super) fn js_emit_step_begin<'js>(
+    cx: Ctx<'js>,
+    args: Rest<rquickjs::Value<'js>>,
+) -> rquickjs::Result<u64> {
     let name_value = args.0.first().ok_or_else(|| {
-        javy_type_error(cx.clone(), "codemode.step name must be a non-empty string")
+        js_type_error(cx.clone(), "codemode.step name must be a non-empty string")
     })?;
-    let name = javy::val_to_string(&cx, name_value.clone())
-        .map_err(|err| javy::to_js_error(cx.clone(), err))?;
+    let name = js::val_to_string(&cx, name_value.clone())?;
     if name.trim().is_empty() {
-        return Err(javy_type_error(
+        return Err(js_type_error(
             cx.clone(),
             "codemode.step name must be a non-empty string",
         ));
@@ -362,12 +363,14 @@ pub(super) fn javy_emit_step_begin(args: javy::Args<'_>) -> javy::quickjs::Resul
     let seq = next_runner_seq(&cx)?;
 
     runner_emit(CodeModeRunnerOutput::StepBegin { seq, name })
-        .map_err(|err| javy_type_error(cx, err))?;
+        .map_err(|err| js_type_error(cx, err))?;
     Ok(seq)
 }
 
-pub(super) fn javy_emit_step_result(args: javy::Args<'_>) -> javy::quickjs::Result<u64> {
-    let (cx, args) = args.release();
+pub(super) fn js_emit_step_result<'js>(
+    cx: Ctx<'js>,
+    args: Rest<rquickjs::Value<'js>>,
+) -> rquickjs::Result<u64> {
     // The StepResult targets the SAME seq the StepBegin was journaled under — the
     // host records the step value at that log-entry seq. This is NOT a fresh seq
     // allocation (unlike tool calls / step begins): recording the result must land
@@ -375,10 +378,10 @@ pub(super) fn javy_emit_step_result(args: javy::Args<'_>) -> javy::quickjs::Resu
     let seq_value = args
         .0
         .first()
-        .ok_or_else(|| javy_type_error(cx.clone(), "codemode.step result requires a seq"))?;
+        .ok_or_else(|| js_type_error(cx.clone(), "codemode.step result requires a seq"))?;
     let seq_f = seq_value
         .as_number()
-        .ok_or_else(|| javy_type_error(cx.clone(), "codemode.step result seq must be a number"))?;
+        .ok_or_else(|| js_type_error(cx.clone(), "codemode.step result seq must be a number"))?;
     // seq originates from `next_runner_seq` (a u64 cast to a JS number), so it is
     // a non-negative integer well within the f64-exact range.
     let seq = seq_f as u64;
@@ -393,45 +396,40 @@ pub(super) fn javy_emit_step_result(args: javy::Args<'_>) -> javy::quickjs::Resu
         .transpose()?
         .unwrap_or_else(|| "null".to_string());
     let value: Value = serde_json::from_str(&value_json).map_err(|err| {
-        javy_type_error(
+        js_type_error(
             cx.clone(),
             format!("codemode.step result must be JSON-serializable: {err}"),
         )
     })?;
 
     runner_emit(CodeModeRunnerOutput::StepResult { seq, value })
-        .map_err(|err| javy_type_error(cx, err))?;
+        .map_err(|err| js_type_error(cx, err))?;
     Ok(seq)
 }
 
-pub(super) fn javy_settle_tool_promise(
-    runtime: &javy::Runtime,
+pub(super) fn js_settle_tool_promise(
+    runtime: &js::Runtime,
     input: &CodeModeRunnerInput,
 ) -> Result<(), String> {
     let message = serde_json::to_string(input).map_err(|err| err.to_string())?;
     runtime
-        .context()
-        .with(|cx| -> javy::quickjs::Result<()> {
-            let settle: javy::quickjs::Function<'_> =
-                cx.globals().get("__labSettlePendingOperation")?;
+        .run(|cx| {
+            let settle: rquickjs::Function<'_> = cx.globals().get("__labSettlePendingOperation")?;
             settle.call::<_, ()>((message,))?;
             Ok(())
         })
-        .map_err(javy_error_message)?;
+        .map_err(|failure| failure.message)?;
     runtime
         .resolve_pending_jobs()
-        .map_err(|err| err.to_string())
+        .map_err(|failure| failure.message)
 }
 
-pub(super) fn javy_main_promise_state(
-    runtime: &javy::Runtime,
-) -> Result<JavyMainPromiseState, String> {
+pub(super) fn js_main_promise_state(runtime: &js::Runtime) -> Result<JsMainPromiseState, String> {
     runtime
-        .context()
-        .with(|cx| -> javy::quickjs::Result<JavyMainPromiseState> {
-            let promise: javy::quickjs::Promise<'_> = cx.globals().get("__labMainPromise")?;
-            match promise.result::<javy::quickjs::Value<'_>>() {
-                None => Ok(JavyMainPromiseState::Pending),
+        .run(|cx| {
+            let promise: rquickjs::Promise<'_> = cx.globals().get("__labMainPromise")?;
+            match promise.result::<rquickjs::Value<'_>>() {
+                None => Ok(JsMainPromiseState::Pending),
                 Some(Ok(val)) => {
                     // Serialize the resolved value to JSON via cx.json_stringify.
                     // undefined cannot be stringified and maps to None (no result).
@@ -445,7 +443,7 @@ pub(super) fn javy_main_promise_state(
                                 let value: Value = match serde_json::from_str(&json_text) {
                                     Ok(value) => value,
                                     Err(err) => {
-                                        return Ok(JavyMainPromiseState::Rejected(format!(
+                                        return Ok(JsMainPromiseState::Rejected(format!(
                                             "Code Mode result must be JSON-serializable: {err}"
                                         )));
                                     }
@@ -453,57 +451,61 @@ pub(super) fn javy_main_promise_state(
                                 Some(value)
                             }
                             Ok(None) => {
-                                return Ok(JavyMainPromiseState::Rejected(
+                                return Ok(JsMainPromiseState::Rejected(
                                     "Code Mode result must be JSON-serializable".to_string(),
                                 ));
                             }
                             Err(err) => {
-                                return Ok(JavyMainPromiseState::Rejected(format!(
-                                    "Code Mode result must be JSON-serializable: {}",
-                                    javy::from_js_error(cx.clone(), err)
-                                )));
+                                let failure = runtime.failure(&cx, err);
+                                // The value may be fine and only too large.
+                                let message = if failure.engine_gave_out {
+                                    failure.message
+                                } else {
+                                    format!(
+                                        "Code Mode result must be JSON-serializable: {}",
+                                        failure.message
+                                    )
+                                };
+                                return Ok(JsMainPromiseState::Rejected(message));
                             }
                         }
                     };
-                    Ok(JavyMainPromiseState::Resolved(result))
+                    Ok(JsMainPromiseState::Resolved(result))
                 }
                 Some(Err(err)) => {
-                    // Capture a debug representation before `from_js_error`
-                    // consumes `err`; used as a fallback when the stringified
-                    // JS error is empty (lab-4uele).
+                    // Capture a debug representation before `failure` consumes
+                    // `err`; used as a fallback when the stringified JS error
+                    // is empty (lab-4uele).
                     let debug_fallback = format!("{err:?}");
-                    let message = javy::from_js_error(cx.clone(), err).to_string();
+                    let message = runtime.failure(&cx, err).message;
                     let message = if message.is_empty() {
                         debug_fallback
                     } else {
                         message
                     };
-                    Ok(JavyMainPromiseState::Rejected(message))
+                    Ok(JsMainPromiseState::Rejected(message))
                 }
             }
         })
-        .map_err(javy_error_message)
+        .map_err(|failure| failure.message)
 }
 
 /// Throw a structured call error the sandbox can catch and classify by kind.
-fn call_error_to_js(
-    cx: &javy::quickjs::Ctx<'_>,
-    error: &CodeModeCallError,
-) -> javy::quickjs::Error {
+fn call_error_to_js(cx: &Ctx<'_>, error: &CodeModeCallError) -> rquickjs::Error {
     match serde_json::to_string(error) {
-        Ok(message) => javy_type_error(cx.clone(), message),
-        Err(error) => javy_type_error(cx.clone(), error.to_string()),
+        Ok(message) => js_type_error(cx.clone(), message),
+        Err(error) => js_type_error(cx.clone(), error.to_string()),
     }
 }
 
-pub(super) fn javy_type_error(
-    message_context: javy::quickjs::Ctx<'_>,
+pub(super) fn js_type_error(
+    message_context: Ctx<'_>,
     message: impl Into<String>,
-) -> javy::quickjs::Error {
-    javy::to_js_error(message_context, anyhow::anyhow!(message.into()))
+) -> rquickjs::Error {
+    js::throw(&message_context, &message.into())
 }
 
-pub(super) fn next_runner_seq(cx: &javy::quickjs::Ctx<'_>) -> javy::quickjs::Result<u64> {
+pub(super) fn next_runner_seq(cx: &Ctx<'_>) -> rquickjs::Result<u64> {
     RUNNER_STATE
         .with(|state| {
             let mut state = state.borrow_mut();
@@ -514,11 +516,7 @@ pub(super) fn next_runner_seq(cx: &javy::quickjs::Ctx<'_>) -> javy::quickjs::Res
             state.next_seq = state.next_seq.saturating_add(1);
             Ok::<_, String>(seq)
         })
-        .map_err(|err| javy_type_error(cx.clone(), err))
-}
-
-pub(super) fn javy_error_message(error: javy::quickjs::Error) -> String {
-    error.to_string()
+        .map_err(|err| js_type_error(cx.clone(), err))
 }
 
 #[cfg(test)]

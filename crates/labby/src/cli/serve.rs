@@ -1292,6 +1292,20 @@ async fn run_server(
     }
     #[cfg(feature = "gateway")]
     {
+        // A Linear sign-in renews by asking Linear again through the grant the
+        // gateway keeps for that user.
+        if let Some(oauth_state) = oauth_state.as_ref() {
+            let grants = Arc::clone(&gateway_manager);
+            oauth_state.set_upstream_oauth_managers(Arc::new(move |upstream, subject| {
+                let grants = Arc::clone(&grants);
+                Box::pin(async move {
+                    grants
+                        .upstream_oauth_manager_for_subject(&upstream, &subject)
+                        .await
+                        .map_err(|error| labby_auth::error::AuthError::Server(error.to_string()))
+                })
+            }));
+        }
         state = state.with_gateway_manager(Arc::clone(&gateway_manager));
     }
     state = state.with_auth_config(auth_config);

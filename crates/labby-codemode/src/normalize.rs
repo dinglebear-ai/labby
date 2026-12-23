@@ -21,7 +21,7 @@
 ///    and invokes the default-export entry so it closes over those bindings.
 ///
 /// Only `execute` normalizes the caller's code through this before handing it to
-/// the Javy runner. `search` passes its code to the runner *raw* (no
+/// the runner. `search` passes its code to the runner *raw* (no
 /// normalization) so that a non-function search input still surfaces as a
 /// contract error instead of being silently wrapped into a valid async arrow.
 ///

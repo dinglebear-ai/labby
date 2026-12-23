@@ -248,7 +248,7 @@ while IFS= read -r line; do
   id=$(id_of "$line"); method=$(method_of "$line")
   case "$method" in
     initialize)
-      ok "$id" "{\"protocolVersion\":1,\"agentCapabilities\":{\"loadSession\":true,\"mcpCapabilities\":{\"http\":true},\"sessionCapabilities\":{\"close\":{},\"list\":{}}},\"_meta\":{\"pid\":$$,\"codexHome\":\"${CODEX_HOME:-}\"}}" ;;
+      ok "$id" "{\"protocolVersion\":1,\"agentCapabilities\":{\"loadSession\":true,\"mcpCapabilities\":{\"http\":true},\"sessionCapabilities\":{\"close\":{},\"list\":{}}},\"_meta\":{\"pid\":$$,\"codexHome\":\"${CODEX_HOME:-}\",\"cwd\":\"$PWD\"}}" ;;
     session/new)
       n=$((n+1))
       ok "$id" "{\"sessionId\":\"s-$n\"}"
@@ -662,25 +662,56 @@ async fn a_second_resume_of_an_open_session_is_refused() {
     h.runtime.shutdown().await;
 }
 
+#[test]
+fn launch_paths_relative_to_labby_stay_put_when_codex_moves() {
+    let base = tempfile::tempdir().unwrap();
+    std::fs::create_dir(base.path().join("bin")).unwrap();
+    std::fs::write(base.path().join("adapter.mjs"), "").unwrap();
+    std::fs::write(base.path().join("bin").join("codex-acp"), "").unwrap();
+    let at = |name: &str| base.path().join(name).to_string_lossy().into_owned();
+    let anchored = |value: &str, program| process::anchored(value, base.path(), program);
+    // A script or program found from Labby's folder keeps resolving there.
+    assert_eq!(anchored("adapter.mjs", false), at("adapter.mjs"));
+    assert_eq!(anchored("bin/codex-acp", true), at("bin/codex-acp"));
+    // A bare program name is still looked up on PATH, and anything else
+    // passes through as given.
+    std::fs::write(base.path().join("node"), "").unwrap();
+    assert_eq!(anchored("node", true), "node");
+    assert_eq!(anchored("acp", false), "acp");
+    assert_eq!(anchored("/usr/bin/env", true), "/usr/bin/env");
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn codex_gets_a_process_per_account_and_claude_shares_one() {
     let h = harness();
     let rt = &h.runtime;
+    let homes = tempfile::tempdir().unwrap();
+    let (a, b) = (homes.path().join("a"), homes.path().join("b"));
+    std::fs::create_dir(&a).unwrap();
+    std::fs::create_dir(&b).unwrap();
+    let (a, b) = (a.to_str().unwrap(), b.to_str().unwrap());
     let home = |dir: &str| launch(dir, &[("CODEX_HOME", dir)]);
-    rt.start(start_request("a1", ProviderKind::Codex, home("/codex/a")))
+    rt.start(start_request("a1", ProviderKind::Codex, home(a)))
         .await
         .unwrap();
-    rt.start(start_request("a2", ProviderKind::Codex, home("/codex/a")))
+    rt.start(start_request("a2", ProviderKind::Codex, home(a)))
         .await
         .unwrap();
-    rt.start(start_request("b1", ProviderKind::Codex, home("/codex/b")))
+    rt.start(start_request("b1", ProviderKind::Codex, home(b)))
         .await
         .unwrap();
     assert_eq!(pid_of(rt, "a1"), pid_of(rt, "a2"));
     assert_ne!(pid_of(rt, "a1"), pid_of(rt, "b1"));
     let info = rt.agent_info(&SessionId::new("b1")).unwrap();
-    assert_eq!(info["_meta"]["codexHome"], "/codex/b");
+    assert_eq!(info["_meta"]["codexHome"], b);
+    // Codex reads `.codex/config.toml` in its working folder, so it runs in
+    // its own home rather than Labby's folder.
+    let cwd = info["_meta"]["cwd"].as_str().unwrap();
+    assert_eq!(
+        std::fs::canonicalize(cwd).unwrap(),
+        std::fs::canonicalize(b).unwrap()
+    );
 
     let token = |value: &str| launch(value, &[("CLAUDE_CODE_OAUTH_TOKEN", value)]);
     rt.start(start_request("c1", ProviderKind::Claude, token("tok-1")))

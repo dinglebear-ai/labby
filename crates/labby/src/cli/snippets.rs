@@ -527,11 +527,9 @@ fn remote_bulk_snippet_names(
     lab_home: &std::path::Path,
     builtin_dir: &std::path::Path,
 ) -> Result<std::collections::BTreeSet<String>> {
-    let names: std::collections::BTreeSet<_> =
-        crate::dispatch::snippets::store::list_snippets(lab_home, builtin_dir)?
-            .into_iter()
-            .map(|snippet| snippet.name)
-            .collect();
+    let names =
+        crate::dispatch::snippets::store::list_snippets_with_diagnostics(lab_home, builtin_dir)?
+            .names();
     anyhow::ensure!(
         names.len() <= 100,
         "test --all is bounded to 100 snippets; test named subsets instead"

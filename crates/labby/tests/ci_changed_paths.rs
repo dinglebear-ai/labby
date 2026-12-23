@@ -916,6 +916,11 @@ fn optional_pull_request_lanes_route_on_their_own_inputs() {
             &["codemode"],
             &["mcp_conformance"],
         ),
+        (
+            "crates/labby-js-heap/src/lib.rs",
+            &["codemode"],
+            &["mcp_conformance"],
+        ),
         // Product surfaces run the conformance lanes and the Code Mode smoke
         // through `extended` on main pushes and nightly, not on pull requests.
         (

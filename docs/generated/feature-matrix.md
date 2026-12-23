@@ -32,5 +32,6 @@ Feature invariant status: clean.
 | labby-codemode | `microsandbox-sdk` | ExtractedCrate | false | false | - | `dep:microsandbox` |
 | labby-gateway | `skills` | ExtractedCrate | false | false | - |  |
 | labby-gateway | `testkit` | ExtractedCrate | false | false | - |  |
+| labby-js-heap | `no_features` | ExtractedCrate | false | false | - |  |
 | labby-web | `default` | AggregateDefault | true | true | - |  |
 | labby-winjob | `no_features` | ExtractedCrate | false | false | - |  |

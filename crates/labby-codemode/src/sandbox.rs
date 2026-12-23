@@ -242,7 +242,7 @@ mod tests {
     }
     #[test]
     fn javascript_bridge_is_executable() {
-        let runtime = javy::Runtime::new(javy::Config::default()).expect("runtime");
+        let runtime = crate::js::Runtime::new(crate::js::Config::default()).expect("runtime");
         runtime.context().with(|ctx| {
             ctx.eval::<(), _>("globalThis.callTool=(id,p)=>({id,p});")
                 .expect("stub");

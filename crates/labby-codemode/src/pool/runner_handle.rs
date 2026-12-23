@@ -2,7 +2,7 @@
 //!
 //! A `PooledRunner` owns one `labby internal code-mode-runner` subprocess that
 //! stays alive across executions. The expensive `fork()` + process startup is
-//! paid once at spawn; each execution builds a FRESH `javy::Runtime` inside the
+//! paid once at spawn; each execution builds a FRESH `js::Runtime` inside the
 //! process (runner-side contract), so no JS state leaks between callers.
 //!
 //! Security invariants preserved at spawn (set once, persist for the process):

@@ -76,7 +76,7 @@ The runtime also owns shared Artifact/Skills, authority, Agent/task, development
 ### `crates/labby-codemode`
 
 `labby-codemode` is the client-neutral Code Mode execution kernel. It owns the
-Javy/QuickJS runner protocol, warm runner pool, result shaping, snippet engine,
+QuickJS runner protocol, warm runner pool, result shaping, snippet engine,
 and TypeScript descriptor generation. Hosts inject tools through `CodeModeHost`.
 
 ### `crates/labby-gateway`
@@ -139,6 +139,12 @@ exports, including symlink escape defense.
 `labby-winjob` is the small Windows Job Object helper crate. It contains the
 platform FFI needed for process-tree reaping on Windows so the main workspace
 can keep `unsafe_code = "forbid"` elsewhere.
+
+### `crates/labby-js-heap`
+
+`labby-js-heap` limits the memory QuickJS may hold for one Code Mode run.
+`rquickjs`'s allocator trait is unsafe, so this small crate implements it and
+`labby-codemode` stays unsafe-free.
 
 ### `crates/labby`
 

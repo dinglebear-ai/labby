@@ -492,7 +492,7 @@ MCP `codemode` call shape:
 { "code": "async () => { const matches = await codemode.search(\"github issues\"); const docs = await codemode.describe(matches.results[0].path); return { docs, issues: await codemode.github.search_issues({ q: \"repo:dinglebear-ai/labby gateway\" }) }; }" }
 ```
 
-Execution runs in a Javy/QuickJS child process. A bounded warm pool reuses
+Execution runs in a QuickJS child process. A bounded warm pool reuses
 processes while constructing a fresh JavaScript runtime and working directory
 for every execution; overflow and disabled-pool paths use ephemeral runners.
 The child gets an empty environment, a temporary working directory, no Node/Deno

@@ -36,6 +36,7 @@ impl ReplyOwnership {
             CodeModeRunnerOutput::StepBegin { seq, .. } => (*seq, ReplyKind::StepDecision),
             CodeModeRunnerOutput::StepResult { seq, .. } => (*seq, ReplyKind::StepRecorded),
             CodeModeRunnerOutput::ProtocolVersion { .. }
+            | CodeModeRunnerOutput::Checked { .. }
             | CodeModeRunnerOutput::Idle { .. }
             | CodeModeRunnerOutput::Done { .. }
             | CodeModeRunnerOutput::Error { .. } => return,
@@ -68,7 +69,9 @@ impl ReplyOwnership {
                 .keys()
                 .find(|(pending_seq, _)| pending_seq == seq)
                 .copied(),
-            CodeModeRunnerInput::ProtocolVersion | CodeModeRunnerInput::Start { .. } => None,
+            CodeModeRunnerInput::ProtocolVersion
+            | CodeModeRunnerInput::Check { .. }
+            | CodeModeRunnerInput::Start { .. } => None,
         };
         if let Some(key) = key
             && let Some(count) = self.pending.get_mut(&key)

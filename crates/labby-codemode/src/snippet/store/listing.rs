@@ -1,5 +1,6 @@
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::time::Instant;
 
 use super::{
     BUILTIN_DIRECTORY, BUILTIN_FILES, SnippetDiagnostic, SnippetInfo, SnippetList, SnippetSource,
@@ -18,47 +19,40 @@ pub fn list_snippets_with_diagnostics(
     lab_home: &Path,
     builtin_dir: &Path,
 ) -> Result<SnippetList, ToolError> {
-    let mut snippets = Vec::new();
-    let mut diagnostics = Vec::new();
-    let mut diagnostics_omitted = 0;
+    let mut list = SnippetList {
+        snippets: Vec::new(),
+        diagnostics: Vec::new(),
+        diagnostics_omitted: 0,
+        incomplete: false,
+    };
+    // One wait for the whole list, however many snippets need a check.
+    let start_deadline = crate::snippet_check::start_deadline();
     let user_dir = user_snippet_dir(lab_home);
-    let user_names = collect_snippets(
-        &user_dir,
-        SnippetSource::User,
-        &mut snippets,
-        &mut diagnostics,
-        &mut diagnostics_omitted,
-    )?;
+    let user_names = collect_snippets(&user_dir, SnippetSource::User, start_deadline, &mut list)?;
     collect_snippets(
         builtin_dir,
         SnippetSource::Builtin,
-        &mut snippets,
-        &mut diagnostics,
-        &mut diagnostics_omitted,
+        start_deadline,
+        &mut list,
     )?;
 
-    for snippet in &mut snippets {
+    for snippet in &mut list.snippets {
         snippet.shadowed =
             snippet.source == SnippetSource::Builtin && user_names.contains(&snippet.name);
     }
-    snippets.sort_by(|a, b| {
+    list.snippets.sort_by(|a, b| {
         a.name
             .cmp(&b.name)
             .then_with(|| source_rank(a.source).cmp(&source_rank(b.source)))
     });
-    Ok(SnippetList {
-        snippets,
-        diagnostics,
-        diagnostics_omitted,
-    })
+    Ok(list)
 }
 
 fn collect_snippets(
     dir: &Path,
     source: SnippetSource,
-    out: &mut Vec<SnippetInfo>,
-    diagnostics: &mut Vec<SnippetDiagnostic>,
-    diagnostics_omitted: &mut usize,
+    start_deadline: Instant,
+    list: &mut SnippetList,
 ) -> Result<std::collections::HashSet<String>, ToolError> {
     let mut names = std::collections::HashSet::new();
     let paths: Box<dyn Iterator<Item = Result<PathBuf, ToolError>> + '_> = if dir
@@ -90,8 +84,8 @@ fn collect_snippets(
         names.insert(stem.to_string());
         // Discovery must describe the same effective extension as resolution.
         if find_snippet_file(dir, stem).as_deref() != Some(path.as_path()) {
-            if diagnostics.len() < 128 {
-                diagnostics.push(SnippetDiagnostic {
+            if list.diagnostics.len() < 128 {
+                list.diagnostics.push(SnippetDiagnostic {
                     name: stem.to_string(),
                     path,
                     source,
@@ -100,7 +94,7 @@ fn collect_snippets(
                             .into(),
                 });
             } else {
-                *diagnostics_omitted += 1;
+                list.diagnostics_omitted += 1;
             }
             continue;
         }
@@ -109,13 +103,14 @@ fn collect_snippets(
         } else {
             SnippetSourceFormat::Markdown
         };
-        let metadata =
-            read_snippet_body(&path).and_then(|body| cache::metadata(stem, &body, source, format));
+        let metadata = read_snippet_body(&path)
+            .and_then(|body| cache::metadata(stem, &body, source, format, start_deadline));
+        list.incomplete |= metadata.as_ref().is_err_and(cache::may_pass_next_time);
         let (description, tags, inputs, tools, content_digest) = match metadata {
             Ok(metadata) => metadata,
             Err(error) => {
-                if diagnostics.len() < 128 {
-                    diagnostics.push(SnippetDiagnostic {
+                if list.diagnostics.len() < 128 {
+                    list.diagnostics.push(SnippetDiagnostic {
                         name: stem.to_string(),
                         path,
                         source,
@@ -126,12 +121,12 @@ fn collect_snippets(
                         ),
                     });
                 } else {
-                    *diagnostics_omitted += 1;
+                    list.diagnostics_omitted += 1;
                 }
                 continue;
             }
         };
-        out.push(SnippetInfo {
+        list.snippets.push(SnippetInfo {
             content_digest: Some(content_digest),
             tools,
             name: stem.to_string(),

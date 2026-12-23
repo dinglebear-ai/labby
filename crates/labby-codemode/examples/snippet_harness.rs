@@ -68,6 +68,7 @@ async fn run(args: &[String]) -> Result<bool, Box<dyn Error>> {
 }
 
 fn main() -> ExitCode {
+    labby_codemode::check_snippets_in_runner();
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args == ["internal", "code-mode-runner"] {
         return labby_codemode::run_code_mode_runner_stdio();

@@ -358,7 +358,7 @@ async fn checkout_deadline_includes_overflow_semaphore_wait() {
             program: "/bin/sh".into(),
             args: vec![
                 "-c".into(),
-                r#"read hello; echo '{"type":"protocol_version","version":1}'; cat"#.into(),
+                r#"read hello; echo '{"type":"protocol_version","version":2}'; cat"#.into(),
             ],
         },
         None,

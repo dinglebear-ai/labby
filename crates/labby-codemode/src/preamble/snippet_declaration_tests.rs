@@ -4,7 +4,7 @@ use crate::snippet::tool_declarations::SnippetToolDeclarations;
 use crate::types::{CatalogDescriptor, CodeModeCatalogKind, CodeModeDiscoveryEntry};
 
 #[test]
-fn javy_search_and_describe_preserve_declaration_presence() {
+fn js_search_and_describe_preserve_declaration_presence() {
     const POLICY: &str = "Execution policy: native snippets.exec/test intersects a nonempty declaration with caller authority and never grants authority. Nested codemode.run retains the enclosing run scope; it does not reapply the declaration.";
     for (tools, expected, description) in [
         (
@@ -48,9 +48,9 @@ fn javy_search_and_describe_preserve_declaration_presence() {
                globalThis.result = JSON.stringify({{search, semantic, description}});\n\
              }})().catch(error => {{ globalThis.result = JSON.stringify({{error: String(error)}}); }});"
         );
-        let mut config = javy::Config::default();
+        let mut config = crate::js::Config::default();
         config.memory_limit(8 * 1024 * 1024);
-        let runtime = javy::Runtime::new(config).unwrap();
+        let runtime = crate::js::Runtime::new(config).unwrap();
         runtime
             .context()
             .with(|cx| cx.eval::<(), _>(script))
@@ -73,7 +73,7 @@ fn javy_search_and_describe_preserve_declaration_presence() {
 }
 
 #[test]
-fn javy_batch_preserves_structured_errors_and_rejects_invalid_jobs() {
+fn js_batch_preserves_structured_errors_and_rejects_invalid_jobs() {
     let preamble = generate_discovery_js(&[], 0.5, &[]).unwrap();
     let script = format!(
         "{preamble}\n\
@@ -91,9 +91,9 @@ fn javy_batch_preserves_structured_errors_and_rejects_invalid_jobs() {
            globalThis.result = JSON.stringify(outcome);\n\
          }})().catch(error => {{ globalThis.result = JSON.stringify({{error: String(error)}}); }});"
     );
-    let mut config = javy::Config::default();
+    let mut config = crate::js::Config::default();
     config.memory_limit(8 * 1024 * 1024);
-    let runtime = javy::Runtime::new(config).unwrap();
+    let runtime = crate::js::Runtime::new(config).unwrap();
     runtime
         .context()
         .with(|cx| cx.eval::<(), _>(script))
@@ -131,7 +131,7 @@ fn javy_batch_preserves_structured_errors_and_rejects_invalid_jobs() {
 }
 
 #[test]
-fn javy_search_filters_lexical_and_semantic_results_by_kind() {
+fn js_search_filters_lexical_and_semantic_results_by_kind() {
     let tool = CodeModeDiscoveryEntry::from_catalog(&CatalogDescriptor::tool(
         "alpha",
         "catalog_tool",
@@ -170,9 +170,9 @@ fn javy_search_filters_lexical_and_semantic_results_by_kind() {
            globalThis.result = JSON.stringify({{all, tools, snippets, unknown, semantic, semanticParams}});\n\
          }})().catch(error => {{ globalThis.result = JSON.stringify({{error: String(error)}}); }});"
     );
-    let mut config = javy::Config::default();
+    let mut config = crate::js::Config::default();
     config.memory_limit(8 * 1024 * 1024);
-    let runtime = javy::Runtime::new(config).unwrap();
+    let runtime = crate::js::Runtime::new(config).unwrap();
     runtime
         .context()
         .with(|cx| cx.eval::<(), _>(script))
@@ -199,7 +199,7 @@ fn javy_search_filters_lexical_and_semantic_results_by_kind() {
 }
 
 #[test]
-fn javy_prompt_and_skill_helpers_dispatch_exact_internal_calls() {
+fn js_prompt_and_skill_helpers_dispatch_exact_internal_calls() {
     let preamble = generate_discovery_js(&[], 0.5, &[]).unwrap();
     let script = format!(
         "{preamble}
@@ -222,9 +222,9 @@ fn javy_prompt_and_skill_helpers_dispatch_exact_internal_calls() {
            globalThis.result = JSON.stringify({{prompt, skills, skill, read, calls, validation}});
          }})().catch(error => {{ globalThis.result = JSON.stringify({{error: String(error)}}); }});"
     );
-    let mut config = javy::Config::default();
+    let mut config = crate::js::Config::default();
     config.memory_limit(8 * 1024 * 1024);
-    let runtime = javy::Runtime::new(config).unwrap();
+    let runtime = crate::js::Runtime::new(config).unwrap();
     runtime
         .context()
         .with(|cx| cx.eval::<(), _>(script))
@@ -291,7 +291,7 @@ fn javy_prompt_and_skill_helpers_dispatch_exact_internal_calls() {
 }
 
 #[test]
-fn javy_describe_keeps_future_catalog_kinds_metadata_only() {
+fn js_describe_keeps_future_catalog_kinds_metadata_only() {
     let mut skill = CatalogDescriptor::metadata(
         CodeModeCatalogKind::Skill,
         "labby",
@@ -317,9 +317,9 @@ fn javy_describe_keeps_future_catalog_kinds_metadata_only() {
            globalThis.result = JSON.stringify({{description, describeTypeCalls}});\n\
          }})().catch(error => {{ globalThis.result = JSON.stringify({{error: String(error)}}); }});"
     );
-    let mut config = javy::Config::default();
+    let mut config = crate::js::Config::default();
     config.memory_limit(8 * 1024 * 1024);
-    let runtime = javy::Runtime::new(config).unwrap();
+    let runtime = crate::js::Runtime::new(config).unwrap();
     runtime
         .context()
         .with(|cx| cx.eval::<(), _>(script))

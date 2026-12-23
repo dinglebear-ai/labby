@@ -519,6 +519,8 @@ pub async fn run() -> ExitCode {
     if let Some(exit_code) = crate::stdio_sandbox::maybe_run(&argv) {
         return exit_code;
     }
+    #[cfg(feature = "gateway")]
+    labby_codemode::check_snippets_in_runner();
     // Must happen before any TLS connection is possible (reqwest is built with
     // "rustls-no-provider" specifically so this call site controls the crypto
     // backend instead of reqwest silently defaulting to aws-lc-rs). `ring` is

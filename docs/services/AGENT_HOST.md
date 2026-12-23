@@ -37,6 +37,11 @@ Labby. Every adapter runs as that OS user. When Labby shuts down, it stops each
 adapter's process group, so the tools and shells an agent started stop with
 it.
 
+A Codex adapter starts in its account's `CODEX_HOME`, because Codex reads
+`.codex/config.toml` in its working folder as project config. A launch path
+that names a file relative to Labby's own folder is made absolute first, so a
+`[agent_host.codex]` such as `node adapter.mjs` still finds its script.
+
 ## Accounts
 
 `POST /v1/agent-host` takes the usual `{"action", "params"}` body, needs
@@ -175,6 +180,7 @@ bridge (MIT). Every state change goes through the `ahp` crate's reducers.
 | Field | Becomes |
 | --- | --- |
 | `config.account` | the Labby account the adapter runs under, fixed for the session |
+| `workingDirectories` | the agent's working folder (`file:` URIs on the host). With none, the session runs in its own private folder, `agent-host/workspaces/<session id in hex>/` under the installation root, the same on every start and removed when the session is disposed; a new session with that id discards a folder left behind. Clients get its path under `_meta.acp` (`{"method": "createSession", "workingDirectory", "note"}`). An id over 120 bytes needs a working directory |
 | any other `config` key | never applied: the host offers no session-config schema yet, so once the agent's session is ready each key reaches clients under `_meta.acp` as `{"method": "createSession", "configId", "error": "the agent has no such setting"}` |
 | `_meta.acp.sessionId` | `session/load` (or `session/resume`) of that agent session instead of `session/new`, so a session started outside the host continues in it. One that a host session already runs is refused: as not found for another owner, and as a conflict naming that session for its own owner |
 | `_meta.acp.mcpServers` | ACP `McpServer` objects sent after the host's own; stdio always, HTTP and SSE only when the agent advertises them, otherwise the start fails naming the server |
