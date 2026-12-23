@@ -39,7 +39,8 @@ use crate::{AccountId, ProviderEvent, SessionId};
 #[derive(Debug)]
 enum Job {
     /// Start the adapter for a new session: resume `resume`, the agent's own
-    /// session id, when given, then apply the client's starting `config`.
+    /// session id, when given, then report the client's starting `config`,
+    /// which the host cannot apply yet.
     Create {
         account: Option<AccountId>,
         resume: Option<String>,

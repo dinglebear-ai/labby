@@ -85,6 +85,20 @@ default-project, or unauthenticated fallback. The test-only deterministic
 runtime remains gated by the `proxy-testkit` feature and
 `LABBY_E2E_DETERMINISTIC_EXECUTORS`.
 
+## 1Password References
+
+Labby reads an `op://vault/item/field` reference with the 1Password CLI
+(`op read`) in two places: a Claude account's `token` in
+[`agent_host.accounts.add`](../services/AGENT_HOST.md), and a source variable
+named by `dev_containers.environment_secrets`, when a Dev Container that uses
+it is created. Other variables take the text as is.
+
+- `LABBY_OP_PROGRAM` names the `op` binary to run. Default: `op` on the `PATH`.
+- `op` must be signed in for the OS user that runs Labby. For a service, set
+  `OP_SERVICE_ACCOUNT_TOKEN` or a 1Password Connect server in its environment.
+  On a workstation the 1Password desktop app also works.
+- Each read may take up to 30 seconds, then fails.
+
 ## Depot Discovery Credentials
 
 Named Depot discovery providers reference host-managed `LABBY_DEPOT_*_TOKEN`

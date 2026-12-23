@@ -1018,7 +1018,6 @@ fn mcp_server(endpoint: &McpEndpoint) -> McpServer {
     )
 }
 
-/// ACP's answer for an agent request the host settles on cancel or close.
 /// The `REQUEST_SETTLED_METHOD` params telling clients the host answered a request.
 pub(crate) fn settled_params(
     request_id: &Value,
@@ -1028,6 +1027,7 @@ pub(crate) fn settled_params(
     json!({ "requestId": request_id, "method": method, "answer": outcome_json(answer) })
 }
 
+/// ACP's answer for an agent request the host settles on cancel or close.
 pub(crate) fn cancelled_answer(method: &str) -> std::result::Result<Value, Value> {
     match method {
         "session/request_permission" => Ok(json!({ "outcome": { "outcome": "cancelled" } })),

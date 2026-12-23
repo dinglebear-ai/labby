@@ -21,7 +21,7 @@ use labby_runtime::authority::AuthoritySafeBoundary;
 use labby_runtime::dev_container::DevContainerAdmissionError;
 use serde_json::Value;
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     sync::Arc,
     time::{SystemTime, UNIX_EPOCH},
 };
@@ -378,10 +378,26 @@ async fn create_instance(
             .collect::<Result<Vec<_>, _>>()?,
         Some(_) => return Err(invalid("secret_references")),
     };
+    let resolved_config = crate::config::resolved_dev_container_config();
+    let secret_values = if secrets.is_empty() {
+        BTreeMap::new()
+    } else {
+        // Reading can run `op`, so only for a caller who may create here. The
+        // creation below authorizes again.
+        let request =
+            authority_request(context, action, owner.clone(), &instance_id, now_millis()?)
+                .map_err(store_error)?;
+        crate::access::authorize_action(store, request)
+            .await
+            .map_err(store_error)?;
+        let (config, references) = (resolved_config.clone(), secrets.clone());
+        tokio::task::spawn_blocking(move || config.read_secrets(&references))
+            .await
+            .map_err(|_| unavailable())?
+    };
     let now = now_millis()?;
     let request = authority_request(context, action, owner.clone(), &instance_id, now)
         .map_err(store_error)?;
-    let resolved_config = crate::config::resolved_dev_container_config();
     let (lease, created) = crate::access::authorize_and_create_approved_for_store(
         store,
         request,
@@ -391,7 +407,7 @@ async fn create_instance(
         secrets,
         resolved_config.catalog.generation().to_owned(),
         resolved_config.catalog.digest().to_owned(),
-        resolved_config.secret_values,
+        secret_values,
         context.identity.safe_fingerprint(),
         format!("create-{now}"),
         seconds(now)?,
@@ -1409,9 +1425,22 @@ mod tests {
         DevContainerDispatchContext,
         tokio::sync::OwnedMutexGuard<()>,
     ) {
+        engine_fixture_with(state, &crate::config::LabConfig::default(), Vec::new()).await
+    }
+
+    /// [`engine_fixture`] under `config`, with `environment` in the template.
+    async fn engine_fixture_with(
+        state: EngineState,
+        config: &crate::config::LabConfig,
+        environment: Vec<crate::access::DevContainerLaunchEnvironmentEntry>,
+    ) -> (
+        tempfile::TempDir,
+        DevContainerDispatchContext,
+        tokio::sync::OwnedMutexGuard<()>,
+    ) {
         let config_guard = crate::config::dev_container_config_test_guard().await;
         let (directory, context) = fixture().await;
-        crate::config::install_resolved_preferences(&crate::config::LabConfig::default());
+        crate::config::install_resolved_preferences(config);
         let resolved = crate::config::resolved_dev_container_config();
         let connection = rusqlite::Connection::open(directory.path().join("access.db")).unwrap();
         let image_digest = format!("sha256:{}", "a".repeat(64));
@@ -1426,13 +1455,13 @@ mod tests {
             catalog_digest: resolved.catalog.digest().to_owned(),
             network_mask: 0,
             profiles: Vec::new(),
-            environment: Vec::new(),
+            environment,
         };
         manifest.manifest_digest = manifest.computed_digest().unwrap();
         connection.execute("INSERT INTO dev_container_templates(template_id,image_digest,max_active_instances,cpu_millis,memory_bytes,disk_bytes,max_lifetime_seconds,host_capabilities_json,status,policy_epoch,created_at,updated_at) VALUES('tpl',?1,4,1000,1073741824,1073741824,3600,'[]','approved',1,1,1)", [&image_digest]).unwrap();
         connection.execute("INSERT INTO dev_container_template_drafts(template_id,owner_kind,owner_id,base_template_id,definition_json,max_active_instances,cpu_millis,memory_bytes,disk_bytes,max_lifetime_seconds,revision,authority_fingerprint,created_at,updated_at) VALUES('fixture-template','personal','bootstrap-owner','tpl','{}',4,1000,1073741824,1073741824,3600,1,'fixture-authority',1,1)", []).unwrap();
         connection.execute("INSERT INTO dev_container_image_builds(build_id,request_id,actor_principal_id,identity_ref_json,ceiling_json,template_id,source_revision,source_digest,source_snapshot_json,lifecycle_nonce,builder_instance_name,request_kind,state,step,progress,output_image_digest,authority_fingerprint,created_at,updated_at,completed_at) VALUES('fixture-build','fixture-request','bootstrap-owner','{}','{}','fixture-template',1,?1,'{}','00000000000000000000000000000000','fixture-builder','build','succeeded','complete',100,?2,'fixture-authority',1,1,1)", rusqlite::params![manifest.source_digest, image_digest]).unwrap();
-        connection.execute("INSERT INTO dev_container_launch_manifests(manifest_digest,template_id,source_build_id,source_revision,source_digest,image_digest,catalog_generation,catalog_digest,network_mask,profiles_json,environment_json,created_at) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,'[]','[]',1)", rusqlite::params![manifest.manifest_digest,manifest.template_id,manifest.source_build_id,manifest.source_revision,manifest.source_digest,manifest.image_digest,manifest.catalog_generation,manifest.catalog_digest,manifest.network_mask]).unwrap();
+        connection.execute("INSERT INTO dev_container_launch_manifests(manifest_digest,template_id,source_build_id,source_revision,source_digest,image_digest,catalog_generation,catalog_digest,network_mask,profiles_json,environment_json,created_at) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,'[]',?10,1)", rusqlite::params![manifest.manifest_digest,manifest.template_id,manifest.source_build_id,manifest.source_revision,manifest.source_digest,manifest.image_digest,manifest.catalog_generation,manifest.catalog_digest,manifest.network_mask,serde_json::to_string(&manifest.environment).unwrap()]).unwrap();
         connection.execute("UPDATE dev_container_templates SET launch_manifest_digest=?1 WHERE template_id='tpl'", [&manifest.manifest_digest]).unwrap();
         connection.execute("INSERT INTO dev_container_owner_quotas(owner_kind,owner_id,max_active_instances,policy_epoch,updated_at) VALUES('personal','bootstrap-owner',4,1,1)", []).unwrap();
         drop(connection);
@@ -1480,6 +1509,111 @@ mod tests {
         )
         .await
         .unwrap();
+    }
+
+    /// Runs the test below in a process with a stand-in `op` and secret
+    /// sources, because this crate cannot set its own environment.
+    #[cfg(unix)]
+    #[test]
+    fn op_secrets_are_read_only_when_a_dev_container_uses_them() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let directory = secure_tempdir();
+        let op = directory.path().join("op");
+        std::fs::write(
+            &op,
+            r#"#!/bin/sh
+echo "$4" >> "$0.log"
+[ "$4" = op://Pool/used/token ] && printf 'not-a-real-token' && exit 0
+echo "no such item" >&2; exit 1
+"#,
+        )
+        .unwrap();
+        std::fs::set_permissions(&op, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "dispatch::dev_containers::tests::op_secrets_child",
+                "--ignored",
+                "--nocapture",
+            ])
+            .env("LABBY_OP_PROGRAM", &op)
+            .env("LABBY_TEST_USED", "op://Pool/used/token")
+            .env("LABBY_TEST_OTHER", "op://Pool/other/token")
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success() && stdout.contains("1 passed"),
+            "{stdout}\n{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    #[ignore = "subprocess fixture for op_secrets_are_read_only_when_a_dev_container_uses_them"]
+    async fn op_secrets_child() {
+        let op_log = format!("{}.log", std::env::var("LABBY_OP_PROGRAM").unwrap());
+        let op_reads = || std::fs::read_to_string(&op_log).unwrap_or_default();
+        let config = crate::config::LabConfig {
+            dev_containers: toml::from_str(
+                r#"
+catalog_generation = "op-test"
+
+[[environment_secrets]]
+reference = "used"
+source_env = "LABBY_TEST_USED"
+allowed_target_names = ["TOKEN"]
+
+[[environment_secrets]]
+reference = "other"
+source_env = "LABBY_TEST_OTHER"
+allowed_target_names = ["TOKEN"]
+"#,
+            )
+            .unwrap(),
+            ..Default::default()
+        };
+        let create = |context: DevContainerDispatchContext, id: &str, secret: &str| {
+            let params = serde_json::json!({
+                "instance_id": id,
+                "template_id": "tpl",
+                "owner_kind": "personal",
+                "owner_id": "bootstrap-owner",
+                "secret_references": [secret],
+            });
+            async move { dispatch(context, "dev_containers.create", params).await }
+        };
+        for (secret, source) in [("used", "LABBY_TEST_USED"), ("other", "LABBY_TEST_OTHER")] {
+            let environment = vec![
+                crate::access::DevContainerLaunchEnvironmentEntry::SecretReference {
+                    name: "TOKEN".into(),
+                    reference: secret.into(),
+                    source_env: source.into(),
+                },
+            ];
+            let (_directory, context, _config_guard) =
+                engine_fixture_with(EngineState::Running, &config, environment).await;
+            if secret == "used" {
+                assert_eq!(op_reads(), "", "startup reads nothing");
+                // A caller who may not create here cannot make Labby run `op`.
+                let stranger = DevContainerDispatchContext {
+                    identity: browser("stranger"),
+                    ..context.clone()
+                };
+                let error = create(stranger, "dc-0", secret).await.unwrap_err();
+                assert_eq!(error.kind(), denied().kind(), "{error}");
+                assert_eq!(op_reads(), "");
+                create(context, "dc-1", secret).await.unwrap();
+                assert_eq!(op_reads(), "op://Pool/used/token\n");
+            } else {
+                // Unreadable: the same answer as a secret with no value.
+                let error = create(context, "dc-2", secret).await.unwrap_err();
+                assert_eq!(error.kind(), "invalid_param", "{error}");
+                assert_eq!(param_of(&error), Some("template_id"));
+                assert_eq!(op_reads(), "op://Pool/used/token\nop://Pool/other/token\n");
+            }
+        }
     }
 
     #[tokio::test]
