@@ -86,6 +86,11 @@ fn extension_call_error(upstream: &str, method: &str, error: &CapabilityCallErro
         CapabilityCallError::Cancelled { message } => {
             ErrorData::new(ErrorCode::INTERNAL_ERROR, message.clone(), data)
         }
+        // Never sent: the message names the wait.
+        CapabilityCallError::RateLimited { message } => ErrorData::internal_error(
+            message.clone(),
+            Some(json!({ "upstream": upstream, "method": method, "kind": "rate_limited" })),
+        ),
         other => ErrorData::internal_error(
             format!("upstream {upstream} extension request {method} failed: {other}"),
             data,

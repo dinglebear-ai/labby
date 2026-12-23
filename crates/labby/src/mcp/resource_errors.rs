@@ -173,9 +173,9 @@ pub(crate) fn fetch_classified(uri: &str, kind: &str, summary: &str) -> ErrorDat
 #[cfg(feature = "gateway")]
 pub(crate) fn classify_fetch_failure(
     error: &crate::dispatch::upstream::pool::CapabilityCallError,
-) -> (&'static str, &'static str) {
+) -> (&'static str, std::borrow::Cow<'static, str>) {
     use crate::dispatch::upstream::pool::CapabilityCallError;
-    match error {
+    let (kind, summary) = match error {
         CapabilityCallError::ResponseTooLarge { .. } => {
             ("response_too_large", "response exceeded the gateway cap")
         }
@@ -183,6 +183,10 @@ pub(crate) fn classify_fetch_failure(
             "queue_saturated",
             "could not be admitted to the gateway queue",
         ),
+        // The gateway's own message: it names the wait.
+        CapabilityCallError::RateLimited { message } => {
+            return ("rate_limited", format!("was not read: {message}").into());
+        }
         CapabilityCallError::Timeout { .. } => ("timeout", "read timed out"),
         CapabilityCallError::Cancelled { .. } => ("cancelled", "read was cancelled"),
         CapabilityCallError::NotExposed { .. } => ("not_found", "is unavailable"),
@@ -190,7 +194,8 @@ pub(crate) fn classify_fetch_failure(
             ("not_found", "is unavailable")
         }
         _ => ("upstream_error", "could not be fetched"),
-    }
+    };
+    (kind, summary.into())
 }
 
 #[cfg(test)]
@@ -302,7 +307,7 @@ mod tests {
             };
             let (kind, summary) = classify_fetch_failure(&error);
             assert_eq!(kind, "upstream_error");
-            let rendered = fetch_classified("lab://upstream/alpha/item", kind, summary);
+            let rendered = fetch_classified("lab://upstream/alpha/item", kind, &summary);
             assert_eq!(rendered.data.as_ref().unwrap()["kind"], "upstream_error");
             assert!(!rendered.message.contains(message));
         }
@@ -353,5 +358,16 @@ mod tests {
         ] {
             assert_eq!(classify_fetch_failure(&error).0, expected_kind);
         }
+        let (kind, summary) = classify_fetch_failure(&CapabilityCallError::RateLimited {
+            message:
+                "alpha is rate limiting this gateway (HTTP 429 Too Many Requests); retry after 40 s"
+                    .into(),
+        });
+        let rendered = fetch_classified("lab://upstream/alpha/item", kind, &summary);
+        assert_eq!(rendered.data.as_ref().unwrap()["kind"], "rate_limited");
+        assert!(
+            rendered.message.contains("retry after 40 s"),
+            "{rendered:?}"
+        );
     }
 }

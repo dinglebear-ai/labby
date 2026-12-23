@@ -322,7 +322,15 @@ impl LabMcpServer {
                             elapsed_ms,
                             DispatchLogOutcome::Failure {
                                 level: LoggingLevel::Error,
-                                kind: "upstream_error".into(),
+                                kind: if matches!(
+                                    error,
+                                    labby_gateway::upstream::pool::CapabilityCallError::RateLimited { .. }
+                                ) {
+                                    "rate_limited"
+                                } else {
+                                    "upstream_error"
+                                }
+                                .into(),
                             },
                         );
                         return Err(completion_proxy_error(&error));
@@ -352,8 +360,13 @@ impl LabMcpServer {
 /// internal error.
 #[cfg(feature = "gateway")]
 fn completion_proxy_error(error: &labby_gateway::upstream::pool::CapabilityCallError) -> ErrorData {
+    use labby_gateway::upstream::pool::CapabilityCallError;
+    // A held completion was never sent: the kind and the message's wait say
+    // when to try again.
+    let data = matches!(error, CapabilityCallError::RateLimited { .. })
+        .then(|| serde_json::json!({ "kind": "rate_limited" }));
     crate::mcp::upstream::upstream_rpc_error(error)
-        .unwrap_or_else(|| ErrorData::internal_error(error.to_string(), None))
+        .unwrap_or_else(|| ErrorData::internal_error(error.to_string(), data))
 }
 
 #[cfg(test)]

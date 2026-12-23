@@ -88,7 +88,7 @@ mod oauth_invalidation;
 mod pooled_cancellation_tests;
 mod probe;
 mod rate_limit;
-pub(crate) use rate_limit::is_rate_limited;
+pub(crate) use rate_limit::connect_failure_kind;
 #[cfg(test)]
 mod probe_active_calls_tests;
 mod prompts_exposure;

@@ -548,9 +548,12 @@ impl UpstreamPool {
             }));
         }
         let event = UpstreamRequestLog::prompt(upstream_name, &prompt_name, false);
-        let peer = self
+        let Some(peer) = self
             .acquire_peer(upstream_name, UpstreamCapability::Prompts, "prompt.get")
-            .await?;
+            .await
+        else {
+            return self.held_pool_error(upstream_name).map(Err);
+        };
 
         log_upstream_request_start(event);
 
@@ -641,9 +644,10 @@ impl UpstreamPool {
                     None,
                     None,
                 );
-                return Err(CapabilityCallError::Other {
-                    message: error.to_string(),
-                });
+                let message = error.to_string();
+                return Err(self
+                    .rate_limited_connect_error(config, subject, &message)
+                    .unwrap_or(CapabilityCallError::Other { message }));
             }
         };
         if !peer_declares_prompts(&peer) {

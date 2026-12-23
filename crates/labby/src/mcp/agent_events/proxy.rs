@@ -414,6 +414,11 @@ fn upstream_error(error: UpstreamEventError) -> ErrorData {
     match error {
         UpstreamEventError::Upstream(error) => error,
         UpstreamEventError::Unavailable => event_error(EventError::UnknownEvent),
+        UpstreamEventError::RateLimited { message } => ErrorData::new(
+            ErrorCode::INTERNAL_ERROR,
+            message,
+            Some(json!({"kind": "rate_limited"})),
+        ),
         UpstreamEventError::Busy => unavailable("busy"),
         UpstreamEventError::Timeout => unavailable("timeout"),
         UpstreamEventError::Lagged => unavailable("upstream_relay_lagged"),
@@ -503,5 +508,11 @@ mod tests {
         let hidden = upstream_error(UpstreamEventError::Unavailable);
         assert_eq!(hidden.code, ErrorCode(-32023));
         assert_eq!(hidden.data, Some(json!({"kind": "event"})));
+        let held = upstream_error(UpstreamEventError::RateLimited {
+            message: "tracker is rate limiting this gateway (HTTP 429 Too Many Requests); retry after 40 s".to_owned(),
+        });
+        assert_eq!(held.code, ErrorCode(-32603));
+        assert_eq!(held.data, Some(json!({"kind": "rate_limited"})));
+        assert!(held.message.contains("retry after 40 s"), "{held:?}");
     }
 }
