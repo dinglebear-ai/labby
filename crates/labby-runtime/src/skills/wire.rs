@@ -60,6 +60,18 @@ pub struct SkillResource {
     pub size: u64,
 }
 
+impl SkillResource {
+    /// The manifest entry for `uri`, with the digest and size of `bytes`.
+    #[must_use]
+    pub fn from_bytes(uri: String, bytes: &[u8]) -> Self {
+        Self {
+            uri,
+            digest: super::ResourceDigest::of_bytes(bytes).to_wire(),
+            size: bytes.len() as u64,
+        }
+    }
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "lowercase")]
 enum DynamicResources {

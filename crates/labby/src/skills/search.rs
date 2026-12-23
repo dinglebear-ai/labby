@@ -253,8 +253,11 @@ mod tests {
 
     #[test]
     fn first_party_snapshot_is_searchable_without_loading_bodies() {
-        let listing = crate::skills::list_first_party_skills();
-        let hits = search_skill_entries(&listing.skills, "using-labby", 10);
+        let entries = crate::skills::bundled_skills()
+            .into_iter()
+            .map(|skill| skill.entry)
+            .collect::<Vec<_>>();
+        let hits = search_skill_entries(&entries, "using-labby", 10);
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].skill.uri, "skill://labby/using-labby/SKILL.md");
     }

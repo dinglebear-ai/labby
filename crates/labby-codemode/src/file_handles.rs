@@ -12,6 +12,7 @@ use serde::Serialize;
 use sha2::{Digest, Sha256};
 use tokio::io::AsyncReadExt as _;
 
+use crate::artifact_access::unavailable;
 use crate::artifacts::{CodeModeArtifactWrite, artifact_max_bytes, write_code_mode_artifact};
 use crate::error::ToolError;
 use crate::{CodeModeCaller, ToolScope};
@@ -235,13 +236,6 @@ fn safe_base_name(name: Option<&str>) -> String {
         "file".to_owned()
     } else {
         cleaned
-    }
-}
-
-fn unavailable() -> ToolError {
-    ToolError::Sdk {
-        sdk_kind: "not_found".into(),
-        message: "artifact is unavailable or not owned by this caller".into(),
     }
 }
 

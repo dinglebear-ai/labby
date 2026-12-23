@@ -17,7 +17,9 @@ use arc_swap::ArcSwap;
 use labby_runtime::artifacts::{ArtifactError, ArtifactStore, LibraryMutation, LibrarySnapshot};
 #[cfg(test)]
 use labby_runtime::skills::limits;
-use labby_runtime::skills::{ResourceDigest, SkillProviderKind};
+use labby_runtime::skills::{
+    ResourceDigest, SKILL_MD_FILE, SkillProviderKind, first_party_skill_uri,
+};
 
 pub(crate) use super::admission::AdmissionLimits as GenerationLimits;
 use super::admission::AdmissionTotals;
@@ -1146,7 +1148,7 @@ pub(crate) fn project_artifact_generation_cached(
             }) if changed == artifact_id => *visibility,
             _ => record.visibility,
         };
-        let manifest = super::first_party_uri(name, "SKILL.md");
+        let manifest = first_party_skill_uri(name, SKILL_MD_FILE);
         if let Some((legacy, names, _)) = &startup
             && (names[name.as_str()] > 1
                 || legacy
@@ -1527,7 +1529,7 @@ mod tests {
         assert!(
             accepted
                 .providers
-                .find(&crate::skills::first_party_uri(&last, "SKILL.md"))
+                .find(&first_party_skill_uri(&last, SKILL_MD_FILE))
                 .is_some()
         );
     }

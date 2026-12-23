@@ -302,6 +302,38 @@ fn metadata_is_link(metadata: &std::fs::Metadata) -> bool {
     metadata.file_type().is_symlink()
 }
 
+/// Open the file at `relative` below `root` without following
+/// a symlink in `root` itself or in any component below it.
+///
+/// Each component is opened relative to the directory handle before it, so a
+/// component swapped for a link after an earlier check is refused rather than
+/// followed. `O_NONBLOCK` keeps a FIFO from blocking the open; callers check the
+/// handle's metadata before they read.
+///
+/// # Errors
+///
+/// The I/O error of the first component that cannot be opened, or
+/// `InvalidInput` when `relative` is empty or holds anything but plain names.
+#[cfg(unix)]
+pub fn open_beneath_no_follow(root: &Path, relative: &Path) -> std::io::Result<std::fs::File> {
+    use rustix::fs::{CWD, Mode, OFlags, openat};
+
+    let directory_flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+    let file_flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK;
+    let mut directory = openat(CWD, root, directory_flags, Mode::empty())?;
+    let mut components = relative.components().peekable();
+    while let Some(Component::Normal(name)) = components.next() {
+        if components.peek().is_none() {
+            return Ok(openat(&directory, name, file_flags, Mode::empty())?.into());
+        }
+        directory = openat(&directory, name, directory_flags, Mode::empty())?;
+    }
+    Err(std::io::Error::new(
+        std::io::ErrorKind::InvalidInput,
+        "path below the root must hold only plain names",
+    ))
+}
+
 /// Render a relative path with `/` separators on every platform so the logical
 /// artifact keys stashes and updates emit are stable across Unix and Windows.
 ///
@@ -342,6 +374,46 @@ mod tests {
         let file = dir.path().join("regular.txt");
         std::fs::write(&file, b"hi").unwrap();
         assert!(reject_symlink(&file).is_ok());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn open_beneath_no_follow_refuses_links_and_escapes() {
+        use std::io::Read as _;
+        use std::os::unix::fs::symlink;
+
+        let dir = tempdir().unwrap();
+        let root = dir.path().join("root");
+        std::fs::create_dir_all(root.join("a/b")).unwrap();
+        std::fs::write(root.join("a/b/file.txt"), b"inside").unwrap();
+        std::fs::write(dir.path().join("secret.txt"), b"outside").unwrap();
+        symlink(dir.path(), root.join("a/out")).unwrap();
+        symlink(dir.path().join("secret.txt"), root.join("a/link.txt")).unwrap();
+        symlink(&root, dir.path().join("root-link")).unwrap();
+
+        let mut body = String::new();
+        open_beneath_no_follow(&root, Path::new("a/b/file.txt"))
+            .unwrap()
+            .read_to_string(&mut body)
+            .unwrap();
+        assert_eq!(body, "inside");
+        for refused in [
+            "a/link.txt",
+            "a/out/secret.txt",
+            "../secret.txt",
+            "a/../../secret.txt",
+            "/etc/hostname",
+            "",
+        ] {
+            assert!(
+                open_beneath_no_follow(&root, Path::new(refused)).is_err(),
+                "{refused}"
+            );
+        }
+        assert!(
+            open_beneath_no_follow(&dir.path().join("root-link"), Path::new("a/b/file.txt"))
+                .is_err()
+        );
     }
 
     #[test]
