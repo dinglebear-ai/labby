@@ -135,3 +135,16 @@ fn scanning_beyond_capacity_preserves_reusable_metadata() {
         .count();
     assert_eq!(first_scan_hits, MAX_ENTRIES - 1);
 }
+
+/// The caller cannot tell them apart, but only one may pass next time.
+#[test]
+fn a_check_that_took_too_long_reads_like_a_verdict_but_is_not_kept() {
+    let slow = crate::snippet_check::took_too_long(std::time::Duration::from_secs(10));
+    let verdict = ToolError::InvalidParam {
+        message: "snippet takes longer than 10 seconds to check".to_string(),
+        param: "body".to_string(),
+    };
+    assert_eq!(slow.to_string(), verdict.to_string());
+    assert!(may_pass_next_time(&slow));
+    assert!(!may_pass_next_time(&verdict));
+}

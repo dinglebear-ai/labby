@@ -44,11 +44,11 @@ source, because validation has no side effects. The JavaScript is parsed in a
 separate runner process, so a snippet that crashes the engine fails its own check
 and nothing else. Four checks run at once. One that cannot start within 10
 seconds fails, with `rate_limited` when others are in its way. A snippet that
-then takes longer than 10 seconds to check is invalid, and listings may leave it
-out until it changes or the gateway restarts. A listing waits once for all its
-snippets and leaves out any it could not read or check; the next listing or
-search tries those again. While one of them cannot be read, `codemode.search`
-rebuilds its catalog each time, which is slower: fix or remove the file.
+then takes longer than 10 seconds to check is reported as invalid. A listing
+waits once for all its snippets and leaves out any it could not read or check in
+time; the next listing or search tries those again. While one of them cannot be
+read or checked, `codemode.search` rebuilds its catalog each time, which is
+slower: fix or remove the file.
 These actions (`snippets.exec`, `snippets.create`, `snippets.validate`, and
 `snippets.test`) do not need `lab:admin`. A read-only caller cannot create a snippet.
 

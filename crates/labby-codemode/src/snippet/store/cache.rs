@@ -122,7 +122,8 @@ impl Cache {
 pub(super) fn digest(body: &str) -> String {
     hex::encode(Sha256::digest(body.as_bytes()))
 }
-/// Whether reading or checking the snippet failed, and not the snippet itself.
+/// Whether reading or checking the snippet failed or took too long, and not the
+/// snippet itself.
 pub(super) fn may_pass_next_time(error: &ToolError) -> bool {
     !matches!(error, ToolError::InvalidParam { .. })
 }
