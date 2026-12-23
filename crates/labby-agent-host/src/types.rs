@@ -303,6 +303,9 @@ pub struct SessionExtras {
     /// The agent keeps the session in its own archive, as far as the host
     /// knows. While it differs from `archived` the agent has yet to be told.
     pub agent_archived: bool,
+    /// The title the agent gave the session before a client gave it one. The
+    /// agent can say it again, at each start or at any time, and is ignored.
+    pub replaced_title: Option<String>,
 }
 
 impl SessionExtras {
@@ -315,6 +318,7 @@ impl SessionExtras {
             && self.config.is_none()
             && !self.archived
             && !self.agent_archived
+            && self.replaced_title.is_none()
     }
 }
 
@@ -329,6 +333,7 @@ impl fmt::Debug for SessionExtras {
             .field("config", &self.config.is_some())
             .field("archived", &self.archived)
             .field("agent_archived", &self.agent_archived)
+            .field("replaced_title", &self.replaced_title.is_some())
             .finish()
     }
 }

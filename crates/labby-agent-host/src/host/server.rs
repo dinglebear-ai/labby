@@ -110,7 +110,13 @@ impl Dispatcher {
         self.lock().consume_queued(chat);
     }
 
+    /// The agent says the session's title.
+    pub(crate) fn agent_titled(&self, uri: &str, title: &str) {
+        self.lock().agent_titled(uri, title);
+    }
+
     /// Whether a client's title for the session has yet to reach its agent.
+    #[cfg(test)]
     pub(crate) fn is_renaming(&self, uri: &str) -> bool {
         self.lock().is_renaming(uri)
     }
@@ -1391,7 +1397,7 @@ async fn run_session<S, P, A, M>(
                     continue;
                 }
                 // Apart from the queue: a message need not wait for a title.
-                let due = inner.dispatcher.lock().take_rename(&uri, true);
+                let due = inner.dispatcher.lock().take_rename(&uri, None);
                 if let Some(due) = due {
                     tokio::spawn(rename(Arc::clone(&inner), uri.clone(), due));
                 }
@@ -1433,7 +1439,7 @@ async fn run_session<S, P, A, M>(
 async fn rename<S, P, A, M>(
     inner: Arc<Inner<S, P, A, M>>,
     uri: String,
-    due: (SessionRecord, String),
+    due: (u64, SessionRecord, String),
 ) where
     S: SessionStore + 'static,
     P: ProviderRuntime + 'static,
@@ -1441,7 +1447,7 @@ async fn rename<S, P, A, M>(
     M: Mapper<P>,
 {
     let mut due = Some(due);
-    while let Some((record, title)) = due {
+    while let Some((inc, record, title)) = due {
         if let Some(agent_session) = &record.provider_session_id {
             let result = async {
                 let account = inner
@@ -1454,13 +1460,15 @@ async fn rename<S, P, A, M>(
                     .await
             }
             .await;
+            // A title the agent gave earlier can still be on its way here.
+            inner.mapper.caught_up(&record.id).await;
             match result {
                 Ok(stored) => {
                     let stored = stored.unwrap_or_else(|| title.clone());
                     inner
                         .dispatcher
                         .lock()
-                        .show_stored_title(&uri, &title, &stored);
+                        .show_stored_title(&uri, inc, &title, &stored);
                 }
                 Err(error) => {
                     tracing::warn!(
@@ -1469,6 +1477,9 @@ async fn rename<S, P, A, M>(
                         kind = error.kind(),
                         "the agent did not take its session's title"
                     );
+                    if !inner.dispatcher.lock().is_same(&uri, inc) {
+                        return;
+                    }
                     crate::map::pass_through(
                         &inner.dispatcher,
                         &record.id,
@@ -1477,7 +1488,7 @@ async fn rename<S, P, A, M>(
                 }
             }
         }
-        due = inner.dispatcher.lock().take_rename(&uri, false);
+        due = inner.dispatcher.lock().take_rename(&uri, Some(inc));
     }
 }
 

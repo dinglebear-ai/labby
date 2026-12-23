@@ -8,7 +8,7 @@
 //! `todowrite` plan. Actions are built as JSON in the wire shape, as the
 //! original does; [`super`] parses them into `StateAction`s.
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, VecDeque};
 
 use ahp_types::state::{ActiveTurn, ResponsePart};
 use serde_json::{Map, Value, json};
@@ -137,8 +137,8 @@ struct TurnContext {
     blank_start: bool,
     /// The newest message, tool call or compaction in it.
     last: Option<Entity>,
-    /// All of those it had.
-    entities: HashSet<Entity>,
+    /// All of those it had, with how many came before each.
+    entities: HashMap<Entity, usize>,
     /// A prompt sent from here runs it. A turn the agent started by itself has
     /// none, so no answer ever settles it.
     prompted: bool,
@@ -213,7 +213,7 @@ impl TurnContext {
             offset: 0,
             blank_start: true,
             last: None,
-            entities: HashSet::new(),
+            entities: HashMap::new(),
             prompted: false,
             ahead: false,
             plans: Vec::new(),
@@ -511,8 +511,9 @@ impl ChatMapper {
         let Some(turn) = self.turn.as_mut() else {
             return;
         };
-        if !turn.entities.contains(&entity) && turn.entities.len() < MAX_MESSAGES {
-            turn.entities.insert(entity.clone());
+        let count = turn.entities.len();
+        if !turn.entities.contains_key(&entity) && count < MAX_MESSAGES {
+            turn.entities.insert(entity.clone(), count);
             turn.last = Some(entity);
         }
     }
@@ -638,6 +639,21 @@ impl ChatMapper {
             _ => Side::Inside,
         };
         Some((turn.clone(), side))
+    }
+
+    /// How far down the open turn a cursor's anchor is: the entity it names, and
+    /// whether it is behind that one.
+    pub(super) fn depth_of(&self, anchor: &Value) -> Option<(usize, bool)> {
+        let entity = match text(anchor, "type")? {
+            "tool_call" => ("tool_call", text(anchor, "toolCallId")?),
+            _ => ("message", text(anchor, "messageId")?),
+        };
+        let at = self
+            .turn
+            .as_ref()?
+            .entities
+            .get(&(entity.0, entity.1.to_owned()))?;
+        Some((*at, text(anchor, "position") == Some("after")))
     }
 
     /// What it remembers, for the mapper that goes on after it.

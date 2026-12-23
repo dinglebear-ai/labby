@@ -634,3 +634,173 @@ async fn cursors_at_what_is_gone_are_no_longer_offered() {
     let left: Vec<String> = offered(&agent).into_iter().map(|(id, _)| id).collect();
     assert_eq!(left, ["c1", "early"]);
 }
+
+fn stop(id: &str) -> Value {
+    json!({"type": "chat/turnCancelled", "turnId": id, "duration": 1})
+}
+
+fn queued(id: &str) -> Value {
+    json!({"type": "chat/pendingMessageSet", "kind": "queued", "id": id,
+        "message": {"text": "next", "origin": {"kind": "user"}}})
+}
+
+/// What the stopped prompt still says must not open a turn nobody can end.
+#[tokio::test]
+async fn a_refused_cut_after_a_stop_leaves_the_chat_free() {
+    let go = Signals::new();
+    let second = json!([
+        ["answer", "u2"],
+        state("running"),
+        user("u2"),
+        cursor("c2", "u2"),
+        says("m2"),
+        ["wait_for", "session/rewind"],
+        go.wait("more"),
+        says("late"),
+        ["update", {"sessionUpdate": "session_info_update", "title": "Said"}],
+        go.wait("end"),
+        ["update", {"sessionUpdate": "state_update", "state": "idle", "stopReason": "cancelled"}],
+    ]);
+    let profile = json!({
+        "prompts": [exchange(1, &[]), second, exchange(3, &[])],
+        "on": {"session/rewind": {"steps": [go.wait("go")], "error": {"code": -32602, "message": "busy"}}},
+    });
+    let mut agent = after(1, profile).await;
+    act(&mut agent, turn("t2")).await;
+    eventually(|| turn_text(&agent, "t2").contains("m2")).await;
+    act(&mut agent, stop("t2")).await;
+    assert_eq!(act(&mut agent, cut(Some("t1"))).await, None);
+    assert_eq!(act(&mut agent, turn("t3")).await, None);
+    go.give("go");
+    eventually(|| shown(&agent) == ["t1", "t2", "t3"]).await;
+    go.give("more");
+    let title = || {
+        agent
+            .dispatcher
+            .session_state(CustomAgent::SESSION)
+            .unwrap()
+            .title
+    };
+    eventually(|| title() == "Said").await;
+    assert_eq!(shown(&agent), ["t1", "t2", "t3"]);
+    go.give("end");
+    assert_eq!(act(&mut agent, turn("t4")).await, None);
+    eventually(|| shown(&agent) == ["t1", "t2", "t3", "t4"]).await;
+    let said = turn_text(&agent, "t4");
+    assert!(said.contains("m3") && !said.contains("late"), "{said}");
+}
+
+/// The agent says that the turn is over first, as the protocol has it.
+#[tokio::test]
+async fn a_queued_message_follows_a_turn_cancelled_by_going_back() {
+    let go = Signals::new();
+    let over = json!(["update", {"sessionUpdate": "state_update", "state": "idle",
+        "stopReason": "cancelled"}]);
+    let mut second = exchange(2, &[]);
+    let steps = second.as_array_mut().unwrap();
+    steps.pop();
+    steps.extend([go.wait("go"), over, rewound("c2")]);
+    let profile = json!({"prompts": [exchange(1, &[]), second, exchange(3, &[])]});
+    let mut agent = after(1, profile).await;
+    act(&mut agent, turn("t2")).await;
+    eventually(|| offered(&agent).len() == 2).await;
+    assert_eq!(act(&mut agent, queued("q1")).await, None);
+    go.give("go");
+    eventually(|| agent.sent("session/prompt").len() == 3).await;
+    eventually(|| shown(&agent).len() == 2 && !shown(&agent)[1].ends_with('…')).await;
+    assert_ne!(shown(&agent)[1], "t2");
+}
+
+#[tokio::test]
+async fn a_queued_message_waits_when_the_client_stopped_the_turn() {
+    let mut second = exchange(2, &[]);
+    let steps = second.as_array_mut().unwrap();
+    steps.pop();
+    steps.extend([
+        json!(["wait_for", "session/cancel"]),
+        json!(["update", {"sessionUpdate": "state_update", "state": "idle",
+            "stopReason": "cancelled"}]),
+        rewound("c2"),
+    ]);
+    let profile = json!({"prompts": [exchange(1, &[]), second, exchange(3, &[])]});
+    let mut agent = after(1, profile).await;
+    act(&mut agent, turn("t2")).await;
+    eventually(|| offered(&agent).len() == 2).await;
+    assert_eq!(act(&mut agent, queued("q1")).await, None);
+    act(&mut agent, stop("t2")).await;
+    eventually(|| shown(&agent) == ["t1"]).await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(agent.sent("session/prompt").len(), 2);
+}
+
+/// What the agent said on its way back is what counts, not how it answers.
+#[tokio::test]
+async fn an_error_after_the_agent_went_back_changes_nothing() {
+    let unknown = json!(["update", {"sessionUpdate": "cursor_update", "cursorId": "new",
+        "capabilities": {"fork": {}},
+        "anchor": {"type": "compaction", "compactionId": "k", "position": "after"}}]);
+    for failed in [false, true] {
+        let mut on = json!({"steps": [rewound("c2"), unknown.clone()]});
+        if failed {
+            on["error"] = json!({"code": -32603, "message": "odd"});
+        }
+        let profile = json!({"prompts": exchanges(3), "on": {"session/rewind": on}});
+        let mut agent = after(2, profile).await;
+        assert_eq!(act(&mut agent, cut(Some("t1"))).await, None);
+        assert_eq!(act(&mut agent, turn("t3")).await, None);
+        eventually(|| shown(&agent) == ["t1", "t3"]).await;
+        assert!(turn_text(&agent, "t3").contains("m3"));
+        let left: Vec<String> = offered(&agent).into_iter().map(|(id, _)| id).collect();
+        assert_eq!(left, ["c1", "new", "c3"], "{failed}");
+    }
+}
+
+/// Where a position is counts, not when the agent told of it.
+#[tokio::test]
+async fn cursors_go_by_their_place_in_a_turn() {
+    let at = |id: &str, message: &str, position: &str| {
+        json!(["update", {"sessionUpdate": "cursor_update", "cursorId": id,
+            "capabilities": {"fork": {}},
+            "anchor": {"type": "agent_message", "messageId": message, "position": position}}])
+    };
+    let more = [
+        says("m1b"),
+        says("m1c"),
+        at("below", "m1c", "before"),
+        at("point", "m1b", "before"),
+        at("above", "m1", "after"),
+    ];
+    let undo = [state("idle"), rewound("point")];
+    let profile = json!({"prompts": [exchange(1, &more), exchange(2, &undo)]});
+    let mut agent = after(1, profile).await;
+    assert_eq!(offered(&agent).len(), 4);
+    act(&mut agent, turn("t2")).await;
+    eventually(|| shown(&agent).len() == 2 && shown(&agent)[1].starts_with("notice")).await;
+    eventually(|| offered(&agent).len() == 2).await;
+    let left: Vec<String> = offered(&agent).into_iter().map(|(id, _)| id).collect();
+    assert_eq!(left, ["c1", "above"]);
+}
+
+#[tokio::test]
+async fn a_session_on_its_way_back_is_not_forked() {
+    let go = Signals::new();
+    let profile = json!({
+        "capabilities": {"session": {"fork": {}}},
+        "prompts": exchanges(2),
+        "on": {
+            "session/rewind": {"steps": [go.wait("go"), rewound("c2")]},
+            "session/fork": {"result": {"sessionId": "s-2"}},
+        },
+    });
+    let mut agent = after(2, profile).await;
+    let fork = json!({"channel": "ahp-session:/copy",
+        "_meta": {"acp": {"fork": {"session": CustomAgent::SESSION}}}});
+    assert_eq!(act(&mut agent, cut(Some("t1"))).await, None);
+    let refused = agent.call("createSession", fork.clone()).await;
+    let why = refused["error"]["message"].as_str().unwrap_or_default();
+    assert!(why.contains("still going back"), "{refused}");
+    go.give("go");
+    eventually(|| offered(&agent).len() == 1).await;
+    let answer = agent.call("createSession", fork).await;
+    assert!(answer.get("error").is_none(), "{answer}");
+}

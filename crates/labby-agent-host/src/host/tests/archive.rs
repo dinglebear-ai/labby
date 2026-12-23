@@ -232,3 +232,28 @@ async fn an_idle_stop_archives_with_the_agent_that_still_runs() {
     // It knows, so it is not started again to be told.
     assert_eq!(count(&provider, "archive acp-live true default"), 0);
 }
+
+/// Closing the agent would lose the request to go back.
+#[tokio::test]
+async fn a_session_on_its_way_back_keeps_its_agent() {
+    let (host, _, provider, _) = host(quick());
+    let _reaper = host.run_reaper();
+    let mut alice = Client::new(&host, "alice");
+    alice.initialize("c1").await;
+    let chat = ready_session(&mut alice, "ahp-session:/s1").await;
+    let dispatcher = host.dispatcher();
+    let cursors = json!([{"cursorId": "c1", "chat": chat, "truncate": {}}]);
+    dispatcher
+        .update_meta("ahp-session:/s1", |meta| {
+            meta.insert("acpCursors".to_owned(), cursors);
+        })
+        .unwrap();
+    let cut = json!({"type": "chat/truncated"});
+    alice.call("subscribe", json!({"channel": chat})).await;
+    alice.dispatch(&chat, 1, cut).await;
+    unwatch(&alice, &chat).await;
+    unwatch(&alice, "ahp-session:/s1").await;
+    saw_times(&provider, "close s1", 0).await;
+    dispatcher.rewind_over("ahp-session:/s1");
+    saw_times(&provider, "close s1", 1).await;
+}

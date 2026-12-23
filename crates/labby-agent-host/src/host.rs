@@ -146,6 +146,12 @@ pub trait Mapper<P>: Send + Sync + 'static {
     /// The host ended a turn itself, before its prompt went out.
     fn turn_failed(&self, _session: &SessionId, _turn_id: &str) {}
 
+    /// Wait until this mapper has handled all the agent has sent so far. An
+    /// answer to a request can overtake what the agent sent before it.
+    fn caught_up(&self, _session: &SessionId) -> impl Future<Output = ()> + Send {
+        std::future::ready(())
+    }
+
     /// The session's adapter (re)started with this session result, whose
     /// config values replace any kept from an earlier run. Returns the result
     /// with any setting the agent has changed since it answered.

@@ -82,11 +82,19 @@ async fn a_title_waits_for_an_agent_that_has_not_run_yet() {
     alice
         .wait(|m| action_of(m, "session/titleChanged") && m["params"]["origin"].is_object())
         .await;
+    // What the agent says of old does not count until it has been told.
+    let dispatcher = host.dispatcher();
+    let title = || dispatcher.session_state("ahp-session:/s1").unwrap().title;
+    dispatcher.agent_titled("ahp-session:/s1", "Old");
+    assert_eq!(title(), "New");
     alice.dispatch(&chat, 2, turn("t1")).await;
     provider_saw(&provider, "stored acp-s1 New").await;
-    let calls = provider.calls();
+    dispatcher.agent_titled("ahp-session:/s1", "Old");
+    assert_eq!(title(), "New");
+    let mut calls = provider.calls().split_off(before.len());
+    calls.retain(|call| !call.starts_with("extras"));
     assert_eq!(
-        calls[before.len()..],
+        calls,
         [
             "start s1 /tmp/work Some(\"acp-s1\") default",
             "title acp-s1 New default",

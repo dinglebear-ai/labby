@@ -31,6 +31,9 @@ struct Cursor {
     anchor: Value,
     /// The turn it is at, and where in it.
     place: Option<(String, Side)>,
+    /// How far down that turn, when that was known as it was announced. An
+    /// agent can announce positions in any order.
+    depth: Option<(usize, bool)>,
     /// It came from an agent whose protocol has `session/rewind`.
     v2: bool,
     /// The methods that take it now.
@@ -54,6 +57,7 @@ impl Cursors {
         &mut self,
         child: Option<&str>,
         place: Option<(String, Side)>,
+        depth: Option<(usize, bool)>,
         update: &Value,
     ) -> bool {
         let Some(id) = text(update, "cursorId") else {
@@ -86,6 +90,7 @@ impl Cursors {
                 id: id.to_owned(),
                 anchor: Value::Null,
                 place: None,
+                depth: None,
                 v2: update.get(MARK).is_some(),
                 capabilities: Map::new(),
             });
@@ -98,6 +103,7 @@ impl Cursors {
         if cursor.anchor.is_null() && anchor.is_object() {
             cursor.anchor = anchor.clone();
             cursor.place = place;
+            cursor.depth = depth;
         }
         if let Some(capabilities) = update.get("capabilities") {
             cursor.capabilities = capabilities.as_object().cloned().unwrap_or_default();
@@ -193,8 +199,8 @@ impl Cursors {
     }
 
     /// The agent went back to the cursor `id`, which took the turns `removed`:
-    /// forget it, and those at what is gone. What the chat cannot place counts
-    /// as gone when it was announced later.
+    /// forget it, and those at what is gone. Where the chat cannot tell which
+    /// of two comes first, what was announced later counts as gone.
     pub(super) fn remove(&mut self, child: Option<&str>, id: &str, removed: &[String]) {
         let of_child = |cursor: &Cursor| cursor.child.as_deref() == child;
         let point = self
@@ -204,9 +210,14 @@ impl Cursors {
         let cut = point
             .and_then(|at| self.0[at].place.clone())
             .filter(|(_, side)| *side == Side::Inside);
+        let depth = point.and_then(|at| self.0[at].depth);
         let mut at = 0;
         self.0.retain(|cursor| {
             let later = point.is_none_or(|point| at > point);
+            let below = match (depth, cursor.depth) {
+                (Some(point), Some(this)) => this > point,
+                _ => later,
+            };
             at += 1;
             if !of_child(cursor) {
                 return true;
@@ -216,7 +227,7 @@ impl Cursors {
                     None => !later,
                     Some((turn, _)) => {
                         !removed.contains(turn)
-                            && !(later && cut.as_ref().is_some_and(|(cut, _)| cut == turn))
+                            && !(below && cut.as_ref().is_some_and(|(cut, _)| cut == turn))
                     }
                 }
         });
@@ -234,6 +245,7 @@ impl Cursors {
             });
             if let Some(same) = same {
                 cursor.place.clone_from(&same.place);
+                cursor.depth = same.depth;
             }
         }
     }
@@ -264,9 +276,10 @@ impl AcpMapper {
                     Some(history) => &history.mapper,
                     None => lane.mapper(),
                 };
-                mapper.place_of(anchor)
+                Some((mapper.place_of(anchor)?, mapper.depth_of(anchor)))
             });
-            live.cursors.update(child, place, update)
+            let (place, depth) = place.unzip();
+            live.cursors.update(child, place, depth.flatten(), update)
         });
         if taken {
             self.show_cursors(dispatcher, session);

@@ -95,6 +95,8 @@ pub(super) struct SessionEntry {
     renamed: Option<String>,
     /// The agent is being told one.
     renaming: bool,
+    /// The last title that was not a client's.
+    agent_title: Option<String>,
     /// Its agent is going back to where a client cut the history.
     rewinding: bool,
     jobs: mpsc::UnboundedSender<Job>,
@@ -717,6 +719,7 @@ impl Core {
                 extras: SessionExtras::default(),
                 renamed: None,
                 renaming: false,
+                agent_title: None,
                 rewinding: false,
                 jobs,
             },
@@ -849,6 +852,12 @@ impl Core {
                     }
                     config
                 });
+                // One a client gave replaced another.
+                entry.agent_title = extras
+                    .replaced_title
+                    .is_none()
+                    .then(|| entry.state.title.clone())
+                    .filter(|title| !title.is_empty());
                 entry.extras = extras;
             }
             // Its agent stopped with an earlier Labby, before it was told.
@@ -899,6 +908,13 @@ impl Core {
             return Err(not_found(uri));
         }
         let entry = &self.sessions[uri];
+        if entry.rewinding {
+            // The copy would have what the client has just cut.
+            return Err(rpc_error(
+                ahp_codes::CONFLICT,
+                "the agent is still going back in the session to fork",
+            ));
+        }
         let record = entry.record.as_ref();
         let Some((record, provider_session_id)) =
             record.and_then(|record| Some((record, record.provider_session_id.clone()?)))
@@ -974,26 +990,56 @@ impl Core {
     }
 
     /// The title a client gave the session last and the agent has yet to hear,
-    /// with the session's row. The caller then tells the agent, and asks again
-    /// until there is none; `None` also when another caller does so already
-    /// (`first`), or when no agent has the session.
+    /// with the session's row and `inc`. The caller then tells the agent, and
+    /// asks again for the same `inc` until there is none; `None` also when
+    /// another caller does so already, or when no agent has the session.
     pub(super) fn take_rename(
         &mut self,
         uri: &str,
-        first: bool,
-    ) -> Option<(SessionRecord, String)> {
+        inc: Option<u64>,
+    ) -> Option<(u64, SessionRecord, String)> {
         let entry = self.sessions.get_mut(uri)?;
-        if first && entry.renaming {
+        if inc.map_or(entry.renaming, |inc| inc != entry.inc) {
             return None;
         }
         let record = entry.record.clone();
         let due = record.zip(entry.renamed.take());
         entry.renaming = due.is_some();
-        due
+        due.map(|(record, title)| (entry.inc, record, title))
+    }
+
+    /// Whether the session of this URI is still the one `inc` says.
+    pub(super) fn is_same(&self, uri: &str, inc: u64) -> bool {
+        self.sessions.get(uri).is_some_and(|entry| entry.inc == inc)
+    }
+
+    /// The agent says the session's title. A client's own wins over one the
+    /// agent gave before it, and over any while the agent is yet to be told.
+    pub(super) fn agent_titled(&mut self, uri: &str, title: &str) {
+        let Some(entry) = self.sessions.get_mut(uri) else {
+            return;
+        };
+        let replaced = &mut entry.extras.replaced_title;
+        if replaced.as_deref() == Some(title) {
+            return;
+        }
+        let shown = !entry.renaming && entry.renamed.is_none();
+        let kept = (!shown).then(|| title.to_owned());
+        if *replaced != kept {
+            *replaced = kept;
+            self.enqueue(uri, Job::PersistExtras);
+        }
+        if shown {
+            self.commit_internal(
+                uri,
+                action(json!({"type": "session/titleChanged", "title": title})),
+            );
+        }
     }
 
     /// Whether a client's title for the session is on its way to the agent, or
     /// waits for the agent to run.
+    #[cfg(test)]
     pub(super) fn is_renaming(&self, uri: &str) -> bool {
         self.sessions
             .get(uri)
@@ -1002,11 +1048,10 @@ impl Core {
 
     /// The agent stored `title` as `stored`. Show that, unless the title has
     /// changed since.
-    pub(super) fn show_stored_title(&mut self, uri: &str, title: &str, stored: &str) {
-        let current = self
-            .sessions
-            .get(uri)
-            .is_some_and(|entry| entry.renamed.is_none() && entry.state.title == title);
+    pub(super) fn show_stored_title(&mut self, uri: &str, inc: u64, title: &str, stored: &str) {
+        let current = self.sessions.get(uri).is_some_and(|entry| {
+            entry.inc == inc && entry.renamed.is_none() && entry.state.title == title
+        });
         if current && stored != title {
             self.commit_internal(
                 uri,
@@ -1524,12 +1569,23 @@ impl Core {
                         | StateAction::SessionWorkingDirectoryRemoved(_)
                         | StateAction::SessionWorkingDirectoryReplaced(_)
                 );
-                if source == Source::Client
-                    && let StateAction::SessionTitleChanged(change) = action
+                if let StateAction::SessionTitleChanged(change) = action
                     && let Some(entry) = self.sessions.get_mut(channel)
                 {
-                    entry.renamed = Some(change.title.clone());
-                    self.enqueue(channel, Job::Rename);
+                    if source == Source::Client {
+                        entry.renamed = Some(change.title.clone());
+                        let replaced = entry.agent_title.take();
+                        let kept = replaced.is_some();
+                        if kept {
+                            entry.extras.replaced_title = replaced;
+                        }
+                        self.enqueue(channel, Job::Rename);
+                        if kept {
+                            self.enqueue(channel, Job::PersistExtras);
+                        }
+                    } else {
+                        entry.agent_title = Some(change.title.clone());
+                    }
                 }
                 if indexed && self.sessions[channel].record.is_some() {
                     self.enqueue(channel, Job::Persist);
@@ -2260,17 +2316,17 @@ impl Core {
 }
 
 /// Whether the history up to a listed cursor has the prompt that carried the
-/// session's instructions: that of the turn `instructed`, else the first one.
-/// Unplaced ones count as without, since hearing them twice does no harm.
+/// session's instructions: that of the turn `instructed`. Counts as without when
+/// either is not known, since hearing them twice does less harm than never.
 fn has_instructions(chat: &ChatState, cursor: &Value, instructed: Option<&str>) -> bool {
     let active = chat.active_turn.iter().map(|turn| turn.id.as_str());
     let turns = chat.turns.iter().map(|turn| turn.id.as_str());
     let turns: Vec<&str> = turns.chain(active).collect();
     let at = |id: &str| turns.iter().position(|turn| *turn == id);
-    let Some(turn) = cursor.get("turnId").and_then(Value::as_str).and_then(at) else {
+    let turn = cursor.get("turnId").and_then(Value::as_str).and_then(at);
+    let (Some(turn), Some(carrier)) = (turn, instructed.and_then(at)) else {
         return false;
     };
-    let carrier = instructed.and_then(at).unwrap_or(0);
     let anchor = &cursor["anchor"];
     let before = anchor["type"] == "user_message" && anchor["position"] == "before";
     turn > carrier || (turn == carrier && !before)

@@ -85,11 +85,10 @@ pub const INSTRUCTIONS_IN_PROMPT_METHOD: &str = "_labby/instructions_in_prompt";
 /// name.
 pub(crate) const AUTH_STATUS_METHOD: &str = "auth/status";
 pub(crate) const QUOTA_STATUS_METHOD: &str = "quota/status";
-/// Tells the mapper which of `fork`, `delete` and `title` the agent offers.
 /// Notification method saying which message (`messageId`) the agent took the
 /// prompt of a turn (`turnId`) as. Only ACP v2 tells.
 pub(crate) const PROMPT_TAKEN_METHOD: &str = "_labby/prompt_taken";
-
+/// Tells the mapper which of `fork`, `delete` and `title` the agent offers.
 pub(crate) const OFFERS_METHOD: &str = "_labby/offers";
 
 use process::{AdapterProcess, Follow, Lease};
@@ -955,9 +954,8 @@ impl ProviderRuntime for AcpProviderRuntime {
                 };
                 sessions.insert(request.session_id.clone(), entry);
                 unpublished.publish();
-                if session_env.is_empty() {
-                    self.ask_account_state(&process, &request.session_id);
-                }
+                let own = session_env.is_empty();
+                self.tell_account_state(&process, &request.session_id, own);
                 return Ok(StartedSession {
                     provider_session_id,
                     result,
@@ -1142,7 +1140,13 @@ impl ProviderRuntime for AcpProviderRuntime {
     fn instruct_again(&self, session_id: &SessionId, removed: &[String], empty: bool) -> bool {
         let mut instructed = lock(&self.instructed);
         let gone = instructed.get(session_id).is_some_and(|(_, turn)| {
-            empty || turn.as_ref().is_some_and(|turn| removed.contains(turn))
+            // Not known after a restart of this host. Hearing them twice does
+            // less harm than never.
+            empty
+                || match turn {
+                    Some(turn) => removed.contains(turn),
+                    None => !removed.is_empty(),
+                }
         });
         if !gone {
             return false;
@@ -1192,7 +1196,7 @@ impl AcpProviderRuntime {
     /// session brings its own login.
     /// One that has just got another owner no longer tells its first one of a
     /// change, so what that one was told goes.
-    fn ask_account_state(&self, process: &Arc<AdapterProcess>, session_id: &SessionId) {
+    fn tell_account_state(&self, process: &Arc<AdapterProcess>, session_id: &SessionId, own: bool) {
         for (capability, method) in [
             ("/auth/status", AUTH_STATUS_METHOD),
             ("/quota", QUOTA_STATUS_METHOD),
@@ -1215,6 +1219,9 @@ impl AcpProviderRuntime {
                         }
                     }
                 });
+                continue;
+            }
+            if !own {
                 continue;
             }
             let process = Arc::clone(process);

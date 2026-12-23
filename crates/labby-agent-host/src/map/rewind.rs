@@ -13,7 +13,7 @@ use ahp_types::state::{ActiveTurn, ChatState};
 use serde_json::{Value, json};
 
 use super::turns::{Shown, Side, field, now_ms, text};
-use super::{AcpMapper, Live, pass_through, without_mark};
+use super::{AcpMapper, Deferred, Live, pass_through, without_mark};
 use crate::host::{Dispatcher, MapContext, Rewind};
 use crate::{ProviderEvent, ProviderRuntime, SessionId};
 
@@ -182,29 +182,39 @@ impl AcpMapper {
             None => {
                 // The update that says so comes first, but only the answer
                 // confirms it.
-                self.forget_removed(
-                    dispatcher,
-                    session,
-                    &rewind.cursor_id,
-                    &rewind.removed_ids(),
-                    rewind.kept.is_none(),
-                );
+                if !done {
+                    self.forget_removed(
+                        dispatcher,
+                        session,
+                        &rewind.cursor_id,
+                        &rewind.removed_ids(),
+                        rewind.kept.is_none(),
+                    );
+                }
                 self.with(session, |live| live.rewinding = None);
                 self.tell_went_back(provider, dispatcher, session);
             }
             Some(error) => {
                 let mut open = None;
+                let mut whole = false;
                 dispatcher.edit_chat(&rewind.chat, |state| {
                     open = state.active_turn.as_ref().map(|turn| turn.id.clone());
-                    put_back(state, &rewind)
+                    let actions = put_back(state, &rewind);
+                    whole = !actions.is_empty();
+                    actions
                 });
                 pass_through(
                     dispatcher,
                     session,
                     json!({"method": "chat/truncated", "error": error}),
                 );
+                let shows = if whole {
+                    "The chat shows its whole history again."
+                } else {
+                    "The agent still knows the messages you removed."
+                };
                 let why = format!(
-                    "Your message was not sent, because the agent did not go back to the earlier point: {error}. The chat shows its whole history again."
+                    "Your message was not sent, because the agent did not go back to the earlier point: {error}. {shows}"
                 );
                 let unsent = self.with(session, |live| {
                     live.rewinding = None;
@@ -218,11 +228,13 @@ impl AcpMapper {
                         return None;
                     };
                     live.refused.clear();
-                    let mapper = live.mapper();
-                    let mut actions =
-                        mapper.begin_local(&waiting.turn_id, waiting.started_ms, waiting.shown);
-                    actions.extend(mapper.close_active("error", now_ms(), Some(&why)));
-                    Some(actions)
+                    let Deferred {
+                        turn_id,
+                        started_ms,
+                        shown,
+                        ..
+                    } = waiting;
+                    Some(live.refuse(&turn_id, started_ms, shown, &why))
                 });
                 self.publish(dispatcher, session, unsent.unwrap_or_default());
                 self.show_cursors(dispatcher, session);
@@ -299,6 +311,12 @@ impl AcpMapper {
         }
         let empty = kept.is_some_and(|(kept, _)| kept.is_none());
         self.forget_removed(dispatcher, session, cursor_id, &removed, empty);
+        // The turn that ended as cancelled for this did not start what is
+        // queued behind it. One that a client stopped does not either.
+        let stopped = self.with(session, |live| live.stopped.clone());
+        if !removed.is_empty() && stopped.is_none_or(|stopped| !removed.contains(&stopped)) {
+            dispatcher.consume_queued(&chat);
+        }
     }
 
     /// The chat shows more than the agent knows now: say so, in the open turn
@@ -383,9 +401,6 @@ impl AcpMapper {
         }
         if let Some(gone) = known.filter(|known| removed.contains(known)) {
             self.with(session, |live| live.end_removed(&gone));
-            // Its end, which the chat does not show, was what a queued message
-            // waited for.
-            dispatcher.consume_queued(chat);
         }
         removed
     }

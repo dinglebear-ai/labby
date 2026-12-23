@@ -612,6 +612,11 @@ async fn instructions_wait_across_an_idle_close_end_on_dispose_and_reach_a_resum
     restored.resume = Some("acp-h3".into());
     h.runtime.start(restored).await.unwrap();
     assert!(!prompt_saw_instructions(&mut h, "h3").await);
+    // Which turn had them is not known any more, so any cut can have taken it.
+    let h3 = SessionId::new("h3");
+    assert!(!h.runtime.instruct_again(&h3, &[], false));
+    assert!(h.runtime.instruct_again(&h3, &["t9".to_owned()], false));
+    assert!(prompt_saw_instructions(&mut h, "h3").await);
     h.runtime.shutdown().await;
 }
 

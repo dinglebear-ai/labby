@@ -507,3 +507,165 @@ async fn a_fork_gets_the_settings_of_its_session() {
         json!({"sessionId": "s-2", "modeId": "code"})
     );
 }
+
+fn titled(title: &str) -> Value {
+    json!(["update", {"sessionUpdate": "session_info_update", "title": title}])
+}
+
+fn title_of(agent: &CustomAgent) -> String {
+    let state = agent.dispatcher.session_state(CustomAgent::SESSION);
+    state.unwrap().title
+}
+
+async fn rename(agent: &mut CustomAgent, title: &str) {
+    let action = json!({"type": "session/titleChanged", "title": title});
+    assert_eq!(agent.dispatch(CustomAgent::SESSION, action).await, None);
+}
+
+/// The answer to a request overtakes the updates that came before it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_title_still_on_its_way_does_not_undo_a_newer_one() {
+    let steps: Vec<Value> = (0..500).map(|n| titled(&format!("Draft {n}"))).collect();
+    let profile = json!({
+        "capabilities": {"session": {"title": {}}},
+        "prompt": plain_answer(),
+        "on": {"session/set_title": {"steps": steps, "result": {"title": "Mine"}}},
+    });
+    let mut agent = CustomAgent::start_as(MOCK_V2_AGENT, profile, true).await;
+    rename(&mut agent, "Mine").await;
+    eventually(|| !agent.sent("session/set_title").is_empty()).await;
+    eventually(|| !agent.dispatcher.is_renaming(CustomAgent::SESSION)).await;
+    let chat = agent.chat.clone();
+    say(&mut agent, &chat, "t1").await;
+    eventually(|| {
+        let turns = agent.dispatcher.chat_state(&chat).unwrap().turns;
+        turns.iter().any(|turn| turn.id == "t1")
+    })
+    .await;
+    assert_eq!(title_of(&agent), "Mine");
+}
+
+/// It does not know the client's title, and says its own at each start.
+#[tokio::test]
+async fn an_agent_without_titles_does_not_bring_its_old_one_back() {
+    let answers = |title: &str| {
+        let mut steps = plain_answer();
+        steps.as_array_mut().unwrap().insert(1, titled(title));
+        steps
+    };
+    // Each run of the agent goes through these from the start.
+    let files = tempfile::tempdir().unwrap();
+    let mut second = answers("Another");
+    let exit = json!(["once", files.path().join("exit"), [["exit"]]]);
+    second.as_array_mut().unwrap().insert(0, exit);
+    let profile = json!({
+        "prompts": [answers("Its own"), second],
+        "resumed": [titled("Older"), titled("Its own"),
+            ["update", {"sessionUpdate": "replay_complete"}]],
+    });
+    let mut agent = CustomAgent::start_as(MOCK_V2_AGENT, profile, true).await;
+    let chat = agent.chat.clone();
+    let mut expected = Vec::new();
+    for (id, title) in [
+        ("t1", "Its own"),
+        ("t2", "Mine"),
+        ("t3", "Mine"),
+        ("t4", "Another"),
+    ] {
+        say(&mut agent, &chat, id).await;
+        expected.push(id);
+        eventually(|| {
+            let turns = agent.dispatcher.chat_state(&chat).unwrap().turns;
+            turns
+                .iter()
+                .map(|turn| turn.id.as_str())
+                .eq(expected.iter().copied())
+        })
+        .await;
+        assert_eq!(title_of(&agent), title, "{id}");
+        if id == "t1" {
+            rename(&mut agent, "Mine").await;
+        }
+    }
+    assert_eq!(agent.sent("session/resume").len(), 1);
+}
+
+#[tokio::test]
+async fn a_late_answer_on_who_is_signed_in_is_not_shown_to_two_people() {
+    let profile = json!({
+        "capabilities": {"session": {}, "auth": {"status": {}}},
+        "prompt": plain_answer(),
+        "on": {"auth/status": {
+            "steps": [["wait_for", "session/prompt"]],
+            "result": {"state": "authenticated"},
+        }},
+    });
+    let mut agent = CustomAgent::start_as(MOCK_V2_AGENT, profile, true).await;
+    eventually(|| agent.sent("auth/status").len() == 1).await;
+    let same = AccountLaunch {
+        account_id: AccountId::new("default"),
+        env: BTreeMap::new(),
+    };
+    start_for(&agent, "someone-else", same).await;
+    let chat = agent.chat.clone();
+    for (count, id) in ["t1", "t2"].into_iter().enumerate() {
+        say(&mut agent, &chat, id).await;
+        eventually(|| agent.dispatcher.chat_state(&chat).unwrap().turns.len() == count + 1).await;
+    }
+    assert_eq!(meta(&agent, CustomAgent::SESSION, "acpAuth"), None);
+}
+
+/// A session that brings its own login says nothing about the others' one, but
+/// its owner may not see theirs either.
+#[tokio::test]
+async fn who_is_signed_in_goes_when_another_person_brings_a_login() {
+    let dir = tempfile::tempdir().unwrap();
+    let profile = json!({
+        "initialize": {"protocolVersion": 1, "agentCapabilities": {"auth": {"status": {}}}},
+        "on": {"auth/status": {"result": {"state": "authenticated"}}},
+    });
+    let (spec, _) = conformance_tests::scripted_agent(dir.path(), MOCK_AGENT, &profile);
+    let config = ProviderConfig {
+        claude: spec,
+        ..ProviderConfig::default()
+    };
+    let (sink, mut events) = tokio::sync::mpsc::channel(64);
+    let runtime = AcpProviderRuntime::new(config, sink);
+    let own = BTreeMap::from([(
+        CLAUDE_SESSION_ENV[0].to_owned(),
+        crate::SecretValue::new("made-up"),
+    )]);
+    for (owner, env, told) in [
+        ("one", BTreeMap::new(), json!({"state": "authenticated"})),
+        ("two", own, Value::Null),
+    ] {
+        let request = StartSession {
+            session_id: SessionId::new(owner),
+            owner: OwnerId::new(owner),
+            provider: ProviderKind::Claude,
+            account: AccountLaunch {
+                account_id: AccountId::new("default"),
+                env,
+            },
+            cwd: "/tmp".into(),
+            mcp_servers: Vec::new(),
+            resume: None,
+            fork: None,
+            extras: crate::SessionExtras::default(),
+        };
+        runtime.start(request).await.unwrap();
+        let next = async {
+            loop {
+                if let Some(ProviderEvent::Notification { method, params, .. }) =
+                    events.recv().await
+                    && method == AUTH_STATUS_METHOD
+                {
+                    return params;
+                }
+            }
+        };
+        let seen = tokio::time::timeout(Duration::from_secs(10), next).await;
+        assert_eq!(seen.unwrap(), told, "{owner}");
+    }
+    runtime.shutdown().await;
+}

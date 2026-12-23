@@ -201,6 +201,7 @@ fn extras() -> SessionExtras {
         settings: serde_json::Map::from_iter([("mode".to_owned(), serde_json::json!("plan"))]),
         archived: true,
         agent_archived: true,
+        replaced_title: Some("Its own".into()),
     }
 }
 

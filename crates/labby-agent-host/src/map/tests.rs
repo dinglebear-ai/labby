@@ -3389,6 +3389,17 @@ async fn work_the_agent_starts_after_its_answer_ends_once_quiet() {
 }
 
 /// Orderings that once left a question unseen or a turn open.
+/// The client's turn can come here after the agent that refused has exited.
+#[test]
+fn a_refused_message_stays_refused_when_the_agent_stops() {
+    let mut live = super::Live {
+        refused_turn: Some(("t1".into(), "why".into())),
+        ..super::Live::default()
+    };
+    live.stop();
+    assert_eq!(live.refused_turn, Some(("t1".into(), "why".into())));
+}
+
 mod edges;
 mod reports;
 

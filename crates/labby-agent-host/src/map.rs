@@ -77,6 +77,12 @@ pub const QUIET_METHOD: &str = "_labby/turn_quiet";
 /// counts as refused.
 const CONFIG_TIMEOUT: Duration = Duration::from_secs(30);
 
+/// Comes behind what the agent has sent so far. See [`Mapper::caught_up`].
+const CAUGHT_UP_METHOD: &str = "_labby/caught_up";
+
+/// Longest wait for that, should the agent never stop sending.
+const CAUGHT_UP_TIMEOUT: Duration = Duration::from_secs(10);
+
 /// How long a turn the agent started by itself goes without output before it
 /// counts as over. ACP v1 has no message that says so; v2 does, in
 /// [`AGENT_STATE_METHOD`].
@@ -144,6 +150,7 @@ struct Change {
 struct History {
     mapper: ChatMapper,
     chat: ChatState,
+    title: Option<String>,
 }
 
 impl History {
@@ -151,6 +158,7 @@ impl History {
         Self {
             mapper,
             chat: scratch_chat(),
+            title: None,
         }
     }
 
@@ -226,6 +234,9 @@ struct Live {
     chat: Option<String>,
     /// A turn a client cancelled, until the agent answers its prompt.
     cancelled: Option<String>,
+    /// The turn a client cancelled last. Its queued messages wait for the
+    /// client's next one.
+    stopped: Option<String>,
     /// A turn started before that answer came, or before the agent took the
     /// settings changed ahead of it or went back to an earlier point: its prompt
     /// waits, so the cancelled turn's last output cannot land in it and it runs
@@ -335,6 +346,20 @@ impl Live {
     /// The adapter is gone: what it was asked goes with it. The chat, its
     /// commands and the settings it last confirmed stay known. Returns the
     /// confirmed value of each setting whose change was lost.
+    /// End a client's turn whose message does not go out, saying why.
+    fn refuse(&mut self, turn_id: &str, started_ms: i64, shown: Shown, why: &str) -> Vec<Value> {
+        let cancelled = self.cancelled.is_some();
+        let mapper = self.root.mapper();
+        let mut actions = mapper.begin_local(turn_id, started_ms, shown);
+        actions.extend(mapper.close_active("error", now_ms(), Some(why)));
+        if cancelled {
+            // The cancelled prompt has not settled; its trailing output is
+            // still dropped.
+            mapper.silence();
+        }
+        actions
+    }
+
     fn stop(&mut self) -> Map<String, Value> {
         let lost = self.pending_keys();
         if self.root.history.is_some() {
@@ -379,6 +404,9 @@ pub struct AcpMapper {
     rewind_timeout: Duration,
     quiet_after: Duration,
     stuck_after: Duration,
+    /// Who waits for the events sent so far, by the id in the event behind
+    /// them. See [`Mapper::caught_up`].
+    waiting: Arc<Mutex<HashMap<String, oneshot::Sender<()>>>>,
 }
 
 impl std::fmt::Debug for AcpMapper {
@@ -397,6 +425,7 @@ impl AcpMapper {
             sessions: Arc::default(),
             config_timeout: CONFIG_TIMEOUT,
             rewind_timeout: REWIND_TIMEOUT,
+            waiting: Arc::default(),
             quiet_after: QUIET_AFTER,
             stuck_after: STUCK_AFTER,
         }
@@ -556,16 +585,7 @@ impl AcpMapper {
             // It was written for a chat that the agent did not go back to.
             let refused = live.refused_turn.take_if(|(refused, _)| refused == turn_id);
             match refused.map_or(blocks, |(_, why)| Err(why)) {
-                Err(reason) => {
-                    let mut actions = live.mapper().begin_local(turn_id, now, shown);
-                    actions.extend(live.mapper().close_active("error", now, Some(&reason)));
-                    if live.cancelled.is_some() {
-                        // The cancelled prompt has not settled; its trailing
-                        // output is still dropped.
-                        live.mapper().silence();
-                    }
-                    (actions, None)
-                }
+                Err(reason) => (live.refuse(turn_id, now, shown, &reason), None),
                 Ok(blocks) if live.holds_prompts() => {
                     live.deferred = Some(Deferred {
                         turn_id: turn_id.to_owned(),
@@ -1544,15 +1564,18 @@ impl AcpMapper {
     /// field still reaches clients.
     fn session_info(&self, dispatcher: &Dispatcher, session: &SessionId, params: &Value) {
         let update = field(params, "update");
-        // One a client gave it since, or that the agent is only now told, wins:
-        // the answer to that says how the agent stored it.
-        let titled = dispatcher.is_renaming(&dispatcher.session_uri(session));
-        if let Some(title) = text(update, "title").filter(|_| !titled) {
-            self.publish(
-                dispatcher,
-                session,
-                vec![json!({"type": "session/titleChanged", "title": title})],
-            );
+        if let Some(title) = text(update, "title") {
+            // Only the last one of a replay says what the title is.
+            let told = self.with(session, |live| match &mut live.root.history {
+                Some(history) => {
+                    history.title = Some(title.to_owned());
+                    false
+                }
+                None => true,
+            });
+            if told {
+                dispatcher.agent_titled(&dispatcher.session_uri(session), title);
+            }
         }
         let extra = update.as_object().is_some_and(|fields| {
             fields
@@ -1573,7 +1596,11 @@ impl AcpMapper {
             return;
         };
         history.close();
-        let History { mapper, chat } = history;
+        let History {
+            mapper,
+            chat,
+            title,
+        } = history;
         self.with(session, |live| {
             let replaced = std::mem::take(&mut live.replaced_cursors);
             if failed {
@@ -1592,6 +1619,9 @@ impl AcpMapper {
         if !failed {
             // A load that failed partway shows no half-replayed history.
             self.load_turns(dispatcher, session, None, chat.turns);
+            if let Some(title) = title {
+                dispatcher.agent_titled(&dispatcher.session_uri(session), &title);
+            }
         }
         self.show_cursors(dispatcher, session);
         if self.with(session, |live| live.foreground) {
@@ -2498,6 +2528,7 @@ where
                     // first, whose answer carries that turn's id.
                     // A turn the agent started by itself has no prompt to settle.
                     live.cancelled = live.mapper().active_prompt_id().map(str::to_owned);
+                    live.stopped = Some(cancelled.turn_id.clone());
                     live.root.heard = Some(Instant::now());
                     live.mapper().end_local(&cancelled.turn_id, now_ms())
                 });
@@ -2578,6 +2609,27 @@ where
             live.mapper().forget(turn_id, now_ms());
             live.refused_turn.take_if(|(refused, _)| refused == turn_id);
         });
+    }
+
+    async fn caught_up(&self, session: &SessionId) {
+        let id = uuid::Uuid::new_v4().to_string();
+        let (seen, on_seen) = oneshot::channel();
+        let waiting = || self.waiting.lock().unwrap_or_else(PoisonError::into_inner);
+        waiting().insert(id.clone(), seen);
+        let behind = ProviderEvent::Notification {
+            session_id: session.clone(),
+            method: CAUGHT_UP_METHOD.to_owned(),
+            params: json!({"id": id}),
+        };
+        let wait = async {
+            if self.events.send(behind).await.is_ok() {
+                drop(on_seen.await);
+            }
+        };
+        if tokio::time::timeout(CAUGHT_UP_TIMEOUT, wait).await.is_err() {
+            tracing::warn!(surface = "agent_host", "agent events are far behind");
+        }
+        waiting().remove(&id);
     }
 
     fn session_attached(&self, session: &SessionId, mut result: Value) -> Value {
@@ -2696,6 +2748,17 @@ impl AcpMapper {
                         }
                     }
                     self.send_rewind(context.provider, session).await;
+                }
+                CAUGHT_UP_METHOD => {
+                    let waiting = text(&params, "id").and_then(|id| {
+                        let mut waiting =
+                            self.waiting.lock().unwrap_or_else(PoisonError::into_inner);
+                        waiting.remove(id)
+                    });
+                    if let Some(waiting) = waiting {
+                        // One that waits no more needs no answer.
+                        let _late = waiting.send(());
+                    }
                 }
                 REWIND_DUE_METHOD => self.send_rewind(context.provider, session).await,
                 PROMPT_TAKEN_METHOD => {
