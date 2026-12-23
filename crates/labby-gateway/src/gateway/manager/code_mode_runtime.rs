@@ -362,11 +362,36 @@ impl GatewayManager {
         Ok(())
     }
 
+    /// Make UPSTREAM_NAME's tools known, connecting when they are not. A
+    /// catalog kept from a lost connection will do.
     pub async fn ensure_upstream_tool_runtime_ready(
         &self,
         upstream_name: &str,
         owner: Option<&UpstreamRuntimeOwner>,
         oauth_subject: Option<&str>,
+    ) -> Result<(), ToolError> {
+        self.ensure_upstream_ready(upstream_name, owner, oauth_subject, false)
+            .await
+    }
+
+    /// `ensure_upstream_tool_runtime_ready` for a caller about to send a
+    /// pooled request: UPSTREAM_NAME has a connection too.
+    pub async fn ensure_upstream_call_ready(
+        &self,
+        upstream_name: &str,
+        owner: Option<&UpstreamRuntimeOwner>,
+        oauth_subject: Option<&str>,
+    ) -> Result<(), ToolError> {
+        self.ensure_upstream_ready(upstream_name, owner, oauth_subject, true)
+            .await
+    }
+
+    async fn ensure_upstream_ready(
+        &self,
+        upstream_name: &str,
+        owner: Option<&UpstreamRuntimeOwner>,
+        oauth_subject: Option<&str>,
+        connected: bool,
     ) -> Result<(), ToolError> {
         let Some(upstream) = self.upstream_config(upstream_name).await else {
             return Err(ToolError::Sdk {
@@ -378,9 +403,14 @@ impl GatewayManager {
         let pool = self.ensure_lazy_upstream_pool(owner).await;
 
         let subject = upstream.oauth.as_ref().and(oauth_subject);
-        pool.ensure_tools_for_upstream(&upstream, subject, owner)
-            .await
-            .map_err(|err| {
+        let ensured = if connected {
+            pool.ensure_callable_upstream(&upstream, subject, owner)
+                .await
+        } else {
+            pool.ensure_tools_for_upstream(&upstream, subject, owner)
+                .await
+        };
+        ensured.map_err(|err| {
                 if let Some(error) = err.downcast_ref::<ToolError>() {
                     return error.clone();
                 }

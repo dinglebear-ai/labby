@@ -108,12 +108,15 @@ impl UpstreamPool {
             let (peer, cached) = {
                 let _binding = self.connection_catalog_binding.read().await;
                 let connections = self.connections.read().await;
-                let connection = connections.get(&config.name).ok_or_else(|| {
-                    self.held_pool_error(&config.name).map_or(
-                        CheckedToolCallError::Unavailable,
-                        CheckedToolCallError::Capability,
-                    )
-                })?;
+                let connection = connections
+                    .get(&config.name)
+                    .filter(|connection| !self.closed_while_held(&config.name, &connection.peer))
+                    .ok_or_else(|| {
+                        self.held_pool_error(&config.name).map_or(
+                            CheckedToolCallError::Unavailable,
+                            CheckedToolCallError::Capability,
+                        )
+                    })?;
                 let catalog = self.catalog.read().await;
                 let cached = if connection.incarnation.is_some()
                     && connection.incarnation == catalog.incarnation(&config.name)

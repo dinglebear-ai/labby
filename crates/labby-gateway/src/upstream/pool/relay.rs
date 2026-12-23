@@ -85,7 +85,10 @@ use labby_runtime::gateway_config::UpstreamConfig;
 use crate::MCP_RELAY_CANCELLATION_TOKEN_META_KEY;
 
 use super::super::types::UpstreamCapability;
-use super::capability_call::{bounded_service_error_text, service_error_affects_connection_health};
+use super::capability_call::{
+    bounded_service_error_text, service_error_affects_connection_health,
+    service_error_is_rate_limit,
+};
 use super::connect::{
     OrderedRelayNotification, RelayNotificationInterceptor,
     connect_upstream_with_handler_and_notifications,
@@ -1414,6 +1417,8 @@ impl UpstreamPool {
         } else {
             None
         };
+        // Read before the request is sent; see `hold_after_call_rate_limit`.
+        let hold_epoch = self.rate_limit_holds.epoch(&config.name);
         let relay_key = (
             config.name.clone(),
             session_id,
@@ -1825,6 +1830,14 @@ impl UpstreamPool {
                     "relayed upstream call failed: {}",
                     bounded_service_error_text(&error)
                 );
+                if service_error_is_rate_limit(&error) {
+                    self.hold_after_call_rate_limit(
+                        &config.name,
+                        subject.unwrap_or(""),
+                        &message,
+                        hold_epoch,
+                    );
+                }
                 if service_error_affects_connection_health(&error) {
                     // Transport/protocol failures may mean the cached connection
                     // is dead, so trip the breaker and force a reconnect.
@@ -1965,6 +1978,8 @@ impl UpstreamPool {
         });
         let timeout = self.relay_timeout;
         let deadline = tokio::time::Instant::now() + timeout;
+        // Read before the request is sent; see `hold_after_call_rate_limit`.
+        let hold_epoch = self.rate_limit_holds.epoch(&config.name);
         let relay_key = (
             config.name.clone(),
             session_id,
@@ -2240,6 +2255,14 @@ impl UpstreamPool {
                     "relayed upstream prompt get failed: {}",
                     bounded_service_error_text(&error)
                 );
+                if service_error_is_rate_limit(&error) {
+                    self.hold_after_call_rate_limit(
+                        &config.name,
+                        subject.unwrap_or(""),
+                        &message,
+                        hold_epoch,
+                    );
+                }
                 if service_error_affects_connection_health(&error) {
                     self.record_relay_failure_for(
                         &config.name,
@@ -2415,6 +2438,8 @@ impl UpstreamPool {
         });
         let timeout = self.relay_timeout;
         let deadline = tokio::time::Instant::now() + timeout;
+        // Read before the request is sent; see `hold_after_call_rate_limit`.
+        let hold_epoch = self.rate_limit_holds.epoch(&config.name);
         let relay_key = (
             config.name.clone(),
             session_id,
@@ -2708,6 +2733,14 @@ impl UpstreamPool {
                     "relayed upstream resource read failed: {}",
                     bounded_service_error_text(&error)
                 );
+                if service_error_is_rate_limit(&error) {
+                    self.hold_after_call_rate_limit(
+                        &config.name,
+                        subject.unwrap_or(""),
+                        &message,
+                        hold_epoch,
+                    );
+                }
                 if service_error_affects_connection_health(&error) {
                     self.record_relay_failure_for(
                         &config.name,
@@ -4851,6 +4884,127 @@ mod tests {
             sent,
             "a held relayed call sends nothing"
         );
+    }
+
+    /// A 429 on a relayed tool, prompt or resource request holds the next
+    /// connect for that subject like a pooled one's: another session is told
+    /// the wait and sends nothing, and no breaker failure is recorded.
+    #[tokio::test]
+    async fn a_relayed_request_429_holds_the_next_relay_connect() {
+        use wiremock::matchers::method;
+        use wiremock::{Mock, MockServer, Request, ResponseTemplate};
+
+        for kind in ["tools/call", "prompts/get", "resources/read"] {
+            let (_limited, pool, mut config, gw_server) = relay_pool_answering(429).await;
+            let server = MockServer::start().await;
+            Mock::given(method("POST"))
+                .respond_with(|request: &Request| {
+                    let body: serde_json::Value =
+                        serde_json::from_slice(&request.body).expect("JSON-RPC body");
+                    let result = match body["method"].as_str().unwrap_or_default() {
+                        "server/discover" => serde_json::json!({
+                            "resultType": "complete", "supportedVersions": ["2026-07-28"],
+                            "capabilities": {"tools": {}, "prompts": {}, "resources": {}},
+                            "serverInfo": {"name": "made-up-tracker", "version": "1"},
+                            "ttlMs": 0, "cacheScope": "private"
+                        }),
+                        "tools/list" => serde_json::json!({"tools": []}),
+                        "tools/call" | "prompts/get" | "resources/read" => {
+                            return ResponseTemplate::new(429).insert_header("retry-after", "40");
+                        }
+                        other if other.starts_with("notifications/") => {
+                            return ResponseTemplate::new(202);
+                        }
+                        _ => return ResponseTemplate::new(500),
+                    };
+                    ResponseTemplate::new(200).set_body_json(
+                        serde_json::json!({"jsonrpc": "2.0", "id": body["id"], "result": result}),
+                    )
+                })
+                .mount(&server)
+                .await;
+            config.url = Some(format!("{}/mcp", server.uri()));
+            config.proxy_prompts = true;
+            config.proxy_resources = true;
+            pool.upstream_config_fingerprints.insert(
+                config.name.clone(),
+                crate::gateway::code_mode::catalog_cache::fingerprint(&config),
+            );
+            let send = |session| {
+                let (pool, config) = (&pool, &config);
+                let downstream = gw_server.peer().clone();
+                async move {
+                    let id = RequestId::Number(1);
+                    let cancel = CancellationToken::new();
+                    let capabilities = relay_test_capabilities();
+                    let answer = match kind {
+                        "tools/call" => pool
+                            .call_tool_relayed(
+                                config,
+                                None,
+                                CallToolRequestParams::new("lookup"),
+                                downstream,
+                                id,
+                                cancel,
+                                session,
+                                capabilities,
+                                None,
+                                crate::upstream::pool::TaskRouteAuthorization::root(),
+                            )
+                            .await
+                            .map(|result| result.map(drop)),
+                        "prompts/get" => pool
+                            .get_prompt_relayed_typed(
+                                config,
+                                None,
+                                GetPromptRequestParams::new("summary"),
+                                downstream,
+                                id,
+                                cancel,
+                                session,
+                                capabilities,
+                                None,
+                            )
+                            .await
+                            .map(|result| result.map(drop)),
+                        _ => pool
+                            .read_resource_relayed_typed(
+                                config,
+                                None,
+                                ReadResourceRequestParams::new(format!(
+                                    "lab://upstream/{}/file:///notes",
+                                    config.name
+                                )),
+                                downstream,
+                                id,
+                                cancel,
+                                session,
+                                capabilities,
+                                None,
+                            )
+                            .await
+                            .map(|result| result.map(drop)),
+                    };
+                    answer.expect("an answer").expect_err("rate limited")
+                }
+            };
+
+            let first = send(1).await;
+            assert!(
+                pool.rate_limit_holds
+                    .remaining(&config.name, "")
+                    .is_some_and(|left| left > Duration::from_secs(30)),
+                "{kind}: {first:?}"
+            );
+            let sent = server.received_requests().await.expect("recorded").len();
+            assert_rate_limited(kind, &send(2).await);
+            assert_eq!(
+                server.received_requests().await.expect("recorded").len(),
+                sent,
+                "{kind}: a held session sends nothing"
+            );
+            assert_eq!(pool.upstream_tool_last_error(&config.name).await, None);
+        }
     }
 
     fn assert_rate_limited(call: &str, error: &super::super::CapabilityCallError) {

@@ -4638,6 +4638,99 @@ async fn gateway_mcp_restart_answered_429_is_not_a_breaker_failure() {
     );
 }
 
+/// A failed restart keeps the catalog and no connection. Listing its tools
+/// still connects nothing; the next call connects again, whether the restart
+/// failed on a 429 whose hold is over or on an ordinary error.
+#[tokio::test]
+async fn a_call_after_a_failed_restart_reconnects() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    for status in [429, 503] {
+        let failing = Arc::new(AtomicBool::new(false));
+        let flag = Arc::clone(&failing);
+        let responder = DashboardCatalogResponder::default();
+        let server = MockServer::start().await;
+        Mock::given(wiremock::matchers::method("POST"))
+            .respond_with(move |request: &Request| {
+                if flag.load(Ordering::SeqCst) {
+                    ResponseTemplate::new(status).insert_header("retry-after", "0")
+                } else if let Ok(call) = serde_json::from_slice::<Value>(&request.body)
+                    && call["method"] == "tools/call"
+                {
+                    ResponseTemplate::new(200).set_body_json(json!({
+                        "jsonrpc": "2.0", "id": call["id"],
+                        "result": {"resultType": "complete",
+                            "content": [{"type": "text", "text": "reached"}]}
+                    }))
+                } else {
+                    Respond::respond(&responder, request)
+                }
+            })
+            .mount(&server)
+            .await;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let runtime = GatewayRuntimeHandle::default();
+        let manager = GatewayManager::new(dir.path().join("config.toml"), runtime.clone());
+        let name = "restart-recovers";
+        let mut config = upstream_fixture(name, Some(format!("{}/mcp", server.uri())), None);
+        config.enabled = true;
+        manager
+            .seed_config_unchecked_for_tests(labby_runtime::gateway_config::GatewayConfig {
+                code_mode: labby_runtime::gateway_config::CodeModeConfig {
+                    enabled: true,
+                    ..Default::default()
+                },
+                upstream: vec![config.clone()],
+                ..Default::default()
+            })
+            .await;
+        let pool = Arc::new(crate::upstream::pool::UpstreamPool::new());
+        pool.seed_lazy_upstreams(std::slice::from_ref(&config))
+            .await;
+        runtime.swap(Some(Arc::clone(&pool))).await;
+        manager
+            .ensure_upstream_tool_runtime_ready(name, None, None)
+            .await
+            .expect("connects");
+        let listed = pool.healthy_tools_for_upstream(name).await.len();
+        assert!(listed > 0);
+
+        failing.store(true, Ordering::SeqCst);
+        let view = dispatch_with_manager(
+            &manager,
+            "gateway.mcp.restart",
+            json!({"name": name, "wait_ms": 20_000}),
+        )
+        .await
+        .expect("completes");
+        assert_eq!(view["gateway"]["runtime"]["connected"], false, "{view}");
+        failing.store(false, Ordering::SeqCst);
+
+        let sent = server.received_requests().await.expect("recorded").len();
+        pool.ensure_tools_for_upstream(&config, None, None)
+            .await
+            .expect("the kept catalog lists");
+        assert_eq!(pool.healthy_tools_for_upstream(name).await.len(), listed);
+        assert_eq!(
+            server.received_requests().await.expect("recorded").len(),
+            sent,
+            "HTTP {status}: listing kept tools must not connect"
+        );
+
+        labby_codemode::CodeModeHost::call_tool(
+            &manager,
+            "restart_recovers::dashboard_echo",
+            json!({}),
+            &labby_codemode::CodeModeCaller::TrustedLocal,
+            labby_codemode::CodeModeSurface::Mcp,
+            &labby_codemode::ToolScope::new(Vec::new(), Vec::new()),
+            labby_codemode::ExecCtx::none(),
+        )
+        .await
+        .unwrap_or_else(|error| panic!("HTTP {status}: {}", error.user_message()));
+    }
+}
+
 /// A stdio stand-in whose child exits before answering `server/discover`,
 /// which is how the live harness's owned upstream (`raise SystemExit`) fails:
 /// the connect ends as `connection closed: discover response`.

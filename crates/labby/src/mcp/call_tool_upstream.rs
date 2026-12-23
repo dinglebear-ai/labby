@@ -644,7 +644,7 @@ impl LabMcpServer {
         // policy (render entries open for readers, destructive callbacks need
         // an execute scope). Only a raw bare-name call takes the ceiling below.
         let widget_resolved = resolved_upstream_tool.is_some();
-        let raw_resolved = if let Some(resolved) = resolved_upstream_tool {
+        let mut raw_resolved = if let Some(resolved) = resolved_upstream_tool {
             Some(Ok((resolved.upstream_name, resolved.tool, resolved.route)))
         } else if let Some(manager) = &self.gateway_manager {
             Some(
@@ -703,6 +703,19 @@ impl LabMcpServer {
             return Ok(self
                 .read_only_ceiling_denial(service, upstream_name, start, context)
                 .await);
+        }
+        // Resolving needs only the catalog, which outlives a failed restart. A
+        // relayed call opens its own connection; a pooled one needs this.
+        if pre_resolved_oauth_config.is_none()
+            && let Some(Ok((upstream_name, _, _))) = &raw_resolved
+            && let Some(manager) = &self.gateway_manager
+            && let Some(config) = manager.upstream_config(upstream_name).await
+            && !crate::mcp::context::upstream_uses_capability_relay(&config)
+            && let Err(err) = manager
+                .ensure_upstream_call_ready(upstream_name, Some(&raw_runtime_owner), None)
+                .await
+        {
+            raw_resolved = Some(Err(err));
         }
         if let Some(Err(err)) = &raw_resolved
             && !matches!(err.kind(), "unknown_tool" | "not_found")
@@ -2228,6 +2241,103 @@ mod tests {
                     consecutive_failures: 1
                 })
             ));
+        }
+
+        /// A failed restart keeps the shared catalog and no connection. A
+        /// relayed call opens its own; a pooled one has to reconnect first.
+        #[tokio::test]
+        async fn pooled_call_after_a_failed_restart_reconnects() {
+            use rmcp::transport::streamable_http_server::{
+                StreamableHttpServerConfig, StreamableHttpService,
+                session::never::NeverSessionManager,
+            };
+            use std::sync::atomic::{AtomicBool, Ordering};
+
+            struct OneTool;
+            impl ServerHandler for OneTool {
+                fn get_info(&self) -> ServerConfig {
+                    ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
+                }
+                async fn list_tools(
+                    &self,
+                    _: Option<rmcp::model::PaginatedRequestParams>,
+                    _: rmcp::service::RequestContext<RoleServer>,
+                ) -> Result<rmcp::model::ListToolsResult, ErrorData> {
+                    Ok(rmcp::model::ListToolsResult::with_all_items(vec![
+                        Tool::new(TOOL_NAME, "Probe tool", Arc::new(serde_json::Map::new())),
+                    ]))
+                }
+                async fn call_tool(
+                    &self,
+                    _: CallToolRequestParams,
+                    _: rmcp::service::RequestContext<RoleServer>,
+                ) -> Result<CallToolResponse, ErrorData> {
+                    Ok(CallToolResult::success(vec![ContentBlock::text("reached")]).into())
+                }
+            }
+
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let address = listener.local_addr().unwrap();
+            let service = StreamableHttpService::new(
+                || Ok(OneTool),
+                Arc::new(NeverSessionManager::default()),
+                StreamableHttpServerConfig::default()
+                    .with_allowed_hosts(vec![address.to_string()])
+                    .with_json_response(true),
+            );
+            let failing = Arc::new(AtomicBool::new(false));
+            let flag = Arc::clone(&failing);
+            let app =
+                axum::Router::new()
+                    .nest_service("/mcp", service)
+                    .layer(axum::middleware::from_fn(
+                        move |request: axum::extract::Request, next: axum::middleware::Next| {
+                            let fail = flag.load(Ordering::SeqCst);
+                            async move {
+                                if fail {
+                                    let status = axum::http::StatusCode::SERVICE_UNAVAILABLE;
+                                    axum::response::IntoResponse::into_response(status)
+                                } else {
+                                    next.run(request).await
+                                }
+                            }
+                        },
+                    ));
+            let task = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+            let pool = Arc::new(UpstreamPool::new());
+            let server = proxy_test_server(Arc::clone(&pool)).await;
+            let manager = Arc::clone(server.gateway_manager.as_ref().unwrap());
+            let mut config = manager.current_config().await;
+            config.upstream = vec![
+                serde_json::from_value(json!({
+                    "name": UPSTREAM_NAME, "url": format!("http://{address}/mcp"),
+                    "env": {"MCP_UPSTREAM_RELAY_MODE": "pooled"}
+                }))
+                .unwrap(),
+            ];
+            let upstream = config.upstream[0].clone();
+            pool.seed_lazy_upstreams(&config.upstream).await;
+            manager.seed_config_unchecked_for_tests(config).await;
+            pool.ensure_tools_for_upstream(&upstream, None, None)
+                .await
+                .expect("connects");
+
+            failing.store(true, Ordering::SeqCst);
+            pool.restart_upstream(&upstream, None, None, || async {})
+                .await
+                .expect("runs")
+                .reconnect
+                .expect_err("the replacement cannot connect");
+            failing.store(false, Ordering::SeqCst);
+
+            let response =
+                call_through_proxy_response(server, CallToolRequestParams::new(TOOL_NAME)).await;
+            let CallToolResponse::Complete(result) = response else {
+                panic!("expected a completed result");
+            };
+            assert_ne!(result.is_error, Some(true), "{result:?}");
+            task.abort();
         }
 
         fn elicitation_capable_meta() -> RequestMetaObject {

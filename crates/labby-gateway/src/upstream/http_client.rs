@@ -1010,14 +1010,15 @@ impl StreamableHttpClient for BodyCappedHttpClient {
             let retry_after = retry_after_suffix(status, response.headers());
             let _permit = self.acquire_response_budget().await?;
             let body_bytes = read_body_capped(response, self.max_bytes).await?;
-            let lifecycle_status_must_not_downgrade = is_discover_request
-                && (matches!(
-                    status,
-                    reqwest::StatusCode::UNAUTHORIZED
-                        | reqwest::StatusCode::FORBIDDEN
-                        | reqwest::StatusCode::TOO_MANY_REQUESTS
-                ) || status.is_server_error());
-            if !lifecycle_status_must_not_downgrade
+            // A 429 is a rate limit for every method: read as the body's
+            // JSON-RPC error, it would hold nothing and lose `Retry-After`.
+            let status_must_not_downgrade = status == reqwest::StatusCode::TOO_MANY_REQUESTS
+                || (is_discover_request
+                    && (matches!(
+                        status,
+                        reqwest::StatusCode::UNAUTHORIZED | reqwest::StatusCode::FORBIDDEN
+                    ) || status.is_server_error()));
+            if !status_must_not_downgrade
                 && content_type
                     .as_deref()
                     .is_some_and(|ct| ct.as_bytes().starts_with(JSON_MIME_TYPE.as_bytes()))
@@ -2230,6 +2231,41 @@ mod tests {
             assert_eq!(
                 error.to_string(),
                 format!("unexpected server response: {expected}")
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn rate_limit_is_kept_for_every_method_whatever_its_body() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/mcp"))
+            .respond_with(
+                ResponseTemplate::new(429)
+                    .insert_header("retry-after", "42")
+                    .set_body_json(serde_json::json!({
+                        "jsonrpc": "2.0",
+                        "id": 1,
+                        "error": {"code": -32000, "message": "Too many requests"}
+                    })),
+            )
+            .mount(&server)
+            .await;
+        for name in ["server/discover", "initialize", "tools/list", "tools/call"] {
+            let error = build(1024)
+                .post_message(
+                    format!("{}/mcp", server.uri()).into(),
+                    jsonrpc_request_with_method(name),
+                    None,
+                    None,
+                    HashMap::new(),
+                )
+                .await
+                .expect_err("a 429 is an error");
+            assert_eq!(
+                error.to_string(),
+                "unexpected server response: HTTP 429 Too Many Requests; retry after 42 s",
+                "{name}"
             );
         }
     }

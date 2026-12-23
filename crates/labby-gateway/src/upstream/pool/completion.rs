@@ -146,7 +146,11 @@ impl UpstreamPool {
                 message: "completion queue unavailable".into(),
             }));
         };
-        let Some(observed) = self.observe_connection_catalog_entry(upstream).await else {
+        let Some(observed) = self
+            .observe_connection_catalog_entry(upstream)
+            .await
+            .filter(|observed| !self.closed_while_held(upstream, &observed.peer))
+        else {
             return self.held_pool_error(upstream).map(Err);
         };
         let native_name = match (&params.r#ref, generation) {

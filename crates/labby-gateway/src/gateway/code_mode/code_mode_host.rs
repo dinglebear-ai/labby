@@ -654,7 +654,7 @@ impl CodeModeHost for GatewayManager {
             && config.oauth.is_none()
         {
             let owner = runtime_owner(caller, surface);
-            self.ensure_upstream_tool_runtime_ready(upstream, Some(&owner), None)
+            self.ensure_upstream_call_ready(upstream, Some(&owner), None)
                 .await?;
         }
         let Some(pool) = self.current_pool().await else {
@@ -834,7 +834,7 @@ impl CodeModeHost for GatewayManager {
                 .map_err(prompt_fetch_error)?
         } else {
             let owner = runtime_owner(caller, surface);
-            self.ensure_upstream_tool_runtime_ready(upstream, Some(&owner), None)
+            self.ensure_upstream_call_ready(upstream, Some(&owner), None)
                 .await?;
             pool.get_prompt_typed(upstream, params)
                 .await
@@ -1795,6 +1795,16 @@ impl GatewayManager {
         self.ensure_upstream_tool_runtime_ready(upstream, Some(owner), oauth_subject)
             .await
             .map_err(CodeModeCallError::from)?;
+        // A failed restart keeps the tools but no connection: connect again. If
+        // that fails too, the call below says so (`not_connected`, or
+        // `rate_limited` during a hold), and the reason is the upstream's
+        // `last_error`.
+        if let Err(error) = self
+            .ensure_upstream_call_ready(upstream, Some(owner), oauth_subject)
+            .await
+        {
+            tracing::debug!(upstream, kind = error.kind(), "code mode reconnect failed");
+        }
         let (enabled, upstream_config, pool) = self.published_code_mode_upstream(upstream).await;
         let Some(pool) = pool else {
             return Err(CodeModeCallError::new(
