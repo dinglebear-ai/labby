@@ -705,10 +705,7 @@ async fn complete_claimed_refresh(
         ));
     }
 
-    if matches!(
-        state.inbound_provider.kind(),
-        crate::config::InboundProviderKind::Authelia | crate::config::InboundProviderKind::Linear
-    ) {
+    if state.inbound_provider.kind().keeps_verified_identity() {
         return complete_local_policy_refresh(
             state,
             refresh_token,
@@ -814,10 +811,14 @@ async fn admitted_identity(
     let refusal = match identity {
         None => "verified provider identity is unavailable; reauthorization required",
         Some((email, verified_at)) => {
-            let scope_allowed = state.inbound_provider.kind()
-                != crate::config::InboundProviderKind::Linear
-                || state.config.linear_scope_allowed(&email, scope);
-            if scope_allowed && state.is_email_authorized(&email).await? {
+            let scope_allowed =
+                state
+                    .config
+                    .scope_allowed(state.inbound_provider.kind(), &email, scope);
+            if scope_allowed
+                && state.is_email_authorized(&email).await?
+                && crate::authorize::renewal_passes_sign_in_gate(state, subject, &email).await?
+            {
                 return Ok((email, verified_at));
             }
             "provider subject is no longer authorized"

@@ -536,7 +536,7 @@
     "handler_group": "oauth",
     "handler_identity": "auth_callback",
     "feature": null,
-    "runtime_condition": "mounted only when OAuth is configured with the Authelia provider",
+    "runtime_condition": "mounted only when OAuth is configured with the Authelia or OIDC provider",
     "auth_required": false,
     "bearer_only": false,
     "bootstrap_proof": false,

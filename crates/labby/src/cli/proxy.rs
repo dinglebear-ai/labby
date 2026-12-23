@@ -729,7 +729,7 @@ fn oauth_credentials_absent_with(config: &LabConfig, env: impl Fn(&str) -> Optio
     let auth = config.auth.as_ref();
     let provider =
         env("LABBY_AUTH_PROVIDER").or_else(|| auth.and_then(|auth| auth.provider.clone()));
-    if matches!(provider.as_deref(), Some("authelia" | "linear")) {
+    if matches!(provider.as_deref(), Some("authelia" | "linear" | "oidc")) {
         return false;
     }
     !configured(
@@ -753,6 +753,12 @@ fn oauth_credentials_absent_with(config: &LabConfig, env: impl Fn(&str) -> Optio
     ) && !configured(
         "LABBY_LINEAR_WORKSPACE_ID",
         auth.and_then(|auth| auth.linear_workspace_id.as_deref()),
+    ) && !configured(
+        "LABBY_OIDC_ISSUER_URL",
+        auth.and_then(|auth| auth.oidc_issuer_url.as_deref()),
+    ) && !configured(
+        "LABBY_OIDC_CLIENT_ID",
+        auth.and_then(|auth| auth.oidc_client_id.as_deref()),
     )
 }
 
@@ -924,8 +930,14 @@ mod tests {
         config.auth = Some(auth);
         assert!(!oauth_credentials_absent_with(&config, |_| None));
         config.auth.as_mut().unwrap().google_client_secret = None;
-        config.auth.as_mut().unwrap().provider = Some("authelia".to_string());
-        assert!(!oauth_credentials_absent_with(&config, |_| None));
+        for provider in ["authelia", "linear", "oidc"] {
+            config.auth.as_mut().unwrap().provider = Some(provider.to_string());
+            assert!(!oauth_credentials_absent_with(&config, |_| None));
+        }
+        config.auth.as_mut().unwrap().provider = None;
+        assert!(!oauth_credentials_absent_with(&config, |name| {
+            (name == "LABBY_OIDC_ISSUER_URL").then(|| "https://login.example.test".to_string())
+        }));
     }
 
     #[test]

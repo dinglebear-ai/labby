@@ -217,6 +217,15 @@ pub(super) fn revoke_allowlisted(
     let PrincipalLink::External { issuer, subject } = identity.principal_link() else {
         return Err(AccessStoreError::NotAuthorized);
     };
+    revoke_sign_in(connection, issuer, subject, revoked_by_fingerprint)
+}
+
+pub(super) fn revoke_sign_in(
+    connection: &mut Connection,
+    issuer: &str,
+    subject: &str,
+    revoked_by_fingerprint: &str,
+) -> AccessStoreResult<AllowlistRevocationOutcome> {
     let project_id = super::bootstrap::PROJECT_ID;
     let now = unix_now()?;
     let transaction = connection

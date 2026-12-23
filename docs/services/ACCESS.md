@@ -230,9 +230,9 @@ delivery remain outside that schema; the migration suite pins the current table 
 
 ## Owner identity link
 
-Owner-link adds one more external identity to the existing owner Principal. It
-is the only identity-linking operation; other Principals cannot be linked or
-merged.
+Owner-link adds one more external identity to the existing owner Principal. To
+take everybody to another login, use an [identity move](#identity-move). There
+is no other way to link or merge Principals.
 
 1. With the gateway stopped, approve the specific identity offline:
    `labby auth owner link --approval-file <file>`. The protected JSON
@@ -246,6 +246,61 @@ verified email equals `LABBY_AUTH_ADMIN_EMAIL`
 (`crates/labby/src/api/services/owner_link.rs`). Approval and consumption are
 recorded as audit events, and consumption and linking commit in one
 transaction.
+
+## Identity move
+
+`labby auth identity move` lets people keep their Principals when the gateway
+[changes to another login](../runtime/OAUTH.md#changing-the-login). It runs
+offline only and is not an HTTP or MCP action. Two steps are audited:
+
+- `access.identity_move.prepare` is the operator's approval: this Principal's
+  link, for the fingerprint of one new issuer plus one normalized address, for
+  30 days. It holds until a later run skips that Principal or names it with
+  another address. A skipped
+  Principal gets a deny row, which withdraws its earlier approval. A run that
+  gives a Principal to another address, or skips one that is not refused at
+  sign-in, also removes the link that
+  the earlier approval created, or gives a link that was taken over back to its
+  account, and ends the sign-ins of that identity.
+- `access.identity_move.consume` is its one use. At sign-in, before any session,
+  code or account exists, a verified address with an approval adds the new
+  issuer and subject as a link of the approved Principal, in one transaction.
+  From then on the subject identifies the person and the address no longer
+  matters.
+
+An identity without an account is refused when its approval is used or expired.
+An identity that already has another account keeps it, and a warning is logged,
+with one exception: an account that automatic admission made for it
+(`team-member-…`) gives its link up and is disabled, if the operator skipped it
+or if its person loses nothing by that: it is active, has that one link, only the
+memberships that admission gave it, and nothing else in the access store names
+it. A new link copies the status of the old one, so a disabled link stays
+disabled.
+
+With an [OpenID Connect login](../runtime/OAUTH.md#openid-connect-login) the
+access store has the last word at sign-in and at every renewal: a disabled link
+or Principal, somebody whose every Team membership is suspended or ended (Project
+memberships, for somebody never in a Team), an identity whose subject belongs to
+a link of another issuer, and a store that cannot be read are all refused. An
+active platform administrator needs no membership. Somebody without a link is
+also refused when their address belongs to a refused Principal
+(`access.sign_in.address` and `access.identity_move.prepare` rows hold its
+fingerprint) that the operator did not
+skip, and as long as a refused Principal of an earlier login has no link here and
+was in no confirmed run (an approval, a deny or an `access.identity_move.list`
+row, which says that its address was unknown). The last of these does not end a
+grant at renewal; it only delays it. The
+other providers let the
+sign-in through when the store cannot be read, and leave suspension to the checks
+on each request.
+
+Removing an allowed address also revokes the allowlist grants of the Principal
+whose approval for that address waits to be used.
+
+Agent accounts and chats are filed under the first subject a Principal signed in
+with. The agent host looks that up, so they stay in place after any number of
+moves. While the access store cannot be read, it answers people who signed in
+with `service_unavailable`, at every login, rather than show them somebody new.
 
 ## Owner recovery
 

@@ -412,21 +412,21 @@ async fn revoke_durable_allowlist_authority(
     let identities = subjects
         .into_iter()
         .map(|subject| {
-            labby_auth::VerifiedIdentity::external(
-                labby_auth::Authenticator::BrowserSession,
-                &issuer,
-                subject,
-            )
-            .map_err(|_| {
-                ToolError::internal_message(
-                    "verified identity is invalid; allowlist entry was not removed",
-                )
-            })
+            labby_auth::verified_browser_session_identity(&issuer, &subject, &auth_state.config)
+                .map_err(|_| {
+                    ToolError::internal_message(
+                        "verified identity is invalid; allowlist entry was not removed",
+                    )
+                })
         })
         .collect::<Result<Vec<_>, _>>()?;
     state
         .access_runtime
-        .revoke_allowlisted(identities, fingerprint(removed_by_subject))
+        .revoke_allowlisted(
+            identities,
+            (issuer, email.to_owned()),
+            fingerprint(removed_by_subject),
+        )
         .await
         .map_err(|error| crate::dispatch::access_errors::map_runtime_error("auth", error))
 }
@@ -703,8 +703,13 @@ mod tests {
         /// owned by the admin, and the gateway runtime the removal path
         /// requires.
         async fn new() -> Self {
+            Self::with(|_| {}).await
+        }
+
+        async fn with(change: impl FnOnce(&mut labby_auth::config::AuthConfig)) -> Self {
             let directory = crate::access::test_support::secure_tempdir();
-            let config = auth_config(directory.path());
+            let mut config = auth_config(directory.path());
+            change(&mut config);
             let auth_state = labby_auth::state::AuthState::new(config.clone())
                 .await
                 .unwrap();
@@ -866,6 +871,79 @@ mod tests {
             .unwrap();
             connection.query_row(sql, [], |row| row.get(0)).unwrap()
         }
+    }
+
+    /// The same at a login that is not Google, for someone who signed in there
+    /// and for someone whose account still waits for them.
+    #[tokio::test]
+    async fn removal_reaches_people_of_another_login() {
+        use crate::access::identity_move::MoveRequest;
+        use crate::access::test_support::signed_in_at;
+
+        let login = "https://login.example.test";
+        let fixture = Fixture::with(|config| {
+            config.google = labby_auth::config::GoogleConfig::default();
+            config.inbound_provider = Some(labby_auth::config::InboundProviderKind::Oidc);
+            config.oidc = Some(labby_auth::config::OidcConfig {
+                issuer_url: login.parse().unwrap(),
+                client_id: "labby".into(),
+            });
+        })
+        .await;
+        let admit = async |identity: labby_auth::VerifiedIdentity| {
+            fixture
+                .runtime
+                .provision_allowlisted(identity, || async {
+                    Some((
+                        AllowedUserRole::Member,
+                        AllowlistAdmission::ConfiguredAdminEmail,
+                    ))
+                })
+                .await
+                .unwrap();
+        };
+        fixture
+            .allow_verified("ana@example.com", "ana-new", "member")
+            .await;
+        admit(signed_in_at(login, "ana-new")).await;
+        assert_eq!(
+            fixture.delete("ana@example.com").await,
+            StatusCode::NO_CONTENT
+        );
+        let revoked = "SELECT count(*) FROM team_memberships WHERE status='revoked'";
+        assert_eq!(fixture.query_one::<i64>(revoked), 1);
+
+        admit(browser_identity("ben-old")).await;
+        fixture
+            .auth_state
+            .store
+            .add_allowed_user("ben@example.com", "admin-sub", "member", 1)
+            .await
+            .unwrap();
+        let store = fixture.runtime.store().await.unwrap();
+        let ben = store
+            .session_authority(browser_identity("ben-old"))
+            .await
+            .unwrap()
+            .principal_id;
+        store
+            .approve_identity_moves(
+                MoveRequest {
+                    to_issuer: login.into(),
+                    known: Vec::new(),
+                    arrived: Vec::new(),
+                    named: vec![(ben, "ben@example.com".into())],
+                    skipped: Vec::new(),
+                },
+                true,
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            fixture.delete("ben@example.com").await,
+            StatusCode::NO_CONTENT
+        );
+        assert_eq!(fixture.query_one::<i64>(revoked), 2);
     }
 
     /// Finding 9: a session that holds `platform.manage` through allowlist

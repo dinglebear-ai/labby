@@ -1407,7 +1407,8 @@ pub struct AuthFileConfig {
     /// Host-selected project for domain Viewers; never selected by a request.
     #[serde(default)]
     pub viewer_project_id: Option<String>,
-    /// Active inbound human identity provider (google, authelia, or linear).
+    /// Active inbound human identity provider (google, authelia, linear, or
+    /// oidc). Only an explicit value selects oidc.
     #[serde(default)]
     pub provider: Option<String>,
     /// Linear OAuth application client ID for an S256 PKCE login.
@@ -1420,6 +1421,12 @@ pub struct AuthFileConfig {
     /// keep its grant. Its URL comes from that upstream's own config.
     #[serde(default)]
     pub linear_mcp_upstream: Option<String>,
+    /// Issuer URL of an OpenID Connect login that takes public clients.
+    #[serde(default)]
+    pub oidc_issuer_url: Option<String>,
+    /// Public client ID at that login. There is no secret.
+    #[serde(default)]
+    pub oidc_client_id: Option<String>,
     /// Authelia OpenID Connect issuer URL.
     #[serde(default)]
     pub authelia_issuer_url: Option<String>,
@@ -1666,6 +1673,31 @@ fn legacy_auth_store_with(
     })
 }
 
+/// The settings that configure each inbound provider and make it a candidate
+/// when none is selected.
+const fn provider_settings(
+    provider: labby_auth::config::InboundProviderKind,
+) -> &'static [&'static str] {
+    use labby_auth::config::InboundProviderKind as Kind;
+    match provider {
+        Kind::Google => &["LABBY_GOOGLE_CLIENT_ID", "LABBY_GOOGLE_CLIENT_SECRET"],
+        Kind::Authelia => &[
+            "LABBY_AUTHELIA_ISSUER_URL",
+            "LABBY_AUTHELIA_CLIENT_ID",
+            "LABBY_AUTHELIA_CLIENT_SECRET",
+            "LABBY_AUTHELIA_TRUSTED_PRIVATE_ORIGIN",
+            "LABBY_AUTHELIA_CA_CERT_PATH",
+        ],
+        Kind::Linear => &[
+            "LABBY_LINEAR_CLIENT_ID",
+            "LABBY_LINEAR_WORKSPACE_ID",
+            "LABBY_LINEAR_MCP_UPSTREAM",
+            "LABBY_LINEAR_MCP_URL",
+        ],
+        Kind::Oidc => &["LABBY_OIDC_ISSUER_URL", "LABBY_OIDC_CLIENT_ID"],
+    }
+}
+
 pub(crate) fn resolve_auth_with_env(
     config: Option<&AuthFileConfig>,
     env_vars: impl IntoIterator<Item = (String, String)>,
@@ -1747,6 +1779,16 @@ pub(crate) fn resolve_auth_with_env(
             &mut merged,
             "LABBY_LINEAR_MCP_UPSTREAM",
             config.linear_mcp_upstream.clone(),
+        );
+        insert_if_some(
+            &mut merged,
+            "LABBY_OIDC_ISSUER_URL",
+            config.oidc_issuer_url.clone(),
+        );
+        insert_if_some(
+            &mut merged,
+            "LABBY_OIDC_CLIENT_ID",
+            config.oidc_client_id.clone(),
         );
         insert_if_some(
             &mut merged,
@@ -1869,6 +1911,7 @@ pub(crate) fn resolve_auth_with_env(
             || key.starts_with("LABBY_GOOGLE_")
             || key.starts_with("LABBY_AUTHELIA_")
             || key.starts_with("LABBY_LINEAR_")
+            || key.starts_with("LABBY_OIDC_")
             || key == "LABBY_TOKEN_ENCRYPTION_KEY"
         {
             merged.insert(key, value);
@@ -1880,27 +1923,22 @@ pub(crate) fn resolve_auth_with_env(
         .or_insert_with(|| DEFAULT_CLIENT_REDIRECT_URI_PATTERNS.join(","));
 
     // An explicit provider selection owns precedence across configuration
-    // sources. Credentials for the non-selected legacy provider must not make
-    // an env override appear ambiguous.
+    // sources. Settings of the providers that are not selected must not make an
+    // env override appear ambiguous.
     let provider = merged
         .get("LABBY_AUTH_PROVIDER")
         .map(|value| value.to_ascii_lowercase());
-    if matches!(provider.as_deref(), Some("authelia" | "linear")) {
-        merged.remove("LABBY_GOOGLE_CLIENT_ID");
-        merged.remove("LABBY_GOOGLE_CLIENT_SECRET");
-    }
-    if matches!(provider.as_deref(), Some("google" | "linear")) {
-        merged.remove("LABBY_AUTHELIA_ISSUER_URL");
-        merged.remove("LABBY_AUTHELIA_CLIENT_ID");
-        merged.remove("LABBY_AUTHELIA_CLIENT_SECRET");
-        merged.remove("LABBY_AUTHELIA_TRUSTED_PRIVATE_ORIGIN");
-        merged.remove("LABBY_AUTHELIA_CA_CERT_PATH");
-    }
-    if matches!(provider.as_deref(), Some("google" | "authelia")) {
-        merged.remove("LABBY_LINEAR_CLIENT_ID");
-        merged.remove("LABBY_LINEAR_WORKSPACE_ID");
-        merged.remove("LABBY_LINEAR_MCP_UPSTREAM");
-        merged.remove("LABBY_LINEAR_MCP_URL");
+    if let Some(selected) = labby_auth::config::InboundProviderKind::ALL
+        .into_iter()
+        .find(|kind| Some(kind.as_str()) == provider.as_deref())
+    {
+        for other in labby_auth::config::InboundProviderKind::ALL {
+            if other != selected {
+                for key in provider_settings(other) {
+                    merged.remove(*key);
+                }
+            }
+        }
     }
 
     let dynamic_registration = match merged
@@ -4578,6 +4616,8 @@ future = "keep"
             linear_client_id: None,
             linear_workspace_id: None,
             linear_mcp_upstream: None,
+            oidc_issuer_url: None,
+            oidc_client_id: None,
             authelia_issuer_url: None,
             authelia_client_id: None,
             authelia_client_secret: None,
@@ -4771,6 +4811,49 @@ future = "keep"
             authelia.ca_certificate_path,
             Some(PathBuf::from("/run/secrets/authelia-ca.pem"))
         );
+    }
+
+    /// Settings left over from the previous login must not make the selected
+    /// one ambiguous, in either direction.
+    #[test]
+    fn resolve_auth_selects_the_oidc_login_and_ignores_the_other_providers() {
+        let cfg = AuthFileConfig {
+            mode: Some("oauth".into()),
+            public_url: Some("https://lab.example.com".into()),
+            provider: Some("oidc".into()),
+            oidc_issuer_url: Some("https://login.example.com".into()),
+            oidc_client_id: Some("labby".into()),
+            linear_client_id: Some("old-linear".into()),
+            linear_workspace_id: Some("2a5332a8-b7a7-465e-aaae-fc59f8e65566".into()),
+            authelia_client_id: Some("old-authelia".into()),
+            google_client_id: Some("old-google".into()),
+            google_client_secret: Some("old-secret".into()),
+            allowed_email_domains: Some(vec!["example.com".into()]),
+            admin_email: Some("admin@example.com".into()),
+            ..Default::default()
+        };
+        let resolve = |env: Vec<(String, String)>| {
+            let mut vars = vec![(
+                "LABBY_TOKEN_ENCRYPTION_KEY".to_string(),
+                "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f".to_string(),
+            )];
+            vars.extend(env);
+            resolve_auth_with_env(Some(&cfg), with_test_home(vars)).unwrap()
+        };
+        let selected = resolve(Vec::new());
+        assert_eq!(
+            selected.selected_inbound_provider().unwrap().kind(),
+            auth_config::InboundProviderKind::Oidc
+        );
+        assert_eq!(selected.oidc.unwrap().client_id, "labby");
+        assert_eq!(selected.allowed_email_domains, ["example.com"]);
+
+        let overridden = resolve(vec![("LABBY_OIDC_CLIENT_ID".into(), "from-env".into())]);
+        assert_eq!(overridden.oidc.unwrap().client_id, "from-env");
+
+        let google = resolve(vec![("LABBY_AUTH_PROVIDER".into(), "google".into())]);
+        assert_eq!(google.oidc, None);
+        assert_eq!(google.google.client_id, "old-google");
     }
 
     #[test]

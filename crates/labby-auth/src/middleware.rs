@@ -761,10 +761,7 @@ async fn authenticate(
             .find_authorized_bound_browser_session(
                 &session_id,
                 &auth_state.config.admin_emails,
-                if matches!(
-                    auth_state.inbound_provider.kind(),
-                    crate::config::InboundProviderKind::Authelia
-                ) {
+                if auth_state.inbound_provider.kind().admits_by_email_domain() {
                     &auth_state.config.allowed_email_domains
                 } else {
                     &[]

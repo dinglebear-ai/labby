@@ -83,7 +83,9 @@ fn representative_value(arg: &clap::Arg) -> String {
         .and_then(|names| names.first())
         .map(|name| name.as_str().to_ascii_uppercase())
         .unwrap_or_else(|| arg.get_id().as_str().to_ascii_uppercase());
-    if hint.contains("URL") || hint.contains("ENDPOINT") || hint.contains("SERVER") {
+    if hint == "PRINCIPAL=EMAIL" {
+        "contract-principal=person@example.invalid".to_owned()
+    } else if hint.contains("URL") || hint.contains("ENDPOINT") || hint.contains("SERVER") {
         "https://example.invalid".to_owned()
     } else if hint.contains("DURATION")
         || ((hint.contains("TIMEOUT") || hint.contains("GRACE"))
@@ -683,6 +685,7 @@ fn leaf_plan(path: &str) -> Option<LeafPlan> {
         | "auth status"
         | "auth logout"
         | "auth bootstrap prepare"
+        | "auth identity move"
         | "auth bootstrap consume"
         | "auth bootstrap status"
         | "auth bootstrap recover"
