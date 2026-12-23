@@ -266,8 +266,7 @@ transaction.
 
 `labby auth identity move` lets people keep their Principals when the gateway
 [changes to another login](../runtime/OAUTH.md#changing-the-login). It runs
-offline only, is not an HTTP or MCP action, and refuses Authelia as the new
-login, whose identities have no Principal. Four audit events belong to it:
+offline only and is not an HTTP or MCP action. Four audit events belong to it:
 
 - `access.identity_move.prepare` is the operator's approval: this Principal's
   link, for the fingerprint of one new issuer plus one normalized address, for

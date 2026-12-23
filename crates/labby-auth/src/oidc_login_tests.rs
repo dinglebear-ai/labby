@@ -156,6 +156,109 @@ async fn an_outage_of_the_login_does_not_forget_what_was_known_about_it() {
     }
 }
 
+/// A login on localhost that answers over HTTPS with a certificate of its own:
+/// its issuer, which has a path, and the certificate as PEM.
+async fn https_login() -> (String, String) {
+    use base64::Engine;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio_rustls::rustls;
+
+    let rcgen::CertifiedKey { cert, signing_key } =
+        rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap();
+    let tls = rustls::ServerConfig::builder_with_provider(Arc::new(
+        rustls::crypto::ring::default_provider(),
+    ))
+    .with_safe_default_protocol_versions()
+    .unwrap()
+    .with_no_client_auth()
+    .with_single_cert(
+        vec![cert.der().clone()],
+        rustls::pki_types::PrivatePkcs8KeyDer::from(signing_key.serialize_der()).into(),
+    )
+    .unwrap();
+    let pem = format!(
+        "-----BEGIN CERTIFICATE-----\n{}\n-----END CERTIFICATE-----\n",
+        base64::engine::general_purpose::STANDARD.encode(cert.der())
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let issuer = format!("https://localhost:{port}/tenant");
+    let document = json!({
+        "issuer": issuer,
+        "authorization_endpoint": format!("{issuer}/authorize"),
+        "token_endpoint": format!("{issuer}/token"),
+        "jwks_uri": format!("{issuer}/jwks"),
+        "response_types_supported": ["code"],
+        "code_challenge_methods_supported": ["S256"],
+        "token_endpoint_auth_methods_supported": ["none", "client_secret_basic"],
+        "id_token_signing_alg_values_supported": ["RS256"],
+    });
+    let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(tls));
+    tokio::spawn(async move {
+        while let Ok((stream, _)) = listener.accept().await {
+            // A client that does not trust the certificate hangs up here.
+            let Ok(mut stream) = acceptor.accept(stream).await else {
+                continue;
+            };
+            let mut request = Vec::new();
+            while !request.ends_with(b"\r\n\r\n") {
+                request.push(stream.read_u8().await.unwrap());
+            }
+            let request = String::from_utf8(request).unwrap();
+            let (status, body) = match request.split(' ').nth(1).unwrap() {
+                "/tenant/.well-known/openid-configuration" => (200, document.clone()),
+                "/tenant/jwks" => (200, crate::authelia::tests::test_jwks()),
+                _ => (404, json!({})),
+            };
+            let body = body.to_string();
+            let answer = format!(
+                "HTTP/1.1 {status} Login\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            stream.write_all(answer.as_bytes()).await.unwrap();
+            stream.shutdown().await.unwrap();
+        }
+    });
+    (issuer, pem)
+}
+
+/// The discovery document and the keys, fetched the way a sign-in fetches
+/// them. Only the trust in a private address and its certificate is this
+/// test's: the `oidc` settings have none.
+#[tokio::test]
+async fn the_login_describes_itself_over_https() {
+    let (issuer, pem) = https_login().await;
+    let dir = tempfile::tempdir().unwrap();
+    let certificate = dir.path().join("login.pem");
+    std::fs::write(&certificate, pem).unwrap();
+    let discover = |ca_certificate_path| {
+        crate::authelia::AutheliaProvider::discover_as(
+            &crate::authelia::PUBLIC_CLIENT,
+            crate::config::AutheliaConfig {
+                issuer_url: issuer.parse().unwrap(),
+                client_id: "labby".into(),
+                client_secret: String::new(),
+                trusted_private_origin: Some(
+                    crate::config::TrustedIssuerOrigin::new(
+                        issuer.replace("/tenant", "").parse().unwrap(),
+                    )
+                    .unwrap(),
+                ),
+                ca_certificate_path,
+            },
+            "https://lab.example.test/login".parse().unwrap(),
+        )
+    };
+    let login = discover(Some(certificate)).await.unwrap();
+    login.probe().await.unwrap();
+    assert_eq!(login.issuer(), issuer);
+    let target = login.authorize_url(&authorize_request()).unwrap();
+    assert!(target.as_str().starts_with(&format!("{issuer}/authorize?")));
+
+    let untrusted = discover(None).await.unwrap_err();
+    assert!(matches!(untrusted, AuthError::Network(_)), "{untrusted:?}");
+}
+
 fn authorize_request() -> crate::google::AuthorizeUrlRequest {
     crate::google::AuthorizeUrlRequest {
         state: "state".into(),
@@ -803,10 +906,11 @@ async fn without_a_gate_nobody_gets_in() {
     assert_ne!(login.refresh(&token).await.0, StatusCode::OK);
 }
 
-/// Authelia's identities have no account the gate could know, and it must not
-/// turn them away.
+/// Authelia is the organization's own, so people get in there without the gate.
+/// With one, it hears of them like of everybody else, and somebody it refuses
+/// does not get in.
 #[tokio::test]
-async fn an_authelia_sign_in_gets_in_without_the_gate() {
+async fn an_authelia_sign_in_asks_the_gate_but_does_not_need_it() {
     let mut login = Login::answering(json!({})).await;
     let (authelia, server) =
         mock_public_login(&crate::util::oauth_provider_nonce(STATE), json!({})).await;
@@ -823,11 +927,19 @@ async fn an_authelia_sign_in_gets_in_without_the_gate() {
     let provider = InboundProviderRuntime::Authelia(Box::new(authelia));
     login.state = with_provider(&login.state, config, "authelia", provider).await;
     login.server = server;
-    assert!(login.state.set_sign_in_gate(login.gate.clone()));
-    login.gate.answers(Some(no()));
     assert!(login.oauth("lab").await.contains_key("code"));
     login.browser().await.unwrap();
-    assert!(login.gate.asked.lock().unwrap().is_empty());
+    assert!(login.state.set_sign_in_gate(login.gate.clone()));
+    login.browser().await.unwrap();
+    login.gate.answers(Some(no()));
+    login.browser().await.unwrap_err();
+    let link = crate::PrincipalLink::External {
+        issuer: PUBLIC_LOGIN_ISSUER.into(),
+        subject: SUBJECT.into(),
+    };
+    let asked = login.gate.asked.lock().unwrap();
+    assert_eq!(asked.len(), 2);
+    assert!(asked.iter().all(|(who, _)| *who == link), "{asked:?}");
 }
 
 #[tokio::test]

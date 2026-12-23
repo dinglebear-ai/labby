@@ -4,7 +4,7 @@
 use std::collections::BTreeSet;
 
 use anyhow::Context as _;
-use labby_auth::config::{AuthConfig, AuthMode, InboundProviderKind};
+use labby_auth::config::{AuthConfig, AuthMode};
 use labby_auth::sqlite::SqliteStore;
 use serde::Serialize;
 
@@ -50,10 +50,6 @@ async fn move_identities(
     anyhow::ensure!(
         matches!(auth.mode, AuthMode::OAuth),
         "people sign in only with auth.mode = \"oauth\"; there is no login to move to"
-    );
-    anyhow::ensure!(
-        auth.selected_inbound_provider()?.kind() != InboundProviderKind::Authelia,
-        "people who sign in with Authelia have no account in Labby, so there is nothing to move there; choose another login"
     );
     let to_issuer = auth.inbound_issuer()?;
     let fingerprint = auth.inbound_provider_fingerprint()?;
@@ -160,7 +156,7 @@ fn without_accounts(request: MoveRequest) -> MovePlan {
 
 #[cfg(test)]
 mod tests {
-    use labby_auth::config::OidcConfig;
+    use labby_auth::config::{InboundProviderKind, OidcConfig};
 
     use super::*;
     use crate::access::identity_move::MoveOutcome;
@@ -463,10 +459,8 @@ mod tests {
         bind(&auth).await.unwrap();
     }
 
-    /// Their identities have no account, so approvals would be used up for
-    /// nothing.
     #[tokio::test]
-    async fn nobody_is_moved_to_authelia() {
+    async fn people_can_move_to_authelia() {
         let (_directory, paths, sign_ins) = installation().await;
         let mut auth = auth(&paths);
         auth.inbound_provider = Some(InboundProviderKind::Authelia);
@@ -478,11 +472,24 @@ mod tests {
             trusted_private_origin: None,
             ca_certificate_path: None,
         });
-        let error = move_identities(&paths, &auth, confirmed())
+        let report = move_identities(&paths, &auth, confirmed()).await.unwrap();
+        assert!(report.applied);
+        // As its sign-ins carry it, without the slash the setting ends in.
+        assert_eq!(report.to_issuer, NEW);
+        assert!(can_switch(&sign_ins).await);
+        let accounts = AccessStore::open_existing_current(paths.access_db())
             .await
-            .unwrap_err();
-        assert!(error.to_string().contains("Authelia"), "{error}");
-        assert!(!can_switch(&sign_ins).await);
+            .unwrap();
+        assert_eq!(
+            accounts
+                .use_identity_move(
+                    signed_in_at(NEW, "authelia-subject"),
+                    "owner@corp.example".into(),
+                )
+                .await
+                .unwrap(),
+            MoveOutcome::Linked
+        );
     }
 
     /// The addresses of people who signed out long ago are the ones that matter

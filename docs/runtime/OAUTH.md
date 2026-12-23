@@ -222,8 +222,7 @@ approves the move:
 
 1. Stop every Labby process and back up `~/.labby`.
 2. Change the login settings. For `oidc`, check them with
-   `labby doctor auth --live`. People cannot be moved to Authelia: its sign-ins
-   have no account in Labby, so the command refuses that. The access policy applies to the addresses people
+   `labby doctor auth --live`. The access policy applies to the addresses people
    have at the new login, so check the administrators, the allowlist and the
    allowed domains too.
 3. Run `labby auth identity move`. It changes nothing yet. It lists who would
@@ -339,7 +338,7 @@ is a general SSRF or TLS bypass.
 
 Changing provider kind, issuer, client ID, or fixed callback creates a new
 provider generation. The gateway refuses to start with it while anybody is
-still signed in; for any provider but Authelia,
+still signed in;
 [Changing the login](#changing-the-login) ends the sign-ins. Restart every
 Labby process against the same configuration and database; stale processes fail closed at callback/token publication. Trust
 origin, CA path, and policy changes also require an all-process restart even
@@ -1791,8 +1790,7 @@ Provider cutover is a stop-the-world maintenance operation. Stop every Labby
 process that can write the shared auth database, run `labby doctor auth --live`
 with the target Authelia or `oidc` configuration, and take a SQLite backup
 before the first new binary starts. [Changing the login](#changing-the-login)
-has the steps that let people keep their accounts at a login other than
-Authelia. Authelia discovery completes before the v15 migration; `oidc` is not
+has the steps that let people keep their accounts. Authelia discovery completes before the v15 migration; `oidc` is not
 checked at startup, so for it the live check is the only one. Once v15 commits,
 older writers must remain stopped. Verify the durable state
 after startup with:

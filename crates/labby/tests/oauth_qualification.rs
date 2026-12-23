@@ -321,6 +321,21 @@ async fn authelia_real_daemon_discovers_and_consumes_bound_pkce_state_once() {
         client.get(&callback_url).send().await.unwrap().status(),
         StatusCode::BAD_REQUEST
     );
+    // The person who signed in is let in afterwards as well.
+    let cookie = format!(
+        "{}={session_cookie}",
+        labby_auth::session::BROWSER_SESSION_COOKIE_NAME
+    );
+    for (cookie, expected) in [
+        (Some(&cookie), StatusCode::OK),
+        (None, StatusCode::UNAUTHORIZED),
+    ] {
+        let mut request = client.get(format!("{base}/v1/catalog"));
+        if let Some(cookie) = cookie {
+            request = request.header(reqwest::header::COOKIE, cookie);
+        }
+        assert_eq!(request.send().await.unwrap().status(), expected);
+    }
 
     let requests = fixture.requests();
     assert_eq!(

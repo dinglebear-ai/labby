@@ -532,18 +532,17 @@ fn login_refused(error: &rmcp::service::ClientInitializeError) -> bool {
 /// the start of its message.
 fn refused(error: &rmcp::transport::DynamicTransportError) -> bool {
     use rmcp::transport::streamable_http_client::StreamableHttpError;
-    std::iter::successors(Some(error as &(dyn std::error::Error + 'static)), |error| {
-        error.source()
+    let error: &(dyn std::error::Error + 'static) = error;
+    std::iter::successors(Some(error), |error| error.source()).any(|error| match error
+        .downcast_ref::<StreamableHttpError<
+        reqwest::Error,
+    >>() {
+        Some(StreamableHttpError::AuthRequired(_)) => true,
+        Some(StreamableHttpError::UnexpectedServerResponse(answer)) => {
+            answer.starts_with("HTTP 401 ")
+        }
+        _ => false,
     })
-    .any(
-        |error| match error.downcast_ref::<StreamableHttpError<reqwest::Error>>() {
-            Some(StreamableHttpError::AuthRequired(_)) => true,
-            Some(StreamableHttpError::UnexpectedServerResponse(answer)) => {
-                answer.starts_with("HTTP 401 ")
-            }
-            _ => false,
-        },
-    )
 }
 
 #[cfg(test)]

@@ -365,8 +365,6 @@ async fn pass_sign_in_gate(
 }
 
 async fn ask_sign_in_gate(state: &AuthState, subject: &str, email: &str) -> Result<(), AuthError> {
-    // Authelia's identities have no account in the product, so they are none
-    // here either and are let in as before.
     let identity = crate::verified_identity::verified_browser_session_identity(
         state.inbound_provider.issuer(),
         subject,
