@@ -868,16 +868,9 @@ where
                 &error_message_fn(&error),
                 UPSTREAM_ERROR_MESSAGE_CAP_CHARS,
             );
-            if service_error_is_rate_limit(&error) {
-                // The connection is kept (see the health check below); new
-                // connects wait until the upstream's limit has had time to end.
-                pool.hold_after_call_rate_limit(
-                    upstream_name,
-                    subject.unwrap_or(""),
-                    &message,
-                    hold_epoch,
-                );
-            }
+            // The connection is kept (see the health check below); new connects
+            // wait until the upstream's limit has had time to end.
+            pool.hold_after_service_error(upstream_name, subject, &error, &message, hold_epoch);
             if service_error_affects_connection_health(&error) {
                 if subject.is_none() {
                     pool.record_failure_for(upstream_name, capability, message.clone())

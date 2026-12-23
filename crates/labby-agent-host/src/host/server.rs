@@ -944,7 +944,8 @@ async fn instructions_delivered<S, P, A, M>(
 }
 
 /// Write a session's extras beside the index. A failure costs only a
-/// restart's copy, so it is logged and reaches clients, never fatal.
+/// restart's copy, so it is logged and reaches clients, never fatal. A stored
+/// copy that could not be read back is left as it is.
 async fn keep_extras<S, P, A, M>(
     inner: &Arc<Inner<S, P, A, M>>,
     session: &SessionId,
@@ -955,6 +956,21 @@ async fn keep_extras<S, P, A, M>(
     A: AccountResolver + 'static,
     M: Mapper<P>,
 {
+    let unread = inner
+        .dispatcher
+        .lock()
+        .sessions
+        .get(&dispatchable::session_uri(session.as_str()))
+        .is_some_and(|entry| entry.extras_unread);
+    if unread {
+        tracing::warn!(
+            surface = "agent_host",
+            action = "keep_extras",
+            kind = "extras_unread",
+            "did not save a session's settings over a copy that could not be read"
+        );
+        return;
+    }
     if let Err(error) = inner.store.put_extras(session, extras).await {
         tracing::warn!(
             surface = "agent_host",
@@ -1020,7 +1036,7 @@ where
                             surface = "agent_host",
                             action = "restore",
                             kind = error.kind(),
-                            "could not read a session's MCP servers and instructions"
+                            "could not read a session's MCP servers, instructions and settings"
                         );
                         unreadable.push(record.id.clone());
                         SessionExtras::default()
@@ -1032,6 +1048,11 @@ where
         let mut core = inner.dispatcher.lock();
         if core.disposals == before {
             queues = core.hydrate(restored);
+            for (uri, _) in &queues {
+                if let Some(entry) = core.sessions.get_mut(uri) {
+                    entry.extras_unread = unreadable.contains(&entry.id);
+                }
+            }
             break;
         }
     }
@@ -1044,7 +1065,7 @@ where
             crate::map::pass_through(
                 &inner.dispatcher,
                 session,
-                json!({"method": "restore", "error": "this session's MCP servers and instructions could not be read back, so it starts without them"}),
+                json!({"method": "restore", "error": "this session's MCP servers, instructions and settings, such as its mode, could not be read back, so it starts without them and with the agent's own settings. The saved copy is kept: restart Labby to read it again. Until then, settings changed here are not saved. If this comes back after a restart, start a new session"}),
             );
         }
     }
@@ -1078,6 +1099,7 @@ async fn run_session<S, P, A, M>(
                 config,
             } => {
                 let outcome = attach(&inner, &uri, account, resume).await;
+                let outcome = outcome.map(|(record, _)| record);
                 if outcome.is_ok() {
                     apply_start_config(&inner, &uri, &session, &config).await;
                 }
@@ -1162,7 +1184,7 @@ async fn run_session<S, P, A, M>(
                         "adapter close on idle"
                     );
                 }
-                inner.mapper.session_detached(&session);
+                inner.mapper.session_detached(&inner.dispatcher, &session);
                 inner.revoke_mcp(&session);
                 inner.dispatcher.lock().stopped();
             }
@@ -1255,25 +1277,28 @@ where
     if let Some(record) = record {
         let account = record.as_ref().and_then(|r| r.account.clone());
         let resume = record.and_then(|r| r.provider_session_id);
-        if let Err(message) = attach(inner, uri, account, resume).await {
-            if let Some(turn_id) = turn {
-                fail_turn(inner, channel, turn_id, "providerUnavailable", &message);
+        let asked = match attach(inner, uri, account, resume).await {
+            Ok((_, asked)) => asked,
+            Err(message) => {
+                if let Some(turn_id) = turn {
+                    fail_turn(inner, channel, turn_id, "providerUnavailable", &message);
+                }
+                steer_failed(inner, uri, action, &message);
+                // A config change was already applied to the state. Say why the
+                // agent did not start, then let the mapper send it on: with no
+                // agent the change is refused and goes back to the agent's value.
+                if change.is_some() {
+                    let session = SessionId::new(session_id_of(uri).unwrap_or(uri));
+                    crate::map::pass_through(
+                        &inner.dispatcher,
+                        &session,
+                        json!({"method": "session/configChanged", "error": message}),
+                    );
+                }
+                return change.is_some();
             }
-            steer_failed(inner, uri, action, &message);
-            // A config change was already applied to the state. Say why the
-            // agent did not start, then let the mapper send it on: with no
-            // agent the change is refused and goes back to the agent's value.
-            if change.is_some() {
-                let session = SessionId::new(session_id_of(uri).unwrap_or(uri));
-                crate::map::pass_through(
-                    &inner.dispatcher,
-                    &session,
-                    json!({"method": "session/configChanged", "error": message}),
-                );
-            }
-            return change.is_some();
-        }
-        restore_settings(inner, uri).await;
+        };
+        restore_settings(inner, uri, asked).await;
         if ended() {
             return false;
         }
@@ -1287,7 +1312,10 @@ where
     // The agent runs with settings the person did not choose, perhaps one that
     // lets it do more: show that before it does anything.
     let starts = turn.is_some() || open_turn().is_none();
-    let held = inner.dispatcher.lock().hold_back(uri, starts);
+    let confirmed = inner
+        .mapper
+        .confirmed(&SessionId::new(session_id_of(uri).unwrap_or(uri)));
+    let held = inner.dispatcher.lock().hold_back(uri, starts, &confirmed);
     let Some((why, first)) = held else {
         return true;
     };
@@ -1339,10 +1367,13 @@ fn fail_turn<S, P, A, M>(
 }
 
 /// Set a restarted agent back to the settings it had confirmed before it
-/// stopped, and send clients the session's values. What could not be set back
+/// stopped, with the changes `asked` for since, and send clients the session's values. What could not be set back
 /// is kept for [`ensure_attached`] to show the person.
-async fn restore_settings<S, P, A, M>(inner: &Arc<Inner<S, P, A, M>>, uri: &str)
-where
+async fn restore_settings<S, P, A, M>(
+    inner: &Arc<Inner<S, P, A, M>>,
+    uri: &str,
+    asked: serde_json::Map<String, Value>,
+) where
     S: SessionStore + 'static,
     P: ProviderRuntime + 'static,
     A: AccountResolver + 'static,
@@ -1356,7 +1387,9 @@ where
         let Some(entry) = core.sessions.get(uri) else {
             return;
         };
-        entry.extras.settings.clone()
+        let mut wanted = entry.extras.settings.clone();
+        wanted.extend(asked);
+        wanted
     };
     let context = MapContext {
         provider: &inner.provider,
@@ -1422,13 +1455,13 @@ where
 }
 
 /// Start or resume the session's adapter under its account and record it in
-/// the index.
+/// the index. Returns also the settings changes no agent answered for.
 async fn attach<S, P, A, M>(
     inner: &Arc<Inner<S, P, A, M>>,
     uri: &str,
     account: Option<AccountId>,
     resume: Option<String>,
-) -> Result<SessionRecord, String>
+) -> Result<(SessionRecord, serde_json::Map<String, Value>), String>
 where
     S: SessionStore + 'static,
     P: ProviderRuntime + 'static,
@@ -1471,6 +1504,14 @@ where
         )
     };
     let kept = (!extras.is_empty()).then(|| extras.clone());
+    // The folder this start makes. Without an index row nothing else would
+    // remove it after a restart, so a failed start does.
+    let new_folder = (created_at.is_none() && directories.is_empty())
+        .then(|| inner.workspaces.get())
+        .flatten()
+        .and_then(|root| workspace_of(root, &id));
+    // What the last agent sent after it stopped says nothing of the new one.
+    let asked = inner.mapper.session_detached(&inner.dispatcher, &id);
     let outcome = launch(
         inner,
         &id,
@@ -1486,6 +1527,9 @@ where
     let (account_id, started) = match outcome {
         Ok(started) => started,
         Err(message) => {
+            if let Some(folder) = &new_folder {
+                discard_workspace(folder).await;
+            }
             inner.starting.fetch_sub(1, Ordering::SeqCst);
             return Err(message);
         }
@@ -1511,6 +1555,9 @@ where
     if let Err(error) = stored {
         // An adapter the host does not track would run until someone noticed.
         drop_adapter(inner, &id).await;
+        if let Some(folder) = &new_folder {
+            discard_workspace(folder).await;
+        }
         inner.starting.fetch_sub(1, Ordering::SeqCst);
         return Err(error.to_string());
     }
@@ -1518,10 +1565,25 @@ where
         // The adapter exited before the handoff, or the one before it was only
         // reported gone now and this one still runs.
         drop_adapter(inner, &id).await;
+        // A session that never started leaves no row, and so no folder.
+        if created_at.is_none() {
+            match inner.store.delete_session(&id).await {
+                Ok(()) => {
+                    if let Some(folder) = &new_folder {
+                        discard_workspace(folder).await;
+                    }
+                }
+                Err(error) => tracing::warn!(
+                    surface = "agent_host",
+                    kind = error.kind(),
+                    "could not remove a session that did not start from the index"
+                ),
+            }
+        }
         inner.starting.fetch_sub(1, Ordering::SeqCst);
         return Err("the agent exited while starting".to_owned());
     }
-    Ok(record)
+    Ok((record, asked))
 }
 
 /// Make the started adapter the session's, unless one exited since the start

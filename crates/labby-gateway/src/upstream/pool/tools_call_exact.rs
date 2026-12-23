@@ -1762,6 +1762,8 @@ mod tests {
 enum PreparedOutcome {
     Response(CallToolResponse),
     Mcp(ErrorData),
+    /// An HTTP 429, with its bounded text.
+    RateLimited(String),
     Transport,
     Protocol,
     Timeout,
@@ -1782,6 +1784,11 @@ enum HeaderRecoveryFacts {
 }
 
 fn classify_service_error(error: rmcp::ServiceError) -> PreparedOutcome {
+    if super::capability_call::service_error_is_rate_limit(&error) {
+        return PreparedOutcome::RateLimited(super::capability_call::bounded_service_error_text(
+            &error,
+        ));
+    }
     match bound_upstream_service_error(error) {
         rmcp::ServiceError::McpError(data) => PreparedOutcome::Mcp(data),
         rmcp::ServiceError::Timeout { .. } => PreparedOutcome::Timeout,
@@ -2075,7 +2082,15 @@ impl UpstreamPool {
                     Ok(response)
                 }
             }
-            PreparedOutcome::Mcp(data) => {
+            // Both are answers, so the connection works.
+            outcome @ (PreparedOutcome::Mcp(_) | PreparedOutcome::RateLimited(_)) => {
+                let (error, limited) = match outcome {
+                    PreparedOutcome::Mcp(data) => (ExactToolCallError::Mcp(data), None),
+                    PreparedOutcome::RateLimited(text) => {
+                        (ExactToolCallError::Transport, Some(text))
+                    }
+                    _ => (ExactToolCallError::Other, None),
+                };
                 let elapsed_ms = prepared.elapsed_ms;
                 let applied = self
                     .apply_to_observed_tool_call(
@@ -2089,6 +2104,11 @@ impl UpstreamPool {
                                 entry,
                                 UpstreamCapability::Tools,
                             );
+                            if let Some(text) = &limited {
+                                // Read here, where the connection is still the live one.
+                                let epoch = self.rate_limit_holds.epoch(&upstream);
+                                self.hold_after_call_rate_limit(&upstream, "", text, epoch);
+                            }
                             record_usage_call(
                                 self,
                                 UpstreamRequestLog::tool(&upstream, &prepared.native_name, false),
@@ -2100,7 +2120,7 @@ impl UpstreamPool {
                     )
                     .await;
                 applied
-                    .map(|()| ExactToolCallError::Mcp(data))
+                    .map(|()| error)
                     .map_or(Err(ExactToolCallError::AuthorityChanged), Err)
             }
             outcome @ (PreparedOutcome::Cancelled

@@ -32,7 +32,9 @@ use super::validate::validate_upstream_config;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Readiness {
+    /// Tools to list: a catalog that outlived its connection will do.
     Tools,
+    /// An open connection to send a request on.
     Connection,
 }
 

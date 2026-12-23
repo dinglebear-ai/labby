@@ -273,10 +273,10 @@ fn validate_reports_what_the_runner_found() {
 
     let too_large = format!("async () => {{ return 1; {} }}", "a=>a;".repeat(200_000));
     let too_deep = format!("async () => {}1{}", "(".repeat(20_000), ")".repeat(20_000));
-    // At this size the engine of today reports a syntax error in valid source.
+    // At this size the engine of today does not blame its own lack of memory.
     let blamed_on_source = format!(
         "async () => {{ return 1; {}{} }}",
-        "a=>a;".repeat(99_332),
+        "a=>a;".repeat(124_400),
         "/(a|b)*/;".repeat(3_000)
     );
     for (code, problem) in [
@@ -335,7 +335,7 @@ fn a_crash_while_checking_a_snippet_stays_in_the_runner() {
 /// Another engine may survive them, but the host has to answer either way.
 #[test]
 fn a_snippet_built_to_run_out_of_memory_mid_parse_cannot_crash_the_host() {
-    for filler in [94_600, 95_800, 96_600, 98_400] {
+    for filler in [121_500, 122_800, 124_300, 124_800] {
         let code = format!(
             "async () => {{ return 1; {}{} }}",
             "a=>a;".repeat(filler),

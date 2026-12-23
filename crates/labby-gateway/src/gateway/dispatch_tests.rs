@@ -4638,6 +4638,153 @@ async fn gateway_mcp_restart_answered_429_is_not_a_breaker_failure() {
     );
 }
 
+/// A failed restart keeps the catalog and no connection. Listing its tools
+/// still connects nothing; the next request connects again, whether the restart
+/// failed on a 429 whose hold is over or on an ordinary error. A reconnect that
+/// fails too says why.
+#[tokio::test]
+async fn a_call_after_a_failed_restart_reconnects() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    for (status, request) in [
+        (429, "tools/call"),
+        (503, "tools/call"),
+        (503, "resources/list"),
+        (503, "resources/read"),
+        (503, "prompts/get"),
+    ] {
+        let failing = Arc::new(AtomicBool::new(false));
+        let flag = Arc::clone(&failing);
+        let responder = DashboardCatalogResponder::default();
+        let server = MockServer::start().await;
+        Mock::given(wiremock::matchers::method("POST"))
+            .respond_with(move |request: &Request| {
+                if flag.load(Ordering::SeqCst) {
+                    return ResponseTemplate::new(status).insert_header("retry-after", "0");
+                }
+                let call: Value = serde_json::from_slice(&request.body).expect("JSON-RPC");
+                let result = match call["method"].as_str().unwrap_or_default() {
+                    "server/discover" => json!({
+                        "resultType": "complete", "supportedVersions": ["2026-07-28"],
+                        "capabilities": {"tools": {}, "prompts": {}, "resources": {}},
+                        "serverInfo": {"name": "restart-test", "version": "1"},
+                        "ttlMs": 0, "cacheScope": "private"
+                    }),
+                    "tools/call" => json!({"resultType": "complete",
+                        "content": [{"type": "text", "text": "reached"}]}),
+                    "resources/list" => json!({"resources": [
+                        {"uri": "file:///notes", "name": "reached"}]}),
+                    "resources/read" => json!({"contents": [
+                        {"uri": "file:///notes", "text": "reached"}]}),
+                    "prompts/list" => json!({"prompts": [{"name": "summary"}]}),
+                    "prompts/get" => json!({"messages": [
+                        {"role": "user", "content": {"type": "text", "text": "reached"}}]}),
+                    _ => return Respond::respond(&responder, request),
+                };
+                ResponseTemplate::new(200)
+                    .set_body_json(json!({"jsonrpc": "2.0", "id": call["id"], "result": result}))
+            })
+            .mount(&server)
+            .await;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let runtime = GatewayRuntimeHandle::default();
+        let manager = GatewayManager::new(dir.path().join("config.toml"), runtime.clone());
+        let name = "restart-recovers";
+        let mut config = upstream_fixture(name, Some(format!("{}/mcp", server.uri())), None);
+        config.enabled = true;
+        config.proxy_resources = true;
+        config.proxy_prompts = true;
+        manager
+            .seed_config_unchecked_for_tests(labby_runtime::gateway_config::GatewayConfig {
+                code_mode: labby_runtime::gateway_config::CodeModeConfig {
+                    enabled: true,
+                    ..Default::default()
+                },
+                upstream: vec![config.clone()],
+                ..Default::default()
+            })
+            .await;
+        let pool = Arc::new(crate::upstream::pool::UpstreamPool::new());
+        pool.seed_lazy_upstreams(std::slice::from_ref(&config))
+            .await;
+        runtime.swap(Some(Arc::clone(&pool))).await;
+        manager
+            .ensure_upstream_tool_runtime_ready(name, None, None)
+            .await
+            .expect("connects");
+        let listed = pool.healthy_tools_for_upstream(name).await.len();
+        assert!(listed > 0);
+
+        failing.store(true, Ordering::SeqCst);
+        let view = dispatch_with_manager(
+            &manager,
+            "gateway.mcp.restart",
+            json!({"name": name, "wait_ms": 20_000}),
+        )
+        .await
+        .expect("completes");
+        assert_eq!(view["gateway"]["runtime"]["connected"], false, "{view}");
+        let ask = async || {
+            use labby_codemode::CodeModeHost as Host;
+            let caller = labby_codemode::CodeModeCaller::TrustedLocal;
+            let surface = labby_codemode::CodeModeSurface::Mcp;
+            let scope = labby_codemode::ToolScope::new(Vec::new(), Vec::new());
+            let uri = format!("lab://upstream/{name}/file:///notes");
+            let asked = match request {
+                "tools/call" => {
+                    let answer = Host::call_tool(
+                        &manager,
+                        "restart_recovers::dashboard_echo",
+                        json!({}),
+                        &caller,
+                        surface,
+                        &scope,
+                        labby_codemode::ExecCtx::none(),
+                    );
+                    return match answer.await {
+                        Ok(_) => Ok("reached".to_owned()),
+                        Err(error) => Err(error.user_message().to_owned()),
+                    };
+                }
+                "resources/list" => {
+                    Host::list_resources(&manager, name.to_owned(), &caller, surface, &scope).await
+                }
+                "resources/read" => {
+                    Host::read_resource(&manager, uri, &caller, surface, &scope).await
+                }
+                _ => {
+                    let prompt = format!("{name}/summary");
+                    Host::get_prompt(&manager, prompt, json!({}), &caller, surface, &scope).await
+                }
+            };
+            asked
+                .map(|answer| answer.to_string())
+                .map_err(|error| error.user_message().to_owned())
+        };
+        if status == 503 {
+            let why = ask().await.expect_err("the upstream is still down");
+            assert!(why.contains("HTTP 503"), "{request}: {why}");
+        }
+        failing.store(false, Ordering::SeqCst);
+
+        let sent = server.received_requests().await.expect("recorded").len();
+        pool.ensure_tools_for_upstream(&config, None, None)
+            .await
+            .expect("the kept catalog lists");
+        assert_eq!(pool.healthy_tools_for_upstream(name).await.len(), listed);
+        assert_eq!(
+            server.received_requests().await.expect("recorded").len(),
+            sent,
+            "HTTP {status}: listing kept tools must not connect"
+        );
+
+        let answer = ask()
+            .await
+            .unwrap_or_else(|error| panic!("HTTP {status}, {request}: {error}"));
+        assert!(answer.contains("reached"), "{request}: {answer}");
+    }
+}
+
 /// A stdio stand-in whose child exits before answering `server/discover`,
 /// which is how the live harness's owned upstream (`raise SystemExit`) fails:
 /// the connect ends as `connection closed: discover response`.

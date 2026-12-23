@@ -135,3 +135,36 @@ fn scanning_beyond_capacity_preserves_reusable_metadata() {
         .count();
     assert_eq!(first_scan_hits, MAX_ENTRIES - 1);
 }
+
+/// The caller cannot tell them apart, but only one may pass next time.
+#[test]
+fn a_check_that_took_too_long_reads_like_a_verdict_but_is_not_final() {
+    let slow = crate::snippet_check::took_too_long(Duration::from_secs(10));
+    let verdict = ToolError::InvalidParam {
+        message: "snippet takes longer than 10 seconds to check; if the server is busy, try again"
+            .to_string(),
+        param: "body".to_string(),
+    };
+    assert_eq!(slow.to_string(), verdict.to_string());
+    assert!(may_pass_next_time(&slow));
+    assert!(!may_pass_next_time(&verdict));
+}
+
+/// Every Code Mode run lists the snippets, so each would wait for it again.
+#[test]
+fn a_check_that_took_too_long_is_tried_again_only_after_a_while() {
+    let slow = Err(crate::snippet_check::took_too_long(Duration::from_secs(10)));
+    let no_runner = Err(ToolError::internal_message("no runner in time"));
+    assert!(is_kept(&slow));
+    assert!(!is_kept(&no_runner));
+
+    let mut cache = Cache::default();
+    cache.insert("slow".into(), "digest".into(), false, slow);
+    cache.insert("good".into(), "digest".into(), false, entry(8));
+    let now = Instant::now();
+    assert!(cache.get("slow", "digest", false, now).unwrap().is_err());
+    assert!(cache.get("slow", "edited", false, now).is_none());
+    let later = now + SLOW_CHECK_KEPT;
+    assert!(cache.get("slow", "digest", false, later).is_none());
+    assert!(cache.get("good", "digest", false, later).unwrap().is_ok());
+}

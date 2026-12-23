@@ -87,7 +87,7 @@ code path; the old Wasmtime runner reference file was deleted during extraction.
 
 Execution limits (QuickJS side):
 - **Configurable wall-clock timeout** — `CodeModeConfig.timeout_ms` defaults to 30 seconds, with validated values of 1–300,000 ms. `execute.rs` reserves response time and `runner_drive.rs` enforces the resulting deadline.
-- **64 MiB memory limit** — enforced by `labby-js-heap`; QuickJS's own `set_memory_limit` misses part of its arenas. Hitting the limit can crash the engine, so never run it in the host, not even to parse (`snippet_check.rs`).
+- **80 MiB memory limit** — enforced by `labby-js-heap`; QuickJS's own `set_memory_limit` misses part of its arenas. Hitting the limit can crash the engine, so never run it in the host, not even to parse (`snippet_check.rs`).
 - **Stack depth limit** — enforced by QuickJS natively.
 
 The emitted `ToolError` kind when the wall-clock timer fires is `"timeout"`.
@@ -173,7 +173,7 @@ stdio frames: a fresh heap does not remove replies already in the pipes.
   remains the default and rollback backend.
 - **Security invariants persist for the pooled process** because they are set
   once at spawn: `env_clear()`, `process_group(0)`/Job Object, `kill_on_drop`,
-  `prctl(PR_SET_DUMPABLE, 0)`. The 64 MiB heap / configured wall-clock / stack limits
+  `prctl(PR_SET_DUMPABLE, 0)`. The 80 MiB heap / configured wall-clock / stack limits
   are enforced PER EXECUTION (heap+stack by the fresh runtime; wall-clock by the parent
   `drive_runner` deadline, which kills+evicts on expiry rather than reusing a
   runtime interrupted mid-execution).

@@ -320,7 +320,9 @@ The outbound HTTP adapter is a separate boundary from `ApiError`. For a failed
 and cannot trigger a legacy lifecycle downgrade, even if their JSON body looks
 like a method-not-found error. Other eligible JSON error responses may have
 their ID rebound to that discover request; ordinary RPC errors still require
-the matching request ID. Existing authentication and session-expiry handling
+the matching request ID. An HTTP 429 stays a transport failure for every method,
+whatever its body, so that it can
+[hold connects](../services/UPSTREAM.md#rate-limits-http-429). Existing authentication and session-expiry handling
 remains ahead of this fallback. Non-protocol error bodies are reduced to
 sanitized transport diagnostics rather than echoed. See
 `crates/labby-gateway/src/upstream/http_client.rs` and `pool/lifecycle_compat.rs`.

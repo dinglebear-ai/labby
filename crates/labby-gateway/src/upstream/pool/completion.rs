@@ -146,7 +146,11 @@ impl UpstreamPool {
                 message: "completion queue unavailable".into(),
             }));
         };
-        let Some(observed) = self.observe_connection_catalog_entry(upstream).await else {
+        let Some(observed) = self
+            .observe_connection_catalog_entry(upstream)
+            .await
+            .filter(|observed| !self.closed_while_held(upstream, &observed.peer))
+        else {
             return self.held_pool_error(upstream).map(Err);
         };
         let native_name = match (&params.r#ref, generation) {
@@ -181,6 +185,7 @@ impl UpstreamPool {
         if !is_published().await || !self.observed_entry_is_current(&observed).await {
             return None;
         }
+        let hold_epoch = self.rate_limit_holds.epoch(upstream);
         let result = tokio::time::timeout_at(deadline, observed.peer.complete(params)).await;
         if !self.observed_entry_is_current(&observed).await || !is_published().await {
             return None;
@@ -195,11 +200,18 @@ impl UpstreamPool {
             Ok(Ok(_)) => Err(CapabilityCallError::ResponseTooLarge {
                 message: "completion exceeded the gateway cap".into(),
             }),
-            Ok(Err(error)) => Err(super::capability_call::capability_error_with_passthrough(
-                super::capability_call::upstream_error_passthrough(&error),
-                super::capability_call::bound_upstream_service_error(error),
-                "upstream completion failed".into(),
-            )),
+            Ok(Err(error)) => {
+                let message = format!(
+                    "upstream completion failed: {}",
+                    super::capability_call::bounded_service_error_text(&error)
+                );
+                self.hold_after_service_error(upstream, None, &error, &message, hold_epoch);
+                Err(super::capability_call::capability_error_with_passthrough(
+                    super::capability_call::upstream_error_passthrough(&error),
+                    super::capability_call::bound_upstream_service_error(error),
+                    message,
+                ))
+            }
             Err(_) => Err(CapabilityCallError::Timeout {
                 message: "upstream completion timed out".into(),
             }),

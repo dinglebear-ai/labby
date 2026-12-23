@@ -314,18 +314,29 @@ gateway (HTTP 429 Too Many Requests); retry after N s`, which Code Mode reports
 as kind `rate_limited`. A relayed tool, prompt, resource or extension request
 and an Events call report the same kind and message to the MCP client, and a
 task request that has to reconnect the message; a held request was never sent.
+That includes a pooled request whose connection had already closed; one that may
+have reached the upstream keeps its transport failure.
 `gateway.mcp.restart` fails with kind `rate_limited` while the connection it
 would replace (the caller's own on an OAuth upstream) is held, and leaves a live
 connection in place.
 The wait is the upstream's `Retry-After` delay-seconds (at most 15 minutes),
-otherwise 15 seconds doubling to 5 minutes. A successful connect or a changed
-upstream definition clears the hold. The values are not configurable
+otherwise 15 seconds doubling to 5 minutes. A 429 that arrives during a hold (a
+burst of parallel calls, or calls on the kept connection) is the same rate limit
+and does not double the wait again: a wait it names replaces the current one,
+and without one the hold can only move later. The `N` a caller is told is rounded
+up, so a retry after it is not refused by the same hold. A successful connect or
+a changed upstream definition clears the hold. The values are not configurable
 ([`pool/rate_limit.rs`](../../crates/labby-gateway/src/upstream/pool/rate_limit.rs)).
 
-A 429 on a pooled call, on lazy connect, on a relay connect, on a heartbeat,
-on a restart, on an Events call or on a pooled extension request records the
-hold and does not count toward the [circuit breaker](#circuit-breaker). Legacy
-`resources/subscribe` stops at the first 429. The heartbeat still sends its
+A 429 on a pooled call, on a relayed tool, prompt or resource request, on lazy
+connect, on a relay connect, on a heartbeat, on a restart, on an Events call or
+on a pooled extension request records the hold and does not count toward the
+[circuit breaker](#circuit-breaker). An HTTP upstream's 429 counts whatever its
+body: one that carries a JSON-RPC error is still a rate limit. Over a Unix socket
+the transport passes such a body on as the upstream's JSON-RPC error, without
+the status, so it holds nothing.
+
+Legacy `resources/subscribe` stops at the first 429. The heartbeat still sends its
 `tools/list` during a hold, and a relayed extension request records no breaker
 result and no hold.
 

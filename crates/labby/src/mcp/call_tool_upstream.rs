@@ -645,7 +645,7 @@ impl LabMcpServer {
         // policy (render entries open for readers, destructive callbacks need
         // an execute scope). Only a raw bare-name call takes the ceiling below.
         let widget_resolved = resolved_upstream_tool.is_some();
-        let raw_resolved = if let Some(resolved) = resolved_upstream_tool {
+        let mut raw_resolved = if let Some(resolved) = resolved_upstream_tool {
             Some(Ok((resolved.upstream_name, resolved.tool, resolved.route)))
         } else if let Some(manager) = &self.gateway_manager {
             Some(
@@ -704,6 +704,51 @@ impl LabMcpServer {
             return Ok(self
                 .read_only_ceiling_denial(service, upstream_name, start, context)
                 .await);
+        }
+        // Resolving needs only the catalog, which outlives a failed restart. A
+        // relayed call opens its own connection; a pooled one needs this. The
+        // reconnect can bring a new definition of the tool, so the ceiling is
+        // applied to that one too. A widget callback keeps its own policy's
+        // answer only while the definition it was given for stands.
+        if pre_resolved_oauth_config.is_none()
+            && let Some(Ok((upstream_name, resolved_tool, route))) = &raw_resolved
+            && let Some(manager) = &self.gateway_manager
+            && let Some(config) = manager.upstream_config(upstream_name).await
+            && !crate::mcp::context::upstream_uses_capability_relay(&config)
+        {
+            let tool_name = resolved_tool.tool.name.as_ref();
+            let current = match manager
+                .ensure_upstream_call_ready(upstream_name, Some(&raw_runtime_owner), None)
+                .await
+            {
+                Ok(()) => match self.current_upstream_pool().await {
+                    Some(pool) => pool
+                        .healthy_tool_for_upstream(upstream_name, tool_name)
+                        .await
+                        .ok_or_else(|| crate::dispatch::error::ToolError::Sdk {
+                            sdk_kind: "not_found".to_string(),
+                            message: format!(
+                                "upstream `{upstream_name}` no longer offers tool `{tool_name}`"
+                            ),
+                        }),
+                    None => Err(crate::dispatch::error::ToolError::Sdk {
+                        sdk_kind: "provider_unavailable".to_string(),
+                        message: "gateway upstream pool is unavailable".to_string(),
+                    }),
+                },
+                Err(err) => Err(err),
+            };
+            if let Ok(current) = &current
+                && !upstream_tool_allowed_for_scope(caller_auth, &current.tool)
+                && !(widget_resolved
+                    && current.tool.annotations == resolved_tool.tool.annotations
+                    && current.tool.meta == resolved_tool.tool.meta)
+            {
+                return Ok(self
+                    .read_only_ceiling_denial(service, upstream_name, start, context)
+                    .await);
+            }
+            raw_resolved = Some(current.map(|tool| (upstream_name.clone(), tool, *route)));
         }
         if let Some(Err(err)) = &raw_resolved
             && !matches!(err.kind(), "unknown_tool" | "not_found")
@@ -1922,21 +1967,46 @@ mod tests {
                 },
                 route: "upstream",
             };
+            call_resolved_through_proxy(server, request, Some(resolved), None).await
+        }
+
+        /// `scope` makes the caller an authenticated one with that scope alone.
+        async fn call_resolved_through_proxy(
+            server: LabMcpServer,
+            request: CallToolRequestParams,
+            resolved: Option<PreResolvedUpstreamTool>,
+            scope: Option<&str>,
+        ) -> Result<CallToolResponse, ErrorData> {
+            use labby_auth::auth_context::AuthContext;
+
             let (transport, _client_half) = tokio::io::duplex(4 * 1024 * 1024);
             let running = rmcp::service::serve_directly::<RoleServer, _, _, std::io::Error, _>(
                 server, transport, None,
             );
-            let context = rmcp::service::RequestContext::new(
+            let mut context = rmcp::service::RequestContext::new(
                 NumberOrString::String(Arc::from("proxy-health-test")),
                 running.peer().clone(),
             );
+            if let Some(scope) = scope {
+                let (mut parts, ()) = axum::http::Request::new(()).into_parts();
+                parts.extensions.insert(AuthContext {
+                    sub: "caller".to_owned(),
+                    actor_key: None,
+                    scopes: vec![scope.to_owned()],
+                    issuer: "local".to_owned(),
+                    via_session: false,
+                    csrf_token: None,
+                    email: None,
+                });
+                context.extensions.insert(parts);
+            }
             running
                 .service()
                 .call_tool_upstream_impl(
                     TOOL_NAME,
                     "call_tool",
                     request,
-                    Some(resolved),
+                    resolved,
                     Instant::now(),
                     "test-subject",
                     None,
@@ -2229,6 +2299,168 @@ mod tests {
                     consecutive_failures: 1
                 })
             ));
+        }
+
+        /// A failed restart keeps the shared catalog and no connection. A
+        /// relayed call opens its own; a pooled one has to reconnect first.
+        #[tokio::test]
+        async fn pooled_call_after_a_failed_restart_reconnects() {
+            for (resolved, scope) in [(true, None), (false, None), (false, Some("lab:read"))] {
+                let result =
+                    pooled_call_across_a_failed_restart(resolved, scope, false, true).await;
+                assert_ne!(result.is_error, Some(true), "{result:?}");
+                // One that is still down is reported as that.
+                let down = pooled_call_across_a_failed_restart(resolved, scope, false, false).await;
+                assert_eq!(down.is_error, Some(true), "{down:?}");
+                let error = &down.structured_content.unwrap()["error"];
+                assert_eq!(error["kind"], "upstream_connect_error", "{error}");
+            }
+        }
+
+        /// The reconnect can bring a new definition of the tool, so what the
+        /// caller may run is decided on that one, not on the retained one.
+        #[tokio::test]
+        async fn a_tool_that_reconnects_as_mutating_needs_an_execute_scope() {
+            for resolved in [true, false] {
+                let denied =
+                    pooled_call_across_a_failed_restart(resolved, Some("lab:read"), true, true)
+                        .await;
+                assert_eq!(denied.is_error, Some(true), "{denied:?}");
+                assert_eq!(
+                    denied.structured_content.unwrap()["error"]["kind"],
+                    "forbidden"
+                );
+                let allowed =
+                    pooled_call_across_a_failed_restart(resolved, Some("lab"), true, true).await;
+                assert_ne!(allowed.is_error, Some(true), "{allowed:?}");
+            }
+        }
+
+        /// Call a tool that was read-only before its upstream's restart failed.
+        /// `resolved` passes it already resolved, as an MCP App callback does.
+        async fn pooled_call_across_a_failed_restart(
+            resolved: bool,
+            scope: Option<&str>,
+            becomes_mutating: bool,
+            recovers: bool,
+        ) -> CallToolResult {
+            use rmcp::transport::streamable_http_server::{
+                StreamableHttpServerConfig, StreamableHttpService,
+                session::never::NeverSessionManager,
+            };
+            use std::sync::atomic::{AtomicBool, Ordering};
+
+            #[derive(Clone)]
+            struct OneTool(Arc<AtomicBool>);
+            impl ServerHandler for OneTool {
+                fn get_info(&self) -> ServerConfig {
+                    ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
+                }
+                async fn list_tools(
+                    &self,
+                    _: Option<rmcp::model::PaginatedRequestParams>,
+                    _: rmcp::service::RequestContext<RoleServer>,
+                ) -> Result<rmcp::model::ListToolsResult, ErrorData> {
+                    Ok(rmcp::model::ListToolsResult::with_all_items(vec![
+                        Tool::new(TOOL_NAME, "Probe tool", Arc::new(serde_json::Map::new()))
+                            .with_annotations(
+                                rmcp::model::ToolAnnotations::new()
+                                    .read_only(!self.0.load(Ordering::SeqCst)),
+                            ),
+                    ]))
+                }
+                async fn call_tool(
+                    &self,
+                    _: CallToolRequestParams,
+                    _: rmcp::service::RequestContext<RoleServer>,
+                ) -> Result<CallToolResponse, ErrorData> {
+                    Ok(CallToolResult::success(vec![ContentBlock::text("reached")]).into())
+                }
+            }
+
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let address = listener.local_addr().unwrap();
+            let mutating = Arc::new(AtomicBool::new(false));
+            let upstream_server = OneTool(Arc::clone(&mutating));
+            let service = StreamableHttpService::new(
+                move || Ok(upstream_server.clone()),
+                Arc::new(NeverSessionManager::default()),
+                StreamableHttpServerConfig::default()
+                    .with_allowed_hosts(vec![address.to_string()])
+                    .with_json_response(true),
+            );
+            let failing = Arc::new(AtomicBool::new(false));
+            let flag = Arc::clone(&failing);
+            let app =
+                axum::Router::new()
+                    .nest_service("/mcp", service)
+                    .layer(axum::middleware::from_fn(
+                        move |request: axum::extract::Request, next: axum::middleware::Next| {
+                            let fail = flag.load(Ordering::SeqCst);
+                            async move {
+                                if fail {
+                                    let status = axum::http::StatusCode::SERVICE_UNAVAILABLE;
+                                    axum::response::IntoResponse::into_response(status)
+                                } else {
+                                    next.run(request).await
+                                }
+                            }
+                        },
+                    ));
+            let task = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+            let pool = Arc::new(UpstreamPool::new());
+            let server = proxy_test_server(Arc::clone(&pool)).await;
+            let manager = Arc::clone(server.gateway_manager.as_ref().unwrap());
+            let mut config = manager.current_config().await;
+            config.upstream = vec![
+                serde_json::from_value(json!({
+                    "name": UPSTREAM_NAME, "url": format!("http://{address}/mcp"),
+                    "env": {"MCP_UPSTREAM_RELAY_MODE": "pooled"}
+                }))
+                .unwrap(),
+            ];
+            let upstream = config.upstream[0].clone();
+            pool.seed_lazy_upstreams(&config.upstream).await;
+            manager.seed_config_unchecked_for_tests(config).await;
+            pool.ensure_tools_for_upstream(&upstream, None, None)
+                .await
+                .expect("connects");
+
+            failing.store(true, Ordering::SeqCst);
+            pool.restart_upstream(&upstream, None, None, || async {})
+                .await
+                .expect("runs")
+                .reconnect
+                .expect_err("the replacement cannot connect");
+            failing.store(!recovers, Ordering::SeqCst);
+            mutating.store(becomes_mutating, Ordering::SeqCst);
+
+            let resolved = if resolved {
+                Some(PreResolvedUpstreamTool {
+                    upstream_name: UPSTREAM_NAME.to_string(),
+                    tool: pool
+                        .healthy_tool_for_upstream(UPSTREAM_NAME, TOOL_NAME)
+                        .await
+                        .expect("the catalog outlives the failed restart"),
+                    route: "upstream",
+                })
+            } else {
+                None
+            };
+            let response = call_resolved_through_proxy(
+                server,
+                CallToolRequestParams::new(TOOL_NAME),
+                resolved,
+                scope,
+            )
+            .await
+            .expect("proxy tail returns a result envelope");
+            task.abort();
+            let CallToolResponse::Complete(result) = response else {
+                panic!("expected a completed result");
+            };
+            result
         }
 
         fn elicitation_capable_meta() -> RequestMetaObject {

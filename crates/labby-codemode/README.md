@@ -239,12 +239,12 @@ product enables this crate feature through `codemode-microsandbox` in its
 
 | Limit | Default or hard boundary |
 | --- | --- |
-| Source / JS heap / native stack | 1 MiB source ceiling; 64 MiB heap and 256 KiB stack per fresh runtime. The heap limit covers all memory the engine requests ([`labby-js-heap`](../labby-js-heap)). |
+| Source / JS heap / native stack | 1 MiB source ceiling; 80 MiB heap and 256 KiB stack per fresh runtime. The heap limit covers all memory the engine requests ([`labby-js-heap`](../labby-js-heap)). |
 | Wall time | `CodeModeConfig.timeout_ms` defaults to 30 seconds; validated range is 1–300,000 ms. Response/settlement reserves share that deadline. |
 | Calls / one tool result | 512 ordinary calls, configurable up to 2,048; excess calls reject as `call_budget_exceeded`. A tool result over the default 8 MiB limit is rejected with `result_too_large` after the upstream call returns. |
 | `callTool` params | 8 MiB serialized per call (checked by the bridge and again by the host) and 64 MiB held by queued or in-flight calls per run; both reject as `budget_exceeded` without echoing the payload. |
 | Internal bridges / snippet resolution | 32 internal requests; 32 snippet resolutions and 1 MiB total resolved source per run, plus recursion/depth checks. |
-| Generated catalog preamble | 16 MiB (one quarter of the runner heap), separate from the caller’s source allowance. An oversized catalog returns `budget_exceeded` before starting the runner. |
+| Generated catalog preamble | 20 MiB (one quarter of the runner heap), separate from the caller’s source allowance. An oversized catalog returns `budget_exceeded` before starting the runner. |
 | Runner reply transport | A dedicated writer drains up to 4,128 queued replies in order. Queued and in-flight reply bytes share a 64 MiB limit. Saturation fails the run with `budget_exceeded` and evicts the runner. |
 | Step records | 256 steps, step names of at most 1,024 UTF-8 bytes, 256 KiB per serialized value, and 8 MiB of values per run. |
 | Response / logs | 24 KiB and approximately 6,000 response tokens; 1,000 log entries and 64 KiB logs. |

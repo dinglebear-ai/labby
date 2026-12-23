@@ -400,7 +400,29 @@ fn run_code_mode_runner() -> Result<RunnerLoopOutcome, CodeModeRunnerError> {
         .memory_limit(crate::protocol::CODE_MODE_HEAP_SIZE_LIMIT)
         .max_stack_size(CODE_MODE_STACK_SIZE_LIMIT);
     let runtime = js::Runtime::new(config).map_err(|err| err.to_string())?;
+    let done = run_script(&runtime, &console, &code, &proxy).map_err(|mut failure| {
+        // An engine that was refused memory can blame something else, mostly
+        // inside `eval` or `new Function`.
+        if runtime.ran_out_of_memory() && !failure.error.message.starts_with(js::OUT_OF_MEMORY) {
+            failure.error.message = format!(
+                "{} during this run, which ended with: {}",
+                js::OUT_OF_MEMORY,
+                failure.error.message
+            );
+        }
+        failure
+    })?;
+    runner_emit(done).map_err(CodeModeRunnerError::from)?;
+    Ok(RunnerLoopOutcome::Completed)
+}
 
+/// Run one script to the end and return its `Done` message.
+fn run_script(
+    runtime: &js::Runtime,
+    console: &ConsoleOutput,
+    code: &str,
+    proxy: &str,
+) -> Result<CodeModeRunnerOutput, CodeModeRunnerError> {
     runtime
         .run(|cx| {
             let globals = cx.globals();
@@ -428,7 +450,7 @@ fn run_code_mode_runner() -> Result<RunnerLoopOutcome, CodeModeRunnerError> {
         })
         .map_err(|failure| failure.message)?;
 
-    let wrapped = wrap_code_mode(&code, &proxy);
+    let wrapped = wrap_code_mode(code, proxy);
 
     // A failure here is a parse/eval error in the caller's code (e.g. the
     // malformed `async () => {`), before the main promise is ever created. That
@@ -456,7 +478,7 @@ fn run_code_mode_runner() -> Result<RunnerLoopOutcome, CodeModeRunnerError> {
         runtime
             .resolve_pending_jobs()
             .map_err(|failure| failure.message)?;
-        match js_main_promise_state(&runtime)? {
+        match js_main_promise_state(runtime)? {
             JsMainPromiseState::Resolved(result) => break result,
             JsMainPromiseState::Rejected(message) => {
                 return Err(classify_rejection(message));
@@ -477,17 +499,15 @@ fn run_code_mode_runner() -> Result<RunnerLoopOutcome, CodeModeRunnerError> {
                 })?;
                 let input = runner_read_reply().map_err(RunnerReadError::into_runner_error)?;
                 replies_read += 1;
-                js_settle_tool_promise(&runtime, &input)?;
+                js_settle_tool_promise(runtime, &input)?;
             }
         }
     };
 
-    runner_emit(CodeModeRunnerOutput::Done {
+    Ok(CodeModeRunnerOutput::Done {
         result: CodeModeRunnerResult::from_response_result(resolved_result),
         logs: console.lines(),
         // An engine that was refused memory may have damaged this process.
         reuse_ready: no_reply_is_owed() && !runtime.ran_out_of_memory(),
     })
-    .map_err(CodeModeRunnerError::from)?;
-    Ok(RunnerLoopOutcome::Completed)
 }

@@ -121,7 +121,9 @@ vouched for the user:
 - Through an MCP upstream, a client's refresh asks again once half that time has
   passed. Labby calls `get_user` with a grant the user's own sign-in left, and
   extends the sign-in only when the answer names the same user and their email
-  still passes admission. If the upstream has ended the grant, or no longer
+  still passes admission. An access token that the upstream rejects with a 401
+  bearer challenge before it expires is renewed once through the same grant, and
+  Labby asks again. If the upstream has ended the grant, or no longer
   answers for that user, the 24-hour limit applies and the user signs in again.
   If it does not answer at all, refreshes past the limit issue nothing and fail
   with a retryable `temporarily_unavailable` (HTTP 429). After an hour of trying

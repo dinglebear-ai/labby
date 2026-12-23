@@ -275,7 +275,10 @@ impl UpstreamPool {
         );
         let connections = self.connections.read().await;
         let connection_count = connections.len();
-        let peer = connections.get(upstream_name).map(|conn| conn.peer.clone());
+        let peer = connections
+            .get(upstream_name)
+            .map(|conn| conn.peer.clone())
+            .filter(|peer| !self.closed_while_held(upstream_name, peer));
         drop(connections);
         let pool_size = self.catalog.read().await.len();
         let elapsed_ms = acquire_started.elapsed().as_millis();
