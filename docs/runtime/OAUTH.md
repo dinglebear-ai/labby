@@ -729,8 +729,8 @@ Flow summary:
 3. Labby stores the request state, generates PKCE data, and redirects to the
    selected provider.
 4. The selected provider redirects back to its exclusive callback:
-   `/auth/google/callback` for Google, `/auth/oidc/callback` for Authelia and
-   `oidc`, or `/auth/linear/callback` for Linear.
+   `/auth/google/callback` for Google, `/auth/oidc/callback` for Authelia,
+   `/login` for `oidc`, or `/auth/linear/callback` for Linear.
 5. Labby enforces the merged allowlist: `LABBY_AUTH_ADMIN_EMAIL`, configured
    Workspace domains, and the current SQLite-backed allowed-user list managed
    through settings. The id_token's `email_verified` claim is required —

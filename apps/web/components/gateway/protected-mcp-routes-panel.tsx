@@ -114,6 +114,7 @@ const LAB_RESERVED_PATH_PREFIXES = [
   '/dev',
   '/health',
   '/jwks',
+  '/login',
   '/mcp',
   '/ready',
   '/register',

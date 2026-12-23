@@ -819,9 +819,11 @@ pub(crate) fn oauth_protocol_routes_for_provider(
                     labby_auth::config::InboundProviderKind::Google => {
                         "mounted only when OAuth is configured with the Google provider"
                     }
-                    labby_auth::config::InboundProviderKind::Authelia
-                    | labby_auth::config::InboundProviderKind::Oidc => {
-                        "mounted only when OAuth is configured with the Authelia or OIDC provider"
+                    labby_auth::config::InboundProviderKind::Authelia => {
+                        "mounted only when OAuth is configured with the Authelia provider"
+                    }
+                    labby_auth::config::InboundProviderKind::Oidc => {
+                        "mounted only when OAuth is configured with the OIDC provider"
                     }
                     labby_auth::config::InboundProviderKind::Linear => {
                         "mounted only when OAuth is configured with the Linear provider"
