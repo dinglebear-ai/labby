@@ -3,7 +3,7 @@
 ///
 /// This is NOT a context guard — artifact content is written to disk and only
 /// the small receipt is returned to the model. It is a resource bound that keeps
-/// a single write comfortably under the runner's 64 MiB JS heap (see
+/// a single write comfortably under the runner's 80 MiB JS heap (see
 /// `runner.rs`), so an oversized artifact fails as a clean `invalid_param`
 /// instead of an opaque QuickJS out-of-memory trap. Override with
 /// `LABBY_CODE_MODE_ARTIFACT_MAX_MIB` (keep it below ~64 to preserve the clean

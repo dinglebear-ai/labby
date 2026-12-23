@@ -239,7 +239,7 @@ product enables this crate feature through `codemode-microsandbox` in its
 
 | Limit | Default or hard boundary |
 | --- | --- |
-| Source / JS heap / native stack | 1 MiB source ceiling; 64 MiB heap and 256 KiB stack per fresh runtime. The heap limit covers all memory the engine requests ([`labby-js-heap`](../labby-js-heap)). |
+| Source / JS heap / native stack | 1 MiB source ceiling; 80 MiB heap and 256 KiB stack per fresh runtime. The heap limit covers all memory the engine requests ([`labby-js-heap`](../labby-js-heap)). |
 | Wall time | `CodeModeConfig.timeout_ms` defaults to 30 seconds; validated range is 1–300,000 ms. Response/settlement reserves share that deadline. |
 | Calls / one tool result | 512 ordinary calls, configurable up to 2,048; excess calls reject as `call_budget_exceeded`. A tool result over the default 8 MiB limit is rejected with `result_too_large` after the upstream call returns. |
 | `callTool` params | 8 MiB serialized per call (checked by the bridge and again by the host) and 64 MiB held by queued or in-flight calls per run; both reject as `budget_exceeded` without echoing the payload. |

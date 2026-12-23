@@ -27,7 +27,7 @@ impl Sink {
 
 fn runtime() -> Runtime {
     let mut config = Config::default();
-    config.memory_limit(64 * 1024 * 1024);
+    config.memory_limit(crate::protocol::CODE_MODE_HEAP_SIZE_LIMIT);
     Runtime::new(config).expect("runtime")
 }
 

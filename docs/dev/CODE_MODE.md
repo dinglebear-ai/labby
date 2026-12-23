@@ -1220,7 +1220,7 @@ reuse, preserving dispatch budgets and response semantics; older/missing proof d
   the verified caller selects the workspace. Operations on the same workspace share
   a lock. Operations on different workspaces can run concurrently when they select
   different locks in the fixed pool. Workspaces enforce virtual path, symlink,
-  quota, archive, and git remote restrictions. The 64 MiB heap, 30 s wall-clock
+  quota, archive, and git remote restrictions. The 80 MiB heap, 30 s wall-clock
   timeout, and stack limit are enforced per execution.
 - **Bounded pool, one execution per runner.** `N` runners serve `N` concurrent
   executions. When all are busy, an extra request is served by a bounded
