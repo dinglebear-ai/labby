@@ -367,21 +367,6 @@ test('gatewayApi.remove sends confirm=true with destructive gateway removals', a
   )
 })
 
-test('gatewayApi.removeVirtualServer sends confirm=true with virtual-server removals', async () => {
-  await withGatewayFetch(
-    {
-      'gateway.virtual_server.remove': () => ({ id: 'stale-registry' }),
-    },
-    async (requests) => {
-      await gatewayApi.removeVirtualServer('stale-registry')
-
-      const request = requests.find((request) => request.action === 'gateway.virtual_server.remove')
-      assert.equal(request?.params.id, 'stale-registry')
-      assert.equal(request?.params.confirm, true)
-    },
-  )
-})
-
 test('gatewayApi.reload restarts only the named upstream and reports completion', async () => {
   await withGatewayFetch(
     {
@@ -650,11 +635,6 @@ test('gatewayApi Loadout actions use shared gateway dispatch payloads', async ()
 test('gatewayApi.setExposurePolicy sends confirm=true when updating a gateway config', async () => {
   await withGatewayFetch(
     {
-      'gateway.server.get': () => ({
-        id: 'gateway-1',
-        name: 'gateway-1',
-        source: 'custom_gateway',
-      }),
       'gateway.update': () => ({ ok: true }),
     },
     async (requests) => {
@@ -674,17 +654,13 @@ test('gatewayApi.setExposurePolicy sends confirm=true when updating a gateway co
 test('gatewayApi.getExposurePolicy preserves expose-none sentinel as empty allowlist', async () => {
   await withGatewayFetch(
     {
-      'gateway.server.get': () => ({
-        id: 'github-chat',
-        name: 'github-chat',
-        source: 'in_process',
-      }),
-      'gateway.virtual_server.get_mcp_policy': () => ({
-        allowed_actions: [EXPOSE_NONE_PATTERN],
+      'gateway.get': () => ({
+        ...standardGatewayView,
+        config: { ...standardGatewayView.config, expose_tools: [EXPOSE_NONE_PATTERN] },
       }),
     },
     async () => {
-      const policy = await gatewayApi.getExposurePolicy('github-chat')
+      const policy = await gatewayApi.getExposurePolicy('gateway-1')
 
       assert.deepEqual(policy, {
         mode: 'allowlist',
@@ -744,54 +720,6 @@ test('gatewayApi.list does not refresh browser session for non-csrf validation e
   assert.deepEqual(urls, ['/v1/gateway'])
 })
 
-test('gatewayApi.list keeps loading when a stale in-process service is present', async () => {
-  const originalWarn = console.warn
-  console.warn = () => {}
-  try {
-    await withGatewayFetch(
-      {
-        'gateway.list': () => ([
-          {
-            id: 'missing-service',
-            name: 'missing-service',
-            source: 'in_process',
-            configured: true,
-            enabled: false,
-            connected: false,
-            discovered_tool_count: 0,
-            exposed_tool_count: 0,
-            discovered_resource_count: 0,
-            exposed_resource_count: 0,
-            discovered_prompt_count: 0,
-            exposed_prompt_count: 0,
-            surfaces: {
-              cli: { enabled: false, connected: false },
-              api: { enabled: false, connected: false },
-              mcp: { enabled: false, connected: false },
-              webui: { enabled: false, connected: false },
-            },
-            warnings: [],
-            config_summary: {
-              transport: 'in_process',
-              target: 'missing-service',
-            },
-          },
-        ]),
-      },
-      async () => {
-        const gateways = await gatewayApi.list()
-
-        assert.equal(gateways.length, 1)
-        assert.equal(gateways[0]?.id, 'missing-service')
-        assert.equal(gateways[0]?.discovery.tools.length, 0)
-        assert.equal(gateways[0]?.status.discovered_tool_count, 0)
-      },
-    )
-  } finally {
-    console.warn = originalWarn
-  }
-})
-
 test('gatewayApi.list logs degraded gateway row warning counts once', async () => {
   const originalWarn = console.warn
   const warnings: unknown[][] = []
@@ -804,9 +732,9 @@ test('gatewayApi.list logs degraded gateway row warning counts once', async () =
       {
         'gateway.list': () => ([
           {
-            id: 'missing-service',
-            name: 'missing-service',
-            source: 'in_process',
+            id: 'slow-upstream',
+            name: 'slow-upstream',
+            source: 'custom_gateway',
             configured: true,
             enabled: false,
             connected: false,
@@ -824,13 +752,13 @@ test('gatewayApi.list logs degraded gateway row warning counts once', async () =
             },
             warnings: [
               {
-                code: 'unknown_service',
-                message: 'service `missing-service` is not registered in this lab binary',
+                code: 'service_catalog_unavailable',
+                message: 'catalog request failed',
               },
             ],
             config_summary: {
-              transport: 'in_process',
-              target: 'missing-service',
+              transport: 'http',
+              target: 'https://slow.example/mcp',
             },
           },
         ]),
@@ -841,7 +769,7 @@ test('gatewayApi.list logs degraded gateway row warning counts once', async () =
         assert.equal(warnings.length, 1)
         assert.equal(warnings[0][0], '[gateway] degraded gateway rows')
         assert.deepEqual(warnings[0][1], {
-          unknown_service: 1,
+          service_catalog_unavailable: 1,
         })
       },
     )
@@ -1189,75 +1117,6 @@ test('gatewayApi destructive mutations send confirm=true', async () => {
   for (const action of destructiveActions) {
     assert.equal(action.params.confirm, true)
   }
-})
-
-test('gatewayApi.get applies virtual-server MCP policy to in-process tool exposure', async () => {
-  await withGatewayFetch(
-    {
-      'gateway.server.get': () => ({
-        id: 'github-chat',
-        name: 'github-chat',
-        source: 'in_process',
-        configured: true,
-        enabled: true,
-        connected: true,
-        discovered_tool_count: 2,
-        exposed_tool_count: 1,
-        discovered_resource_count: 0,
-        exposed_resource_count: 0,
-        discovered_prompt_count: 0,
-        exposed_prompt_count: 0,
-        surfaces: {
-          cli: { enabled: false, connected: false },
-          api: { enabled: false, connected: false },
-          mcp: { enabled: true, connected: true },
-          webui: { enabled: false, connected: false },
-        },
-        warnings: [],
-        config_summary: {
-          transport: 'in_process',
-          target: 'github-chat',
-        },
-      }),
-      'gateway.service_config.get': () => ({
-        service: 'github-chat',
-        configured: true,
-        fields: [],
-      }),
-      'gateway.service_actions': () => ([
-        { name: 'index_repository', description: 'Index a GitHub repository', destructive: false },
-        { name: 'query_repository', description: 'Query a GitHub repository', destructive: false },
-      ]),
-      'gateway.virtual_server.get_mcp_policy': () => ({
-        allowed_actions: ['query_repository'],
-      }),
-    },
-    async (requests) => {
-      const gateway = await gatewayApi.get('github-chat')
-
-      assert.deepEqual(
-        gateway.discovery.tools.map((tool) => ({
-          name: tool.name,
-          exposed: tool.exposed,
-          matched_by: tool.matched_by,
-        })),
-        [
-          { name: 'index_repository', exposed: false, matched_by: null },
-          { name: 'query_repository', exposed: true, matched_by: 'query_repository' },
-        ],
-      )
-
-      assert.deepEqual(
-        requests.map((request) => request.action),
-        [
-          'gateway.server.get',
-          'gateway.service_config.get',
-          'gateway.service_actions',
-          'gateway.virtual_server.get_mcp_policy',
-        ],
-      )
-    },
-  )
 })
 
 test('gatewayApi.get keeps gateway detail usable when runtime diagnostics fail', async () => {

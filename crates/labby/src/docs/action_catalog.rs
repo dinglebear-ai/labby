@@ -109,10 +109,6 @@ const CLI_ACTION_BINDINGS: &[(&str, &str)] = &[
     ("gateway", "gateway.usage.calls"),
     #[cfg(feature = "gateway")]
     ("gateway", "gateway.usage.metrics"),
-    #[cfg(feature = "gateway")]
-    ("gateway", "gateway.virtual_server.quarantine.list"),
-    #[cfg(feature = "gateway")]
-    ("gateway", "gateway.virtual_server.quarantine.restore"),
     ("server_logs", "server_logs.query"),
     ("setup", "check"),
     ("setup", "draft.discard"),
@@ -349,7 +345,7 @@ mod tests {
     #[cfg(feature = "all")]
     #[test]
     fn all_features_cli_action_denominator_excludes_retired_plugin_management() {
-        assert_eq!(CLI_ACTION_BINDINGS.len(), 69);
+        assert_eq!(CLI_ACTION_BINDINGS.len(), 67);
 
         let retired = BTreeSet::from([
             ("setup", "plugin.install"),

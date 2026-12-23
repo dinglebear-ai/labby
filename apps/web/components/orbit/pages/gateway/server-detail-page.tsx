@@ -188,12 +188,9 @@ export function ServerDetailPage({ gatewayId }: GatewayDetailContentProps) {
     updateGateway,
     removeGateway,
     setExposurePolicy,
-    disableVirtualServer,
     disableGateway,
-    enableVirtualServer,
     enableGateway,
     cleanupGateway,
-    setVirtualServerSurface,
   } = useGatewayMutations()
 
   const { run: runProbe, close: closeProbe, result: testResult, isTesting } = useGatewayProbe(testGateway, gatewayId)
@@ -223,14 +220,6 @@ export function ServerDetailPage({ gatewayId }: GatewayDetailContentProps) {
     allToolNames,
     currentExposedToolNames,
   } = useStableToolExposure(gateway?.discovery.tools ?? [])
-  const isLabGateway = gateway?.source === 'in_process'
-  const surfaceEntries = gateway?.surfaces
-    ? ([
-        ['cli', gateway.surfaces.cli],
-        ['api', gateway.surfaces.api],
-        ['mcp', gateway.surfaces.mcp],
-      ] as const)
-    : []
   const exposeAllTools =
     allToolNames.length > 0 && draftSelectedToolNames.length === allToolNames.length
   const displayedTools = useMemo(
@@ -299,7 +288,7 @@ export function ServerDetailPage({ gatewayId }: GatewayDetailContentProps) {
   }
 
   const handleReload = async () => {
-    if (!gateway || gateway.source === 'in_process' || !(gateway.enabled ?? true)) return
+    if (!gateway || !(gateway.enabled ?? true)) return
     setIsReloading(true)
     try {
       const result = await reloadGateway(gateway.id)
@@ -361,11 +350,7 @@ export function ServerDetailPage({ gatewayId }: GatewayDetailContentProps) {
   const handleEnableGateway = async () => {
     if (!gateway) return
     try {
-      if (gateway.source === 'in_process') {
-        await enableVirtualServer(gateway.id)
-      } else {
-        await enableGateway(gateway.id)
-      }
+      await enableGateway(gateway.id)
       toast.success('Server enabled. Catalog change sent to clients.')
     } catch (error) {
       toast.error(getErrorMessage(error, 'Failed to update server state'))
@@ -376,24 +361,10 @@ export function ServerDetailPage({ gatewayId }: GatewayDetailContentProps) {
     if (!gateway || !(gateway.enabled ?? true)) return
 
     try {
-      if (gateway.source === 'in_process') {
-        await disableVirtualServer(gateway.id)
-      } else {
-        await disableGateway(gateway.id)
-      }
+      await disableGateway(gateway.id)
       toast.success('Server disabled. Catalog change sent and runtime cleanup requested.')
     } catch (error) {
       toast.error(getErrorMessage(error, 'Failed to update server state'))
-    }
-  }
-
-  const handleSurfaceToggle = async (surface: 'cli' | 'api' | 'mcp' | 'webui', enabled: boolean) => {
-    if (!gateway || gateway.source !== 'in_process') return
-    try {
-      await setVirtualServerSurface(gateway.id, surface, enabled)
-      toast.success(`Updated ${surface.toUpperCase()} surface`)
-    } catch (error) {
-      toast.error(getErrorMessage(error, `Failed to update ${surface} surface`))
     }
   }
 
@@ -434,7 +405,6 @@ export function ServerDetailPage({ gatewayId }: GatewayDetailContentProps) {
       : gateway.status.supports_skills === false
         ? 'Not advertised'
         : 'Unknown'
-  const toolsTabLabel = isLabGateway ? 'Actions' : 'Tools'
   const runtimeAgeLabel = gateway.status.age_seconds
     ? gateway.status.age_seconds < 60
       ? `${gateway.status.age_seconds}s old`
@@ -446,7 +416,7 @@ export function ServerDetailPage({ gatewayId }: GatewayDetailContentProps) {
     : null
 
   const handleCleanupRuntime = async (aggressive: boolean, dryRun: boolean) => {
-    if (!gateway || gateway.source === 'in_process') return
+    if (!gateway) return
     const previousAggressive = isAggressiveCleanup
     setIsCleaningRuntime(true)
     setIsAggressiveCleanup(aggressive)
@@ -597,12 +567,8 @@ export function ServerDetailPage({ gatewayId }: GatewayDetailContentProps) {
       {gateway.transport === 'http' && gateway.config.oauth_enabled ? (
         <OrbitButton icon={isStartingOauth ? <Loader2 className="animate-spin" /> : <KeyRound />} onClick={handleOauthReconnect} disabled={isStartingOauth} aria-label="Refresh OAuth authorization" title="Refresh OAuth authorization">OAuth</OrbitButton>
       ) : null}
-      {!isLabGateway ? (
-        <OrbitButton icon={isTesting ? <Loader2 className="animate-spin" /> : <Zap />} onClick={handleTest} disabled={isTesting || !isEnabledForActions} aria-label="Test server" title="Test connection">Test</OrbitButton>
-      ) : null}
-      {!isLabGateway ? (
-        <OrbitButton icon={<RefreshCw className={isReloading ? 'animate-spin' : undefined} />} onClick={handleReload} disabled={isReloading || !isEnabledForActions} aria-label="Reload server" title="Reload server">Reload</OrbitButton>
-      ) : null}
+      <OrbitButton icon={isTesting ? <Loader2 className="animate-spin" /> : <Zap />} onClick={handleTest} disabled={isTesting || !isEnabledForActions} aria-label="Test server" title="Test connection">Test</OrbitButton>
+      <OrbitButton icon={<RefreshCw className={isReloading ? 'animate-spin' : undefined} />} onClick={handleReload} disabled={isReloading || !isEnabledForActions} aria-label="Reload server" title="Reload server">Reload</OrbitButton>
       <OrbitButton icon={<Pencil />} onClick={() => setEditOpen(true)} aria-label="Edit server" title="Edit server">Edit</OrbitButton>
       <OrbitButton icon={<Trash2 />} onClick={() => setRemoveConfirmationOpen(true)} aria-label="Remove server" title="Remove server">Remove</OrbitButton>
       <span className="relative">
@@ -623,8 +589,7 @@ export function ServerDetailPage({ gatewayId }: GatewayDetailContentProps) {
   const isEnabled = gateway.enabled ?? true
   const operationalStatus = describeGatewayOperationalState(gateway)
   const displayName = gateway.display_name?.trim() ? gatewayLabel(gateway) : gatewayDisplayName(gateway.name)
-  const transportLabel =
-    gateway.transport === 'http' ? 'HTTP' : gateway.transport === 'stdio' ? 'STDIO' : 'IN-PROCESS'
+  const transportLabel = gateway.transport === 'http' ? 'HTTP' : 'STDIO'
   /*
     Mock: dProcRows / dMetaRows on the detail Overview tab. Same label
     vocabulary, our data. Fields the gateway API does not return — the
@@ -709,15 +674,13 @@ export function ServerDetailPage({ gatewayId }: GatewayDetailContentProps) {
   const endpointDisplay =
     gateway.transport === 'http'
       ? (gateway.config.url ?? '')
-      : isLabGateway
-        ? gateway.config.url ?? 'Lab-managed server configuration'
-        : [gateway.config.command, ...(gateway.config.args ?? [])].join(' ')
+      : [gateway.config.command, ...(gateway.config.args ?? [])].join(' ')
 
   const authLabel = gateway.config.oauth_enabled
     ? 'OAuth'
     : gateway.config.bearer_token_env
       ? `Bearer · ${gateway.config.bearer_token_env}`
-      : isLabGateway ? 'Labby-managed' : 'No auth'
+      : 'No auth'
   const statusBadge = serverStatus(gateway)
   const toolsValue = capabilityValue(gateway.status, 'tools')
   const routeCount = protectedRoutes.filter((route) => route.upstream === gateway.id || route.upstream === gateway.name).length
@@ -824,7 +787,7 @@ export function ServerDetailPage({ gatewayId }: GatewayDetailContentProps) {
                   <span className="gw-meta">last 24 h</span>
                 </div>
                 <button type="button" className="gw-mini" onClick={() => setActiveTab('catalog')} aria-label="Open catalog" title={capabilityDescription(gateway.status, 'tools')}>
-                  <span className="gw-eyebrow">{toolsTabLabel}</span>
+                  <span className="gw-eyebrow">Tools</span>
                   <span className="gw-metric">{capabilityLabel(gateway.status, 'tools')}</span>
                   <span className="gw-meta">
                     {(['resources', 'prompts', 'skills'] as const).map((kind, index) => (
@@ -866,7 +829,7 @@ export function ServerDetailPage({ gatewayId }: GatewayDetailContentProps) {
                   </div>
                   <div className="flex flex-wrap items-center gap-1.5">
                     {([
-                      ['tools', toolsTabLabel, Wrench, capabilityValue(gateway.status, 'tools').state === 'known' ? capabilityValue(gateway.status, 'tools').discovered : '…'],
+                      ['tools', 'Tools', Wrench, capabilityValue(gateway.status, 'tools').state === 'known' ? capabilityValue(gateway.status, 'tools').discovered : '…'],
                       ['prompts', 'Prompts', MessageSquare, capabilityValue(gateway.status, 'prompts').state === 'known' ? capabilityValue(gateway.status, 'prompts').discovered : '…'],
                       ['resources', 'Resources', FileText, capabilityValue(gateway.status, 'resources').state === 'known' ? capabilityValue(gateway.status, 'resources').discovered : '…'],
                       ['ui-resources', 'UI Resources', Braces, gateway.config.proxy_apps ? 1 : 0],
@@ -939,7 +902,7 @@ export function ServerDetailPage({ gatewayId }: GatewayDetailContentProps) {
                 <DetailCard padding="14px 20px 16px">
                   <div className="mb-4 flex items-center gap-2">
                     <Wrench className="size-4 text-aurora-text-muted" />
-                    <h2 className="text-lg font-semibold">{toolsTabLabel}</h2>
+                    <h2 className="text-lg font-semibold">Tools</h2>
                   </div>
                   {gateway.status.capability_observation && displayedTools.length === 0 && capabilityValue(gateway.status, 'tools').state !== 'known' ? <p role="status" className="text-xs text-aurora-text-muted">{capabilityLabel(gateway.status, 'tools')}. Refresh discovery to load tools.</p> : null}
                   {manageToolsMode && exposureChangedRemotely ? (
@@ -1122,78 +1085,42 @@ export function ServerDetailPage({ gatewayId }: GatewayDetailContentProps) {
                       checked={promptExposureEnabled}
                       onCheckedChange={handleProxyPromptsToggle}
                     />
-                    {!isLabGateway ? (
-                      <>
-                        <SettingRow
-                          title="Trust Agent Skills"
-                          description="Opt in to aggregating Skills from this upstream. Skill instructions can direct agent behavior."
-                          checked={skillExposureEnabled}
-                          onCheckedChange={handleProxySkillsToggle}
-                        />
-                        <div className="rounded-lg border bg-aurora-control-surface/10 p-4">
-                          <div className="flex flex-wrap items-center gap-2">
-                            <BookOpen className="size-4 text-aurora-text-muted" />
-                            <p className="text-sm font-semibold text-aurora-text-primary">Skill exposure patterns</p>
-                            <Badge variant="outline">{skillSupportLabel}</Badge>
-                            <Badge variant={skillExposureEnabled ? 'secondary' : 'outline'}>
-                              {skillExposureEnabled ? 'trusted' : 'not trusted'}
-                            </Badge>
-                            <div className="flex-1" />
-                            <Button
-                              type="button"
-                              variant="outline"
-                              size="sm"
-                              onClick={() => router.push(`/skills?upstream=${encodeURIComponent(gateway.name)}`)}
-                            >
-                              View Skills
-                            </Button>
-                          </div>
-                          <p className="mt-1 text-sm text-aurora-text-muted">
-                            {gateway.config.expose_skills == null
-                              ? 'All validated skills are eligible for exposure.'
-                              : gateway.config.expose_skills.length === 0
-                                ? 'No skills are currently exposed.'
-                                : `${gateway.config.expose_skills.length} exposure pattern${gateway.config.expose_skills.length === 1 ? '' : 's'} configured.`}
-                            {' '}Use the Skills catalog to manage individual skills; wildcard patterns remain available in Edit Server.
-                          </p>
-                        </div>
-                      </>
-                    ) : null}
+                    <SettingRow
+                      title="Trust Agent Skills"
+                      description="Opt in to aggregating Skills from this upstream. Skill instructions can direct agent behavior."
+                      checked={skillExposureEnabled}
+                      onCheckedChange={handleProxySkillsToggle}
+                    />
+                    <div className="rounded-lg border bg-aurora-control-surface/10 p-4">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <BookOpen className="size-4 text-aurora-text-muted" />
+                        <p className="text-sm font-semibold text-aurora-text-primary">Skill exposure patterns</p>
+                        <Badge variant="outline">{skillSupportLabel}</Badge>
+                        <Badge variant={skillExposureEnabled ? 'secondary' : 'outline'}>
+                          {skillExposureEnabled ? 'trusted' : 'not trusted'}
+                        </Badge>
+                        <div className="flex-1" />
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          onClick={() => router.push(`/skills?upstream=${encodeURIComponent(gateway.name)}`)}
+                        >
+                          View Skills
+                        </Button>
+                      </div>
+                      <p className="mt-1 text-sm text-aurora-text-muted">
+                        {gateway.config.expose_skills == null
+                          ? 'All validated skills are eligible for exposure.'
+                          : gateway.config.expose_skills.length === 0
+                            ? 'No skills are currently exposed.'
+                            : `${gateway.config.expose_skills.length} exposure pattern${gateway.config.expose_skills.length === 1 ? '' : 's'} configured.`}
+                        {' '}Use the Skills catalog to manage individual skills; wildcard patterns remain available in Edit Server.
+                      </p>
+                    </div>
                   </div>
                 </DetailInset>
               </div>
-
-              {surfaceEntries.length > 0 ? (
-                <DetailInset style={{ padding: 16 }}>
-                  <div className="flex items-center gap-2">
-                    <Wrench className="size-4 text-aurora-text-muted" />
-                    <h3 className="text-sm font-semibold text-aurora-text-primary">Lab surfaces</h3>
-                  </div>
-                  <div className="mt-4 grid gap-3 md:grid-cols-2 xl:grid-cols-3">
-                    {surfaceEntries.map(([surface, state]) => (
-                      <div key={surface} className="flex items-start justify-between gap-4 rounded-lg border bg-aurora-control-surface/10 p-4">
-                        <div className="min-w-0">
-                          <div className="flex items-center gap-2">
-                            <span
-                              className={`size-2 rounded-full ${state.connected ? 'bg-aurora-success' : 'bg-aurora-error'}`}
-                              aria-hidden="true"
-                            />
-                            <p className="text-sm font-semibold uppercase text-aurora-text-primary">{surface}</p>
-                          </div>
-                          <p className="mt-1 text-sm text-aurora-text-muted">
-                            {state.connected ? 'Connected and reachable.' : 'Configured but not currently connected.'}
-                          </p>
-                        </div>
-                        <Switch
-                          aria-label={`${surface.toUpperCase()} surface`}
-                          checked={state.enabled}
-                          onCheckedChange={(enabled) => handleSurfaceToggle(surface, enabled)}
-                        />
-                      </div>
-                    ))}
-                  </div>
-                </DetailInset>
-              ) : null}
             </DetailCard>
           </TabsContent>
 
@@ -1297,62 +1224,60 @@ export function ServerDetailPage({ gatewayId }: GatewayDetailContentProps) {
                 </div>
               </div>
 
-              {!isLabGateway ? (
-                <div className="flex flex-wrap items-center gap-2">
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    onClick={() => handleCleanupRuntime(false, false)}
-                    disabled={isCleaningRuntime}
-                  >
-                    {isCleaningRuntime && !isAggressiveCleanup ? (
-                      <Loader2 className="size-4 mr-2 animate-spin" />
-                    ) : (
-                      <RefreshCw className="size-4 mr-2" />
-                    )}
-                    Cleanup runtime
-                  </Button>
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    onClick={() => handleCleanupRuntime(false, true)}
-                    disabled={isCleaningRuntime}
-                  >
-                    {isCleaningRuntime && !isAggressiveCleanup ? (
-                      <Loader2 className="size-4 mr-2 animate-spin" />
-                    ) : (
-                      <Search className="size-4 mr-2" />
-                    )}
-                    Preview cleanup
-                  </Button>
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    onClick={() => handleCleanupRuntime(true, false)}
-                    disabled={isCleaningRuntime}
-                  >
-                    {isCleaningRuntime && isAggressiveCleanup ? (
-                      <Loader2 className="size-4 mr-2 animate-spin" />
-                    ) : (
-                      <AlertTriangle className="size-4 mr-2" />
-                    )}
-                    Aggressive cleanup
-                  </Button>
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    onClick={() => handleCleanupRuntime(true, true)}
-                    disabled={isCleaningRuntime}
-                  >
-                    {isCleaningRuntime && isAggressiveCleanup ? (
-                      <Loader2 className="size-4 mr-2 animate-spin" />
-                    ) : (
-                      <Search className="size-4 mr-2" />
-                    )}
-                    Preview aggressive cleanup
-                  </Button>
-                </div>
-              ) : null}
+              <div className="flex flex-wrap items-center gap-2">
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => handleCleanupRuntime(false, false)}
+                  disabled={isCleaningRuntime}
+                >
+                  {isCleaningRuntime && !isAggressiveCleanup ? (
+                    <Loader2 className="size-4 mr-2 animate-spin" />
+                  ) : (
+                    <RefreshCw className="size-4 mr-2" />
+                  )}
+                  Cleanup runtime
+                </Button>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => handleCleanupRuntime(false, true)}
+                  disabled={isCleaningRuntime}
+                >
+                  {isCleaningRuntime && !isAggressiveCleanup ? (
+                    <Loader2 className="size-4 mr-2 animate-spin" />
+                  ) : (
+                    <Search className="size-4 mr-2" />
+                  )}
+                  Preview cleanup
+                </Button>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => handleCleanupRuntime(true, false)}
+                  disabled={isCleaningRuntime}
+                >
+                  {isCleaningRuntime && isAggressiveCleanup ? (
+                    <Loader2 className="size-4 mr-2 animate-spin" />
+                  ) : (
+                    <AlertTriangle className="size-4 mr-2" />
+                  )}
+                  Aggressive cleanup
+                </Button>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => handleCleanupRuntime(true, true)}
+                  disabled={isCleaningRuntime}
+                >
+                  {isCleaningRuntime && isAggressiveCleanup ? (
+                    <Loader2 className="size-4 mr-2 animate-spin" />
+                  ) : (
+                    <Search className="size-4 mr-2" />
+                  )}
+                  Preview aggressive cleanup
+                </Button>
+              </div>
 
               {/*
                 Mock: the detail Overview tab pairs a transport-conditional

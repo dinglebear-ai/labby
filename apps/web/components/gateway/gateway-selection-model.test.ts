@@ -30,9 +30,9 @@ test('failures remain per-target and session changes prevent subsequent sends', 
   assert.deepEqual(reports.map(report => report.outcome), ['failed', 'failed', 'failed'])
   assert.match(reports[2].detail!, /Session changed/)
 })
-test('renamed targets and unsupported reloads never dispatch', async () => {
-  const targets = [make('a'), make('b')]
-  const current = [{ ...make('a'), name: 'replacement' }, { ...make('b'), transport: 'in_process' }] as Gateway[]
+test('renamed targets never dispatch', async () => {
+  const targets = [make('a')]
+  const current = [{ ...make('a'), name: 'replacement' }]
   let calls = 0
   const reports = await runGatewayBatch('reload', targets, () => current, { onBatchReload: async () => { calls++; return { ok: true } } }, () => true)
   assert.equal(calls, 0)

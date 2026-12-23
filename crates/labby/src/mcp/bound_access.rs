@@ -1230,8 +1230,7 @@ mod tests {
         use labby_gateway::upstream::pool::UpstreamPool;
         use labby_runtime::gateway_config::{
             GatewayConfig, GatewayLoadoutConfig, ProtectedGatewaySubsetTarget,
-            ProtectedMcpRouteConfig, ProtectedMcpRouteTarget, UpstreamConfig, VirtualServerConfig,
-            VirtualServerSurfacesConfig,
+            ProtectedMcpRouteConfig, ProtectedMcpRouteTarget, UpstreamConfig,
         };
         use rmcp::model::Prompt;
 
@@ -1315,18 +1314,8 @@ mod tests {
             loadouts: vec![GatewayLoadoutConfig {
                 name: "production".into(),
                 upstreams: vec!["alpha".into()],
-                services: vec!["fs-primary".into()],
+                services: vec!["fs".into()],
                 ..Default::default()
-            }],
-            virtual_servers: vec![VirtualServerConfig {
-                id: "fs-primary".into(),
-                service: "fs".into(),
-                enabled: true,
-                surfaces: VirtualServerSurfacesConfig {
-                    mcp: true,
-                    ..Default::default()
-                },
-                mcp_policy: None,
             }],
             protected_mcp_routes: vec![ProtectedMcpRouteConfig {
                 name: "project-route".into(),
@@ -2216,7 +2205,6 @@ mod tests {
             "project-route",
             "live-jti",
             "server-credential",
-            "fs-primary",
         ] {
             assert!(
                 !bound_logs.contains(secret),
@@ -2253,7 +2241,6 @@ mod tests {
             "project-route",
             "live-jti",
             "server-credential",
-            "fs-primary",
         ] {
             assert!(
                 !bound_resource_logs.contains(secret),
@@ -2305,7 +2292,7 @@ mod tests {
         ));
 
         // Route-owned publishing must appear identically on the wire and in
-        // peer hashes, without depending on a builtin virtual-server entry.
+        // peer hashes.
         let registry = crate::registry::build_default_registry();
         let publish_service = registry.service("artifact_publish").unwrap();
         assert!(registry.service("depot_publish").is_none());
@@ -2540,8 +2527,7 @@ mod tests {
         use labby_gateway::gateway::manager::GatewayRuntimeHandle;
         use labby_runtime::gateway_config::{
             GatewayConfig, GatewayLoadoutConfig, ProtectedGatewaySubsetTarget,
-            ProtectedMcpRouteConfig, ProtectedMcpRouteTarget, VirtualServerConfig,
-            VirtualServerSurfacesConfig,
+            ProtectedMcpRouteConfig, ProtectedMcpRouteTarget,
         };
         use rmcp::model::PaginatedRequestParams;
 
@@ -2604,7 +2590,6 @@ mod tests {
 
         let mut registry = ToolRegistry::new();
         let mut services = Vec::new();
-        let mut virtual_servers = Vec::new();
         for index in 0..105 {
             let name: &'static str =
                 Box::leak(format!("project_service_{index:03}").into_boxed_str());
@@ -2618,16 +2603,6 @@ mod tests {
                 dispatch,
             });
             services.push(name.to_string());
-            virtual_servers.push(VirtualServerConfig {
-                id: name.to_string(),
-                service: name.to_string(),
-                enabled: true,
-                surfaces: VirtualServerSurfacesConfig {
-                    mcp: true,
-                    ..Default::default()
-                },
-                mcp_policy: None,
-            });
         }
         let registry = Arc::new(registry);
         let gateway_registry: Arc<dyn labby_gateway::gateway::GatewayServiceRegistry> =
@@ -2654,7 +2629,6 @@ mod tests {
                     services: services.clone(),
                     ..Default::default()
                 }],
-                virtual_servers,
                 protected_mcp_routes: vec![ProtectedMcpRouteConfig {
                     name: "project-route".into(),
                     enabled: true,

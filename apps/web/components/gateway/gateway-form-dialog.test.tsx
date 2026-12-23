@@ -1279,8 +1279,6 @@ function gatewayActionResponse(
   }
 
   switch (action) {
-    case 'gateway.supported_services':
-      return jsonResponse([])
     case 'gateway.protected_route.list_state':
       return jsonResponse(options.protectedRoutes ?? [])
     case 'gateway.protected_route.add':

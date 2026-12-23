@@ -4,8 +4,6 @@ import assert from 'node:assert/strict'
 import {
   getMockGatewayFallback,
   getMockGatewaysFallback,
-  getMockServiceActionsFallback,
-  getMockServiceConfigFallback,
   getMockSupportedServicesFallback,
 } from './mock-fallback.ts'
 
@@ -28,13 +26,6 @@ test('mock gateway fallback can resolve a single gateway by id', () => {
   assert.equal(gateway?.name, 'github-server')
 })
 
-test('mock service fallbacks expose config and actions for the add gateway flow', () => {
-  const services = getMockSupportedServicesFallback()
-  const config = getMockServiceConfigFallback('github')
-  const actions = getMockServiceActionsFallback('github')
-
-  assert.equal(services.length, 4)
-  assert.equal(config.service, 'github')
-  assert.ok(config.fields.length > 0)
-  assert.ok(actions.some((action) => action.name === 'list_issues'))
+test('mock supported services fallback exposes the service catalog', () => {
+  assert.equal(getMockSupportedServicesFallback().length, 4)
 })

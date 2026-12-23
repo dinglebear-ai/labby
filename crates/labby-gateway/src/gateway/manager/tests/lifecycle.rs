@@ -1,14 +1,12 @@
 //! Reload / pool-lifecycle tests: lazy seeding, catalog diffing, runtime
-//! handle swaps, and virtual-server quarantine migration.
+//! and handle swaps.
 
 use std::collections::BTreeSet;
 use std::future::Future as _;
 use std::task::{Context, Waker};
 
 use crate::gateway::config::{load_gateway_config, write_gateway_config};
-use crate::gateway::manager::pool_lifecycle::quarantine_unregistered_virtual_servers;
 use crate::gateway::manager::{GatewayCatalogSnapshot, diff_catalogs};
-use labby_runtime::gateway_config::{VirtualServerConfig, VirtualServerSurfacesConfig};
 
 use super::*;
 
@@ -338,121 +336,27 @@ async fn runtime_handle_swaps_pool_atomically() {
     assert!(Arc::ptr_eq(&current, &pool));
 }
 
-// Re-fixtured post-gateway-pivot: `deploy` is a kept/registered service and must
-// survive reload; `missing-service` is unregistered and must be quarantined.
+/// Older configs still hold `[[virtual_servers]]` and
+/// `[[quarantined_virtual_servers]]`. A reload ignores them, and a config write
+/// leaves them in the file.
 #[tokio::test]
-async fn reload_quarantines_virtual_servers_for_unregistered_services() {
+async fn leftover_virtual_server_tables_load_and_survive_a_write() {
+    const LEFTOVER: &str = "[[virtual_servers]]\nid = \"plex\"\nservice = \"plex\"\nenabled = true\n\n[[quarantined_virtual_servers]]\nid = \"radarr\"\nservice = \"radarr\"\nenabled = false\n\n[quarantined_virtual_servers.surfaces]\nmcp = true\n";
     let dir = tempfile::tempdir().expect("tempdir");
     let path = dir.path().join("config.toml");
-    write_gateway_config(
-        &path,
-        &GatewayConfig {
-            virtual_servers: vec![
-                VirtualServerConfig {
-                    id: "deploy".to_string(),
-                    service: "deploy".to_string(),
-                    enabled: true,
-                    surfaces: VirtualServerSurfacesConfig {
-                        mcp: true,
-                        ..VirtualServerSurfacesConfig::default()
-                    },
-                    mcp_policy: None,
-                },
-                VirtualServerConfig {
-                    id: "stale-service".to_string(),
-                    service: "missing-service".to_string(),
-                    enabled: true,
-                    surfaces: VirtualServerSurfacesConfig {
-                        mcp: true,
-                        ..VirtualServerSurfacesConfig::default()
-                    },
-                    mcp_policy: None,
-                },
-            ],
-            ..GatewayConfig::default()
-        },
-    )
-    .expect("write config");
-
-    let manager = GatewayManager::new(path.clone(), GatewayRuntimeHandle::default())
-        .with_builtin_service_registry(deploy_known_registry());
-    manager
-        .reload_with_origin(None, None)
-        .await
-        .expect("reload");
-
-    let listed = manager.list().await.expect("list");
-    assert!(listed.iter().any(|server| server.id == "deploy"));
-    assert!(!listed.iter().any(|server| server.id == "stale-service"));
-
-    let migrated = load_gateway_config(&path).expect("load migrated config");
-    assert_eq!(migrated.virtual_servers.len(), 1);
-    assert_eq!(migrated.virtual_servers[0].id, "deploy");
-    assert_eq!(migrated.quarantined_virtual_servers.len(), 1);
-    assert_eq!(migrated.quarantined_virtual_servers[0].id, "stale-service");
-}
-
-#[tokio::test]
-async fn reload_does_not_duplicate_existing_quarantined_virtual_server() {
-    let dir = tempfile::tempdir().expect("tempdir");
-    let path = dir.path().join("config.toml");
-    let stale = VirtualServerConfig {
-        id: "stale-service".to_string(),
-        service: "missing-service".to_string(),
-        enabled: true,
-        surfaces: VirtualServerSurfacesConfig {
-            mcp: true,
-            ..VirtualServerSurfacesConfig::default()
-        },
-        mcp_policy: None,
-    };
-    write_gateway_config(
-        &path,
-        &GatewayConfig {
-            virtual_servers: vec![stale.clone()],
-            quarantined_virtual_servers: vec![stale],
-            ..GatewayConfig::default()
-        },
-    )
-    .expect("write config");
+    std::fs::write(&path, LEFTOVER).expect("seed config");
 
     let manager = GatewayManager::new(path.clone(), GatewayRuntimeHandle::default());
     manager
         .reload_with_origin(None, None)
         .await
         .expect("reload");
+    assert!(manager.list().await.expect("list").is_empty());
 
-    let migrated = load_gateway_config(&path).expect("load migrated config");
-    assert_eq!(migrated.virtual_servers, Vec::<VirtualServerConfig>::new());
-    assert_eq!(migrated.quarantined_virtual_servers.len(), 1);
-    assert_eq!(migrated.quarantined_virtual_servers[0].id, "stale-service");
-}
-
-#[test]
-fn quarantine_migration_is_noop_when_only_existing_quarantine_remains() {
-    let stale = VirtualServerConfig {
-        id: "stale-service".to_string(),
-        service: "missing-service".to_string(),
-        enabled: true,
-        surfaces: VirtualServerSurfacesConfig::default(),
-        mcp_policy: None,
-    };
-
-    // The default-registry builder lives in `lab`; this test only exercises the
-    // already-quarantined branch (no active virtual servers), so an empty registry
-    // is sufficient — nothing is looked up.
-    let registry = crate::gateway::service_registry::EmptyServiceRegistry;
-    let (migrated, migration) = quarantine_unregistered_virtual_servers(
-        GatewayConfig {
-            quarantined_virtual_servers: vec![stale],
-            ..GatewayConfig::default()
-        },
-        &registry,
-    );
-
-    assert!(!migration.changed());
-    assert_eq!(migrated.virtual_servers, Vec::<VirtualServerConfig>::new());
-    assert_eq!(migrated.quarantined_virtual_servers.len(), 1);
+    let cfg = load_gateway_config(&path).expect("load config");
+    write_gateway_config(&path, &cfg).expect("write config");
+    let written = std::fs::read_to_string(&path).expect("read config");
+    assert!(written.contains(LEFTOVER), "{written}");
 }
 
 // T7 — reload availability: unaffected upstream catalog entries and their live
@@ -1079,7 +983,7 @@ async fn reload_noop_preserves_live_pool() {
 // Perf C1 regression: a reload that changes ONLY fields the fingerprint
 // deliberately EXCLUDES (here: `protected_mcp_routes`) must also preserve the live
 // pool. `upstream_runtime_fingerprint` hashes only the upstream set, gateway spawn
-// prefs, code-mode config, and request timeout — protected routes, virtual servers,
+// prefs, code-mode config, and request timeout — protected routes,
 // tombstones, and public URLs are reconciled separately and must NOT force a pool
 // rebuild. If a future edit folds protected routes into the fingerprint, this test
 // fails (correctly flagging the C1 regression).

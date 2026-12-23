@@ -1,8 +1,8 @@
 //! Gateway configuration DTOs shared across the Lab gateway-extraction crates.
 //!
 //! These types are the surface-neutral data model for the MCP gateway:
-//! upstream definitions, Code Mode limits, protected MCP routes, outbound
-//! OAuth, and virtual-server persistence. They are deserialized from
+//! upstream definitions, Code Mode limits, protected MCP routes, and outbound
+//! OAuth. They are deserialized from
 //! `config.toml` and serialized back out, so their serde shape (defaults,
 //! renames, skip rules) is a stability contract — changing it silently
 //! corrupts operator config.
@@ -2374,51 +2374,6 @@ pub enum UpstreamOauthRegistration {
     Dynamic,
 }
 
-// ─── Virtual servers ─────────────────────────────────────────────────────────
-
-/// Persisted state for a Labby-backed virtual server shown in the gateway.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, JsonSchema, Deserialize)]
-pub struct VirtualServerConfig {
-    /// Stable virtual-server identifier.
-    pub id: String,
-    /// Built-in Labby service projected by this virtual server.
-    pub service: String,
-    /// Whether the virtual server is enabled.
-    #[serde(default)]
-    pub enabled: bool,
-    /// Product surfaces on which the virtual server is exposed.
-    #[serde(default)]
-    pub surfaces: VirtualServerSurfacesConfig,
-    /// Optional action-level MCP allowlist policy.
-    #[serde(default)]
-    pub mcp_policy: Option<VirtualServerMcpPolicyConfig>,
-}
-
-/// Per-surface exposure flags for a virtual server.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, JsonSchema, Deserialize)]
-pub struct VirtualServerSurfacesConfig {
-    /// Expose the service through the CLI.
-    #[serde(default)]
-    pub cli: bool,
-    /// Expose the service through the HTTP API.
-    #[serde(default)]
-    pub api: bool,
-    /// Expose the service through MCP.
-    #[serde(default)]
-    pub mcp: bool,
-    /// Expose the service through the operator web UI.
-    #[serde(default)]
-    pub webui: bool,
-}
-
-/// Action-level policy for Labby-backed single-tool MCP services.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, JsonSchema, Deserialize)]
-pub struct VirtualServerMcpPolicyConfig {
-    /// Service actions exposed by the virtual server's MCP tool.
-    #[serde(default)]
-    pub allowed_actions: Vec<String>,
-}
-
 // ─── Web preferences ─────────────────────────────────────────────────────────
 
 /// Web UI preferences.
@@ -2568,12 +2523,6 @@ pub struct GatewayConfig {
     /// Public HTTP MCP routes protected by Lab OAuth and proxied by Lab.
     #[serde(default)]
     pub protected_mcp_routes: Vec<ProtectedMcpRouteConfig>,
-    /// Virtual MCP servers backed by canonically configured Lab services.
-    #[serde(default)]
-    pub virtual_servers: Vec<VirtualServerConfig>,
-    /// Virtual servers whose backing service is no longer registered.
-    #[serde(default)]
-    pub quarantined_virtual_servers: Vec<VirtualServerConfig>,
     /// Gateway spawn-guard and command-allowlist preferences.
     #[serde(default)]
     pub gateway: GatewayPreferences,

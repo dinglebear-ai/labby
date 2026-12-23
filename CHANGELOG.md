@@ -68,6 +68,16 @@ identifiers were removed. Commit links remain the authoritative historical recor
   configuration, environment, service, action, CLI, API, and OpenAPI inventory
   coverage with drift tests.
 
+### Removed
+
+- **gateway (breaking):** virtual servers are gone: the eight
+  `gateway.virtual_server.*` actions, `labby server quarantine`, the Virtual
+  Servers page, and the per-service surface and action switches behind them.
+  Leftover `[[virtual_servers]]` and `[[quarantined_virtual_servers]]` entries in
+  `config.toml` are ignored and kept. If a `[[virtual_servers]]` entry hides a
+  built-in service, or some of its surfaces or actions, Labby refuses to load the
+  file until the entry is deleted, so nothing hidden becomes reachable silently.
+
 ### Changed
 
 - **auth/cli:** remote stdio MCP bridges share the CLI's encrypted session and

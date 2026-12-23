@@ -723,8 +723,6 @@ fn leaf_plan(path: &str) -> Option<LeafPlan> {
         | "server pending list"
         | "server pending approve"
         | "server pending reject"
-        | "server quarantine list"
-        | "server quarantine restore"
         | "route list"
         | "route get"
         | "route add"

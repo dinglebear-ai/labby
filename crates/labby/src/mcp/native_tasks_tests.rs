@@ -323,23 +323,14 @@ async fn native_tasks_require_legacy_project_binding() {
     let running =
         rmcp::service::serve_directly::<RoleServer, _, _, std::io::Error, _>(server, io, None);
     let mut ctx = context(running.peer().clone(), &owner, true);
-    running
-        .service()
-        .native_task_gate("tasks.get", &ctx)
-        .await
-        .unwrap();
+    running.service().native_task_gate(&ctx).unwrap();
     ctx.extensions
         .get_mut::<axum::http::request::Parts>()
         .unwrap()
         .extensions
         .insert(crate::mcp::bound_access::ProjectAccessObservation::Unavailable);
     assert_eq!(
-        running
-            .service()
-            .native_task_gate("tasks.get", &ctx)
-            .await
-            .unwrap_err()
-            .kind(),
+        running.service().native_task_gate(&ctx).unwrap_err().kind(),
         "forbidden"
     );
 }

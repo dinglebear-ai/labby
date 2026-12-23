@@ -6,7 +6,6 @@ import type {
   Gateway,
   GatewayImportSource,
   GatewayWarning,
-  ServiceAction,
   TransportType,
   UpdateGatewayInput,
 } from '../types/gateway'
@@ -63,12 +62,6 @@ export interface BackendServerView {
   surfaces?: BackendSurfaceStatesView
   warnings?: BackendServerWarningView[]
   config_summary?: BackendServerConfigSummaryView
-}
-
-export interface BackendVirtualServiceDiscovery {
-  tool_names?: string[]
-  tools?: ServiceAction[]
-  allowed_actions?: string[]
 }
 
 export interface BackendGatewayConfigView {
@@ -182,7 +175,7 @@ export interface GatewayDiscoverySnapshot {
 /** Returns the current ISO timestamp. Used only for derived warning records (observation time), not for backend-owned fields. */
 const warningTimestampNow = () => new Date().toISOString()
 
-const VALID_TRANSPORTS = ['http', 'stdio', 'in_process'] as const satisfies readonly TransportType[]
+const VALID_TRANSPORTS = ['http', 'stdio'] as const satisfies readonly TransportType[]
 function isValidTransport(v: unknown): v is TransportType {
   return typeof v === 'string' && (VALID_TRANSPORTS as readonly string[]).includes(v)
 }
@@ -258,22 +251,6 @@ function primitiveExposed(
   return patterns.some((pattern) => matchPattern(subject, pattern))
 }
 
-function matchVirtualServerAction(
-  actionName: string,
-  allowedActions: string[] | undefined,
-  mcpEnabled: boolean,
-): string | null {
-  if (!mcpEnabled) {
-    return null
-  }
-
-  if (!allowedActions || allowedActions.length === 0) {
-    return '*'
-  }
-
-  return allowedActions.includes(actionName) ? actionName : null
-}
-
 function describeTarget(config: BackendGatewayConfigView): string {
   if (config.url) {
     return config.url
@@ -335,27 +312,6 @@ function extractReqwestUrl(error: string): string | undefined {
   return error.match(/url \(([^)]+)\)/)?.[1]
 }
 
-function humanizeLabServiceHealthError(message: string, serviceName: string): string | undefined {
-  if (isNonEssentialCapabilityError(message)) {
-    return undefined
-  }
-
-  if (message.includes('Auth required') || message.includes('Authentication')) {
-    return `${serviceName} rejected the health check request. Verify the configured API key or token.`
-  }
-
-  const url = extractReqwestUrl(message)
-  if (url) {
-    return `Could not reach ${serviceName} at ${url}. Verify the service is running and the URL is correct.`
-  }
-
-  if (message.toLowerCase().includes('timed out')) {
-    return `${serviceName} did not respond to the health check in time. The service may be overloaded or unreachable.`
-  }
-
-  return message
-}
-
 export function humanizeProbeError(lastError: string | undefined, config: BackendGatewayConfigView): string | undefined {
   if (!lastError) {
     return undefined
@@ -405,7 +361,6 @@ function buildWarnings(probe: GatewayProbeStatus): GatewayWarning[] {
 
 export function normalizeServerView(
   view: BackendServerView,
-  discovery?: BackendVirtualServiceDiscovery,
   runtime?: BackendGatewayMcpRuntimeView,
 ): Gateway {
   const rawTransport = runtime?.transport ?? view.config_summary?.transport
@@ -419,7 +374,6 @@ export function normalizeServerView(
     proxy_prompts: false,
     proxy_apps: false,
   }
-  const isLabService = view.source === 'in_process'
   const catalogWarming = (view.warnings ?? []).some((warning) => warning.code === 'catalog_warming')
   const warnings = (view.warnings ?? []).map((warning): GatewayWarning | null => {
     if (warning.code === 'catalog_warming') {
@@ -430,9 +384,7 @@ export function normalizeServerView(
       return null
     }
 
-    const message = isLabService
-      ? (humanizeLabServiceHealthError(warning.message, view.name) ?? warning.message)
-      : (humanizeProbeError(warning.message, config) ?? warning.message)
+    const message = humanizeProbeError(warning.message, config) ?? warning.message
     const classified = classifyWarning(message)
 
     return {
@@ -443,14 +395,6 @@ export function normalizeServerView(
     }
   }).filter((warning): warning is GatewayWarning => warning !== null)
   const lastError = warnings[0]?.message
-  const tools = discovery?.tools
-    ?? (discovery?.tool_names ?? []).map((name) => ({
-      name,
-      description: '',
-      destructive: false,
-    }))
-  const defaultMcpEnabled = view.source === 'in_process' ? (view.enabled ?? true) : false
-  const mcpEnabled = (view.enabled ?? true) && (view.surfaces?.mcp?.enabled ?? defaultMcpEnabled)
 
   return {
     id: view.id,
@@ -493,8 +437,8 @@ export function normalizeServerView(
       catalog_warming: catalogWarming,
       ...(lastError ? { last_error: lastError } : {}),
       capability_observation: runtime?.capability_observation ?? view.capability_observation,
-      discovered_tool_count: view.discovered_tool_count ?? tools.length,
-      exposed_tool_count: view.exposed_tool_count ?? tools.length,
+      discovered_tool_count: view.discovered_tool_count ?? 0,
+      exposed_tool_count: view.exposed_tool_count ?? 0,
       discovered_resource_count: view.discovered_resource_count ?? 0,
       exposed_resource_count: view.exposed_resource_count ?? 0,
       discovered_prompt_count: view.discovered_prompt_count ?? 0,
@@ -524,18 +468,7 @@ export function normalizeServerView(
       reconciled_at: runtime?.reconciled_at ?? undefined,
     },
     discovery: {
-      tools: tools.map((tool) => {
-        const matchedBy = view.source === 'in_process'
-          ? matchVirtualServerAction(tool.name, discovery?.allowed_actions, mcpEnabled)
-          : '*'
-
-        return {
-          name: tool.name,
-          description: tool.description || undefined,
-          exposed: matchedBy !== null,
-          matched_by: matchedBy,
-        }
-      }),
+      tools: [],
       resources: [],
       prompts: [],
     },

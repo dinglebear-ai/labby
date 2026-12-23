@@ -41,8 +41,6 @@ pub enum ServerCommand {
     Import(GatewayImportArgs),
     /// Approve or reject discovered servers.
     Pending(GatewayPendingArgs),
-    /// Inspect or restore quarantined virtual servers.
-    Quarantine(GatewayQuarantineArgs),
 }
 
 #[derive(Debug, Args)]
@@ -99,7 +97,6 @@ impl ServerArgs {
             ServerCommand::Discover(args) => GatewayCommand::Discover(args),
             ServerCommand::Import(args) => GatewayCommand::Import(args),
             ServerCommand::Pending(args) => GatewayCommand::Pending(args),
-            ServerCommand::Quarantine(args) => GatewayCommand::Quarantine(args),
             ServerCommand::Auth(args) => {
                 let command = match args.command {
                     ServerAuthCommand::Login(args) => {

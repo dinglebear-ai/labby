@@ -388,85 +388,6 @@ async fn code_mode_manager_with_test_runner(
     manager
 }
 
-async fn restricted_gateway_manager(
-    allowed_actions: &[&str],
-) -> Arc<crate::dispatch::gateway::manager::GatewayManager> {
-    let runtime = crate::dispatch::gateway::manager::GatewayRuntimeHandle::default();
-    let manager = Arc::new(
-        crate::dispatch::gateway::config_store::test_gateway_manager(
-            std::path::PathBuf::from("config.toml"),
-            runtime,
-        )
-        .with_builtin_service_registry(Arc::new(crate::registry::build_default_registry())),
-    );
-    manager
-        .seed_config_unchecked_for_tests(
-            crate::config::LabConfig {
-                virtual_servers: vec![crate::config::VirtualServerConfig {
-                    id: "gateway".to_string(),
-                    service: "gateway".to_string(),
-                    enabled: true,
-                    surfaces: crate::config::VirtualServerSurfacesConfig {
-                        cli: false,
-                        api: false,
-                        mcp: true,
-                        webui: false,
-                    },
-                    mcp_policy: Some(crate::config::VirtualServerMcpPolicyConfig {
-                        allowed_actions: allowed_actions
-                            .iter()
-                            .map(|action| (*action).to_string())
-                            .collect(),
-                    }),
-                }],
-                ..crate::config::LabConfig::default()
-            }
-            .to_gateway_config(),
-        )
-        .await;
-    manager
-}
-
-#[cfg(feature = "skills")]
-async fn restricted_skills_gateway_manager(
-    allowed_actions: &[&str],
-) -> Arc<crate::dispatch::gateway::manager::GatewayManager> {
-    let runtime = crate::dispatch::gateway::manager::GatewayRuntimeHandle::default();
-    let manager = Arc::new(
-        crate::dispatch::gateway::config_store::test_gateway_manager(
-            std::path::PathBuf::from("config.toml"),
-            runtime,
-        )
-        .with_builtin_service_registry(Arc::new(crate::registry::build_default_registry())),
-    );
-    manager
-        .seed_config_unchecked_for_tests(
-            crate::config::LabConfig {
-                virtual_servers: vec![crate::config::VirtualServerConfig {
-                    id: "artifacts-list-only".to_string(),
-                    service: "artifacts".to_string(),
-                    enabled: true,
-                    surfaces: crate::config::VirtualServerSurfacesConfig {
-                        cli: false,
-                        api: false,
-                        mcp: true,
-                        webui: false,
-                    },
-                    mcp_policy: Some(crate::config::VirtualServerMcpPolicyConfig {
-                        allowed_actions: allowed_actions
-                            .iter()
-                            .map(|action| (*action).to_string())
-                            .collect(),
-                    }),
-                }],
-                ..crate::config::LabConfig::default()
-            }
-            .to_gateway_config(),
-        )
-        .await;
-    manager
-}
-
 async fn code_mode_manager_with_pool(
     enabled: bool,
     upstream: crate::config::UpstreamConfig,
@@ -773,11 +694,7 @@ async fn call_tool_add_server_opens_for_admin_without_reserving_hidden_name() {
 
 #[tokio::test]
 async fn native_service_catalog_and_wire_listing_agree_on_mcp_surface() {
-    let manager = restricted_gateway_manager(&["gateway.test"]).await;
-    let mut config = manager.current_config().await;
-    config.virtual_servers[0].surfaces.mcp = false;
-    manager.seed_config_unchecked_for_tests(config).await;
-    for (manager, gateway_visible) in [(None, true), (Some(manager), false)] {
+    for manager in [None, Some(code_mode_manager(false).await)] {
         let server = test_server(
             crate::registry::build_default_registry(),
             manager,
@@ -792,15 +709,9 @@ async fn native_service_catalog_and_wire_listing_agree_on_mcp_surface() {
             .list_tools_impl(None, scoped_context(running.peer().clone(), &["lab:admin"]))
             .await
             .unwrap();
-        assert_eq!(
-            tools.tools.iter().any(|t| t.name == "gateway"),
-            gateway_visible
-        );
-        let catalog = running.service().visible_catalog().await;
-        assert_eq!(
-            catalog.services.iter().any(|s| s.name == "gateway"),
-            gateway_visible
-        );
+        assert!(tools.tools.iter().any(|t| t.name == "gateway"));
+        let catalog = running.service().visible_catalog();
+        assert!(catalog.services.iter().any(|s| s.name == "gateway"));
         // The file stash is registered on Linux only (see the registry's
         // `stash_registration_matches_descriptor_relative_platform_support`).
         let stash_registered = cfg!(target_os = "linux");
@@ -809,84 +720,10 @@ async fn native_service_catalog_and_wire_listing_agree_on_mcp_surface() {
             stash_registered
         );
         assert_eq!(
-            running
-                .service()
-                .service_actions_json("stash")
-                .await
-                .is_ok(),
+            running.service().service_actions_json("stash").is_ok(),
             stash_registered
         );
     }
-}
-
-#[tokio::test]
-async fn add_server_app_obeys_gateway_action_policy_for_discovery_and_callbacks() {
-    let manager = restricted_gateway_manager(&["gateway.test"]).await;
-    assert!(
-        manager
-            .mcp_action_allowed_for_service("gateway", "gateway.test")
-            .await
-    );
-    assert!(
-        !manager
-            .mcp_action_allowed_for_service("gateway", "gateway.add")
-            .await
-    );
-    let server = test_server(
-        crate::registry::build_default_registry(),
-        Some(manager),
-        crate::mcp::route_scope::McpRouteScope::Root,
-    );
-    let (transport, _client_transport) = tokio::io::duplex(256 * 1024);
-    let running = rmcp::service::serve_directly::<rmcp::RoleServer, _, _, std::io::Error, _>(
-        server, transport, None,
-    );
-
-    let tools = running
-        .service()
-        .list_tools_impl(None, scoped_context(running.peer().clone(), &["lab:admin"]))
-        .await
-        .expect("restricted tools");
-    assert!(
-        tools
-            .tools
-            .iter()
-            .all(|tool| tool.name.as_ref() != ADD_SERVER_TOOL_NAME),
-        "the app must be hidden unless test and add are both exposed"
-    );
-
-    let resources = running
-        .service()
-        .list_resources_impl(None, scoped_context(running.peer().clone(), &["lab:admin"]))
-        .await
-        .expect("restricted resources");
-    assert!(
-        resources
-            .resources
-            .iter()
-            .all(|resource| !resource.uri.starts_with(ADD_SERVER_APP_URI)),
-        "hidden tools must not leave a readable app resource advertised"
-    );
-
-    let hidden = running
-        .service()
-        .call_tool_impl(
-            CallToolRequestParams::new(ADD_SERVER_TOOL_NAME).with_arguments(
-                serde_json::Map::from_iter([
-                    ("action".to_string(), Value::String("create".to_string())),
-                    ("params".to_string(), serde_json::json!({ "spec": {} })),
-                ]),
-            ),
-            scoped_context(running.peer().clone(), &["lab:admin"]),
-        )
-        .await
-        .expect("restricted create result");
-    assert!(hidden.is_error.unwrap_or(false));
-    let text = hidden.content[0].as_text().expect("text").text.as_str();
-    assert!(
-        !text.contains("gateway.add"),
-        "a hidden synthetic tool must fall through instead of intercepting the name: {text}"
-    );
 }
 
 #[tokio::test]
@@ -3171,51 +3008,6 @@ async fn gateway_status_app_is_admin_only_and_returns_gateway_list() {
             "{action} must return the route-scoped gateway list"
         );
     }
-}
-
-#[tokio::test]
-async fn gateway_status_app_obeys_gateway_list_policy() {
-    let server = test_server(
-        crate::registry::build_default_registry(),
-        Some(restricted_gateway_manager(&["gateway.test"]).await),
-        crate::mcp::route_scope::McpRouteScope::Root,
-    );
-    let (transport, _client_transport) = tokio::io::duplex(128 * 1024);
-    let running = rmcp::service::serve_directly::<rmcp::RoleServer, _, _, std::io::Error, _>(
-        server, transport, None,
-    );
-
-    let tools = running
-        .service()
-        .list_tools_impl(None, scoped_context(running.peer().clone(), &["lab:admin"]))
-        .await
-        .expect("restricted tools");
-    assert!(
-        tools
-            .tools
-            .iter()
-            .all(|tool| tool.name.as_ref() != GATEWAY_STATUS_TOOL_NAME)
-    );
-    let resources = running
-        .service()
-        .list_resources_impl(None, scoped_context(running.peer().clone(), &["lab:admin"]))
-        .await
-        .expect("restricted resources");
-    assert!(
-        resources
-            .resources
-            .iter()
-            .all(|resource| !resource.uri.starts_with(GATEWAY_STATUS_APP_URI))
-    );
-    let result = running
-        .service()
-        .call_tool_impl(
-            CallToolRequestParams::new(GATEWAY_STATUS_TOOL_NAME),
-            scoped_context(running.peer().clone(), &["lab:admin"]),
-        )
-        .await
-        .expect("restricted status call");
-    assert!(result.is_error.unwrap_or(false));
 }
 
 #[tokio::test]
@@ -6452,47 +6244,6 @@ async fn server_reads_current_pool_from_gateway_manager() {
 }
 
 #[tokio::test]
-async fn snapshot_catalog_hides_mcp_disabled_virtual_services() {
-    let runtime = crate::dispatch::gateway::manager::GatewayRuntimeHandle::default();
-    let manager = Arc::new(
-        crate::dispatch::gateway::config_store::test_gateway_manager(
-            std::path::PathBuf::from("config.toml"),
-            runtime,
-        )
-        .with_builtin_service_registry(Arc::new(crate::registry::build_default_registry())),
-    );
-    manager
-        .seed_config_unchecked_for_tests(
-            crate::config::LabConfig {
-                virtual_servers: vec![crate::config::VirtualServerConfig {
-                    id: "deploy".to_string(),
-                    service: "deploy".to_string(),
-                    enabled: true,
-                    surfaces: crate::config::VirtualServerSurfacesConfig {
-                        cli: false,
-                        api: false,
-                        mcp: false,
-                        webui: false,
-                    },
-                    mcp_policy: None,
-                }],
-                ..crate::config::LabConfig::default()
-            }
-            .to_gateway_config(),
-        )
-        .await;
-
-    let server = test_server(
-        crate::registry::build_default_registry(),
-        Some(manager),
-        crate::mcp::route_scope::McpRouteScope::Root,
-    );
-
-    let snapshot = server.snapshot_catalog().await;
-    assert!(!snapshot.tools.contains("deploy"));
-}
-
-#[tokio::test]
 async fn gateway_add_through_mcp_protected_route_suppresses_hidden_enrichment_suggestion() {
     let dir = tempfile::tempdir().expect("tempdir");
     let runtime = crate::dispatch::gateway::manager::GatewayRuntimeHandle::default();
@@ -6686,60 +6437,6 @@ async fn gateway_pending_import_approve_through_mcp_protected_route_suppresses_h
             .is_some_and(|message| message.contains("unknown gateway upstream `paperless`")),
         "hidden pending import suggestion should fail open with a scoped unknown_upstream error: {view}"
     );
-}
-
-#[tokio::test]
-async fn service_actions_json_filters_to_allowed_mcp_actions() {
-    let runtime = crate::dispatch::gateway::manager::GatewayRuntimeHandle::default();
-    let manager = Arc::new(
-        crate::dispatch::gateway::config_store::test_gateway_manager(
-            std::path::PathBuf::from("config.toml"),
-            runtime,
-        )
-        .with_builtin_service_registry(Arc::new(crate::registry::build_default_registry())),
-    );
-    manager
-        .seed_config_unchecked_for_tests(
-            crate::config::LabConfig {
-                virtual_servers: vec![crate::config::VirtualServerConfig {
-                    id: "doctor-readonly".to_string(),
-                    service: "doctor".to_string(),
-                    enabled: true,
-                    surfaces: crate::config::VirtualServerSurfacesConfig {
-                        cli: false,
-                        api: false,
-                        mcp: true,
-                        webui: false,
-                    },
-                    mcp_policy: Some(crate::config::VirtualServerMcpPolicyConfig {
-                        allowed_actions: vec!["system.checks".to_string()],
-                    }),
-                }],
-                ..crate::config::LabConfig::default()
-            }
-            .to_gateway_config(),
-        )
-        .await;
-
-    let server = test_server(
-        crate::registry::build_default_registry(),
-        Some(manager),
-        crate::mcp::route_scope::McpRouteScope::Root,
-    );
-
-    let value = server
-        .service_actions_json("doctor")
-        .await
-        .expect("service actions");
-    let actions = value.as_array().expect("array");
-    assert!(actions.iter().any(|action| action["name"] == "help"));
-    assert!(actions.iter().any(|action| action["name"] == "schema"));
-    assert!(
-        actions
-            .iter()
-            .any(|action| action["name"] == "system.checks")
-    );
-    assert!(!actions.iter().any(|action| action["name"] == "audit.full"));
 }
 
 /// Regression: the Code Mode regime is per-route, so the notification fanout
@@ -6972,11 +6669,8 @@ async fn raw_mode_builtin_descriptors_match_across_builders() {
 #[cfg(feature = "skills")]
 #[tokio::test]
 async fn authenticated_http_gets_scoped_artifact_management_while_local_peers_do_not() {
-    let manager = restricted_skills_gateway_manager(&["artifacts.list"]).await;
     // Compare direct artifact descriptors across peer authorities.
-    let mut config = manager.current_config().await;
-    config.code_mode.enabled = false;
-    manager.seed_config_unchecked_for_tests(config).await;
+    let manager = code_mode_manager(false).await;
     let mut server = test_server(
         crate::registry::build_docs_registry(),
         Some(manager),
@@ -7032,18 +6726,10 @@ async fn authenticated_http_gets_scoped_artifact_management_while_local_peers_do
         .iter()
         .find(|tool| tool.name.as_ref() == "artifacts")
         .expect("artifacts descriptor");
-    assert_eq!(
-        managed.input_schema["properties"]["action"]["enum"]
-            .as_array()
-            .expect("action enum")
-            .len(),
-        1
-    );
     let actions = managed.input_schema["properties"]["action"]["enum"]
         .as_array()
         .expect("action enum");
-    assert!(actions.contains(&serde_json::json!("artifacts.list")));
-    assert!(!actions.contains(&serde_json::json!("artifacts.create")));
+    assert_eq!(actions.len(), crate::dispatch::artifacts::ACTIONS.len());
     assert!(managed.meta.is_some());
     assert_eq!(
         managed

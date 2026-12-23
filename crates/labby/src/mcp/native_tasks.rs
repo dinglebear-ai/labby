@@ -65,18 +65,13 @@ fn native_id(id: &str) -> Result<String, ToolError> {
 }
 
 impl LabMcpServer {
-    async fn native_task_gate(
-        &self,
-        action: &str,
-        context: &RequestContext<RoleServer>,
-    ) -> Result<(), ToolError> {
+    fn native_task_gate(&self, context: &RequestContext<RoleServer>) -> Result<(), ToolError> {
         if !native_tasks_negotiated(context)
             || !self.route_scope.exposes_tools()
             || !self.route_scope.allows_service("tasks")
             || self.registry.dispatch_capability("tasks")
                 != Some(crate::registry::DispatchCapability::CallerBound)
-            || !self.service_visible_on_mcp("tasks").await
-            || !self.action_allowed_on_mcp("tasks", action).await
+            || !self.service_visible_on_mcp("tasks")
         {
             return Err(denied());
         }
@@ -100,7 +95,7 @@ impl LabMcpServer {
         id: &str,
         context: &RequestContext<RoleServer>,
     ) -> Result<Value, ToolError> {
-        self.native_task_gate("tasks.get", context).await?;
+        self.native_task_gate(context)?;
         let summary = Box::pin(self.dispatch_caller_bound_service(
             "tasks",
             "tasks.get",
@@ -157,7 +152,7 @@ impl LabMcpServer {
         params: &Value,
         context: &RequestContext<RoleServer>,
     ) -> Result<Task, ToolError> {
-        self.native_task_gate("tasks.queue", context).await?;
+        self.native_task_gate(context)?;
         let id = params["task_id"].as_str().ok_or_else(denied)?;
         self.native_task_metadata(&self.native_task_summary(id, context).await?)
     }
@@ -190,9 +185,7 @@ impl LabMcpServer {
                 Some("created" | "queued" | "running" | "cancelling") => TaskPayload::Working,
                 Some("cancelled") => TaskPayload::Cancelled,
                 Some("succeeded" | "failed" | "expired") => {
-                    self.native_task_gate("tasks.result", context)
-                        .await
-                        .map_err(protocol_error)?;
+                    self.native_task_gate(context).map_err(protocol_error)?;
                     // Preserve the shared creator-only result authorization and CAS
                     // materialization checks; Team administration is not output access.
                     let result = Box::pin(self.dispatch_caller_bound_service(
@@ -244,9 +237,7 @@ impl LabMcpServer {
         task_id: &str,
         context: &RequestContext<RoleServer>,
     ) -> Result<(), ErrorData> {
-        self.native_task_gate("tasks.cancel", context)
-            .await
-            .map_err(protocol_error)?;
+        self.native_task_gate(context).map_err(protocol_error)?;
         let (id, _, _) = self
             .resolve_native_task(task_id, context)
             .await

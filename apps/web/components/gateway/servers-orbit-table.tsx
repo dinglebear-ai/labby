@@ -15,7 +15,6 @@ import { describeGatewayOperationalState } from '@/lib/gateway-operational-state
 import type { Gateway } from '@/lib/types/gateway'
 import type { UpstreamUsage } from '@/lib/types/metrics'
 import { REMOVE_GATEWAY_CONFIRM_LABEL, REMOVE_GATEWAY_TITLE, removeGatewayDescription } from './gateway-confirmations'
-import { canRemoveGateway } from './gateway-table'
 
 export type ServerStatusChip = 'all' | 'connected' | 'degraded' | 'offline'
 
@@ -72,16 +71,10 @@ export function ServersOrbitTable({
     if (gateway.enabled ?? true) setDisableTarget(gateway)
     else onToggleEnabled(gateway)
   }
-  // gateway.remove is destructive; stale in-process services only clear derived
-  // bookkeeping and are non-destructive in the action catalog, as in GatewayTable.
-  const requestRemove = (gateway: Gateway) => {
-    if (gateway.source === 'in_process') onDelete(gateway)
-    else setRemoveTarget(gateway)
-  }
 
   const columns: OrbitColumn<ServerRow>[] = [
     { id: 'server', label: 'Server', width: '1.5fr', render: (row) => <OrbitCellName icon={<Server />} tone="warn" mono>{serverName(row.gateway)}</OrbitCellName> },
-    { id: 'transport', label: 'Transport', width: '.7fr', render: (row) => <span className="orbit-muted">{row.gateway.transport === 'in_process' ? 'built-in' : row.gateway.transport}</span> },
+    { id: 'transport', label: 'Transport', width: '.7fr', render: (row) => <span className="orbit-muted">{row.gateway.transport}</span> },
     { id: 'status', label: 'Status', width: '1fr', render: (row) => <OrbitBadge tone={row.status.tone} pulse={row.status.label === 'Discovering'}>{row.status.label}</OrbitBadge> },
     { id: 'tools', label: 'Tools', width: '.7fr', render: (row) => `${row.gateway.status?.exposed_tool_count ?? 0} / ${row.gateway.status?.discovered_tool_count ?? 0}` },
     { id: 'traffic', label: 'Calls 1h', width: '1fr', render: (row) => (
@@ -106,7 +99,6 @@ export function ServersOrbitTable({
         inspect={(row, close) => <ServerInspector id={row.gateway.id} onClose={close} />}
         trailing={(row) => {
           const gateway = row.gateway
-          const probes = gateway.source !== 'in_process'
           const cleanupSummary = cleanupSummaryByGatewayId[gateway.id]
           return (
             <span style={{ display: 'inline-flex', gap: 2 }}>
@@ -126,32 +118,24 @@ export function ServersOrbitTable({
                   <DropdownMenuItem onClick={() => requestToggleEnabled(gateway)}>
                     {gateway.enabled ?? true ? <><Trash2 className="mr-2 size-4" />Disable server</> : <><Play className="mr-2 size-4" />Enable server</>}
                   </DropdownMenuItem>
-                  {probes ? (
+                  <DropdownMenuSeparator />
+                  <DropdownMenuItem onClick={() => onTest(gateway)}><Play className="mr-2 size-4" />Test connection</DropdownMenuItem>
+                  <DropdownMenuItem onClick={() => onReload(gateway)}><RefreshCw className="mr-2 size-4" />Reload server</DropdownMenuItem>
+                  <DropdownMenuItem onClick={() => onCleanup(gateway, false, true)}><Search className="mr-2 size-4" />Preview cleanup</DropdownMenuItem>
+                  <DropdownMenuItem onClick={() => onCleanup(gateway, false, false)}><Wrench className="mr-2 size-4" />Cleanup runtime</DropdownMenuItem>
+                  <DropdownMenuItem onClick={() => onCleanup(gateway, true, true)}><Search className="mr-2 size-4" />Preview aggressive cleanup</DropdownMenuItem>
+                  <DropdownMenuItem onClick={() => onCleanup(gateway, true, false)}><TriangleAlert className="mr-2 size-4" />Aggressive cleanup</DropdownMenuItem>
+                  {cleanupSummary ? (
                     <>
                       <DropdownMenuSeparator />
-                      <DropdownMenuItem onClick={() => onTest(gateway)}><Play className="mr-2 size-4" />Test connection</DropdownMenuItem>
-                      <DropdownMenuItem onClick={() => onReload(gateway)}><RefreshCw className="mr-2 size-4" />Reload server</DropdownMenuItem>
-                      <DropdownMenuItem onClick={() => onCleanup(gateway, false, true)}><Search className="mr-2 size-4" />Preview cleanup</DropdownMenuItem>
-                      <DropdownMenuItem onClick={() => onCleanup(gateway, false, false)}><Wrench className="mr-2 size-4" />Cleanup runtime</DropdownMenuItem>
-                      <DropdownMenuItem onClick={() => onCleanup(gateway, true, true)}><Search className="mr-2 size-4" />Preview aggressive cleanup</DropdownMenuItem>
-                      <DropdownMenuItem onClick={() => onCleanup(gateway, true, false)}><TriangleAlert className="mr-2 size-4" />Aggressive cleanup</DropdownMenuItem>
-                      {cleanupSummary ? (
-                        <>
-                          <DropdownMenuSeparator />
-                          <DropdownMenuItem onClick={() => onClearCleanupHistory(gateway)}><Trash2 className="mr-2 size-4" />Clear cleanup history</DropdownMenuItem>
-                        </>
-                      ) : null}
+                      <DropdownMenuItem onClick={() => onClearCleanupHistory(gateway)}><Trash2 className="mr-2 size-4" />Clear cleanup history</DropdownMenuItem>
                     </>
                   ) : null}
-                  {canRemoveGateway(gateway) ? (
-                    <>
-                      <DropdownMenuSeparator />
-                      <DropdownMenuItem onClick={() => requestRemove(gateway)} className="text-destructive focus:text-destructive">
-                        <Trash2 className="mr-2 size-4" />
-                        {gateway.source === 'in_process' ? 'Remove stale service' : 'Remove server'}
-                      </DropdownMenuItem>
-                    </>
-                  ) : null}
+                  <DropdownMenuSeparator />
+                  <DropdownMenuItem onClick={() => setRemoveTarget(gateway)} className="text-destructive focus:text-destructive">
+                    <Trash2 className="mr-2 size-4" />
+                    Remove server
+                  </DropdownMenuItem>
                 </DropdownMenuContent>
               </DropdownMenu>
             </span>

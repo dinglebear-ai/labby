@@ -143,7 +143,7 @@ impl LabMcpServer {
             if !self.registry.supports_mcp_dispatch(service.name)
                 || !mode.exposes_service(service.name)
                 || (service.name == "stash" && !peer_contract.audience.native_stash_caller)
-                || !self.service_visible_on_mcp(service.name).await
+                || !self.service_visible_on_mcp(service.name)
             {
                 continue;
             }

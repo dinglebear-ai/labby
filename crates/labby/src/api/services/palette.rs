@@ -547,17 +547,6 @@ async fn execute_labby_action(
             message: format!("launcher entry `{}` was not found", request.id),
         }));
     }
-    if let Some(manager) = &state.gateway_manager {
-        if !manager
-            .surface_enabled_for_service(service_name, "api")
-            .await
-        {
-            return Err(ApiError::new(ToolError::Sdk {
-                sdk_kind: "not_found".to_string(),
-                message: format!("service `{service_name}` is not enabled on the api surface"),
-            }));
-        }
-    }
     if action_requires_admin(action) && !has_admin_scope(auth_context) {
         return Err(ApiError::new(ToolError::Sdk {
             sdk_kind: "forbidden".to_string(),

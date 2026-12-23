@@ -1,6 +1,5 @@
 use std::collections::HashMap;
 
-use crate::gateway::service_registry::GatewayServiceRegistry;
 use crate::gateway::types::{
     DependencyHintView, GatewayConfigView, GatewayHeaderRecoveryMetricsView, GatewayRuntimeView,
     ServiceConfigFieldView, ServiceConfigView,
@@ -8,23 +7,13 @@ use crate::gateway::types::{
 use crate::gateway::view_models::{
     ServerConfigSummaryView, ServerView, SurfaceStateView, SurfaceStatesView,
 };
-use crate::gateway::virtual_servers::{VirtualServerRecord, VirtualServerSource};
 use crate::upstream::pool::{UpstreamCachedSummary, UpstreamPool};
 use crate::upstream::types::{UpstreamCapability, UpstreamHealth};
 use labby_runtime::gateway_config::{CodeModeConfig, UpstreamConfig, normalize_code_mode_hint};
 use labby_runtime::redact::{
     redact_secret_like_segments, redact_stdio_args, redact_stdio_value, redact_url,
 };
-/// Per-service health probe result. Carried through gateway projection so the
-/// `ServerView` can surface upstream-service reachability without forcing the
-/// caller to thread separate fields.
-#[derive(Debug, Clone)]
-pub(crate) struct ServiceHealth {
-    pub reachable: bool,
-    pub auth_ok: bool,
-}
 
-const WARNING_UNKNOWN_SERVICE: &str = "unknown_service";
 const DIAGNOSTIC_TAIL_MAX_LINES: usize = 12;
 const DIAGNOSTIC_TAIL_MAX_BYTES: usize = 2048;
 
@@ -601,8 +590,7 @@ pub(super) async fn server_view_from_upstream(
         Some(pool) => pool.upstream_runtime_metadata(&upstream.name).await,
         None => None,
     };
-    // Health-aware connectivity (mirrors `server_view_from_virtual_server`): an
-    // upstream counts as connected when it has no recorded error and is either
+    // Health-aware connectivity: an upstream counts as connected when it has no recorded error and is either
     // actively exposing capabilities or healthy. The health term keeps lazily
     // discovered upstreams — whose catalog stays empty until their first use —
     // from rendering as "Disconnected" at rest, while upstreams with stale
@@ -694,119 +682,6 @@ pub(super) async fn server_view_from_upstream(
             args,
         },
         pid,
-    }
-}
-
-pub(super) fn degraded_server_warning_count(views: &[ServerView], code: &str) -> usize {
-    views
-        .iter()
-        .filter(|view| view.warnings.iter().any(|warning| warning.code == code))
-        .count()
-}
-
-pub(super) fn server_view_from_virtual_server(
-    config: &labby_runtime::gateway_config::VirtualServerConfig,
-    summary: UpstreamCachedSummary,
-    last_error: Option<String>,
-    health: Option<&ServiceHealth>,
-    registry: &dyn GatewayServiceRegistry,
-) -> ServerView {
-    let record = VirtualServerRecord::from(config);
-    let service = match &record.source {
-        VirtualServerSource::LabService { service } => service.clone(),
-    };
-    let service_known = registry.service_meta(&service).is_some();
-    let peer_connected = last_error.is_none()
-        && (summary.discovered_tool_count > 0
-            || summary.discovered_resource_count > 0
-            || summary.discovered_prompt_count > 0);
-    let health_connected = health
-        .map(|health| health.reachable && health.auth_ok)
-        .unwrap_or(false);
-    let connected = service_known && record.enabled && (peer_connected || health_connected);
-    let mcp_exposed = record.enabled && record.surfaces.mcp;
-    let discovered_tool_count = summary.discovered_tool_count;
-    let policy_exposed_tool_count = record.mcp_policy.as_ref().and_then(|policy| {
-        (!policy.allowed_actions.is_empty()).then_some(policy.allowed_actions.len() + 2)
-    });
-    let exposed_tool_count = if mcp_exposed {
-        policy_exposed_tool_count
-            .map(|count| summary.exposed_tool_count.min(count))
-            .unwrap_or(summary.exposed_tool_count)
-    } else {
-        0
-    };
-    let discovered_resource_count = summary.discovered_resource_count;
-    let exposed_resource_count = if mcp_exposed {
-        summary.exposed_resource_count
-    } else {
-        0
-    };
-    let discovered_prompt_count = summary.discovered_prompt_count;
-    let exposed_prompt_count = if mcp_exposed {
-        summary.exposed_prompt_count
-    } else {
-        0
-    };
-    let mut warnings = Vec::new();
-    if !service_known {
-        warnings.push(super::view_models::ServerWarningView {
-            code: WARNING_UNKNOWN_SERVICE.to_string(),
-            message: format!("service `{service}` is not registered in this lab binary"),
-        });
-    }
-    if let Some(message) = last_error {
-        warnings.push(super::view_models::ServerWarningView {
-            code: upstream_warning_code(&message).to_string(),
-            message,
-        });
-    }
-
-    ServerView {
-        capability_observation: None,
-        notification_incidents: Default::default(),
-        id: record.id.clone(),
-        name: service.clone(),
-        display_name: None,
-        source: "in_process".to_string(),
-        configured: true,
-        enabled: record.enabled,
-        connected,
-        discovered_tool_count,
-        exposed_tool_count,
-        discovered_resource_count,
-        exposed_resource_count,
-        discovered_prompt_count,
-        exposed_prompt_count,
-        discovered_skill_count: 0,
-        exposed_skill_count: 0,
-        supports_skills: None,
-        surfaces: SurfaceStatesView {
-            cli: SurfaceStateView {
-                enabled: record.surfaces.cli,
-                connected: record.surfaces.cli && connected,
-            },
-            api: SurfaceStateView {
-                enabled: record.surfaces.api,
-                connected: record.surfaces.api && connected,
-            },
-            mcp: SurfaceStateView {
-                enabled: record.surfaces.mcp,
-                connected: record.surfaces.mcp && connected,
-            },
-            webui: SurfaceStateView {
-                enabled: record.surfaces.webui,
-                connected: record.surfaces.webui && connected,
-            },
-        },
-        warnings,
-        config_summary: ServerConfigSummaryView {
-            transport: Some("in_process".to_string()),
-            target: Some(service),
-            command: None,
-            args: Vec::new(),
-        },
-        pid: None,
     }
 }
 

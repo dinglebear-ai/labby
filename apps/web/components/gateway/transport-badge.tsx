@@ -1,4 +1,4 @@
-import { Globe, Layers, SquareTerminal } from 'lucide-react'
+import { Globe, SquareTerminal } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import type { TransportType } from '@/lib/types/gateway'
 
@@ -24,13 +24,6 @@ export function TransportBadge({ transport, className, iconOnly = false }: Trans
           className:
             'border-aurora-border-strong bg-[linear-gradient(180deg,rgba(17,32,44,0.98),rgba(11,22,30,0.98))] text-aurora-text-muted shadow-[0_8px_16px_rgba(0,0,0,0.14),var(--aurora-highlight-medium)]',
           icon: SquareTerminal,
-        }
-      case 'in_process':
-        return {
-          label: 'Lab',
-          className:
-            'border-aurora-border-strong bg-[linear-gradient(180deg,rgba(18,40,56,0.96),rgba(14,31,44,0.98))] text-aurora-text-muted shadow-[0_8px_16px_rgba(0,0,0,0.14),var(--aurora-highlight-medium)]',
-          icon: Layers,
         }
       default: {
         const exhaustive: never = transport

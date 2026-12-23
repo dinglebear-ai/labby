@@ -77,6 +77,18 @@ pub(crate) fn route_allows_mcp_service(route_scope: &McpRouteScope, service: &st
     route_scope.allows_service(service) && (service != "skills" || route_scope.exposes_skills())
 }
 
+/// Whether `service` is exposed on the MCP surface for this route scope.
+pub(crate) fn mcp_service_visible(
+    registry: &ToolRegistry,
+    route_scope: &McpRouteScope,
+    service: &str,
+) -> bool {
+    if registry.service(service).is_some() && !registry.supports_mcp_dispatch(service) {
+        return false;
+    }
+    route_allows_mcp_service(route_scope, service)
+}
+
 /// Native router tools a direct `tools/call` may still reach while Code Mode
 /// hides raw tools. Stash must never be reached by a context-free broker or
 /// synthetic peer. Atomic tools and upstream tools keep their separate gates.
@@ -139,39 +151,6 @@ pub(crate) fn native_router_visible(
     service == SERVER_LOGS_TOOL_NAME && audience.server_logs_app_visible
 }
 
-/// Whether `service` is exposed on the MCP surface for this route scope.
-#[cfg(feature = "gateway")]
-pub(crate) async fn mcp_service_visible(
-    route_scope: &McpRouteScope,
-    gateway_manager: Option<&GatewayManager>,
-    service: &str,
-) -> bool {
-    if !route_allows_mcp_service(route_scope, service) {
-        return false;
-    }
-    match gateway_manager {
-        Some(manager) => manager.surface_enabled_for_service(service, "mcp").await,
-        None => true,
-    }
-}
-
-/// Whether `service.action` is allowed on the MCP surface.
-#[cfg(feature = "gateway")]
-pub(crate) async fn mcp_action_allowed(
-    gateway_manager: Option<&GatewayManager>,
-    service: &str,
-    action: &str,
-) -> bool {
-    match gateway_manager {
-        Some(manager) => {
-            manager
-                .mcp_action_allowed_for_service(service, action)
-                .await
-        }
-        None => true,
-    }
-}
-
 /// Current gateway-wide visibility for Labby-owned MCP Apps other than Code Mode.
 #[cfg(feature = "gateway")]
 pub(crate) async fn mcp_apps_config(
@@ -220,7 +199,7 @@ pub(crate) async fn mcp_app_visibility_snapshot(
 
 /// Whether the current route can safely advertise and execute Add Server.
 #[cfg(feature = "gateway")]
-pub(crate) async fn add_server_app_available(
+pub(crate) fn add_server_app_available(
     route_scope: &McpRouteScope,
     gateway_manager: Option<&GatewayManager>,
     registry: &ToolRegistry,
@@ -229,18 +208,12 @@ pub(crate) async fn add_server_app_available(
     if !apps.add_server {
         return false;
     }
-    admin_gateway_app_available(
-        route_scope,
-        gateway_manager,
-        registry,
-        &["gateway.test", "gateway.add"],
-    )
-    .await
+    admin_gateway_app_available(route_scope, gateway_manager, registry)
 }
 
 /// Whether the current route can safely advertise live gateway status.
 #[cfg(feature = "gateway")]
-pub(crate) async fn gateway_status_app_available(
+pub(crate) fn gateway_status_app_available(
     route_scope: &McpRouteScope,
     gateway_manager: Option<&GatewayManager>,
     registry: &ToolRegistry,
@@ -249,29 +222,18 @@ pub(crate) async fn gateway_status_app_available(
     if !apps.gateway_status {
         return false;
     }
-    admin_gateway_app_available(route_scope, gateway_manager, registry, &["gateway.list"]).await
+    admin_gateway_app_available(route_scope, gateway_manager, registry)
 }
 
 #[cfg(feature = "gateway")]
-async fn admin_gateway_app_available(
+fn admin_gateway_app_available(
     route_scope: &McpRouteScope,
     gateway_manager: Option<&GatewayManager>,
     registry: &ToolRegistry,
-    required_actions: &[&str],
 ) -> bool {
-    if !(route_scope.allows_service("gateway")
+    route_scope.allows_service("gateway")
         && gateway_manager.is_some()
         && registry.service("gateway").is_some()
-        && mcp_service_visible(route_scope, gateway_manager, "gateway").await)
-    {
-        return false;
-    }
-    for action in required_actions {
-        if !mcp_action_allowed(gateway_manager, "gateway", action).await {
-            return false;
-        }
-    }
-    true
 }
 
 /// Request-derived inputs that affect the descriptor set for one peer.
@@ -608,37 +570,22 @@ impl PeerContract {
         }
     }
 
-    pub(crate) async fn service_visible_on_mcp(&self, service: &str) -> bool {
-        if self.registry.service(service).is_some() && !self.registry.supports_mcp_dispatch(service)
-        {
-            return false;
-        }
-        #[cfg(feature = "gateway")]
-        {
-            mcp_service_visible(&self.route_scope, self.gateway_manager.as_deref(), service).await
-        }
-        #[cfg(not(feature = "gateway"))]
-        {
-            route_allows_mcp_service(&self.route_scope, service)
-        }
+    pub(crate) fn service_visible_on_mcp(&self, service: &str) -> bool {
+        mcp_service_visible(&self.registry, &self.route_scope, service)
     }
 
     #[cfg(feature = "gateway")]
-    async fn add_server_app_available(
-        &self,
-        apps: labby_runtime::gateway_config::McpAppsConfig,
-    ) -> bool {
+    fn add_server_app_available(&self, apps: labby_runtime::gateway_config::McpAppsConfig) -> bool {
         add_server_app_available(
             &self.route_scope,
             self.gateway_manager.as_deref(),
             &self.registry,
             apps,
         )
-        .await
     }
 
     #[cfg(feature = "gateway")]
-    async fn gateway_status_app_available(
+    fn gateway_status_app_available(
         &self,
         apps: labby_runtime::gateway_config::McpAppsConfig,
     ) -> bool {
@@ -648,7 +595,6 @@ impl PeerContract {
             &self.registry,
             apps,
         )
-        .await
     }
 
     /// Enabled upstream namespaces and normalized hints rendered in Code
@@ -745,22 +691,14 @@ impl PeerContract {
             }
         };
         #[cfg(feature = "gateway")]
-        let skill_library_allowed_actions = match &self.gateway_manager {
-            Some(manager) => manager.allowed_mcp_actions_for_service("artifacts").await,
-            None => None,
-        };
-        #[cfg(feature = "gateway")]
         let skill_library_app_enabled = mcp_apps_config.skill_library;
         #[cfg(not(feature = "gateway"))]
         let skill_library_app_enabled = false;
-        #[cfg(not(feature = "gateway"))]
-        let skill_library_allowed_actions: Option<Vec<String>> = None;
         let skill_library_mode = if self.audience.skill_library_management_visible {
             SkillLibraryDescriptorMode::Management {
                 app_visible: skill_library_app_enabled
                     && self.audience.skill_library_app_visible
                     && self.route_scope.exposes_resources(),
-                allowed_actions: skill_library_allowed_actions.as_deref(),
             }
         } else {
             SkillLibraryDescriptorMode::Hidden
@@ -772,7 +710,7 @@ impl PeerContract {
             if !skill_library_mode.exposes_service(service.name) {
                 continue;
             }
-            if self.service_visible_on_mcp(service.name).await {
+            if self.service_visible_on_mcp(service.name) {
                 #[cfg(feature = "gateway")]
                 if matches!(project_shadow, ProjectDiscoveryShadow::Bound(_))
                     && project_shadow.allows_builtin_service_descriptor(service, project_started_at)
@@ -800,22 +738,7 @@ impl PeerContract {
                     }
                 }
                 if tool_projection_mode.includes_atomic() {
-                    #[cfg(feature = "gateway")]
-                    let allowed_actions = match &self.gateway_manager {
-                        Some(manager) => {
-                            manager.allowed_mcp_actions_for_service(service.name).await
-                        }
-                        None => None,
-                    };
-                    #[cfg(not(feature = "gateway"))]
-                    let allowed_actions: Option<Vec<String>> = None;
-
                     for action in service.actions {
-                        if allowed_actions.as_ref().is_some_and(|allowed| {
-                            !allowed.iter().any(|candidate| candidate == action.name)
-                        }) {
-                            continue;
-                        }
                         let Some(tool) = self
                             .registry
                             .permanent_tools()
@@ -894,7 +817,7 @@ impl PeerContract {
 
         #[cfg(feature = "gateway")]
         if self.audience.admin_apps_visible
-            && self.add_server_app_available(mcp_apps_config).await
+            && self.add_server_app_available(mcp_apps_config)
             && (!matches!(project_shadow, ProjectDiscoveryShadow::Bound(_))
                 || project_shadow.allows_builtin_service("gateway", project_started_at)
                     == Some(true))
@@ -906,7 +829,7 @@ impl PeerContract {
 
         #[cfg(feature = "gateway")]
         if self.audience.admin_apps_visible
-            && self.gateway_status_app_available(mcp_apps_config).await
+            && self.gateway_status_app_available(mcp_apps_config)
             && (!matches!(project_shadow, ProjectDiscoveryShadow::Bound(_))
                 || project_shadow.allows_builtin_service("gateway", project_started_at)
                     == Some(true))
@@ -921,7 +844,7 @@ impl PeerContract {
             && self.audience.admin_apps_visible
             && mcp_apps_config.settings
             && self.route_scope.allows_service("setup")
-            && self.service_visible_on_mcp("setup").await
+            && self.service_visible_on_mcp("setup")
             && (!matches!(project_shadow, ProjectDiscoveryShadow::Bound(_))
                 || project_shadow.allows_builtin_service("setup", SystemTime::now()) == Some(true))
         {

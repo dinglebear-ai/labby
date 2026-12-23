@@ -272,24 +272,8 @@ impl LabMcpServer {
     // `peer_contract.rs` over borrowed fields — no `self.peer_contract()`
     // construction (that clones a deep `McpRouteScope` per call).
 
-    pub(crate) async fn service_visible_on_mcp(&self, service: &str) -> bool {
-        if self.registry.service(service).is_some() && !self.registry.supports_mcp_dispatch(service)
-        {
-            return false;
-        }
-        #[cfg(feature = "gateway")]
-        {
-            crate::mcp::peer_contract::mcp_service_visible(
-                &self.route_scope,
-                self.gateway_manager.as_deref(),
-                service,
-            )
-            .await
-        }
-        #[cfg(not(feature = "gateway"))]
-        {
-            crate::mcp::peer_contract::route_allows_mcp_service(&self.route_scope, service)
-        }
+    pub(crate) fn service_visible_on_mcp(&self, service: &str) -> bool {
+        crate::mcp::peer_contract::mcp_service_visible(&self.registry, &self.route_scope, service)
     }
 
     #[cfg(feature = "gateway")]
@@ -319,32 +303,15 @@ impl LabMcpServer {
         }
     }
 
-    pub(crate) async fn action_allowed_on_mcp(&self, service: &str, action: &str) -> bool {
-        #[cfg(feature = "gateway")]
-        {
-            crate::mcp::peer_contract::mcp_action_allowed(
-                self.gateway_manager.as_deref(),
-                service,
-                action,
-            )
-            .await
-        }
-        #[cfg(not(feature = "gateway"))]
-        {
-            let _ = (service, action);
-            true
-        }
-    }
-
     #[cfg(feature = "gateway")]
     /// Whether the current route can safely advertise and execute Add Server.
     pub(crate) async fn add_server_app_available_on_mcp(&self) -> bool {
         let apps = self.mcp_apps_config().await;
-        self.add_server_app_available_on_mcp_with(apps).await
+        self.add_server_app_available_on_mcp_with(apps)
     }
 
     #[cfg(feature = "gateway")]
-    pub(crate) async fn add_server_app_available_on_mcp_with(
+    pub(crate) fn add_server_app_available_on_mcp_with(
         &self,
         apps: labby_runtime::gateway_config::McpAppsConfig,
     ) -> bool {
@@ -354,18 +321,17 @@ impl LabMcpServer {
             &self.registry,
             apps,
         )
-        .await
     }
 
     #[cfg(feature = "gateway")]
     /// Whether the current route can safely advertise live gateway status.
     pub(crate) async fn gateway_status_app_available_on_mcp(&self) -> bool {
         let apps = self.mcp_apps_config().await;
-        self.gateway_status_app_available_on_mcp_with(apps).await
+        self.gateway_status_app_available_on_mcp_with(apps)
     }
 
     #[cfg(feature = "gateway")]
-    pub(crate) async fn gateway_status_app_available_on_mcp_with(
+    pub(crate) fn gateway_status_app_available_on_mcp_with(
         &self,
         apps: labby_runtime::gateway_config::McpAppsConfig,
     ) -> bool {
@@ -375,20 +341,6 @@ impl LabMcpServer {
             &self.registry,
             apps,
         )
-        .await
-    }
-
-    pub(crate) async fn allowed_mcp_actions(&self, service: &str) -> Option<Vec<String>> {
-        #[cfg(feature = "gateway")]
-        match &self.gateway_manager {
-            Some(manager) => manager.allowed_mcp_actions_for_service(service).await,
-            None => None,
-        }
-        #[cfg(not(feature = "gateway"))]
-        {
-            let _ = service;
-            None
-        }
     }
 
     pub(crate) async fn code_mode_visibility(&self) -> CodeModeVisibility {
@@ -405,60 +357,41 @@ impl LabMcpServer {
     }
 
     #[cfg(all(test, feature = "proxy-testkit"))]
-    pub(crate) async fn builtin_resource_identifiers(&self) -> BTreeSet<String> {
+    pub(crate) fn builtin_resource_identifiers(&self) -> BTreeSet<String> {
         let mut resources = BTreeSet::from(["lab://catalog".to_string()]);
         for svc in self.registry.services() {
-            if self.service_visible_on_mcp(svc.name).await {
+            if self.service_visible_on_mcp(svc.name) {
                 resources.insert(format!("lab://{}/actions", svc.name));
             }
         }
         resources
     }
 
-    pub(crate) async fn catalog_json(&self) -> anyhow::Result<Value> {
-        Ok(serde_json::to_value(self.visible_catalog().await)?)
+    pub(crate) fn catalog_json(&self) -> anyhow::Result<Value> {
+        Ok(serde_json::to_value(self.visible_catalog())?)
     }
 
-    pub(crate) async fn visible_catalog(&self) -> crate::catalog::Catalog {
+    pub(crate) fn visible_catalog(&self) -> crate::catalog::Catalog {
         let mut catalog = crate::catalog::build_catalog(&self.registry);
-        let mut services = Vec::new();
-        for mut service in catalog.services {
-            let visible_on_mcp = self.service_visible_on_mcp(&service.name).await;
-            if !visible_on_mcp {
-                continue;
-            }
-            if let Some(allowed_actions) = self.allowed_mcp_actions(&service.name).await {
-                service
-                    .actions
-                    .retain(|action| allowed_actions.contains(&action.name));
-            }
-            services.push(service);
-        }
-        catalog.services = services;
+        catalog
+            .services
+            .retain(|service| self.service_visible_on_mcp(&service.name));
         catalog
     }
 
-    pub(crate) async fn service_actions_json(
-        &self,
-        service: &str,
-    ) -> Result<Value, rmcp::ErrorData> {
+    pub(crate) fn service_actions_json(&self, service: &str) -> Result<Value, rmcp::ErrorData> {
         let uri = format!("lab://{service}/actions");
-        if !self.service_visible_on_mcp(service).await {
+        if !self.service_visible_on_mcp(service) {
             return Err(super::resource_errors::unknown(&uri, false));
         }
         let catalog = crate::catalog::build_catalog(&self.registry);
-        let Some(mut entry) = catalog
+        let Some(entry) = catalog
             .services
             .into_iter()
             .find(|entry| entry.name == service)
         else {
             return Err(super::resource_errors::unknown(&uri, false));
         };
-        if let Some(allowed_actions) = self.allowed_mcp_actions(service).await {
-            entry
-                .actions
-                .retain(|action| allowed_actions.contains(&action.name));
-        }
         serde_json::to_value(entry.actions)
             .map_err(|err| super::resource_errors::render(&uri, err.to_string()))
     }
@@ -485,7 +418,7 @@ impl LabMcpServer {
                     code_mode_native_reachable: true,
                     ..Default::default()
                 },
-            ) && self.service_visible_on_mcp(svc.name).await
+            ) && self.service_visible_on_mcp(svc.name)
             {
                 tools.insert(svc.name.to_string());
             }
@@ -503,7 +436,7 @@ impl LabMcpServer {
             }
         }
 
-        let mut resources = self.builtin_resource_identifiers().await;
+        let mut resources = self.builtin_resource_identifiers();
         #[cfg(feature = "gateway")]
         if let Some(pool) = self.current_upstream_pool().await {
             for (upstream_name, uris) in pool.cached_upstream_resource_uris().await {

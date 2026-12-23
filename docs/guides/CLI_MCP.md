@@ -10,8 +10,7 @@ On Linux, `labby cli serve` runs a standalone MCP server over stdio. It needs
 neither a Labby daemon nor access to Labby's credentials. A standard MCP
 client may launch it directly. Register it with a Labby gateway as a regular
 stdio upstream to use the normal admin, authorization, exposure, and Code Mode
-surfaces. It is not a Labby virtual server and does not advertise resources or
-prompts.
+surfaces. It does not advertise resources or prompts.
 
 ## Describe the tools
 

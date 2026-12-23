@@ -630,14 +630,6 @@ fn cli_action_cases() -> std::collections::BTreeSet<CliActionCase> {
             ],
         ),
         (
-            "gateway:gateway.virtual_server.quarantine.list",
-            &["server", "quarantine", "list", "--json"],
-        ),
-        (
-            "gateway:gateway.virtual_server.quarantine.restore",
-            &["server", "quarantine", "restore", MISSING, "--json"],
-        ),
-        (
             "server_logs:server_logs.query",
             &["logs", "--query", MISSING, "--json"],
         ),

@@ -353,8 +353,6 @@ mod host_config {
         "upstream_pending",
         "loadouts",
         "protected_mcp_routes",
-        "virtual_servers",
-        "quarantined_virtual_servers",
         "gateway",
     ];
 

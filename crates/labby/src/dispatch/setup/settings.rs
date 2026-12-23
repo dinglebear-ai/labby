@@ -1139,22 +1139,6 @@ fn readonly_fields() -> Vec<SettingsFieldSpec> {
             SettingsRisk::Dangerous,
             SettingsWritePolicy::ReadOnly,
         ),
-        readonly(
-            "advanced",
-            "virtual_servers",
-            "Virtual servers",
-            "MCP server definitions that expose Labby service capabilities without a separate upstream process.",
-            SettingsRisk::Restart,
-            SettingsWritePolicy::ReadOnly,
-        ),
-        readonly(
-            "advanced",
-            "quarantined_virtual_servers",
-            "Quarantined virtual servers",
-            "Virtual MCP servers disabled because their backing Labby service is no longer registered.",
-            SettingsRisk::Restart,
-            SettingsWritePolicy::ReadOnly,
-        ),
     ]);
     fields
 }

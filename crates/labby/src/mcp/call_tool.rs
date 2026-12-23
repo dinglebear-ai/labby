@@ -418,7 +418,7 @@ impl LabMcpServer {
     }
 
     #[cfg(feature = "skills")]
-    async fn skill_library_http_action_allowed(
+    fn skill_library_http_action_allowed(
         &self,
         context: &RequestContext<RoleServer>,
         action: &str,
@@ -427,50 +427,33 @@ impl LabMcpServer {
             && crate::dispatch::artifacts::ACTIONS
                 .iter()
                 .any(|spec| spec.name == action)
-            && self.action_allowed_on_mcp("artifacts", action).await
     }
 
-    async fn mcp_action_policy_denial(
+    fn mcp_action_policy_denial(
         &self,
         context: &RequestContext<RoleServer>,
         service: &str,
         action: &str,
         registered: bool,
     ) -> Option<CallToolResponse> {
-        #[cfg(not(feature = "skills"))]
-        let _ = context;
-
-        let action_allowed = if service == "artifacts" && action.starts_with("artifacts.") {
-            #[cfg(feature = "skills")]
-            {
-                self.skill_library_http_action_allowed(context, action)
-                    .await
-            }
-            #[cfg(not(feature = "skills"))]
-            {
-                false
-            }
-        } else {
-            self.action_allowed_on_mcp(service, action).await
-        };
-        if !registered || action_allowed {
+        if !registered || service != "artifacts" || !action.starts_with("artifacts.") {
             return None;
         }
-
-        let mut extra = serde_json::Map::new();
-        if let Some(valid) = self.allowed_mcp_actions(service).await {
-            extra.insert(
-                "valid".to_string(),
-                serde_json::to_value(valid).unwrap_or(Value::Array(Vec::new())),
-            );
-        }
+        #[cfg(not(feature = "skills"))]
+        let extra = {
+            let _ = context;
+            serde_json::Map::new()
+        };
         #[cfg(feature = "skills")]
-        if service == "artifacts" && action.starts_with("artifacts.") {
-            extra.insert(
+        let extra = {
+            if self.skill_library_http_action_allowed(context, action) {
+                return None;
+            }
+            serde_json::Map::from_iter([(
                 "correlation_id".to_owned(),
                 Value::String(skill_library_safe_callback_correlation(context)),
-            );
-        }
+            )])
+        };
         let envelope = build_error_extra(
             service,
             action,
@@ -1599,30 +1582,6 @@ impl LabMcpServer {
                         } else {
                             "gateway.add"
                         };
-                        if !self.action_allowed_on_mcp("gateway", gateway_action).await {
-                            let message = format!(
-                                "action `{gateway_action}` is not exposed for service `gateway`"
-                            );
-                            self.log_add_server_failure(
-                                &context,
-                                synthetic_action,
-                                "unknown_action",
-                                &message,
-                                start.elapsed().as_millis(),
-                            )
-                            .await;
-                            let envelope = build_error_extra(
-                                &service,
-                                synthetic_action,
-                                "unknown_action",
-                                &message,
-                                &serde_json::json!({
-                                    "canonical_action": gateway_action,
-                                    "valid": self.allowed_mcp_actions("gateway").await,
-                                }),
-                            );
-                            return Ok(error_result_from_envelope(envelope).into());
-                        }
                         let gateway_entry = self
                             .registry
                             .services()
@@ -1866,7 +1825,7 @@ impl LabMcpServer {
                 && self.mcp_apps_config().await.settings
                 && admin_app_resources_visible(auth_context_from_extensions(&context.extensions))
                 && self.route_scope.allows_service("setup")
-                && self.service_visible_on_mcp("setup").await;
+                && self.service_visible_on_mcp("setup");
             if handles_settings {
                 let synthetic_action = if action.is_empty() {
                     "open"
@@ -1881,15 +1840,6 @@ impl LabMcpServer {
                     _ => None,
                 };
                 let result = if let Some(setup_action) = setup_action {
-                    if !self.action_allowed_on_mcp("setup", setup_action).await {
-                        return Ok(error_result_from_envelope(build_error(
-                            &service,
-                            synthetic_action,
-                            "unknown_action",
-                            "Settings action is not exposed",
-                        ))
-                        .into());
-                    }
                     if !self.registry.service("setup").is_some_and(|entry| {
                         tool_execute_builtin_action_allowed(
                             entry,
@@ -1959,7 +1909,7 @@ impl LabMcpServer {
             return Ok(route_scope_denied_result(&service, &action, message).into());
         }
 
-        if svc.is_some() && !self.service_visible_on_mcp(&service).await {
+        if svc.is_some() && !self.service_visible_on_mcp(&service) {
             let envelope = build_error(
                 &service,
                 &action,
@@ -1980,8 +1930,7 @@ impl LabMcpServer {
         }
 
         if let Some(response) =
-            Box::pin(self.mcp_action_policy_denial(&context, &service, &action, svc.is_some()))
-                .await
+            self.mcp_action_policy_denial(&context, &service, &action, svc.is_some())
         {
             return Ok(response);
         }

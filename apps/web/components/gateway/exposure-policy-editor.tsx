@@ -17,7 +17,6 @@ import {
 import { toast } from 'sonner'
 import { GatewayApiError } from '@/lib/api/gateway-client'
 import { Button } from '@/components/ui/button'
-import { Checkbox } from '@/components/ui/checkbox'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Badge } from '@/components/ui/badge'
@@ -30,7 +29,7 @@ import {
 } from '@/components/ui/tooltip'
 import { AURORA_DISPLAY_NUMBER } from '@/components/aurora/tokens'
 import { cn } from '@/lib/utils'
-import { useGatewayMutations, useExposurePolicy, useServiceActions } from '@/lib/hooks/use-gateways'
+import { useGatewayMutations, useExposurePolicy } from '@/lib/hooks/use-gateways'
 import type { Gateway, ExposurePolicyPreview } from '@/lib/types/gateway'
 
 interface ExposurePolicyEditorProps {
@@ -39,9 +38,7 @@ interface ExposurePolicyEditorProps {
 
 export function ExposurePolicyEditor({ gateway }: ExposurePolicyEditorProps) {
   const { data: policy, isLoading: policyLoading } = useExposurePolicy(gateway.id)
-  const { data: serviceActions } = useServiceActions(gateway.source === 'in_process' ? gateway.id : null)
   const { setExposurePolicy, previewExposurePolicy } = useGatewayMutations()
-  const isLabGateway = gateway.source === 'in_process'
 
   const [mode, setMode] = useState<'expose_all' | 'allowlist'>('expose_all')
   const [patterns, setPatterns] = useState<string[]>([])
@@ -92,12 +89,6 @@ export function ExposurePolicyEditor({ gateway }: ExposurePolicyEditorProps) {
 
   // Preview debounce — canceled flag prevents stale responses from overwriting fresh ones
   useEffect(() => {
-    if (isLabGateway) {
-      setPreview(null)
-      setPreviewError(null)
-      setIsPreviewLoading(false)
-      return
-    }
     if (mode !== 'allowlist' || patterns.length === 0) {
       setPreview(null)
       setPreviewError(null)
@@ -138,7 +129,7 @@ export function ExposurePolicyEditor({ gateway }: ExposurePolicyEditorProps) {
       controller.abort()
       clearTimeout(timer)
     }
-  }, [gateway.id, isLabGateway, mode, patterns, previewExposurePolicy])
+  }, [gateway.id, mode, patterns, previewExposurePolicy])
 
   const addPattern = useCallback(() => {
     const trimmed = newPattern.trim()
@@ -154,12 +145,6 @@ export function ExposurePolicyEditor({ gateway }: ExposurePolicyEditorProps) {
   const removePattern = useCallback((index: number) => {
     setPatterns(patterns.filter((_, i) => i !== index))
   }, [patterns])
-
-  const toggleAction = useCallback((actionName: string, checked: boolean) => {
-    setPatterns((current) =>
-      checked ? [...current, actionName].sort() : current.filter((pattern) => pattern !== actionName),
-    )
-  }, [])
 
   const handleSave = async () => {
     setIsSaving(true)
@@ -238,7 +223,7 @@ export function ExposurePolicyEditor({ gateway }: ExposurePolicyEditorProps) {
         </div>
 
         {/* Allowlist Editor */}
-        {mode === 'allowlist' && !isLabGateway && (
+        {mode === 'allowlist' && (
           <div className="space-y-4">
             <div className="flex items-center gap-2">
               <EyeOff className="size-4 text-aurora-text-muted" />
@@ -320,47 +305,7 @@ export function ExposurePolicyEditor({ gateway }: ExposurePolicyEditorProps) {
       </div>
 
       {/* Preview Panel */}
-      {isLabGateway && mode === 'allowlist' && (
-        <div className="rounded-lg border bg-aurora-panel-medium p-6">
-          <div className="flex items-center justify-between mb-4">
-            <h3 className="font-semibold">Available Actions</h3>
-            <Badge variant="secondary">
-              {(serviceActions ?? []).filter((action) => !['help', 'schema'].includes(action.name)).length}
-            </Badge>
-          </div>
-          <div className="space-y-3">
-            {(serviceActions ?? [])
-              .filter((action) => !['help', 'schema'].includes(action.name))
-              .map((action) => {
-                const checked = patterns.includes(action.name)
-                return (
-                  <label
-                    key={action.name}
-                    className="flex items-start gap-3 rounded-lg border p-3 cursor-pointer hover:bg-aurora-control-surface/30"
-                  >
-                    <Checkbox
-                      checked={checked}
-                      onCheckedChange={(value) => toggleAction(action.name, value === true)}
-                    />
-                    <div className="space-y-1">
-                      <div className="flex items-center gap-2">
-                        <code className="text-sm font-mono">{action.name}</code>
-                        {action.destructive && (
-                          <Badge variant="outline" className="text-[10px] uppercase">
-                            Destructive
-                          </Badge>
-                        )}
-                      </div>
-                      <p className="text-sm text-aurora-text-muted">{action.description}</p>
-                    </div>
-                  </label>
-                )
-              })}
-          </div>
-        </div>
-      )}
-
-      {!isLabGateway && mode === 'allowlist' && patterns.length > 0 && (
+      {mode === 'allowlist' && patterns.length > 0 && (
         <div className="rounded-lg border bg-aurora-panel-medium p-6">
           <div className="flex items-center justify-between mb-4">
             <h3 className="font-semibold">Preview</h3>

@@ -13,7 +13,6 @@ import {
 import { gatewayActionTone } from './gateway-theme'
 import { ActiveFilterStrip } from './active-filter-strip'
 import type {
-  GatewaySourceFacet,
   GatewayStatusFacet,
   GatewayTransportFacet,
   ToolFilterState,
@@ -25,7 +24,6 @@ export interface GatewayFiltersProps {
   search: string
   gatewayFilters: {
     status: GatewayStatusFacet[]
-    source: GatewaySourceFacet[]
     transport: GatewayTransportFacet[]
   }
   toolFilters: ToolFilterState
@@ -33,8 +31,8 @@ export interface GatewayFiltersProps {
   mobileSheetOpen: boolean
   onMobileSheetOpenChange: (open: boolean) => void
   onSearchChange: (value: string) => void
-  onGatewayFilterToggle: (group: 'status' | 'source' | 'transport', value: string) => void
-  onToolFilterToggle: (group: 'gatewayIds' | 'source' | 'transport', value: string) => void
+  onGatewayFilterToggle: (group: 'status' | 'transport', value: string) => void
+  onToolFilterToggle: (group: 'gatewayIds' | 'transport', value: string) => void
   onExposureChange: (value: ToolsExposureFilter) => void
   onClearFilters: () => void
 }
@@ -50,7 +48,7 @@ interface FilterPillProps {
    * hero's stat chips use for their own toggle buttons elsewhere on the
    * page — screen-reader and voice-control users navigating by name can't
    * tell the two apart without this (bead lab-gxbhf). Leave unset for groups
-   * whose labels are already unambiguous (Source, Transport, Exposure, ...).
+   * whose labels are already unambiguous (Transport, Exposure, ...).
    */
   ariaLabel?: string
 }
@@ -61,11 +59,6 @@ const GATEWAY_STATUS_OPTIONS: Array<{ value: GatewayStatusFacet; label: string }
   { value: 'disconnected', label: 'Disconnected' },
   { value: 'enabled', label: 'Enabled' },
   { value: 'disabled', label: 'Disabled' },
-]
-
-const SOURCE_OPTIONS: Array<{ value: GatewaySourceFacet; label: string }> = [
-  { value: 'lab', label: 'Lab' },
-  { value: 'custom', label: 'Custom' },
 ]
 
 const TRANSPORT_OPTIONS: Array<{ value: GatewayTransportFacet; label: string }> = [
@@ -129,13 +122,11 @@ export function GatewayFilters({
 }: GatewayFiltersProps) {
   const gatewayHasNonSearchFilters =
     gatewayFilters.status.length > 0 ||
-    gatewayFilters.source.length > 0 ||
     gatewayFilters.transport.length > 0
 
   const toolHasNonSearchFilters =
     toolFilters.gatewayIds.length > 0 ||
     toolFilters.exposure !== 'all' ||
-    toolFilters.source.length > 0 ||
     toolFilters.transport.length > 0
 
   const hasFilters = mode === 'tools'
@@ -146,12 +137,10 @@ export function GatewayFilters({
     ...(search ? [{ id: 'search', label: `Search: ${search}`, remove: () => onSearchChange('') }] : []),
     ...(mode === 'gateways' ? [
       ...gatewayFilters.status.map(value => ({ id: `status:${value}`, label: GATEWAY_STATUS_OPTIONS.find(option => option.value === value)?.label ?? value, remove: () => onGatewayFilterToggle('status', value) })),
-      ...gatewayFilters.source.map(value => ({ id: `source:${value}`, label: SOURCE_OPTIONS.find(option => option.value === value)?.label ?? value, remove: () => onGatewayFilterToggle('source', value) })),
       ...gatewayFilters.transport.map(value => ({ id: `transport:${value}`, label: TRANSPORT_OPTIONS.find(option => option.value === value)?.label ?? value, remove: () => onGatewayFilterToggle('transport', value) })),
     ] : [
       ...toolFilters.gatewayIds.map(value => ({ id: `gateway:${value}`, label: gatewayOptions.find(option => option.value === value)?.label ?? value, remove: () => onToolFilterToggle('gatewayIds', value) })),
       ...(toolFilters.exposure === 'all' ? [] : [{ id: 'exposure', label: EXPOSURE_OPTIONS.find(option => option.value === toolFilters.exposure)?.label ?? toolFilters.exposure, remove: () => onExposureChange('all') }]),
-      ...toolFilters.source.map(value => ({ id: `source:${value}`, label: SOURCE_OPTIONS.find(option => option.value === value)?.label ?? value, remove: () => onToolFilterToggle('source', value) })),
       ...toolFilters.transport.map(value => ({ id: `transport:${value}`, label: TRANSPORT_OPTIONS.find(option => option.value === value)?.label ?? value, remove: () => onToolFilterToggle('transport', value) })),
     ]),
   ]
@@ -172,17 +161,6 @@ export function GatewayFilters({
                 label={option.label}
                 ariaLabel={`${option.label} status filter`}
                 onClick={() => onGatewayFilterToggle('status', option.value)}
-              />
-            ))}
-          </FilterGroup>
-
-          <FilterGroup label="Source">
-            {SOURCE_OPTIONS.map((option) => (
-              <FilterPill
-                key={option.value}
-                active={gatewayFilters.source.includes(option.value)}
-                label={option.label}
-                onClick={() => onGatewayFilterToggle('source', option.value)}
               />
             ))}
           </FilterGroup>
@@ -218,17 +196,6 @@ export function GatewayFilters({
                 active={toolFilters.exposure === option.value}
                 label={option.label}
                 onClick={() => onExposureChange(option.value)}
-              />
-            ))}
-          </FilterGroup>
-
-          <FilterGroup label="Source">
-            {SOURCE_OPTIONS.map((option) => (
-              <FilterPill
-                key={option.value}
-                active={toolFilters.source.includes(option.value)}
-                label={option.label}
-                onClick={() => onToolFilterToggle('source', option.value)}
               />
             ))}
           </FilterGroup>

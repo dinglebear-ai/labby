@@ -584,12 +584,6 @@ pub struct LabConfig {
     /// Lab as an OAuth resource server.
     #[serde(default)]
     pub protected_mcp_routes: Vec<ProtectedMcpRouteConfig>,
-    /// Virtual MCP servers backed by canonically configured Lab services.
-    #[serde(default)]
-    pub virtual_servers: Vec<VirtualServerConfig>,
-    /// Virtual servers whose backing service is no longer registered in this binary.
-    #[serde(default)]
-    pub quarantined_virtual_servers: Vec<VirtualServerConfig>,
     /// Canonical public URL model for the app and MCP gateway.
     ///
     /// Use [`LabConfig::public_urls()`] to read resolved values with env-var
@@ -800,8 +794,6 @@ impl LabConfig {
             upstream_pending: self.upstream_pending.clone(),
             loadouts: self.loadouts.clone(),
             protected_mcp_routes: self.protected_mcp_routes.clone(),
-            virtual_servers: self.virtual_servers.clone(),
-            quarantined_virtual_servers: self.quarantined_virtual_servers.clone(),
             gateway: self.gateway.clone(),
         }
     }
@@ -819,8 +811,6 @@ impl LabConfig {
         self.upstream_pending = gw.upstream_pending.clone();
         self.loadouts = gw.loadouts.clone();
         self.protected_mcp_routes = gw.protected_mcp_routes.clone();
-        self.virtual_servers = gw.virtual_servers.clone();
-        self.quarantined_virtual_servers = gw.quarantined_virtual_servers.clone();
         self.gateway = gw.gateway.clone();
     }
 }
@@ -1262,8 +1252,7 @@ pub use labby_runtime::gateway_config::{
     ProtectedGatewaySubsetTarget, ProtectedMcpRouteConfig, ProtectedMcpRouteEffectiveTarget,
     ProtectedMcpRouteTarget, ResolvedPublicUrls, UpstreamConfig, UpstreamImportTombstone,
     UpstreamOauthConfig, UpstreamOauthCredentialSource, UpstreamOauthMode,
-    UpstreamOauthRegistration, VirtualServerConfig, VirtualServerMcpPolicyConfig,
-    VirtualServerSurfacesConfig, WebPreferences, default_mcp_path, default_true,
+    UpstreamOauthRegistration, WebPreferences, default_mcp_path, default_true,
     normalize_protected_backend_url,
 };
 // Re-exported for the public `labby::config` API surface (consumed by the
@@ -2479,6 +2468,8 @@ fn load_toml_from_paths(candidates: &[PathBuf]) -> Result<LabConfig> {
                 let raw = lock.read_raw()?;
                 validate_top_level_extension_boundary(&raw)
                     .with_context(|| format!("failed to parse {}", path.display()))?;
+                reject_leftover_virtual_server_limits(&raw)
+                    .with_context(|| format!("invalid config {}", path.display()))?;
                 let mut cfg = toml::from_str::<LabConfig>(&raw)
                     .with_context(|| parse_failure_context(path, &raw))?;
                 cfg.normalize_protected_mcp_routes()
@@ -2564,6 +2555,7 @@ pub(crate) fn load_last_good_config(path: &Path) -> Result<LabConfig> {
 pub(crate) fn parse_snapshot(raw: &str) -> Result<LabConfig> {
     validate_top_level_extension_boundary(raw)
         .map_err(|_| anyhow::anyhow!("Invalid top-level TOML structure in config.toml"))?;
+    reject_leftover_virtual_server_limits(raw)?;
     // The detail names the key, line and column but never the value, which may
     // be a secret.
     let mut config: LabConfig = toml::from_str(raw).map_err(|_| {
@@ -2612,18 +2604,70 @@ pub(crate) const OWNED_TOP_LEVEL_KEYS: &[&str] = &[
     "gateway_import_mode",
     "loadouts",
     "protected_mcp_routes",
-    "virtual_servers",
-    "quarantined_virtual_servers",
     "public_urls",
     "gateway",
     "openapi",
 ];
 
+/// Top-level names older releases wrote and this one ignores. They are arrays,
+/// so without this list the extension rule below would stop an upgraded
+/// installation from starting. Config writes leave them in the file.
+const RETIRED_TOP_LEVEL_KEYS: &[&str] = &["virtual_servers", "quarantined_virtual_servers"];
+
 fn validate_top_level_extension_boundary(raw: &str) -> Result<()> {
     let table = raw.parse::<toml::Table>()?;
     for (key, value) in table {
-        if !OWNED_TOP_LEVEL_KEYS.contains(&key.as_str()) && !value.is_table() {
+        if !OWNED_TOP_LEVEL_KEYS.contains(&key.as_str())
+            && !RETIRED_TOP_LEVEL_KEYS.contains(&key.as_str())
+            && !value.is_table()
+        {
             anyhow::bail!("unknown top-level scalar `{key}`; extensions must use a named table")
+        }
+    }
+    Ok(())
+}
+
+/// Refuse a leftover `[[virtual_servers]]` entry that limited a built-in
+/// service this build still has. Older releases enforced those limits, so
+/// ignoring one would expose what its operator had hidden.
+///
+/// Entries for services Labby no longer has, and entries that limited nothing,
+/// are ignored. Quarantined entries were never enforced.
+fn reject_leftover_virtual_server_limits(raw: &str) -> Result<()> {
+    let table = raw.parse::<toml::Table>()?;
+    let Some(entries) = table.get("virtual_servers").and_then(toml::Value::as_array) else {
+        return Ok(());
+    };
+    let registry = crate::registry::build_docs_registry();
+    for entry in entries {
+        let name = |key: &str| entry.get(key).and_then(toml::Value::as_str);
+        let Some(service) = [name("service"), name("id")]
+            .into_iter()
+            .flatten()
+            .find(|service| registry.service(service).is_some())
+        else {
+            continue;
+        };
+        let flag = |table: Option<&toml::Value>, key: &str| {
+            table
+                .and_then(|table| table.get(key))
+                .and_then(toml::Value::as_bool)
+                .unwrap_or(false)
+        };
+        let surfaces = entry.get("surfaces");
+        let unlimited = flag(Some(entry), "enabled")
+            && ["cli", "api", "mcp"]
+                .into_iter()
+                .all(|surface| flag(surfaces, surface))
+            && entry
+                .get("mcp_policy")
+                .and_then(|policy| policy.get("allowed_actions"))
+                .and_then(toml::Value::as_array)
+                .is_none_or(Vec::is_empty);
+        if !unlimited {
+            anyhow::bail!(
+                "[[virtual_servers]] limits the built-in service `{service}`, and Labby no longer supports virtual servers; delete that entry to start with `{service}` available"
+            )
         }
     }
     Ok(())
@@ -3074,11 +3118,6 @@ pub(crate) fn config_json_value_for_path(cfg: &LabConfig, path: &str) -> serde_j
         "protected_mcp_routes" => {
             serde_json::to_value(&cfg.protected_mcp_routes).unwrap_or(serde_json::Value::Null)
         }
-        "virtual_servers" => {
-            serde_json::to_value(&cfg.virtual_servers).unwrap_or(serde_json::Value::Null)
-        }
-        "quarantined_virtual_servers" => serde_json::to_value(&cfg.quarantined_virtual_servers)
-            .unwrap_or(serde_json::Value::Null),
         _ => serde_json::Value::Null,
     }
 }
@@ -3637,6 +3676,41 @@ oauth = { mode = "authorization_code_pkce", registration = { strategy = "dynamic
             assert!(error.to_string().contains("unknown top-level scalar"));
         }
         validate_top_level_extension_boundary("[vendor.example]\nenabled = true\n").unwrap();
+    }
+
+    /// The shape an older release leaves behind: quarantined entries for
+    /// services Labby dropped, and an empty active list.
+    #[test]
+    fn leftover_virtual_server_tables_do_not_block_startup() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        for active in [
+            "virtual_servers = []\n",
+            "[[virtual_servers]]\nid = \"plex\"\nservice = \"plex\"\nenabled = false\n",
+            "[[virtual_servers]]\nid = \"gateway\"\nservice = \"gateway\"\nenabled = true\n[virtual_servers.surfaces]\ncli = true\napi = true\nmcp = true\n",
+        ] {
+            let raw = format!(
+                "{active}\n[[quarantined_virtual_servers]]\nid = \"gateway\"\nservice = \"gateway\"\nenabled = false\n\n[mcp]\nport = 9876\n"
+            );
+            std::fs::write(&path, &raw).unwrap();
+            let config = load_toml_from_paths(std::slice::from_ref(&path)).expect(active);
+            assert_eq!(config.mcp.port, Some(9876), "{active}");
+            parse_snapshot(&raw).expect(active);
+        }
+    }
+
+    #[test]
+    fn leftover_virtual_server_that_hid_a_builtin_blocks_startup() {
+        for limit in [
+            "enabled = false\n[virtual_servers.surfaces]\ncli = true\napi = true\nmcp = true\n",
+            "enabled = true\n[virtual_servers.surfaces]\ncli = true\napi = true\n",
+            "enabled = true\n[virtual_servers.surfaces]\ncli = true\napi = true\nmcp = true\n[virtual_servers.mcp_policy]\nallowed_actions = [\"gateway.list\"]\n",
+        ] {
+            let raw =
+                format!("[[virtual_servers]]\nid = \"primary\"\nservice = \"gateway\"\n{limit}");
+            let error = parse_snapshot(&raw).expect_err(limit).to_string();
+            assert!(error.contains("`gateway`"), "{error}");
+        }
     }
 
     #[test]
@@ -5037,36 +5111,6 @@ assets_dir = "/tmp/labby"
 
         assert!(cfg.oauth.machines.is_empty());
         assert_eq!(cfg.web.assets_dir, Some(PathBuf::from("/tmp/labby")));
-    }
-
-    #[test]
-    fn quarantined_virtual_servers_round_trip_through_toml() {
-        let raw = r#"
-[[quarantined_virtual_servers]]
-id = "missing-service"
-service = "missing-service"
-enabled = true
-
-[quarantined_virtual_servers.surfaces]
-mcp = true
-"#;
-        let cfg = toml::from_str::<LabConfig>(raw).expect("quarantine config should parse");
-        assert_eq!(cfg.quarantined_virtual_servers.len(), 1);
-        assert_eq!(cfg.quarantined_virtual_servers[0].id, "missing-service");
-        assert_eq!(
-            cfg.quarantined_virtual_servers[0].service,
-            "missing-service"
-        );
-        assert!(cfg.quarantined_virtual_servers[0].surfaces.mcp);
-
-        let serialized = toml::to_string(&cfg).expect("config should serialize");
-        let reparsed =
-            toml::from_str::<LabConfig>(&serialized).expect("serialized config should parse");
-        assert_eq!(reparsed.quarantined_virtual_servers.len(), 1);
-        assert_eq!(
-            reparsed.quarantined_virtual_servers[0].id,
-            "missing-service"
-        );
     }
 
     #[test]
