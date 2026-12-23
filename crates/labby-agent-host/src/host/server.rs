@@ -78,6 +78,16 @@ impl Dispatcher {
         self.lock().session_state(uri)
     }
 
+    /// Whether the host still has a session.
+    pub(crate) fn has_session(&self, uri: &str) -> bool {
+        self.lock().sessions.contains_key(uri)
+    }
+
+    /// Whether a chat shows a turn, running or ended.
+    pub(crate) fn has_turn(&self, chat: &str, turn_id: &str) -> bool {
+        self.lock().has_turn(chat, turn_id)
+    }
+
     /// A copy of a chat's state.
     #[must_use]
     pub fn chat_state(&self, uri: &str) -> Option<ChatState> {
@@ -1367,19 +1377,14 @@ where
                 StateAction::ChatTurnResume(resume) => Some(&resume.turn_id),
                 _ => None,
             };
+            let why = format!(
+                "Your message was not sent. {lost} Check the settings, then send it again."
+            );
             let Some(turn_id) = turn else {
+                steer_failed(inner, uri, action, &why);
                 return matches!(action, StateAction::SessionConfigChanged(_));
             };
-            fail_turn(
-                inner,
-                uri,
-                channel,
-                turn_id,
-                "settingsLost",
-                &format!(
-                    "Your message was not sent. {lost} Check the settings, then send it again."
-                ),
-            );
+            fail_turn(inner, uri, channel, turn_id, SETTINGS_LOST, &why);
             false
         }
         Err(message) => {
@@ -1391,15 +1396,9 @@ where
                 _ => None,
             };
             if let Some(turn_id) = turn_id {
-                fail_turn(
-                    inner,
-                    uri,
-                    channel,
-                    turn_id,
-                    "providerUnavailable",
-                    &message,
-                );
+                fail_turn(inner, uri, channel, turn_id, PROVIDER_UNAVAILABLE, &message);
             }
+            steer_failed(inner, uri, action, &message);
             // A config change was already applied to the state. Say why the
             // agent did not start, then let the mapper send it on: with no
             // agent the change is refused and goes back to the agent's value.
@@ -1414,6 +1413,39 @@ where
             }
             false
         }
+    }
+}
+
+/// The agent runs, but not with the settings the person chose.
+const SETTINGS_LOST: &str = "settingsLost";
+/// No agent could be started.
+const PROVIDER_UNAVAILABLE: &str = "providerUnavailable";
+
+/// Whether a turn holds nothing but [`fail_turn`]'s errors, so the agent never
+/// had its message and does not replay it.
+pub(crate) fn never_sent(turn: &ahp_types::state::Turn) -> bool {
+    use ahp_types::state::ResponsePart;
+    !turn.response_parts.is_empty()
+        && turn.response_parts.iter().all(|part| {
+            matches!(part, ResponsePart::Error(part)
+                if [SETTINGS_LOST, PROVIDER_UNAVAILABLE].contains(&part.error.error_type.as_str()))
+        })
+}
+
+/// Say why a steering message did not go out. It stays pending, so a client can
+/// send it again.
+fn steer_failed<S, P, A, M>(
+    inner: &Arc<Inner<S, P, A, M>>,
+    uri: &str,
+    action: &StateAction,
+    error: &str,
+) {
+    if let StateAction::ChatPendingMessageSet(pending) = action {
+        crate::map::pass_through(
+            &inner.dispatcher,
+            &SessionId::new(session_id_of(uri).unwrap_or(uri)),
+            json!({"method": "_session/steering", "error": error, "pendingId": pending.id}),
+        );
     }
 }
 

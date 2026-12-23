@@ -169,15 +169,8 @@ impl AcpMapper {
         for entry in &mut listed {
             // History that was on screen already keeps the turns it had.
             let shown = text(entry, "chat")
-                .and_then(|chat| dispatcher.chat_state(chat))
-                .is_some_and(|chat| {
-                    let turn = text(entry, "turnId");
-                    chat.active_turn
-                        .iter()
-                        .map(|turn| turn.id.as_str())
-                        .chain(chat.turns.iter().map(|turn| turn.id.as_str()))
-                        .any(|id| Some(id) == turn)
-                });
+                .zip(text(entry, "turnId"))
+                .is_some_and(|(chat, turn)| dispatcher.has_turn(chat, turn));
             if !shown && let Some(entry) = entry.as_object_mut() {
                 entry.remove("turnId");
             }

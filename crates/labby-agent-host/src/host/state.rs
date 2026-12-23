@@ -851,8 +851,9 @@ impl Core {
         match outcome {
             Ok(record) => {
                 if let Some(entry) = self.sessions.get_mut(uri) {
+                    // `attached` is already right: the agent may have exited
+                    // since it attached, and the next message then resumes it.
                     entry.record = Some(record);
-                    entry.attached = true;
                     entry.last_activity = Instant::now();
                 }
                 self.commit_internal(uri, action(json!({"type": "session/ready"})));
@@ -1195,6 +1196,17 @@ impl Core {
             && let Some(entry) = self.sessions.get_mut(&uri)
         {
             entry.last_activity = Instant::now();
+        }
+        // The reducer would replace the open turn. A client may have started
+        // it while the agent was opening one of its own, and it must not vanish.
+        if let StateAction::ChatTurnStarted(start) = &action
+            && let Some(open) = self
+                .chats
+                .get(channel)
+                .and_then(|chat| chat.state.active_turn.as_ref())
+            && open.id != start.turn_id
+        {
+            return Err(format!("turn {} is still open", open.id));
         }
         self.commit(channel, action, Source::Mapper, None, None)
     }
@@ -1978,6 +1990,18 @@ impl Core {
     /// Copies of state, for the mapper.
     pub(super) fn session_state(&self, uri: &str) -> Option<SessionState> {
         self.sessions.get(uri).map(|s| s.state.clone())
+    }
+
+    /// Whether a chat shows a turn, running or ended.
+    pub(super) fn has_turn(&self, chat: &str, turn_id: &str) -> bool {
+        self.chats.get(chat).is_some_and(|chat| {
+            let state = &chat.state;
+            let active = state.active_turn.as_ref().map(|turn| &turn.id);
+            active
+                .into_iter()
+                .chain(state.turns.iter().map(|turn| &turn.id))
+                .any(|id| id == turn_id)
+        })
     }
 
     pub(super) fn chat_state(&self, uri: &str) -> Option<ChatState> {

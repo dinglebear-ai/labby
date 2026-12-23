@@ -1068,3 +1068,146 @@ async fn a_real_v2_agent_completes_a_turn() {
     assert_ne!(turn["responseParts"], json!([]));
     agent.runtime.shutdown().await;
 }
+
+/// The kinds of mistake an agent can make in its own requests are answered.
+#[tokio::test]
+async fn a_request_whose_params_are_no_object_is_refused() {
+    let script = MOCK_V2_AGENT.replace(
+        r#"send({"method": args[0], "params": args[1]})"#,
+        r#"send({"id": 77, "method": args[0], "params": args[1]})"#,
+    );
+    assert_ne!(script, MOCK_V2_AGENT);
+    let mut agent = CustomAgent::start_as(
+        &script,
+        json!({"prompt": [
+            ["answer", "u1"],
+            state("running"),
+            ["notify", "session/request_permission", ["oops"]],
+            ["wait", 77],
+            says("m1", "Going on."),
+            idle("end_turn"),
+        ]}),
+        true,
+    )
+    .await;
+    ask(&mut agent, "t1").await;
+    let turn = turns(&agent, 1).await.remove(0);
+    assert_eq!(turn["state"], "complete");
+    assert_eq!(turn["responseParts"][0]["content"], "Going on.");
+    agent.runtime.shutdown().await;
+}
+
+/// v1 sends a call's whole content again with each chunk.
+#[test]
+fn a_call_with_many_large_blocks_stops_growing_and_says_so() {
+    let mut v2 = Translator::default();
+    let image = json!({"sessionUpdate": "tool_call_content_chunk", "toolCallId": "c1",
+        "content": {"type": "content",
+            "content": {"type": "image", "mimeType": "image/png", "data": "a".repeat(1 << 20)}}});
+    let sent: Vec<Value> = (0..40).flat_map(|_| told(&mut v2, image.clone())).collect();
+    // 1, 2 and 3 images, then the note in place of the fourth.
+    assert_eq!(sent.len(), 4);
+    let last = sent[3]["content"].as_array().unwrap();
+    assert_eq!(last.len(), 4);
+    assert_eq!(
+        last[3]["content"]["text"],
+        "[more content left out: this tool call sent too much]"
+    );
+    // One block shows whatever its size, and the next call starts afresh.
+    let large = json!({"sessionUpdate": "tool_call_update", "toolCallId": "c2",
+        "content": [{"type": "content",
+            "content": {"type": "image", "mimeType": "image/png", "data": "a".repeat(6 << 20)}}]});
+    let shown = told(&mut v2, large).remove(0);
+    assert_eq!(shown["content"][0]["content"]["type"], "image");
+}
+
+/// All the calls of a session share one limit, which a finished one gives back.
+#[test]
+fn a_sessions_calls_share_a_limit() {
+    let mut v2 = Translator::default();
+    let mut call = |id: String, status: &str| {
+        let call = json!({"sessionUpdate": "tool_call_update", "toolCallId": id, "status": status,
+            "content": [{"type": "content",
+                "content": {"type": "image", "mimeType": "image/png", "data": "a".repeat(15 << 20)}}]});
+        told(&mut v2, call).remove(0)["content"][0]["content"]["type"].clone()
+    };
+    for index in 0..4 {
+        assert_eq!(call(format!("c{index}"), "in_progress"), "image");
+    }
+    assert_eq!(call("c4".to_owned(), "in_progress"), "text");
+    assert_eq!(call("c0".to_owned(), "completed"), "image");
+    assert_eq!(call("c5".to_owned(), "in_progress"), "image");
+}
+
+#[test]
+fn a_call_with_too_many_blocks_says_so() {
+    let mut v2 = Translator::default();
+    let block = json!({"type": "content", "content": {"type": "text", "text": "x"}});
+    let call = json!({"sessionUpdate": "tool_call_update", "toolCallId": "c1",
+        "content": vec![block; 300]});
+    let shown = told(&mut v2, call).remove(0);
+    let shown = shown["content"].as_array().unwrap();
+    assert_eq!(shown.len(), 257);
+    assert_eq!(
+        shown[256]["content"]["text"],
+        "[more content left out: this tool call sent too much]"
+    );
+}
+
+/// A shutdown while an agent considers the v2 offer starts nothing after it.
+#[tokio::test]
+async fn a_shutdown_during_the_v2_offer_starts_no_v1_agent() {
+    let dir = tempfile::tempdir().unwrap();
+    let (runtime, versions, _events) = offering(dir.path(), &json!({"only_v1": "silent"}));
+    let runtime = Arc::new(runtime);
+    let starting = tokio::spawn({
+        let runtime = Arc::clone(&runtime);
+        async move { runtime.start(start("h1", None)).await }
+    });
+    eventually(|| versions() == [2]).await;
+    runtime.shutdown().await;
+    assert!(starting.await.unwrap().is_err());
+    assert_eq!(versions(), [2]);
+}
+
+/// An agent that was cancelled before it began says it is idle. That is the
+/// end of it, so a later cancelled end is the next prompt's own.
+#[test]
+fn an_idle_that_ends_nothing_still_ends_a_cancel() {
+    let mut v2 = Translator::default();
+    prompt(&mut v2);
+    let mut first = taken(&mut v2, "u1");
+    v2.cancel("s");
+    assert!(first.try_recv().is_ok());
+    agent_stops(&mut v2, "cancelled");
+    prompt(&mut v2);
+    let mut second = taken(&mut v2, "u2");
+    agent_state(&mut v2, "running");
+    agent_stops(&mut v2, "cancelled");
+    assert_eq!(
+        second.try_recv().unwrap(),
+        Ok(json!({"stopReason": "cancelled"}))
+    );
+}
+
+#[test]
+fn a_prompt_taken_after_its_session_closed_is_answered() {
+    let mut v2 = Translator::default();
+    prompt(&mut v2);
+    v2.retain(|_| false);
+    assert_eq!(
+        taken(&mut v2, "u1").try_recv().unwrap(),
+        Ok(json!({"stopReason": "cancelled"}))
+    );
+}
+
+#[test]
+fn a_terminal_updates_extension_fields_go_on() {
+    let mut v2 = Translator::default();
+    let call = json!({"sessionUpdate": "tool_call_update", "toolCallId": "c1",
+        "status": "in_progress", "content": [{"type": "terminal", "terminalId": "t1"}]});
+    told(&mut v2, call);
+    let exited = json!({"sessionUpdate": "terminal_update", "terminalId": "t1",
+        "exitStatus": {"exitCode": 0}, "_meta": {"x": "kept"}});
+    assert_eq!(told(&mut v2, exited)[0]["_meta"], json!({"x": "kept"}));
+}

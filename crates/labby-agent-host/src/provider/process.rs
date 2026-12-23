@@ -898,6 +898,7 @@ async fn read_stdout(
     events: ProviderEventSink,
     drained: oneshot::Sender<()>,
 ) {
+    let _stops = StopAtEnd(Arc::clone(&process));
     let provider = process.provider.as_str();
     let mut stdout = BufReader::new(stdout);
     loop {
@@ -1087,9 +1088,16 @@ async fn read_stdout(
         }
     }
     let _watcher_gone = drained.send(());
-    // An adapter without output can't answer anything: stop it, and the
-    // exit watcher does the rest.
-    process.kill.notify_one();
+}
+
+/// Stops an adapter whose output is no longer read, a panic of the reader
+/// included: it can't answer anything. The exit watcher does the rest.
+struct StopAtEnd(Arc<AdapterProcess>);
+
+impl Drop for StopAtEnd {
+    fn drop(&mut self) {
+        self.0.kill.notify_one();
+    }
 }
 
 /// Hand an adapter notification to the sessions it is for.
@@ -1150,11 +1158,14 @@ async fn deliver(
     }
 }
 
-/// The error for an agent request that the host's `initialize` did not
-/// offer, if it is one. The host advertises neither the file system nor
+/// The error for an agent request that has params no ACP method takes, or that
+/// the host's `initialize` did not offer, if it is one. The host advertises neither the file system nor
 /// terminals (the agents use their own), and only the form and URL
 /// elicitation modes.
 fn unadvertised(method: &str, params: &Value) -> Option<Value> {
+    if !params.is_object() && !params.is_null() {
+        return Some(rpc::error_object(-32602, "params must be an object"));
+    }
     if method.starts_with("fs/") || method.starts_with("terminal/") {
         return Some(rpc::error_object(-32601, "Method not found"));
     }

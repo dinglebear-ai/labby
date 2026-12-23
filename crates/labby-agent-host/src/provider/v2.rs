@@ -43,6 +43,13 @@ pub(super) const CANCEL_REQUEST_METHOD: &str = "$/cancel_request";
 const MAX_TRACKED: usize = 1024;
 /// Most content blocks kept for one tool call.
 const MAX_BLOCKS: usize = 256;
+/// Most bytes of content kept for one tool call beyond its first block, and
+/// for all of a session's calls. v1 sends a call's whole content again with
+/// each change, so these also bound what a chunk costs.
+const MAX_CALL_BYTES: usize = 4 << 20;
+const MAX_SESSION_BYTES: usize = 64 << 20;
+/// Stands for the content a tool call had no room for.
+const LEFT_OUT: &str = "[more content left out: this tool call sent too much]";
 /// Longest streamed text kept for a tool call's block or a terminal, in
 /// characters. The mapper shows 20,000, so how a command ended still fits.
 const MAX_TEXT: usize = 19_900;
@@ -161,6 +168,72 @@ struct Session {
 struct Call {
     /// The agent's content blocks, as v2 has them.
     content: Vec<Value>,
+    /// About how many bytes they hold.
+    bytes: usize,
+    /// [`LEFT_OUT`] stands at their end, and nothing more is kept.
+    full: bool,
+}
+
+impl Call {
+    /// A call with these blocks, or as many as fit in `room` bytes.
+    fn with(blocks: Vec<Value>, room: usize) -> Self {
+        let mut call = Self::default();
+        for block in blocks {
+            call.push(block, room);
+        }
+        call
+    }
+
+    /// Add a chunk. Text goes on where the last block left off, as one stream.
+    /// Whether that changed anything.
+    fn append(&mut self, added: Value, room: usize) -> bool {
+        let is_text = |block: &Value| {
+            text(block, "type") == Some("content")
+                && text(&block["content"], "type") == Some("text")
+        };
+        if !self.full
+            && is_text(&added)
+            && let Some(last) = self.content.last_mut().filter(|last| is_text(last))
+            && let Value::String(held) = &mut last["content"]["text"]
+        {
+            let before = held.len();
+            let changed = append_text(held, text(&added["content"], "text").unwrap_or_default());
+            self.bytes += held.len().saturating_sub(before);
+            return changed;
+        }
+        self.push(added, room)
+    }
+
+    /// Add a block of its own. One there is no room for ends the content, and
+    /// says so.
+    fn push(&mut self, block: Value, room: usize) -> bool {
+        if self.full || block.is_null() {
+            return false;
+        }
+        let bytes = self.bytes + size_of(&block);
+        let fits = self.content.is_empty() || bytes <= MAX_CALL_BYTES;
+        if self.content.len() < MAX_BLOCKS && fits && bytes <= room {
+            self.content.push(block);
+            self.bytes = bytes;
+        } else {
+            self.content.push(text_content(LEFT_OUT));
+            self.full = true;
+        }
+        true
+    }
+}
+
+/// About how many bytes a value takes.
+fn size_of(value: &Value) -> usize {
+    match value {
+        Value::String(text) => text.len(),
+        Value::Array(items) => items.iter().map(size_of).sum(),
+        Value::Object(fields) => fields
+            .iter()
+            .map(|(key, value)| key.len() + size_of(value))
+            .sum(),
+        _ => 8,
+    }
 }
 
 #[derive(Debug, Default)]
@@ -269,7 +342,11 @@ impl Translator {
 
     /// The agent took a prompt: answer it as v1 does, once its work has ended.
     pub(super) fn prompt_taken(&mut self, session_id: &str, result: &Value, reply: Reply) {
-        let session = self.session(session_id);
+        let Some(session) = self.sessions.get_mut(session_id) else {
+            // Closed since the prompt was sent.
+            let _receiver_gone = reply.send(Ok(json!({"stopReason": "cancelled"})));
+            return;
+        };
         let message_id = text(result, "messageId").map(str::to_owned);
         let within = |ids: &HashSet<String>| message_id.as_ref().is_some_and(|id| ids.contains(id));
         let over = match &session.ended {
@@ -462,6 +539,11 @@ impl Session {
             }
             notices.push((AGENT_STATE_METHOD.to_owned(), said));
         }
+        if told == "idle" {
+            // Whatever a cancel stopped is over, also when it was never seen
+            // to start.
+            self.stopping = false;
+        }
         self.told = Some(told);
         let more = update.as_object().is_some_and(|fields| {
             fields.contains_key("_meta") || fields.contains_key("background")
@@ -487,7 +569,12 @@ impl Session {
         let was_cancelled = text(&update, "status") == Some("cancelled");
         let content = update.get("content").map(|content| {
             let blocks = content.as_array().map_or(&[][..], Vec::as_slice);
-            blocks.iter().take(MAX_BLOCKS).cloned().collect::<Vec<_>>()
+            // One too many, so that what is left out shows.
+            blocks
+                .iter()
+                .take(MAX_BLOCKS + 1)
+                .cloned()
+                .collect::<Vec<_>>()
         });
         if let Some(fields) = update.as_object_mut() {
             fields.retain(|_, value| !value.is_null());
@@ -500,15 +587,16 @@ impl Session {
         let tracked = self.calls.contains_key(&id) || self.calls.len() < MAX_TRACKED;
         let mut shown = None;
         if tracked {
+            let room = self.room(&id);
             let call = self.calls.entry(id.clone()).or_default();
             if let Some(content) = content {
-                call.content = content;
+                *call = Call::with(content, room);
             }
             if changed {
                 shown = Some(self.shown(&id));
             }
         } else if let Some(content) = content {
-            shown = Some(self.v1_content(&content));
+            shown = Some(self.v1_content(&Call::with(content, MAX_SESSION_BYTES).content));
         }
         if was_cancelled {
             let blocks = shown.get_or_insert_with(|| self.shown(&id));
@@ -531,8 +619,9 @@ impl Session {
         let id = text(update, "toolCallId").unwrap_or_default().to_owned();
         let added = update.get("content").cloned().unwrap_or(Value::Null);
         let shown = if self.calls.contains_key(&id) || self.calls.len() < MAX_TRACKED {
+            let room = self.room(&id);
             let call = self.calls.entry(id.clone()).or_default();
-            if !append_block(&mut call.content, added) && update.get("_meta").is_none() {
+            if !call.append(added, room) && update.get("_meta").is_none() {
                 return None;
             }
             self.shown(&id)
@@ -548,6 +637,13 @@ impl Session {
             whole["_meta"] = meta.clone();
         }
         Some(whole)
+    }
+
+    /// How many bytes of content the session's other calls leave for this one.
+    fn room(&self, id: &str) -> usize {
+        let others = self.calls.iter().filter(|(other, _)| *other != id);
+        let held: usize = others.map(|(_, call)| call.bytes).sum();
+        MAX_SESSION_BYTES.saturating_sub(held)
     }
 
     /// Forget a finished call, and its terminals unless another call has them.
@@ -612,11 +708,15 @@ impl Session {
             .into_iter()
             .map(|call| {
                 let content = self.shown(&call);
-                json!({
+                let mut shown = json!({
                     "sessionUpdate": "tool_call_update",
                     "toolCallId": call,
                     "content": content,
-                })
+                });
+                if let Some(meta) = update.get("_meta") {
+                    shown["_meta"] = meta.clone();
+                }
+                shown
             })
             .collect()
     }
@@ -720,25 +820,6 @@ fn append_text(held: &mut String, more: &str) -> bool {
         held.push_str(CUT);
     }
     true
-}
-
-/// Add a chunk to a call's content. Text goes on where the last block left
-/// off, as one stream. Whether that changed it.
-fn append_block(content: &mut Vec<Value>, added: Value) -> bool {
-    let is_text = |block: &Value| {
-        text(block, "type") == Some("content") && text(&block["content"], "type") == Some("text")
-    };
-    if is_text(&added)
-        && let Some(last) = content.last_mut().filter(|last| is_text(last))
-        && let Value::String(held) = &mut last["content"]["text"]
-    {
-        return append_text(held, text(&added["content"], "text").unwrap_or_default());
-    }
-    let room = content.len() < MAX_BLOCKS && !added.is_null();
-    if room {
-        content.push(added);
-    }
-    room
 }
 
 fn terminals_of(content: &[Value]) -> impl Iterator<Item = &str> {

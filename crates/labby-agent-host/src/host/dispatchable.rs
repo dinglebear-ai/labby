@@ -263,6 +263,16 @@ fn validate_session(env: &Env<'_>, session: &SessionState, action: &StateAction)
     }
 }
 
+/// Whether a turn can start at this time: an RFC 3339 timestamp that any turn's
+/// duration can be added to. A turn ends at its start plus its duration, so one
+/// with any other start could never end.
+fn is_start_time(started_at: &str) -> bool {
+    const CENTURY: jiff::SignedDuration = jiff::SignedDuration::from_hours(100 * 365 * 24);
+    started_at
+        .parse::<jiff::Timestamp>()
+        .is_ok_and(|start| start.checked_add(CENTURY).is_ok())
+}
+
 fn validate_chat(env: &Env<'_>, chat: &ChatState, action: &StateAction) -> Option<String> {
     let active = chat.active_turn.as_ref();
     if chat.interactivity == Some(ChatInteractivity::ReadOnly) {
@@ -271,7 +281,9 @@ fn validate_chat(env: &Env<'_>, chat: &ChatState, action: &StateAction) -> Optio
             StateAction::ChatToolCallConfirmed(_)
             | StateAction::ChatToolCallResultConfirmed(_)
             | StateAction::ChatInputAnswerChanged(_)
-            | StateAction::ChatInputCompleted(_) => {}
+            | StateAction::ChatInputCompleted(_)
+            // Having seen it says nothing to the subagent.
+            | StateAction::ChatIsReadChanged(_) => {}
             StateAction::ChatTurnCancelled(_) if env.cancellable => {}
             StateAction::ChatTurnCancelled(_) => {
                 return Some(
@@ -291,6 +303,12 @@ fn validate_chat(env: &Env<'_>, chat: &ChatState, action: &StateAction) -> Optio
             }
             if active.is_some() {
                 return Some("a turn is already in progress".to_owned());
+            }
+            if !is_start_time(&start.started_at) {
+                return Some(format!(
+                    "startedAt {:?} is not a usable time",
+                    start.started_at
+                ));
             }
             if start.turn_id.is_empty() {
                 return Some("turnId is required".to_owned());

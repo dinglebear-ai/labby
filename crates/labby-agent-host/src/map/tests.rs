@@ -69,6 +69,8 @@ struct Adapter {
     /// Holds settings changes the same way.
     held_config: Arc<tokio::sync::Notify>,
     holding_config: Arc<std::sync::atomic::AtomicBool>,
+    /// Never lets go of an answer to the agent.
+    holding_answers: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl Adapter {
@@ -124,6 +126,12 @@ impl Adapter {
         self.held_config.notify_one();
     }
 
+    /// Take no more answers, as an agent that stopped reading does.
+    fn hold_answers(&self) {
+        self.holding_answers
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+
     fn record(&self, method: &str, params: Value) {
         self.calls.lock().unwrap().push((method.to_owned(), params));
     }
@@ -133,6 +141,9 @@ impl ProviderRuntime for Adapter {
     async fn start(&self, request: StartSession) -> Result<StartedSession> {
         self.record("start", json!({"resume": request.resume}));
         let result = self.answers.lock().unwrap().get("start").cloned();
+        if let Some(message) = result.as_ref().and_then(|result| result["refuse"].as_str()) {
+            return Err(crate::AgentHostError::Provider(message.to_owned()));
+        }
         Ok(StartedSession {
             provider_session_id: format!("acp-{}", request.session_id),
             result: result.unwrap_or(Value::Null),
@@ -198,6 +209,12 @@ impl ProviderRuntime for Adapter {
             "respond",
             json!({"id": request_id, "outcome": outcome.unwrap_or_default()}),
         );
+        if self
+            .holding_answers
+            .load(std::sync::atomic::Ordering::SeqCst)
+        {
+            std::future::pending::<()>().await;
+        }
         Ok(())
     }
     async fn close(&self, _: &SessionId) -> Result<()> {
@@ -467,6 +484,17 @@ impl Fixture {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
         assert!(check(self), "condition not met in time");
+    }
+
+    /// A client's message, whether or not it reaches the agent.
+    async fn send_turn(&mut self, id: &str) {
+        self.dispatch(json!({
+            "type": "chat/turnStarted",
+            "turnId": id,
+            "startedAt": "2026-12-19T00:00:00Z",
+            "message": {"text": "hi", "origin": {"kind": "user"}},
+        }))
+        .await;
     }
 
     async fn start_turn(&mut self, id: &str) {
@@ -3358,3 +3386,213 @@ async fn work_the_agent_starts_after_its_answer_ends_once_quiet() {
 /// Orderings that once left a question unseen or a turn open.
 mod edges;
 mod reports;
+
+fn exited(f: &Fixture) -> ProviderEvent {
+    ProviderEvent::Exited {
+        session_id: f.session.clone(),
+        reason: "crashed".into(),
+    }
+}
+
+/// The agent dies while a new session's starting settings are on their way to
+/// it: the session is ready, and its first message starts another.
+#[tokio::test]
+async fn an_agent_that_exits_during_its_starting_settings_leaves_a_session_that_resumes() {
+    let mut f = Fixture::build(Store::default()).await;
+    f.pump();
+    f.adapter.answer("start", agent_with_modes());
+    f.adapter.hold_config(true);
+    f.call(
+        "createSession",
+        json!({"channel": "ahp-session:/s1", "provider": "claude", "workingDirectories": ["file:///tmp/work"],
+            "config": {"mode": "plan"}}),
+    )
+    .await;
+    f.eventually(|f| f.adapter.calls("session/set_mode").len() == 1)
+        .await;
+    f.mapper.events.send(exited(&f)).await.unwrap();
+    f.eventually(|f| {
+        f.host
+            .dispatcher()
+            .session_state("ahp-session:/s1")
+            .is_some_and(|state| state.lifecycle == ahp_types::state::SessionLifecycle::Ready)
+    })
+    .await;
+    f.adapter.hold_config(false);
+    f.watch().await;
+    f.start_turn("t1").await;
+    let starts = f.adapter.calls("start");
+    assert_eq!(starts.len(), 2);
+    assert_eq!(starts[1]["resume"], "acp-s1");
+}
+
+/// A replay tells which mode a session once had; the one it has now is in the
+/// answer to its load.
+#[tokio::test]
+async fn a_replayed_settings_change_is_not_the_setting_now() {
+    let result = json!({
+        "modes": {"currentModeId": "bypass", "availableModes": [
+            {"id": "bypass", "name": "Bypass"}, {"id": "plan", "name": "Plan"},
+        ]},
+        "configOptions": [select("model", "opus", &["opus", "haiku"])],
+    });
+    let f = Fixture::started_with(result).await;
+    f.eventually(|f| f.setting("mode") == "bypass").await;
+    f.notify(HISTORY_STARTED_METHOD, json!({})).await;
+    f.update(json!({"sessionUpdate": "current_mode_update", "currentModeId": "plan"}))
+        .await;
+    f.update(json!({"sessionUpdate": "config_option_update",
+        "configOptions": [select("model", "haiku", &["haiku"])]}))
+        .await;
+    f.notify(HISTORY_LOADED_METHOD, json!({})).await;
+    assert_eq!(f.setting("mode"), "bypass");
+    assert_eq!(f.setting("model"), "opus");
+    assert_eq!(kept(&f), serde_json::Map::new());
+    // One after the replay is news.
+    f.update(json!({"sessionUpdate": "current_mode_update", "currentModeId": "plan"}))
+        .await;
+    assert_eq!(f.setting("mode"), "plan");
+}
+
+/// A client's message waits for a settings change when the agent says that
+/// work of its own failed.
+#[tokio::test]
+async fn a_failure_of_the_agents_own_work_does_not_replace_a_waiting_message() {
+    let mut f = Fixture::started_with(agent_with_modes()).await;
+    f.adapter.hold_config(true);
+    f.dispatch_on(
+        "ahp-session:/s1",
+        json!({"type": "session/configChanged", "config": {"mode": "plan"}}),
+    )
+    .await;
+    f.eventually(|f| f.adapter.calls("session/set_mode").len() == 1)
+        .await;
+    f.send_turn("t1").await;
+    f.eventually(|f| f.chat_state().active_turn.is_some()).await;
+    f.eventually(|f| f.mapper.with(&f.session, |live| live.deferred.is_some()))
+        .await;
+    f.notify(
+        "_labby/agent_state",
+        json!({"state": "idle", "stopReason": "error", "error": {"message": "out of quota"}}),
+    )
+    .await;
+    let active = f.chat_state().active_turn.map(|turn| turn.id);
+    assert_eq!(active.as_deref(), Some("t1"));
+    assert_eq!(f.acp_meta()["params"]["error"]["message"], "out of quota");
+    f.adapter.release_config();
+    f.feed_answer(CONFIG_RESULT_METHOD).await;
+    f.eventually(|f| f.adapter.calls("session/prompt").len() == 1)
+        .await;
+}
+
+/// A turn ends at its start plus its duration, so one that starts at no time
+/// could never end.
+#[tokio::test]
+async fn a_turn_must_start_at_a_time() {
+    let mut f = Fixture::new().await;
+    for wrong in ["yesterday", "", "9999-12-30T00:00:00Z"] {
+        f.dispatch(json!({
+            "type": "chat/turnStarted",
+            "turnId": "t0",
+            "startedAt": wrong,
+            "message": {"text": "hi", "origin": {"kind": "user"}},
+        }))
+        .await;
+    }
+    f.start_turn("t1").await;
+    let active = f.chat_state().active_turn.map(|turn| turn.id);
+    assert_eq!(active.as_deref(), Some("t1"));
+}
+
+#[tokio::test]
+async fn a_late_answer_for_a_disposed_session_keeps_nothing() {
+    let mut f = Fixture::new().await;
+    f.start_turn("t1").await;
+    f.call("disposeSession", json!({"channel": "ahp-session:/s1"}))
+        .await;
+    f.eventually(|f| f.mapper.lock().is_empty()).await;
+    f.feed_answer(PROMPT_RESULT_METHOD).await;
+    f.update(text_chunk("agent_message_chunk", "still here"))
+        .await;
+    assert!(f.mapper.lock().is_empty());
+}
+
+/// A message that never reached the agent is not in its history.
+#[tokio::test]
+async fn a_replay_shows_above_a_message_that_was_never_sent() {
+    let mut f = Fixture::restored().await;
+    f.pump();
+    f.adapter.answer("start", json!({"refuse": "no login"}));
+    f.send_turn("t1").await;
+    f.eventually(|f| f.chat_state().turns.len() == 1).await;
+    f.adapter.answer("start", Value::Null);
+    f.notify(HISTORY_STARTED_METHOD, json!({})).await;
+    f.update(text_chunk("user_message_chunk", "an old question"))
+        .await;
+    f.update(text_chunk("agent_message_chunk", "an old answer"))
+        .await;
+    f.notify(HISTORY_LOADED_METHOD, json!({})).await;
+    let texts: Vec<String> = f
+        .chat_state()
+        .turns
+        .iter()
+        .map(|turn| turn.message.text.clone())
+        .collect();
+    assert_eq!(texts, ["an old question", "hi"]);
+}
+
+/// A steer to a session with no agent starts one. When that fails, the message
+/// waits and clients see why.
+#[tokio::test]
+async fn a_steer_that_could_not_be_sent_says_why() {
+    let mut f = Fixture::restored().await;
+    f.adapter.answer("start", json!({"refuse": "no login"}));
+    f.dispatch(pending("steering", "p1", "look here")).await;
+    f.eventually(|f| f.acp_meta()["pendingId"] == "p1").await;
+    let meta = f.acp_meta();
+    assert_eq!(meta["method"], "_session/steering");
+    assert!(meta["error"].as_str().unwrap().contains("no login"));
+    assert!(f.chat_state().steering_message.is_some());
+}
+
+/// An agent that reads nothing holds up its own session, not every session's
+/// events.
+#[tokio::test]
+async fn an_agent_that_takes_no_answer_holds_up_no_events() {
+    let mut f = Fixture::new().await;
+    f.adapter.hold_prompts();
+    f.start_turn("t1").await;
+    f.dispatch(json!({"type": "chat/turnCancelled", "turnId": "t1", "duration": 1}))
+        .await;
+    f.eventually(|f| f.adapter.calls("session/cancel").len() == 1)
+        .await;
+    f.adapter.hold_answers();
+    tokio::time::timeout(
+        Duration::from_secs(2),
+        f.ask(
+            7,
+            "session/request_permission",
+            json!({"sessionId": "acp-s1", "toolCall": {"toolCallId": "c1"}, "options": []}),
+        ),
+    )
+    .await
+    .expect("the next event can be read");
+}
+
+#[tokio::test]
+async fn a_subagents_chat_can_be_marked_read() {
+    let mut f = Fixture::new().await;
+    f.start_turn("t1").await;
+    announce(
+        &f,
+        "child-1",
+        json!({"title": "Look around", "state": {"state": "running"}}),
+    )
+    .await;
+    let chat = worker(&f).resource;
+    let read = |f: &Fixture| worker(f).status & 32 != 0;
+    assert!(!read(&f));
+    f.dispatch_on(&chat, json!({"type": "chat/isReadChanged", "isRead": true}))
+        .await;
+    f.eventually(read).await;
+}

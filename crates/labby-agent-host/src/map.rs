@@ -518,22 +518,12 @@ impl AcpMapper {
         let provider = provider.clone();
         let session = session.clone();
         let events = self.events.clone();
-        let (queued, on_queue) = oneshot::channel();
-        tokio::spawn(async move {
+        run_apart(async move {
             let request = provider.request(&session, method, params);
             tokio::pin!(request);
-            let mut queued = Some(queued);
-            // The first poll writes the frame; the rest only waits for the answer.
-            let mut answered = std::future::poll_fn(|cx| {
-                let poll = request.as_mut().poll(cx);
-                if let Some(queued) = queued.take() {
-                    queued.send(()).ok();
-                }
-                poll
-            });
             let in_time = match limit {
-                Some(limit) => tokio::time::timeout(limit, &mut answered).await.ok(),
-                None => Some((&mut answered).await),
+                Some(limit) => tokio::time::timeout(limit, &mut request).await.ok(),
+                None => Some((&mut request).await),
             };
             let outcome = match in_time {
                 Some(outcome) => outcome,
@@ -550,7 +540,7 @@ impl AcpMapper {
                         return;
                     }
                     tag["late"] = json!(true);
-                    answered.await
+                    request.await
                 }
             };
             match outcome {
@@ -571,8 +561,8 @@ impl AcpMapper {
             if events.send(answer).await.is_err() {
                 tracing::debug!(surface = "agent_host", "provider event sink closed");
             }
-        });
-        drop(on_queue.await);
+        })
+        .await;
     }
 
     async fn prompt_result<P>(
@@ -722,7 +712,15 @@ impl AcpMapper {
                     live.root.parked.clear();
                     live.root.forms.clear();
                 });
-                self.publish(dispatcher, session, actions);
+                let shown = self.publish_in(dispatcher, session, None, actions);
+                if !shown && text(params, "stopReason") == Some("error") {
+                    // A client's turn is open, and this failure is not its own.
+                    pass_through(
+                        dispatcher,
+                        session,
+                        json!({"method": AGENT_STATE_METHOD, "params": params}),
+                    );
+                }
             }
             // It no longer knows, so the turn ends when it goes quiet.
             _ => self.watch_quiet(session, None, self.quiet_after),
@@ -948,18 +946,25 @@ impl AcpMapper {
         }
         if let Some(values) = config::update_values(update) {
             let pending = self.with(session, |live| {
-                if !live.attached && live.root.history.is_none() {
+                if live.root.history.is_some() {
+                    // A replay tells what a setting once was; the session's
+                    // result tells what it is.
+                    return None;
+                }
+                if !live.attached {
                     match update.get("configOptions") {
                         Some(options) => live.early_options = Some(options.clone()),
                         None => live.early_mode = update.get("currentModeId").cloned(),
                     }
                 }
-                live.pending_keys()
+                Some(live.pending_keys())
             });
-            if text(update, "sessionUpdate") == Some("config_option_update") {
-                self.options_listed(dispatcher, session, update, &pending);
+            if let Some(pending) = pending {
+                if text(update, "sessionUpdate") == Some("config_option_update") {
+                    self.options_listed(dispatcher, session, update, &pending);
+                }
+                self.config_confirmed(dispatcher, session, values);
             }
-            self.config_confirmed(dispatcher, session, values);
             // The update's other fields (new choices, names) still reach clients.
             pass_through(
                 dispatcher,
@@ -1442,8 +1447,9 @@ impl AcpMapper {
         }
     }
 
-    /// Show replayed turns in a chat with none yet. One that has some was
-    /// reattached; its history is already on screen.
+    /// Show replayed turns in a chat with none of the agent's yet, above any
+    /// that never reached it. One that has some was reattached; its history is
+    /// already on screen.
     fn load_turns(
         &self,
         dispatcher: &Dispatcher,
@@ -1457,10 +1463,10 @@ impl AcpMapper {
                 live.children.get(id).map(|child| child.chat.clone())
             }),
         };
-        let empty = chat
+        let unseen = chat
             .and_then(|chat| dispatcher.chat_state(&chat))
-            .is_some_and(|state| state.turns.is_empty());
-        if turns.is_empty() || !empty {
+            .is_some_and(|state| state.turns.iter().all(crate::host::never_sent));
+        if turns.is_empty() || !unseen {
             return;
         }
         let loaded = json!({"type": "chat/turnsLoaded", "turns": turns});
@@ -1576,13 +1582,15 @@ impl AcpMapper {
     }
 
     /// The agent asked for something: show it in the chat it is about.
-    async fn agent_request<P: ProviderRuntime>(
+    async fn agent_request<P>(
         &self,
         context: &MapContext<'_, P>,
         request_id: Value,
         method: String,
         params: Value,
-    ) {
+    ) where
+        P: ProviderRuntime + Clone + 'static,
+    {
         let (dispatcher, session) = (context.dispatcher, context.session);
         let child = self.with(session, |live| live.child_of(&params));
         let child = child.as_deref();
@@ -1641,22 +1649,28 @@ impl AcpMapper {
             // cancelled, or the cancelled prompt never ends.
             let answer = crate::provider::cancelled_answer(&method);
             let settled = crate::provider::settled_params(&request_id, &method, &answer);
-            match context.provider.respond(session, request_id, answer).await {
-                Ok(()) => pass_through(
-                    dispatcher,
-                    session,
-                    json!({"method": REQUEST_SETTLED_METHOD, "params": settled}),
-                ),
-                // NotFound: the runtime settled it already. Anything else
-                // leaves the cancelled prompt waiting on the agent.
-                Err(error) => tracing::warn!(
-                    surface = "agent_host",
-                    session = %session,
-                    method = %method,
-                    kind = error.kind(),
-                    "could not answer a request that reached a cancelled turn"
-                ),
-            }
+            let provider = context.provider.clone();
+            let (dispatcher, session) = (dispatcher.clone(), session.clone());
+            // Every session's events wait behind this one.
+            run_apart(async move {
+                match provider.respond(&session, request_id, answer).await {
+                    Ok(()) => pass_through(
+                        &dispatcher,
+                        &session,
+                        json!({"method": REQUEST_SETTLED_METHOD, "params": settled}),
+                    ),
+                    // NotFound: the runtime settled it already. Anything else
+                    // leaves the cancelled prompt waiting on the agent.
+                    Err(error) => tracing::warn!(
+                        surface = "agent_host",
+                        session = %session,
+                        method = %method,
+                        kind = error.kind(),
+                        "could not answer a request that reached a cancelled turn"
+                    ),
+                }
+            })
+            .await;
         } else if !shown {
             pass_through(
                 dispatcher,
@@ -2408,6 +2422,23 @@ where
 
     async fn provider_event(&self, context: MapContext<'_, P>, event: ProviderEvent) {
         let (dispatcher, session) = (context.dispatcher, context.session);
+        let uri = dispatcher.session_uri(session);
+        if dispatcher.has_session(&uri) {
+            self.take_event(&context, event).await;
+        }
+        if !dispatcher.has_session(&uri) {
+            // Disposed, maybe just now: nothing is left to tell, or to keep.
+            self.lock().remove(session);
+        }
+    }
+}
+
+impl AcpMapper {
+    async fn take_event<P>(&self, context: &MapContext<'_, P>, event: ProviderEvent)
+    where
+        P: ProviderRuntime + Clone + 'static,
+    {
+        let (dispatcher, session) = (context.dispatcher, context.session);
         match event {
             ProviderEvent::Notification { method, params, .. } => match method.as_str() {
                 HISTORY_STARTED_METHOD => self.with(session, |live| {
@@ -2433,7 +2464,7 @@ where
                                 json!({"method": method, "params": without_mark(&params), "requestId": request_id}),
                             );
                         } else {
-                            self.agent_request(&context, request_id, method, params)
+                            self.agent_request(context, request_id, method, params)
                                 .await;
                         }
                     }
@@ -2473,7 +2504,7 @@ where
                 params,
                 ..
             } => {
-                self.agent_request(&context, request_id, method, params)
+                self.agent_request(context, request_id, method, params)
                     .await;
             }
             ProviderEvent::Exited { reason, .. } => {
@@ -2495,6 +2526,26 @@ where
         }
         self.sync_background(dispatcher, session);
     }
+}
+
+/// Run `work` on a task of its own and return once it has been polled, which
+/// queues the frame it writes to the adapter first: what the caller writes next
+/// follows it, and an adapter that takes no more holds up only `work`.
+async fn run_apart(work: impl Future<Output = ()> + Send + 'static) {
+    let (queued, on_queue) = oneshot::channel();
+    tokio::spawn(async move {
+        tokio::pin!(work);
+        let mut queued = Some(queued);
+        std::future::poll_fn(|cx| {
+            let poll = work.as_mut().poll(cx);
+            if let Some(queued) = queued.take() {
+                queued.send(()).ok();
+            }
+            poll
+        })
+        .await;
+    });
+    drop(on_queue.await);
 }
 
 fn scratch_chat() -> ChatState {

@@ -949,3 +949,54 @@ async fn a_custom_agent_answers_an_ahp_client() {
     assert!(closed.get("error").is_none(), "{closed}");
     agent.runtime.shutdown().await;
 }
+
+/// An agent that dies on a message saying "crash", and can load its session.
+const FRAGILE_AGENT: &str = r#"
+import json, os, sys
+out = open(os.environ["MOCK_ACP_TRANSCRIPT"], "a", encoding="utf-8")
+for line in sys.stdin:
+    out.write(json.dumps(line) + "\n")
+    out.flush()
+    message = json.loads(line)
+    method = message.get("method")
+    if "id" not in message or method is None:
+        continue
+    if "crash" in line:
+        sys.exit(3)
+    result = {}
+    if method == "initialize":
+        result = {"protocolVersion": 1, "agentCapabilities": {"loadSession": True}}
+    elif method == "session/new":
+        result = {"sessionId": "s-1"}
+    elif method == "session/prompt":
+        result = {"stopReason": "end_turn"}
+    print(json.dumps({"jsonrpc": "2.0", "id": message["id"], "result": result}), flush=True)
+"#;
+
+/// A session whose agent died takes the next message with a new one.
+#[tokio::test]
+async fn a_session_runs_again_after_its_agent_crashed() {
+    let mut agent = CustomAgent::start_as(FRAGILE_AGENT, json!({}), false).await;
+    let chat = agent.chat.clone();
+    for (index, (turn, text, state)) in [("t1", "crash", "error"), ("t2", "hello", "complete")]
+        .into_iter()
+        .enumerate()
+    {
+        let started = json!({
+            "type": "chat/turnStarted", "turnId": turn, "startedAt": "2026-12-22T00:00:00Z",
+            "message": {"text": text, "origin": {"kind": "user"}},
+        });
+        assert_eq!(agent.dispatch(&chat, started).await, None);
+        let dispatcher = agent.dispatcher.clone();
+        let ended = || {
+            let chat = dispatcher.chat_state(&chat)?;
+            chat.active_turn.is_none().then_some(())?;
+            serde_json::to_value(chat.turns.get(index)?).ok()
+        };
+        eventually(|| ended().is_some()).await;
+        let ended = ended().unwrap();
+        assert_eq!(ended["state"], state, "{ended}");
+    }
+    assert_eq!(agent.sent("session/load")[0]["sessionId"], "s-1");
+    agent.runtime.shutdown().await;
+}
