@@ -48,11 +48,14 @@ fn every_e2e_hook_read_in_product_code_is_gated_on_proxy_testkit() {
     for file in files {
         let text = std::fs::read_to_string(&file).expect("read source");
         let lines: Vec<&str> = text.lines().collect();
-        // Everything from `#[cfg(test)]` onwards in a file is test code and
-        // may mention the hook freely (the guard tests themselves do).
+        // Everything from the `#[cfg(test)] mod …` onwards in a file is test
+        // code and may mention the hook freely (the guard tests themselves
+        // do). A `#[cfg(test)]` on a single item does not end product code.
         let test_start = lines
-            .iter()
-            .position(|line| line.trim() == "#[cfg(test)]")
+            .windows(2)
+            .position(|pair| {
+                pair[0].trim() == "#[cfg(test)]" && pair[1].trim_start().starts_with("mod ")
+            })
             .unwrap_or(lines.len());
         for (index, line) in lines.iter().enumerate().take(test_start) {
             if !reads_hook(line) {
