@@ -677,10 +677,7 @@ async fn every_api_action_reaches_live_http_or_proves_auth_denial() {
                         false,
                     )
                     .await;
-                    if intent.service == "bundles"
-                        || (intent.service == "stash"
-                            && !cfg!(target_os = "linux"))
-                    {
+                    if intent.service == "stash" && !cfg!(target_os = "linux") {
                         assert!(
                             matches!(
                                 denied_status,
@@ -892,12 +889,9 @@ async fn every_api_action_reaches_live_http_or_proves_auth_denial() {
         structured_errors.insert("server_logs".into());
         let api_services = action_scenarios::services_for(Surface::Api);
         let mut success_capable_services = api_services.clone();
-        // Provider-backed control-plane services prove their fail-closed path
-        // in this hermetic run; live success is covered by the synthetic
-        // provider integration suite.
-        for provider_backed in ["artifacts", "bundles", "jobs", "sources", "uploads"] {
-            success_capable_services.remove(provider_backed);
-        }
+        // The Artifact library needs a Project-bound caller, so this run proves
+        // its fail-closed path only.
+        success_capable_services.remove("artifacts");
         // On Linux, Stash resolves the bootstrap owner's personal scope through
         // the same owner-scope authorization every other caller-bound service
         // uses, so its read path produces a live success here; the
@@ -932,7 +926,7 @@ async fn every_api_action_reaches_live_http_or_proves_auth_denial() {
         assert!(
             destructive_denials
                 .difference(&required_destructive_denials)
-                .all(|service| matches!(service.as_str(), "artifacts" | "bundles" | "stash")),
+                .all(|service| matches!(service.as_str(), "artifacts" | "stash")),
             "only services with dedicated authenticated fixtures may add a denial"
         );
 

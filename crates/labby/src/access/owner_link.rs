@@ -102,12 +102,6 @@ fn audit(
 }
 
 impl AccessStore {
-    pub(crate) async fn owner_link_consumed(
-        &self,
-        approval: OwnerLinkApproval,
-    ) -> AccessStoreResult<bool> {
-        self.with_connection(move |c| c.query_row("SELECT EXISTS(SELECT 1 FROM access_audit WHERE event_id=?1 AND action='access.owner_link.consume')", [format!("owner-link-consume:{}",approval.approval_id)],|r|r.get(0)).map_err(map_sqlite_error)).await
-    }
     /// Offline operator-only entrypoint. Never expose this method via HTTP/MCP.
     pub(crate) async fn prepare_owner_link(
         &self,

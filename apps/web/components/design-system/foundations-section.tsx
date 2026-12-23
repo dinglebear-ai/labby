@@ -1,5 +1,5 @@
 import { cn } from '@/lib/utils'
-import { discoverKindPresentation } from '@/components/depot/discover-kind-presentation'
+import { artifactKindPresentation } from '@/components/library/artifact-kind-presentation'
 import {
   AURORA_DISPLAY_2,
   AURORA_DISPLAY_NUMBER,
@@ -35,7 +35,7 @@ export function FoundationsSection() {
           <p className="text-sm text-aurora-text-muted">Protocol orange identifies MCP-family kinds. Warning gold remains reserved for guards and operational warnings.</p>
           <div className="flex flex-wrap gap-3">
             {['MCP', 'ACP', 'Skill', 'Agent', 'Prompt', 'Command', 'Hook', 'Plugin', 'Extension', 'Loadout', 'Snippet'].map(kind => {
-              const { icon: Icon, iconStyle, color } = discoverKindPresentation(kind)
+              const { icon: Icon, iconStyle, color } = artifactKindPresentation(kind)
               return <div key={kind} className="flex items-center gap-2 rounded-aurora-1 border border-aurora-border-default bg-aurora-panel-strong p-3">
                 <span style={iconStyle} className="grid size-8 place-items-center rounded-[9px] border"><Icon aria-hidden="true" className="size-4" /></span>
                 <span style={{ color }} className="text-xs font-semibold">{kind}</span>

@@ -1,7 +1,7 @@
 ---
 title: "Artifacts And Agent Skills"
 created: "2026-08-26"
-updated: "2026-11-26"
+updated: "2026-12-23"
 ---
 
 # Artifacts And Agent Skills
@@ -42,7 +42,7 @@ starts `labby mcp`. Without an opt-out, the client would load each skill twice.
 `labby mcp --no-bundled-skills`, or `LABBY_MCP_NO_BUNDLED_SKILLS=1`, removes
 the embedded skills from `skills/list` on that connection. `skills/get` and
 `resources/read` still serve them by URI, as SEP-2640 requires. Operator,
-Artifact, Depot, and upstream skills stay listed. The generated plugin MCP
+Artifact and upstream skills stay listed. The generated plugin MCP
 configurations set the environment variable, because those plugins already
 install the skills. Older binaries ignore an unknown variable, so the plugin
 works with any release. Connections without the plugin, such as VML or a
@@ -116,9 +116,6 @@ The canonical action catalog is generated from code. The lifecycle groups are:
 | Publish | `artifacts.activate`, `.deactivate`, `.rollback`, `.refresh` | Exact revision and optimistic library-version preconditions; publication is atomic |
 | Acquire | `artifacts.import`, `.import_batch` | Exact immutable selectors through server-configured connections; no caller-supplied endpoint, path, bytes, or credential |
 | Managed distribution | `artifacts.transfer_options`, `.pin`, `.follow_managed`, `.follow_update`, `.fork_personal` | Inspect transfer rights, materialize or update an authorized mirror, or create a personal fork |
-| Remote discovery | `artifacts.search_remote`, `.list_remote`, `.get_remote`, `.list_candidates`, `.search_skills_sh`, `.search_ard`, `.search_marketplace`, `.list_mcp_registry`, `.list_acp_registry`, `.authority_status` | Provider-neutral views over configured and public discovery authorities |
-| Remote Skill reads | `artifacts.list_remote_skills`, `.get_remote_skill`, `.load_remote_skill`, `.read_remote_skill` | Explicit reads against one configured remote authority; separate from the local and aggregated native Skills facade |
-| Remote lifecycle | `artifacts.intake_candidate`, `.follow`, `.fork`, `.set_publication`, `.set_license` | Candidate evidence, lineage, publication, redistribution, and takedown policy remain enforced by the remote authority |
 | Retire | `artifacts.archive` | Hides the record from other readers while retaining immutable owner/admin history |
 
 To save an edit, send the `expected_revision_id` returned when you opened the
@@ -128,12 +125,12 @@ Callers that require a particular whole-library state can send
 Each mutation requires a bounded `idempotency_key`. Retrying a committed
 request with the same key and input returns its original receipt.
 
-Every Artifact action, local or remote, passes one transport gate: scope,
+Every Artifact action passes one transport gate: scope,
 audience, and product-credential binding to the requested Project. On a
 Project-bound route the requested Project must be the route's own, and on a
 Team-bound route the Team is the route's Team; `x-labby-project-id` and
 `x-labby-team-id` may restate them but never redirect a call. The owned
-`artifacts` and Depot publish tools also honor a loadout that disables Tools.
+`artifacts` tool also honors a loadout that disables Tools.
 `artifacts.transfer_options` performs a server-credentialed exact acquisition,
 so it requires the same write scope and `AssetUse` permission as
 `artifacts.import`.
@@ -216,19 +213,30 @@ Skills from configured git repositories (`[[skills.sources]]`, see
 after the directory, in configured order, as part of the same directory layer;
 each fetched commit that changes them triggers the same rescan and notification.
 Idempotent receipt replay returns the terminal outcome without applying a second
-mutation. A configured but unavailable Depot or repository source cannot prevent
+mutation. A configured but unavailable repository source cannot prevent
 local create, save, activate, restart recovery, list, get, or read.
 
 ## Acquisition Paths
 
-Repository packs and Depot are optional acquisition paths into the same local
-library; neither is a runtime dependency for serving an already imported Skill.
+A configured repository source is an optional acquisition path into the local
+library; it is not a runtime dependency for serving an already imported Skill.
 Imports select one exact remote Artifact and revision via a named, server-owned
-connection and do not implicitly activate the result.
+connection and do not implicitly activate the result. See
+[Artifact Sources](../runtime/CONFIG.md#artifact-sources) for source
+configuration and address pinning, and
+[Durable Artifact Imports](../runtime/CONFIG.md#durable-artifact-imports) for
+the request shape and bearer placement.
 
-For the concrete Depot/notification-Worker connection, request shape, bearer
-placement, and address-pinning requirements, see
-[Runtime Configuration](../runtime/CONFIG.md#durable-depot-skill-imports).
+`artifacts.follow_managed` accepts only `update_policy: "pinned"`: no source
+reports new revisions, so an update happens when the caller sends
+`artifacts.follow_update` with the exact new revision. A background pass
+rechecks each managed mirror and removes the local copy once its owner or
+assignment no longer permits it.
+
+An external skill catalog, Depot included, connects as an ordinary MCP
+upstream. Its Skills are federated live under the upstream's own exposure
+settings and are not stored in the local library. See
+[Gateway](./GATEWAY.md) for upstream configuration.
 
 Operator directory Skills under `$LABBY_HOME/skills` coexist with managed
 Artifacts. Active first-party names are globally unique in Labby's
@@ -241,76 +249,12 @@ some active Skill already uses the name. If duplicates are already active (for
 example from an older release), neither is served and the gateway logs the
 conflicting Skill name so an operator can rename or deactivate all but one.
 
-The remote control plane extends `artifacts.*` and exposes four supporting
-HTTP-context-only service families (not MCP or in-process Code Mode tools):
+## Source Metadata Boundary
 
-- `sources.*` controls persisted, refreshable ingestion sources;
-- `jobs.*` starts and observes durable repository, registry, MCP, marketplace,
-  and archive ingestion;
-- `uploads.*` creates and inspects short-lived upload slots, while raw bytes use
-  the bounded authenticated `PUT /v1/uploads/{id}` route;
-- `bundles.*` curates and publishes immutable Artifact collections.
-
-The authenticated Administration browser surface also projects the actor-filtered
-canonical Depot operation catalog, including token administration, garbage
-collection, sidecar repair, migration, and other maintenance operations that
-Depot advertises to the configured credential. These operations remain excluded
-from model-facing MCP. Labby revalidates current browser authority, requires
-`lab:admin` plus session CSRF for mutations, binds execution to the validated
-catalog/intent, and Depot independently enforces its write scope and resource
-policy. Callers cannot select arbitrary endpoints, headers, or credentials.
-The `artifacts` service exposes explicit remote Skill reads without publishing
-provider operation names. `list_remote_skills` returns canonical summaries with
-an opaque continuation cursor. `get_remote_skill` accepts the canonical
-`SKILL.md` URI and returns its manifest metadata and exact resource inventory.
-`load_remote_skill` reads that manifest with byte-offset continuation, while
-`read_remote_skill` reads a file or lists one direct-child directory page with
-an opaque directory cursor. The caller may select `connection_id`; omission is
-valid only when exactly one Artifact authority is configured. URI and cursor
-values are authority-owned opaque identities and must be passed back unchanged.
-
-These actions use the same direct HTTPS authority client as the rest of the
-remote Artifact control plane. Labby verifies the operation schema fingerprint,
-revalidates project authority after connection admission, delegates only
-`skills:read`, and redacts provider security metadata. They do not connect to a
-Depot MCP server and they do not change the semantics of native `skills/list`,
-`skills/get`, or local `artifacts.*` reads. Durable remote ingestion continues
-through `jobs.start`.
-
-One Depot connection can provide exact acquisition and the remote control plane,
-but those URLs are separate contracts:
-
-```toml
-[[artifacts.sources]]
-id = "primary"
-kind = "depot"
-endpoint = "https://depot.example/api/artifacts/exact"
-control_plane_url = "https://depot.example"
-pinned_addresses = ["93.184.216.34"]
-bearer_token_env = "LABBY_DEPOT_TOKEN"
-```
-
-`endpoint` receives the exact-revision acquisition request used by local import.
-`control_plane_url` must be a path-free public HTTPS origin; Labby appends only
-its sealed operation and upload paths. Every resolved address is operator-pinned
-and public, redirects are disabled, and `bearer_token_env` names a server-side
-environment variable rather than containing a secret.
-
-## Remote Metadata Boundary
-
-Depot retains the complete authority record. Labby passes the operator-facing
-subset through after redaction: stable identity, kind, descriptive fields,
-revision and content digests, license and publication state, source refresh
-state, job progress, upload state, bundle membership, drift, pagination, and
-timestamps. On import, Labby's local Artifact Library persists the immutable
-revision contents and its smaller source-provenance projection.
-
-The provider adapter removes authorization values, bearer/access tokens,
-credential fields, raw internal errors, stack traces, internal implementation
-state, and operator-only notes recursively before a result reaches API, MCP, or
-the WebUI. Provider errors are normalized to Labby's stable error taxonomy; raw
-provider error bodies are not returned to callers. Successful provider results
-are passed through after recursive sensitive-field redaction.
+On import, the local Artifact Library persists the immutable revision contents
+and a smaller source-provenance projection. Source errors are normalized to
+Labby's stable error taxonomy; raw source error bodies are not returned to
+callers.
 
 ## Limits And Reading
 

@@ -1,7 +1,7 @@
 ---
 title: "Labby Design System Contract"
 created: "2026-07-30"
-updated: "2026-08-18"
+updated: "2026-12-23"
 ---
 
 # Labby Design System Contract
@@ -595,7 +595,7 @@ Labby uses `lucide-react` for product UI icons.
 
 Artifact kind glyphs are reviewed, vendored paths rendered through
 `createLucideIcon` in
-`components/depot/discover-kind-presentation.ts`. Library and Discover share
+`components/library/artifact-kind-presentation.ts`. Artifact surfaces share
 this mapping rather than choosing separate approximate glyphs. Compact Library
 table marks use an 18px tile, 5px radius, and 13px glyph; the default artifact
 tile is 32px with a 9px radius and 16px glyph. These are deliberate

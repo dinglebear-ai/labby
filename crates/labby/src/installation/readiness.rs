@@ -29,16 +29,18 @@ pub(crate) enum Check {
     AgentProvider,
     AgentRun,
     SelectedClients,
+    /// Retired: earlier releases checked Depot search. Kept so their journals
+    /// stay readable; never required, recorded or reported.
+    #[schemars(skip)]
     CatalogSearch,
     McpToolCall,
 }
 
-const REQUIRED: [Check; 6] = [
+const REQUIRED: [Check; 5] = [
     Check::GatewayAuthenticated,
     Check::AgentProvider,
     Check::AgentRun,
     Check::SelectedClients,
-    Check::CatalogSearch,
     Check::McpToolCall,
 ];
 
@@ -126,9 +128,8 @@ fn configuration_digest(root: &Path, check: Check) -> Result<String, ToolError> 
         root.join("config.toml")
     };
     let sections: &[&str] = match check {
-        Check::AgentProvider | Check::AgentRun => &[],
+        Check::AgentProvider | Check::AgentRun | Check::CatalogSearch => &[],
         Check::GatewayAuthenticated | Check::SelectedClients => &["auth", "mcp", "public_urls"],
-        Check::CatalogSearch => &["depot"],
         Check::McpToolCall => &["upstream", "gateway", "mcp", "protected_mcp_routes"],
     };
     let mut referenced_env = std::collections::BTreeSet::new();
@@ -164,11 +165,7 @@ fn configuration_digest(root: &Path, check: Check) -> Result<String, ToolError> 
                 || key.starts_with("LABBY_MCP_HTTP_")
                 || matches!(key, "LABBY_PUBLIC_URL" | "LABBY_MCP_PUBLIC_URL")
         }
-        Check::CatalogSearch => {
-            key.starts_with("LABBY_DEPOT_")
-                || key.starts_with("DEPOT_")
-                || referenced_env.contains(key)
-        }
+        Check::CatalogSearch => false,
         Check::McpToolCall => key.starts_with("LABBY_GATEWAY_") || referenced_env.contains(key),
     };
     let mut saved = BTreeMap::new();
@@ -263,7 +260,6 @@ pub(crate) struct CheckFingerprint {
     check: Check,
     digest: String,
     attempt: String,
-    previous: Option<Evidence>,
 }
 
 pub(crate) fn begin_verification_for_store(
@@ -282,11 +278,7 @@ fn begin_verification_at(
     let _lock = journal_lock(root, subject)?;
     let digest = configuration_digest(root, check)?;
     let mut journal = read(root, subject)?;
-    let previous = if check == Check::CatalogSearch {
-        journal.checks.get(&check).cloned()
-    } else {
-        journal.checks.remove(&check)
-    };
+    journal.checks.remove(&check);
     let attempt = uuid::Uuid::new_v4().to_string();
     journal.attempts.insert(check, attempt.clone());
     save(root, subject, &journal)?;
@@ -294,67 +286,7 @@ fn begin_verification_at(
         check,
         digest,
         attempt,
-        previous,
     })
-}
-
-/// A healthy empty search can retain earlier real-result qualification. It
-/// never creates new evidence or refreshes its timestamp/expiry.
-pub(crate) fn preserve_catalog_verification_for_store(
-    store: &crate::access::AccessStore,
-    subject: &str,
-    expected: CheckFingerprint,
-) -> Result<(), ToolError> {
-    preserve_catalog_verification_at(&store.storage_dir(), subject, expected)
-}
-
-fn preserve_catalog_verification_at(
-    root: &Path,
-    subject: &str,
-    expected: CheckFingerprint,
-) -> Result<(), ToolError> {
-    if expected.check != Check::CatalogSearch {
-        return Err(failure("not a catalog verification"));
-    }
-    let _lock = journal_lock(root, subject)?;
-    let mut journal = read(root, subject)?;
-    if journal.attempts.get(&expected.check) != Some(&expected.attempt) {
-        return Err(failure("A newer verification superseded this check"));
-    }
-    if configuration_digest(root, expected.check)? != expected.digest {
-        return Err(failure("Configuration changed during verification"));
-    }
-    if let Some(previous) = expected
-        .previous
-        .filter(|e| e.configuration_digest == expected.digest)
-    {
-        journal.checks.insert(expected.check, previous);
-        save(root, subject, &journal)?;
-    }
-    Ok(())
-}
-
-pub(crate) fn fail_verification_for_store(
-    store: &crate::access::AccessStore,
-    subject: &str,
-    expected: CheckFingerprint,
-) -> Result<(), ToolError> {
-    fail_verification_at(&store.storage_dir(), subject, expected)
-}
-
-fn fail_verification_at(
-    root: &Path,
-    subject: &str,
-    expected: CheckFingerprint,
-) -> Result<(), ToolError> {
-    let _lock = journal_lock(root, subject)?;
-    let mut journal = read(root, subject)?;
-    // An older failure cannot erase a newer successful attempt either.
-    if journal.attempts.get(&expected.check) == Some(&expected.attempt) {
-        journal.checks.remove(&expected.check);
-        save(root, subject, &journal)?;
-    }
-    Ok(())
 }
 
 fn save(root: &Path, subject: &str, journal: &Journal) -> Result<(), ToolError> {
@@ -759,17 +691,15 @@ mod tests {
     }
 
     #[test]
-    fn newer_failed_attempt_fences_older_success_and_survives_reload() {
+    fn newer_attempt_fences_older_success_and_survives_reload() {
         let root = tempfile::tempdir().unwrap();
         let old = begin_verification_at(root.path(), "user", Check::AgentProvider).unwrap();
         let latest = begin_verification_at(root.path(), "user", Check::AgentProvider).unwrap();
-        fail_verification_at(root.path(), "user", latest).unwrap();
         assert!(complete_attempt(root.path(), "user", old, 10).is_err());
         assert_eq!(
             snapshot_at(root.path(), "user", 11).unwrap().checks[1].status,
             CheckStatus::Pending
         );
-        let latest = begin_verification_at(root.path(), "user", Check::AgentProvider).unwrap();
         complete_attempt(root.path(), "user", latest, 12).unwrap();
         assert_eq!(
             snapshot_at(root.path(), "user", 13).unwrap().checks[1].status,
@@ -790,51 +720,30 @@ mod tests {
     }
 
     #[test]
-    fn healthy_empty_catalog_preserves_real_receipt_without_minting_or_extending_it() {
+    fn journal_with_the_retired_catalog_check_stays_readable_and_unreported() {
         let root = tempfile::tempdir().unwrap();
-        let first = begin_verification_at(root.path(), "user", Check::CatalogSearch).unwrap();
-        preserve_catalog_verification_at(root.path(), "user", first).unwrap();
-        assert_eq!(
-            snapshot_at(root.path(), "user", 11).unwrap().checks[4].status,
-            CheckStatus::Pending
-        );
         record_at(root.path(), "user", Check::CatalogSearch, "public", 10).unwrap();
-        let old = begin_verification_at(root.path(), "user", Check::CatalogSearch).unwrap();
-        let latest = begin_verification_at(root.path(), "user", Check::CatalogSearch).unwrap();
-        preserve_catalog_verification_at(root.path(), "user", latest).unwrap();
-        assert!(preserve_catalog_verification_at(root.path(), "user", old).is_err());
+        record_at(root.path(), "user", Check::AgentProvider, "model", 10).unwrap();
         let state = snapshot_at(root.path(), "user", 11).unwrap();
-        assert_eq!(state.checks[4].status, CheckStatus::Verified);
-        assert_eq!(state.checks[4].verified_at, Some(10));
-        assert_eq!(
-            snapshot_at(root.path(), "user", 11 + MAX_AGE_SECONDS)
-                .unwrap()
-                .checks[4]
-                .status,
-            CheckStatus::NeedsRecheck
+        assert_eq!(state.checks.len(), REQUIRED.len());
+        assert!(
+            state
+                .checks
+                .iter()
+                .all(|check| check.check != Check::CatalogSearch)
         );
-        let failure = begin_verification_at(root.path(), "user", Check::CatalogSearch).unwrap();
-        fail_verification_at(root.path(), "user", failure).unwrap();
-        assert_eq!(
-            snapshot_at(root.path(), "user", 11).unwrap().checks[4].status,
-            CheckStatus::Pending
-        );
+        assert_eq!(state.checks[1].status, CheckStatus::Verified);
     }
 
     #[test]
-    fn older_catalog_failure_cannot_clear_newer_success_and_changed_configuration_is_rejected() {
+    fn verification_rejects_configuration_changed_while_it_ran() {
         let root = tempfile::tempdir().unwrap();
-        let old = begin_verification_at(root.path(), "user", Check::CatalogSearch).unwrap();
-        let latest = begin_verification_at(root.path(), "user", Check::CatalogSearch).unwrap();
-        complete_attempt(root.path(), "user", latest, 10).unwrap();
-        fail_verification_at(root.path(), "user", old).unwrap();
-        assert_eq!(
-            snapshot_at(root.path(), "user", 11).unwrap().checks[4].status,
-            CheckStatus::Verified
-        );
-        let changed = begin_verification_at(root.path(), "user", Check::CatalogSearch).unwrap();
-        std::fs::write(root.path().join("config.toml"), "[depot]\nenabled=false\n").unwrap();
-        assert!(preserve_catalog_verification_at(root.path(), "user", changed.clone()).is_err());
+        let changed = begin_verification_at(root.path(), "user", Check::McpToolCall).unwrap();
+        std::fs::write(
+            root.path().join("config.toml"),
+            "[gateway]\nname=\"changed\"\n",
+        )
+        .unwrap();
         assert!(complete_attempt(root.path(), "user", changed, 12).is_err());
     }
 

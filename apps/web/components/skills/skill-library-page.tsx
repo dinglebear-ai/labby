@@ -98,7 +98,6 @@ function ProjectScopedSkillLibraryPageContent({ initialAction }: { initialAction
   const [query, setQuery] = useState('')
   const [appliedQuery, setAppliedQuery] = useState('')
   const [importing, setImporting] = useState(false)
-  const [importKind, setImportKind] = useState<'repository' | 'depot'>('repository')
   const [importConnection, setImportConnection] = useState('')
   const [importArtifactId, setImportArtifactId] = useState('')
   const [importRevisionId, setImportRevisionId] = useState('')
@@ -331,7 +330,7 @@ function ProjectScopedSkillLibraryPageContent({ initialAction }: { initialAction
     setBusy('import')
     try {
       const source = {
-        kind: importKind,
+        kind: 'repository' as const,
         connection_id: connectionId,
         artifact_id: artifactId,
         revision_id: revisionId,
@@ -342,7 +341,7 @@ function ProjectScopedSkillLibraryPageContent({ initialAction }: { initialAction
         idempotencyKey: requestKey('import'),
       })
       if (!editorOperationIsCurrent(generation, contextIdentity)) return
-      toast.success('Artifact imported', { description: 'The exact provider revision is now stored in this Labby library.' })
+      toast.success('Artifact imported', { description: 'The exact repository revision is now stored in this Labby library.' })
       setImporting(false)
       await load(undefined, appliedQuery)
       if (!editorOperationIsCurrent(generation, contextIdentity)) return
@@ -381,11 +380,10 @@ function ProjectScopedSkillLibraryPageContent({ initialAction }: { initialAction
 
         <DashboardPanel title={importing ? 'Import exact Artifact' : editing ? editingArtifact ? `Revise ${name}` : 'Create a Skill' : selected?.name ?? 'Select a Skill'}>
           {importing ? <form className="grid gap-4" onSubmit={event => { event.preventDefault(); void importArtifact() }}>
-            <p className="text-sm text-aurora-text-muted">Import an immutable revision through a source configured by the Labby operator. Endpoints and credentials never enter the browser.</p>
-            <fieldset className="grid gap-1.5" disabled={busy !== null}><legend className={AURORA_MUTED_LABEL}>Source type</legend><RadioGroup value={importKind} onValueChange={value => setImportKind(value as 'repository' | 'depot')} className="flex min-h-9 items-center gap-5"><label className="flex items-center gap-2 text-sm"><RadioGroupItem value="repository" />Repository</label><label className="flex items-center gap-2 text-sm"><RadioGroupItem value="depot" />Labby</label></RadioGroup></fieldset>
-            <label className="grid gap-1.5"><span className={AURORA_MUTED_LABEL}>{importKind === 'repository' ? 'Repository connection' : 'Labby catalog connection'}</span><Input aria-label="Import connection" value={importConnection} disabled={busy !== null} onChange={event => setImportConnection(event.target.value)} placeholder="team-skills" /></label>
+            <p className="text-sm text-aurora-text-muted">Import an immutable revision from a repository configured by the Labby operator. Endpoints and credentials never enter the browser.</p>
+            <label className="grid gap-1.5"><span className={AURORA_MUTED_LABEL}>Repository connection</span><Input aria-label="Import connection" value={importConnection} disabled={busy !== null} onChange={event => setImportConnection(event.target.value)} placeholder="team-skills" /></label>
             <label className="grid gap-1.5"><span className={AURORA_MUTED_LABEL}>Artifact ID</span><Input aria-label="Import artifact ID" value={importArtifactId} disabled={busy !== null} onChange={event => setImportArtifactId(event.target.value)} /></label>
-            <label className="grid gap-1.5"><span className={AURORA_MUTED_LABEL}>{importKind === 'repository' ? 'Exact object ID' : 'Exact revision ID'}</span><Input aria-label="Import revision ID" className="font-mono text-xs" value={importRevisionId} disabled={busy !== null} onChange={event => setImportRevisionId(event.target.value)} placeholder="sha256:…" /></label>
+            <label className="grid gap-1.5"><span className={AURORA_MUTED_LABEL}>Exact object ID</span><Input aria-label="Import revision ID" className="font-mono text-xs" value={importRevisionId} disabled={busy !== null} onChange={event => setImportRevisionId(event.target.value)} placeholder="sha256:…" /></label>
             <div className="flex justify-end gap-2"><Button type="button" variant="outline" onClick={() => { invalidateEditorLoad(); setImporting(false) }} disabled={busy !== null}>Cancel</Button><Button type="submit" disabled={busy !== null || !importConnection.trim() || !importArtifactId.trim() || !importRevisionId.trim()}>{busy === 'import' ? <Loader2 className="size-4 animate-spin" /> : <Download className="size-4" />}Import exact revision</Button></div>
           </form> : editing ? <div className="grid gap-4">
             <LifecycleRail validation={validation} />

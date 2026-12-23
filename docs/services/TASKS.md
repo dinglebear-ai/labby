@@ -1,14 +1,13 @@
 ---
 title: "Agent Tasks and Schedules"
 created: "2026-09-13"
-updated: "2026-10-24"
+updated: "2026-12-23"
 ---
 
 # Agent Tasks and Schedules
 
 The `tasks` service owns durable Agent Task intents, fenced attempts, results,
-and recurring schedule definitions. Tasks are distinct from Depot ingestion
-jobs. Every Task and schedule belongs to the same `team`, `project`, or
+and recurring schedule definitions. Every Task and schedule belongs to the same `team`, `project`, or
 `personal` owner as its Agent; `installation` is not a valid owner.
 
 Task execution uses the shared Assistant LLM provider described in

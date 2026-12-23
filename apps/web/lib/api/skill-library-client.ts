@@ -62,7 +62,7 @@ export interface SkillMutationReceipt {
 }
 
 export type SkillImportSource =
-  { kind: 'depot' | 'repository'; connection_id: string; artifact_id: string; revision_id: string }
+  { kind: 'repository'; connection_id: string; artifact_id: string; revision_id: string }
 
 export interface SkillRevisionContents {
   library_version: number

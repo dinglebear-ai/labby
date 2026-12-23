@@ -1,7 +1,7 @@
 ---
 title: Claude and Codex Artifact Authoring Reference
 created: "2026-09-16"
-updated: 2026-09-16
+updated: 2026-12-23
 ---
 
 # Claude and Codex Artifact Authoring Reference
@@ -44,7 +44,7 @@ Official sources checked on 2026-09-16:
 
 ## Creator contract
 
-1. Depot catalog tags are catalog metadata. They are not automatically emitted into Claude or Codex files.
+1. Catalog tags are catalog metadata. They are not automatically emitted into Claude or Codex files.
 2. Creator exposes only fields documented by the selected provider/artifact format.
 3. Fields that are not frontmatter must stay in their native file. Examples: Codex subagents are TOML; Codex Skill presentation metadata belongs in `agents/openai.yaml`; plugin metadata belongs in `plugin.json`.
 4. Portable Agent Skills fields remain available when they are part of the Agent Skills specification. Claude-only extensions are labeled **Claude** and Codex-only fields are labeled **Codex**.
@@ -161,7 +161,7 @@ Creator shows a body-native message for these Artifact kinds until a dedicated s
 
 Tests must prove at minimum that:
 
-- Depot tags never leak into provider frontmatter.
+- Catalog tags never leak into provider frontmatter.
 - Codex Prompt names remain filename-derived.
 - provider boolean/integer/JSON/list fields serialize to valid YAML values.
 - Agent Skills naming and size constraints are enforced.

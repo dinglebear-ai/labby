@@ -1,13 +1,13 @@
 ---
 title: "Multi-user authority contract"
 created: "2026-09-05"
-updated: "2026-09-16"
+updated: "2026-12-23"
 status: "implemented-contract"
 ---
 
 # Multi-user authority contract
 
-This document freezes the v1 authority model shared by Labby and Depot. The
+This document freezes the v1 authority model of one Labby installation. The
 older documents in this directory describe the larger workspace vision; where
 they conflict for the multi-user release, this contract is authoritative.
 
@@ -88,9 +88,9 @@ does not grant mutation or create an anonymous Labby principal.
 Roles expand to registered capabilities. Policy code checks capabilities, not
 role names.
 
-- `PlatformAdmin` has installation-wide authority across Labby and Depot,
-  including setup, host configuration, provider credentials, raw logs,
-  backup/restore, global policy, pairing, and recovery. It is explicit,
+- `PlatformAdmin` has installation-wide authority, including setup, host
+  configuration, provider credentials, raw logs, backup/restore, global
+  policy, and recovery. It is explicit,
   auditable, and rare.
 - `TeamOwner` has every Team capability and alone may transfer ownership or
   complete Team deletion. Every active Team has at least one owner.
@@ -113,12 +113,12 @@ only the explicit active context; roles never float into another Team.
 | Resource | Allowed owner scopes | Administrative ceiling |
 | --- | --- | --- |
 | Installation policy, setup, host filesystem, raw logs, provider credentials, backup/recovery | Installation | PlatformAdmin |
-| Library Artifact and Bundle | Team, Project, Personal | owner-scope capability plus Depot policy |
+| Library Artifact | Team, Project, Personal | owner-scope capability |
 | Project and Project membership | Team | TeamOwner or TeamAdmin; final owner rules apply |
 | Gateway policy, Loadout, upstream exposure, runtime binding | Team, Project, Personal where supported | scope administrator; host/process settings remain PlatformAdmin |
 | Stash object | Team, Project, Personal | scope administrator; exact landed principal-Stash contract is the integration base |
 | Agent definition and credential reference | Team, Project, Personal | scope administrator; secret bytes remain in the secret owner |
-| Task and Job | Team, Project, Personal | owner-scope operator; creator alone is not authority |
+| Task | Team, Project, Personal | owner-scope operator; creator alone is not authority |
 | Dev Container definition, instance, and lease | Team, Project, Personal | owner-scope operator; privileged host capabilities default deny |
 
 Ownership is typed and immutable during ordinary update. Transfer is a
@@ -169,7 +169,7 @@ project_membership_epoch
 project_policy_epoch
 resource_policy_epoch
 gateway_catalog_generation
-depot_projection_watermark
+depot_projection_watermark      (reserved; always unset)
 credential_generation
 session_generation
 ```
@@ -199,90 +199,22 @@ Concretely, introduced in AccessStore v7 and retained in the current v9 schema:
 An `AuthorityLease` is a short-lived, non-serializable runtime handle binding
 Principal, action, method, resource identity, `OwnerScope`, epoch vector, and
 expiry. It is not transferable between actions or resources. Catalogs,
-cursors, confirmations, uploads, jobs, agents, Tasks, Dev Containers, Stash
+cursors, confirmations, agents, Tasks, Dev Containers, Stash
 handles, credentials, and retained Code Mode results validate the lease at
 their next safe boundary. Long operations define safe boundaries explicitly
 and stop before acquiring new external effects after revocation.
 
-## Labby and Depot authority
+## Command authority
 
-Labby AccessStore is the sole command authority for Principals, Teams,
-memberships, Projects, role templates, and assignments in a managed pair.
-Depot is authoritative for its durable Library/Artifact resource policy and
-enforces every Depot operation locally. ETS or in-process caches are
-projections, never policy truth.
+Labby AccessStore is the sole command authority for the installation's
+Principals, Teams, memberships, Projects, role templates, and assignments. In-process
+caches are projections, never policy truth. An external service reached as an
+MCP upstream enforces its own policy; Labby authorizes access to that upstream
+and sends it no authority state.
 
-Depot has two mutually exclusive modes:
-
-- `standalone`: Depot owns a local platform administrator, local Team policy,
-  and its own recovery ceremony. Labby assertions are rejected.
-- `labby_managed`: local Team mutation endpoints are disabled. Depot accepts
-  only a paired Labby issuer, consumes its ordered authority projection, and
-  applies signed delegated assertions against that projection.
-
-Pairing is an explicit, locally confirmed transition. There is never more than
-one active command authority. Unpairing cannot silently restore stale local
-administration; it enters recovery-required mode until an audited local
-ceremony establishes a new generation.
-
-## Ordered authority projection
-
-Each Labby authority mutation writes an append-only outbox row in the same
-transaction as its audit event. In v1 the outbox row is a durable "this
-Organization's authority changed" marker, never a replayable event payload:
-**projection is snapshot-only**. The producer coalesces every pending row for
-an Organization into one complete signed snapshot of current state (Principals
-with epochs, platform administrators, Projects, direct memberships with
-epochs, Teams, Team memberships, and Team-Project assignments), chunked at
-most 256 records per envelope and bound to Depot's durable watermark and last
-accepted envelope digest read from Depot's readiness endpoint. Per-event
-deltas are not emitted.
-
-Depot durably records one contiguous watermark and the last accepted envelope
-digest before acknowledging. Labby persists that acknowledgement
-(`authority_outbox_sequences.acknowledged_sequence` / `acknowledged_digest`)
-in the same transaction that marks the covered outbox rows delivered, so the
-chain survives retention and restarts; delivered rows older than seven days
-and covered by the acknowledgement are pruned. A delivery attempt is bounded:
-a row that fails eight attempts is parked as terminally `failed`, surfaced
-through readiness, and swept by the next acknowledged snapshot. One failing
-Organization never stops delivery for the others.
-
-While an Organization is idle, Labby sends a signed `heartbeat` envelope at
-least every 60 seconds carrying no records, `sequence_start == sequence_end
-==` Depot's acknowledged watermark, and `previous_digest` equal to the last
-accepted envelope digest. Depot updates freshness only. Labby readiness
-advances only on real Depot acknowledgements (snapshot or heartbeat), never on
-a local timer; readiness is stale after two heartbeat intervals without one.
-A chain disagreement (Depot restored from an older state) is reported as a
-gap and triggers a full snapshot resynchronization.
-
-Signing uses one canonical JSON profile shared with Depot: object keys sorted
-bytewise, no insignificant whitespace, `serde_json` string escaping, integers
-only. A non-integer number never reaches the signer; encoding fails closed.
-The signature covers every envelope field except `signature`; the payload
-digest covers the canonical `records` array (the digest of `[]` for a
-heartbeat).
-
-Rolling compatibility follows expand/migrate/contract. Producers do not emit
-new required fields until all consumers advertise support. Readers tolerate
-known optional fields, reject unknown required semantics, and record the
-capability-schema generation in authorization evidence.
-
-## Delegated assertions
-
-Labby-to-Depot requests use a signed, short-lived assertion bound to issuer,
-audience, subject Principal, installation, Team/Project/Personal context,
-method, normalized route/action, exact resource or creation intent, authority
-epochs, issued-at, expiry, key ID, and unique assertion ID. Algorithm and key
-type are pinned; `none`, symmetric downgrade, unknown critical headers, and
-untrusted key URLs are rejected. Key rotation overlaps bounded old/new keys.
-
-Reads may retry only while the authority vector remains current. Mutations use
-a durable intent key. Depot atomically records consumption and result, returns
-the prior result for an identical replay, and rejects a mismatched replay.
-Ambiguous outcomes remain `indeterminate` until queried by the same intent.
-General delegation chains are out of scope for v1.
+The `authority_outbox_sequences` and `authority_projection_outbox` tables and
+their triggers remain in schema v9 so existing stores keep validating. Nothing
+reads or delivers those rows.
 
 ## Audit contract
 
@@ -291,35 +223,29 @@ bounded append-only audit record. A policy mutation and its record commit in
 one local transaction. The record includes event/operation ID, timestamp,
 correlation ID, actor Principal, authenticated issuer, action capability,
 typed context and target fingerprints, decision/reason, before/after versions,
-epoch vector, delegated assertion ID when present, and outcome state. It never
-contains bearer tokens, assertions, secret values, raw request bodies, email as
+epoch vector, and outcome state. It never contains bearer tokens, secret values, raw request bodies, email as
 an authority key, or hidden resource names in denial records.
-
-Cross-system audit is correlated, not described as one atomic transaction.
-Depot records receipt, policy decision, intent consumption, and outcome under
-the Labby operation ID.
 
 ## Bootstrap, migration, rollback, and recovery
 
 Upgrade is explicit and resumable:
 
-1. back up AccessStore and Depot durable stores with schema fingerprints;
+1. back up the AccessStore with its schema fingerprint;
 2. expand schemas without changing authority behavior;
 3. create explicit Installation, Organization, bootstrap Principal, and
    PlatformAdministrator rows through a one-time local ceremony bound to a
    `VerifiedIdentity`;
 4. classify every existing durable resource into Installation or that
    Principal's Personal scope; never infer Team sharing;
-5. emit and verify a complete projection snapshot;
-6. run shadow evaluation and compare decisions;
-7. enable enforcement only when unclassified-resource count is zero; and
-8. contract obsolete columns/endpoints only in a later release.
+5. run shadow evaluation and compare decisions;
+6. enable enforcement only when unclassified-resource count is zero; and
+7. contract obsolete columns/endpoints only in a later release.
 
-The restore set includes database, WAL-consistent state, signing keys, key
-generations, projection sequence/watermark, schema fingerprints, and bootstrap
-generation. Restoring only one member of the set enters recovery-required mode.
-Rollback before enforcement restores the complete set. After managed authority
-or new scoped writes begin, binaries may roll back only if the older version
+The restore set includes database, WAL-consistent state, signing keys, schema
+fingerprints, and bootstrap generation. Restoring only one member of the set
+enters recovery-required mode.
+Rollback before enforcement restores the complete set. After new scoped writes
+begin, binaries may roll back only if the older version
 advertises the schema/capability generations it can safely read; otherwise the
 service fails closed. No rollback path re-enables implicit single-user admin.
 
@@ -330,14 +256,14 @@ and expires automatically.
 
 ## Performance and concurrency invariants
 
-AccessStore never performs network, filesystem, process, or Depot work while a
+AccessStore never performs network, filesystem, or process work while a
 write transaction or its serialization mutex is held. Authorization reads are
 bounded and set-based. Catalogs use a shared base index plus owner-scope
 indexes, not a complete per-Principal copy. Lists use keyset pagination with an
 epoch-bound cursor; exact counts are optional and separately budgeted.
 
 Admission limits are enforced per owner scope and Principal, with a platform
-ceiling. Task/job schedulers are fair across owner scopes. Tests and release
+ceiling. Task schedulers are fair across owner scopes. Tests and release
 evidence declare latency, query-count, memory/cardinality, queue fairness, and
 revocation-to-safe-boundary budgets rather than relying on compilation alone.
 
@@ -353,13 +279,9 @@ HTTP API:
 
 - `x-labby-team-id` request header selects the Team for Team-scoped Gateway
   actions (`gateway.loadout.*` and `gateway.protected_route.*` on
-  `POST /v1/gateway`), for Skill Library and provider-backed `artifacts`
-  actions on `POST /v1/artifacts`, and for the `bundles`, `jobs`, `sources`,
-  and `uploads` remote control-plane services, including the Artifact upload
-  route.
-- `x-labby-project-id` request header selects the Project for `artifacts`,
-  `bundles`, `jobs`, `sources`, and `uploads`. Skill Library operations and
-  Artifact uploads require it.
+  `POST /v1/gateway`) and for `artifacts` actions on `POST /v1/artifacts`.
+- `x-labby-project-id` request header selects the Project for `artifacts`.
+  Skill Library operations require it.
 - `x-labby-owner-kind` and `x-labby-owner-id` request headers select the File
   Stash owner on `/v1/stash/*` routes. Action dispatch also accepts
   `owner_kind` and `owner_id` in the JSON `params`, and browser download links
@@ -406,5 +328,5 @@ trimmed, at most 256 bytes, and contain no control characters, whitespace, or
 
 Cross-Organization membership/federation, nested Teams, arbitrary custom
 roles/grants/denies, general ABAC, impersonation, Team-to-Team ownership
-transfer, anonymous Labby serving, billing, SCIM/SAML, and general delegated
-assertion chains are not part of this contract.
+transfer, anonymous Labby serving, billing, SCIM/SAML, and delegated
+assertions to other services are not part of this contract.

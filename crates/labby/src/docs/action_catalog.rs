@@ -145,8 +145,6 @@ const WEB_ACTION_CLIENT_SOURCES: &[&str] = &[
     include_str!("../../../../apps/web/lib/api/setup-client.ts"),
     include_str!("../../../../apps/web/lib/api/snippets-client.ts"),
     include_str!("../../../../apps/web/lib/api/skill-library-client.ts"),
-    include_str!("../../../../apps/web/lib/api/artifact-control-client.ts"),
-    include_str!("../../../../apps/web/components/skills/artifact-control-plane.tsx"),
     include_str!("../../../../apps/web/lib/fs/client.ts"),
 ];
 
@@ -652,13 +650,6 @@ fn dispatch_resource_family(service: &str) -> Option<&'static str> {
 }
 
 fn authority_metadata(service: &str, action: &str, requires_admin: bool) -> AuthorityMetadata {
-    if crate::dispatch::depot_publish::is_publish_call(service, action) {
-        return AuthorityMetadata {
-            boundary: "project_artifact_publish",
-            capability: None,
-            resource_family: Some("artifact_library"),
-        };
-    }
     let capability =
         dispatch_required_capability(service, action).map(|capability| capability.as_wire());
     if let Some(capability) = capability {

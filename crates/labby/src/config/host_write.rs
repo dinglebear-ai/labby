@@ -195,69 +195,6 @@ fn check_regular_or_missing(path: &Path) -> Result<(), HostWriteError> {
     }
 }
 
-/// Patch only discovery-owned fields of one uniquely identified provider.
-/// Authorization, expected-version checks and tombstones belong to dispatch.
-pub fn upsert_depot_provider(
-    document: &mut toml_edit::DocumentMut,
-    provider: &super::depot::ProviderConfig,
-) -> Result<(), HostWriteError> {
-    provider
-        .validate()
-        .map_err(|_| HostWriteError::InvalidDocument)?;
-    if matches!(provider.id.as_str(), "public" | "all") {
-        return Err(HostWriteError::InvalidDocument);
-    }
-    if document.get("depot").is_none() {
-        document["depot"] = toml_edit::Item::Table(toml_edit::Table::new());
-    }
-    let depot = document["depot"]
-        .as_table_mut()
-        .ok_or(HostWriteError::InvalidDocument)?;
-    if depot.get("providers").is_none() {
-        depot["providers"] = toml_edit::Item::ArrayOfTables(toml_edit::ArrayOfTables::new());
-    }
-    let entries = depot["providers"]
-        .as_array_of_tables_mut()
-        .ok_or(HostWriteError::InvalidDocument)?;
-    let matching: Vec<_> = entries
-        .iter()
-        .enumerate()
-        .filter_map(|(index, entry)| {
-            (entry.get("id").and_then(toml_edit::Item::as_str) == Some(provider.id.as_str()))
-                .then_some(index)
-        })
-        .collect();
-    if matching.len() > 1 {
-        return Err(HostWriteError::InvalidDocument);
-    }
-    let index = if let Some(index) = matching.first() {
-        *index
-    } else {
-        if entries.len() >= super::depot::MAX_PROVIDERS - 1 {
-            return Err(HostWriteError::TooLarge);
-        }
-        entries.push(toml_edit::Table::new());
-        entries.len() - 1
-    };
-    let entry = entries
-        .get_mut(index)
-        .ok_or(HostWriteError::InvalidDocument)?;
-    entry["id"] = toml_edit::value(&provider.id);
-    entry["name"] = toml_edit::value(&provider.name);
-    entry["endpoint"] = toml_edit::value(&provider.endpoint);
-    entry["enabled"] = toml_edit::value(provider.enabled);
-    entry["auth_mode"] = toml_edit::value(match provider.auth_mode {
-        super::depot::AuthMode::Anonymous => "anonymous",
-        super::depot::AuthMode::Bearer => "bearer",
-    });
-    if let Some(key) = &provider.bearer_token_env {
-        entry["bearer_token_env"] = toml_edit::value(key);
-    } else {
-        entry.remove("bearer_token_env");
-    }
-    Ok(())
-}
-
 fn no_follow(options: &mut OpenOptions) {
     #[cfg(unix)]
     {

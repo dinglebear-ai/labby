@@ -88,9 +88,6 @@
     "browser_runtime": {
       "ownerScopes": ["team", "project", "personal"]
     },
-    "bundle": {
-      "ownerScopes": ["team", "project", "personal"]
-    },
     "diagnostics": {
       "ownerScopes": ["installation"]
     },
@@ -99,9 +96,6 @@
     },
     "gateway": {
       "ownerScopes": ["installation", "team", "project", "personal"]
-    },
-    "job": {
-      "ownerScopes": ["team", "project", "personal"]
     },
     "platform_administration": {
       "ownerScopes": ["installation"]
@@ -116,12 +110,6 @@
       "ownerScopes": ["installation"]
     },
     "snippet": {
-      "ownerScopes": ["team", "project", "personal"]
-    },
-    "source": {
-      "ownerScopes": ["team", "project", "personal"]
-    },
-    "upload": {
       "ownerScopes": ["team", "project", "personal"]
     },
     "stash": {
@@ -156,15 +144,6 @@
       "manageCapability": "scope.manage"
     },
     {
-      "service": "artifact_publish",
-      "resourceFamily": "artifact_library",
-      "readCapability": "scope.read",
-      "operateCapability": "scope.operate",
-      "manageCapability": "scope.manage",
-      "authorizationBoundary": "project_artifact_publish",
-      "requiredProjectPermission": "ArtifactPublish"
-    },
-    {
       "service": "artifacts",
       "resourceFamily": "artifact_library",
       "readCapability": "scope.read",
@@ -174,13 +153,6 @@
     {
       "service": "browser",
       "resourceFamily": "browser_runtime",
-      "readCapability": "scope.read",
-      "operateCapability": "scope.operate",
-      "manageCapability": "scope.manage"
-    },
-    {
-      "service": "bundles",
-      "resourceFamily": "bundle",
       "readCapability": "scope.read",
       "operateCapability": "scope.operate",
       "manageCapability": "scope.manage"
@@ -209,13 +181,6 @@
     {
       "service": "gateway",
       "resourceFamily": "gateway",
-      "readCapability": "scope.read",
-      "operateCapability": "scope.operate",
-      "manageCapability": "scope.manage"
-    },
-    {
-      "service": "jobs",
-      "resourceFamily": "job",
       "readCapability": "scope.read",
       "operateCapability": "scope.operate",
       "manageCapability": "scope.manage"
@@ -263,13 +228,6 @@
       "manageCapability": "scope.manage"
     },
     {
-      "service": "sources",
-      "resourceFamily": "source",
-      "readCapability": "scope.read",
-      "operateCapability": "scope.operate",
-      "manageCapability": "scope.manage"
-    },
-    {
       "service": "stash",
       "resourceFamily": "stash",
       "readCapability": "scope.read",
@@ -279,13 +237,6 @@
     {
       "service": "tasks",
       "resourceFamily": "task",
-      "readCapability": "scope.read",
-      "operateCapability": "scope.operate",
-      "manageCapability": "scope.manage"
-    },
-    {
-      "service": "uploads",
-      "resourceFamily": "upload",
       "readCapability": "scope.read",
       "operateCapability": "scope.operate",
       "manageCapability": "scope.manage"

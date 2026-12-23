@@ -66,10 +66,9 @@ pub(super) struct AuthenticatedProtectedRoute {
     pub(super) identity: Option<labby_auth::VerifiedIdentity>,
     pub(super) transport: Option<crate::mcp::bound_access::TransportCredentialBinding>,
     pub(super) product_bound: Option<BoundAccessGrant>,
-    pub(super) oauth_delegation: Option<OAuthDelegationCredential>,
+    /// The caller proved a Labby OAuth access token on a Project route.
+    pub(super) project_oauth: bool,
 }
-
-use crate::mcp::bound_access::OAuthDelegationCredential;
 
 pub(super) async fn authenticate_protected_route_request(
     request: &mut Request<Body>,
@@ -197,7 +196,7 @@ pub(super) async fn authenticate_protected_route_request(
                 identity: Some(identity),
                 transport: Some(transport),
                 product_bound: Some(bound),
-                oauth_delegation: None,
+                project_oauth: false,
             });
         }
         ProductCredentialSelection::NotProductCredential => {}
@@ -245,7 +244,7 @@ pub(super) async fn authenticate_protected_route_request(
             identity: None,
             transport: None,
             product_bound: None,
-            oauth_delegation: None,
+            project_oauth: false,
         });
     }
     let Some(auth_state) = auth_state else {
@@ -399,18 +398,11 @@ pub(super) async fn authenticate_protected_route_request(
                 &route.scopes,
             )
         })?;
-    let oauth_delegation = requires_project_binding.then(|| OAuthDelegationCredential {
-        issuer: claims.iss.clone(),
-        subject: claims.sub.clone(),
-        credential_id: claims.jti.clone(),
-        scopes: granted.iter().map(|scope| (*scope).to_owned()).collect(),
-        expires_at: u64::try_from(claims.exp).unwrap_or_default(),
-    });
     Ok(AuthenticatedProtectedRoute {
         identity,
         transport,
         product_bound: None,
-        oauth_delegation,
+        project_oauth: requires_project_binding,
     })
 }
 

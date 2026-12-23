@@ -18,20 +18,15 @@ import {
   Layers,
   LayoutDashboard,
   LibraryBig,
-  ListChecks,
   MessageSquareText,
   MonitorSmartphone,
-  Package,
   Plug,
   RadioTower,
   Route,
   ScrollText,
-  Send,
   Server,
-  Sparkles,
   SquareCode,
   TriangleAlert,
-  Upload,
   Warehouse,
   Wrench,
   type LucideIcon,
@@ -39,7 +34,7 @@ import {
 
 /**
  * Unified Labby information architecture, grouped into the five Orbit spaces
- * the dock shows. Labby owns Discover, Create, and Library; Loadouts and
+ * the dock shows. Labby owns Create and Library; Loadouts and
  * Snippets are Library tabs rather than parallel products. Workspace collects
  * the agent-facing execution surfaces, and Observe keeps operational
  * investigation apart from control-plane configuration.
@@ -47,7 +42,7 @@ import {
 
 export type SpaceId = 'home' | 'gateway' | 'catalog' | 'workspace' | 'observe' | 'settings'
 
-export type MapKind = 'gateway' | 'fleet' | 'galaxy'
+export type MapKind = 'gateway' | 'fleet'
 
 export type ConsoleNavItem = {
   /** Stable key for the destination. */
@@ -121,18 +116,12 @@ const CONSOLE_SPACE_SOURCE: ConsoleSpaceSource[] = [
     label: 'Catalog',
     icon: LibraryBig,
     key: '3',
-    alsoResolves: ['/administration'],
+    alsoResolves: [],
     items: [
-      { id: 'Discover', label: 'Discover', href: '/depot', icon: Sparkles, capability: 'scope.read', tooltipDetail: 'search the Labby catalog', map: 'galaxy' },
-      { id: 'Create', label: 'Create', href: '/create', icon: CirclePlus, capability: 'scope.create', tooltipDetail: 'author artifacts and bundles' },
+      { id: 'Create', label: 'Create', href: '/create', icon: CirclePlus, capability: 'scope.create', tooltipDetail: 'author artifacts' },
       { id: 'Skills', label: 'Skills', href: '/skills', icon: Brain, capability: 'scope.read', tooltipDetail: 'Agent Skills' },
       { id: 'Artifacts', label: 'Artifacts', href: '/library', icon: Warehouse, capability: 'scope.read', tooltipDetail: 'your library' },
       { id: 'Snippets', label: 'Snippets', href: '/snippets', icon: FileCode2, capability: 'scope.read', tooltipDetail: 'saved Code Mode scripts' },
-      { id: 'Bundles', label: 'Bundles', href: '/bundles', icon: Package, capability: 'scope.read', tooltipDetail: 'artifact bundles' },
-      { id: 'Sources', label: 'Sources', href: '/sources', icon: GitBranch, capability: 'platform.manage', tooltipDetail: 'catalog sources' },
-      { id: 'Publishing', label: 'Publishing', href: '/publishing', icon: Send, capability: 'platform.manage', tooltipDetail: 'publish requests' },
-      { id: 'Jobs', label: 'Jobs', href: '/jobs', icon: ListChecks, capability: 'platform.manage', tooltipDetail: 'catalog jobs' },
-      { id: 'Uploads', label: 'Uploads', href: '/uploads', icon: Upload, capability: 'platform.manage', tooltipDetail: 'uploaded packages' },
     ],
   },
   {
@@ -223,7 +212,6 @@ export function spaceForPath(pathname: string): SpaceId | null {
  */
 const DIRECT_ROUTE_MANIFEST: ReadonlyArray<readonly [prefix: string, capability: string]> = [
   ['/gateway', 'platform.manage'],
-  ['/administration', 'platform.manage'],
   ['/docs', 'platform.manage'],
   ['/design-system', 'platform.manage'],
   ['/settings', 'platform.manage'],

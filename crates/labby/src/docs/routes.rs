@@ -66,7 +66,6 @@ mod tests {
     fn route_docs_do_not_include_non_http_service_dispatch_routes() {
         let routes = build_route_docs(&[]);
         assert!(!routes.iter().any(|route| route.path == "/v1/lab_admin"));
-        assert!(!service_has_action_api_route("depot_publish"));
     }
 
     #[test]

@@ -1180,7 +1180,7 @@ mod tests {
     #[cfg(feature = "skills")]
     #[test]
     fn palette_projects_authenticated_artifact_management_actions() {
-        let actions = super::palette_actions("artifacts", &crate::dispatch::artifacts::ACTIONS);
+        let actions = super::palette_actions("artifacts", crate::dispatch::artifacts::ACTIONS);
 
         assert!(
             actions
@@ -1247,7 +1247,7 @@ mod tests {
                         json!({
                             "id": "labby:artifacts::artifacts.import",
                             "params": {
-                                "source": {"kind": "depot", "skill_uri": "skill://depot/demo"},
+                                "source": {"kind": "repository", "skill_uri": "skill://library/demo"},
                                 "expected_library_version": 0,
                                 "idempotency_key": "palette-import-1"
                             },

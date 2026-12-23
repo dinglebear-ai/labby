@@ -3025,7 +3025,7 @@ async fn gateway_tool_updates_code_mode_search_policy_without_restart() {
             (
                 "params".to_string(),
                 serde_json::json!({
-                    "search_sources": ["personal_labby", "public_depot"],
+                    "search_sources": ["personal_labby"],
                     "search_kinds": ["tool", "snippet"]
                 }),
             ),
@@ -3041,7 +3041,7 @@ async fn gateway_tool_updates_code_mode_search_policy_without_restart() {
     assert_eq!(envelope["ok"], true);
     assert_eq!(
         envelope["data"]["search"]["sources"],
-        serde_json::json!(["personal_labby", "public_depot"])
+        serde_json::json!(["personal_labby"])
     );
     assert_eq!(
         envelope["data"]["search"]["kinds"],

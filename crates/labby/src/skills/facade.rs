@@ -324,39 +324,6 @@ impl SkillRegistryContext {
         narrowed
     }
 
-    /// Code Mode searches selected, caller-visible Depot providers through
-    /// their indexed API. Exclude only explicitly bound MCP Skill upstreams
-    /// or ones whose URL directly matches that provider's MCP endpoint.
-    #[cfg(feature = "gateway")]
-    pub(crate) async fn without_depot_skill_upstreams(
-        &self,
-        providers: &[(String, String)],
-        bindings: &BTreeMap<String, String>,
-    ) -> Self {
-        let Some(manager) = self.manager.as_deref() else {
-            return self.clone();
-        };
-        let allowed = manager
-            .current_config()
-            .await
-            .upstream
-            .into_iter()
-            .filter(|upstream| {
-                !providers.iter().any(|(id, endpoint)| {
-                    if bindings.get(&upstream.name) == Some(id) {
-                        return true;
-                    }
-                    upstream.url.as_deref().is_some_and(|url| {
-                        let base = endpoint.trim_end_matches('/');
-                        url == format!("{base}/mcp") || url == format!("{base}/mcp/")
-                    })
-                })
-            })
-            .map(|upstream| upstream.name)
-            .collect::<BTreeSet<_>>();
-        self.narrowed_to_upstreams(Some(&allowed))
-    }
-
     #[must_use]
     pub(crate) fn generation_id(&self) -> u64 {
         self.first_party.id

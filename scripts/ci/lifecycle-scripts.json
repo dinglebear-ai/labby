@@ -18,7 +18,6 @@
     "scripts/check-version-sync.sh",
     "scripts/kache-gate-selftest.sh",
     "scripts/kache-gate.sh",
-    "scripts/qualify-unified-depot.sh",
     "scripts/ci/build-incus-image.sh",
     "scripts/ci/smoke-incus-image.sh",
     "scripts/ci/check-lifecycle-scripts.sh",

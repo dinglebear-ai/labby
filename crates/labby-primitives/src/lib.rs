@@ -14,8 +14,6 @@
 pub mod access;
 pub mod action;
 pub mod agent;
-pub mod authority_projection;
-pub mod canonical_json;
 pub mod dev_container;
 pub mod digest;
 pub mod mcp;

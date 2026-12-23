@@ -178,7 +178,6 @@ pub(crate) fn fixtures() -> BTreeMap<String, ServiceFixture> {
         include_str!("../fixtures/e2e_actions/agents.json"),
         include_str!("../fixtures/e2e_actions/doctor.json"),
         include_str!("../fixtures/e2e_actions/dev_containers.json"),
-        include_str!("../fixtures/e2e_actions/artifact_publish.json"),
         include_str!("../fixtures/e2e_actions/browser.json"),
         include_str!("../fixtures/e2e_actions/fs.json"),
         include_str!("../fixtures/e2e_actions/gateway.json"),
@@ -190,11 +189,7 @@ pub(crate) fn fixtures() -> BTreeMap<String, ServiceFixture> {
         include_str!("../fixtures/e2e_actions/stash.json"),
         include_str!("../fixtures/e2e_actions/tasks.json"),
         include_str!("../fixtures/e2e_actions/artifacts.json"),
-        include_str!("../fixtures/e2e_actions/sources.json"),
         include_str!("../fixtures/e2e_actions/skill_sources.json"),
-        include_str!("../fixtures/e2e_actions/jobs.json"),
-        include_str!("../fixtures/e2e_actions/uploads.json"),
-        include_str!("../fixtures/e2e_actions/bundles.json"),
     ];
     let compiled_services = crate::action_matrix::compiled_intents()
         .map(|intent| intent.service.clone())
@@ -607,9 +602,6 @@ fn dedicated_contract(key: &str) -> Option<(&'static str, &'static str)> {
         "browser:browser.call" => {
             Some(("requires_live_consented_browser_document", "stale_document"))
         }
-        "bundles:bundles.delete" => {
-            Some(("requires_authorized_artifact_project_context", "forbidden"))
-        }
         "gateway:gateway.enrich.apply" => {
             Some(("requires_live_catalog_suggestion", "stale_suggestion"))
         }
@@ -684,7 +676,7 @@ pub(crate) fn dedicated_contract_accepts_for(
 ) -> bool {
     // The isolated MCP runner can fail at either side of the same missing
     // durable-principal boundary: the Linux peer can be denied before
-    // resolution, Depot can be unreachable, or Stash can map the unavailable
+    // resolution, or Stash can map the unavailable
     // authority. These are stable errors; the authenticated restart journey
     // supplies the success evidence.
     if key.starts_with("stash:") && surface == Surface::Mcp {
@@ -746,12 +738,6 @@ fn dedicated_contract_for(key: &str, surface: Surface) -> Option<(&'static str, 
             "daemon_unavailable",
         ));
     }
-    if key.starts_with("artifact_publish:") && surface == Surface::Mcp {
-        return Some((
-            "requires_protected_team_route_bound_grant",
-            "route_scope_denied",
-        ));
-    }
     if key.starts_with("stash:") {
         return if surface == Surface::Mcp {
             Some((
@@ -802,13 +788,9 @@ fn dedicated_contract_for(key: &str, surface: Surface) -> Option<(&'static str, 
                 | "artifacts:artifacts.archive"
                 | "artifacts:artifacts.rollback"
                 | "artifacts:artifacts.refresh"
-                | "artifacts:artifacts.delete_remote"
         )
     {
         return Some(("requires_project_bound_artifact_authority", "forbidden"));
-    }
-    if surface == Surface::Mcp && key == "bundles:bundles.delete" {
-        return Some(("requires_existing_project_bundle", "not_found"));
     }
     if surface == Surface::Mcp
         && matches!(
@@ -834,23 +816,6 @@ fn dedicated_contract_for(key: &str, surface: Surface) -> Option<(&'static str, 
                 | "artifacts:artifacts.create"
                 | "artifacts:artifacts.refresh"
                 | "artifacts:artifacts.import"
-                | "artifacts:artifacts.authority_status"
-                | "artifacts:artifacts.follow"
-                | "artifacts:artifacts.fork"
-                | "artifacts:artifacts.get_remote"
-                | "artifacts:artifacts.intake_candidate"
-                | "artifacts:artifacts.list_acp_registry"
-                | "artifacts:artifacts.list_candidates"
-                | "artifacts:artifacts.list_connections"
-                | "artifacts:artifacts.list_mcp_registry"
-                | "artifacts:artifacts.list_remote"
-                | "artifacts:artifacts.search_ard"
-                | "artifacts:artifacts.search_marketplace"
-                | "artifacts:artifacts.search_remote"
-                | "artifacts:artifacts.search_skills_sh"
-                | "artifacts:artifacts.set_license"
-                | "artifacts:artifacts.set_publication"
-                | "artifacts:artifacts.delete_remote"
         )
     {
         // Artifact authority failures now collapse to the non-enumerating

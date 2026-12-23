@@ -1,7 +1,7 @@
 ---
 title: "Access Control Architecture"
 created: "2026-08-22"
-updated: "2026-08-22"
+updated: "2026-12-23"
 status: "design"
 ---
 
@@ -56,7 +56,7 @@ open transaction, because that inverts the order and can deadlock.
 - **MCP team auto-provision** (`crates/labby/src/api/protected_mcp_route.rs`,
   `crates/labby/src/access/team_provision.rs`): applies only to OAuth-delegated
   requests on a project-bound protected route whose upstreams include
-  `team-depot` (`dispatch::depot_publish::REQUIRED_UPSTREAM`). Admission uses
+  `team-depot`. Admission uses
   `AuthState::is_current_identity_authorized` (admin email, allowlist, or email
   address suffix in the domain list). It creates a Principal and link for a
   new issuer/subject and a Project membership, and never reactivates inactive

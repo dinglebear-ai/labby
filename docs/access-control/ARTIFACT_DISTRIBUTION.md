@@ -1,7 +1,7 @@
 ---
 title: "Artifact Distribution and Personal Labby Sync"
 created: "2026-08-22"
-updated: "2026-08-22"
+updated: "2026-12-23"
 status: "design"
 ---
 
@@ -15,7 +15,7 @@ The primary UX is Add to My Labby or Send to. The implementation must preserve t
 
 Availability is not ownership. Use permission is not copy permission.
 
-This document specifies the broader distribution target, outside the first Project-bound MCP enforcement release. A local subset is implemented: `artifacts.transfer_options`, `artifacts.pin`, `artifacts.follow_managed`, `artifacts.follow_update`, and `artifacts.fork_personal` are registered in `crates/labby/src/dispatch/skill_library/catalog.rs`. AccessStore v9 persists local policy, mirror, and subscription state; `dispatch/skill_library/follow_reconciler.rs` owns background reconciliation. Paired personal-Labby destinations and the remote transfer protocol below remain proposed. Local support does not establish implementation of detached export, reshare, or every policy state described here.
+This document specifies the broader distribution target, outside the first Project-bound MCP enforcement release. A local subset is implemented: `artifacts.transfer_options`, `artifacts.pin`, `artifacts.follow_managed`, `artifacts.follow_update`, and `artifacts.fork_personal` are registered in `crates/labby/src/dispatch/skill_library/catalog.rs`. AccessStore v9 persists local policy, mirror, and subscription state; `dispatch/skill_library/follow_reconciler.rs` owns background reconciliation. Paired personal-Labby destinations and the remote transfer protocol below remain proposed. No configured source reports new revisions, so `artifacts.follow_managed` accepts only the `pinned` update policy and background reconciliation only removes local copies whose access was revoked. Local support does not establish implementation of detached export, reshare, or every policy state described here.
 
 ## Protocol freeze gate
 
@@ -275,7 +275,7 @@ The same primitives can later support:
 - My Labby -> another user's Labby where sharing policy permits;
 - Project Labby -> Personal Labby;
 - personal fork -> request publication to Group/Organization;
-- Labby -> Depot/Bazaar publication through the Artifact provider boundary.
+- Labby -> external registry publication through the Artifact provider boundary.
 
 These flows should reuse Artifact identity/revision/provenance/lineage and the same distribution permissions instead of creating a second sharing protocol.
 

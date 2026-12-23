@@ -101,7 +101,7 @@ pub(crate) const ACTIONS: &[ActionSpec] = &[
 /// The HTTP control plane is Artifact-centered; native Skill protocol reads do
 /// not share its action namespace.
 pub(crate) fn api_actions() -> &'static [ActionSpec] {
-    &crate::dispatch::artifacts::ACTIONS
+    crate::dispatch::artifacts::ACTIONS
 }
 
 #[cfg(test)]
@@ -116,7 +116,7 @@ mod tests {
             .iter()
             .map(|action| action.name)
             .collect::<Vec<_>>();
-        assert_eq!(names.len(), 41);
+        assert_eq!(names.len(), 20);
         assert_eq!(
             names.iter().copied().collect::<BTreeSet<_>>().len(),
             names.len()

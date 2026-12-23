@@ -463,7 +463,7 @@ pub const ACTIONS: &[ActionSpec] = &[
                 name: "search_sources",
                 ty: "string[]",
                 required: false,
-                description: "Replace the Code Mode discovery sources: personal_labby, team_depot, and/or public_depot; an empty array disables all sources",
+                description: "Replace the Code Mode discovery sources; personal_labby is the only one, and an empty array disables discovery",
             },
             ParamSpec {
                 name: "search_kinds",

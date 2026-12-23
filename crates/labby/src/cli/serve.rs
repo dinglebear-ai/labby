@@ -363,23 +363,9 @@ fn bootstrap_skill_library(
     let snapshot = store
         .library_snapshot()
         .context("load Skill Library metadata")?;
-    // Admit `[[artifacts.sources]]` once so the import coordinator and the
-    // control plane project exactly the same sources and each disabled source
-    // is warned about exactly once.
-    let sources = crate::dispatch::artifact_sources::admit_host_sources(
-        &config.artifacts,
-        &config.depot,
-        &|name| std::env::var_os(name),
-    );
+    let sources = crate::dispatch::artifact_sources::admit_host_sources(config);
     sources.warn_rejections();
-    let imports = configure_skill_library_imports(&sources, config, &artifacts_root)?;
-    let controls = Arc::new(
-        crate::dispatch::artifact_control::ArtifactControlPlane::from_admitted_sources(
-            &sources,
-            &config.depot,
-        )
-        .map_err(|error| anyhow::anyhow!(error.to_string()))?,
-    );
+    let imports = configure_skill_library_imports(&sources, &artifacts_root)?;
     let blocking = BoundedBlockingExecutor::new(8, Duration::from_secs(2), Duration::from_secs(30))
         .map_err(|_| anyhow::anyhow!("invalid Skill Library blocking executor configuration"))?;
     initialize_first_party_generation_manager(GenerationSeed {
@@ -417,11 +403,8 @@ fn bootstrap_skill_library(
         coordinator,
         projection,
     ));
-    let runtime = Arc::new(crate::dispatch::skill_library::ProcessSkillLibraryRuntime {
-        service,
-        imports,
-        controls,
-    });
+    let runtime =
+        Arc::new(crate::dispatch::skill_library::ProcessSkillLibraryRuntime { service, imports });
     crate::dispatch::skill_library::install_process_runtime(Arc::clone(&runtime))
         .map_err(|_| anyhow::anyhow!("Skill Library runtime was already initialized"))?;
 
@@ -431,12 +414,10 @@ fn bootstrap_skill_library(
 #[cfg(feature = "skills")]
 fn configure_skill_library_imports(
     sources: &crate::dispatch::artifact_sources::HostArtifactSources<'_>,
-    config: &LabConfig,
     artifacts_root: &Path,
 ) -> Result<Arc<crate::dispatch::skill_library::import::ImportCoordinator>> {
     crate::dispatch::skill_library::import::ImportCoordinator::from_admitted_sources(
         sources,
-        config,
         &artifacts_root.join("acquisition"),
         &|name| std::env::var_os(name),
     )
@@ -450,10 +431,7 @@ fn bootstrap_selected_skill_library_with<T>(
     health: &crate::runtime_health::SubsystemHealth,
     bootstrap: impl FnOnce() -> Result<T>,
 ) -> Option<T> {
-    if !["artifacts", "bundles", "jobs", "sources", "uploads"]
-        .iter()
-        .any(|service| registry.service(service).is_some())
-    {
+    if registry.service("artifacts").is_none() {
         return None;
     }
 
@@ -772,10 +750,6 @@ async fn run_server(
             .await
             .context("bootstrap live-test static bearer authority")?;
     }
-    let _authority_projection =
-        crate::dispatch::depot::authority_projection::start_managed_projection(&config.depot)
-            .await
-            .context("start managed Depot authority projection")?;
     let file_stash_runtime =
         initialize_selected_file_stash_runtime(&registry, config, capability_health.as_ref()).await;
 
@@ -874,21 +848,7 @@ async fn run_server(
         crate::skills::git_sources::spawn(&config.skills, move || on_source_change());
         crate::skills::watch::spawn(move || notify_skills());
     }
-    config
-        .depot
-        .validate_public_acquisition_with_env(&config.artifacts, &|name| std::env::var_os(name))
-        .map_err(anyhow::Error::msg)?;
-    let depot_secrets = crate::dispatch::depot::manager::SecretSnapshot::capture(&config.depot);
-    depot_secrets
-        .validate_local_credentials(&config.depot)
-        .map_err(anyhow::Error::msg)?;
-    let depot_policy =
-        crate::dispatch::depot::manager::host_policy(&config.depot).map_err(anyhow::Error::msg)?;
-    let depot_manager = Arc::new(crate::dispatch::depot::manager::Manager::new(
-        &config.depot,
-        depot_secrets,
-        depot_policy.clone(),
-    ));
+    crate::dispatch::artifact_sources::private_hosts(config).map_err(anyhow::Error::msg)?;
     #[cfg(feature = "gateway")]
     let gateway_manager = build_gateway_runtime(
         config,
@@ -901,7 +861,6 @@ async fn run_server(
         notifier.clone(),
         resource_registry.clone(),
         integrated_trusted_host,
-        Arc::clone(&depot_manager),
         oauth_theme,
     )
     .await?;
@@ -1137,7 +1096,7 @@ async fn run_server(
             tracing::warn!(
                 subsystem = "notifications",
                 error = %error,
-                "persistent notification inbox unavailable; using in-memory inbox"
+                "stored notification inbox unavailable; showing an empty inbox"
             );
             Arc::new(crate::notifications::NotificationCenter::default())
         }
@@ -1145,16 +1104,7 @@ async fn run_server(
 
     let mut state = AppState::from_registry(registry)
         .with_config(config.clone())
-        .with_notification_center(Arc::clone(&notification_center))
-        .with_depot_manager(Arc::clone(&depot_manager), depot_policy)
-        .with_depot_storage(
-            config_path.clone(),
-            dotenv_path().unwrap_or_else(|_| ".env".into()),
-            config_path
-                .parent()
-                .unwrap_or_else(|| Path::new("."))
-                .join("depot-transactions"),
-        )
+        .with_notification_center(notification_center)
         .with_access_runtime(Arc::clone(&access_runtime))
         .with_file_stash_runtime(Arc::clone(&file_stash_runtime))
         .with_http_bind_host(host.clone());
@@ -1422,11 +1372,6 @@ async fn run_server(
             .any(|upstream| upstream.oauth.is_some()),
         web_ui_auth_disabled = state.web_ui_auth_disabled,
         "startup plan resolved"
-    );
-
-    let _depot_notification_monitor = crate::notifications::spawn_depot_failure_monitor(
-        Arc::new(crate::dispatch::depot::DepotClient::from_env()),
-        Arc::clone(&notification_center),
     );
 
     let result = run_http(
@@ -2677,7 +2622,6 @@ async fn build_gateway_runtime(
     notifier: PeerNotifier,
     resource_registry: Option<labby_auth::resource_registry::ResourceRegistry>,
     integrated_trusted_host: bool,
-    depot_manager: Arc<crate::dispatch::depot::manager::Manager>,
     oauth_theme: CliTheme,
 ) -> Result<Arc<GatewayManager>> {
     let gateway_runtime = GatewayRuntimeHandle::default();
@@ -2882,9 +2826,7 @@ async fn build_gateway_runtime(
         crate::skills::code_mode::CanonicalCodeModeSkillProvider,
     ));
     let gateway_manager = gateway_manager.with_code_mode_artifact_search_provider(Arc::new(
-        crate::dispatch::code_mode_search::ProductCodeModeArtifactSearchProvider::production(
-            depot_manager,
-        )?,
+        crate::dispatch::code_mode_search::ProductCodeModeArtifactSearchProvider::production()?,
     ));
     let gateway_manager = gateway_manager.with_code_mode_personal_oauth_provider(Arc::new(
         crate::dispatch::code_mode_authority::CanonicalPersonalOauthProvider,
@@ -3533,7 +3475,6 @@ fn build_mcp_service_with_scope(
     };
     #[cfg(not(feature = "gateway"))]
     let shared_route_runtime: Arc<crate::mcp::runtime::McpRouteRuntime> = Default::default();
-    shared_route_runtime.configure_depot(Arc::clone(&state.depot));
     shared_route_runtime
         .configure_trust_forwarded_headers(state.config.api.trust_forwarded_headers);
     #[cfg(feature = "gateway")]
@@ -4062,22 +4003,6 @@ mod tests {
 
     #[cfg(feature = "skills")]
     #[test]
-    fn every_artifact_control_service_runs_skill_library_bootstrap_independently() {
-        for service in ["artifacts", "bundles", "jobs", "sources", "uploads"] {
-            let registry =
-                filter_registry(build_default_registry(), &[service.to_owned()]).unwrap();
-            let health = crate::runtime_health::SubsystemHealth::default();
-            let result = bootstrap_selected_skill_library_with(&registry, &health, || Ok(41_u8));
-            assert_eq!(
-                result,
-                Some(41),
-                "{service} must initialize the shared runtime"
-            );
-        }
-    }
-
-    #[cfg(feature = "skills")]
-    #[test]
     fn invalid_import_source_isolated_before_runtime_publication() {
         use crate::config::{ArtifactPreferences, ArtifactSourceConfig, ArtifactSourceKind};
 
@@ -4085,30 +4010,23 @@ mod tests {
         let mut config = LabConfig {
             artifacts: ArtifactPreferences {
                 sources: vec![ArtifactSourceConfig {
-                    id: "depot".to_owned(),
-                    kind: ArtifactSourceKind::Depot,
+                    id: "team-repo".to_owned(),
+                    kind: ArtifactSourceKind::Repository,
                     endpoint: "not a url".to_owned(),
                     control_plane_url: None,
                     pinned_addresses: Vec::new(),
                     bearer_token_env: None,
                 }],
+                ..ArtifactPreferences::default()
             },
             ..LabConfig::default()
         };
-        let sources = crate::dispatch::artifact_sources::admit_host_sources(
-            &config.artifacts,
-            &config.depot,
-            &|_| None,
-        );
-        assert!(configure_skill_library_imports(&sources, &config, root.path()).is_ok());
+        let sources = crate::dispatch::artifact_sources::admit_host_sources(&config);
+        assert!(configure_skill_library_imports(&sources, root.path()).is_ok());
 
         config.artifacts = ArtifactPreferences::default();
-        let sources = crate::dispatch::artifact_sources::admit_host_sources(
-            &config.artifacts,
-            &config.depot,
-            &|_| None,
-        );
-        assert!(configure_skill_library_imports(&sources, &config, root.path()).is_ok());
+        let sources = crate::dispatch::artifact_sources::admit_host_sources(&config);
+        assert!(configure_skill_library_imports(&sources, root.path()).is_ok());
     }
 
     #[test]

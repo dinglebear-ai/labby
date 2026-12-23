@@ -92,7 +92,7 @@ pub(crate) fn validate_startup_config(config: &LabConfig) -> Vec<ConfigProblem> 
     // validation fails the process exits before any degraded subsystem is
     // constructed, so later non-fatal checks would only duplicate or invent
     // diagnostics for startup work that never runs.
-    let fatal = if let Err(error) = fatal_depot_checks(config) {
+    let fatal = if let Err(error) = private_host_policy_check(config) {
         problems.push(ConfigProblem {
             code: "config_invalid",
             fatal: true,
@@ -252,31 +252,18 @@ fn host_is_non_loopback(value: &str) -> bool {
         "127.0.0.1" | "::1" | "localhost"
     )
 }
-fn fatal_depot_checks(config: &LabConfig) -> Result<()> {
-    config
-        .depot
-        .validate_public_acquisition_with_env(&config.artifacts, &|name| std::env::var_os(name))
+fn private_host_policy_check(config: &LabConfig) -> Result<()> {
+    crate::dispatch::artifact_sources::private_hosts(config)
+        .map(drop)
         .map_err(anyhow::Error::msg)
-        .context("validate Public Depot acquisition")?;
-    crate::dispatch::depot::manager::SecretSnapshot::capture(&config.depot)
-        .validate_local_credentials(&config.depot)
-        .map_err(anyhow::Error::msg)
-        .context("validate local Depot credentials")?;
-    crate::dispatch::depot::manager::host_policy(&config.depot)
-        .map_err(anyhow::Error::msg)
-        .context("validate Depot host policy")?;
-    Ok(())
+        .context("validate Artifact private hosts")
 }
 
 /// Admit `[[artifacts.sources]]` exactly as `labby serve` does and report every
-/// source it would disable, then prove both Artifact adapters construct.
+/// source it would disable, then prove the import adapters construct.
 #[cfg(feature = "skills")]
 fn skill_library_checks(config: &LabConfig) -> Vec<ConfigProblem> {
-    let sources = crate::dispatch::artifact_sources::admit_host_sources(
-        &config.artifacts,
-        &config.depot,
-        &|name| std::env::var_os(name),
-    );
+    let sources = crate::dispatch::artifact_sources::admit_host_sources(config);
     let mut problems = sources
         .rejected
         .iter()
@@ -289,12 +276,12 @@ fn skill_library_checks(config: &LabConfig) -> Vec<ConfigProblem> {
             ),
         })
         .collect::<Vec<_>>();
-    if let Err(error) = skill_library_adapters(&sources, config) {
+    if let Err(error) = skill_library_adapters(&sources) {
         problems.push(ConfigProblem {
             code: "artifacts_unavailable",
             fatal: false,
             message: format!(
-                "Artifact services would be unavailable: {}. Fix the Artifact/Depot source configuration, then restart Labby.",
+                "Artifact services would be unavailable: {}. Fix the Artifact source configuration, then restart Labby.",
                 error_chain(error.as_ref())
             ),
         });
@@ -305,20 +292,12 @@ fn skill_library_checks(config: &LabConfig) -> Vec<ConfigProblem> {
 #[cfg(feature = "skills")]
 fn skill_library_adapters(
     sources: &crate::dispatch::artifact_sources::HostArtifactSources<'_>,
-    config: &LabConfig,
 ) -> Result<()> {
-    crate::dispatch::artifact_control::ArtifactControlPlane::from_admitted_sources(
-        sources,
-        &config.depot,
-    )
-    .map_err(|error| anyhow::anyhow!(error.to_string()))
-    .context("configure Artifact control plane")?;
     // Adapter construction creates per-source staging directories. Point it at
     // a throwaway directory so the check never writes into LABBY_HOME.
     let staging = tempfile::tempdir().context("create temporary staging directory")?;
     crate::dispatch::skill_library::import::ImportCoordinator::from_admitted_sources(
         sources,
-        config,
         &staging.path().join("acquisition"),
         &|name| std::env::var_os(name),
     )
@@ -506,17 +485,23 @@ backend_url = "http://127.0.0.1:3100/mcp"
     }
 
     #[test]
-    fn invalid_depot_host_policy_is_fatal() {
+    fn invalid_private_host_policy_is_fatal() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("config.toml");
-        std::fs::write(&path, "[depot.private_hosts]\n\"depot.internal\" = []\n").unwrap();
-        let problems = check_config_candidates(&[path]);
-        assert_eq!(problems.len(), 1, "{problems:?}");
-        assert!(problems[0].fatal);
-        assert_eq!(
-            problems[0].message,
-            "validate Depot host policy: invalid Depot host policy"
-        );
+        for table in ["artifacts", "depot"] {
+            std::fs::write(
+                &path,
+                format!("[{table}.private_hosts]\n\"repo.internal\" = []\n"),
+            )
+            .unwrap();
+            let problems = check_config_candidates(&[path.clone()]);
+            assert_eq!(problems.len(), 1, "{problems:?}");
+            assert!(problems[0].fatal);
+            assert_eq!(
+                problems[0].message,
+                "validate Artifact private hosts: invalid Artifact private host policy"
+            );
+        }
     }
 
     /// One unauthorized private pin disables that source on every path when
@@ -531,13 +516,14 @@ backend_url = "http://127.0.0.1:3100/mcp"
         let config = LabConfig {
             artifacts: ArtifactPreferences {
                 sources: vec![ArtifactSourceConfig {
-                    id: "depot".to_owned(),
-                    kind: ArtifactSourceKind::Depot,
-                    endpoint: "https://depot.example.com/api/artifacts/exact".to_owned(),
-                    control_plane_url: Some("https://depot.example.com/".to_owned()),
+                    id: "team-repo".to_owned(),
+                    kind: ArtifactSourceKind::Repository,
+                    endpoint: "https://repo.example.com/api/artifacts/exact".to_owned(),
+                    control_plane_url: None,
                     pinned_addresses: vec!["10.0.0.5".parse().unwrap()],
                     bearer_token_env: None,
                 }],
+                ..ArtifactPreferences::default()
             },
             ..LabConfig::default()
         };
@@ -545,7 +531,7 @@ backend_url = "http://127.0.0.1:3100/mcp"
         assert_eq!(problems.len(), 1, "{problems:?}");
         assert!(!problems[0].fatal);
         assert!(
-            problems[0].message.contains("depot"),
+            problems[0].message.contains("team-repo"),
             "{}",
             problems[0].message
         );

@@ -1,7 +1,7 @@
 ---
 title: "Environment Variables"
 created: "2026-07-30"
-updated: "2026-09-29"
+updated: "2026-12-23"
 ---
 
 # Environment Variables
@@ -98,47 +98,6 @@ it is created. Other variables take the text as is.
   `OP_SERVICE_ACCOUNT_TOKEN` or a 1Password Connect server in its environment.
   On a workstation the 1Password desktop app also works.
 - Each read may take up to 30 seconds, then fails.
-
-## Depot Discovery Credentials
-
-Named Depot discovery providers reference host-managed `LABBY_DEPOT_*_TOKEN`
-keys from TOML. These keys follow the normal process-over-dotenv precedence;
-their values stay server-side. Public Depot uses its fixed anonymous endpoint
-unless the operator configures `[depot.public_read_binding]`; that binding
-requires a protected read credential and an exact acquisition connection.
-See [Depot discovery configuration](CONFIG.md#depot-discovery-configuration).
-
-The legacy keys are `LABBY_DEPOT_URL`, `LABBY_DEPOT_ENABLED`, and
-`LABBY_DEPOT_TOKEN`. The discovery configuration normalizer distinguishes an
-absent enable flag from explicit disable and requires a token for an enabled
-legacy URL. A persisted migration marker or removal tombstone takes precedence
-over legacy environment normalization. See [CONFIG.md](CONFIG.md#depot-discovery-configuration).
-
-## Operator Notifications
-
-These process settings are editable through Settings → Notifications and use
-the normal selected-installation dotenv loading. Settings changes are marked
-restart-required. They are runtime/settings fields, separate from the generated
-per-service `PluginMeta` inventory.
-
-| Variable | Default | Behavior |
-| --- | --- | --- |
-| `LABBY_NOTIFICATIONS_ENABLED` | `true` | Enables the Depot failure monitor; `0`, `false`, `no`, or `off` disables it. Existing inbox records remain readable. |
-| `LABBY_NOTIFICATION_RETENTION` | `200` | Recent inbox records; clamped to 10–2,000 when opening the persistent store. |
-| `LABBY_DEPOT_MONITOR_INTERVAL_SECONDS` | `30` | Poll interval, clamped to 10–3,600 seconds. |
-| `APPRISE_URL` | unset | Optional HTTP(S) Apprise API base URL; redirects are disabled. |
-| `APPRISE_TOKEN` | unset | Optional secret stateful configuration key appended to `/notify/{KEY}`; without it, delivery uses `/notify`. |
-
-The monitor currently requires the legacy `LABBY_DEPOT_ENABLED=1`,
-`LABBY_DEPOT_URL`, and `LABBY_DEPOT_TOKEN` configuration. It does not iterate
-named discovery providers. `APPRISE_TOKEN` values are never returned by the
-settings API: state reports a configured marker and a process-local opaque
-fingerprint for stale-write protection. Delivery has a three-second connect
-and eight-second total request timeout. See
-[Operations](../OPERATIONS.md#operator-notifications) for persistence, retries,
-and coverage limits, and the
-[settings field definitions](../../crates/labby/src/dispatch/setup/settings.rs)
-for the editable schema.
 
 ## Direct Stdio Proxy
 
@@ -457,24 +416,6 @@ stale, mismatched, or replayed evidence leaves the access runtime unavailable
 without changing the database. With the daemon stopped, run
 `labby state access migrate` to activate the approved migration under the
 installation lifecycle lock; it does not bootstrap an owner or issue credentials.
-
-### Managed Depot authority secrets
-
-A `labby_managed` Depot pair resolves two secrets from environment variables
-whose *names* are configurable in the Depot preferences; the values are never
-persisted or projected:
-
-| Variable | Default for | Secret |
-| --- | --- | --- |
-| `LABBY_DEPOT_AUTHORITY_TOKEN` | `authority_bearer_token_env` (bearer presented to Depot's authority inbox) | yes |
-| `LABBY_DEPOT_AUTHORITY_SIGNING_KEY` | `authority_signing_key_env` (base64url, no padding, 32-byte Ed25519 seed for projection envelopes and delegated assertions) | yes |
-
-Configured names must stay in the `LABBY_DEPOT_*` namespace and end in
-`_TOKEN` or `_KEY`. Overlapping key rotation registers up to seven additional
-`(key_id, signing_key_env)` pairs under `authority_overlap_signing_keys`; the
-active key stays `authority_key_id` / `authority_signing_key_env`. The seed
-material is zeroized after the key is derived, and a malformed seed fails
-startup fast.
 
 ## Provisioning Environment
 

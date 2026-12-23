@@ -22,10 +22,10 @@ test('parses server authority and produces an opaque context-qualified cache key
   const snapshot = parseAuthoritySnapshot(payload)
   assert.equal(snapshot.principalId, 'principal-1')
   assert.deepEqual(snapshot.capabilities, ['scope.operate', 'scope.read'])
-  const key = authorityCacheKey(snapshot, 'depot-east')
+  const key = authorityCacheKey(snapshot, 'skills-east')
   assert.equal(key.includes('principal-1'), false)
-  assert.equal(key.includes('depot-east'), false)
-  assert.deepEqual(authorityCacheKey(snapshot, 'depot-east'), key, 'the same subject maps to the same opaque token within a session')
+  assert.equal(key.includes('skills-east'), false)
+  assert.deepEqual(authorityCacheKey(snapshot, 'skills-east'), key, 'the same subject maps to the same opaque token within a session')
 })
 
 test('logout forgets opaque subject tokens so a later session cannot be correlated', () => {

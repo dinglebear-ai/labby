@@ -1,7 +1,7 @@
 ---
 title: "Documentation Maintenance"
 created: "2026-09-27"
-updated: "2026-11-15"
+updated: "2026-12-23"
 ---
 
 # Documentation Maintenance
@@ -252,8 +252,8 @@ fragments, including canonical instruction files. The regression suites in
 these boundaries. Add a fixture whenever changing a checker, not just a prose
 rule describing its intended behavior.
 
-The full `just docs-check` recipe also checks code-generated freshness,
-Depot control-plane documentation, and shipped skill CLI examples. Finish with
+The full `just docs-check` recipe also checks code-generated freshness and
+shipped skill CLI examples. Finish with
 `git diff --check` and confirm the protected trees were not changed. A passing
 link checker proves link integrity, not that every product claim is correct;
 manual source comparison remains required.

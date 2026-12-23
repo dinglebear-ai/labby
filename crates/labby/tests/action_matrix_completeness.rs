@@ -15,10 +15,7 @@ use action_matrix::{
     PersistenceClass, ScenarioKind, ScenarioOwner, Surface, catalog_map, intent_map,
     intent_map_from, intents, validate_intent_shape,
 };
-use authority_matrix::{
-    DEPOT_OPERATIONS, OperationClass, OwnerKind, ResourceFamily, classify_labby,
-    depot_fixture_operation_names, depot_snapshot_operation_names, duplicate_depot_operations,
-};
+use authority_matrix::{OperationClass, OwnerKind, ResourceFamily, classify_labby};
 use labby_primitives::access::{Capability, CapabilitySchemaVersion, RoleTemplate};
 use serde_json::Value;
 
@@ -210,54 +207,6 @@ fn every_registered_action_has_an_authority_classification() {
                 "{}: operation class {:?} disagrees with the reviewed team_member expectation",
                 action.key(),
                 classification.operation
-            );
-        }
-    }
-}
-
-#[test]
-fn depot_operation_authority_snapshot_matches_the_golden_fixture() {
-    // D-I3: the hand-maintained snapshot must name exactly the operations
-    // published by docs/contracts/fixtures/depot-control-plane/operations-v1.json.
-    let golden = depot_fixture_operation_names();
-    let snapshot = depot_snapshot_operation_names();
-    let missing = golden.difference(&snapshot).collect::<Vec<_>>();
-    let stale = snapshot.difference(&golden).collect::<Vec<_>>();
-    assert!(
-        missing.is_empty() && stale.is_empty(),
-        "DEPOT_OPERATIONS drifted from the golden fixture\nmissing: {missing:#?}\nstale: {stale:#?}"
-    );
-    assert_eq!(DEPOT_OPERATIONS.len(), golden.len());
-    assert!(duplicate_depot_operations().is_empty());
-}
-
-#[test]
-fn depot_operation_authority_snapshot_is_well_formed() {
-    for operation in DEPOT_OPERATIONS {
-        assert!(operation.name.starts_with("depot."));
-        assert!(
-            !operation.owners.is_empty(),
-            "{} has no owner kind",
-            operation.name
-        );
-        if operation.resource == ResourceFamily::Platform {
-            assert_eq!(operation.owners, [OwnerKind::Installation]);
-            assert!(
-                !operation.delegated,
-                "{} leaks platform authority",
-                operation.name
-            );
-        } else {
-            assert_eq!(
-                operation.owners,
-                [OwnerKind::Team, OwnerKind::Project, OwnerKind::Personal]
-            );
-        }
-        if operation.operation == OperationClass::Delete {
-            assert!(
-                operation.resource == ResourceFamily::Platform || operation.delegated,
-                "{} has no authorized execution path",
-                operation.name
             );
         }
     }
@@ -502,8 +451,7 @@ fn feature_shape_intent_is_explicit_without_the_live_harness() {
             }
             "fs" => assert!(intent.applicable_features.contains("fs")),
             "lab_admin" => assert!(intent.applicable_features.contains("lab-admin")),
-            "artifacts" | "bundles" | "jobs" | "skill_sources" | "skills" | "sources"
-            | "uploads" => {
+            "artifacts" | "skill_sources" | "skills" => {
                 assert!(intent.applicable_features.contains("skills"));
             }
             "browser" | "gateway" | "snippets" => {
@@ -520,7 +468,6 @@ fn independently_defined_feature_shapes_match_intent_projections() {
         "access",
         "agents",
         "dev_containers",
-        "artifact_publish",
         "projects",
         "doctor",
         "server_logs",
@@ -533,20 +480,15 @@ fn independently_defined_feature_shapes_match_intent_projections() {
         "access",
         "agents",
         "browser",
-        "bundles",
-        "artifact_publish",
         "doctor",
         "dev_containers",
         "gateway",
-        "jobs",
         "projects",
         "server_logs",
         "setup",
         "snippets",
-        "sources",
         "skill_sources",
         "stash",
-        "uploads",
         "tasks",
     ]);
     let shapes = BTreeMap::from([
@@ -561,7 +503,6 @@ fn independently_defined_feature_shapes_match_intent_projections() {
                 "access",
                 "agents",
                 "dev_containers",
-                "artifact_publish",
                 "doctor",
                 "fs",
                 "projects",
@@ -577,18 +518,13 @@ fn independently_defined_feature_shapes_match_intent_projections() {
                 "artifacts",
                 "access",
                 "agents",
-                "bundles",
-                "artifact_publish",
                 "doctor",
                 "dev_containers",
-                "jobs",
                 "projects",
                 "server_logs",
                 "setup",
-                "sources",
                 "skill_sources",
                 "stash",
-                "uploads",
                 "tasks",
             ]),
         ),
@@ -598,7 +534,6 @@ fn independently_defined_feature_shapes_match_intent_projections() {
                 "access",
                 "agents",
                 "dev_containers",
-                "artifact_publish",
                 "doctor",
                 "lab_admin",
                 "projects",
@@ -614,7 +549,6 @@ fn independently_defined_feature_shapes_match_intent_projections() {
                 "browser",
                 "access",
                 "agents",
-                "artifact_publish",
                 "doctor",
                 "dev_containers",
                 "fs",
@@ -624,13 +558,9 @@ fn independently_defined_feature_shapes_match_intent_projections() {
                 "server_logs",
                 "setup",
                 "artifacts",
-                "bundles",
-                "jobs",
                 "snippets",
-                "sources",
                 "skill_sources",
                 "stash",
-                "uploads",
                 "tasks",
             ]),
         ),

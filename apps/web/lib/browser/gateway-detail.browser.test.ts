@@ -263,7 +263,7 @@ test('gateway detail uses a compact summary and endpoint control in mock preview
   assert.equal(hasHorizontalOverflow, false)
 })
 
-/** Map pages (Home, Discover) open on their live map on desktop; the dock's button for the active space opens the page's sheet. */
+/** Map pages (such as Home) open on their live map on desktop; the dock's button for the active space opens the page's sheet. */
 async function openSpaceSheet(page: Page, space: string) {
   // Hydration first renders the narrow layout (sheet open) and only then learns
   // the viewport is wide enough for a map, which closes the sheet. A sheet seen
@@ -284,18 +284,18 @@ async function openHomeSheet(page: Page) {
   await openSpaceSheet(page, 'Home')
 }
 
-test('desktop shell exposes the full palette trigger, Settings, and Discover vocabulary', { concurrency: false }, async (t) => {
+test('desktop shell exposes the full palette trigger, Settings, and Devices vocabulary', { concurrency: false }, async (t) => {
   await startPreviewServer()
 
   const browser = await chromium.launch({ headless: true })
   t.after(async () => { await browser.close() })
 
   const page = await browser.newPage({ viewport: { width: 1360, height: 960 } })
-  await page.goto(`${baseUrl}/depot/`, { waitUntil: 'networkidle' })
-  await openSpaceSheet(page, 'Catalog')
+  await page.goto(`${baseUrl}/devices/`, { waitUntil: 'networkidle' })
+  await openSpaceSheet(page, 'Workspace')
 
-  await assert.doesNotReject(() => page.getByRole('heading', { name: 'Discover', exact: true }).waitFor())
-  assert.equal(await page.locator('[data-crumbleaf]').textContent(), 'Discover')
+  await assert.doesNotReject(() => page.getByRole('heading', { name: 'Devices', exact: true }).waitFor())
+  assert.equal(await page.locator('[data-crumbleaf]').textContent(), 'Devices')
   const paletteTrigger = page.getByRole('button', { name: 'Search and filter' })
   const paletteBox = await paletteTrigger.boundingBox()
   assert.ok(paletteBox && paletteBox.width >= 220, `expected full palette trigger, got ${paletteBox?.width ?? 0}px`)
@@ -312,7 +312,7 @@ test('desktop shell exposes the full palette trigger, Settings, and Discover voc
   await page.waitForURL(`${baseUrl}/settings/`)
 
   await page.setViewportSize({ width: 390, height: 844 })
-  await page.goto(`${baseUrl}/depot/`, { waitUntil: 'networkidle' })
+  await page.goto(`${baseUrl}/devices/`, { waitUntil: 'networkidle' })
   const mobilePaletteTrigger = page.getByRole('button', { name: 'Search and filter' })
   const mobilePaletteBox = await mobilePaletteTrigger.boundingBox()
   assert.equal(mobilePaletteBox?.width, 44)
@@ -385,147 +385,6 @@ test('gateway list stays compact without horizontal overflow in mock preview', {
     if (process.env.LABBY_UI_SCREENSHOT_DIR) await page.screenshot({ path: path.join(process.env.LABBY_UI_SCREENSHOT_DIR, `labby-overview-polish-${theme}.png`) })
   }
 
-})
-
-test('Depot Administration renders live schemas and guards destructive operations', { concurrency: false }, async (t) => {
-  await startPreviewServer()
-
-  const browser = await chromium.launch({ headless: true })
-  t.after(async () => { await browser.close() })
-  const page = await browser.newPage({ viewport: { width: 1440, height: 1000 } })
-  const calls: Array<{ operation: string; params: Record<string, unknown>; destructiveIntent?: { confirmed: boolean; idempotencyKey: string } }> = []
-
-  await page.route('**/v1/depot/status', route => route.fulfill({
-    contentType: 'application/json',
-    body: JSON.stringify({ depot: { configured: true, enabled: true, mutationAuthority: true, authority: 'read', maxResponseBytes: 1_048_576 } }),
-  }))
-  await page.route('**/v1/depot/session', route => route.fulfill({
-    contentType: 'application/json',
-    body: JSON.stringify({
-      contractVersion: 1,
-      authenticated: true,
-      backend: { deploymentId: 'team-depot', backendId: 'tootie-incus', kind: 'hosted', mode: 'remote', accountId: 'lime-technology', tenantId: 'lime-technology-team', teamId: 'skills-team' },
-      principal: { id: 'service-reader' },
-      authority: { generation: 'a'.repeat(64), audience: 'https://depot.dinglebear.ai', actor: null, delegated: false },
-      mutationPolicy: 'read_only',
-    }),
-  }))
-  await page.route('**/v1/depot/operations', async route => {
-    if (route.request().method() === 'GET') {
-      await route.fulfill({ contentType: 'application/json', body: JSON.stringify({ operations: [
-        { name: 'depot.tokens.create', title: 'Create access token', description: 'Create a bearer token.', group: 'access', inputSchema: { type: 'object', properties: { name: { type: 'string', description: 'Token name.' }, scopes: { type: 'array', description: 'Granted scopes.', items: { type: 'string' } } }, required: ['name', 'scopes'] }, annotations: { readOnlyHint: false, destructiveHint: false } },
-        { name: 'depot.tokens.revoke', title: 'Revoke access token', description: 'Revoke a token.', group: 'access', inputSchema: { type: 'object', properties: { tokenId: { type: 'string', description: 'Token id.' } }, required: ['tokenId'] }, annotations: { readOnlyHint: false, destructiveHint: true } },
-        { name: 'depot.artifacts.set_license', title: 'Set Artifact license policy', description: 'Set authoritative license review state.', group: 'catalog', requiredScope: 'write', transportAvailable: true, inputSchema: { type: 'object', properties: { artifactId: { type: 'string', description: 'Hosted Artifact ID.', minLength: 1 }, expectedVersion: { type: 'string', description: 'Mutable Artifact state version.', minLength: 1 }, declared: { type: ['string', 'null'], description: 'Declared license; null clears it.', minLength: 1 }, detected: { type: 'array', description: 'Detected license evidence.', items: {} } }, required: ['artifactId', 'expectedVersion'], additionalProperties: false }, annotations: { readOnlyHint: false, destructiveHint: false } },
-        { name: 'depot.test.fraction', title: 'Validate fractional quantity', description: 'Exercise a provider-declared number schema.', group: 'catalog', inputSchema: { type: 'object', properties: { amount: { type: 'number', minimum: 0.25, maximum: 2.75, default: 1.5 } }, required: ['amount'], additionalProperties: false }, annotations: { readOnlyHint: true, destructiveHint: false } },
-        { name: 'depot.maintenance.gc', title: 'Collect unreferenced CAS blobs', description: 'Run garbage collection.', group: 'operations', inputSchema: { type: 'object', properties: {}, required: [] }, annotations: { readOnlyHint: false, destructiveHint: true } },
-      ] }) })
-      return
-    }
-    const call = route.request().postDataJSON() as { operation: string; params: Record<string, unknown>; destructiveIntent?: { confirmed: boolean; idempotencyKey: string } }
-    // Source administration on this page loads its read-only lists in the background; only operator runs are recorded.
-    if (call.operation === 'depot.sources.list' || call.operation === 'depot.ingest.list') {
-      const result = call.operation === 'depot.sources.list' ? { sources: [] } : { jobs: [] }
-      await route.fulfill({ contentType: 'application/json', body: JSON.stringify({ schemaVersion: 'labby.depot-compatibility/v1', result }) })
-      return
-    }
-    calls.push(call)
-    await route.fulfill({ contentType: 'application/json', body: JSON.stringify({ schemaVersion: 'labby.depot-compatibility/v1', result: { ok: true } }) })
-  })
-
-  await page.goto(`${baseUrl}/administration/`, { waitUntil: 'networkidle' })
-  await assert.doesNotReject(() => page.getByText('Canonical operations').waitFor())
-  await assert.doesNotReject(() => page.getByText('team-depot', { exact: true }).waitFor())
-  await assert.doesNotReject(() => page.getByText('lime-technology-team/skills-team').waitFor())
-  assert.match(await page.locator('body').innerText(), /delegated/i)
-  await page.getByRole('button', { name: /^Access/ }).click()
-  await page.getByRole('button', { name: /Create access token/ }).click()
-  await page.getByLabel('name').fill('labby-admin')
-  await page.getByLabel('scopes').fill('skills:read, skills:write')
-  await page.getByRole('button', { name: 'Review and run' }).click()
-  await page.getByText('"ok": true').waitFor()
-  assert.deepEqual(calls[0], { operation: 'depot.tokens.create', params: { name: 'labby-admin', scopes: ['skills:read', 'skills:write'] } })
-
-  await page.getByRole('button', { name: 'Close' }).first().click()
-  await page.getByRole('button', { name: /Revoke access token/ }).click()
-  await page.getByLabel('tokenId').fill('token-1')
-  await assert.doesNotReject(async () => assert.equal(await page.getByRole('button', { name: 'Run destructive operation' }).isDisabled(), true))
-  await page.getByLabel('Confirm permanent operation').check()
-  await assert.doesNotReject(async () => assert.equal(await page.getByRole('button', { name: 'Run destructive operation' }).isEnabled(), true))
-  await page.getByRole('button', { name: 'Run destructive operation' }).click()
-  await page.getByText('"ok": true').waitFor()
-  assert.equal(calls[1]?.operation, 'depot.tokens.revoke')
-  assert.deepEqual(calls[1]?.params, { tokenId: 'token-1' })
-  assert.equal(calls[1]?.destructiveIntent?.confirmed, true)
-  assert.match(calls[1]?.destructiveIntent?.idempotencyKey ?? '', /^[0-9a-f-]{36}$/)
-  await assert.doesNotReject(async () => assert.equal(await page.getByLabel('Confirm permanent operation').isChecked(), false))
-
-  await page.getByRole('button', { name: 'Close' }).first().click()
-  await page.getByRole('button', { name: /Revoke access token/ }).click()
-  await page.getByLabel('tokenId').fill('token-2')
-  await assert.doesNotReject(async () => assert.equal(await page.getByLabel('Confirm permanent operation').isChecked(), false))
-  await assert.doesNotReject(async () => assert.equal(await page.getByRole('button', { name: 'Run destructive operation' }).isDisabled(), true))
-  await page.getByLabel('Confirm permanent operation').check()
-  await page.getByRole('button', { name: 'Run destructive operation' }).click()
-  await page.getByText('"ok": true').waitFor()
-  assert.equal(calls[2]?.operation, 'depot.tokens.revoke')
-  assert.deepEqual(calls[2]?.params, { tokenId: 'token-2' })
-  assert.notEqual(calls[2]?.destructiveIntent?.idempotencyKey, calls[1]?.destructiveIntent?.idempotencyKey)
-
-  await page.getByRole('button', { name: 'Close' }).first().click()
-  await page.getByRole('button', { name: /^Catalog/ }).click()
-  await page.getByRole('button', { name: /Set Artifact license policy/ }).click()
-  await page.getByLabel('artifactId').fill('artifact-1')
-  await page.getByLabel('expectedVersion').fill('version-7')
-  await page.getByLabel('detected').fill('[{"kind":"license","value":"MIT"}]')
-  await page.getByLabel('Send null (clear)').check()
-  await page.getByRole('button', { name: 'Review and run' }).click()
-  await page.getByText('"ok": true').waitFor()
-  assert.deepEqual(calls[3], { operation: 'depot.artifacts.set_license', params: { artifactId: 'artifact-1', expectedVersion: 'version-7', declared: null, detected: [{ kind: 'license', value: 'MIT' }] } })
-
-  await page.getByRole('button', { name: 'Close' }).first().click()
-  await page.getByRole('button', { name: /Validate fractional quantity/ }).click()
-  const amount = page.getByRole('spinbutton', { name: /^amount/ })
-  assert.equal(await amount.inputValue(), '1.5', 'fractional provider default must survive catalog validation')
-  await amount.fill('0.1')
-  await page.getByRole('button', { name: 'Run operation', exact: true }).click()
-  await page.getByText('amount must be at least 0.25.', { exact: true }).waitFor()
-  assert.equal(calls.length, 4, 'an out-of-bounds fraction must not reach the provider')
-  await amount.fill('1.5')
-  await page.getByRole('button', { name: 'Run operation', exact: true }).click()
-  await page.getByText('"ok": true').waitFor()
-  assert.deepEqual(calls[4], { operation: 'depot.test.fraction', params: { amount: 1.5 } })
-
-  await page.keyboard.press('Escape')
-  await page.setViewportSize({ width: 390, height: 844 })
-  const hasHorizontalOverflow = await page.evaluate(() => document.documentElement.scrollWidth > document.documentElement.clientWidth)
-  assert.equal(hasHorizontalOverflow, false)
-  await page.getByRole('button', { name: /^Overview/ }).focus()
-  await page.keyboard.press('Tab')
-  assert.match(await page.evaluate(() => document.activeElement?.textContent ?? ''), /Sources/)
-})
-
-test('mock Depot Discovery labels Add as preview-only and never submits an import', { concurrency: false }, async (t) => {
-  await startPreviewServer()
-
-  const browser = await chromium.launch({ headless: true })
-  t.after(async () => { await browser.close() })
-  const page = await browser.newPage({ viewport: { width: 1440, height: 1000 } })
-  const actionCalls: Array<{ action: string; params: Record<string, unknown> }> = []
-  await page.route('**/v1/artifacts', async route => {
-    const call = route.request().postDataJSON() as { action: string; params: Record<string, unknown> }
-    actionCalls.push(call)
-    await route.fulfill({ contentType: 'application/json', body: JSON.stringify({}) })
-  })
-
-  await page.goto(`${baseUrl}/depot/?artifactProvider=mcp-registry&artifact=unraid-ops`, { waitUntil: 'networkidle' })
-  const add = page.getByRole('button', { name: 'Add to Library' })
-  await assert.doesNotReject(() => add.waitFor())
-  await add.click()
-  await page.getByText('Preview: unraid-ops would be added to Library', { exact: true }).waitFor()
-
-  assert.equal(actionCalls.some(call => call.action === 'artifacts.import'), false)
-  assert.equal(await page.getByRole('button', { name: 'Add to Library' }).count(), 1)
-  assert.equal(await page.getByRole('button', { name: 'Already in Library' }).count(), 0)
 })
 
 test('overview metrics and volume bars drill into exact Usage slices', { concurrency: false }, async (t) => {
@@ -732,7 +591,6 @@ test('every admin route stays overflow-free on narrow phone, phone, and tablet',
       '/',
       '/agents/',
       '/create/',
-      '/depot/',
       '/design-system/',
       '/dev-containers/',
       '/docs/',
@@ -751,7 +609,6 @@ test('every admin route stays overflow-free on narrow phone, phone, and tablet',
       '/settings/services/',
       '/settings/agents/',
       '/settings/authentication/',
-      '/settings/depot/',
       '/settings/notifications/',
       '/settings/surfaces/',
       '/skills/',
@@ -995,267 +852,6 @@ test('stale Loadouts clients hard-navigate after a new static build is deployed'
     () => '__labbySkewMarker' in window,
   )
   assert.equal(staleDocumentSurvived, false, 'build skew must replace the stale document')
-})
-
-test('Discover cards preserve source filters and centered inspection on desktop and mobile', { concurrency: false, skip: 'Mock preview bypasses production Depot HTTP; equivalent UI coverage is exercised by the aligned mock fixtures.' }, async (t) => {
-  await startPreviewServer()
-  const browser = await chromium.launch({ headless: true })
-  t.after(() => browser.close())
-  const page = await browser.newPage({ viewport: { width: 1440, height: 1000 } })
-  const errors: string[] = []
-  page.on('pageerror', error => errors.push(error.message))
-  const fixtures = [
-    { providerId: 'team', artifactId: 'review', id: 'review', kind: 'skill', title: 'Review changes', namespace: 'team', description: 'Review a scoped change before publishing.', currentRevision: { id: 'r1', authoredAt: new Date(Date.now() - 4 * 60 * 60 * 1000).toISOString() }, license: { declared: 'MIT', reviewState: 'unreviewed' } },
-    { providerId: 'catalog', artifactId: 'review', id: 'review', kind: 'agent', title: 'Release reviewer', namespace: 'community', description: 'Check a release against its acceptance criteria.' },
-  ]
-  let releaseInitial!: () => void
-  let observeInitial!: () => void
-  const initialPending = new Promise<void>(resolve => { releaseInitial = resolve })
-  const initialRequested = new Promise<void>(resolve => { observeInitial = resolve })
-  let firstDiscovery = true
-  await page.route('**/v1/depot/**', async route => {
-    const path = new URL(route.request().url()).pathname
-    if (path.endsWith('/providers')) {
-      await route.fulfill({ json: ['team', 'catalog'].map(id => ({ id, name: id === 'team' ? 'Team Depot' : 'Catalog Depot', enabled: true, health: { state: 'healthy', observedAt: null, provenance: null, retryNotBefore: null } })) })
-      return
-    }
-    const request = route.request().postDataJSON()
-    if (path.endsWith('/detail')) {
-      const row = fixtures.find(item => item.providerId === request.providerId && item.artifactId === request.artifactId)!
-      const { providerId, artifactId, ...artifact } = row
-      await route.fulfill({ json: { schemaVersion: 'labby.depot-compatibility/v2', providerId, artifactId, artifact } })
-      return
-    }
-    if (firstDiscovery) {
-      firstDiscovery = false
-      observeInitial()
-      await initialPending
-    }
-    const items = fixtures.filter(item => (!request.provider || item.providerId === request.provider) && (!request.kind || item.kind === request.kind) && (!request.query || item.title.toLowerCase().includes(request.query.toLowerCase())))
-    await route.fulfill({ json: { schemaVersion: 'labby.depot-compatibility/v2', scope: request.provider ?? 'all', scopeEpoch: 'test', items, providerOutcomes: [], failures: [], coverageComplete: true, knownTotal: items.length, totalIsExact: true, state: items.length ? 'complete' : 'empty', nextCursor: null } })
-  })
-  await page.goto(`${baseUrl}/depot/`, { waitUntil: 'domcontentloaded' })
-  await initialRequested
-  await page.getByRole('button', { name: 'Kind and source filters', exact: true }).click()
-  // Both active filter choices are no-ops while the initial response is held.
-  // Invalidating the request here would discard its result without a URL change.
-  await page.getByRole('dialog', { name: 'Kind and source filters', exact: true }).getByRole('button', { name: 'All sources', exact: true }).click()
-  await page.getByRole('dialog', { name: 'Kind and source filters', exact: true }).getByRole('button', { name: 'All kinds', exact: true }).click()
-  await page.keyboard.press('Escape')
-  releaseInitial()
-  await page.getByRole('heading', { name: 'Review changes', exact: true }).waitFor()
-  assert.equal(await page.locator('article').count(), 2)
-  await page.locator('article time').filter({ hasText: '4h ago' }).waitFor()
-  assert.equal(await page.locator('article time').getAttribute('datetime'), fixtures[0].currentRevision?.authoredAt)
-  await page.getByRole('button', { name: 'Kind and source filters', exact: true }).click()
-  const filters = page.getByRole('dialog', { name: 'Kind and source filters', exact: true })
-  await filters.getByRole('button', { name: 'agent', exact: true }).click()
-  await page.getByRole('heading', { name: 'Review changes', exact: true }).waitFor({ state: 'hidden' })
-  await page.getByRole('heading', { name: 'Discover', exact: true }).click()
-  await filters.waitFor({ state: 'hidden' })
-  await page.getByRole('button', { name: 'Kind and source filters', exact: true }).click()
-  await filters.getByRole('button', { name: 'All kinds', exact: true }).click()
-  await page.keyboard.press('Escape')
-  await filters.waitFor({ state: 'hidden' })
-  if (process.env.DISCOVER_SCREENSHOTS) await page.screenshot({ path: `${process.env.DISCOVER_SCREENSHOTS}/discover-desktop.png`, fullPage: true })
-  await page.getByRole('button', { name: 'Sort, density and layout', exact: true }).click()
-  const viewOptions = page.getByRole('dialog', { name: 'Sort, density and layout', exact: true })
-  await viewOptions.getByRole('button', { name: 'Comfortable', exact: true }).click()
-  assert.equal(await page.locator('article').first().getAttribute('data-density'), 'comfortable')
-  assert.equal(await page.locator('article > a').first().evaluate(element => getComputedStyle(element).paddingLeft), '24px')
-  await viewOptions.getByRole('button', { name: 'List', exact: true }).click()
-  assert.equal(await page.locator('article > a').first().evaluate(element => getComputedStyle(element).display), 'grid')
-  await viewOptions.getByRole('button', { name: 'Cards', exact: true }).click()
-  await viewOptions.getByRole('button', { name: 'Default', exact: true }).click()
-  await page.keyboard.press('Escape')
-  await viewOptions.waitFor({ state: 'hidden' })
-  await page.getByRole('button', { name: 'Filter to Team Labby', exact: true }).click()
-  await page.getByRole('heading', { name: 'Release reviewer', exact: true }).waitFor({ state: 'hidden' })
-  await page.getByRole('heading', { name: 'Review changes', exact: true }).click()
-  const dialog = page.getByRole('dialog')
-  await dialog.waitFor()
-  await dialog.getByRole('heading', { name: 'Review changes', exact: true }).waitFor()
-  // Source and revision details are collapsed by default in the inspection dialog.
-  await dialog.getByText('Source and revision', { exact: true }).click()
-  await dialog.getByText('Declared license', { exact: true }).waitFor()
-  await dialog.getByText('MIT', { exact: true }).waitFor()
-  const box = await dialog.boundingBox()
-  assert.ok(box && box.width > 600 && Math.abs(box.x + box.width / 2 - 720) < 3)
-  assert.match(page.url(), /artifactProvider=team/)
-  if (process.env.DISCOVER_SCREENSHOTS) await page.screenshot({ path: `${process.env.DISCOVER_SCREENSHOTS}/discover-inspection.png`, animations: 'disabled' })
-  await page.keyboard.press('Escape')
-  await dialog.waitFor({ state: 'hidden' })
-  assert.match(page.url(), /provider=team/)
-  assert.doesNotMatch(page.url(), /artifactProvider/)
-  assert.equal(await page.locator('a[data-artifact-key]').first().evaluate(element => element === document.activeElement), true)
-  await page.setViewportSize({ width: 390, height: 844 })
-  await page.getByRole('heading', { name: 'Review changes', exact: true }).click()
-  await dialog.waitFor()
-  const narrow = await dialog.boundingBox()
-  assert.ok(narrow && narrow.x >= 0 && narrow.x + narrow.width <= 390)
-  if (process.env.DISCOVER_SCREENSHOTS) await page.screenshot({ path: `${process.env.DISCOVER_SCREENSHOTS}/discover-mobile.png`, animations: 'disabled' })
-  await dialog.getByRole('button', { name: 'Close', exact: true }).click()
-  await dialog.waitFor({ state: 'hidden' })
-  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true)
-  await page.getByRole('button', { name: 'Kind and source filters', exact: true }).click()
-  await filters.waitFor()
-  const filterBox = await filters.boundingBox()
-  assert.ok(filterBox && filterBox.x >= 0 && filterBox.x + filterBox.width <= 390)
-  await filters.getByRole('button', { name: 'Catalog Labby', exact: true }).click()
-  await page.keyboard.press('Escape')
-  await filters.waitFor({ state: 'hidden' })
-  await page.getByRole('heading', { name: 'Release reviewer', exact: true }).waitFor()
-  assert.deepEqual(errors, [])
-})
-
-test('Discover kind searches reject stale pagination and restore query context from history', { concurrency: false, skip: 'Mock preview bypasses production Depot HTTP; stale list generations are covered in request-lanes.test.ts.' }, async (t) => {
-  await startPreviewServer()
-  const browser = await chromium.launch({ headless: true })
-  t.after(() => browser.close())
-  const page = await browser.newPage({ viewport: { width: 1440, height: 1000 } })
-  // This flow intentionally exercises several debounced searches and history
-  // transitions. Shared CI runners can take longer than Playwright's default
-  // 30-second locator timeout while the complete browser suite runs in parallel.
-  page.setDefaultTimeout(60_000)
-  const errors: string[] = []
-  page.on('pageerror', error => errors.push(error.message))
-  await page.addInitScript(() => {
-    // Keep pagination under explicit user control so the response race is deterministic.
-    window.IntersectionObserver = class {
-      observe() {} unobserve() {} disconnect() {} takeRecords() { return [] }
-    } as unknown as typeof IntersectionObserver
-  })
-  const requests: Array<{ provider?: string; query: string; kind?: string; cursor?: string }> = []
-  let releasePage!: () => void
-  let pageRequested!: () => void
-  const pagePending = new Promise<void>(resolve => { releasePage = resolve })
-  const awaitingPage = new Promise<void>(resolve => { pageRequested = resolve })
-  let unavailable = true
-  await page.route('**/v1/depot/providers', route => route.fulfill({ json: ['public', 'team'].map(id => ({ id, name: id === 'public' ? 'Public Depot' : 'Team Depot', enabled: true, health: { state: 'healthy', observedAt: null, provenance: null, retryNotBefore: null } })) }))
-  await page.route('**/v1/depot/discover', async route => {
-    const request = route.request().postDataJSON() as typeof requests[number]
-    requests.push(request)
-    if (request.cursor) { pageRequested(); await pagePending }
-    const failed = request.query === 'waiting' && unavailable
-    const partial = request.query === 'partial'
-    const title = request.cursor ? 'Stale pagination must stay hidden' : request.kind === 'skill' ? `Skill ${request.query || 'beyond-first-pages'}` : 'First page MCP'
-    const items = failed ? [] : [{ providerId: request.provider ?? 'public', artifactId: title, id: title, kind: request.kind ?? 'mcp', title, currentRevisionId: 'exact-revision' }]
-    await route.fulfill({ json: {
-      schemaVersion: 'labby.depot-compatibility/v2', scope: request.provider ?? 'all', scopeEpoch: 'epoch', items,
-      providerOutcomes: [{ providerId: 'public', state: failed ? 'failed' : 'exhausted' }],
-      failures: failed ? [{ providerId: 'public', kind: 'unavailable' }] : partial ? [{ providerId: 'team', kind: 'unsupported_kind' }] : [],
-      coverageComplete: !failed && !partial, knownTotal: failed ? null : 120, totalIsExact: !failed && !partial,
-      state: failed ? 'all_failed' : partial ? 'partial' : 'complete',
-      nextCursor: !request.kind && !request.cursor && !request.query ? 'a'.repeat(43) : null,
-    } }).catch(() => undefined)
-  })
-  await page.goto(`${baseUrl}/depot/`, { waitUntil: 'networkidle' })
-  await page.getByRole('heading', { name: 'First page MCP', exact: true }).waitFor()
-  await page.getByRole('button', { name: 'Load more', exact: true }).click()
-  await awaitingPage
-  const input = page.getByRole('textbox', { name: 'Search Labby artifacts' })
-  await input.fill('py')
-  releasePage()
-  await page.getByText('Enter at least 3 characters to search.', { exact: true }).waitFor()
-  await page.waitForTimeout(400)
-  assert.equal(await page.getByRole('heading', { name: 'Stale pagination must stay hidden', exact: true }).count(), 0)
-  assert.equal(await page.getByRole('button', { name: 'Load more', exact: true }).count(), 0)
-  assert.equal(requests.some(request => request.query === 'py'), false)
-  await input.fill('python')
-  await page.getByRole('button', { name: 'Kind and source filters', exact: true }).click()
-  await page.getByRole('dialog', { name: 'Kind and source filters', exact: true }).getByRole('button', { name: 'skill', exact: true }).click()
-  await page.keyboard.press('Escape')
-  await page.getByRole('heading', { name: 'Skill python', exact: true }).waitFor()
-  assert.equal(new URL(page.url()).searchParams.get('kind'), 'skill')
-  assert.equal(requests.at(-1)?.kind, 'skill')
-  assert.equal(requests.at(-1)?.cursor, undefined)
-  await page.evaluate(() => history.pushState(null, '', '/depot/?q=frontend&kind=skill'))
-  await page.getByRole('heading', { name: 'Skill frontend', exact: true }).waitFor()
-  assert.equal(await input.inputValue(), 'frontend')
-  await page.goBack()
-  await page.getByRole('heading', { name: 'Skill python', exact: true }).waitFor()
-  assert.equal(await input.inputValue(), 'python')
-  await page.goForward()
-  await page.getByRole('heading', { name: 'Skill frontend', exact: true }).waitFor()
-  await page.getByRole('button', { name: 'Filter to Team Labby', exact: true }).click()
-  await page.waitForFunction(() => new URL(location.href).searchParams.get('provider') === 'team')
-  await page.getByRole('heading', { name: 'Skill frontend', exact: true }).waitFor()
-  assert.equal(requests.at(-1)?.provider, 'team')
-  assert.equal(requests.at(-1)?.kind, 'skill')
-  await input.fill('waiting')
-  await page.getByText('Search results are not complete yet.', { exact: true }).waitFor()
-  assert.equal(await page.getByText('No artifacts match this search.', { exact: true }).count(), 0)
-  await page.getByText('Total unavailable', { exact: true }).waitFor()
-  unavailable = false
-  await page.getByRole('button', { name: 'Retry search', exact: true }).click()
-  await page.getByRole('heading', { name: 'Skill waiting', exact: true }).waitFor()
-  await page.getByRole('button', { name: 'Remove provider filter', exact: true }).click()
-  await input.fill('partial')
-  await page.getByText('Some sources do not support this kind filter. Results cover the supported sources only.', { exact: true }).waitFor()
-  await page.getByRole('heading', { name: 'Skill partial', exact: true }).waitFor()
-  if (process.env.DISCOVER_SCREENSHOTS) await page.screenshot({ path: `${process.env.DISCOVER_SCREENSHOTS}/discover-kind-partial.png`, fullPage: true })
-  assert.deepEqual(errors, [])
-})
-
-test('Discover discards delayed detail and import preparation after inspection closes', { concurrency: false, skip: 'Mock preview bypasses production Depot HTTP; stale detail/import generations are covered in request-lanes.test.ts.' }, async (t) => {
-  await startPreviewServer()
-  const browser = await chromium.launch({ headless: true })
-  t.after(() => browser.close())
-  const page = await browser.newPage({ viewport: { width: 1440, height: 1000 } })
-  // Detail responses carry provider identity in the envelope, so the artifact body omits it.
-  const detailArtifact = (query: string) => ({ id: `skill-${query}`, kind: 'skill', title: `Skill ${query}`, currentRevisionId: 'exact-revision' })
-  const row = (query: string) => ({ providerId: 'public', artifactId: `skill-${query}`, ...detailArtifact(query) })
-  let releaseDetail!: () => void, observeDetail!: () => void
-  const detailPending = new Promise<void>(resolve => { releaseDetail = resolve })
-  const detailRequested = new Promise<void>(resolve => { observeDetail = resolve })
-  let releaseImport!: () => void, observeImport!: () => void
-  const importPending = new Promise<void>(resolve => { releaseImport = resolve })
-  const importRequested = new Promise<void>(resolve => { observeImport = resolve })
-  let detailCount = 0, imports = 0
-  await page.route('**/v1/depot/providers', route => route.fulfill({ json: [{ id: 'public', name: 'Public Depot', enabled: true, health: { state: 'healthy', observedAt: null, provenance: null, retryNotBefore: null } }] }))
-  await page.route('**/v1/depot/discover', route => {
-    const request = route.request().postDataJSON()
-    return route.fulfill({ json: { schemaVersion: 'labby.depot-compatibility/v2', scope: 'all', scopeEpoch: 'epoch', items: [row(request.query || 'initial')], providerOutcomes: [], failures: [], coverageComplete: true, knownTotal: 1, totalIsExact: true, state: 'complete', nextCursor: null } })
-  })
-  await page.route('**/v1/depot/artifacts/detail', async route => {
-    const request = route.request().postDataJSON()
-    if (detailCount++ === 0) { observeDetail(); await detailPending }
-    const artifact = detailArtifact(String(request.artifactId).replace('skill-', ''))
-    await route.fulfill({ json: { schemaVersion: 'labby.depot-compatibility/v2', providerId: 'public', artifactId: artifact.id, artifact } }).catch(() => undefined)
-  })
-  await page.route('**/v1/artifacts', async route => {
-    const request = route.request().postDataJSON()
-    if (request.action === 'artifacts.list_connections') {
-      observeImport(); await importPending
-      await route.fulfill({ json: { connections: [{ id: 'public' }] } })
-    } else if (request.action === 'artifacts.list') {
-      await route.fulfill({ json: { library_version: 0, artifacts: [] } })
-    } else {
-      if (request.action === 'artifacts.import') imports++
-      await route.fulfill({ json: { committed_library_version: 1 } })
-    }
-  })
-  await page.goto(`${baseUrl}/depot/?kind=skill`, { waitUntil: 'networkidle' })
-  await page.getByRole('heading', { name: 'Skill initial', exact: true }).click()
-  await detailRequested
-  await page.keyboard.press('Escape')
-  const input = page.getByRole('textbox', { name: 'Search Labby artifacts' })
-  await input.fill('python')
-  releaseDetail()
-  await page.getByRole('heading', { name: 'Skill python', exact: true }).waitFor()
-  assert.equal(await page.getByRole('dialog').count(), 0)
-  assert.equal(await page.getByRole('heading', { name: 'Skill initial', exact: true }).count(), 0)
-  await page.getByRole('heading', { name: 'Skill python', exact: true }).click()
-  await page.getByRole('button', { name: 'Add to Library', exact: true }).click()
-  await importRequested
-  await page.keyboard.press('Escape')
-  await input.fill('frontend')
-  const releasedResponse = page.waitForResponse(response => response.url().endsWith('/v1/artifacts') && response.request().postDataJSON().action === 'artifacts.list_connections')
-  releaseImport()
-  await releasedResponse
-  await page.getByRole('heading', { name: 'Skill frontend', exact: true }).waitFor()
-  assert.equal(imports, 0)
-  assert.equal(await page.getByText('Exact Artifact imported into Labby', { exact: true }).count(), 0)
 })
 
 test('Overview pointer drag reorders both directions within lanes and persists after reload', { concurrency: false }, async (t) => {

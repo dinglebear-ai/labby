@@ -2787,19 +2787,6 @@ mod tests {
         assert!(paths.contains_key("/health"), "missing /health path");
         assert!(paths.contains_key("/ready"), "missing /ready path");
         assert!(
-            !paths.contains_key("/v1/depot_publish"),
-            "MCP-only Depot publishing must not be advertised as an HTTP route"
-        );
-        let schemas = spec["components"]["schemas"]
-            .as_object()
-            .expect("component schemas should be an object");
-        assert!(
-            schemas
-                .keys()
-                .all(|name| !name.starts_with("Depot_publish")),
-            "MCP-only Depot publishing must not inject unreachable HTTP schemas"
-        );
-        assert!(
             paths.contains_key(APPS_MANIFEST_API_ROUTE),
             "missing {APPS_MANIFEST_API_ROUTE} path"
         );

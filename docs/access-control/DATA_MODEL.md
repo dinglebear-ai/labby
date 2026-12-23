@@ -1,7 +1,7 @@
 ---
 title: "Access Control Data Model"
 created: "2026-08-22"
-updated: "2026-09-30"
+updated: "2026-12-23"
 status: "mixed-current-and-design"
 ---
 
@@ -111,7 +111,7 @@ The current `access.db` contains these tables (source file in parentheses when n
 | Identity and Organization | `organizations`, `principals`, `principal_links`, `principal_epochs` |
 | Projects | `projects`, `project_memberships`, `project_membership_epochs`, `project_loadouts`, `project_policy_publications` |
 | Teams and platform | `groups` (Teams are `kind = 'team'`), `team_memberships`, `team_invitations`, `team_project_assignments`, `platform_administrators`, `gateway_team_credential_bindings` |
-| Authority projection | `authority_outbox_sequences`, `authority_projection_outbox` |
+| Authority outbox (retained in schema v9; written by triggers, read by nothing) | `authority_outbox_sequences`, `authority_projection_outbox` |
 | Agents and tasks | `agent_definitions`, `agent_definition_audit`, `agent_sessions`, `agent_tasks`, `agent_task_audit` |
 | Bootstrap and product credentials (`credential_schema.rs`) | `access_installations`, `access_tombstones`, `bootstrap_proofs`, `project_credentials`, `credential_idempotency` |
 | Dev containers (`dev_container.rs`) | `dev_container_templates`, `dev_container_instances`, `dev_container_ledger`, `dev_container_owner_quotas` |

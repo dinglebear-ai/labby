@@ -61,6 +61,8 @@ import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip
 import { ToolExposureTable } from '@/components/gateway/tool-exposure-table'
 import { PrimitiveExposureTable } from '@/components/gateway/primitive-exposure-table'
 import type { GatewaySaveRollback } from '@/components/gateway/gateway-form-dialog'
+import { FirstToolCheck } from '@/components/gateway/first-tool-check'
+import { firstToolCheckEndpoint } from '@/lib/api/first-tool-check'
 import { TestResultPanel } from '@/components/gateway/test-result-panel'
 import { CleanupResultPanel } from '@/components/gateway/cleanup-result-panel'
 import { useGateway, useGatewayMutations, useProtectedMcpRoutes } from '@/lib/hooks/use-gateways'
@@ -214,6 +216,7 @@ export function ServerDetailPage({ gatewayId }: GatewayDetailContentProps) {
   const [envDraft, setEnvDraft] = useState('')
   const [headerMenuOpen, setHeaderMenuOpen] = useState(false)
   const [isStartingOauth, setIsStartingOauth] = useState(false)
+  const [toolCheckOpen, setToolCheckOpen] = useState(false)
   const [catalogEditorOpen, setCatalogEditorOpen] = useState(false)
   const [activeTab, setActiveTab] = useState<'overview' | 'catalog' | 'activity' | 'routes' | 'runtime' | 'config' | 'settings' | 'warnings' | 'logs'>(searchParams.get('tab') === 'logs' ? 'logs' : 'overview')
   const [cleanupResult, setCleanupResult] = useState<{ gateway: Gateway; result: Awaited<ReturnType<typeof cleanupGateway>> } | null>(null)
@@ -223,6 +226,7 @@ export function ServerDetailPage({ gatewayId }: GatewayDetailContentProps) {
     allToolNames,
     currentExposedToolNames,
   } = useStableToolExposure(gateway?.discovery.tools ?? [])
+  const toolCheckEndpoint = gateway ? firstToolCheckEndpoint(gateway) : undefined
   const isLabGateway = gateway?.source === 'in_process'
   const surfaceEntries = gateway?.surfaces
     ? ([
@@ -1054,6 +1058,16 @@ export function ServerDetailPage({ gatewayId }: GatewayDetailContentProps) {
                 </DetailCard>
               ) : null}
             </div> : null}
+            {toolCheckEndpoint ? (
+              <DetailCard padding="18px 20px" className="mt-4">
+                {toolCheckOpen ? <FirstToolCheck server={gateway.name} endpoint={toolCheckEndpoint} /> : (
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <p className="text-sm text-aurora-text-muted">Approve one read-only tool call to confirm this server works. It completes the first-use step.</p>
+                    <Button variant="outline" onClick={() => setToolCheckOpen(true)}>Verify a tool call</Button>
+                  </div>
+                )}
+              </DetailCard>
+            ) : null}
           </TabsContent>
 
           <TabsContent value="config">

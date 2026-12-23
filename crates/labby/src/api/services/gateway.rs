@@ -1488,7 +1488,7 @@ mod tests {
                 "action": "gateway.code_mode.set",
                 "params": {
                     "mcp_ui_enabled": false,
-                    "search_sources": ["team_depot"],
+                    "search_sources": ["personal_labby"],
                     "search_kinds": ["skill", "prompt"]
                 }
             }),
@@ -1501,7 +1501,7 @@ mod tests {
             .expect("body");
         let payload: serde_json::Value = serde_json::from_slice(&body).expect("json");
         assert_eq!(payload["mcp_ui_enabled"], false);
-        assert_eq!(payload["search"]["sources"], json!(["team_depot"]));
+        assert_eq!(payload["search"]["sources"], json!(["personal_labby"]));
         assert_eq!(payload["search"]["kinds"], json!(["skill", "prompt"]));
         assert!(!manager.code_mode_app_state().is_enabled());
         assert!(!manager.code_mode_config().await.mcp_ui_enabled);

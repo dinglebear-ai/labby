@@ -1,16 +1,15 @@
 ---
 title: "File Stash"
 created: "2026-09-05"
-updated: "2026-12-20"
+updated: "2026-12-23"
 ---
 
 # File Stash
 
 File Stash is Labby's built-in service for personal- or Team-scoped arbitrary
 files owned by an authenticated principal or one explicitly selected Team. Labby owns the local metadata and
-blob lifecycle, so this capability meets the built-in-service exception. Depot
-is not a dependency and an explicitly configured remote target never falls back
-to File Stash.
+blob lifecycle, so this capability meets the built-in-service exception. An
+explicitly configured remote target never falls back to File Stash.
 
 This document is the normative File Stash contract. File Stash is registered on Linux
 and is available through authenticated HTTP, generic service

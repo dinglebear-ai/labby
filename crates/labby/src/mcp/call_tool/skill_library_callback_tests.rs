@@ -470,14 +470,8 @@ async fn authenticated_http_call_tool_reaches_process_library_for_read_and_mutat
         )
         .expect("import coordinator"),
     );
-    let controls = Arc::new(
-        crate::dispatch::artifact_control::ArtifactControlPlane::from_config(
-            &crate::config::ArtifactPreferences::default(),
-        )
-        .expect("control plane"),
-    );
-    // The owner has durable access, so each refusal here must come from
-    // the transport boundary before the action consumes parameters or connects.
+    // The owner has durable access, so this refusal must come from the
+    // transport boundary.
     use crate::dispatch::skill_library::auth::{
         SkillLibraryCaller, SkillLibrarySurface, SkillLibraryTransport,
     };
@@ -486,28 +480,23 @@ async fn authenticated_http_call_tool_reaches_process_library_for_read_and_mutat
         [],
         SkillLibraryTransport::bearer(SkillLibrarySurface::Mcp, true),
     );
-    for action in crate::dispatch::remote_control::REMOTE_ARTIFACT_ACTIONS {
-        let error = crate::dispatch::skill_library::surface::dispatch_authorized_action(
-            &service,
-            Some(imports.clone()),
-            &access_runtime,
-            unscoped.clone(),
-            "bootstrap-default",
-            action.name,
-            serde_json::json!({}),
-            &crate::dispatch::skill_library::audit::SkillLibraryCorrelationId::server(
-                "remote-transport-matrix",
-            ),
-        )
-        .await
-        .unwrap_err();
-        assert_eq!(error.kind(), "forbidden", "{}", action.name);
-    }
-    let runtime = Arc::new(crate::dispatch::skill_library::ProcessSkillLibraryRuntime {
-        service,
-        imports,
-        controls,
-    });
+    let error = crate::dispatch::skill_library::surface::dispatch_authorized_action(
+        &service,
+        Some(imports.clone()),
+        &access_runtime,
+        unscoped,
+        "bootstrap-default",
+        "artifacts.list",
+        serde_json::json!({}),
+        &crate::dispatch::skill_library::audit::SkillLibraryCorrelationId::server(
+            "unscoped-transport",
+        ),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(error.kind(), "forbidden");
+    let runtime =
+        Arc::new(crate::dispatch::skill_library::ProcessSkillLibraryRuntime { service, imports });
     assert!(
         crate::dispatch::skill_library::install_process_runtime(runtime).is_ok(),
         "the production process Skill Library installs once in this regression"

@@ -81,7 +81,7 @@ export function SettingsOverviewCards({
       <SettingsCard title="Gateway">
         <SettingsRow
           label="Readiness"
-          description="First-use checks: provider, Agent, applications, Discover and a working tool."
+          description="First-use checks: provider, Agent, applications and a working tool."
           control={
             readiness
               ? <OrbitBadge tone={readiness.ready ? 'success' : 'warn'}>{readiness.ready ? 'OK' : `${readiness.verified} of ${readiness.total}`}</OrbitBadge>

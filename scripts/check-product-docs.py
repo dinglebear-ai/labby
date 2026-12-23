@@ -24,7 +24,6 @@ TOP_LEVEL_DOCS = {
     "docs/PLUGINS.md",
     "docs/RUST.md",
     "docs/TECH.md",
-    "docs/depot-unified-frontend.md",
     "apps/README.md",
     "apps/web/README.md",
     "apps/web/components/aurora/README.md",

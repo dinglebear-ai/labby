@@ -1,11 +1,15 @@
 ---
 title: "Phabby Migration Ledger"
-status: active-plan
+status: superseded
 created: "2026-08-22"
-updated: "2026-08-23"
+updated: "2026-12-23"
 ---
 
 # Phabby Migration Ledger
+
+> **Superseded on 2026-12-23.** This target depended on Labby integrating Depot
+> directly. Labby has no built-in Depot client and no Phabby delivery contract; Depot connects like any other
+> MCP upstream. This record is kept for its history and is not a current target.
 
 This ledger prevents the accepted Phabby target from being mistaken for current
 Labby behavior. Every route remains on its legacy implementation until its

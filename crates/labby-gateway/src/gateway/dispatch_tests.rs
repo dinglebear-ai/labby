@@ -1712,17 +1712,14 @@ async fn gateway_code_mode_search_policy_updates_immediately_and_persists() {
         &manager,
         "gateway.code_mode.set",
         json!({
-            "search_sources": ["team_depot", "personal_labby"],
+            "search_sources": ["personal_labby"],
             "search_kinds": ["skill", "command", "subagent"]
         }),
     )
     .await
     .expect("search policy should update");
 
-    assert_eq!(
-        value["search"]["sources"],
-        json!(["personal_labby", "team_depot"])
-    );
+    assert_eq!(value["search"]["sources"], json!(["personal_labby"]));
     assert_eq!(
         value["search"]["kinds"],
         json!(["skill", "command", "subagent"])

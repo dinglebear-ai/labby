@@ -15,9 +15,6 @@
 //! `UNRAID_NODE2_URL` as an additional instance labeled `node2`.
 
 pub mod cli;
-pub mod depot;
-#[cfg(test)]
-mod depot_tests;
 pub mod dev_containers;
 pub mod env_merge;
 mod env_writer;
@@ -48,8 +45,8 @@ use std::sync::atomic::AtomicU8;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::{
-    collections::BTreeMap,
     collections::HashMap,
+    collections::{BTreeMap, BTreeSet},
     fs::OpenOptions,
     io::Write as _,
     path::{Path, PathBuf},
@@ -201,7 +198,7 @@ impl ResolvedDevContainerConfig {
     /// references read. Blocks for up to 30 seconds for each of those. One
     /// that cannot be read is logged and left out, like an unset source.
     pub(crate) fn read_secrets(&self, references: &[String]) -> BTreeMap<String, String> {
-        let sources: std::collections::BTreeSet<&String> = references
+        let sources: BTreeSet<&String> = references
             .iter()
             .filter_map(|reference| self.secret_sources.get(reference))
             .collect();
@@ -470,9 +467,9 @@ pub struct LabConfig {
     /// Persisted configuration schema version. Missing legacy values migrate to v1.
     #[serde(default = "current_config_version")]
     pub config_version: u32,
-    /// Instance-shared Depot discovery providers, independent of acquisition.
+    /// Retired; see [`RetiredDepotTable`].
     #[serde(default)]
-    pub depot: depot::DepotPreferences,
+    pub depot: RetiredDepotTable,
     /// Default output format for CLI commands that print tables.
     #[serde(default)]
     pub output: OutputPreferences,
@@ -685,6 +682,20 @@ impl PhoenixPreferences {
 pub struct ArtifactPreferences {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub sources: Vec<ArtifactSourceConfig>,
+    /// Exact private addresses a source endpoint may be pinned to, by host.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub private_hosts: BTreeMap<String, BTreeSet<std::net::IpAddr>>,
+}
+
+/// Leftover `[depot]` table from releases with a built-in Depot client.
+///
+/// Every key is ignored except `private_hosts`, which repository sources used
+/// for their private-address grants before `[artifacts.private_hosts]`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RetiredDepotTable {
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub private_hosts: BTreeMap<String, BTreeSet<std::net::IpAddr>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -694,11 +705,7 @@ pub struct ArtifactSourceConfig {
     pub kind: ArtifactSourceKind,
     /// Exact-revision acquisition endpoint used by `artifacts.import`.
     pub endpoint: String,
-    /// Depot HTTP origin used for curated operations and raw uploads.
-    ///
-    /// This is deliberately separate from `endpoint`: the latter accepts the
-    /// exact-acquisition POST contract, while this value is an origin to which
-    /// Labby appends fixed `/api/operations/...` and `/uploads/...` paths.
+    /// Retired with Depot sources; accepted so existing files load, never used.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub control_plane_url: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -711,6 +718,7 @@ pub struct ArtifactSourceConfig {
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum ArtifactSourceKind {
+    /// Retired: parsed so existing files load, then reported and disabled.
     Depot,
     Repository,
 }
@@ -3115,8 +3123,7 @@ fn config_lock_path(path: &Path) -> PathBuf {
 /// first `load_dotenv` ran. dotenvy never overrides an existing variable, so
 /// these came from outside `.env` (a service manager, a container spec, the
 /// shell) and win over the file for the lifetime of the process.
-static PROCESS_ENV_KEYS_BEFORE_DOTENV: OnceLock<std::collections::BTreeSet<String>> =
-    OnceLock::new();
+static PROCESS_ENV_KEYS_BEFORE_DOTENV: OnceLock<BTreeSet<String>> = OnceLock::new();
 
 /// Whether `key` was set in the process environment before `.env` was loaded,
 /// so an edit to `.env` cannot change its effective value. False until
@@ -3155,10 +3162,10 @@ pub(crate) fn remove_dotenv_from_child_environment(command: &mut std::process::C
 /// and stays authoritative until restart.
 #[cfg(feature = "gateway")]
 fn gateway_external_credential_keys(
-    external_keys: &std::collections::BTreeSet<String>,
+    external_keys: &BTreeSet<String>,
     dotenv_paths: &[PathBuf],
     process_value: impl Fn(&str) -> Option<String>,
-) -> std::collections::BTreeSet<String> {
+) -> BTreeSet<String> {
     // First occurrence wins, as in dotenv loading and credential resolution.
     let mut file_values: BTreeMap<String, String> = BTreeMap::new();
     for (key, value) in dotenv_paths
@@ -3528,7 +3535,7 @@ oauth = { mode = "authorization_code_pkce", registration = { strategy = "dynamic
             "UPSTREAM_TOKEN=from-file\nOVERRIDDEN_TOKEN=from-file\nDUP_TOKEN=first\nDUP_TOKEN=second\n",
         )
         .unwrap();
-        let external: std::collections::BTreeSet<String> = [
+        let external: BTreeSet<String> = [
             "UPSTREAM_TOKEN",
             "OVERRIDDEN_TOKEN",
             "ONLY_IN_PROCESS",

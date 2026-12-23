@@ -1,11 +1,15 @@
 ---
 title: "Labby and Depot SaaS North Star"
-status: accepted-target
+status: superseded
 created: "2026-09-07"
-updated: "2026-09-20"
+updated: "2026-12-23"
 ---
 
 # Labby and Depot SaaS North Star
+
+> **Superseded on 2026-12-23.** This target depended on Labby integrating Depot
+> directly. Labby has no built-in Depot client; Depot connects like any other
+> MCP upstream. This record is kept for its history and is not a current target.
 
 This document selects the target product and deployment architecture for hosted
 Labby and Depot. It is a direction and migration contract, not a claim that the

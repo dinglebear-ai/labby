@@ -14,14 +14,13 @@ import { cn } from '@/lib/utils'
  *
  * An OAuth or bearer sign-in starts in the Personal workspace with no project
  * selected; only a source-bound project session arrives already bound. The
- * Skills and Depot Library pages mount their collections only for a bound
+ * Skills and Artifacts pages mount their collections only for a bound
  * session (`useProjectBoundSessionScope`) and render this otherwise, because
  * the server refuses every `artifacts.*` action that arrives without
  * `x-labby-project-id`.
  *
- * Two states reach operators: mock data mode, where the session never loads
- * (the Depot Library mounts its preview collection instead of rendering
- * this), and an authenticated session with no project, which is offered the
+ * Two states reach operators: mock data mode, where the session never loads,
+ * and an authenticated session with no project, which is offered the
  * projects the server projected for this caller. `AuthBootstrap` owns the
  * loading, signed-out, and auth-error states in the admin layout, so those
  * render nothing here.

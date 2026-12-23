@@ -223,8 +223,8 @@ fn query_backed_skill_can_be_described_after_search() {
     let js = generate_discovery_js(&[], 0.5, &[]).expect("js");
     let remote = CodeModeDiscoveryEntry::from_catalog(&CatalogDescriptor::metadata(
         CodeModeCatalogKind::Skill,
-        "public_depot",
-        "depot:skill:fixture",
+        "personal_labby",
+        "library:skill:fixture",
         "fixture skill",
         "query-backed result",
         vec!["skill".to_owned()],
@@ -253,7 +253,7 @@ fn query_backed_skill_can_be_described_after_search() {
         .expect("result");
     let value: serde_json::Value = serde_json::from_str(&result).expect("json");
     assert!(value.get("error").is_none(), "{value}");
-    assert_eq!(value["hit"], "depot:skill:fixture");
+    assert_eq!(value["hit"], "library:skill:fixture");
     assert_eq!(value["described"], value["hit"]);
 }
 
@@ -262,8 +262,8 @@ fn query_backed_partial_search_marks_results_incomplete() {
     let js = generate_discovery_js(&[], 0.5, &[]).expect("js");
     let remote = CodeModeDiscoveryEntry::from_catalog(&CatalogDescriptor::metadata(
         CodeModeCatalogKind::Skill,
-        "public_depot",
-        "depot:skill:fixture",
+        "personal_labby",
+        "library:skill:fixture",
         "fixture skill",
         "query-backed result",
         Vec::new(),
@@ -272,7 +272,7 @@ fn query_backed_partial_search_marks_results_incomplete() {
     let script = format!(
         "{js}\n\
          globalThis.callTool = async (id) => id === '__lab_internal::artifact_search'\n\
-           ? {{entries: [{remote}], incompleteSources: ['team_depot']}} : {{ranked: []}};\n\
+           ? {{entries: [{remote}], incompleteSources: ['personal_labby']}} : {{ranked: []}};\n\
          globalThis.result = null;\n\
          (async () => {{ globalThis.result = JSON.stringify(await codemode.search('fixture')); }})()\n\
            .catch(error => {{ globalThis.result = JSON.stringify({{error: String(error)}}); }});"
@@ -288,11 +288,11 @@ fn query_backed_partial_search_marks_results_incomplete() {
         .with(|cx| cx.globals().get("result"))
         .expect("result");
     let value: serde_json::Value = serde_json::from_str(&result).expect("json");
-    assert_eq!(value["results"][0]["id"], "depot:skill:fixture");
+    assert_eq!(value["results"][0]["id"], "library:skill:fixture");
     assert_eq!(value["incomplete"], true);
     assert_eq!(
         value["incompleteSources"],
-        serde_json::json!(["team_depot"])
+        serde_json::json!(["personal_labby"])
     );
 }
 

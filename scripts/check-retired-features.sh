@@ -27,6 +27,47 @@ forbidden_paths=(
   plugins/scripts/acp-smoke-check
   crates/labby-agent-host/src/acp.rs
   crates/labby-agent-host/src/acp
+  crates/labby-apis/src/artifact_control.rs
+  crates/labby-auth/src/depot_delegation.rs
+  crates/labby-auth/src/managed_depot_delegation.rs
+  crates/labby-auth/src/reauth.rs
+  crates/labby-auth/src/reauth_browser.rs
+  crates/labby-auth/src/sqlite/reauth.rs
+  crates/labby-auth/src/sqlite/reauth_browser.rs
+  crates/labby-primitives/src/authority_projection.rs
+  crates/labby-primitives/src/canonical_json.rs
+  crates/labby-runtime/src/phabby_delivery.rs
+  crates/labby/src/access/outbox.rs
+  crates/labby/src/api/services/depot.rs
+  crates/labby/src/api/services/depot_publish.rs
+  crates/labby/src/api/services/depot_read_access.rs
+  crates/labby/src/api/services/depot_readiness.rs
+  crates/labby/src/api/services/remote_control.rs
+  crates/labby/src/config/depot.rs
+  crates/labby/src/dispatch/artifact_control.rs
+  crates/labby/src/dispatch/depot.rs
+  crates/labby/src/dispatch/depot
+  crates/labby/src/dispatch/depot_publish.rs
+  crates/labby/src/dispatch/remote_control.rs
+  'apps/web/app/(admin)/administration'
+  'apps/web/app/(admin)/bundles'
+  'apps/web/app/(admin)/depot'
+  'apps/web/app/(admin)/jobs'
+  'apps/web/app/(admin)/publishing'
+  'apps/web/app/(admin)/settings/depot'
+  'apps/web/app/(admin)/sources'
+  'apps/web/app/(admin)/uploads'
+  apps/web/components/auth/reauth-dialog.tsx
+  apps/web/components/depot
+  apps/web/components/settings/depot-managed-sources.tsx
+  apps/web/components/settings/depot-provider-dialog.tsx
+  apps/web/components/settings/depot-providers-page.tsx
+  apps/web/components/skills/artifact-control-plane.tsx
+  apps/web/lib/api/artifact-control-client.ts
+  apps/web/lib/api/artifact-upload-workflow.ts
+  apps/web/lib/api/depot-client.ts
+  apps/web/lib/auth/reauth.ts
+  apps/web/lib/depot
 )
 
 for path in "${forbidden_paths[@]}"; do
@@ -51,7 +92,7 @@ active_roots=(
 
 forbidden_pattern='pub mod (acp|acp_registry|mcpregistry|marketplace|device_runtime|deploy)|feature = "(acp_registry|mcpregistry|marketplace|deploy|stash)"|labby_apis::(acp|acp_registry|mcpregistry|marketplace|device_runtime|deploy)|mcpregistry.url|ACP_SESSION_CWD|NodeRuntimeRole|DevicePreferences|ResolvedDeviceRuntime|Stash(Component|Revision|Origin|Provider|Target)|marketplace-stash|/v1/(acp|marketplace|nodes|fleet)|/dev/api/marketplace|marketplaceActionUrl|nodeDetailUrl|nodeLogsSearchUrl'
 retired_stash_action_pattern='"(components\.list|component\.(get|create|import|workspace|save|revisions|export|deploy)|provider\.(link|push|pull)|target\.(add|remove))"'
-colliding_stash_action_pattern='"(providers\.list|targets\.list)"'
+retired_stash_listing_pattern='"(providers\.list|targets\.list)"'
 
 # Portable POSIX grep, not ripgrep: this guard runs in the lightweight `changes`
 # CI job, which installs no extra tooling. A missing `rg` previously made the
@@ -114,27 +155,25 @@ case "$stash_action_status" in
     ;;
 esac
 
-# `providers.list` is also a legitimate Depot action. Permit its one canonical
-# definition while rejecting either plural legacy Stash action everywhere else.
+# The plural provider and target listings belonged to the same retired vocabulary.
 set +e
 grep -rEn --binary-files=without-match \
   --exclude-dir=.git \
   --exclude-dir=target \
   --exclude-dir=node_modules \
   --exclude='check-retired-features.sh' \
-  -- "$colliding_stash_action_pattern" crates apps plugins \
-  | grep -vE '^crates/labby/src/dispatch/depot/operations\.rs:'
-colliding_action_status=$?
+  -- "$retired_stash_listing_pattern" crates apps plugins
+stash_listing_status=$?
 set -e
 
-case "$colliding_action_status" in
+case "$stash_listing_status" in
   0)
-    printf 'retired-feature guard: colliding retired Stash action found outside its explicit allowlist\n' >&2
+    printf 'retired-feature guard: retired Stash listing action found\n' >&2
     failed=1
     ;;
   1) ;;
   *)
-    printf 'retired-feature guard: colliding action scan failed (grep exit %s)\n' "$colliding_action_status" >&2
+    printf 'retired-feature guard: retired listing scan failed (grep exit %s)\n' "$stash_listing_status" >&2
     failed=1
     ;;
 esac

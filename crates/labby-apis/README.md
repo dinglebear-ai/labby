@@ -19,7 +19,6 @@ runtime inputs. See the [architecture](../../docs/ARCH.md) and
 | `core` | HTTP/auth/error/status contracts, shared metadata re-exports, and pure SSH-config parsing | [`core.rs`](src/core.rs) |
 | `doctor` | Generic HTTP reachability probe, probe result, and compile-time metadata | [`doctor.rs`](src/doctor.rs) |
 | `setup` | Stateless schema validation, first-run/draft data types, and compile-time metadata | [`setup.rs`](src/setup.rs) |
-| `artifact_control` | Curated remote operations, schema compatibility checks, and upload transport | [`artifact_control.rs`](src/artifact_control.rs) |
 
 Action, parameter, plugin, UI-schema, and static SSRF vocabulary lives in the
 [`labby-primitives`](../labby-primitives/Cargo.toml) internal leaf crate and is
@@ -121,36 +120,6 @@ The [setup types](src/setup/types.rs) describe state, snapshots, draft entries,
 and commit outcomes; constructing them does not read or write a draft.
 `SECRET_SENTINEL` represents values the product redacts before returning draft
 data. The [setup guide](../../docs/services/SETUP.md) owns the operator flow.
-
-## Artifact control-plane contracts
-
-[`ArtifactControlClient`](src/artifact_control.rs) receives an already-configured
-`HttpClient`. `Operation` seals the supported operation names; callers cannot
-pass an arbitrary provider operation string. The implementation and its golden
-fixture own the operation list rather than a second README inventory.
-
-Each `execute` fetches the bounded `/api/operations` catalog and checks the
-selected operation before posting to its encoded operation route. Compatibility
-requires the expected name/version, object input/output schema types, and
-agreement between the locally supported input-schema fingerprint, the declared
-fingerprint, and the fingerprint computed from the served input schema.
-An absent or incompatible operation returns an error before execution.
-`schema_fingerprint` uses canonical JSON hashing and rejects unsupported numeric
-forms. It fingerprints the input schema, not the entire output contract.
-
-`execute_with_headers` forwards request-local delegation headers in addition to
-the configured client auth. `upload_with_headers` streams an owned request body
-to an existing principal-bound upload slot and bounds the decoded response.
-The SDK does not mint delegation tokens, establish the principal, authorize the
-operation, or reserve the slot. Those decisions belong to the
-[`product Depot adapter`](../labby/src/dispatch/depot.rs), which supplies fresh
-delegation and server-held credentials. Upload identifiers are encoded as path
-segments; an identifier alone is not authorization.
-
-The [Artifact control tests](src/artifact_control.rs) cover curated-operation
-mapping, schema/fingerprint disagreement, unsupported contracts, server auth,
-and response budgets. [Depot providers](../../docs/services/DEPOT_PROVIDERS.md)
-describes the product's provider boundary.
 
 ## Features and verification
 

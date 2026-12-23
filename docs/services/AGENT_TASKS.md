@@ -1,13 +1,13 @@
 ---
 title: "Agents and Agent Tasks"
 created: "2026-09-07"
-updated: "2026-09-15"
+updated: "2026-12-23"
 ---
 
 # Agents and Agent Tasks
 
 Labby owns durable Agent definitions and Agent Task lifecycle. These resources
-are separate from Depot artifacts and ingestion jobs.
+are separate from Artifacts.
 
 Every definition and task has exactly one `team`, `project`, or `personal`
 owner. The authenticated principal is resolved by the host; owner

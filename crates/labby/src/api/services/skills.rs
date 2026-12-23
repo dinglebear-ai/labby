@@ -188,17 +188,6 @@ pub(crate) async fn handle(
         crate::dispatch::skills::api_actions(),
         move |action, params| async move {
             if action.starts_with("artifacts.") {
-                if crate::dispatch::remote_control::REMOTE_ARTIFACT_ACTIONS
-                    .iter()
-                    .find(|candidate| candidate.name == action)
-                    .is_some_and(|spec| spec.requires_admin)
-                {
-                    crate::api::services::remote_control::require_session_csrf(
-                        &action,
-                        &library_headers,
-                        auth_for_library.as_ref(),
-                    )?;
-                }
                 let service = skill_library.ok_or_else(|| ToolError::Sdk {
                     sdk_kind: "service_unavailable".to_owned(),
                     message: "Skill Library is unavailable".to_owned(),

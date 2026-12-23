@@ -7,10 +7,10 @@ import type { TaskSchedule } from '@/lib/agent-tasks/schedules'
 installTestDom()
 let TaskScheduleRows: typeof import('./tasks-page').TaskScheduleRows
 let TaskWorkspace: typeof import('./tasks-page').TaskWorkspace
-let newScheduleDraft: typeof import('@/components/depot/task-schedule-form').newScheduleDraft
-let validateRetryPolicy: typeof import('@/components/depot/task-schedule-form').validateRetryPolicy
-let validateScheduleDraft: typeof import('@/components/depot/task-schedule-form').validateScheduleDraft
-test.before(async () => { ({ TaskScheduleRows, TaskWorkspace } = await import('./tasks-page')); ({ newScheduleDraft, validateScheduleDraft, validateRetryPolicy } = await import('@/components/depot/task-schedule-form')) })
+let newScheduleDraft: typeof import('./task-schedule-form').newScheduleDraft
+let validateRetryPolicy: typeof import('./task-schedule-form').validateRetryPolicy
+let validateScheduleDraft: typeof import('./task-schedule-form').validateScheduleDraft
+test.before(async () => { ({ TaskScheduleRows, TaskWorkspace } = await import('./tasks-page')); ({ newScheduleDraft, validateScheduleDraft, validateRetryPolicy } = await import('./task-schedule-form')) })
 const row: TaskSchedule = { schedule_id: 'daily', name: 'Daily review', owner_kind: 'personal', owner_id: 'principal', agent_id: 'agent', schedule: { kind: 'daily', hour: 2, minute: 0, timezone: 'America/New_York' }, armed: true, next_run_at: 1893456000000, revision: 1, last_task_id: null, last_error_kind: null, missed_run_policy: 'coalesce_one', dst_policy: 'skip_nonexistent_repeat_ambiguous' }
 const agent = { agent_id: 'agent', owner_kind: 'personal', owner_id: 'principal', state: 'active', version: 1, catalog_generation: 'generation' }
 const original = globalThis.fetch

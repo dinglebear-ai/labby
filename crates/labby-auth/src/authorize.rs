@@ -369,7 +369,6 @@ async fn create_admitted_browser_session(
 
 pub async fn callback(
     State(state): State<AuthState>,
-    headers: HeaderMap,
     RemoteAddr(remote_addr): RemoteAddr,
     Query(query): Query<CallbackQuery>,
 ) -> Result<Response, AuthError> {
@@ -391,17 +390,6 @@ pub async fn callback(
         provider = ?state.inbound_provider.kind(),
         "oauth callback received"
     );
-    let browser_session = crate::session::read_cookie(&headers, &state.config.session_cookie_name);
-    if crate::reauth_browser::callback(
-        &state,
-        &query.state,
-        query.code.as_deref().unwrap_or_default(),
-        browser_session.as_deref(),
-    )
-    .await?
-    {
-        return Ok(Redirect::to(crate::reauth_browser::RETURN_PATH).into_response());
-    }
     if let Some(response) = desktop_handoff::complete_provider_callback(&state, &query).await? {
         return Ok(response);
     }

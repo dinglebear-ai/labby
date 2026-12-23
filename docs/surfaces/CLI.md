@@ -1,7 +1,7 @@
 ---
 title: "CLI Surface"
 created: "2026-07-30"
-updated: "2026-09-20"
+updated: "2026-12-23"
 ---
 
 # CLI Surface
@@ -97,7 +97,7 @@ Code Mode selects its target before executing. Once a remote execution is attemp
 ```bash
 labby code search "oauth" --limit 10
 labby code catalog status
-labby code catalog set --source public_depot --source team_depot --kind skill
+labby code catalog set --source personal_labby --kind skill --kind command
 labby code describe example.tool
 labby code run --file ./task.js
 labby code run --file - < ./task.js

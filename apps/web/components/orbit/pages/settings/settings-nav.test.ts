@@ -15,7 +15,7 @@ test('settings pages follow the prototype groups in order', () => {
     'Overview', 'Core', 'Surfaces', 'Features', 'Agent provider', 'Advanced',
     'People and admins', 'Teams', 'Credentials', 'Sign-in providers',
     'Doctor', 'Notifications',
-    'Tailcat', 'OAuth relay', 'Extract', 'Depot providers',
+    'Tailcat', 'OAuth relay', 'Extract',
     'Setup', 'Service and updates', 'Backup and restore', 'Design system',
   ])
   assert.equal(new Set(SETTINGS_PAGES.map((page) => page.href)).size, SETTINGS_PAGES.length)
@@ -30,7 +30,7 @@ test('settings offers People and admins and Tailcat only to a configured admin',
   assert.equal(platformAdmin.includes('People and admins'), false)
   assert.equal(platformAdmin.includes('Tailcat'), false)
   assert.equal(platformAdmin.includes('Notifications'), true)
-  assert.equal(platformAdmin.includes('Depot providers'), true)
+  assert.equal(platformAdmin.includes('Extract'), true)
   const configuredAdmin = labels(authenticated({ isAdmin: true, isConfiguredAdmin: true }))
   assert.equal(configuredAdmin.includes('People and admins'), true)
   assert.equal(configuredAdmin.includes('Tailcat'), true)

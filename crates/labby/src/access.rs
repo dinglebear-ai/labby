@@ -27,9 +27,7 @@ pub(crate) mod offline_migration;
 #[cfg(test)]
 pub(crate) use dev_container_image::DevContainerLaunchManifest;
 pub(crate) use migrations::MigrationEvidenceSource;
-mod outbox;
 #[allow(unused_imports)]
-pub(crate) use outbox::{AuthorityAcknowledgement, OrganizationDelivery, PendingProjection};
 pub(crate) mod owner_link;
 #[cfg(test)]
 pub(crate) mod migration_fixture {
@@ -140,8 +138,7 @@ pub(crate) use authority::{
 };
 #[allow(unused_imports)]
 pub(crate) use authorization::{
-    AuthorizeProjectInput, DepotDelegationAuthoritySnapshot, LibraryAccessSnapshot,
-    ProjectPermissionSnapshot,
+    AuthorizeProjectInput, LibraryAccessSnapshot, ProjectPermissionSnapshot,
 };
 #[allow(unused_imports)]
 pub(crate) use bootstrap::{BootstrapOutcome, BootstrapOwnerInput};

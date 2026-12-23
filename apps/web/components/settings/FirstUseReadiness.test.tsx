@@ -44,7 +44,7 @@ test('saved progress resumes and application deferral remains visibly unverified
     await act(async () => [...view.container.querySelectorAll('button')].find((button) => button.textContent?.includes('Use Labby only'))!.click())
     await waitFor(() => assert.match(view.container.textContent ?? '', /external applications deferred/))
     assert.equal(deferrals, 1)
-    assert.equal(view.container.querySelector('[role="progressbar"]')?.getAttribute('aria-valuetext'), '1 of 6 checks verified')
+    assert.equal(view.container.querySelector('[role="progressbar"]')?.getAttribute('aria-valuetext'), '1 of 5 checks verified')
     assert.match(view.container.textContent ?? '', /Next step/)
     assert.match(view.container.textContent ?? '', /Deferred/)
     assert.doesNotMatch(view.container.textContent ?? '', /Your first-use checks passed/)

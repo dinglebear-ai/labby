@@ -110,8 +110,8 @@ pub(crate) async fn validate_route_target(
         route.effective_service_names(),
         crate::mcp::route_scope::McpRouteCapabilityGates::from_loadout(loadout),
     );
-    if !scope.allows_service(crate::dispatch::depot_publish::SERVICE) {
-        return Err("publish_not_in_project_loadout");
+    if !scope.exposes_tools() || !scope.allows_upstream(crate::mcp::route_scope::TEAM_UPSTREAM) {
+        return Err("team_upstream_not_in_project_loadout");
     }
     Ok(())
 }

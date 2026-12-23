@@ -137,7 +137,7 @@ fn atomic_action_tool_name(service: &RegisteredService, action: &ActionSpec) -> 
 #[cfg(feature = "skills")]
 fn skill_action_schema(allowed_actions: Option<&[String]>) -> Arc<Map<String, Value>> {
     static MANAGEMENT: LazyLock<Arc<Map<String, Value>>> =
-        LazyLock::new(|| action_enum_schema(&crate::dispatch::artifacts::ACTIONS));
+        LazyLock::new(|| action_enum_schema(crate::dispatch::artifacts::ACTIONS));
     let Some(allowed) = allowed_actions else {
         return Arc::clone(&MANAGEMENT);
     };
@@ -369,8 +369,7 @@ fn builtin_service_annotations(service: &RegisteredService) -> ToolAnnotations {
         "access" | "agents" | "tasks" | "dev_containers" | "projects" => {
             (false, derived_destructive, false, false)
         }
-        "browser" | "gateway" | "setup" | "snippets" | "artifacts" | "bundles" | "jobs"
-        | "sources" | "uploads" | "artifact_publish" | "depot_publish" | "skill_sources" => {
+        "browser" | "gateway" | "setup" | "snippets" | "artifacts" | "skill_sources" => {
             (false, derived_destructive, false, true)
         }
         // `server_logs` is operationally read-only, but advertising it as such
@@ -1161,21 +1160,16 @@ mod tests {
         ("dev_containers", false, true, false, false),
         ("projects", false, false, false, false),
         ("doctor", false, false, true, true),
-        ("artifact_publish", false, false, false, true),
         ("artifacts", false, true, false, true),
         ("browser", false, true, false, true),
-        ("bundles", false, true, false, true),
         ("fs", true, false, true, false),
         ("gateway", false, true, false, true),
-        ("jobs", false, false, false, true),
         ("lab_admin", true, false, true, false),
         ("server_logs", false, true, false, false),
         ("skill_sources", false, true, false, true),
         ("setup", false, true, false, true),
         ("snippets", false, true, false, true),
-        ("sources", false, false, false, true),
         ("stash", false, true, false, false),
-        ("uploads", false, false, false, true),
     ];
 
     /// Pinned action sets for services advertising `readOnlyHint: true`.
@@ -1371,7 +1365,7 @@ mod tests {
                 .as_array()
                 .expect("bounded action enum")
                 .len(),
-            41
+            20
         );
         let annotations = tool.annotations.as_ref().expect("mixed-operation hints");
         assert_eq!(annotations.read_only_hint, Some(false));
@@ -1450,19 +1444,15 @@ mod tests {
         // the shared metadata; only widening it needs a fresh review.
         let expected_callable = [
             "access",
-            "artifact_publish",
             "doctor",
             "fs",
-            "jobs",
             "lab_admin",
             "mcp_app",
             // Projects is caller-bound with no destructive or platform-admin
             // action, so a non-execute caller may reach it and the durable
             // Team role decides, exactly as for `access` and `tasks`.
             "projects",
-            "sources",
             "tasks",
-            "uploads",
             "gateway_status",
             CODE_MODE_READ_TOOL_NAME,
         ];
