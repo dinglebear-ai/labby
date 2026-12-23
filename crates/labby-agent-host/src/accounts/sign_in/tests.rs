@@ -1,3 +1,5 @@
+#![allow(clippy::panic)]
+
 use std::path::Path;
 
 use super::super::tests::{fixture, owner};
@@ -125,7 +127,7 @@ async fn a_failed_claude_sign_in_says_why_without_the_token() {
         error.contains("OAuth error: Invalid code [hidden]"),
         "{error}"
     );
-    assert!(accounts.list(&jake, None).await.unwrap().is_empty());
+    assert_eq!(accounts.list(&jake, None).await.unwrap(), []);
     let over = accounts
         .finish_sign_in(&jake, &started.sign_in_id, code("good#state"))
         .await
@@ -144,7 +146,7 @@ async fn codex_is_added_once_its_owner_approves() {
     assert!(!started.needs_code);
     assert_eq!(started.url, "https://auth.example/codex/device");
     assert_eq!(started.user_code.as_deref(), Some("ABCD-12345"));
-    assert!(accounts.list(&jake, None).await.unwrap().is_empty());
+    assert_eq!(accounts.list(&jake, None).await.unwrap(), []);
 
     std::fs::write(signing_in_home(&dir).join("approve"), "").unwrap();
     let SignInStatus::Done { account } = accounts
