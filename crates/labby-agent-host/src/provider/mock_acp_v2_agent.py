@@ -40,6 +40,7 @@ transcript = open(os.environ["MOCK_ACP_TRANSCRIPT"], "a", encoding="utf-8")
 setup = profile.get("setup", {})
 answered = set()
 seen = set()
+sessions = 0
 
 
 def send(message):
@@ -93,6 +94,7 @@ def take(steps, session_id, prompt_id=None):
 
 
 def handle(message):
+    global sessions
     method = message.get("method")
     request_id = message.get("id")
     params = message.get("params") or {}
@@ -114,8 +116,9 @@ def handle(message):
             "authMethods": [],
         }})
     elif method == "session/new":
-        send({"id": request_id, "result": {**setup, "sessionId": "s-1"}})
-        take(profile.get("started", []), "s-1")
+        sessions += 1
+        send({"id": request_id, "result": {**setup, "sessionId": f"s-{sessions}"}})
+        take(profile.get("started", []), f"s-{sessions}")
     elif method == "session/resume":
         take(profile.get("resumed", []), params["sessionId"])
         send({"id": request_id, "result": setup})

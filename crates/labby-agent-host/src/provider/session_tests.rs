@@ -3,8 +3,9 @@
 
 use serde_json::{Value, json};
 
-use super::conformance_tests::{CustomAgent, MOCK_AGENT, eventually};
+use super::conformance_tests::{CustomAgent, MOCK_AGENT, agent_with_settings, eventually};
 use super::*;
+use crate::OwnerId;
 
 const MOCK_V2_AGENT: &str = include_str!("mock_acp_v2_agent.py");
 const COPY: &str = "ahp-session:/copy";
@@ -30,16 +31,35 @@ async fn both(session: Value, more: Value, on: Value) -> [CustomAgent; 2] {
         steps["session/resume"] = load;
     }
     let first = json!({"initialize": {"protocolVersion": 1, "agentCapabilities": v1}, "on": on});
-    let second = json!({"capabilities": v2, "on": steps});
+    let second = json!({"capabilities": v2, "on": steps, "prompt": plain_answer()});
     [
         CustomAgent::start_as(MOCK_AGENT, first, false).await,
         CustomAgent::start_as(MOCK_V2_AGENT, second, true).await,
     ]
 }
 
+/// Send a message and wait until the agent has answered it, and so has had all
+/// that the host sent before.
+async fn answered_a_turn(agent: &mut CustomAgent) {
+    let chat = agent.chat.clone();
+    let turn = json!({"type": "chat/turnStarted", "turnId": "t1", "startedAt": "2026-12-22T00:00:00Z",
+        "message": {"text": "hi", "origin": {"kind": "user"}}});
+    assert_eq!(agent.dispatch(&chat, turn).await, None);
+    let turns = || agent.dispatcher.chat_state(&chat).unwrap().turns.len();
+    eventually(|| turns() == 1).await;
+}
+
 fn meta(agent: &CustomAgent, session: &str, key: &str) -> Option<Value> {
     let state = agent.dispatcher.session_state(session)?;
     state.meta?.get(key).cloned()
+}
+
+fn plain_answer() -> Value {
+    json!([
+        ["answer", "u1"],
+        ["update", {"sessionUpdate": "state_update", "state": "running"}],
+        ["update", {"sessionUpdate": "state_update", "state": "idle", "stopReason": "end_turn"}],
+    ])
 }
 
 async fn dispose(agent: &mut CustomAgent, acp: Value) -> Value {
@@ -141,7 +161,7 @@ async fn a_title_the_agent_refuses_says_so_and_one_it_cannot_take_stays_here() {
     }
     for mut agent in both(json!({}), json!({}), on).await {
         agent.dispatch(CustomAgent::SESSION, rename.clone()).await;
-        tokio::time::sleep(Duration::from_millis(100)).await;
+        answered_a_turn(&mut agent).await;
         assert_eq!(agent.sent("session/set_title"), Vec::<Value>::new());
         let state = agent.dispatcher.session_state(CustomAgent::SESSION);
         assert_eq!(state.unwrap().title, "Mine");
@@ -160,8 +180,8 @@ async fn clients_see_who_is_signed_in_and_what_is_left() {
         assert_eq!(shown("acpAuth"), Some(signed_in.clone()));
         assert_eq!(shown("acpQuota"), Some(quota.clone()));
     }
-    for agent in both(json!({}), json!({}), on).await {
-        tokio::time::sleep(Duration::from_millis(100)).await;
+    for mut agent in both(json!({}), json!({}), on).await {
+        answered_a_turn(&mut agent).await;
         assert_eq!(agent.sent("auth/status"), Vec::<Value>::new());
         assert_eq!(agent.sent("quota/status"), Vec::<Value>::new());
     }
@@ -305,4 +325,180 @@ async fn an_agent_that_cannot_fork_says_so() {
         assert!(failed().unwrap().contains("cannot fork a session"));
         assert_eq!(agent.sent("session/fork"), Vec::<Value>::new());
     }
+}
+
+/// Older titles that the agent tells of late must not undo a newer one.
+#[tokio::test]
+async fn a_quick_second_title_is_not_undone_by_the_first() {
+    let files = tempfile::tempdir().unwrap();
+    let go = files.path().join("go");
+    let told = json!({"sessionUpdate": "session_info_update", "title": "One"});
+    let profile = json!({
+        "capabilities": {"session": {"title": {}}},
+        "prompt": plain_answer(),
+        "on": {"session/set_title": {
+            "steps": [["wait_file", go.to_str()], ["update", told]],
+            "result": {"title": "Two"},
+        }},
+    });
+    let mut agent = CustomAgent::start_as(MOCK_V2_AGENT, profile, true).await;
+    for title in ["One", "Two"] {
+        let rename = json!({"type": "session/titleChanged", "title": title});
+        assert_eq!(agent.dispatch(CustomAgent::SESSION, rename).await, None);
+    }
+    std::fs::write(&go, "").unwrap();
+    eventually(|| agent.sent("session/set_title").len() == 2).await;
+    eventually(|| !agent.dispatcher.is_renaming(CustomAgent::SESSION)).await;
+    answered_a_turn(&mut agent).await;
+    let state = agent.dispatcher.session_state(CustomAgent::SESSION);
+    assert_eq!(state.unwrap().title, "Two");
+}
+
+/// A session of `agent`'s process that belongs to `owner`.
+async fn start_for(agent: &CustomAgent, owner: &str, account: AccountLaunch) {
+    let request = StartSession {
+        session_id: SessionId::new(owner),
+        owner: OwnerId::new(owner),
+        provider: ProviderKind::from_name("helper").unwrap(),
+        account,
+        cwd: "/tmp".into(),
+        mcp_servers: Vec::new(),
+        resume: None,
+        fork: None,
+        extras: crate::SessionExtras::default(),
+    };
+    agent.runtime.start(request).await.unwrap();
+}
+
+/// What one login has left is not for the other people on the same agent.
+#[tokio::test]
+async fn who_is_signed_in_is_not_shown_once_two_people_share_the_agent() {
+    let on = json!({
+        "auth/status": {"result": {"state": "authenticated"}},
+        "quota/status": {"result": {"pools": []}},
+    });
+    let offers = json!({"auth": {"status": {}}, "quota": {}});
+    for agent in both(json!({}), offers, on).await {
+        let shown = |key| meta(&agent, CustomAgent::SESSION, key);
+        eventually(|| shown("acpAuth").is_some() && shown("acpQuota").is_some()).await;
+        // As Labby's accounts launch an agent that brings its own login.
+        let same = AccountLaunch {
+            account_id: AccountId::new("default"),
+            env: BTreeMap::new(),
+        };
+        start_for(&agent, "someone-else", same).await;
+        assert_eq!(agent.sent("initialize").len(), 1, "it is the same process");
+        eventually(|| shown("acpAuth").is_none() && shown("acpQuota").is_none()).await;
+        assert_eq!(agent.sent("auth/status").len(), 1);
+        assert_eq!(agent.sent("quota/status").len(), 1);
+    }
+}
+
+#[tokio::test]
+async fn a_fork_has_its_instructions_from_the_history_or_gets_them() {
+    let shows = |turn: usize| {
+        let mut point = cursor(&format!("c{turn}"), json!({"fork": {}}));
+        point["anchor"]["messageId"] = json!(format!("u{turn}"));
+        json!([
+            ["answer", format!("u{turn}")],
+            ["update", {"sessionUpdate": "state_update", "state": "running"}],
+            ["update", {"sessionUpdate": "user_message", "messageId": format!("u{turn}"),
+                "content": [{"type": "text", "text": "hi"}]}],
+            ["update", point],
+            ["update", {"sessionUpdate": "state_update", "state": "idle", "stopReason": "end_turn"}],
+        ])
+    };
+    for (point, again) in [(Some("c1"), true), (Some("c2"), false), (None, false)] {
+        let profile = json!({
+            "capabilities": {"session": {"fork": {}}},
+            "prompts": [shows(1), shows(2), shows(3)],
+            "on": {"session/fork": {"result": {"sessionId": "s-2"}}},
+        });
+        let acp = json!({"systemPrompt": {"mode": "append",
+            "content": [{"type": "text", "text": "Be brief."}]}});
+        let limit = Duration::from_mins(1);
+        let mut agent = CustomAgent::start_v2(MOCK_V2_AGENT, profile, acp, limit).await;
+        let chat = agent.chat.clone();
+        for (count, id) in ["t1", "t2"].into_iter().enumerate() {
+            say(&mut agent, &chat, id).await;
+            let dispatcher = agent.dispatcher.clone();
+            eventually(|| dispatcher.chat_state(&chat).unwrap().turns.len() == count + 1).await;
+        }
+        let mut source = json!({"session": CustomAgent::SESSION});
+        if let Some(id) = point {
+            source["cursorId"] = json!(id);
+        }
+        let answer = fork(&mut agent, source, json!({})).await;
+        assert!(answer.get("error").is_none(), "{answer}");
+        let copy = ready_copy(&agent).await;
+        agent.call("subscribe", json!({"channel": copy})).await;
+        say(&mut agent, &copy, "t3").await;
+        eventually(|| agent.sent("session/prompt").len() == 3).await;
+        let sent = agent.sent("session/prompt");
+        assert_eq!(sent[0]["prompt"][0]["text"], "Be brief.");
+        assert_eq!(sent[2]["sessionId"], "s-2");
+        let first = &sent[2]["prompt"][0]["text"];
+        assert_eq!(first == "Be brief.", again, "{point:?}: {first}");
+    }
+}
+
+async fn say(agent: &mut CustomAgent, chat: &str, id: &str) {
+    let turn = json!({"type": "chat/turnStarted", "turnId": id, "startedAt": "2026-12-22T00:00:00Z",
+        "message": {"text": "hi", "origin": {"kind": "user"}}});
+    assert_eq!(agent.dispatch(chat, turn).await, None);
+}
+
+/// The chat of the fork once it takes messages.
+async fn ready_copy(agent: &CustomAgent) -> String {
+    let state = || agent.dispatcher.session_state(COPY).unwrap();
+    eventually(|| state().lifecycle == ahp_types::state::SessionLifecycle::Ready).await;
+    state().default_chat.unwrap()
+}
+
+/// The agent has copied its history, whether or not it can tell it to us.
+#[tokio::test]
+async fn a_fork_whose_history_does_not_load_still_goes_on() {
+    let profile = json!({
+        "initialize": {"protocolVersion": 1, "agentCapabilities": {
+            "loadSession": true, "sessionCapabilities": {"fork": {}}}},
+        "on": {
+            "session/fork": {"result": {"sessionId": "s-2"}},
+            "session/load": {"error": {"code": -32603, "message": "disk full"}},
+        },
+    });
+    let mut agent = CustomAgent::start_as(MOCK_AGENT, profile, false).await;
+    let source = json!({"session": CustomAgent::SESSION});
+    let answer = fork(&mut agent, source, json!({})).await;
+    assert!(answer.get("error").is_none(), "{answer}");
+    let copy = ready_copy(&agent).await;
+    let said = || meta(&agent, COPY, "acp").unwrap_or_default();
+    eventually(|| said()["method"] == "session/load").await;
+    assert_eq!(said()["params"]["sessionId"], "s-2");
+    assert!(said()["params"]["error"].to_string().contains("disk full"));
+    say(&mut agent, &copy, "t1").await;
+    eventually(|| !agent.sent("session/prompt").is_empty()).await;
+    assert_eq!(agent.sent("session/prompt")[0]["sessionId"], "s-2");
+}
+
+#[tokio::test]
+async fn a_fork_gets_the_settings_of_its_session() {
+    let mut profile = agent_with_settings();
+    let mut copied = profile["session"].clone();
+    copied["sessionId"] = json!("s-2");
+    profile["initialize"] = json!({"protocolVersion": 1,
+        "agentCapabilities": {"sessionCapabilities": {"fork": {}}}});
+    profile["on"] = json!({"session/fork": {"result": copied}});
+    let mut agent = CustomAgent::start_as(MOCK_AGENT, profile, false).await;
+    assert_eq!(agent.set(json!({"mode": "code"})).await, None);
+    eventually(|| agent.sent("session/set_mode").len() == 1).await;
+    let kept = || agent.dispatcher.kept_settings(CustomAgent::SESSION);
+    eventually(|| kept().get("mode") == Some(&json!("code"))).await;
+    let source = json!({"session": CustomAgent::SESSION});
+    let answer = fork(&mut agent, source, json!({})).await;
+    assert!(answer.get("error").is_none(), "{answer}");
+    ready_copy(&agent).await;
+    assert_eq!(
+        agent.sent("session/set_mode")[1],
+        json!({"sessionId": "s-2", "modeId": "code"})
+    );
 }

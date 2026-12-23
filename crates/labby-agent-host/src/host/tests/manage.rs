@@ -33,13 +33,152 @@ async fn the_last_title_is_the_one_the_agent_keeps() {
         let rename = json!({"type": "session/titleChanged", "title": title});
         alice.dispatch("ahp-session:/slow", seq, rename).await;
     }
-    provider_saw(&provider, "title acp-slow Three default").await;
+    provider_saw(&provider, "stored acp-slow Three").await;
     // One at a time, so the agent cannot end up with an older one.
-    let titles: Vec<String> = provider
-        .calls()
-        .into_iter()
-        .filter(|call| call.starts_with("title"))
-        .collect();
-    assert_eq!(titles.last().unwrap(), "title acp-slow Three default");
-    assert!(titles.len() <= 3, "{titles:?}");
+    let mut calls = provider.calls();
+    calls.retain(|call| call.starts_with("title") || call.starts_with("stored"));
+    for pair in calls.chunks(2) {
+        let title = pair[0].strip_prefix("title acp-slow ").unwrap();
+        let title = title.strip_suffix(" default").unwrap();
+        assert_eq!(pair[1], format!("stored acp-slow {title}"), "{calls:?}");
+    }
+    assert_eq!(calls.last().unwrap(), "stored acp-slow Three");
+    assert!(calls.len() <= 6, "{calls:?}");
+}
+
+/// The same sessions on a host that has just started.
+fn restarted(store: &Store, provider: &Provider) -> TestHost {
+    Host::new(
+        Limits::default(),
+        store.clone(),
+        provider.clone(),
+        Accounts,
+        Recorder::default(),
+    )
+}
+
+/// Whether the agent takes titles is not known before it runs, and a new title
+/// is no reason to run it.
+#[tokio::test]
+async fn a_title_waits_for_an_agent_that_has_not_run_yet() {
+    let (host, store, provider, _) = host(Limits::default());
+    let mut alice = Client::new(&host, "alice");
+    alice.initialize("c1").await;
+    ready_session(&mut alice, "ahp-session:/s1").await;
+    let host = restarted(&store, &provider);
+    let unknown = &provider.1.offers_unknown;
+    unknown.store(true, std::sync::atomic::Ordering::SeqCst);
+    let mut alice = Client::new(&host, "alice");
+    alice.initialize("c2").await;
+    let snapshot = alice
+        .call("subscribe", json!({"channel": "ahp-session:/s1"}))
+        .await;
+    let chat = &snapshot["result"]["snapshot"]["state"]["defaultChat"];
+    let chat = chat.as_str().unwrap().to_owned();
+    alice.call("subscribe", json!({"channel": chat})).await;
+    let before = provider.calls();
+    let rename = json!({"type": "session/titleChanged", "title": "New"});
+    alice.dispatch("ahp-session:/s1", 1, rename).await;
+    alice
+        .wait(|m| action_of(m, "session/titleChanged") && m["params"]["origin"].is_object())
+        .await;
+    alice.dispatch(&chat, 2, turn("t1")).await;
+    provider_saw(&provider, "stored acp-s1 New").await;
+    let calls = provider.calls();
+    assert_eq!(
+        calls[before.len()..],
+        [
+            "start s1 /tmp/work Some(\"acp-s1\") default",
+            "title acp-s1 New default",
+            "stored acp-s1 New",
+        ]
+    );
+}
+
+/// A session that never ran since this host started, or ended, still has its
+/// history with the agent.
+#[tokio::test]
+async fn a_stopped_session_is_renamed_and_deleted_without_starting_it() {
+    let (host, store, provider, _) = host(Limits::default());
+    let mut alice = Client::new(&host, "alice");
+    alice.initialize("c1").await;
+    ready_session(&mut alice, "ahp-session:/s1").await;
+    let host = restarted(&store, &provider);
+    let mut alice = Client::new(&host, "alice");
+    alice.initialize("c2").await;
+    let before = provider.calls();
+    alice
+        .call("subscribe", json!({"channel": "ahp-session:/s1"}))
+        .await;
+    let rename = json!({"type": "session/titleChanged", "title": "New"});
+    alice.dispatch("ahp-session:/s1", 1, rename).await;
+    provider_saw(&provider, "stored acp-s1 New").await;
+    let delete = json!({"channel": "ahp-session:/s1", "_meta": {"acp": {"delete": true}}});
+    let answer = alice.call("disposeSession", delete).await;
+    assert!(answer.get("error").is_none(), "{answer}");
+    provider_saw(&provider, "forget s1").await;
+    let calls = provider.calls()[before.len()..].join("\n");
+    assert!(calls.contains("delete acp-s1"), "{calls}");
+    assert!(!calls.contains("start s1"), "{calls}");
+    assert!(store.0.lock().unwrap().is_empty());
+}
+
+/// The agent has deleted it, so it goes here too, whoever is still there.
+#[tokio::test]
+async fn a_delete_goes_on_when_its_client_has_left() {
+    let (host, store, provider, _) = host(Limits::default());
+    let mut alice = Client::new(&host, "alice");
+    alice.initialize("c1").await;
+    ready_session(&mut alice, "ahp-session:/s1").await;
+    let gate = provider.hold_starts();
+    let delete = json!({"channel": "ahp-session:/s1", "_meta": {"acp": {"delete": true}}});
+    alice
+        .send(json!({"jsonrpc": "2.0", "id": 99, "method": "disposeSession", "params": delete}))
+        .await;
+    provider_saw(&provider, "delete acp-s1").await;
+    // Closed on both sides: the host is done with it.
+    drop(alice.conn.inbound);
+    while alice.conn.outbound.recv().await.is_some() {}
+    gate.add_permits(1);
+    provider_saw(&provider, "forget s1").await;
+    assert!(host.dispatcher().session_state("ahp-session:/s1").is_none());
+    assert!(store.0.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_fork_takes_over_what_its_session_was_given() {
+    let (host, _, provider, _) = host(Limits::default());
+    let mut alice = Client::new(&host, "alice");
+    alice.initialize("c1").await;
+    let created = alice
+        .call(
+            "createSession",
+            json!({"channel": "ahp-session:/s1", "provider": "claude",
+                "workingDirectories": ["file:///tmp/work"],
+                "_meta": {"acp": {
+                    "mcpServers": [{"name": "browser", "command": "x", "args": [], "env": []}],
+                    "systemPrompt": {"mode": "append", "content": [{"type": "text", "text": "Be brief."}]},
+                }}}),
+        )
+        .await;
+    assert!(created.get("error").is_none(), "{created}");
+    alice.wait(|m| m["method"] == "root/sessionAdded").await;
+    let dispatcher = host.dispatcher();
+    let ready = |uri: &str| {
+        let state = dispatcher.session_state(uri).unwrap();
+        state.lifecycle == ahp_types::state::SessionLifecycle::Ready
+    };
+    for _ in 0..200 {
+        if ready("ahp-session:/s1") {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let fork = json!({"channel": "ahp-session:/s2",
+        "_meta": {"acp": {"fork": {"session": "ahp-session:/s1"}}}});
+    let answer = alice.call("createSession", fork).await;
+    assert!(answer.get("error").is_none(), "{answer}");
+    provider_saw(&provider, "extras s2 1 servers, prompt true").await;
+    let copy = "fork s2 of acp-s1, instructed false";
+    provider_saw(&provider, copy).await;
 }

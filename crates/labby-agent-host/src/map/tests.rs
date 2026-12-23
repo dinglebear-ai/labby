@@ -3895,7 +3895,57 @@ async fn a_link_that_is_no_web_address_is_not_offered() {
     f.start_turn("t1").await;
     let params = json!({"sessionId": "acp-s1", "mode": "url", "elicitationId": "l1",
         "message": "Open me", "url": "javascript://x/%0aalert(1)"});
-    f.ask(9, "elicitation/create", params).await;
+    f.ask(9, "elicitation/create", params.clone()).await;
     assert_eq!(asked(&f), Vec::<Value>::new());
     assert_eq!(f.adapter.calls("respond"), Vec::<Value>::new());
+    // The agent waits, so clients at least hear of it.
+    assert_eq!(
+        f.acp_meta(),
+        json!({"method": "elicitation/create", "params": params, "requestId": 9})
+    );
+}
+
+#[tokio::test]
+async fn a_subagents_link_is_shown_and_answered_in_its_chat() {
+    let mut f = Fixture::new().await;
+    announce(&f, "sub-1", json!({"state": {"state": "running"}})).await;
+    let link = json!({"sessionId": "sub-1", "mode": "url", "elicitationId": "l1",
+        "message": "Sign in", "url": "https://example.com/"});
+    f.ask(9, "elicitation/create", link).await;
+    let chat = worker(&f);
+    let turn = serde_json::to_value(chat.active_turn.unwrap()).unwrap();
+    assert!(turn.to_string().contains("https://example.com/"), "{turn}");
+    assert!(f.chat_state().active_turn.is_none());
+    f.dispatch_on(
+        &chat.resource,
+        json!({"type": "chat/inputCompleted", "requestId": "l1", "response": "accept"}),
+    )
+    .await;
+    f.eventually(|f| f.adapter.calls("respond").len() == 1)
+        .await;
+    assert_eq!(
+        f.adapter.calls("respond")[0],
+        json!({"id": 9, "outcome": {"action": "accept"}})
+    );
+}
+
+#[tokio::test]
+async fn a_link_asked_for_during_the_replay_is_offered_after_it() {
+    let mut f = Fixture::new().await;
+    f.notify(HISTORY_STARTED_METHOD, json!({})).await;
+    f.update(text_chunk("user_message_chunk", "before")).await;
+    f.update(text_chunk("agent_message_chunk", "yes")).await;
+    let link = json!({"sessionId": "acp-s1", "mode": "url", "elicitationId": "l1",
+        "message": "Sign in", "url": "https://example.com/"});
+    f.ask(9, "elicitation/create", link).await;
+    f.notify(HISTORY_LOADED_METHOD, json!({})).await;
+    assert_eq!(f.chat_state().turns.len(), 1);
+    assert_eq!(
+        asked(&f),
+        [json!({"id": "l1", "message": "Sign in", "url": "https://example.com/"})]
+    );
+    f.dispatch(json!({"type": "chat/inputCompleted", "requestId": "l1", "response": "accept"}))
+        .await;
+    f.eventually(|f| f.adapter.calls("respond").len() == 1)
+        .await;
 }

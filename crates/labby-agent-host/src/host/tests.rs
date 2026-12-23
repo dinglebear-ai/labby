@@ -79,11 +79,18 @@ impl Provider {
         self.0.lock().unwrap().clone()
     }
 
-    /// Hold every start until the returned semaphore gets permits.
+    /// Hold every start and delete until the returned semaphore gets permits.
     fn hold_starts(&self) -> Arc<tokio::sync::Semaphore> {
         let gate = Arc::new(tokio::sync::Semaphore::new(0));
         *self.1.gate.lock().unwrap() = Some(Arc::clone(&gate));
         gate
+    }
+
+    async fn pass_gate(&self) {
+        let gate = self.1.gate.lock().unwrap().clone();
+        if let Some(gate) = gate {
+            gate.acquire().await.expect("gate open").forget();
+        }
     }
 
     /// Fail the next start that resumes agent session ID.
@@ -95,10 +102,12 @@ impl Provider {
 /// Lets a test hold starts open, or fail one resume once.
 #[derive(Default)]
 struct StartControl {
-    /// While set, each start waits for a permit.
+    /// While set, each start and delete waits for a permit.
     gate: Mutex<Option<Arc<tokio::sync::Semaphore>>>,
     /// Resumed agent sessions whose next start fails.
     fail_once: Mutex<std::collections::HashSet<String>>,
+    /// No agent has run yet, so nobody knows what it offers.
+    offers_unknown: std::sync::atomic::AtomicBool,
 }
 
 impl ProviderRuntime for Provider {
@@ -124,10 +133,15 @@ impl ProviderRuntime for Provider {
                 request.extras.system_prompt.is_some()
             ));
         }
-        let gate = self.1.gate.lock().unwrap().clone();
-        if let Some(gate) = gate {
-            gate.acquire().await.expect("gate open").forget();
+        if let Some(fork) = &request.fork {
+            let (session, from) = (&request.session_id, &fork.provider_session_id);
+            let instructed = request.extras.instructions_delivered;
+            self.0
+                .lock()
+                .unwrap()
+                .push(format!("fork {session} of {from}, instructed {instructed}"));
         }
+        self.pass_gate().await;
         if let Some(resume) = &request.resume
             && self.1.fail_once.lock().unwrap().remove(resume)
         {
@@ -193,7 +207,19 @@ impl ProviderRuntime for Provider {
         if id.starts_with("acp-slow") {
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
+        self.0.lock().unwrap().push(format!("stored {id} {title}"));
         Ok(Some(title.to_owned()))
+    }
+    fn knows_offers(&self, _: ProviderKind) -> bool {
+        !self
+            .1
+            .offers_unknown
+            .load(std::sync::atomic::Ordering::SeqCst)
+    }
+    async fn delete_session(&self, _: ProviderKind, _: &AccountLaunch, id: &str) -> Result<bool> {
+        self.0.lock().unwrap().push(format!("delete {id}"));
+        self.pass_gate().await;
+        Ok(true)
     }
     async fn set_archived(
         &self,
