@@ -683,8 +683,9 @@ pub struct ArtifactPreferences {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub sources: Vec<ArtifactSourceConfig>,
     /// Exact private addresses a source endpoint may be pinned to, by host.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub private_hosts: BTreeMap<String, BTreeSet<std::net::IpAddr>>,
+    /// `None` means the table is absent; an empty table grants nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub private_hosts: Option<BTreeMap<String, BTreeSet<std::net::IpAddr>>>,
 }
 
 /// Leftover `[depot]` table from releases with a built-in Depot client.

@@ -579,10 +579,10 @@ pinned_addresses = ["8.8.8.8"]
             ImportCoordinator::from_host_config_with_env(&config, root.path(), &|_| None).unwrap();
         assert!(!imports.repository.contains_key("private-repo"));
         assert!(imports.repository.contains_key("public-repo"));
-        config.artifacts.private_hosts = BTreeMap::from([(
+        config.artifacts.private_hosts = Some(BTreeMap::from([(
             "repo.example.com".to_owned(),
             BTreeSet::from(["10.1.0.8".parse().unwrap()]),
-        )]);
+        )]));
         let imports =
             ImportCoordinator::from_host_config_with_env(&config, root.path(), &|_| None).unwrap();
         assert!(imports.repository.contains_key("private-repo"));

@@ -115,13 +115,14 @@ impl HostArtifactSources<'_> {
 }
 
 /// Private-address grants from `[artifacts.private_hosts]`, or from the retired
-/// `[depot.private_hosts]` table when the new one is absent.
+/// `[depot.private_hosts]` table when the new one is absent. An empty new table
+/// revokes every grant.
 pub(crate) fn private_hosts(config: &LabConfig) -> Result<&PrivateHosts, &'static str> {
-    let hosts = if config.artifacts.private_hosts.is_empty() {
-        &config.depot.private_hosts
-    } else {
-        &config.artifacts.private_hosts
-    };
+    let hosts = config
+        .artifacts
+        .private_hosts
+        .as_ref()
+        .unwrap_or(&config.depot.private_hosts);
     if hosts.len() > MAX_PRIVATE_HOSTS
         || hosts.iter().any(|(host, addresses)| {
             host.is_empty()
@@ -349,6 +350,20 @@ pinned_addresses = ["10.1.0.8"]
     }
 
     #[test]
+    fn an_empty_private_hosts_table_revokes_the_retired_grants() {
+        let retired = "[depot.private_hosts]\n\"repo.example.com\" = [\"10.1.0.8\"]\n";
+        let absent: LabConfig = toml::from_str(retired).unwrap();
+        assert_eq!(private_hosts(&absent).unwrap().len(), 1);
+
+        let cleared: LabConfig =
+            toml::from_str(&format!("{retired}[artifacts.private_hosts]\n")).unwrap();
+        assert_eq!(private_hosts(&cleared).unwrap().len(), 0);
+        // A host config write keeps the empty table, so the revocation survives.
+        let rewritten: LabConfig = toml::from_str(&toml::to_string(&cleared).unwrap()).unwrap();
+        assert_eq!(private_hosts(&rewritten).unwrap().len(), 0);
+    }
+
+    #[test]
     fn invalid_private_host_policy_grants_nothing() {
         let mut config = LabConfig {
             artifacts: preferences(vec![
@@ -357,11 +372,13 @@ pinned_addresses = ["10.1.0.8"]
             ]),
             ..LabConfig::default()
         };
-        config.artifacts.private_hosts = grants("repo.example.com", "10.1.0.8");
+        config.artifacts.private_hosts = Some(grants("repo.example.com", "10.1.0.8"));
         assert_eq!(ids(&admit_host_sources(&config)), ["private", "open"]);
         config
             .artifacts
             .private_hosts
+            .as_mut()
+            .unwrap()
             .insert("empty.example.com".to_owned(), BTreeSet::new());
         assert!(private_hosts(&config).is_err());
         assert_eq!(ids(&admit_host_sources(&config)), ["open"]);

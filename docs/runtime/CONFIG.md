@@ -305,7 +305,8 @@ Labby has no built-in Depot client. Configuration written for one still loads:
 
 - A leftover `[depot]` table is ignored, except that `[depot.private_hosts]`
   still grants private addresses to repository sources when
-  `[artifacts.private_hosts]` is absent. Move those grants and delete the table.
+  `[artifacts.private_hosts]` is absent. An empty new table grants nothing. Move
+  those grants and delete the old table.
 - An `[[artifacts.sources]]` entry with `kind = "depot"` is disabled with a
   startup warning, and `control_plane_url` is ignored. To keep using that Depot,
   add its `/mcp` URL as an ordinary [`[[upstream]]`](#gateway-upstreams) and
