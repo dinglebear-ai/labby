@@ -104,10 +104,6 @@ impl OpenAiBackend {
         self.session_api
     }
 
-    pub(crate) fn base_url(&self) -> &Url {
-        &self.base_url
-    }
-
     pub(crate) async fn models(&self) -> Result<Vec<Value>, ToolError> {
         let value = self.get_json("models").await?;
         value
@@ -164,16 +160,6 @@ impl OpenAiBackend {
         Ok(())
     }
 
-    pub(crate) async fn chat(
-        &self,
-        session_id: &str,
-        model: &str,
-        messages: &[ChatMessage<'_>],
-    ) -> Result<String, ToolError> {
-        self.chat_with_usage(session_id, model, messages, None)
-            .await
-            .map(|(text, _)| text)
-    }
 
     pub(crate) async fn chat_with_usage(
         &self,
@@ -367,17 +353,19 @@ mod tests {
         backend.create_session("test").await.unwrap();
         assert_eq!(
             backend
-                .chat(
+                .chat_with_usage(
                     "test",
                     "model",
                     &[
                         ChatMessage::User("first"),
                         ChatMessage::Assistant("reply"),
                         ChatMessage::User("next")
-                    ]
+                    ],
+                    None
                 )
                 .await
-                .unwrap(),
+                .unwrap()
+                .0,
             "done"
         );
         backend.rename_session("test", "title").await.unwrap();
@@ -392,13 +380,13 @@ mod tests {
     fn validates_and_normalizes_openai_base_urls() {
         drop(rustls::crypto::ring::default_provider().install_default());
         let backend = OpenAiBackend::from_url("http://127.0.0.1:43871/v1", None).unwrap();
-        assert_eq!(backend.base_url().as_str(), "http://127.0.0.1:43871/v1/");
+        assert_eq!(backend.base_url.as_str(), "http://127.0.0.1:43871/v1/");
         assert!(
             backend.uses_session_api(),
             "the configured provider keeps its session lifecycle"
         );
         let normalized = OpenAiBackend::from_url("https://example.test/v1///", None).unwrap();
-        assert_eq!(normalized.base_url().as_str(), "https://example.test/v1/");
+        assert_eq!(normalized.base_url.as_str(), "https://example.test/v1/");
         assert!(OpenAiBackend::from_url("file:///tmp/provider", None).is_err());
         assert!(OpenAiBackend::from_url("https://user:secret@example.test/v1", None).is_err());
         assert!(OpenAiBackend::from_url("https://example.test/v1?token=secret", None).is_err());
