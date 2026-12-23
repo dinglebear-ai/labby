@@ -2,6 +2,8 @@
 //!
 //! The Clap tree is the source of truth for parsing, help, documentation, and completion.
 
+#[cfg(feature = "gateway")]
+pub mod agent_accounts;
 pub mod completion_cache;
 pub mod completions;
 pub mod config_inspect;
@@ -190,6 +192,9 @@ pub enum Command {
     Update(update::UpdateArgs),
     #[command(skip)]
     Oauth(oauth::OauthArgs),
+    #[cfg(feature = "gateway")]
+    #[command(skip)]
+    AgentAccounts(agent_accounts::AccountArgs),
     #[cfg(feature = "skills")]
     #[command(skip)]
     Skills(skills::SkillsArgs),
@@ -276,6 +281,8 @@ impl Command {
             Self::Docs(_) => "docs",
             Self::Health => "health",
             Self::Login(_) => "login",
+            #[cfg(feature = "gateway")]
+            Self::AgentAccounts(_) => "auth",
             Self::Logs(_) => "logs",
             Self::Setup(_) => "setup",
             Self::Incus(_) => "incus",
@@ -384,6 +391,8 @@ fn dispatch_inner(mut cli: Cli, mut config: LabConfig) -> impl Future<Output = R
                 }
                 login::run(args, format, stderr_format).await
             }
+            #[cfg(feature = "gateway")]
+            Command::AgentAccounts(args) => agent_accounts::run(args, &config, format).await,
             Command::Setup(args) => setup::run(args, format).await,
             #[cfg(all(feature = "tailcat", unix))]
             Command::TailcatOperation(operation) => tailcat::run(operation, &config, format).await,

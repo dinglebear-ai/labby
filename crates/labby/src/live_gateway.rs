@@ -1089,6 +1089,18 @@ impl LiveGateway {
             .await
     }
 
+    /// Dispatch one of the caller's agent host account actions through
+    /// `POST /v1/agent-host`. The daemon files accounts under the signed-in
+    /// caller, so there is no local equivalent to fall back to.
+    pub(crate) async fn dispatch_agent_host_action(
+        &self,
+        action: &str,
+        params: Value,
+    ) -> Result<Value, ToolError> {
+        self.dispatch_surface_action_with("v1/agent-host", action, params, true)
+            .await
+    }
+
     pub(crate) async fn dispatch_client_session(
         &self,
         action: &str,

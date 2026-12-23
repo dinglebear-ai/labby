@@ -13,7 +13,7 @@ test('settings pages follow the prototype groups in order', () => {
   assert.deepEqual([...new Set(listed.map((page) => page.group))], ['Gateway', 'Access', 'Health', 'Connections', 'Lifecycle'])
   assert.deepEqual(listed.map((page) => page.label), [
     'Overview', 'Core', 'Surfaces', 'Features', 'Agent provider', 'Advanced',
-    'People and admins', 'Teams', 'Credentials', 'Sign-in providers',
+    'People and admins', 'Teams', 'Credentials', 'Sign-in providers', 'Agent accounts',
     'Doctor', 'Notifications',
     'Tailcat', 'OAuth relay', 'Extract', 'Depot providers',
     'Setup', 'Service and updates', 'Backup and restore', 'Design system',
@@ -25,12 +25,14 @@ test('settings offers People and admins and Tailcat only to a configured admin',
   const labels = (session: BrowserSessionState) => settingsPagesFor(session).map((page) => page.label)
   assert.equal(labels({ status: 'unauthenticated' }).includes('People and admins'), false)
   assert.equal(labels(authenticated({ isAdmin: false })).includes('Notifications'), false)
+  assert.equal(labels(authenticated({ isAdmin: false })).includes('Agent accounts'), false)
   // platform.manage alone: the server refuses the page's writes and its allowlist reads.
   const platformAdmin = labels(authenticated({ isAdmin: true, isConfiguredAdmin: false }))
   assert.equal(platformAdmin.includes('People and admins'), false)
   assert.equal(platformAdmin.includes('Tailcat'), false)
   assert.equal(platformAdmin.includes('Notifications'), true)
   assert.equal(platformAdmin.includes('Depot providers'), true)
+  assert.equal(platformAdmin.includes('Agent accounts'), true)
   const configuredAdmin = labels(authenticated({ isAdmin: true, isConfiguredAdmin: true }))
   assert.equal(configuredAdmin.includes('People and admins'), true)
   assert.equal(configuredAdmin.includes('Tailcat'), true)

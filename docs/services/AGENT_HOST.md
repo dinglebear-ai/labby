@@ -44,7 +44,30 @@ that names a file relative to Labby's own folder is made absolute first, so a
 
 ## Accounts
 
-`POST /v1/agent-host` takes the usual `{"action", "params"}` body, needs
+Each person adds their own Claude and Codex logins, either way needing
+`lab:admin`:
+
+- **In the browser**: Settings, Agent accounts. The token field is hidden, and
+  the token is never shown again.
+- **From a terminal**, against a running Labby:
+
+  ```sh
+  labby auth login --server https://labby.example
+  labby auth account add claude personal --server https://labby.example
+  labby auth account list --server https://labby.example
+  labby auth account remove personal --server https://labby.example
+  ```
+
+  `add claude` asks for the token in a hidden prompt, or reads it from standard
+  input when that is not a terminal; it is never an argument. `add codex`
+  prints the command that signs the account in, to run on the Labby host.
+  `default` and `check` take an account's name or id too.
+
+An account belongs to the sign-in that added it. A command that uses the
+server's static token (`LABBY_MCP_HTTP_TOKEN`) files it under that token, where
+a person who signs in does not see it, and says so.
+
+Both use `POST /v1/agent-host`, which takes the usual `{"action", "params"}` body, needs
 `lab:admin`, and acts only on the caller's own accounts:
 
 | Action | Params | Does |

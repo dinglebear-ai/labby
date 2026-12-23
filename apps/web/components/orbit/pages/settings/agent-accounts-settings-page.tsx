@@ -1,0 +1,244 @@
+'use client'
+
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { CheckCircle2, CircleAlert, Copy, Loader2, Plus } from 'lucide-react'
+
+import { ActionConfirmationDialog } from '@/components/action-confirmation-dialog'
+import { OrbitBadge, OrbitButton } from '@/components/orbit/orbit-page'
+import { SETTINGS_CONTROL_STYLE, SettingsCard, SettingsRow } from '@/components/settings/SettingsChrome'
+import { Input } from '@/components/ui/input'
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
+import {
+  AgentAccountsApiError,
+  addAgentAccount,
+  checkAgentAccount,
+  listAgentAccounts,
+  removeAgentAccount,
+  setDefaultAgentAccount,
+  type AgentAccount,
+  type AgentProvider,
+} from '@/lib/api/agent-accounts-client'
+import { isAbortError } from '@/lib/api/service-action-client'
+import { getErrorMessage } from '@/lib/utils'
+import { SettingsPageHead } from './settings-nav'
+
+const PROVIDER_NAMES: Record<AgentProvider, string> = { claude: 'Claude', codex: 'Codex' }
+
+type Notice = { ok: boolean; text: string }
+
+function loadFailure(reason: unknown): string {
+  return reason instanceof AgentAccountsApiError && reason.status === 404
+    ? 'This gateway does not run agent sessions, so it keeps no agent accounts.'
+    : getErrorMessage(reason, 'Could not load your agent accounts.')
+}
+
+/** Settings › Agent accounts: the caller's Claude and Codex logins for agent sessions. */
+export function AgentAccountsSettingsPage(): React.ReactElement {
+  const [accounts, setAccounts] = useState<AgentAccount[]>()
+  const [loadError, setLoadError] = useState<string>()
+  const [provider, setProvider] = useState<AgentProvider>('claude')
+  const [label, setLabel] = useState('')
+  const [hasToken, setHasToken] = useState(false)
+  const [adding, setAdding] = useState(false)
+  const [addError, setAddError] = useState<string>()
+  const [loginCommand, setLoginCommand] = useState<string>()
+  const [copied, setCopied] = useState<string>()
+  const [busy, setBusy] = useState<string>()
+  const [notices, setNotices] = useState<Record<string, Notice>>({})
+  const [removing, setRemoving] = useState<AgentAccount>()
+  // The token stays in its field, out of React state, and is cleared once saved.
+  const token = useRef<HTMLInputElement>(null)
+
+  const load = useCallback(async (signal?: AbortSignal): Promise<void> => {
+    try {
+      const listed = await listAgentAccounts(signal)
+      if (signal?.aborted) return
+      setAccounts(listed)
+      setLoadError(undefined)
+    } catch (reason) {
+      if (signal?.aborted || isAbortError(reason)) return
+      setLoadError(loadFailure(reason))
+    }
+  }, [])
+
+  useEffect(() => {
+    const controller = new AbortController()
+    void load(controller.signal)
+    return () => controller.abort()
+  }, [load])
+
+  async function add(event: React.FormEvent): Promise<void> {
+    event.preventDefault()
+    const secret = token.current?.value.trim() ?? ''
+    const name = label.trim()
+    if (adding || !name || (provider === 'claude' && !secret)) return
+    setAdding(true)
+    setAddError(undefined)
+    setLoginCommand(undefined)
+    setCopied(undefined)
+    try {
+      const added = await addAgentAccount(
+        provider === 'claude' ? { provider, label: name, token: secret } : { provider, label: name },
+      )
+      if (token.current) token.current.value = ''
+      setHasToken(false)
+      setLabel('')
+      setLoginCommand(added.login?.command)
+      await load()
+    } catch (reason) {
+      setAddError(getErrorMessage(reason, 'Could not add the account.'))
+    } finally {
+      setAdding(false)
+    }
+  }
+
+  async function run(account: AgentAccount, work: () => Promise<Notice | undefined>): Promise<void> {
+    setBusy(account.id)
+    setNotices((all) => Object.fromEntries(Object.entries(all).filter(([id]) => id !== account.id)))
+    try {
+      const notice = await work()
+      if (notice) setNotices((all) => ({ ...all, [account.id]: notice }))
+    } catch (reason) {
+      setNotices((all) => ({ ...all, [account.id]: { ok: false, text: getErrorMessage(reason, 'That did not work. Try again.') } }))
+    } finally {
+      setBusy(undefined)
+    }
+  }
+
+  async function copy(command: string): Promise<void> {
+    try {
+      await navigator.clipboard.writeText(command)
+      setCopied('Copied.')
+    } catch {
+      setCopied('Could not copy. Select and copy the command shown.')
+    }
+  }
+
+  return (
+    <>
+      <SettingsPageHead />
+      <SettingsCard title="Your accounts">
+        {loadError ? <p role="alert" className="hs-result" style={{ paddingTop: 14 }}><CircleAlert aria-hidden="true" className="mt-0.5 size-4 shrink-0 text-aurora-error" />{loadError}</p> : null}
+        {!accounts && !loadError ? <p className="hs-card-desc" style={{ paddingBottom: 14 }}>Loading your accounts…</p> : null}
+        {accounts?.length === 0 ? <p className="hs-card-desc" style={{ paddingBottom: 14 }}>No accounts yet. Add one below, then start an agent session.</p> : null}
+        {accounts?.map((account) => {
+          const notice = notices[account.id]
+          return (
+            <SettingsRow
+              key={account.id}
+              label={<>{account.label} {account.is_default ? <OrbitBadge tone="success">Default</OrbitBadge> : null}</>}
+              description={`${PROVIDER_NAMES[account.provider]} · added ${new Date(account.created_at).toLocaleDateString()}`}
+              meta={notice ? (
+                <p role={notice.ok ? 'status' : 'alert'} className="flex items-start gap-2 text-xs text-aurora-text-primary [overflow-wrap:anywhere]">
+                  {notice.ok ? <CheckCircle2 aria-hidden="true" className="size-4 shrink-0 text-aurora-success" /> : <CircleAlert aria-hidden="true" className="size-4 shrink-0 text-aurora-error" />}
+                  {notice.text}
+                </p>
+              ) : undefined}
+              control={
+                <>
+                  <OrbitButton
+                    aria-label={`Check ${account.label}`}
+                    disabled={busy !== undefined}
+                    onClick={() => void run(account, async () => {
+                      const health = await checkAgentAccount(account.id)
+                      return { ok: health.ready, text: health.message }
+                    })}
+                  >Check</OrbitButton>
+                  {account.is_default ? null : (
+                    <OrbitButton
+                      aria-label={`Make ${account.label} the default`}
+                      disabled={busy !== undefined}
+                      onClick={() => void run(account, async () => {
+                        await setDefaultAgentAccount(account.id)
+                        await load()
+                        return undefined
+                      })}
+                    >Make default</OrbitButton>
+                  )}
+                  <OrbitButton aria-label={`Remove ${account.label}`} disabled={busy !== undefined} onClick={() => setRemoving(account)}>Remove</OrbitButton>
+                </>
+              }
+            />
+          )
+        })}
+      </SettingsCard>
+
+      {accounts ? <form onSubmit={(event) => void add(event)}>
+        <SettingsCard title="Add an account">
+          <SettingsRow
+            label="Agent"
+            htmlFor="agent-account-provider"
+            control={
+              <Select value={provider} disabled={adding} onValueChange={(next) => { setProvider(next as AgentProvider); setHasToken(false); setAddError(undefined) }}>
+                <SelectTrigger id="agent-account-provider" className="w-[180px]" style={SETTINGS_CONTROL_STYLE}><SelectValue>{PROVIDER_NAMES[provider]}</SelectValue></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="claude">Claude</SelectItem>
+                  <SelectItem value="codex">Codex</SelectItem>
+                </SelectContent>
+              </Select>
+            }
+          />
+          <SettingsRow
+            layout="stacked"
+            label="Name"
+            htmlFor="agent-account-label"
+            description="Your name for this login, such as personal or work."
+            control={<Input id="agent-account-label" style={SETTINGS_CONTROL_STYLE} value={label} maxLength={64} autoComplete="off" disabled={adding} onChange={(event) => setLabel(event.target.value)} />}
+          />
+          {provider === 'claude' ? (
+            <SettingsRow
+              layout="stacked"
+              label="Token"
+              htmlFor="agent-account-token"
+              description={<>Run <code>claude setup-token</code> on any computer and paste what it prints, or give a 1Password <code>op://vault/item/field</code> reference. Labby encrypts it and never shows it again.</>}
+              control={<Input id="agent-account-token" style={SETTINGS_CONTROL_STYLE} ref={token} type="password" autoComplete="new-password" spellCheck={false} disabled={adding} onChange={(event) => setHasToken(event.target.value.trim() !== '')} />}
+            />
+          ) : (
+            <SettingsRow label="Sign-in" description="After you add it, Labby shows one command to run on the gateway’s host. It prints a link and a code to sign in with." />
+          )}
+          <SettingsRow
+            control={
+              <OrbitButton type="submit" tone="primary" disabled={adding || !label.trim() || (provider === 'claude' && !hasToken)} icon={adding ? <Loader2 className="animate-spin" /> : <Plus aria-hidden="true" />}>
+                Add account
+              </OrbitButton>
+            }
+          />
+          {addError ? <p role="alert" className="hs-result"><CircleAlert aria-hidden="true" className="mt-0.5 size-4 shrink-0 text-aurora-error" />{addError}</p> : null}
+          {loginCommand ? (
+            <SettingsRow
+              layout="stacked"
+              label="Finish signing in"
+              description="Run this on the gateway’s host, as the user Labby runs as. Then use Check above."
+              control={
+                <>
+                  <code className="hs-value">{loginCommand}</code>
+                  <OrbitButton className="w-fit" icon={<Copy aria-hidden="true" />} onClick={() => void copy(loginCommand)}>Copy command</OrbitButton>
+                  {copied ? <span role="status" className="text-xs text-aurora-text-muted">{copied}</span> : null}
+                </>
+              }
+            />
+          ) : null}
+        </SettingsCard>
+      </form> : null}
+
+      <ActionConfirmationDialog
+        open={removing !== undefined}
+        title={`Remove ${removing?.label ?? 'this account'}?`}
+        description={removing?.provider === 'codex'
+          ? 'Labby deletes this Codex login. Sessions that use it can no longer start.'
+          : 'Labby deletes the stored token. Sessions that use it can no longer start. The token itself stays valid at Anthropic.'}
+        confirmLabel="Remove account"
+        busy={busy !== undefined}
+        onOpenChange={(open) => { if (!open) setRemoving(undefined) }}
+        onConfirm={() => {
+          if (!removing) return
+          void run(removing, async () => {
+            await removeAgentAccount(removing.id)
+            await load()
+            return undefined
+          }).finally(() => setRemoving(undefined))
+        }}
+      />
+    </>
+  )
+}
