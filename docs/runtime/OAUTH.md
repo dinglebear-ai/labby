@@ -1198,11 +1198,13 @@ three values (`crates/labby/src/api/browser_session.rs`,
 | `authority_state` | Meaning | `authority` | `remediation` |
 | --- | --- | --- | --- |
 | `ready` | The identity is linked to a durable Principal. | `{principal_id, organization_id, authority_generation}` | absent |
-| `transport` | No durable access store exists on this process yet (owner bootstrap has not run, or this process is not the lifecycle owner). Authority is projected from the transport credential only. | `null` | text telling the operator to complete owner bootstrap |
+| `transport` | No durable access store exists on this process yet (owner bootstrap has not run, or this process is not the lifecycle owner). Authority is projected from the transport credential only. The UI offers owner setup when `owner_bootstrap_available` is true and shows "No access yet" otherwise. | `null` | text telling the operator to complete owner bootstrap |
 | `unprovisioned` | The identity signed in, but no Principal link exists. The UI shows "No access yet". Signing out and in again does not change this. | `null` | "This identity is authenticated but has no access authority yet. Ask an administrator to add this identity to a team." |
 
 The server `remediation` string is canonical; the web UI shows it and falls
-back to an identical built-in string only when the field is absent. Onboarding
+back to an identical built-in string only when the field is absent. The exception
+is a `transport` session that is not offered owner setup: it gets the UI's own
+text, because the server's describes a step that person cannot take. Onboarding
 steps are in [Onboard a teammate](../services/ACCESS.md#onboard-a-teammate-no-access-yet).
 
 Other fields present in all three states: `authenticated`, `login_available`,
