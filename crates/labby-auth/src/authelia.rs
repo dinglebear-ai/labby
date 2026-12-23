@@ -28,8 +28,6 @@ pub(crate) struct LoginProfile {
     id: &'static str,
     label: &'static str,
     token_auth: TokenAuthMethod,
-    /// What discovery must advertise for `token_auth`.
-    token_auth_name: &'static str,
     discovery_url: fn(&Url) -> Url,
     /// Whether keys for other uses may sit next to the signing keys.
     mixed_keys: bool,
@@ -41,7 +39,6 @@ const AUTHELIA: LoginProfile = LoginProfile {
     id: "authelia",
     label: "Authelia",
     token_auth: TokenAuthMethod::ClientSecretBasic,
-    token_auth_name: "client_secret_basic",
     discovery_url,
     mixed_keys: false,
     exact_issuer: false,
@@ -52,7 +49,6 @@ pub(crate) const PUBLIC_CLIENT: LoginProfile = LoginProfile {
     id: "oidc",
     label: "OIDC",
     token_auth: TokenAuthMethod::PublicClient,
-    token_auth_name: "none",
     discovery_url: appended_discovery_url,
     mixed_keys: true,
     exact_issuer: true,
@@ -398,8 +394,8 @@ fn validate_discovery(
             document
                 .token_endpoint_auth_methods_supported
                 .iter()
-                .any(|v| v == profile.token_auth_name),
-            profile.token_auth_name,
+                .any(|v| v == profile.token_auth.discovery_name()),
+            profile.token_auth.discovery_name(),
         ),
         (
             document

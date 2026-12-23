@@ -282,10 +282,13 @@ pub trait AccessTokenCheck: Send + Sync {
 }
 
 /// Asked about every admitted sign-in whose address the provider verified,
-/// before the gateway keeps anything about it or issues a session or code.
+/// before the gateway keeps anything about it or issues a session or code. At a
+/// login that anyone can use it is asked again at every renewal.
 #[cfg(feature = "http-axum")]
 pub trait SignInGate: Send + Sync {
-    /// An error refuses the sign-in.
+    /// An error refuses the sign-in. [`AuthError::AuthFailed`] is final and also
+    /// ends what the person has at renewal; any other error means "not now" and
+    /// changes nothing.
     fn admit<'a>(
         &'a self,
         identity: &'a crate::VerifiedIdentity,
@@ -547,7 +550,8 @@ impl AuthState {
         };
         // Complete provider discovery before opening (and possibly migrating)
         // the durable auth store. A failed Authelia preflight must leave the
-        // database compatible with the currently deployed binary.
+        // database compatible with the currently deployed binary. `oidc` has no
+        // preflight: it is first asked at the first sign-in.
         let store = SqliteStore::open_with_key(
             config.sqlite_path.clone(),
             config.token_encryption_key.clone(),

@@ -52,6 +52,25 @@ impl InboundProviderKind {
         }
     }
 
+    /// The provider that `value` selects, however it is capitalized.
+    #[must_use]
+    pub fn parse(value: &str) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|kind| kind.as_str().eq_ignore_ascii_case(value))
+    }
+
+    /// Whether anybody can have an account at this login, so that signing in
+    /// there proves nothing by itself. The others are the organization's own or
+    /// tied to one.
+    #[must_use]
+    pub const fn open_to_anyone(self) -> bool {
+        match self {
+            Self::Oidc => true,
+            Self::Google | Self::Authelia | Self::Linear => false,
+        }
+    }
+
     /// Where the provider sends the browser back to. Google's can be changed in
     /// the older setup without `{PREFIX}_AUTH_PROVIDER`.
     #[must_use]
@@ -81,7 +100,10 @@ impl InboundProviderKind {
     /// Whether only configured administrators may be granted `:admin` scopes.
     #[cfg(feature = "http-axum")]
     pub(crate) const fn reserves_admin_scope(self) -> bool {
-        matches!(self, Self::Linear | Self::Oidc)
+        match self {
+            Self::Linear | Self::Oidc => true,
+            Self::Google | Self::Authelia => false,
+        }
     }
 }
 

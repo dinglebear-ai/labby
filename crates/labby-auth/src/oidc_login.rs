@@ -40,6 +40,22 @@ struct Discovery {
     result: Result<Arc<AutheliaProvider>, AuthError>,
 }
 
+/// What to go by after asking again, and for how long. A login that does not
+/// answer, or answers with an error or something that is no discovery document,
+/// has not changed. One whose document no longer qualifies has.
+fn keep_known<T>(
+    known: Option<T>,
+    answer: Result<T, AuthError>,
+) -> (Result<T, AuthError>, Duration) {
+    match (answer, known) {
+        (Ok(found), _) => (Ok(found), DISCOVERY_TTL),
+        (Err(AuthError::Network(_) | AuthError::Decode(_)), Some(known)) => {
+            (Ok(known), KEPT_DISCOVERY_RETRY)
+        }
+        (Err(error), _) => (Err(error), DISCOVERY_RETRY),
+    }
+}
+
 fn unusable() -> AuthError {
     AuthError::Network("the sign-in service cannot be used right now; try again later".into())
 }
@@ -106,22 +122,8 @@ impl OidcProvider {
                 "the sign-in service could not be reached or is not usable; new sign-ins may fail until it is"
             );
         }
-        // A login that does not answer, or answers with an error, has not
-        // changed. One whose document no longer qualifies has.
-        let kept = match (&result, &*discovery) {
-            (
-                Err(AuthError::Network(_)),
-                Some(Discovery {
-                    result: Ok(known), ..
-                }),
-            ) => Some(Arc::clone(known)),
-            _ => None,
-        };
-        let (result, ttl) = match (kept, result) {
-            (Some(known), _) => (Ok(known), KEPT_DISCOVERY_RETRY),
-            (None, Ok(found)) => (Ok(found), DISCOVERY_TTL),
-            (None, Err(error)) => (Err(error), DISCOVERY_RETRY),
-        };
+        let known = discovery.take().and_then(|known| known.result.ok());
+        let (result, ttl) = keep_known(known, result);
         *discovery = Some(Discovery {
             until: Instant::now() + ttl,
             result: result.clone(),
@@ -152,15 +154,15 @@ impl OidcProvider {
             .await?
             .exchange_code(code, code_verifier, expected_nonce)
             .await
-            .map_err(|error| match error {
-                // About this sign-in, not about the login.
-                AuthError::AuthFailed(_)
-                | AuthError::InvalidGrant(_)
-                | AuthError::OauthNeedsReauth(_)
-                | AuthError::RateLimited { .. } => error,
-                error => {
-                    tracing::warn!(%error, "the sign-in service did not complete a sign-in");
-                    unusable()
+            .map_err(|error| {
+                tracing::warn!(%error, "the sign-in service did not complete a sign-in");
+                match error {
+                    // About this sign-in, not about the login.
+                    AuthError::AuthFailed(_)
+                    | AuthError::InvalidGrant(_)
+                    | AuthError::OauthNeedsReauth(_)
+                    | AuthError::RateLimited { .. } => error,
+                    _ => unusable(),
                 }
             })
     }
@@ -188,5 +190,22 @@ impl OidcProvider {
             result: Ok(Arc::new(login)),
         })));
         provider
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_document_that_no_longer_qualifies_replaces_the_last_good_one() {
+        let kept = |error| keep_known(Some(1), Err(error)).0;
+        assert_eq!(kept(AuthError::Network("down".into())).unwrap(), 1);
+        assert_eq!(kept(AuthError::Decode("a web page".into())).unwrap(), 1);
+        kept(AuthError::Validation("no PKCE".into())).unwrap_err();
+        assert_eq!(keep_known(Some(1), Ok(2)).0.unwrap(), 2);
+        let (first, ttl) = keep_known::<()>(None, Err(AuthError::Network("down".into())));
+        first.unwrap_err();
+        assert_eq!(ttl, DISCOVERY_RETRY);
     }
 }

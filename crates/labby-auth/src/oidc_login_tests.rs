@@ -192,7 +192,18 @@ async fn people_are_sent_to_the_login_with_pkce_a_nonce_and_no_more_than_needed(
     assert_eq!(query["redirect_uri"], "https://lab.example.com/login");
     assert_eq!(query["scope"], "openid email profile");
     assert_eq!(query["code_challenge_method"], "S256");
-    assert_eq!(query["code_challenge"].len(), 43);
+    let kept = login
+        .state
+        .store
+        .take_browser_login_state(&query["state"])
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(query["code_challenge"], {
+        use base64::Engine;
+        base64::engine::general_purpose::URL_SAFE_NO_PAD
+            .encode(Sha256::digest(kept.provider_code_verifier.as_bytes()))
+    });
     assert_eq!(
         query["nonce"],
         crate::util::oauth_provider_nonce(&query["state"])
@@ -232,6 +243,41 @@ async fn keys_of_other_kinds_do_not_get_in_the_way() {
             .await;
     }
     login.browser().await.unwrap();
+}
+
+/// The login refusing the gateway, say because it no longer knows the client,
+/// is no refusal of the person: "access denied" would send them to the operator
+/// of the wrong thing.
+#[tokio::test]
+async fn a_login_that_refuses_the_gateway_does_not_deny_the_person() {
+    for status in [400, 401, 403] {
+        let login = Login::answering(json!({})).await;
+        wiremock::Mock::given(wiremock::matchers::path("/token"))
+            .respond_with(
+                wiremock::ResponseTemplate::new(status)
+                    .set_body_json(json!({"error": "invalid_client"})),
+            )
+            .with_priority(1)
+            .mount(&login.server)
+            .await;
+        assert_eq!(login.oauth("lab").await["error"], "server_error");
+    }
+}
+
+/// Nor is a key the login has not published yet, however often it is asked for.
+#[tokio::test]
+async fn an_unpublished_key_does_not_deny_the_person() {
+    let login = Login::answering(json!({})).await;
+    let mut keys = crate::authelia::tests::test_jwks();
+    keys["keys"][0]["kid"] = json!("another");
+    wiremock::Mock::given(wiremock::matchers::path("/jwks"))
+        .respond_with(wiremock::ResponseTemplate::new(200).set_body_json(keys))
+        .with_priority(1)
+        .mount(&login.server)
+        .await;
+    for _ in 0..2 {
+        assert_eq!(login.oauth("lab").await["error"], "server_error");
+    }
 }
 
 /// Anyone can start a sign-in, so why one failed at the login is for the log.
@@ -541,6 +587,7 @@ async fn only_a_verified_company_address_gets_in() {
         ("another client", json!({"aud": "someone-else"})),
         ("another sign-in", json!({"nonce": "stolen"})),
         ("no nonce", json!({"nonce": null})),
+        ("an old sign-in", json!({"exp": now_unix() - 3600})),
         (
             "an unverified admin",
             json!({"email": "admin@corp.example", "email_verified": false}),
@@ -550,8 +597,8 @@ async fn only_a_verified_company_address_gets_in() {
         let redirect = login.oauth("lab").await;
         assert!(!redirect.contains_key("code"), "{who} got a code");
         // A person who is refused need not try again. A token that cannot
-        // be read as one for this gateway is the login's mistake.
-        let mistakes = ["a text verified claim", "another client"];
+        // be read as one for this gateway now is the login's mistake.
+        let mistakes = ["a text verified claim", "another client", "an old sign-in"];
         let error = if mistakes.contains(&who) {
             "server_error"
         } else {
@@ -741,12 +788,6 @@ impl Gate {
     }
 }
 
-impl Login {
-    fn gated(&self) -> Arc<Gate> {
-        self.gate.clone()
-    }
-}
-
 /// Suspended people are known only behind the gate, so a gateway that forgot to
 /// install it must not take that for "nobody is suspended".
 #[tokio::test]
@@ -762,9 +803,10 @@ async fn without_a_gate_nobody_gets_in() {
     assert_ne!(login.refresh(&token).await.0, StatusCode::OK);
 }
 
-/// The other providers came first, and a gate must not turn their people away.
+/// Authelia's identities have no account the gate could know, and it must not
+/// turn them away.
 #[tokio::test]
-async fn an_authelia_sign_in_reaches_the_gate_and_gets_in() {
+async fn an_authelia_sign_in_gets_in_without_the_gate() {
     let mut login = Login::answering(json!({})).await;
     let (authelia, server) =
         mock_public_login(&crate::util::oauth_provider_nonce(STATE), json!({})).await;
@@ -782,23 +824,16 @@ async fn an_authelia_sign_in_reaches_the_gate_and_gets_in() {
     login.state = with_provider(&login.state, config, "authelia", provider).await;
     login.server = server;
     assert!(login.state.set_sign_in_gate(login.gate.clone()));
+    login.gate.answers(Some(no()));
     assert!(login.oauth("lab").await.contains_key("code"));
     login.browser().await.unwrap();
-    let asked = login.gate.asked.lock().unwrap();
-    assert_eq!(asked.len(), 2);
-    assert_eq!(
-        asked[0].0,
-        crate::PrincipalLink::External {
-            issuer: PUBLIC_LOGIN_ISSUER.into(),
-            subject: SUBJECT.into(),
-        }
-    );
+    assert!(login.gate.asked.lock().unwrap().is_empty());
 }
 
 #[tokio::test]
 async fn the_gate_is_asked_about_both_kinds_of_sign_in() {
     let login = Login::answering(json!({})).await;
-    let gate = login.gated();
+    let gate = &login.gate;
     assert!(login.oauth("lab").await.contains_key("code"));
     login.browser().await.unwrap();
     let teammate = (
@@ -814,7 +849,7 @@ async fn the_gate_is_asked_about_both_kinds_of_sign_in() {
 #[tokio::test]
 async fn a_sign_in_the_gate_refuses_leaves_nothing_behind() {
     let login = Login::answering(json!({})).await;
-    let gate = login.gated();
+    let gate = &login.gate;
     gate.answers(Some(no()));
     let redirect = login.oauth("lab").await;
     assert_eq!(redirect["error"], "access_denied");
@@ -836,7 +871,7 @@ async fn a_sign_in_the_gate_refuses_leaves_nothing_behind() {
 #[tokio::test]
 async fn a_gate_that_cannot_tell_is_a_server_error_not_a_refusal() {
     let login = Login::answering(json!({})).await;
-    login.gated().answers(Some(cannot_tell()));
+    login.gate.answers(Some(cannot_tell()));
     assert_eq!(login.oauth("lab").await["error"], "server_error");
     assert_eq!(
         login.browser().await.unwrap_err(),
@@ -850,7 +885,7 @@ async fn a_gate_that_cannot_tell_is_a_server_error_not_a_refusal() {
 #[tokio::test]
 async fn renewal_asks_the_gate_again() {
     let login = Login::answering(json!({})).await;
-    let gate = login.gated();
+    let gate = &login.gate;
     let code = login.oauth("lab").await["code"].clone();
     let first = login.redeem(&code).await.refresh_token.unwrap();
 
@@ -874,7 +909,7 @@ async fn renewal_asks_the_gate_again() {
 #[tokio::test]
 async fn a_refused_renewal_ends_the_sign_in() {
     let login = Login::answering(json!({})).await;
-    let gate = login.gated();
+    let gate = &login.gate;
     let code = login.oauth("lab").await["code"].clone();
     let token = login.redeem(&code).await.refresh_token.unwrap();
     let cookie = login.browser().await.unwrap();
@@ -891,7 +926,7 @@ async fn a_refused_renewal_ends_the_sign_in() {
 #[tokio::test]
 async fn the_gate_never_hears_about_people_the_policy_turned_away() {
     let login = Login::answering(json!({"email": "customer@mail.example"})).await;
-    let gate = login.gated();
+    let gate = &login.gate;
     login.refuses().await;
     assert!(gate.asked.lock().unwrap().is_empty());
 }

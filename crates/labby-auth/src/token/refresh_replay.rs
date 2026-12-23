@@ -58,17 +58,7 @@ pub(super) async fn cached_refresh_response(
             .await?
         {
             Some(email) => {
-                state.is_email_authorized(&email).await?
-                    && state.config.scope_allowed(
-                        state.inbound_provider.kind(),
-                        &email,
-                        &replacement.scope,
-                    )
-                    && crate::authorize::renewal_passes_sign_in_gate(
-                        state,
-                        &replacement.subject,
-                        &email,
-                    )
+                crate::authorize::may_renew(state, &replacement.subject, &email, &replacement.scope)
                     .await?
             }
             None => false,

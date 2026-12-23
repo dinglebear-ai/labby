@@ -811,14 +811,7 @@ async fn admitted_identity(
     let refusal = match identity {
         None => "verified provider identity is unavailable; reauthorization required",
         Some((email, verified_at)) => {
-            let scope_allowed =
-                state
-                    .config
-                    .scope_allowed(state.inbound_provider.kind(), &email, scope);
-            if scope_allowed
-                && state.is_email_authorized(&email).await?
-                && crate::authorize::renewal_passes_sign_in_gate(state, subject, &email).await?
-            {
+            if crate::authorize::may_renew(state, subject, &email, scope).await? {
                 return Ok((email, verified_at));
             }
             "provider subject is no longer authorized"

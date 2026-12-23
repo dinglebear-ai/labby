@@ -37,6 +37,17 @@ pub(crate) enum TokenAuthMethod {
     PublicClient,
 }
 
+impl TokenAuthMethod {
+    /// What discovery calls it.
+    pub(crate) const fn discovery_name(self) -> &'static str {
+        match self {
+            Self::ClientSecretPost => "client_secret_post",
+            Self::ClientSecretBasic => "client_secret_basic",
+            Self::PublicClient => "none",
+        }
+    }
+}
+
 const DEFAULT_JWKS_TTL: Duration = Duration::from_hours(1);
 /// Per-request timeout on the JWKS GET. Bound aggressively (5s) so a slow
 /// upstream JWKS endpoint cannot consume admission capacity or hold
@@ -267,7 +278,18 @@ impl OidcVerifier {
                     format!("decode {} token response", self.provider_id),
                 ),
             )
-            .await?
+            .await
+            .map_err(|error| match error {
+                // The login refused the gateway's request, which says nothing
+                // about the person. For a public client that has to be told
+                // apart, because there a person who is refused is told so.
+                AuthError::AuthFailed(message)
+                    if self.token_auth_method == TokenAuthMethod::PublicClient =>
+                {
+                    AuthError::Server(message)
+                }
+                error => error,
+            })?
         };
         self.finish_exchange(payload, client_id, expected_nonce, "code_exchange")
             .await
@@ -405,7 +427,7 @@ impl OidcVerifier {
         {
             let mut last = self.last_forced_refresh.lock().await;
             if last.is_some_and(|instant| instant.elapsed() < Duration::from_secs(5)) {
-                return Err(AuthError::AuthFailed(format!(
+                return Err(AuthError::Storage(format!(
                     "{} id_token key id was not found in JWKS",
                     self.provider_id
                 )));

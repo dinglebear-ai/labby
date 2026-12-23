@@ -322,7 +322,7 @@ fn check_admission(
     let email = identity.email.as_deref();
     let allowed_domains = &state.config.allowed_email_domains;
     let kind = state.inbound_provider.kind();
-    let email_domain = if kind == crate::config::InboundProviderKind::Oidc {
+    let email_domain = if kind.open_to_anyone() {
         // Anyone can have an account at this login. Only a plain address names
         // an organization, and an empty policy names nobody.
         let domain = email.and_then(crate::config::plain_email_domain);
@@ -365,20 +365,13 @@ async fn pass_sign_in_gate(
 }
 
 async fn ask_sign_in_gate(state: &AuthState, subject: &str, email: &str) -> Result<(), AuthError> {
-    use crate::config::InboundProviderKind;
-    let kind = state.inbound_provider.kind();
-    let issuer = state.inbound_provider.issuer();
-    let identity = if kind == InboundProviderKind::Authelia {
-        crate::VerifiedIdentity::external_from_allowed_issuers(
-            crate::Authenticator::BrowserSession,
-            "browser-session",
-            issuer,
-            subject,
-            [issuer],
-        )
-    } else {
-        crate::verified_identity::verified_browser_session_identity(issuer, subject, &state.config)
-    };
+    // Authelia's identities have no account in the product, so they are none
+    // here either and are let in as before.
+    let identity = crate::verified_identity::verified_browser_session_identity(
+        state.inbound_provider.issuer(),
+        subject,
+        &state.config,
+    );
     match (state.sign_in_gate(), identity) {
         (Some(gate), Ok(identity)) => {
             gate.admit(&identity, &crate::util::normalize_email(email))
@@ -386,7 +379,7 @@ async fn ask_sign_in_gate(state: &AuthState, subject: &str, email: &str) -> Resu
         }
         // Only the gate knows who is suspended, and at this login nothing else
         // would keep them out.
-        (gate, _) if kind == InboundProviderKind::Oidc => {
+        (gate, _) if state.inbound_provider.kind().open_to_anyone() => {
             warn!(
                 gate = gate.is_some(),
                 "nobody could be asked about this sign-in"
@@ -399,15 +392,28 @@ async fn ask_sign_in_gate(state: &AuthState, subject: &str, email: &str) -> Resu
     }
 }
 
+/// Whether today's policy still lets a signed-in person renew with `scope`.
+pub(crate) async fn may_renew(
+    state: &AuthState,
+    subject: &str,
+    email: &str,
+    scope: &str,
+) -> Result<bool, AuthError> {
+    let kind = state.inbound_provider.kind();
+    Ok(state.config.scope_allowed(kind, email, scope)
+        && state.is_email_authorized(email).await?
+        && renewal_passes_sign_in_gate(state, subject, email).await?)
+}
+
 /// Whether the product still lets a signed-in person renew. Asked only for the
 /// login that anyone can have an account at: there a company address alone gets
 /// people in, so nothing else would end the sign-in of someone suspended.
-pub(crate) async fn renewal_passes_sign_in_gate(
+async fn renewal_passes_sign_in_gate(
     state: &AuthState,
     subject: &str,
     email: &str,
 ) -> Result<bool, AuthError> {
-    if state.inbound_provider.kind() != crate::config::InboundProviderKind::Oidc {
+    if !state.inbound_provider.kind().open_to_anyone() {
         return Ok(true);
     }
     match ask_sign_in_gate(state, subject, email).await {
@@ -646,7 +652,7 @@ pub async fn callback(
             // Where anyone can have an account, arriving without a verified
             // address is ordinary, and trying again does not help.
             let refused = matches!(error, AuthError::AuthFailed(_))
-                && state.inbound_provider.kind() == crate::config::InboundProviderKind::Oidc;
+                && state.inbound_provider.kind().open_to_anyone();
             let code = if refused
                 || matches!(
                     error,

@@ -366,37 +366,18 @@ impl AuthConfig {
 
     pub fn inbound_provider_fingerprint(&self) -> Result<String, AuthError> {
         let selected = self.selected_inbound_provider()?;
-        let (kind, issuer, client_id, callback) = match selected {
-            InboundProvider::Google(config) => (
-                "google",
-                crate::google::GOOGLE_ISSUER.to_string(),
-                config.client_id,
-                GOOGLE_CALLBACK_PATH,
-            ),
-            InboundProvider::Oidc(config) => (
-                "oidc",
-                config.issuer_url.as_str().trim_end_matches('/').to_string(),
-                config.client_id,
-                OIDC_CALLBACK_PATH,
-            ),
-            InboundProvider::Linear(config) => (
-                "linear",
-                crate::linear::LINEAR_ISSUER.to_string(),
-                match &config.mcp {
-                    Some(mcp) => {
-                        format!("mcp:{}:{}:{}", mcp.upstream, mcp.url, config.workspace_id)
-                    }
-                    None => format!("{}:{}", config.client_id, config.workspace_id),
-                },
-                LINEAR_CALLBACK_PATH,
-            ),
-            InboundProvider::Authelia(config) => (
-                "authelia",
-                config.issuer_url.as_str().trim_end_matches('/').to_string(),
-                config.client_id,
-                AUTHELIA_CALLBACK_PATH,
-            ),
+        let kind = selected.kind();
+        let issuer = self.inbound_issuer()?;
+        let client_id = match selected {
+            InboundProvider::Google(config) => config.client_id,
+            InboundProvider::Authelia(config) => config.client_id,
+            InboundProvider::Oidc(config) => config.client_id,
+            InboundProvider::Linear(config) => match &config.mcp {
+                Some(mcp) => format!("mcp:{}:{}:{}", mcp.upstream, mcp.url, config.workspace_id),
+                None => format!("{}:{}", config.client_id, config.workspace_id),
+            },
         };
+        let (kind, callback) = (kind.as_str(), kind.callback_path());
         Ok(crate::util::fingerprint(&format!(
             "{kind}\0{issuer}\0{client_id}\0{callback}"
         )))
@@ -1070,14 +1051,12 @@ impl AuthConfigBuilder {
             .map(|raw| parse_admin_emails(&raw))
             .unwrap_or_default();
         let inbound_provider = read_string(&vars, &key_provider)
-            .map(|provider| match provider.to_ascii_lowercase().as_str() {
-                "google" => Ok(InboundProviderKind::Google),
-                "authelia" => Ok(InboundProviderKind::Authelia),
-                "linear" => Ok(InboundProviderKind::Linear),
-                "oidc" => Ok(InboundProviderKind::Oidc),
-                _ => Err(AuthError::Config(format!(
-                    "{key_provider} must be google, authelia, linear, or oidc"
-                ))),
+            .map(|provider| {
+                InboundProviderKind::parse(&provider).ok_or_else(|| {
+                    AuthError::Config(format!(
+                        "{key_provider} must be google, authelia, linear, or oidc"
+                    ))
+                })
             })
             .transpose()?;
         let key_l_id = env_key(&prefix, "LINEAR_CLIENT_ID");
