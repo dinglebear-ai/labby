@@ -303,7 +303,7 @@ mod tests {
         .unwrap();
         assert!(report.applied && !report.ends_sign_ins);
         assert_eq!(report.plan.moves.len(), 1);
-        assert!(report.plan.without_address.is_empty());
+        assert_eq!(report.plan.without_address, Vec::<String>::new());
     }
 
     /// Someone who got a new account at the new login stays in it until they
