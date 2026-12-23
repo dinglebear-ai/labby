@@ -104,23 +104,6 @@ This is a global inventory, not the active runtime exposure. `Admin` and `Requir
 | `bundles` | `bundles.set_visibility` | false | false | true | lab:admin | `transport_admin` | `-` | `-` | `connection_id: string`<br>`slug*: string`<br>`visibility*: public\|bearer\|oauth` | `Bundle` | mcp, api, web |
 | `bundles` | `help` | true | false | false |  | `transport` | `-` | `-` |  | `HelpPayload` | mcp, api |
 | `bundles` | `schema` | true | false | false |  | `transport` | `-` | `-` | `action*: string` | `ActionSpec` | mcp, api |
-| `dev_containers` | `dev_containers.build` | false | false | false |  | `resource_capability` | `scope.operate` | `dev_container` | `template_id*: string`<br>`expected_revision*: integer`<br>`request_id*: string` | `object` | mcp, api |
-| `dev_containers` | `dev_containers.build.get` | false | false | false |  | `resource_capability` | `scope.read` | `dev_container` | `build_id*: string` | `object` | mcp, api |
-| `dev_containers` | `dev_containers.create` | false | false | false |  | `resource_capability` | `scope.create` | `dev_container` | `instance_id*: string`<br>`template_id*: string`<br>`owner_kind*: installation\|team\|project\|personal`<br>`owner_id*: string`<br>`secret_references: string[]` | `object` | mcp, api |
-| `dev_containers` | `dev_containers.destroy` | false | true | false |  | `resource_capability` | `scope.delete` | `dev_container` | `instance_id*: string` | `object` | mcp, api |
-| `dev_containers` | `dev_containers.draft.create` | false | false | false |  | `resource_capability` | `scope.create` | `dev_container` | `template_id*: string`<br>`base_template_id*: string`<br>`owner_kind*: installation\|team\|project\|personal`<br>`owner_id*: string`<br>`definition*: object` | `object` | mcp, api |
-| `dev_containers` | `dev_containers.draft.update` | false | false | false |  | `resource_capability` | `scope.operate` | `dev_container` | `template_id*: string`<br>`expected_revision*: integer`<br>`definition*: object` | `object` | mcp, api |
-| `dev_containers` | `dev_containers.environment.replace` | false | false | false |  | `resource_capability` | `scope.operate` | `dev_container` | `template_id*: string`<br>`expected_revision*: integer`<br>`environment*: object[]` | `object` | mcp, api |
-| `dev_containers` | `dev_containers.launch_reference` | false | false | false |  | `resource_capability` | `scope.read` | `dev_container` | `template_id*: string` | `object` | mcp, api |
-| `dev_containers` | `dev_containers.list` | false | false | false |  | `resource_capability` | `scope.read` | `dev_container` | `cursor: string`<br>`limit: string` | `object` | mcp, api |
-| `dev_containers` | `dev_containers.rebuild` | false | false | false |  | `resource_capability` | `scope.operate` | `dev_container` | `template_id*: string`<br>`expected_revision*: integer`<br>`request_id*: string` | `object` | mcp, api |
-| `dev_containers` | `dev_containers.reconcile` | false | false | false |  | `resource_capability` | `scope.operate` | `dev_container` | `instance_id*: string` | `object` | mcp, api |
-| `dev_containers` | `dev_containers.start` | false | false | false |  | `resource_capability` | `scope.operate` | `dev_container` | `instance_id*: string` | `object` | mcp, api |
-| `dev_containers` | `dev_containers.stop` | false | false | false |  | `resource_capability` | `scope.operate` | `dev_container` | `instance_id*: string` | `object` | mcp, api |
-| `dev_containers` | `dev_containers.templates.get` | false | false | false |  | `resource_capability` | `scope.read` | `dev_container` | `template_id*: string` | `object` | mcp, api |
-| `dev_containers` | `dev_containers.templates.list` | false | false | false |  | `resource_capability` | `scope.read` | `dev_container` | `owner_kind*: installation\|team\|project\|personal`<br>`owner_id*: string`<br>`cursor: string`<br>`limit: string` | `object` | mcp, api |
-| `dev_containers` | `help` | true | false | false |  | `transport` | `-` | `-` |  | `HelpPayload` | mcp, api |
-| `dev_containers` | `schema` | true | false | false |  | `transport` | `-` | `-` | `action*: string` | `ActionSpec` | mcp, api |
 | `doctor` | `access.check` | false | false | false |  | `transport` | `-` | `-` |  | `DoctorReport` | mcp, api |
 | `doctor` | `audit.full` | false | false | false |  | `transport` | `-` | `-` |  | `stream&lt;Finding&gt;` | cli, mcp, api |
 | `doctor` | `auth.check` | false | false | false |  | `transport` | `-` | `-` | `live: boolean` | `DoctorReport` | cli, mcp, api |

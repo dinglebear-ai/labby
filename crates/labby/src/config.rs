@@ -18,7 +18,6 @@ pub mod cli;
 pub mod depot;
 #[cfg(test)]
 mod depot_tests;
-pub mod dev_containers;
 pub mod env_merge;
 mod env_writer;
 pub mod host_write;
@@ -187,61 +186,6 @@ static RESOLVED_INSTALL_ANDROID_SDK: AtomicBool = AtomicBool::new(false);
 static RESOLVED_SYMBOLS: OnceLock<Mutex<Option<String>>> = OnceLock::new();
 static RESOLVED_PROTECTED_MCP_TIMEOUT_SECS: OnceLock<Mutex<Option<u64>>> = OnceLock::new();
 static RESOLVED_CATALOG_NOTIFICATION_TIMEOUT_MS: OnceLock<Mutex<Option<u64>>> = OnceLock::new();
-#[derive(Clone)]
-pub(crate) struct ResolvedDevContainerConfig {
-    pub catalog: labby_runtime::dev_container_image_runtime::ApprovedProvisionCatalog,
-    /// Source environment variable of each approved secret reference.
-    secret_sources: BTreeMap<String, String>,
-    /// Source values as configured; one may be an `op://` reference.
-    secret_values: BTreeMap<String, String>,
-}
-
-impl ResolvedDevContainerConfig {
-    /// Values of the sources `references` use, by source name, with `op://`
-    /// references read. Blocks for up to 30 seconds for each of those. One
-    /// that cannot be read is logged and left out, like an unset source.
-    pub(crate) fn read_secrets(&self, references: &[String]) -> BTreeMap<String, String> {
-        let sources: std::collections::BTreeSet<&String> = references
-            .iter()
-            .filter_map(|reference| self.secret_sources.get(reference))
-            .collect();
-        sources
-            .into_iter()
-            .filter_map(|name| {
-                let value = self.secret_values.get(name)?;
-                if !onepassword::is_reference(value) {
-                    return Some((name.clone(), value.clone()));
-                }
-                match onepassword::read(value) {
-                    Ok(value) => Some((name.clone(), value)),
-                    Err(error) => {
-                        tracing::warn!(
-                            source_env = name,
-                            error = %error,
-                            "dev container secret source is unavailable"
-                        );
-                        None
-                    }
-                }
-            })
-            .collect()
-    }
-}
-
-static RESOLVED_DEV_CONTAINER_CONFIG: OnceLock<Mutex<ResolvedDevContainerConfig>> = OnceLock::new();
-#[cfg(test)]
-static DEV_CONTAINER_CONFIG_TEST_LOCK: OnceLock<std::sync::Arc<tokio::sync::Mutex<()>>> =
-    OnceLock::new();
-
-#[cfg(test)]
-pub(crate) async fn dev_container_config_test_guard() -> tokio::sync::OwnedMutexGuard<()> {
-    DEV_CONTAINER_CONFIG_TEST_LOCK
-        .get_or_init(|| std::sync::Arc::new(tokio::sync::Mutex::new(())))
-        .clone()
-        .lock_owned()
-        .await
-}
-
 fn resolved_symbols_cell() -> &'static Mutex<Option<String>> {
     RESOLVED_SYMBOLS.get_or_init(|| Mutex::new(None))
 }
@@ -254,38 +198,10 @@ fn resolved_catalog_notification_timeout_cell() -> &'static Mutex<Option<u64>> {
     RESOLVED_CATALOG_NOTIFICATION_TIMEOUT_MS.get_or_init(|| Mutex::new(None))
 }
 
-fn resolved_dev_container_config_cell() -> &'static Mutex<ResolvedDevContainerConfig> {
-    RESOLVED_DEV_CONTAINER_CONFIG.get_or_init(|| {
-        Mutex::new(ResolvedDevContainerConfig {
-            catalog: labby_runtime::dev_container_image_runtime::ApprovedProvisionCatalog::deny_all(
-            ),
-            secret_sources: BTreeMap::new(),
-            secret_values: BTreeMap::new(),
-        })
-    })
-}
-
-pub(crate) fn resolved_dev_container_build_catalog()
--> labby_runtime::dev_container_image_runtime::ApprovedProvisionCatalog {
-    resolved_dev_container_config_cell()
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .catalog
-        .clone()
-}
-
-pub(crate) fn resolved_dev_container_config() -> ResolvedDevContainerConfig {
-    resolved_dev_container_config_cell()
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .clone()
-}
-
 /// Resolve config.toml + env-var precedence for the small set of
 /// preferences read from call sites without direct config access, and cache
 /// the result process-wide. Call once after `config.toml` and the canonical
-/// `.env` load but before dispatch, so opaque Dev Container secret references
-/// bind to one immutable process snapshot — see `entrypoint.rs`.
+/// `.env` load but before dispatch — see `entrypoint.rs`.
 pub(crate) fn install_resolved_preferences(config: &LabConfig) {
     RESOLVED_SHOW_ALL.store(
         env_flag_enabled("LABBY_SHOW_ALL") || config.mcp.show_all.unwrap_or(false),
@@ -306,29 +222,6 @@ pub(crate) fn install_resolved_preferences(config: &LabConfig) {
             || config.setup.install_android_sdk.unwrap_or(false),
         Ordering::Release,
     );
-    let dev_container_catalog = config
-        .dev_containers
-        .catalog()
-        .expect("LabConfig validation must precede resolved preference installation");
-    let dev_container_secret_values = dev_container_catalog
-        .environment_source_names()
-        .filter_map(|name| {
-            let value = std::env::var(name).ok().filter(|value| !value.is_empty())?;
-            Some((name.to_owned(), value))
-        })
-        .collect();
-    *resolved_dev_container_config_cell()
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner) = ResolvedDevContainerConfig {
-        catalog: dev_container_catalog,
-        secret_sources: config
-            .dev_containers
-            .environment_secrets
-            .iter()
-            .map(|secret| (secret.reference.clone(), secret.source_env.clone()))
-            .collect(),
-        secret_values: dev_container_secret_values,
-    };
     let symbols = std::env::var("LABBY_SYMBOLS")
         .ok()
         .or_else(|| config.output.symbols.clone());
@@ -545,9 +438,6 @@ pub struct LabConfig {
     /// Container-local Codex App Server used by the Phoenix assistant.
     #[serde(default)]
     pub phoenix: PhoenixPreferences,
-    /// Operator-approved Dev Container image provisioning and build-network catalog.
-    #[serde(default)]
-    pub dev_containers: dev_containers::DevContainerPreferences,
     /// Maximum time to wait for one proxied upstream MCP tool/resource/prompt response.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub upstream_request_timeout_ms: Option<u64>,
@@ -847,11 +737,6 @@ impl LabConfig {
             .validate()
             .map_err(|reason| ConfigError::InvalidProxyConfig {
                 reason: format!("invalid [skills] configuration: {reason}"),
-            })?;
-        self.dev_containers
-            .validate()
-            .map_err(|reason| ConfigError::InvalidProxyConfig {
-                reason: format!("invalid [dev_containers] configuration: {reason}"),
             })?;
         self.file_stash.validate()?;
         self.proxy
@@ -2592,7 +2477,6 @@ pub(crate) const OWNED_TOP_LEVEL_KEYS: &[&str] = &[
     "web",
     "workspace",
     "file_stash",
-    "dev_containers",
     "oauth",
     "admin",
     "services",
@@ -3637,6 +3521,14 @@ oauth = { mode = "authorization_code_pkce", registration = { strategy = "dynamic
             assert!(error.to_string().contains("unknown top-level scalar"));
         }
         validate_top_level_extension_boundary("[vendor.example]\nenabled = true\n").unwrap();
+    }
+
+    #[test]
+    fn leftover_dev_containers_table_does_not_block_startup() {
+        let raw = "[dev_containers]\nenabled = true\n\n[mcp]\nport = 9876\n";
+        validate_top_level_extension_boundary(raw).unwrap();
+        let config: LabConfig = toml::from_str(raw).unwrap();
+        config.validate().unwrap();
     }
 
     #[test]

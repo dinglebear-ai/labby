@@ -597,14 +597,6 @@ fn build_registry(apply_runtime_conditions: bool) -> ToolRegistry {
     ));
 
     reg.register_caller_bound(RegisteredService::bootstrap_operator(
-        "dev_containers",
-        "Create and manage isolated development containers",
-        "administration",
-        crate::dispatch::dev_containers::ACTIONS,
-        dispatch_fn!(crate::dispatch::dev_containers::dispatch_unbound),
-    ));
-
-    reg.register_caller_bound(RegisteredService::bootstrap_operator(
         "projects",
         "Create and manage Team-owned Projects",
         "administration",
@@ -1111,7 +1103,7 @@ mod tests {
         let http_router_services: std::collections::HashSet<&'static str> = {
             let mut s = std::collections::HashSet::new();
             s.insert("access");
-            s.extend(["agents", "tasks", "dev_containers", "projects"]);
+            s.extend(["agents", "tasks", "projects"]);
             s.insert("browser");
             #[cfg(feature = "gateway")]
             s.insert("gateway");

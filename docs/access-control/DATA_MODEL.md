@@ -114,14 +114,16 @@ The current `access.db` contains these tables (source file in parentheses when n
 | Authority projection | `authority_outbox_sequences`, `authority_projection_outbox` |
 | Agents and tasks | `agent_definitions`, `agent_definition_audit`, `agent_sessions`, `agent_tasks`, `agent_task_audit` |
 | Bootstrap and product credentials (`credential_schema.rs`) | `access_installations`, `access_tombstones`, `bootstrap_proofs`, `project_credentials`, `credential_idempotency` |
-| Dev containers (`dev_container.rs`) | `dev_container_templates`, `dev_container_instances`, `dev_container_ledger`, `dev_container_owner_quotas` |
 | Recurring tasks | `agent_task_schedules`, `agent_task_schedule_occurrences`, `agent_task_schedule_attempts` |
-| Container image state | `dev_container_template_drafts`, `dev_container_template_environment`, `dev_container_image_builds`, `dev_container_published_images`, `dev_container_launch_manifests` |
 | Artifact distribution (`artifact_distribution.rs`) | `artifact_authorities`, `artifact_publisher_policies`, `artifact_source_policies`, `artifact_assignment_distributions`, `artifact_mirrors`, `artifact_subscriptions` |
 | Audit | `access_audit` |
 | Task schedules (v8, `migrations.rs`) | `agent_task_schedules`, `agent_task_schedule_occurrences`, `agent_task_schedule_attempts` |
-| Container images (v8, `migrations.rs`) | `dev_container_template_drafts`, `dev_container_template_environment`, `dev_container_image_builds`, `dev_container_published_images`, `dev_container_launch_manifests` |
+| Unused, from the removed Dev Containers service | `dev_container_templates`, `dev_container_instances`, `dev_container_ledger`, `dev_container_owner_quotas`, `dev_container_template_drafts`, `dev_container_template_environment`, `dev_container_image_builds`, `dev_container_published_images`, `dev_container_launch_manifests` |
 | Local Artifact distribution (v9, `artifact_distribution.rs`) | `artifact_authorities`, `artifact_publisher_policies`, `artifact_source_policies`, `artifact_assignment_distributions`, `artifact_mirrors`, `artifact_subscriptions` |
+
+No Labby code reads or writes the unused tables. They stay in v9 because every
+schema version crossing needs an approved offline migration, and dropping empty
+tables is not worth one. The next version that changes the schema can drop them.
 
 Team roles are `owner`, `admin`, and `member`. Project roles are `owner`,
 `admin`, `member`, and `viewer`. Column definitions are authoritative in the

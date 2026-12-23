@@ -388,7 +388,6 @@ pub enum ResourceFamily {
     Stash,
     Agent,
     Task,
-    DevContainer,
 }
 
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]

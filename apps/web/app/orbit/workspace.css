@@ -70,5 +70,4 @@
 [data-workspace-page='stash'] .ws-folders input { height: 32px; max-width: 100%; padding: 0 10px; border-radius: 10px; border: 1px solid var(--aurora-border-strong); background: var(--aurora-control-surface); color: var(--aurora-text-primary); font: 500 12.5px/1.2 var(--font-sans); }
 [data-workspace-page='stash'] .ws-folders label { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 8px; min-width: 0; }
 [data-workspace-page='stash'] .ws-folders form { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 8px; min-width: 0; }
-[data-workspace-page='dev-containers'] .orbit-tr { cursor: default; }
 [data-workspace-page='sessions'] .orbit-tr { cursor: default; }

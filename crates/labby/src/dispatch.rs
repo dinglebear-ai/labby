@@ -30,7 +30,6 @@ pub(crate) mod code_mode_search;
 pub(crate) mod codemode_notices;
 pub mod depot;
 pub mod depot_publish;
-pub(crate) mod dev_containers;
 pub mod doctor;
 pub mod error;
 #[cfg(feature = "gateway")]

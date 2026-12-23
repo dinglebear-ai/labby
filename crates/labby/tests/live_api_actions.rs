@@ -167,167 +167,14 @@ async fn ensure_action_fixture(
     }
 }
 
-const DEV_CONTAINERS_PATH: &str = "/v1/dev-containers";
-
-/// Recovery action the deterministic runtime reports for each lifecycle
-/// request. Its engine always inspects as `Running`, so a `running` intent
-/// needs no engine effect, a `stopped` intent issues `stop`, and a `deleted`
-/// intent issues `destroy` (`labby_runtime::dev_container_runtime::recovery_action`).
-fn dev_container_expected_recovery(action: &str) -> &'static str {
-    match action {
-        "dev_containers.start" | "dev_containers.reconcile" => "none",
-        "dev_containers.stop" => "stop",
-        "dev_containers.destroy" => "destroy",
-        other => panic!("no deterministic recovery expectation for {other}"),
-    }
-}
-
-/// Drive one Dev Container lifecycle action through the product API as the
-/// static owner and return the reported `recovery_action`.
-async fn dev_container_action(
-    client: &reqwest::Client,
-    base: &str,
-    action: &str,
-    instance_id: &str,
-) -> String {
-    dev_container_action_as(client, base, action, instance_id, SECRET_CANARY).await
-}
-
-async fn dev_container_action_as(
-    client: &reqwest::Client,
-    base: &str,
-    action: &str,
-    instance_id: &str,
-    bearer: &str,
-) -> String {
-    let (status, body) = post_action_as(
-        client,
-        base,
-        DEV_CONTAINERS_PATH,
-        action,
-        serde_json::json!({"instance_id": instance_id}),
-        Some(bearer),
-    )
-    .await;
-    assert!(
-        status.is_success(),
-        "{action} for {instance_id} failed: {status} {}",
-        String::from_utf8_lossy(&body)
-    );
-    let value: serde_json::Value = serde_json::from_slice(&body).unwrap();
-    assert_eq!(value["instance_id"], instance_id);
-    value["recovery_action"]
-        .as_str()
-        .unwrap_or_else(|| panic!("{action} lost recovery_action: {value}"))
-        .to_owned()
-}
-
-/// Read one instance's durable desired state back through `dev_containers.list`.
-async fn dev_container_desired_state(
-    client: &reqwest::Client,
-    base: &str,
-    instance_id: &str,
-) -> String {
-    dev_container_record_as(client, base, instance_id, SECRET_CANARY)
-        .await
-        .unwrap_or_else(|| panic!("{instance_id} missing from authorized inventory"))["desired_state"]
-        .as_str()
-        .expect("desired_state")
-        .to_owned()
-}
-
-async fn dev_container_record_as(
-    client: &reqwest::Client,
-    base: &str,
-    instance_id: &str,
-    bearer: &str,
-) -> Option<serde_json::Value> {
-    let (status, body) = post_action_as(
-        client,
-        base,
-        DEV_CONTAINERS_PATH,
-        "dev_containers.list",
-        serde_json::json!({"limit": "100"}),
-        Some(bearer),
-    )
-    .await;
-    assert!(
-        status.is_success(),
-        "dev_containers.list failed: {status} {}",
-        String::from_utf8_lossy(&body)
-    );
-    let value: serde_json::Value = serde_json::from_slice(&body).unwrap();
-    value["instances"]
-        .as_array()
-        .expect("instances")
-        .iter()
-        .find(|record| record["instance_id"] == instance_id)
-        .cloned()
-}
-
 fn seed_authority_fixtures(root: &std::path::Path) {
     use sha2::Digest as _;
 
     let connection = rusqlite::Connection::open(root.join("labby-home/access.db")).unwrap();
-    let image_digest = "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
-    let catalog = labby_runtime::dev_container_image_runtime::ApprovedProvisionCatalog::deny_all();
-    let manifest = serde_json::json!({
-        "schema_version": 1,
-        "template_id": "matrix-template",
-        "source_build_id": "matrix-build",
-        "source_revision": 1,
-        "source_digest": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
-        "image_digest": image_digest,
-        "catalog_generation": catalog.generation(),
-        "catalog_digest": catalog.digest(),
-        "network_mask": 0,
-        "profiles": [],
-        "environment": [],
-    });
-    let manifest_digest = format!(
-        "sha256:{}",
-        hex::encode(sha2::Sha256::digest(serde_json::to_vec(&manifest).unwrap()))
-    );
     connection
         .execute(
             "INSERT OR IGNORE INTO principals(principal_id,organization_id,kind,status,display_name,created_at,updated_at) VALUES(?1,'bootstrap-local','user','active',NULL,1,1)",
             ["matrix-principal"],
-        )
-        .unwrap();
-    connection
-        .execute(
-            "INSERT OR IGNORE INTO dev_container_templates(template_id,image_digest,max_active_instances,cpu_millis,memory_bytes,disk_bytes,max_lifetime_seconds,host_capabilities_json,status,policy_epoch,created_at,updated_at) VALUES('matrix-template',?1,32,1000,1073741824,1073741824,3600,'[]','approved',1,1,1)",
-            [image_digest],
-        )
-        .unwrap();
-    connection
-        .execute(
-            "INSERT OR IGNORE INTO dev_container_template_drafts(template_id,owner_kind,owner_id,base_template_id,definition_json,max_active_instances,cpu_millis,memory_bytes,disk_bytes,max_lifetime_seconds,revision,authority_fingerprint,created_at,updated_at) VALUES('matrix-template','personal','bootstrap-owner','matrix-template','{}',32,1000,1073741824,1073741824,3600,1,'matrix-fixture',1,1)",
-            [],
-        )
-        .unwrap();
-    connection
-        .execute(
-            "INSERT OR IGNORE INTO dev_container_image_builds(build_id,request_id,actor_principal_id,identity_ref_json,ceiling_json,template_id,source_revision,source_digest,source_snapshot_json,lifecycle_nonce,builder_instance_name,request_kind,state,step,progress,output_image_digest,authority_fingerprint,created_at,updated_at,started_at,completed_at) VALUES('matrix-build','matrix-request','matrix-principal','{}','{}','matrix-template',1,'sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb','{}','0123456789abcdef0123456789abcdef','matrix-build-fixture','build','succeeded','complete',100,?1,'matrix-fixture',1,1,1,1)",
-            [image_digest],
-        )
-        .unwrap();
-    connection
-        .execute(
-            "INSERT OR IGNORE INTO dev_container_launch_manifests(manifest_digest,template_id,source_build_id,source_revision,source_digest,image_digest,catalog_generation,catalog_digest,network_mask,profiles_json,environment_json,created_at) VALUES(?1,'matrix-template','matrix-build',1,'sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb',?2,?3,?4,0,'[]','[]',1)",
-            rusqlite::params![manifest_digest, image_digest, catalog.generation(), catalog.digest()],
-        )
-        .unwrap();
-    connection
-        .execute(
-            "UPDATE dev_container_templates SET launch_manifest_digest=?1 WHERE template_id='matrix-template'",
-            [&manifest_digest],
-        )
-        .unwrap();
-    connection
-        .execute(
-            "INSERT OR IGNORE INTO dev_container_owner_quotas(owner_kind,owner_id,max_active_instances,policy_epoch,updated_at) VALUES('personal','bootstrap-owner',32,1,1)",
-            [],
         )
         .unwrap();
     connection
@@ -458,42 +305,6 @@ async fn prepare_authority_action(
             let response: serde_json::Value = serde_json::from_slice(&body).unwrap();
             params["session_id"] = response["session_id"].clone();
         }
-    } else if intent.service == "dev_containers" {
-        let instance_id = format!("matrix-{action_id}");
-        params["instance_id"] = serde_json::Value::String(instance_id.clone());
-        if intent.action != "dev_containers.create" {
-            let (status, body) = post_action(client, base, "/v1/dev-containers", "dev_containers.create", serde_json::json!({"instance_id":instance_id,"template_id":"matrix-template","owner_kind":"personal","owner_id":"bootstrap-owner"}), true).await;
-            assert!(
-                status.is_success(),
-                "{} create prerequisite failed: {}",
-                intent.key(),
-                String::from_utf8_lossy(&body)
-            );
-        }
-        // Drive the durable lifecycle through the product API against the
-        // deterministic runtime instead of forging ledger rows: a matrix
-        // `start` follows a real product `stop`, and a matrix `stop` follows
-        // a real product `start`, so each action is a genuine transition.
-        let prior = match intent.action.as_str() {
-            "dev_containers.start" => Some(("dev_containers.stop", "stopped")),
-            "dev_containers.stop" => Some(("dev_containers.start", "running")),
-            _ => None,
-        };
-        if let Some((prior_action, expected_desired)) = prior {
-            let recovery = dev_container_action(client, base, prior_action, &instance_id).await;
-            assert_eq!(
-                recovery,
-                dev_container_expected_recovery(prior_action),
-                "{} lifecycle prerequisite {prior_action} did not reconcile through the deterministic runtime",
-                intent.key()
-            );
-            assert_eq!(
-                dev_container_desired_state(client, base, &instance_id).await,
-                expected_desired,
-                "{} lifecycle prerequisite {prior_action} did not persist durable intent",
-                intent.key()
-            );
-        }
     } else if intent.service == "tasks" {
         let task_id = format!("matrix-{action_id}");
         let agent_id = format!("matrix-agent-{action_id}");
@@ -606,7 +417,6 @@ async fn every_api_action_reaches_live_http_or_proves_auth_denial() {
             ("access", "/v1/access/admin", "access.team.list"),
             ("agents", "/v1/agents", "agents.list"),
             ("tasks", "/v1/tasks", "tasks.list"),
-            ("dev_containers", DEV_CONTAINERS_PATH, "dev_containers.list"),
             ("projects", "/v1/projects", "projects.list"),
         ] {
             let (status, body) = post_action(
@@ -919,7 +729,6 @@ async fn every_api_action_reaches_live_http_or_proves_auth_denial() {
         let required_destructive_denials = BTreeSet::from([
             "agents".into(),
             "browser".into(),
-            "dev_containers".into(),
             "gateway".into(),
             "setup".into(),
             "skill_sources".into(),

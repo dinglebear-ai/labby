@@ -59,39 +59,12 @@ A standalone stdio fallback uses its own resolved state root, so
 configure an explicit remote daemon target when stdio must share the daemon's
 project and membership state.
 
-## Dev Container Runtime
-
-Production Dev Containers require one complete restricted Incus HTTPS
-configuration:
-
-```env
-LABBY_DEV_CONTAINER_INCUS_URL=https://tootie:8443
-LABBY_DEV_CONTAINER_INCUS_PROJECT=labby-dev-containers
-LABBY_DEV_CONTAINER_INCUS_CLIENT_CERT=/home/labby/.labby/incus/client.crt
-LABBY_DEV_CONTAINER_INCUS_CLIENT_KEY=/home/labby/.labby/incus/client.key
-LABBY_DEV_CONTAINER_INCUS_SERVER_CERT=/home/labby/.labby/incus/server.crt
-```
-
-The URL must be an HTTPS origin with no credentials, query, fragment, or path.
-The project is always added by Labby and cannot be overridden in the URL. All
-three credential paths must be absolute, regular, non-symlink files of at most
-64 KiB. The client key must have no group or world permissions. Labby disables
-proxy discovery and built-in certificate roots for this client, pins the Incus
-server certificate, and presents the configured client certificate and key.
-
-Leaving all five variables unset makes the runtime unavailable. Setting only a
-subset or supplying invalid values also fails closed; there is no local-socket,
-default-project, or unauthenticated fallback. The test-only deterministic
-runtime remains gated by the `proxy-testkit` feature and
-`LABBY_E2E_DETERMINISTIC_EXECUTORS`.
-
 ## 1Password References
 
 Labby reads an `op://vault/item/field` reference with the 1Password CLI
-(`op read`) in two places: a Claude account's `token` in
-[`agent_host.accounts.add`](../services/AGENT_HOST.md), and a source variable
-named by `dev_containers.environment_secrets`, when a Dev Container that uses
-it is created. Other variables take the text as is.
+(`op read`) in one place: a Claude account's `token` in
+[`agent_host.accounts.add`](../services/AGENT_HOST.md). Other variables take
+the text as is.
 
 - `LABBY_OP_PROGRAM` names the `op` binary to run. Default: `op` on the `PATH`.
 - `op` must be signed in for the OS user that runs Labby. For a service, set
