@@ -603,6 +603,12 @@ async fn delete_allowed_email(
                 .await
                 .total();
         }
+        if let Some(auth) = &state.oauth_state {
+            let agent_tokens = crate::dispatch::agent_host::mcp_tokens::installation(auth);
+            for subject in &revocation.subjects {
+                agent_tokens.forget_owner(&labby_agent_host::OwnerId::new(subject.as_str()));
+            }
+        }
     }
 
     let durable_outcomes = durable
@@ -926,6 +932,30 @@ mod tests {
             before,
             "no allowlist route mutated anything"
         );
+    }
+
+    /// A removed user's agents get no further Labby token.
+    #[tokio::test]
+    async fn delete_allowed_email_ends_the_users_agent_tokens() {
+        use labby_agent_host::mcp_token::McpTokens as _;
+        let fixture = Fixture::new().await;
+        fixture
+            .allow_verified("x@example.com", "x-sub", "admin")
+            .await;
+        let tokens = crate::dispatch::agent_host::mcp_tokens::installation(&Arc::new(
+            fixture.auth_state.clone(),
+        ));
+        let owner = labby_agent_host::OwnerId::new("x-sub");
+        let session = labby_agent_host::SessionId::new("x-session");
+        tokens.connected(&owner, true, &["lab:admin".into()]);
+        tokens.issue(&owner, &session).unwrap();
+
+        assert_eq!(
+            fixture.delete("x@example.com").await,
+            StatusCode::NO_CONTENT
+        );
+
+        assert!(tokens.issue(&owner, &session).is_err());
     }
 
     /// Finding 1: removing an allowlist entry must revoke the durable grants

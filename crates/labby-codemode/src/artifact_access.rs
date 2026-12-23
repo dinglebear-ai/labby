@@ -1,7 +1,6 @@
 //! Owner-bound retrieval of persisted Code Mode outputs. Legacy files are not enrolled.
 
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -41,6 +40,14 @@ fn unavailable() -> ToolError {
     }
 }
 
+/// An admin or trusted-local caller that no namespace or tool filter narrows.
+pub(crate) fn unscoped_admin(caller: &CodeModeCaller, scope: &ToolScope) -> bool {
+    caller.is_admin()
+        && caller.can_use_snippets()
+        && scope.allowed_namespaces().is_none()
+        && scope.allowed_tools().is_none()
+}
+
 pub(crate) fn owner(caller: &CodeModeCaller, scope: &ToolScope) -> Result<String, ToolError> {
     // A subject several people share (a Team-bound route's credential
     // subject) identifies no one caller, so it owns nothing retrievable;
@@ -54,10 +61,7 @@ pub(crate) fn owner(caller: &CodeModeCaller, scope: &ToolScope) -> Result<String
             required_scopes: vec!["lab".into()],
         });
     }
-    let unscoped_admin = caller.is_admin()
-        && caller.can_use_snippets()
-        && scope.allowed_namespaces().is_none()
-        && scope.allowed_tools().is_none();
+    let unscoped_admin = unscoped_admin(caller, scope);
     let identity =
         match caller.without_authority() {
             CodeModeCaller::TrustedLocal if unscoped_admin => "trusted-local".to_owned(),
@@ -98,16 +102,22 @@ pub(crate) fn owner(caller: &CodeModeCaller, scope: &ToolScope) -> Result<String
     Ok(hex::encode(Sha256::digest(identity.as_bytes())))
 }
 
-/// Keep restricted writes separate from retrievable runs of the same subject.
+/// Whose inactive runs a write may reclaim. This grants no access: reads check
+/// the [`owner`] in each receipt. Keep restricted writes separate from the same
+/// subject's unscoped runs, but let all its scopes share one window, or runs
+/// under a filter that is never used again would stay for good.
 /// An anonymous execution can reclaim only files from that execution.
 pub(crate) fn retention_owner(caller: &CodeModeCaller, scope: &ToolScope, root: &Path) -> String {
-    owner(caller, scope).unwrap_or_else(|_| {
-        let identity = caller.subject().filter(|s| !s.is_empty()).map_or_else(
-            || format!("anonymous:{}", root.display()),
-            |s| format!("restricted:{s}"),
-        );
-        hex::encode(Sha256::digest(identity.as_bytes()))
-    })
+    if unscoped_admin(caller, scope)
+        && let Ok(owner) = owner(caller, scope)
+    {
+        return owner;
+    }
+    let identity = caller.subject().filter(|s| !s.is_empty()).map_or_else(
+        || format!("anonymous:{}", root.display()),
+        |s| format!("restricted:{s}"),
+    );
+    hex::encode(Sha256::digest(identity.as_bytes()))
 }
 
 pub(crate) async fn enroll(
@@ -145,18 +155,21 @@ pub(crate) async fn enroll(
     Ok(())
 }
 
-fn location(store: &Path, id: &str) -> Result<(PathBuf, PathBuf), ToolError> {
-    let (run, artifact) = id.split_once(':').ok_or_else(unavailable)?;
-    Ulid::from_string(run).map_err(|_| unavailable())?;
-    Ulid::from_string(artifact).map_err(|_| unavailable())?;
+/// The run and file an artifact id names, or `None` when `id` is not one.
+pub(crate) fn parse_id(id: &str) -> Option<(&str, &str)> {
+    let (run, artifact) = id.split_once(':')?;
+    Ulid::from_string(run).ok()?;
+    Ulid::from_string(artifact).ok()?;
     // ULID parsing is case insensitive; require canonical spellings for path lookup.
-    if id.len() != 53
-        || !id
+    (id.len() == 53
+        && id
             .bytes()
-            .all(|b| b == b':' || b.is_ascii_uppercase() || b.is_ascii_digit())
-    {
-        return Err(unavailable());
-    }
+            .all(|b| b == b':' || b.is_ascii_uppercase() || b.is_ascii_digit()))
+    .then_some((run, artifact))
+}
+
+fn location(store: &Path, id: &str) -> Result<(PathBuf, PathBuf), ToolError> {
+    let (run, artifact) = parse_id(id).ok_or_else(unavailable)?;
     let root = store.join(run);
     let metadata = root.join(METADATA_DIR).join(format!("{artifact}.json"));
     reject_existing_symlink_ancestors(store, &metadata)?;
@@ -227,7 +240,8 @@ async fn dispatch_at(
 ) -> Result<Value, ToolError> {
     let owner = owner(caller, scope)?;
     if operation == "list_artifacts" {
-        return list(store, &owner, params).await;
+        let marker = retention_owner(caller, scope, store);
+        return list(store, &owner, &marker, params).await;
     }
     let id = params
         .get("artifact_id")
@@ -269,8 +283,8 @@ async fn dispatch_at(
     let cached = identity
         .as_ref()
         .and_then(|identity| cache::content(&file, &record.receipt.sha256, identity));
-    let body = if let Some(content) = cached {
-        Body::Text(content)
+    let body = if let Some(body) = cached {
+        body
     } else {
         #[cfg(test)]
         cache::record_verification(&file);
@@ -289,22 +303,20 @@ async fn dispatch_at(
         if identity != FileIdentity::from_metadata(&after) || before.len() != after.len() {
             return Err(unavailable());
         }
-        match String::from_utf8(bytes) {
-            Ok(text) => {
-                let content: Arc<str> = text.into();
-                if let Some(identity) = identity.clone() {
-                    cache::remember_content(
-                        file.clone(),
-                        record.receipt.sha256.clone(),
-                        identity,
-                        Arc::clone(&content),
-                    );
-                }
-                Body::Text(content)
-            }
-            // Binary content is read back as base64; it is never cached as text.
-            Err(error) => Body::Bytes(error.into_bytes()),
+        let body = match String::from_utf8(bytes) {
+            Ok(text) => Body::Text(text.into()),
+            // Binary content is read back as base64.
+            Err(error) => Body::Bytes(error.into_bytes().into()),
+        };
+        if let Some(identity) = identity.clone() {
+            cache::remember_content(
+                file.clone(),
+                record.receipt.sha256.clone(),
+                identity,
+                body.clone(),
+            );
         }
+        body
     };
     // Recheck the path as well as the open handle so cached bytes cannot conceal
     // replacement, truncation, or a symlink introduced during this request.
@@ -424,7 +436,8 @@ async fn scan_listing(store: &Path) -> Result<cache::Listing, ToolError> {
     Ok(cache::Listing { owners, incomplete })
 }
 
-async fn list(store: &Path, owner: &str, params: &Value) -> Result<Value, ToolError> {
+/// `marker` names the runs to look in; only artifacts of `owner` are listed.
+async fn list(store: &Path, owner: &str, marker: &str, params: &Value) -> Result<Value, ToolError> {
     let limit = params
         .get("limit")
         .and_then(Value::as_u64)
@@ -435,7 +448,7 @@ async fn list(store: &Path, owner: &str, params: &Value) -> Result<Value, ToolEr
     let listing = cell.get_or_try_init(|| scan_listing(store)).await?;
     let ids = listing
         .owners
-        .get(owner)
+        .get(marker)
         .map(Vec::as_slice)
         .unwrap_or_default();
     let incomplete = listing.incomplete;

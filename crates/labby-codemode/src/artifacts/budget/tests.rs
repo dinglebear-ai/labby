@@ -370,6 +370,34 @@ async fn retention_never_reclaims_another_owner_or_unmarked_legacy_run() {
     }
 }
 
+#[tokio::test]
+async fn one_subjects_filtered_runs_share_a_retention_window() {
+    use crate::artifact_access::retention_owner;
+    let caller = crate::CodeModeCaller::Scoped {
+        host_context: Default::default(),
+        sub: Some("alice".into()),
+        capabilities: crate::CodeModeCallerCapabilities {
+            can_read: true,
+            can_execute: true,
+            can_use_snippets: false,
+            is_admin: false,
+        },
+    };
+    let marker = |tool: &str| {
+        let scope = crate::ToolScope::new(vec![], vec![tool.into()]);
+        retention_owner(&caller, &scope, Path::new("run"))
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let (previous, current) = ordered_runs(dir.path());
+    mark_run(&previous, &marker("a::x"));
+    std::fs::write(previous.join("payload"), b"123").unwrap();
+    let _guard = lock_store(dir.path()).await.unwrap();
+    admit_with_retention(&current, 1, 10, 10, 10, 1, &marker("a::y"))
+        .await
+        .unwrap();
+    assert!(!previous.exists());
+}
+
 #[cfg(unix)]
 #[test]
 fn warm_inventory_reuses_membership_and_observes_external_payload_changes() {

@@ -163,10 +163,11 @@ pub struct SnippetList {
     pub diagnostics: Vec<SnippetDiagnostic>,
     /// Number of per-file diagnostics omitted after the 128-entry response cap.
     pub diagnostics_omitted: usize,
-    /// Some file is missing because reading or checking it failed, not because of
-    /// what it holds. The next listing may have it, so do not keep this one.
+    /// Set when a file is missing because reading or checking it failed, not
+    /// because of what it holds: which file, and why, for the operator's log. The
+    /// next listing may have it, so do not keep this one.
     #[serde(skip)]
-    pub incomplete: bool,
+    pub incomplete: Option<String>,
 }
 
 impl SnippetList {

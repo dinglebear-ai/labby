@@ -47,15 +47,22 @@ for every file. Export walks the entire installation root, including config,
 dotenv secrets, access/auth databases, snippets, gateway state,
 `code-mode-artifacts/`, `code-mode-workspaces/`, and other
 future state without relying on a maintained filename allowlist. It excludes
-`lifecycle.lock`, `browser/browser.db.lock`, and the restore transaction's
-`restore.journal.json`. Recovery also acquires the existing browser storage
+`lifecycle.lock`, `browser/browser.db.lock`, the restore transaction's
+`restore.journal.json`, and `agent-host/workspaces/`. Recovery also acquires the existing browser storage
 lock so a separate browser writer cannot overlap the offline operation.
 Absolute `LABBY_AUTH_SQLITE_PATH` and
 `LABBY_AUTH_KEY_PATH` files selected by config, dotenv, or process environment
 are included when they live outside the installation root.
 
-Export and restore reject symbolic-link path components, hard-linked or
-non-regular files, unsafe manifest paths, destination topology collisions,
+`agent-host/workspaces/` holds the working files of agent sessions that have no
+working directory of their own. Agents fill it with ordinary project trees,
+including the symbolic and hard links that durable state refuses, so back up
+anything there that you need separately. Restore neither changes nor deletes
+what is in it. Because the session index does return to the backup time, a
+folder can remain for a session the index no longer lists.
+
+Everywhere else, export and restore reject symbolic-link path components,
+hard-linked or non-regular files, unsafe manifest paths, destination topology collisions,
 unconfigured external destinations, group/world-writable source parts, digest
 or size drift, an unsupported manifest schema, a different installation root,
 or a bundle from a newer or incompatible Labby version. Bundle directories are

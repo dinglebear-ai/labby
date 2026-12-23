@@ -6,11 +6,11 @@ use serde_json::Value;
 
 use super::{property_jsdoc, quote_prop};
 
-/// Test-only unlabeled entry point; production callers go through
-/// `generate_tool_types`, which labels renders with the tool id.
 /// How a files-extension file argument renders: an artifact handle.
 pub(crate) const FILE_HANDLE_TYPE: &str = "{ artifact: string } | string";
 
+/// Test-only unlabeled entry point; production callers go through
+/// `generate_tool_types`, which labels renders with the tool id.
 #[cfg(test)]
 pub(crate) fn json_schema_to_type(schema: Option<&Value>) -> String {
     json_schema_to_type_labeled(schema, None)

@@ -146,11 +146,12 @@ keys and bounded literal argument lists under `dev_containers.recipes`.
 Unconfigured recipe/version combinations are rejected. Secret environment
 entries require an approved opaque reference, source environment name, and
 allowed target names under `dev_containers.environment_secrets`. Secret values
-are resolved after dotenv loading, are not stored in launch manifests, and are
-not injected into image builders. A source environment variable whose value is
-an `op://vault/item/field` reference is read with the 1Password CLI (`op read`)
-at startup (`LABBY_OP_PROGRAM` names another `op` binary); a reference that
-cannot be read leaves that secret unset.
+come from the environment and `.env` as they were when Labby started, are not
+stored in launch manifests, and are not injected into image builders. A source
+environment variable whose value is an `op://vault/item/field` reference is read with the
+[1Password CLI](ENV.md#1password-references) (`op read`) each time a Dev
+Container that uses it is created. A reference that cannot be read is logged
+and refuses the creation, as an unset source variable does.
 
 A successful image publication stores an immutable launch manifest binding its
 source revision, output image, catalog generation/digest, ordered runtime

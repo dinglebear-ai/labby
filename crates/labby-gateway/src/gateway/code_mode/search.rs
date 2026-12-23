@@ -500,7 +500,8 @@ async fn snippet_metadata_for_catalog(
     .await
     .map_err(|err| ToolError::internal_message(format!("snippet metadata task failed: {err}")))??;
 
-    if !list.incomplete {
+    warn_when_snippets_are_not_kept(list.incomplete.as_deref());
+    if list.incomplete.is_none() {
         manager
             .store_snippet_metadata_cache(super::SnippetMetadataCache {
                 fingerprint: fingerprint.to_string(),
@@ -508,7 +509,29 @@ async fn snippet_metadata_for_catalog(
             })
             .await;
     }
-    Ok((list.snippets, list.incomplete))
+    Ok((list.snippets, list.incomplete.is_some()))
+}
+
+/// Say why each catalog build now lists and renders everything again: once per
+/// reason, not once per build.
+fn warn_when_snippets_are_not_kept(reason: Option<&str>) {
+    static LAST: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+    let mut last = LAST
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if last.as_deref() == reason {
+        return;
+    }
+    if let Some(reason) = reason {
+        tracing::warn!(
+            surface = "dispatch",
+            service = labby_codemode::SERVICE,
+            action = "catalog.snippets",
+            reason,
+            "Code Mode catalog is not cached while a snippet cannot be read or checked"
+        );
+    }
+    *last = reason.map(str::to_owned);
 }
 
 async fn snippet_directory_fingerprint(policy: &str) -> Result<Option<String>, ToolError> {
@@ -589,8 +612,21 @@ fn directory_entries_fingerprint(dir: &Path) -> Result<Vec<String>, ToolError> {
             .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
             .map(|duration| duration.as_nanos())
             .unwrap_or(0);
+        // A snippet that could not be read is left out until this changes.
+        #[cfg(unix)]
+        let access = {
+            use std::os::unix::fs::MetadataExt as _;
+            format!(
+                "{:o}:{}:{}",
+                metadata.mode(),
+                metadata.uid(),
+                metadata.gid()
+            )
+        };
+        #[cfg(not(unix))]
+        let access = "";
         parts.push(format!(
-            "{}:{}:{}:{}",
+            "{}:{}:{}:{}:{access}",
             entry.file_name().to_string_lossy(),
             metadata.is_file(),
             metadata.len(),
@@ -1388,6 +1424,23 @@ mod tests {
             .len(),
             1
         );
+    }
+
+    #[test]
+    fn a_changed_snippet_mode_changes_the_fingerprint() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().expect("snippet directory");
+        let snippet = dir.path().join("demo.md");
+        std::fs::write(&snippet, "async () => 1").expect("snippet");
+        let with_mode = |mode| {
+            std::fs::set_permissions(&snippet, std::fs::Permissions::from_mode(mode))
+                .expect("set mode");
+            directory_fingerprint_part(dir.path()).expect("fingerprint")
+        };
+        let locked = with_mode(0o000);
+        assert_ne!(locked, with_mode(0o600));
+        assert_eq!(locked, with_mode(0o000));
     }
 
     #[test]

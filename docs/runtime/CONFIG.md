@@ -143,7 +143,9 @@ environment is an external override and stays authoritative until restart.
 - `[log]` and `[local_logs]`: tracing and local server-log storage.
 - `[mcp]`: default transport (`stdio`, `http`, or `unix_socket`), HTTP/TCP bind
   host/port, Unix-socket path/mode/ownership and optional Linux peer-credential
-  allowlists, and allowed hosts.
+  allowlists, allowed hosts, and the
+  [files extension](../surfaces/MCP.md#files-extension-sep-3635) relay
+  (`[mcp.files]`).
 - `[proxy]`: foreground direct stdio-proxy exposure, auth, endpoint path,
   external port selection, bearer secret key name, OAuth scopes, explicit
   child-environment inheritance, and shutdown preference.

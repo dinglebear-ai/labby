@@ -190,7 +190,42 @@ static RESOLVED_CATALOG_NOTIFICATION_TIMEOUT_MS: OnceLock<Mutex<Option<u64>>> = 
 #[derive(Clone)]
 pub(crate) struct ResolvedDevContainerConfig {
     pub catalog: labby_runtime::dev_container_image_runtime::ApprovedProvisionCatalog,
-    pub secret_values: BTreeMap<String, String>,
+    /// Source environment variable of each approved secret reference.
+    secret_sources: BTreeMap<String, String>,
+    /// Source values as configured; one may be an `op://` reference.
+    secret_values: BTreeMap<String, String>,
+}
+
+impl ResolvedDevContainerConfig {
+    /// Values of the sources `references` use, by source name, with `op://`
+    /// references read. Blocks for up to 30 seconds for each of those. One
+    /// that cannot be read is logged and left out, like an unset source.
+    pub(crate) fn read_secrets(&self, references: &[String]) -> BTreeMap<String, String> {
+        let sources: std::collections::BTreeSet<&String> = references
+            .iter()
+            .filter_map(|reference| self.secret_sources.get(reference))
+            .collect();
+        sources
+            .into_iter()
+            .filter_map(|name| {
+                let value = self.secret_values.get(name)?;
+                if !onepassword::is_reference(value) {
+                    return Some((name.clone(), value.clone()));
+                }
+                match onepassword::read(value) {
+                    Ok(value) => Some((name.clone(), value)),
+                    Err(error) => {
+                        tracing::warn!(
+                            source_env = name,
+                            error = %error,
+                            "dev container secret source is unavailable"
+                        );
+                        None
+                    }
+                }
+            })
+            .collect()
+    }
 }
 
 static RESOLVED_DEV_CONTAINER_CONFIG: OnceLock<Mutex<ResolvedDevContainerConfig>> = OnceLock::new();
@@ -224,6 +259,7 @@ fn resolved_dev_container_config_cell() -> &'static Mutex<ResolvedDevContainerCo
         Mutex::new(ResolvedDevContainerConfig {
             catalog: labby_runtime::dev_container_image_runtime::ApprovedProvisionCatalog::deny_all(
             ),
+            secret_sources: BTreeMap::new(),
             secret_values: BTreeMap::new(),
         })
     })
@@ -278,26 +314,19 @@ pub(crate) fn install_resolved_preferences(config: &LabConfig) {
         .environment_source_names()
         .filter_map(|name| {
             let value = std::env::var(name).ok().filter(|value| !value.is_empty())?;
-            if !onepassword::is_reference(&value) {
-                return Some((name.to_owned(), value));
-            }
-            match onepassword::read(&value) {
-                Ok(value) => Some((name.to_owned(), value)),
-                Err(error) => {
-                    tracing::warn!(
-                        source_env = name,
-                        error = %error,
-                        "dev container secret source is unavailable"
-                    );
-                    None
-                }
-            }
+            Some((name.to_owned(), value))
         })
         .collect();
     *resolved_dev_container_config_cell()
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner) = ResolvedDevContainerConfig {
         catalog: dev_container_catalog,
+        secret_sources: config
+            .dev_containers
+            .environment_secrets
+            .iter()
+            .map(|secret| (secret.reference.clone(), secret.source_env.clone()))
+            .collect(),
         secret_values: dev_container_secret_values,
     };
     let symbols = std::env::var("LABBY_SYMBOLS")
@@ -1305,12 +1334,13 @@ pub struct McpPreferences {
 }
 
 /// When Labby carries file bytes for its callers instead of handing them an
-/// upstream's own target. See `docs/surfaces/MCP.md#files-extension`.
+/// upstream's own target. See `docs/surfaces/MCP.md#files-extension-sep-3635`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum FilesRelayMode {
     /// Never relay. Targets a caller cannot use on its own (`path` targets
-    /// and `credentials: "include"`) are refused, and the tool does not run.
+    /// and `credentials: "include"`) are refused: for an upload the tool does
+    /// not run, and a returned file is left out of the result with a note.
     Off,
     /// Relay only the targets a caller cannot use on its own; presigned
     /// `url` targets pass through unchanged.

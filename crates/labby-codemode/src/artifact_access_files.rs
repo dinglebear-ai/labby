@@ -45,10 +45,20 @@ pub(crate) async fn opened_file(
     })
 }
 
-/// An artifact's bytes as read for `readArtifact`.
+/// An artifact's verified bytes as read for `readArtifact`.
+#[derive(Clone)]
 pub(super) enum Body {
     Text(Arc<str>),
-    Bytes(Vec<u8>),
+    Bytes(Arc<[u8]>),
+}
+
+impl Body {
+    pub(super) fn len(&self) -> usize {
+        match self {
+            Self::Text(text) => text.len(),
+            Self::Bytes(bytes) => bytes.len(),
+        }
+    }
 }
 
 /// One `readArtifact` page of binary content, base64-encoded. `offset` and
@@ -76,3 +86,7 @@ pub(super) fn base64_slice(
         "done": end == bytes.len(),
     }))
 }
+
+#[cfg(test)]
+#[path = "artifact_access_binary_tests.rs"]
+mod tests;

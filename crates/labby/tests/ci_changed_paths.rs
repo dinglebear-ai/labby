@@ -946,6 +946,16 @@ fn optional_pull_request_lanes_route_on_their_own_inputs() {
             &["lifecycle_conformance"],
         ),
         (
+            "crates/labby/src/mcp/files_relay.rs",
+            &["rust_test", "mcp_conformance"],
+            &["lifecycle_conformance"],
+        ),
+        (
+            "crates/labby-gateway/src/files_transfer.rs",
+            &["rust_test", "mcp_conformance"],
+            &["lifecycle_conformance"],
+        ),
+        (
             "crates/labby/src/api/server_card.rs",
             &["rust_test", "mcp_conformance"],
             &["lifecycle_conformance"],

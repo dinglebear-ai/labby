@@ -97,6 +97,28 @@ impl ServerHandler for CancelObservingServer {
     }
 }
 
+/// Upstream whose `tools/list` never answers until it is told to stop.
+#[derive(Clone, Default)]
+struct HangingListServer {
+    observed_cancel: Arc<AtomicBool>,
+}
+
+impl ServerHandler for HangingListServer {
+    fn get_info(&self) -> ServerConfig {
+        ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
+    }
+
+    async fn list_tools(
+        &self,
+        _request: Option<PaginatedRequestParams>,
+        context: RequestContext<RoleServer>,
+    ) -> Result<ListToolsResult, ErrorData> {
+        context.ct.cancelled().await;
+        self.observed_cancel.store(true, Ordering::SeqCst);
+        Err(ErrorData::internal_error("cancelled list", None))
+    }
+}
+
 /// Poll `predicate` until it holds, or fail after `label`'s deadline.
 async fn wait_for(label: &str, predicate: impl Fn() -> bool) {
     let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
@@ -497,4 +519,22 @@ async fn cancelling_one_pooled_call_leaves_another_request_running() {
     tokio::time::timeout(Duration::from_secs(5), second_cancel.cancelled())
         .await
         .expect("second request cancels only after its own caller leaves");
+}
+
+/// A `tools/list` that misses its deadline on a connection that stays open must
+/// not keep running upstream: every timed-out refresh would add one more.
+#[tokio::test]
+async fn tools_list_past_its_deadline_is_cancelled_upstream() {
+    let server = HangingListServer::default();
+    let observed_cancel = Arc::clone(&server.observed_cancel);
+    let pool = catalog_pool_with_server("slow", server).await;
+    let peer = pool.connections.read().await["slow"].peer.clone();
+
+    let result = super::catalog_pagination::list_tools(&peer, Duration::from_millis(200), 10).await;
+
+    assert!(result.is_err(), "{result:?}");
+    wait_for("the upstream to observe the cancelled tools/list", || {
+        observed_cancel.load(Ordering::SeqCst)
+    })
+    .await;
 }
