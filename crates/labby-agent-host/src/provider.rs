@@ -86,6 +86,10 @@ pub const INSTRUCTIONS_IN_PROMPT_METHOD: &str = "_labby/instructions_in_prompt";
 pub(crate) const AUTH_STATUS_METHOD: &str = "auth/status";
 pub(crate) const QUOTA_STATUS_METHOD: &str = "quota/status";
 /// Tells the mapper which of `fork`, `delete` and `title` the agent offers.
+/// Notification method saying which message (`messageId`) the agent took the
+/// prompt of a turn (`turnId`) as. Only ACP v2 tells.
+pub(crate) const PROMPT_TAKEN_METHOD: &str = "_labby/prompt_taken";
+
 pub(crate) const OFFERS_METHOD: &str = "_labby/offers";
 
 use process::{AdapterProcess, Follow, Lease};
@@ -328,8 +332,8 @@ pub struct AcpProviderRuntime {
     /// Instructions waiting to lead a session's next prompt, for an agent
     /// that takes no `systemPrompt`. Kept across an idle close and reattach.
     instructions: Mutex<HashMap<SessionId, String>>,
-    /// Host sessions whose instructions a prompt has carried.
-    instructed: Mutex<HashSet<SessionId>>,
+    /// Those a prompt has carried, with the turn it ran, if known.
+    instructed: Mutex<HashMap<SessionId, (String, Option<String>)>>,
     /// Which of [`ARCHIVE_CAPABILITY`] and the like each provider's agent has,
     /// as it last said when it started, so one without is not started to be
     /// asked again.
@@ -904,11 +908,15 @@ impl ProviderRuntime for AcpProviderRuntime {
             Ok((params, pending)) => {
                 // Only a prompt that carried them counts as delivery, not a
                 // resume: an agent session resumed from outside never had them.
-                if let Some(text) = pending
-                    && !request.extras.instructions_delivered
-                    && !lock(&self.instructed).contains(&request.session_id)
-                {
-                    lock(&self.instructions).insert(request.session_id.clone(), text);
+                if let Some(text) = pending {
+                    let mut instructed = lock(&self.instructed);
+                    if request.extras.instructions_delivered {
+                        instructed
+                            .entry(request.session_id.clone())
+                            .or_insert((text, None));
+                    } else if !instructed.contains_key(&request.session_id) {
+                        lock(&self.instructions).insert(request.session_id.clone(), text);
+                    }
                 }
                 self.open(&process, &request, params).await
             }
@@ -968,31 +976,42 @@ impl ProviderRuntime for AcpProviderRuntime {
     async fn request(&self, session_id: &SessionId, method: &str, params: Value) -> Result<Value> {
         let (process, provider_session_id) = self.entry(session_id)?;
         let mut params = params;
+        let turn = params
+            .as_object_mut()
+            .and_then(|params| params.remove(MARK))
+            .and_then(|mark| Some(mark.get("turn")?.as_str()?.to_owned()));
         let mut instructions = None;
+        let mut follow = Follow::Nothing;
         if method == "session/prompt" {
             check_prompt_content(&process, &params)?;
             instructions = lock(&self.instructions).remove(session_id);
-            if let Some(text) = &instructions
-                && let Some(prompt) = params.get_mut("prompt").and_then(Value::as_array_mut)
-            {
-                prompt.insert(0, json!({ "type": "text", "text": text }));
+            if let Some(text) = &instructions {
+                if let Some(prompt) = params.get_mut("prompt").and_then(Value::as_array_mut) {
+                    prompt.insert(0, json!({ "type": "text", "text": text }));
+                }
+                // Known before the answer, since the agent can go back to
+                // before this prompt as soon as it is done with it.
+                lock(&self.instructed).insert(session_id.clone(), (text.clone(), turn.clone()));
+            }
+            if let Some(turn) = turn {
+                follow = Follow::Prompt(session_id.clone(), turn);
             }
         }
         let answer = process
             .request(
                 method,
                 rpc::with_session_id(params, &provider_session_id),
-                Follow::Nothing,
+                follow,
             )
             .await;
         if let Some(text) = instructions {
             if answer.is_err() {
                 // Not delivered: the next prompt carries them.
+                lock(&self.instructed).remove(session_id);
                 lock(&self.instructions)
                     .entry(session_id.clone())
                     .or_insert(text);
-            } else {
-                lock(&self.instructed).insert(session_id.clone());
+            } else if lock(&self.instructed).contains_key(session_id) {
                 let notice = ProviderEvent::Notification {
                     session_id: session_id.clone(),
                     method: INSTRUCTIONS_IN_PROMPT_METHOD.to_owned(),
@@ -1113,6 +1132,30 @@ impl ProviderRuntime for AcpProviderRuntime {
         lock(&self.instructions).remove(session_id);
         lock(&self.instructed).remove(session_id);
     }
+
+    fn instructed_in(&self, session_id: &SessionId) -> Option<String> {
+        lock(&self.instructed)
+            .get(session_id)
+            .and_then(|(_, turn)| turn.clone())
+    }
+
+    fn instruct_again(&self, session_id: &SessionId, removed: &[String], empty: bool) -> bool {
+        let mut instructed = lock(&self.instructed);
+        let gone = instructed.get(session_id).is_some_and(|(_, turn)| {
+            empty || turn.as_ref().is_some_and(|turn| removed.contains(turn))
+        });
+        if !gone {
+            return false;
+        }
+        if let Some((text, _)) = instructed.remove(session_id) {
+            lock(&self.instructions).insert(session_id.clone(), text);
+        }
+        true
+    }
+
+    fn knows_offers(&self, provider: ProviderKind) -> bool {
+        lock(&self.offers).contains_key(&provider)
+    }
 }
 
 impl AcpProviderRuntime {
@@ -1147,12 +1190,31 @@ impl AcpProviderRuntime {
     /// its quota, without holding up the session's start. The answers are the
     /// whole process's, so only where one owner has it, and never where each
     /// session brings its own login.
+    /// One that has just got another owner no longer tells its first one of a
+    /// change, so what that one was told goes.
     fn ask_account_state(&self, process: &Arc<AdapterProcess>, session_id: &SessionId) {
         for (capability, method) in [
             ("/auth/status", AUTH_STATUS_METHOD),
             ("/quota", QUOTA_STATUS_METHOD),
         ] {
-            if !process.advertises(capability) || !process.has_single_owner() {
+            if !process.advertises(capability) {
+                continue;
+            }
+            if !process.has_single_owner() {
+                let events = self.events.clone();
+                let sessions = process.sessions();
+                tokio::spawn(async move {
+                    for session_id in sessions {
+                        let unknown = ProviderEvent::Notification {
+                            session_id,
+                            method: method.to_owned(),
+                            params: Value::Null,
+                        };
+                        if events.send(unknown).await.is_err() {
+                            return;
+                        }
+                    }
+                });
                 continue;
             }
             let process = Arc::clone(process);

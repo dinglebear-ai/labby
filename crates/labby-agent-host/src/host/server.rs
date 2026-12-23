@@ -105,6 +105,21 @@ impl Dispatcher {
         self.lock().rewind_over(uri);
     }
 
+    /// Start a chat's next queued message, if nothing runs in it.
+    pub(crate) fn consume_queued(&self, chat: &str) {
+        self.lock().consume_queued(chat);
+    }
+
+    /// Whether a client's title for the session has yet to reach its agent.
+    pub(crate) fn is_renaming(&self, uri: &str) -> bool {
+        self.lock().is_renaming(uri)
+    }
+
+    /// The agent no longer has the prompt with the session's instructions.
+    pub(crate) fn instructions_due(&self, uri: &str) {
+        self.lock().instructions_due(uri);
+    }
+
     /// A copy of a chat's state.
     #[must_use]
     pub fn chat_state(&self, uri: &str) -> Option<ChatState> {
@@ -686,7 +701,12 @@ where
         mut extras,
     } = client_acp(p.meta.as_ref())?;
     let source = match fork {
-        Some((uri, cursor)) => Some(inner.dispatcher.lock().fork_source(conn, &uri, cursor)?),
+        Some((uri, cursor)) => {
+            let session = SessionId::new(session_id_of(&uri).unwrap_or(&uri));
+            let instructed = inner.provider.instructed_in(&session);
+            let core = inner.dispatcher.lock();
+            Some(core.fork_source(conn, &uri, cursor, instructed.as_deref())?)
+        }
         None => None,
     };
     let agents = inner.dispatcher.lock().agents();
@@ -1358,6 +1378,18 @@ async fn run_session<S, P, A, M>(
             }
             Job::Archive => sync_archive(&inner, &uri).await,
             Job::Rename => {
+                let waits = {
+                    let core = inner.dispatcher.lock();
+                    let entry = core.sessions.get(&uri);
+                    entry.is_some_and(|entry| {
+                        !entry.attached && !inner.provider.knows_offers(entry.provider)
+                    })
+                };
+                if waits {
+                    // Whether it takes a title shows once it runs. That is no
+                    // reason to start it.
+                    continue;
+                }
                 // Apart from the queue: a message need not wait for a title.
                 let due = inner.dispatcher.lock().take_rename(&uri, true);
                 if let Some(due) = due {
@@ -1462,7 +1494,7 @@ where
     A: AccountResolver + 'static,
     M: Mapper<P>,
 {
-    let record = inner.dispatcher.lock().deletable(conn, uri)?;
+    let (inc, record) = inner.dispatcher.lock().deletable(conn, uri)?;
     if let Some((record, agent_session)) =
         record.and_then(|record| Some((record.clone(), record.provider_session_id?)))
     {
@@ -1493,7 +1525,8 @@ where
             ));
         }
     }
-    inner.dispatcher.lock().dispose_session(conn, uri)
+    inner.dispatcher.lock().dispose_deleted(uri, inc);
+    Ok(())
 }
 
 /// Archive or unarchive a stopped session with its agent, as its clients did

@@ -21,6 +21,9 @@ A step is a list whose first item names it:
 - ["refuse", error]: answer it with an error;
 - ["wait", id]: read until the host answered that request;
 - ["wait_for", method]: read until the host sent that method;
+- ["wait_file", path]: read nothing until the test has made that file;
+- ["once", path, steps]: take these steps, but only the first time any agent
+  gets here, for which it makes that file;
 - ["sleep", seconds]: do nothing for a while;
 - ["exit"]: end the process.
 
@@ -76,6 +79,13 @@ def take(steps, session_id, prompt_id=None):
         elif name == "wait_for":
             while args[0] not in seen:
                 handle(read())
+        elif name == "wait_file":
+            while not os.path.exists(args[0]):
+                time.sleep(0.01)
+        elif name == "once":
+            if not os.path.exists(args[0]):
+                open(args[0], "w", encoding="utf-8").close()
+                take(args[1], session_id, prompt_id)
         elif name == "sleep":
             time.sleep(args[0])
         elif name == "exit":

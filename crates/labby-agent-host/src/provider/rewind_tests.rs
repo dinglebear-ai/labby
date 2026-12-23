@@ -1,6 +1,8 @@
 //! Going back to an earlier point of a session with an ACP v2 agent, asked for
 //! by a client or done by the agent.
 
+use std::time::Duration;
+
 use serde_json::{Value, json};
 
 use super::conformance_tests::{CustomAgent, eventually};
@@ -96,9 +98,46 @@ fn offered(agent: &CustomAgent) -> Vec<(String, Value)> {
         .collect()
 }
 
+/// Files that a test and its agent tell each other things with.
+struct Signals(tempfile::TempDir);
+
+impl Signals {
+    fn new() -> Self {
+        Self(tempfile::tempdir().unwrap())
+    }
+
+    fn path(&self, name: &str) -> String {
+        self.0.path().join(name).to_string_lossy().into_owned()
+    }
+
+    /// The step that waits for [`Self::give`].
+    fn wait(&self, name: &str) -> Value {
+        json!(["wait_file", self.path(name)])
+    }
+
+    fn give(&self, name: &str) {
+        std::fs::write(self.path(name), "").unwrap();
+    }
+}
+
+fn text_of(turn: &impl serde::Serialize) -> String {
+    serde_json::to_value(turn).unwrap().to_string()
+}
+
+fn turn_text(agent: &CustomAgent, id: &str) -> String {
+    let state = agent.dispatcher.chat_state(&agent.chat).unwrap();
+    let ended = state.turns.iter().find(|turn| turn.id == id).map(text_of);
+    let open = state.active_turn.as_ref().filter(|turn| turn.id == id);
+    ended.or_else(|| open.map(text_of)).unwrap_or_default()
+}
+
 /// An agent that has answered the turns `t1` to `t<count>`.
 async fn after(count: usize, profile: Value) -> CustomAgent {
-    let mut agent = CustomAgent::start_as(MOCK_V2_AGENT, profile, true).await;
+    let agent = CustomAgent::start_as(MOCK_V2_AGENT, profile, true).await;
+    answered(agent, count).await
+}
+
+async fn answered(mut agent: CustomAgent, count: usize) -> CustomAgent {
     for n in 1..=count {
         assert_eq!(act(&mut agent, turn(&format!("t{n}"))).await, None);
         eventually(|| {
@@ -112,9 +151,10 @@ async fn after(count: usize, profile: Value) -> CustomAgent {
 
 #[tokio::test]
 async fn a_cut_chat_takes_its_agent_back() {
+    let go = Signals::new();
     let profile = json!({
         "prompts": exchanges(4),
-        "on": {"session/rewind": {"steps": [rewound("c2")]}},
+        "on": {"session/rewind": {"steps": [go.wait("go"), rewound("c2")]}},
     });
     let mut agent = after(3, profile).await;
     assert_eq!(
@@ -130,8 +170,11 @@ async fn a_cut_chat_takes_its_agent_back() {
         ]
     );
     assert_eq!(act(&mut agent, cut(Some("t1"))).await, None);
-    // The new version of the message goes out behind it, with no wait here.
+    // The new version of the message waits here until the agent has gone back.
     assert_eq!(act(&mut agent, turn("t2b")).await, None);
+    eventually(|| shown(&agent) == ["t1", "t2b…"]).await;
+    assert_eq!(agent.sent("session/prompt").len(), 3);
+    go.give("go");
     eventually(|| shown(&agent) == ["t1", "t2b"]).await;
     assert_eq!(
         agent.sent("session/rewind"),
@@ -162,14 +205,17 @@ async fn a_whole_chat_can_be_cut() {
 
 #[tokio::test]
 async fn a_cut_the_agent_refuses_is_undone() {
+    let go = Signals::new();
     let profile = json!({
         "prompts": exchanges(3),
-        "on": {"session/rewind": {"steps": [["sleep", 0.5]], "error": {"code": -32602, "message": "compacted since"}}},
+        "on": {"session/rewind": {"steps": [go.wait("go")], "error": {"code": -32602, "message": "compacted since"}}},
     });
     let mut agent = after(3, profile).await;
     let before = agent.dispatcher.chat_state(&agent.chat).unwrap().turns;
     assert_eq!(act(&mut agent, cut(Some("t1"))).await, None);
     act(&mut agent, turn("t4")).await;
+    assert_eq!(shown(&agent), ["t1", "t4…"]);
+    go.give("go");
     eventually(|| shown(&agent) == ["t1", "t2", "t3", "t4"]).await;
     let turns = agent.dispatcher.chat_state(&agent.chat).unwrap().turns;
     assert_eq!(turns[..3], before);
@@ -186,15 +232,74 @@ async fn a_cut_the_agent_refuses_is_undone() {
 
 #[tokio::test]
 async fn an_agent_that_dies_on_the_way_back_gets_its_turns_back() {
+    for waiting in [false, true] {
+        let go = Signals::new();
+        let profile = json!({
+            "prompts": exchanges(2),
+            "on": {"session/rewind": {"steps": [go.wait("go"), ["exit"]]}},
+        });
+        let mut agent = after(2, profile).await;
+        assert_eq!(act(&mut agent, cut(Some("t1"))).await, None);
+        assert_eq!(shown(&agent), ["t1"]);
+        if waiting {
+            assert_eq!(act(&mut agent, turn("t3")).await, None);
+        }
+        go.give("go");
+        eventually(|| shown(&agent).len() >= 2 && !shown(&agent)[1].ends_with('…')).await;
+        eventually(|| !meta(&agent, "acp").is_null()).await;
+        if waiting {
+            eventually(|| shown(&agent) == ["t1", "t2", "t3"]).await;
+            assert!(turn_text(&agent, "t3").contains("\"error\""));
+            assert_eq!(agent.sent("session/prompt").len(), 2);
+        } else {
+            assert_eq!(shown(&agent), ["t1", "t2"]);
+        }
+    }
+}
+
+/// A message for the cut chat must not go out with the whole history, also
+/// when the agent could not even be started to go back.
+#[tokio::test]
+async fn a_message_for_a_cut_that_failed_is_not_sent() {
+    let go = Signals::new();
+    let first = json!(["once", go.path("first"), [go.wait("go"), ["exit"]]]);
     let profile = json!({
-        "prompts": exchanges(2),
-        "on": {"session/rewind": {"steps": [["exit"]]}},
+        "prompts": [exchange(1, &[]), exchange(2, &[]), [["exit"]]],
+        "resumed": [first, ["update", {"sessionUpdate": "replay_complete"}]],
     });
     let mut agent = after(2, profile).await;
+    act(&mut agent, turn("t3")).await;
+    eventually(|| shown(&agent) == ["t1", "t2", "t3"]).await;
     assert_eq!(act(&mut agent, cut(Some("t1"))).await, None);
-    eventually(|| meta(&agent, "acp")["method"] == "chat/truncated" || shown(&agent).len() == 2)
-        .await;
-    assert_eq!(shown(&agent), ["t1", "t2"]);
+    assert_eq!(act(&mut agent, turn("t4")).await, None);
+    assert_eq!(shown(&agent), ["t1", "t4…"]);
+    go.give("go");
+    eventually(|| shown(&agent) == ["t1", "t2", "t3", "t4"]).await;
+    let unsent = turn_text(&agent, "t4");
+    assert!(unsent.contains("did not go back"), "{unsent}");
+    assert_eq!(agent.sent("session/prompt").len(), 3);
+    assert_eq!(agent.sent("session/resume").len(), 2);
+    assert_eq!(agent.sent("session/rewind"), Vec::<Value>::new());
+}
+
+#[tokio::test]
+async fn an_agent_that_takes_too_long_to_go_back_gets_its_turns_back() {
+    let go = Signals::new();
+    let profile = json!({
+        "prompts": exchanges(3),
+        "on": {"session/rewind": {"steps": [go.wait("go"), rewound("c2")]}},
+    });
+    let limit = Duration::from_millis(200);
+    let agent = CustomAgent::start_v2(MOCK_V2_AGENT, profile, json!({}), limit).await;
+    let mut agent = answered(agent, 2).await;
+    assert_eq!(act(&mut agent, cut(Some("t1"))).await, None);
+    eventually(|| shown(&agent) == ["t1", "t2"]).await;
+    // It did go back after all, so the chat follows.
+    go.give("go");
+    eventually(|| shown(&agent) == ["t1"]).await;
+    assert_eq!(offered(&agent), [("c1".to_owned(), json!({}))]);
+    assert_eq!(act(&mut agent, turn("t3")).await, None);
+    eventually(|| shown(&agent) == ["t1", "t3"]).await;
 }
 
 #[tokio::test]
@@ -315,4 +420,217 @@ async fn a_v1_agents_cursor_offers_no_cut() {
     assert_eq!(offered(&agent)[0].1, Value::Null);
     let refused = act(&mut agent, cut(None)).await.unwrap();
     assert!(refused.contains("cannot go back"), "{refused}");
+}
+
+/// The agent can put a stopped message in only once the next one is on its way.
+#[tokio::test]
+async fn a_late_message_belongs_to_the_turn_it_was_sent_for() {
+    let mut third = vec![user("u2"), cursor("c2", "u2")];
+    third.extend(exchange(3, &[]).as_array().unwrap().clone());
+    let profile = json!({"prompts": [
+        exchange(1, &[]),
+        [["wait_for", "session/cancel"], ["answer", "u2"]],
+        third,
+    ]});
+    let mut agent = after(1, profile).await;
+    act(&mut agent, turn("t2")).await;
+    let stop = json!({"type": "chat/turnCancelled", "turnId": "t2", "duration": 1});
+    act(&mut agent, stop).await;
+    act(&mut agent, turn("t3")).await;
+    eventually(|| shown(&agent) == ["t1", "t2", "t3"]).await;
+    assert_eq!(
+        offered(&agent),
+        [
+            ("c1".to_owned(), json!({})),
+            ("c2".to_owned(), json!({"turnId": "t1"})),
+            ("c3".to_owned(), json!({"turnId": "t2"})),
+        ]
+    );
+}
+
+fn first_text(agent: &CustomAgent, prompt: usize) -> Value {
+    agent.sent("session/prompt")[prompt]["prompt"][0]["text"].clone()
+}
+
+#[tokio::test]
+async fn instructions_go_out_again_when_the_prompt_that_had_them_is_gone() {
+    let acp = json!({"systemPrompt": {"mode": "append",
+        "content": [{"type": "text", "text": "Be brief."}]}});
+    let profile = json!({
+        "capabilities": {"session": {"fork": {}}},
+        "prompts": [
+            exchange(1, &[]), exchange(2, &[]), exchange(3, &[]), exchange(4, &[]),
+            exchange(5, &[]), exchange(6, &[]),
+        ],
+        "on": {
+            "session/rewind": {"steps": [rewound("c1")]},
+            "session/fork": {"result": {"sessionId": "s-2"}},
+        },
+    });
+    let limit = Duration::from_mins(1);
+    let agent = CustomAgent::start_v2(MOCK_V2_AGENT, profile, acp, limit).await;
+    let mut agent = answered(agent, 2).await;
+    assert_eq!(first_text(&agent, 0), "Be brief.");
+    assert_eq!(first_text(&agent, 1), "t2");
+    assert_eq!(act(&mut agent, cut(None)).await, None);
+    act(&mut agent, turn("t3")).await;
+    eventually(|| shown(&agent) == ["t3"]).await;
+    assert_eq!(first_text(&agent, 2), "Be brief.");
+    act(&mut agent, turn("t4")).await;
+    eventually(|| shown(&agent) == ["t3", "t4"]).await;
+    assert_eq!(first_text(&agent, 3), "t4");
+}
+
+/// A turn that the agent drops ends no other way, and what waited for its end
+/// must still go out.
+#[tokio::test]
+async fn a_queued_message_follows_a_turn_the_agent_dropped() {
+    let go = Signals::new();
+    let undo = [go.wait("go"), state("idle"), rewound("c2")];
+    let mut second = exchange(2, &[]);
+    let steps = second.as_array_mut().unwrap();
+    steps.pop();
+    // The work goes on while the agent goes back.
+    steps.extend([undo[0].clone(), undo[2].clone(), undo[1].clone()]);
+    let profile = json!({"prompts": [exchange(1, &[]), second, exchange(3, &[])]});
+    let mut agent = after(1, profile).await;
+    act(&mut agent, turn("t2")).await;
+    eventually(|| offered(&agent).len() == 2).await;
+    let queued = json!({"type": "chat/pendingMessageSet", "kind": "queued", "id": "q1",
+        "message": {"text": "next", "origin": {"kind": "user"}}});
+    assert_eq!(act(&mut agent, queued).await, None);
+    go.give("go");
+    eventually(|| agent.sent("session/prompt").len() == 3).await;
+    eventually(|| shown(&agent).len() == 2 && !shown(&agent)[1].ends_with('…')).await;
+    assert_eq!(shown(&agent)[0], "t1");
+    assert_ne!(shown(&agent)[1], "t2");
+}
+
+/// What the agent did by itself between the cut and its answer is of the
+/// history that went.
+#[tokio::test]
+async fn work_of_the_agent_until_it_went_back_goes_too() {
+    for waiting in [false, true] {
+        let go = Signals::new();
+        let steps = [
+            go.wait("start"),
+            state("running"),
+            says("background"),
+            go.wait("go"),
+            state("idle"),
+            rewound("c2"),
+        ];
+        let profile = json!({
+            "prompts": exchanges(3),
+            "on": {"session/rewind": {"steps": steps}},
+        });
+        let mut agent = after(2, profile).await;
+        assert_eq!(act(&mut agent, cut(Some("t1"))).await, None);
+        if waiting {
+            assert_eq!(act(&mut agent, turn("t3")).await, None);
+        }
+        go.give("start");
+        let chat = || {
+            let state = agent.dispatcher.chat_state(&agent.chat).unwrap();
+            serde_json::to_value(state).unwrap().to_string()
+        };
+        eventually(|| chat().contains("background")).await;
+        go.give("go");
+        let left: &[&str] = if waiting { &["t1", "t3"] } else { &["t1"] };
+        eventually(|| shown(&agent) == left).await;
+        assert!(!chat().contains("background"), "{}", chat());
+    }
+}
+
+#[tokio::test]
+async fn a_cursor_after_all_of_a_turn_can_be_cut_at_once_it_is_over() {
+    let end = json!(["update", {"sessionUpdate": "cursor_update", "cursorId": "end",
+        "capabilities": {"rewind": {}},
+        "anchor": {"type": "agent_message", "messageId": "m1", "position": "after"}}]);
+    let more = json!(["update", {"sessionUpdate": "cursor_update", "cursorId": "more",
+        "capabilities": {"rewind": {}},
+        "anchor": {"type": "user_message", "messageId": "u1", "position": "after"}}]);
+    let profile = json!({
+        "prompts": [exchange(1, &[end, more]), exchange(2, &[])],
+        "on": {"session/rewind": {"steps": [rewound("end")]}},
+    });
+    let agent = after(2, profile).await;
+    assert_eq!(
+        offered(&agent)[..3],
+        [
+            ("c1".to_owned(), json!({})),
+            ("end".to_owned(), json!({"turnId": "t1"})),
+            ("more".to_owned(), Value::Null),
+        ]
+    );
+}
+
+/// The agent goes back before it hears of a new message: the note shows there.
+#[tokio::test]
+async fn the_note_that_the_agent_went_back_shows_in_an_open_turn() {
+    let inside = json!(["update", {"sessionUpdate": "cursor_update", "cursorId": "in",
+        "capabilities": {"fork": {}},
+        "anchor": {"type": "agent_message", "messageId": "m1", "position": "before"}}]);
+    for (point, noted) in [("in", true), ("unknown", true), ("c1", false)] {
+        let mut second = vec![rewound(point)];
+        second.extend(exchange(2, &[]).as_array().unwrap().clone());
+        let profile = json!({"prompts": [exchange(1, &[inside.clone()]), second]});
+        let mut agent = after(1, profile).await;
+        act(&mut agent, turn("t2")).await;
+        let left: &[&str] = if noted { &["t1", "t2"] } else { &["t2"] };
+        eventually(|| shown(&agent) == left).await;
+        let said = turn_text(&agent, "t2");
+        assert_eq!(said.contains("went back"), noted, "{point}: {said}");
+        assert!(said.contains("m2"), "{said}");
+    }
+}
+
+/// A restarted agent can have other ids for the same positions.
+#[tokio::test]
+async fn a_cut_uses_the_cursor_the_restarted_agent_has_there() {
+    let profile = json!({
+        "prompts": [exchange(1, &[]), exchange(2, &[]), [["exit"]]],
+        "resumed": [
+            user("u1"), cursor("d1", "u1"), says("m1"),
+            user("u2"), cursor("d2", "u2"), says("m2"),
+            ["update", {"sessionUpdate": "replay_complete"}],
+        ],
+        "on": {"session/rewind": {"steps": [rewound("d2")]}},
+    });
+    let mut agent = after(2, profile).await;
+    act(&mut agent, turn("t3")).await;
+    eventually(|| shown(&agent) == ["t1", "t2", "t3"]).await;
+    assert_eq!(act(&mut agent, cut(Some("t1"))).await, None);
+    eventually(|| offered(&agent) == [("d1".to_owned(), json!({}))]).await;
+    assert_eq!(
+        agent.sent("session/rewind"),
+        [json!({"sessionId": "s-1", "cursorId": "d2"})]
+    );
+    assert_eq!(shown(&agent), ["t1"]);
+}
+
+/// Positions the chat cannot place, and later ones in a turn that stays, are
+/// gone with what came after the point.
+#[tokio::test]
+async fn cursors_at_what_is_gone_are_no_longer_offered() {
+    let at = |id: &str, kind: &str, key: &str, of: &str| {
+        json!(["update", {"sessionUpdate": "cursor_update", "cursorId": id,
+            "capabilities": {"fork": {}},
+            "anchor": {"type": kind, key: of, "position": "before"}}])
+    };
+    let more = [
+        at("early", "compaction", "compactionId", "k0"),
+        at("in", "agent_message", "messageId", "m1"),
+        says("m1b"),
+        at("tail", "agent_message", "messageId", "m1b"),
+        at("late", "compaction", "compactionId", "k1"),
+    ];
+    let undo = [state("idle"), rewound("in")];
+    let profile = json!({"prompts": [exchange(1, &more), exchange(2, &undo)]});
+    let mut agent = after(1, profile).await;
+    assert_eq!(offered(&agent).len(), 5);
+    act(&mut agent, turn("t2")).await;
+    eventually(|| offered(&agent).len() == 2).await;
+    let left: Vec<String> = offered(&agent).into_iter().map(|(id, _)| id).collect();
+    assert_eq!(left, ["c1", "early"]);
 }

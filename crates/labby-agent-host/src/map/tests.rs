@@ -3678,7 +3678,10 @@ async fn a_turn_the_agent_opens_too_late_goes_on_in_the_clients() {
         let shown_in = f
             .mapper
             .with(&f.session, |live| live.mapper().place_of(&anchor));
-        assert_eq!(shown_in, Some(("t1".to_owned(), false)));
+        assert_eq!(
+            shown_in,
+            Some(("t1".to_owned(), super::turns::Side::Inside))
+        );
     }
 }
 

@@ -154,6 +154,9 @@ pub(super) enum Follow {
     /// Tell this host session the answer as a notification of this name, in
     /// order with what the agent sends next.
     Tell(SessionId, &'static str),
+    /// For `session/prompt`: this host session's turn that it runs. An ACP v2
+    /// agent answers with the message it took it as.
+    Prompt(SessionId, String),
 }
 
 /// Where an adapter session's messages go.
@@ -664,6 +667,13 @@ impl AdapterProcess {
         !single_owner_targets(&lock(&self.routing)).is_empty()
     }
 
+    /// The host sessions on this process.
+    pub(super) fn sessions(&self) -> BTreeSet<SessionId> {
+        let routing = lock(&self.routing);
+        let routes = routing.routes.values();
+        routes.map(|route| route.session_id.clone()).collect()
+    }
+
     pub(super) fn session_count(&self) -> usize {
         lock(&self.routing).routes.len()
     }
@@ -973,7 +983,20 @@ async fn read_stdout(
                     };
                     send(&events, over).await;
                 }
+                if let (Follow::Prompt(session_id, turn), Asked::Prompt(_), Ok(result)) =
+                    (&pending.follow, &pending.asked, &outcome)
+                    && let Some(message) = result.get("messageId").filter(|id| id.is_string())
+                {
+                    let taken = ProviderEvent::Notification {
+                        session_id: session_id.clone(),
+                        method: super::PROMPT_TAKEN_METHOD.to_owned(),
+                        params: json!({"messageId": message, "turnId": turn}),
+                    };
+                    send(&events, taken).await;
+                }
+                // Not when another owner's session has joined it meanwhile.
                 if let (Follow::Tell(session_id, method), Ok(result)) = (&pending.follow, &outcome)
+                    && process.has_single_owner()
                 {
                     let told = ProviderEvent::Notification {
                         session_id: session_id.clone(),

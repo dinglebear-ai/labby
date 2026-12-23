@@ -427,6 +427,25 @@ pub trait ProviderRuntime: Send + Sync {
     /// kept for its next start.
     fn forget(&self, _session_id: &SessionId) {}
 
+    /// The turn whose prompt carried the session's instructions, when they went
+    /// that way and it is known.
+    fn instructed_in(&self, _session_id: &SessionId) -> Option<String> {
+        None
+    }
+
+    /// The agent went back to an earlier point and no longer has the turns
+    /// `removed`, or any at all when `empty`. Send the session's instructions
+    /// with the next prompt if one of those carried them; returns whether so.
+    fn instruct_again(&self, _session_id: &SessionId, _removed: &[String], _empty: bool) -> bool {
+        false
+    }
+
+    /// Whether it is known what this agent offers beyond the basics, so that
+    /// asking for it starts no agent in vain.
+    fn knows_offers(&self, _provider: ProviderKind) -> bool {
+        true
+    }
+
     /// Archive or unarchive a closed session with its agent, by the agent's
     /// own session id. `false` when the agent keeps no archive. Starting the
     /// session again takes it out of the agent's archive.
@@ -506,6 +525,18 @@ impl<T: ProviderRuntime + ?Sized> ProviderRuntime for std::sync::Arc<T> {
 
     fn forget(&self, session_id: &SessionId) {
         (**self).forget(session_id);
+    }
+
+    fn instructed_in(&self, session_id: &SessionId) -> Option<String> {
+        (**self).instructed_in(session_id)
+    }
+
+    fn instruct_again(&self, session_id: &SessionId, removed: &[String], empty: bool) -> bool {
+        (**self).instruct_again(session_id, removed, empty)
+    }
+
+    fn knows_offers(&self, provider: ProviderKind) -> bool {
+        (**self).knows_offers(provider)
     }
 
     fn set_archived(

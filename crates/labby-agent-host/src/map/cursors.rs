@@ -7,7 +7,7 @@
 
 use serde_json::{Map, Value, json};
 
-use super::turns::{field, text};
+use super::turns::{ChatMapper, Side, field, text};
 use super::{AcpMapper, set_meta};
 use crate::SessionId;
 use crate::host::Dispatcher;
@@ -29,9 +29,8 @@ struct Cursor {
     id: String,
     /// Where it is, as the agent first said; it never moves.
     anchor: Value,
-    turn_id: Option<String>,
-    /// It is right before that turn, which its anchor's message opened.
-    opens: bool,
+    /// The turn it is at, and where in it.
+    place: Option<(String, Side)>,
     /// It came from an agent whose protocol has `session/rewind`.
     v2: bool,
     /// The methods that take it now.
@@ -54,7 +53,7 @@ impl Cursors {
     pub(super) fn update(
         &mut self,
         child: Option<&str>,
-        place: Option<(String, bool)>,
+        place: Option<(String, Side)>,
         update: &Value,
     ) -> bool {
         let Some(id) = text(update, "cursorId") else {
@@ -86,8 +85,7 @@ impl Cursors {
                 child: child.map(str::to_owned),
                 id: id.to_owned(),
                 anchor: Value::Null,
-                turn_id: None,
-                opens: false,
+                place: None,
                 v2: update.get(MARK).is_some(),
                 capabilities: Map::new(),
             });
@@ -99,10 +97,7 @@ impl Cursors {
         let anchor = field(update, "anchor");
         if cursor.anchor.is_null() && anchor.is_object() {
             cursor.anchor = anchor.clone();
-            if let Some((turn_id, opens)) = place {
-                cursor.turn_id = Some(turn_id);
-                cursor.opens = opens;
-            }
+            cursor.place = place;
         }
         if let Some(capabilities) = update.get("capabilities") {
             cursor.capabilities = capabilities.as_object().cloned().unwrap_or_default();
@@ -125,11 +120,16 @@ impl Cursors {
                 if cursor.anchor.is_object() {
                     entry["anchor"] = cursor.anchor.clone();
                 }
-                if let Some(turn_id) = &cursor.turn_id {
+                if let Some((turn_id, side)) = &cursor.place {
                     entry["turnId"] = json!(turn_id);
-                    // Where in the chat a cut would be, for the caller.
-                    if cursor.opens && cursor.v2 && cursor.child.is_none() && cursor.rewinds() {
-                        entry["truncate"] = json!({});
+                    // The last turn a cut here keeps. The caller fills in the
+                    // one above.
+                    if cursor.v2 && cursor.child.is_none() && cursor.rewinds() {
+                        match side {
+                            Side::Before => entry["truncate"] = json!({}),
+                            Side::After => entry["truncate"] = json!({"turnId": turn_id}),
+                            Side::Inside => {}
+                        }
                     }
                 }
                 entry
@@ -137,25 +137,88 @@ impl Cursors {
             .collect()
     }
 
-    /// The turn a cursor of the session's own conversation is in, and whether
-    /// it is right before that turn.
-    pub(super) fn place(&self, id: &str) -> Option<(String, bool)> {
-        let cursor = self
-            .0
+    /// Where a cursor of the session's own conversation is.
+    pub(super) fn place(&self, id: &str) -> Option<(String, Side)> {
+        self.0
             .iter()
-            .find(|cursor| cursor.child.is_none() && cursor.id == id)?;
-        Some((cursor.turn_id.clone()?, cursor.opens))
+            .find(|cursor| cursor.child.is_none() && cursor.id == id)?
+            .place
+            .clone()
     }
 
-    /// Forget the cursor `id`, and those in the turns `removed`.
+    /// Place what could not be told before: a turn has ended, or a message
+    /// turned out to be a turn's own.
+    pub(super) fn settle(&mut self, mapper: &ChatMapper) {
+        for cursor in &mut self.0 {
+            let open = cursor.child.is_none()
+                && cursor
+                    .place
+                    .as_ref()
+                    .is_none_or(|(_, side)| *side == Side::Inside);
+            if open && let Some(place) = mapper.place_of(&cursor.anchor) {
+                cursor.place = Some(place);
+            }
+        }
+    }
+
+    /// Name the turns the chat shows, which `mapper` knows, not those of a
+    /// replay it leaves out.
+    pub(super) fn place_again(&mut self, mapper: &ChatMapper) {
+        for cursor in self.0.iter_mut().filter(|cursor| cursor.child.is_none()) {
+            cursor.place = mapper.place_of(&cursor.anchor);
+        }
+    }
+
+    /// The turn goes on, so what was after all of it no longer is.
+    pub(super) fn reopen(&mut self, turn_id: &str) {
+        for (turn, side) in self.0.iter_mut().filter_map(|cursor| cursor.place.as_mut()) {
+            if turn == turn_id && *side == Side::After {
+                *side = Side::Inside;
+            }
+        }
+    }
+
+    /// The id the agent has now for the point a client chose as `id`. One that
+    /// was started again since can have named its positions anew.
+    pub(super) fn now(&self, id: &str, anchor: &Value) -> Option<String> {
+        let mut usable = self
+            .0
+            .iter()
+            .filter(|cursor| cursor.child.is_none() && cursor.rewinds());
+        usable
+            .clone()
+            .find(|cursor| cursor.id == id)
+            .or_else(|| usable.find(|cursor| cursor.anchor.is_object() && cursor.anchor == *anchor))
+            .map(|cursor| cursor.id.clone())
+    }
+
+    /// The agent went back to the cursor `id`, which took the turns `removed`:
+    /// forget it, and those at what is gone. What the chat cannot place counts
+    /// as gone when it was announced later.
     pub(super) fn remove(&mut self, child: Option<&str>, id: &str, removed: &[String]) {
+        let of_child = |cursor: &Cursor| cursor.child.as_deref() == child;
+        let point = self
+            .0
+            .iter()
+            .position(|cursor| of_child(cursor) && cursor.id == id);
+        let cut = point
+            .and_then(|at| self.0[at].place.clone())
+            .filter(|(_, side)| *side == Side::Inside);
+        let mut at = 0;
         self.0.retain(|cursor| {
-            cursor.child.as_deref() != child
-                || (cursor.id != id
-                    && cursor
-                        .turn_id
-                        .as_ref()
-                        .is_none_or(|turn| !removed.contains(turn)))
+            let later = point.is_none_or(|point| at > point);
+            at += 1;
+            if !of_child(cursor) {
+                return true;
+            }
+            cursor.id != id
+                && match &cursor.place {
+                    None => !later,
+                    Some((turn, _)) => {
+                        !removed.contains(turn)
+                            && !(later && cut.as_ref().is_some_and(|(cut, _)| cut == turn))
+                    }
+                }
         });
     }
 
@@ -165,13 +228,12 @@ impl Cursors {
     pub(super) fn place_like(&mut self, before: &Self) {
         for cursor in &mut self.0 {
             let same = before.0.iter().find(|old| {
-                old.turn_id.is_some()
+                old.place.is_some()
                     && old.child == cursor.child
                     && (old.id == cursor.id || old.anchor == cursor.anchor)
             });
             if let Some(same) = same {
-                cursor.turn_id.clone_from(&same.turn_id);
-                cursor.opens = same.opens;
+                cursor.place.clone_from(&same.place);
             }
         }
     }
@@ -212,6 +274,12 @@ impl AcpMapper {
         taken
     }
 
+    /// Place the cursors that a change to the session's turns tells more about.
+    pub(super) fn settle_cursors(&self, dispatcher: &Dispatcher, session: &SessionId) {
+        self.with(session, |live| live.cursors.settle(live.root.mapper()));
+        self.show_cursors(dispatcher, session);
+    }
+
     /// Bring the session's list of cursors up to date, unless a replay is
     /// still building it.
     pub(super) fn show_cursors(&self, dispatcher: &Dispatcher, session: &SessionId) {
@@ -241,7 +309,7 @@ impl AcpMapper {
                     entry.remove("truncate");
                 }
                 // The `chat/truncated` that goes back there, without its type.
-                Some(Some(above)) if entry.contains_key("truncate") => {
+                Some(Some(above)) if entry.get("truncate") == Some(&json!({})) => {
                     entry.insert("truncate".to_owned(), json!({"turnId": above}));
                 }
                 Some(_) => {}

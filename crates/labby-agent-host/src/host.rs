@@ -79,6 +79,9 @@ pub struct Rewind {
     pub chat: String,
     /// The agent's cursor for the point it goes back to.
     pub cursor_id: String,
+    /// Where the agent said that point is. A restarted agent can have another
+    /// cursor there.
+    pub anchor: serde_json::Value,
     /// The last turn that stayed, if any did.
     pub kept: Option<String>,
     /// The turns that went, to put back if the agent does not go back.

@@ -196,19 +196,14 @@ pub(super) fn rewind_point<'a>(
     session: &'a SessionState,
     chat: &str,
     kept: Option<&str>,
-) -> Option<&'a str> {
+) -> Option<&'a Value> {
     let cursors = session.meta.as_ref()?.get(CURSORS_KEY)?.as_array()?;
-    cursors
-        .iter()
-        .rev()
-        .find(|cursor| {
-            cursor.get("chat").and_then(Value::as_str) == Some(chat)
-                && cursor
-                    .get("truncate")
-                    .is_some_and(|cut| cut.get("turnId").and_then(Value::as_str) == kept)
-        })?
-        .get("cursorId")?
-        .as_str()
+    cursors.iter().rev().find(|cursor| {
+        cursor.get("chat").and_then(Value::as_str) == Some(chat)
+            && cursor
+                .get("truncate")
+                .is_some_and(|cut| cut.get("turnId").and_then(Value::as_str) == kept)
+    })
 }
 
 /// `None` when the host should accept the action, otherwise the reason it

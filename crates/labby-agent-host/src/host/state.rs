@@ -893,6 +893,7 @@ impl Core {
         conn: ConnId,
         uri: &str,
         cursor: Option<String>,
+        instructed: Option<&str>,
     ) -> Result<ForkSource, RpcError> {
         if kind_of(uri) != Some(Kind::Session) || self.visible_inc(conn, uri).is_none() {
             return Err(not_found(uri));
@@ -907,6 +908,7 @@ impl Core {
                 "the session to fork has not started yet",
             ));
         };
+        let mut extras = entry.extras.clone();
         if let Some(id) = &cursor {
             let listed = entry
                 .state
@@ -914,23 +916,27 @@ impl Core {
                 .as_ref()
                 .and_then(|meta| meta.get(crate::map::CURSORS_KEY))
                 .and_then(Value::as_array);
-            let usable = listed.into_iter().flatten().any(|listed| {
+            let point = listed.into_iter().flatten().find(|listed| {
                 listed["cursorId"] == json!(id)
                     && listed["chat"] == json!(entry.state.default_chat)
                     && listed["capabilities"]["fork"].is_object()
             });
-            if !usable {
+            let Some(point) = point else {
                 return Err(rpc_error(
                     rpc_codes::INVALID_PARAMS,
                     "the agent does not offer a fork at this cursor",
                 ));
-            }
+            };
+            let chat = entry.state.default_chat.as_deref();
+            let chat = chat.and_then(|chat| self.chats.get(chat));
+            extras.instructions_delivered &=
+                chat.is_some_and(|chat| has_instructions(&chat.state, point, instructed));
         }
         Ok(ForkSource {
             provider: entry.provider,
             account: record.account.clone(),
             directories: entry.state.working_directories.clone().unwrap_or_default(),
-            extras: entry.extras.clone(),
+            extras,
             point: ForkPoint {
                 provider_session_id,
                 cursor_id: cursor,
@@ -938,16 +944,17 @@ impl Core {
         })
     }
 
-    /// The index row of a session this client may delete with its agent, or
+    /// Which session a client may delete with its agent, and its index row, or
     /// `None` for one that never got as far as an agent.
     pub(super) fn deletable(
         &self,
         conn: ConnId,
         uri: &str,
-    ) -> Result<Option<SessionRecord>, RpcError> {
-        if kind_of(uri) != Some(Kind::Session) || self.visible_inc(conn, uri).is_none() {
-            return Err(not_found(uri));
-        }
+    ) -> Result<(u64, Option<SessionRecord>), RpcError> {
+        let inc = self
+            .visible_inc(conn, uri)
+            .filter(|_| kind_of(uri) == Some(Kind::Session))
+            .ok_or_else(|| not_found(uri))?;
         let entry = &self.sessions[uri];
         if entry.state.lifecycle == SessionLifecycle::Creating {
             return Err(rpc_error(
@@ -955,7 +962,15 @@ impl Core {
                 "session is not ready",
             ));
         }
-        Ok(entry.record.clone())
+        Ok((inc, entry.record.clone()))
+    }
+
+    /// The agent deleted the session: remove it here too, also when the client
+    /// that asked has gone since. `inc` says which session of that URI it was.
+    pub(super) fn dispose_deleted(&mut self, uri: &str, inc: u64) {
+        if self.sessions.get(uri).is_some_and(|entry| entry.inc == inc) {
+            self.dispose(uri);
+        }
     }
 
     /// The title a client gave the session last and the agent has yet to hear,
@@ -977,6 +992,14 @@ impl Core {
         due
     }
 
+    /// Whether a client's title for the session is on its way to the agent, or
+    /// waits for the agent to run.
+    pub(super) fn is_renaming(&self, uri: &str) -> bool {
+        self.sessions
+            .get(uri)
+            .is_some_and(|entry| entry.renaming || entry.renamed.is_some())
+    }
+
     /// The agent stored `title` as `stored`. Show that, unless the title has
     /// changed since.
     pub(super) fn show_stored_title(&mut self, uri: &str, title: &str, stored: &str) {
@@ -996,6 +1019,11 @@ impl Core {
         if kind_of(uri) != Some(Kind::Session) || self.visible_inc(conn, uri).is_none() {
             return Err(not_found(uri));
         }
+        self.dispose(uri);
+        Ok(())
+    }
+
+    fn dispose(&mut self, uri: &str) {
         let attached = self.sessions.get(uri).is_some_and(|s| s.attached);
         if attached {
             self.stopping += 1;
@@ -1004,7 +1032,6 @@ impl Core {
         self.enqueue(uri, Job::Dispose { attached });
         self.disposing.insert(uri.to_owned());
         self.remove_session(uri);
-        Ok(())
     }
 
     fn remove_session(&mut self, uri: &str) {
@@ -1319,7 +1346,7 @@ impl Core {
         let chat = self.chats.get(channel)?;
         let session = &self.sessions.get(&chat.session)?.state;
         let kept = cut.turn_id.clone();
-        let cursor_id = dispatchable::rewind_point(session, channel, kept.as_deref())?;
+        let cursor = dispatchable::rewind_point(session, channel, kept.as_deref())?;
         let turns = &chat.state.turns;
         let after = match &kept {
             None => 0,
@@ -1327,10 +1354,21 @@ impl Core {
         };
         Some(Rewind {
             chat: channel.to_owned(),
-            cursor_id: cursor_id.to_owned(),
+            cursor_id: cursor.get("cursorId")?.as_str()?.to_owned(),
+            anchor: cursor.get("anchor").cloned().unwrap_or_default(),
             kept,
             removed: turns[after..].to_vec(),
         })
+    }
+
+    /// The session's instructions go out again with its next prompt, also after
+    /// a restart of this host.
+    pub(super) fn instructions_due(&mut self, uri: &str) {
+        if let Some(entry) = self.sessions.get_mut(uri)
+            && std::mem::take(&mut entry.extras.instructions_delivered)
+        {
+            self.enqueue(uri, Job::PersistExtras);
+        }
     }
 
     /// The agent went back to where a client cut the history, or did not.
@@ -1555,7 +1593,7 @@ impl Core {
     }
 
     /// Start a turn for the first queued message when the chat is idle.
-    fn consume_queued(&mut self, chat_uri: &str) {
+    pub(super) fn consume_queued(&mut self, chat_uri: &str) {
         let Some(chat) = self.chats.get(chat_uri) else {
             return;
         };
@@ -1903,6 +1941,10 @@ impl Core {
             if record.is_some() {
                 entry.record = record;
             }
+            if entry.renamed.is_some() {
+                // It waited for an agent to run.
+                self.enqueue(uri, Job::Rename);
+            }
         }
     }
 
@@ -2215,6 +2257,23 @@ impl Core {
     pub(super) fn chat_state(&self, uri: &str) -> Option<ChatState> {
         self.chats.get(uri).map(|c| c.state.clone())
     }
+}
+
+/// Whether the history up to a listed cursor has the prompt that carried the
+/// session's instructions: that of the turn `instructed`, else the first one.
+/// Unplaced ones count as without, since hearing them twice does no harm.
+fn has_instructions(chat: &ChatState, cursor: &Value, instructed: Option<&str>) -> bool {
+    let active = chat.active_turn.iter().map(|turn| turn.id.as_str());
+    let turns = chat.turns.iter().map(|turn| turn.id.as_str());
+    let turns: Vec<&str> = turns.chain(active).collect();
+    let at = |id: &str| turns.iter().position(|turn| *turn == id);
+    let Some(turn) = cursor.get("turnId").and_then(Value::as_str).and_then(at) else {
+        return false;
+    };
+    let carrier = instructed.and_then(at).unwrap_or(0);
+    let anchor = &cursor["anchor"];
+    let before = anchor["type"] == "user_message" && anchor["position"] == "before";
+    turn > carrier || (turn == carrier && !before)
 }
 
 /// Hooks for the shared AHP reducer fixtures (`ahp_fixtures.rs`).

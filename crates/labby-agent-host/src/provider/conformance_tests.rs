@@ -692,11 +692,36 @@ impl CustomAgent {
         Self::run(dir, spec, transcript, acp_v2).await
     }
 
+    /// [`Self::start_as`] for ACP v2, with a session that brings `acp` of its
+    /// own and an agent that goes back within `limit`.
+    pub(super) async fn start_v2(
+        script: &str,
+        profile: Value,
+        acp: Value,
+        limit: Duration,
+    ) -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let (spec, transcript) = scripted_agent(dir.path(), script, &profile);
+        Self::run_with(dir, spec, transcript, true, acp, limit).await
+    }
+
     pub(super) async fn run(
         dir: tempfile::TempDir,
         spec: LaunchSpec,
         transcript: PathBuf,
         acp_v2: bool,
+    ) -> Self {
+        let limit = Duration::from_mins(1);
+        Self::run_with(dir, spec, transcript, acp_v2, json!({}), limit).await
+    }
+
+    async fn run_with(
+        dir: tempfile::TempDir,
+        spec: LaunchSpec,
+        transcript: PathBuf,
+        acp_v2: bool,
+        acp: Value,
+        rewind_timeout: Duration,
     ) -> Self {
         let provider = ProviderKind::from_name("helper").unwrap();
         let config = ProviderConfig {
@@ -715,7 +740,7 @@ impl CustomAgent {
             SqliteSessionStore::memory().unwrap(),
             Arc::clone(&runtime),
             Accounts::memory(dir.path().join("codex"), Arc::new(NoSecrets)).unwrap(),
-            AcpMapper::new(sink),
+            AcpMapper::new(sink).with_rewind_timeout(rewind_timeout),
         );
         drop(host.run_provider_events(events));
         let mut agent = Self {
@@ -741,7 +766,8 @@ impl CustomAgent {
         let created = agent
             .call(
                 "createSession",
-                json!({"channel": Self::SESSION, "provider": "helper", "workingDirectories": ["file:///tmp"]}),
+                json!({"channel": Self::SESSION, "provider": "helper", "workingDirectories": ["file:///tmp"],
+                    "_meta": {"acp": acp}}),
             )
             .await;
         assert!(created.get("error").is_none(), "{created}");

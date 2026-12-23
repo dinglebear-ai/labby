@@ -12,23 +12,29 @@ use ahp_types::actions::StateAction;
 use ahp_types::state::{ActiveTurn, ChatState};
 use serde_json::{Value, json};
 
-use super::turns::{field, now_ms, text};
+use super::turns::{Shown, Side, field, now_ms, text};
 use super::{AcpMapper, Live, pass_through, without_mark};
 use crate::host::{Dispatcher, MapContext, Rewind};
-use crate::{ProviderRuntime, SessionId};
+use crate::{ProviderEvent, ProviderRuntime, SessionId};
 
 /// The answer to a `session/rewind` the mapper sent, which it delivers to
 /// itself through the provider event channel.
 pub const REWIND_RESULT_METHOD: &str = "_labby/rewind_result";
 
+/// Time to send the agent the `session/rewind` a client asked for, delivered
+/// the same way: behind what the agent said while it was started for it.
+pub(super) const REWIND_DUE_METHOD: &str = "_labby/rewind_due";
+
 /// How long an agent may take to go back. It first has to stop the work the
 /// removed part of the session started.
-const REWIND_TIMEOUT: Duration = Duration::from_mins(1);
+pub(super) const REWIND_TIMEOUT: Duration = Duration::from_mins(1);
 
 /// A `session/rewind` the agent has not answered.
 #[derive(Debug)]
 pub(super) struct Rewinding {
     rewind: Rewind,
+    /// The request is on its way.
+    sent: bool,
     /// The agent reported it done.
     done: bool,
 }
@@ -89,11 +95,11 @@ impl AcpMapper {
     ) where
         P: ProviderRuntime + Clone + 'static,
     {
-        let params = json!({"cursorId": rewind.cursor_id});
         self.with(context.session, |live| {
             live.chat = Some(rewind.chat.clone());
             live.rewinding = Some(Rewinding {
                 rewind,
+                sent: false,
                 done: false,
             });
         });
@@ -108,14 +114,46 @@ impl AcpMapper {
             .await;
             return;
         }
+        // An agent that had to be started may still be telling its history, and
+        // can have other ids for its cursors now.
+        let due = ProviderEvent::Notification {
+            session_id: context.session.clone(),
+            method: REWIND_DUE_METHOD.to_owned(),
+            params: json!({}),
+        };
+        if self.events.send(due).await.is_err() {
+            tracing::debug!(surface = "agent_host", "provider event sink closed");
+        }
+    }
+
+    /// Send the `session/rewind` that waits, unless a replay still goes on.
+    pub(super) async fn send_rewind<P>(&self, provider: &P, session: &SessionId)
+    where
+        P: ProviderRuntime + Clone + 'static,
+    {
+        let cursor_id = self.with(session, |live| {
+            if live.root.history.is_some() {
+                return None;
+            }
+            let rewinding = live.rewinding.as_mut().filter(|waits| !waits.sent)?;
+            rewinding.sent = true;
+            let rewind = &mut rewinding.rewind;
+            if let Some(now) = live.cursors.now(&rewind.cursor_id, &rewind.anchor) {
+                rewind.cursor_id = now;
+            }
+            Some(rewind.cursor_id.clone())
+        });
+        let Some(cursor_id) = cursor_id else {
+            return;
+        };
         self.spawn_request(
-            context.provider,
-            context.session,
+            provider,
+            session,
             "session/rewind",
-            params,
+            json!({"cursorId": cursor_id}),
             REWIND_RESULT_METHOD,
             json!({}),
-            Some(REWIND_TIMEOUT),
+            Some(self.rewind_timeout),
         )
         .await;
     }
@@ -133,8 +171,11 @@ impl AcpMapper {
             // Its report, if it did go back after all, came with an update.
             return;
         }
-        let Some(Rewinding { rewind, done }) = self.with(session, |live| live.rewinding.take())
-        else {
+        let asked = self.with(session, |live| {
+            let rewinding = live.rewinding.as_ref()?;
+            Some((rewinding.rewind.clone(), rewinding.done))
+        });
+        let Some((rewind, done)) = asked else {
             return;
         };
         match text(params, "error").filter(|_| !done) {
@@ -146,21 +187,37 @@ impl AcpMapper {
                     session,
                     &rewind.cursor_id,
                     &rewind.removed_ids(),
+                    rewind.kept.is_none(),
                 );
+                self.with(session, |live| live.rewinding = None);
+                self.tell_went_back(provider, dispatcher, session);
             }
             Some(error) => {
-                dispatcher.edit_chat(&rewind.chat, |state| put_back(state, &rewind));
+                let mut open = None;
+                dispatcher.edit_chat(&rewind.chat, |state| {
+                    open = state.active_turn.as_ref().map(|turn| turn.id.clone());
+                    put_back(state, &rewind)
+                });
                 pass_through(
                     dispatcher,
                     session,
                     json!({"method": "chat/truncated", "error": error}),
                 );
+                let why = format!(
+                    "Your message was not sent, because the agent did not go back to the earlier point: {error}. The chat shows its whole history again."
+                );
                 let unsent = self.with(session, |live| {
-                    let waiting = live.deferred.take()?;
+                    live.rewinding = None;
+                    let Some(waiting) = live.deferred.take() else {
+                        // One a client has sent whose turn has not come here yet.
+                        let mapper = live.mapper();
+                        let unseen = |id: &String| {
+                            mapper.is_ahead() || mapper.active_turn_id() != Some(id.as_str())
+                        };
+                        live.refused_turn = open.filter(unseen).map(|turn| (turn, why));
+                        return None;
+                    };
                     live.refused.clear();
-                    let why = format!(
-                        "Your message was not sent, because the agent did not go back to the earlier point: {error}. The chat shows its whole history again."
-                    );
                     let mapper = live.mapper();
                     let mut actions =
                         mapper.begin_local(&waiting.turn_id, waiting.started_ms, waiting.shown);
@@ -206,99 +263,163 @@ impl AcpMapper {
                 .as_mut()
                 .filter(|rewinding| rewinding.rewind.cursor_id == cursor_id)?;
             rewinding.done = true;
-            Some(rewinding.rewind.removed_ids())
+            Some((
+                rewinding.rewind.kept.clone(),
+                rewinding.rewind.removed_ids(),
+            ))
         });
-        let removed = match asked {
-            Some(removed) => {
-                if update.get("_meta").is_some() || params.get("_meta").is_some() {
-                    show();
-                }
-                removed
-            }
-            None => {
-                show();
-                self.cut(dispatcher, session, cursor_id)
-            }
+        let Some(chat) = self.chat_of(dispatcher, session) else {
+            return;
         };
-        self.forget_removed(dispatcher, session, cursor_id, &removed);
+        if let Some((kept, mut removed)) = asked {
+            if update.get("_meta").is_some() || params.get("_meta").is_some() {
+                show();
+            }
+            // Also what the agent did by itself until it went back.
+            removed.extend(self.cut(dispatcher, session, &chat, kept.as_deref()));
+            self.forget_removed(dispatcher, session, cursor_id, &removed, kept.is_none());
+            return;
+        }
+        show();
+        let place = self.with(session, |live| live.cursors.place(cursor_id));
+        // What stays: all up to a turn, or nothing; and whether that is exact.
+        let kept = place.and_then(|(turn, side)| match side {
+            Side::Before => dispatcher
+                .turn_before(&chat, &turn)
+                .map(|kept| (kept, true)),
+            Side::Inside | Side::After => dispatcher
+                .has_turn(&chat, &turn)
+                .then_some((Some(turn), side == Side::After)),
+        });
+        let removed = kept.as_ref().map_or_else(Vec::new, |(kept, _)| {
+            self.cut(dispatcher, session, &chat, kept.as_deref())
+        });
+        if !kept.as_ref().is_some_and(|(_, exact)| *exact) {
+            self.say_went_back(dispatcher, session);
+        }
+        let empty = kept.is_some_and(|(kept, _)| kept.is_none());
+        self.forget_removed(dispatcher, session, cursor_id, &removed, empty);
     }
 
-    /// Cut the session's chat where the agent went back to by itself. Returns
-    /// the turns that went.
-    fn cut(&self, dispatcher: &Dispatcher, session: &SessionId, cursor_id: &str) -> Vec<String> {
-        let chat = self.chat_of(dispatcher, session);
-        let (place, old) = self.with(session, |live| {
-            let old = live.mapper().active_heard().map(str::to_owned);
-            (live.cursors.place(cursor_id), old)
+    /// The chat shows more than the agent knows now: say so, in the open turn
+    /// or below the last one.
+    fn say_went_back(&self, dispatcher: &Dispatcher, session: &SessionId) {
+        let notice = json!({
+            "sessionUpdate": "notice",
+            "title": "The agent went back to an earlier point",
+            "description": "It no longer knows all of the messages above.",
+            "severity": "info",
         });
-        // What stays: all up to a turn, or nothing.
-        let kept = chat
-            .as_deref()
-            .zip(place)
-            .and_then(|(chat, (turn, opens))| {
-                if opens {
-                    return dispatcher.turn_before(chat, &turn).map(|kept| (kept, true));
-                }
-                dispatcher
-                    .has_turn(chat, &turn)
-                    .then_some((Some(turn), false))
-            });
+        let open = self.with(session, |live| {
+            let mapper = live.mapper();
+            mapper.active_turn_id()?;
+            mapper.map(&notice, now_ms())
+        });
+        match open {
+            Some(actions) => self.publish(dispatcher, session, actions),
+            None => self.idle_notice(dispatcher, session, &notice),
+        }
+    }
+
+    /// Cut what the session's chat shows below the turn `kept`, or all of it,
+    /// because the agent no longer has it. Returns the turns that went.
+    fn cut(
+        &self,
+        dispatcher: &Dispatcher,
+        session: &SessionId,
+        chat: &str,
+        kept: Option<&str>,
+    ) -> Vec<String> {
+        let known = self.with(session, |live| {
+            live.mapper().active_heard().map(str::to_owned)
+        });
         let mut removed = Vec::new();
-        if let (Some(chat), Some((kept, _))) = (&chat, &kept) {
-            dispatcher.edit_chat(chat, |state| {
-                let active = state.active_turn.as_ref();
-                let after = match kept {
-                    None => 0,
-                    Some(kept) => match state.turns.iter().position(|turn| turn.id == *kept) {
-                        Some(at) => at + 1,
-                        // The open turn, with nothing below it.
-                        None => return Vec::new(),
-                    },
-                };
-                removed.extend(state.turns[after..].iter().map(|turn| turn.id.clone()));
-                // A turn the agent has not heard of yet comes after all this.
-                let stays = active.filter(|turn| old.as_deref() != Some(turn.id.as_str()));
-                if stays.is_none() {
-                    removed.extend(active.map(|turn| turn.id.clone()));
+        let mut emptied = None;
+        dispatcher.edit_chat(chat, |state| {
+            let active = state.active_turn.as_ref();
+            let after = match kept {
+                None => 0,
+                Some(kept) => match state.turns.iter().position(|turn| turn.id == *kept) {
+                    Some(at) => at + 1,
+                    // The open turn, with nothing below it.
+                    None => return Vec::new(),
+                },
+            };
+            removed.extend(state.turns[after..].iter().map(|turn| turn.id.clone()));
+            // A turn the agent has not heard of yet comes after all this. What
+            // shows in it already does not.
+            let mut stays = active
+                .filter(|turn| known.as_deref() != Some(turn.id.as_str()))
+                .cloned();
+            if let Some(turn) = &mut stays {
+                if !turn.response_parts.is_empty() || turn.usage.is_some() {
+                    turn.response_parts.clear();
+                    turn.usage = None;
+                    emptied = Some(turn.id.clone());
                 }
-                if removed.is_empty() {
-                    return Vec::new();
+            } else {
+                removed.extend(active.map(|turn| turn.id.clone()));
+            }
+            if removed.is_empty() && emptied.is_none() {
+                return Vec::new();
+            }
+            let mut cut = json!({"type": "chat/truncated"});
+            if let Some(kept) = kept {
+                cut["turnId"] = json!(kept);
+            }
+            let mut raw = vec![cut];
+            raw.extend(stays.iter().flat_map(reopen));
+            actions(raw)
+        });
+        if let Some(turn) = emptied {
+            self.with(session, |live| {
+                live.mapper().start_over(&turn);
+                if let Some(waits) = live.deferred.as_mut().filter(|waits| waits.turn_id == turn) {
+                    waits.shown = Shown::default();
                 }
-                let mut cut = json!({"type": "chat/truncated"});
-                if let Some(kept) = kept {
-                    cut["turnId"] = json!(kept);
-                }
-                let mut raw = vec![cut];
-                raw.extend(stays.into_iter().flat_map(reopen));
-                actions(raw)
+                live.root.parked.clear();
+                live.root.forms.clear();
             });
         }
-        if let Some(old) = old.filter(|old| removed.contains(old)) {
-            self.with(session, |live| live.end_removed(&old));
-        }
-        if !kept.is_some_and(|(_, whole)| whole) {
-            let notice = json!({
-                "title": "The agent went back to an earlier point",
-                "description": "It no longer knows all of the messages above.",
-                "severity": "info",
-            });
-            self.idle_notice(dispatcher, session, &notice);
+        if let Some(gone) = known.filter(|known| removed.contains(known)) {
+            self.with(session, |live| live.end_removed(&gone));
+            // Its end, which the chat does not show, was what a queued message
+            // waited for.
+            dispatcher.consume_queued(chat);
         }
         removed
     }
 
-    /// A rewind ends its cursor and those in what it removed.
+    /// The agent went back to a cursor, which ends that one and those in what
+    /// it removed. `empty` when nothing is left.
     fn forget_removed(
         &self,
         dispatcher: &Dispatcher,
         session: &SessionId,
         cursor_id: &str,
         removed: &[String],
+        empty: bool,
     ) {
         self.with(session, |live| {
-            live.cursors.remove(None, cursor_id, removed)
+            live.cursors.remove(None, cursor_id, removed);
+            live.went_back = Some((removed.to_vec(), empty));
         });
         self.show_cursors(dispatcher, session);
+    }
+
+    /// Have the session's instructions sent again if they were in what went.
+    pub(super) fn tell_went_back<P: ProviderRuntime>(
+        &self,
+        provider: &P,
+        dispatcher: &Dispatcher,
+        session: &SessionId,
+    ) {
+        let Some((removed, empty)) = self.with(session, |live| live.went_back.take()) else {
+            return;
+        };
+        if provider.instruct_again(session, &removed, empty) {
+            dispatcher.instructions_due(&dispatcher.session_uri(session));
+        }
     }
 }
 
