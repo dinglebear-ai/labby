@@ -14,13 +14,51 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::time::Duration;
 
+use ahp_types::state::SessionLifecycle;
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
 
 use super::*;
+use crate::accounts::{Accounts, SecretSealer};
+use crate::host::{Connection, Host, Limits, agent_info};
+use crate::map::AcpMapper;
+use crate::store::SqliteSessionStore;
 use crate::{OwnerId, SecretValue};
 
 const MOCK_AGENT: &str = include_str!("mock_acp_agent.py");
+
+/// The mock agent in `dir`, behaving as `profile` says, and its transcript.
+fn mock_agent(dir: &std::path::Path, profile: &Value) -> (LaunchSpec, PathBuf) {
+    scripted_agent(dir, MOCK_AGENT, profile)
+}
+
+/// An agent that runs `source`, and its transcript.
+fn scripted_agent(dir: &std::path::Path, source: &str, profile: &Value) -> (LaunchSpec, PathBuf) {
+    let script = dir.join("mock_acp_agent.py");
+    std::fs::write(&script, source).unwrap();
+    let transcript = dir.join("transcript.jsonl");
+    let mut env = BTreeMap::new();
+    env.insert("MOCK_ACP_PROFILE".to_owned(), profile.to_string());
+    env.insert(
+        "MOCK_ACP_TRANSCRIPT".to_owned(),
+        transcript.to_string_lossy().into_owned(),
+    );
+    let spec = LaunchSpec {
+        command: "python3".into(),
+        args: vec![script.to_string_lossy().into_owned()],
+        env,
+    };
+    (spec, transcript)
+}
+
+/// Every line a host wrote to a mock agent, raw, in order.
+fn recorded(transcript: &std::path::Path) -> Vec<String> {
+    std::fs::read_to_string(transcript)
+        .unwrap_or_default()
+        .lines()
+        .map(|line| serde_json::from_str::<String>(line).expect("recorded line"))
+        .collect()
+}
 
 struct Mock {
     runtime: Arc<AcpProviderRuntime>,
@@ -32,23 +70,11 @@ struct Mock {
 impl Mock {
     fn new(profile: Value) -> Self {
         let dir = tempfile::tempdir().unwrap();
-        let script = dir.path().join("mock_acp_agent.py");
-        std::fs::write(&script, MOCK_AGENT).unwrap();
-        let transcript = dir.path().join("transcript.jsonl");
-        let mut env = BTreeMap::new();
-        env.insert("MOCK_ACP_PROFILE".to_owned(), profile.to_string());
-        env.insert(
-            "MOCK_ACP_TRANSCRIPT".to_owned(),
-            transcript.to_string_lossy().into_owned(),
-        );
-        let spec = LaunchSpec {
-            command: "python3".into(),
-            args: vec![script.to_string_lossy().into_owned()],
-            env,
-        };
+        let (spec, transcript) = mock_agent(dir.path(), &profile);
         let config = ProviderConfig {
             claude: spec.clone(),
             codex: spec,
+            custom: Default::default(),
             initialize_timeout: Duration::from_secs(10),
             shutdown_grace: Duration::from_millis(500),
         };
@@ -63,11 +89,7 @@ impl Mock {
 
     /// Every line the host wrote, raw, in order.
     fn raw_lines(&self) -> Vec<String> {
-        std::fs::read_to_string(&self.transcript)
-            .unwrap_or_default()
-            .lines()
-            .map(|line| serde_json::from_str::<String>(line).expect("recorded line"))
-            .collect()
+        recorded(&self.transcript)
     }
 
     fn messages(&self) -> Vec<Value> {
@@ -622,4 +644,397 @@ async fn prompts_only_carry_content_the_agent_accepts() {
         .unwrap();
     let sent = &rich.sent("session/prompt")[0]["params"]["prompt"];
     assert_eq!(sent.as_array().map(Vec::len), Some(4));
+}
+
+/// Refuses to seal: a custom agent has no account, and its session no secrets.
+struct NoSecrets;
+
+impl SecretSealer for NoSecrets {
+    fn seal(&self, _: &[u8], _: &[u8]) -> Result<Vec<u8>> {
+        Err(AgentHostError::Forbidden)
+    }
+
+    fn open(&self, _: &[u8], _: &[u8]) -> Result<SecretValue> {
+        Err(AgentHostError::Forbidden)
+    }
+}
+
+/// The whole host as Labby builds it, serving one custom agent to one AHP
+/// client.
+struct CustomAgent {
+    conn: Connection,
+    transcript: PathBuf,
+    runtime: Arc<AcpProviderRuntime>,
+    dispatcher: crate::host::Dispatcher,
+    chat: String,
+    next_id: i64,
+    _dir: tempfile::TempDir,
+}
+
+impl CustomAgent {
+    const SESSION: &'static str = "ahp-session:/e2e";
+
+    async fn start(profile: Value) -> Self {
+        Self::start_as(MOCK_AGENT, profile).await
+    }
+
+    /// [`Self::start`] with another agent's script.
+    async fn start_as(script: &str, profile: Value) -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let (spec, transcript) = scripted_agent(dir.path(), script, &profile);
+        let provider = ProviderKind::from_name("helper").unwrap();
+        let config = ProviderConfig {
+            custom: BTreeMap::from([("helper".to_owned(), spec)]),
+            shutdown_grace: Duration::from_millis(500),
+            ..ProviderConfig::default()
+        };
+        let (sink, events) = mpsc::channel(64);
+        let runtime = Arc::new(AcpProviderRuntime::new(config, sink.clone()));
+        let host = Host::with_agents(
+            Limits::default(),
+            agent_info(provider, "Helper", "Helper over ACP")
+                .into_iter()
+                .collect(),
+            SqliteSessionStore::memory().unwrap(),
+            Arc::clone(&runtime),
+            Accounts::memory(dir.path().join("codex"), Arc::new(NoSecrets)).unwrap(),
+            AcpMapper::new(sink),
+        );
+        drop(host.run_provider_events(events));
+        let mut agent = Self {
+            conn: host.connect(OwnerId::new("jake")),
+            transcript,
+            runtime,
+            dispatcher: host.dispatcher(),
+            chat: String::new(),
+            next_id: 0,
+            _dir: dir,
+        };
+        let root = agent
+            .call(
+                "initialize",
+                json!({"channel": "ahp-root://", "protocolVersions": ["1.1.0"], "clientId": "c1",
+                    "initialSubscriptions": ["ahp-root://"]}),
+            )
+            .await;
+        assert!(
+            root.to_string().contains("\"provider\":\"helper\""),
+            "the client is offered the agent: {root}"
+        );
+        let created = agent
+            .call(
+                "createSession",
+                json!({"channel": Self::SESSION, "provider": "helper", "workingDirectories": ["file:///tmp"]}),
+            )
+            .await;
+        assert!(created.get("error").is_none(), "{created}");
+        let snapshot = agent
+            .call("subscribe", json!({"channel": Self::SESSION}))
+            .await;
+        snapshot["result"]["snapshot"]["state"]["defaultChat"]
+            .as_str()
+            .expect("a default chat")
+            .clone_into(&mut agent.chat);
+        // As a client does, wait until the session takes a message.
+        let dispatcher = agent.dispatcher.clone();
+        eventually(|| {
+            dispatcher
+                .session_state(Self::SESSION)
+                .is_some_and(|state| state.lifecycle == SessionLifecycle::Ready)
+        })
+        .await;
+        agent
+    }
+
+    async fn receive(&mut self) -> Value {
+        let text = tokio::time::timeout(Duration::from_secs(10), self.conn.outbound.recv())
+            .await
+            .expect("a message in time")
+            .expect("connection open");
+        serde_json::from_str(&text).unwrap()
+    }
+
+    async fn call(&mut self, method: &str, params: Value) -> Value {
+        self.next_id += 1;
+        let id = self.next_id;
+        let message = json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params});
+        self.conn.inbound.send(message.to_string()).await.unwrap();
+        loop {
+            let message = self.receive().await;
+            if message["id"] == id {
+                return message;
+            }
+        }
+    }
+
+    /// Send an action, and return why the host rejected it, if it did.
+    async fn dispatch(&mut self, channel: &str, action: Value) -> Option<String> {
+        self.next_id += 1;
+        let seq = self.next_id;
+        let params = json!({"channel": channel, "clientSeq": seq, "action": action});
+        let message = json!({"jsonrpc": "2.0", "method": "dispatchAction", "params": params});
+        self.conn.inbound.send(message.to_string()).await.unwrap();
+        loop {
+            let message = self.receive().await;
+            if message["params"]["origin"]["clientSeq"] == seq {
+                return message["params"]["rejectionReason"]
+                    .as_str()
+                    .map(str::to_owned);
+            }
+        }
+    }
+
+    async fn set(&mut self, config: Value) -> Option<String> {
+        self.dispatch(
+            Self::SESSION,
+            json!({"type": "session/configChanged", "config": config}),
+        )
+        .await
+    }
+
+    fn setting(&self, key: &str) -> Option<Value> {
+        let state = self.dispatcher.session_state(Self::SESSION)?;
+        state.config?.values.get(key).cloned()
+    }
+
+    /// The params of every message with this method, in order.
+    fn sent(&self, method: &str) -> Vec<Value> {
+        recorded(&self.transcript)
+            .iter()
+            .map(|line| serde_json::from_str::<Value>(line).expect("the host writes JSON"))
+            .filter(|message| message["method"] == method)
+            .map(|message| message["params"].clone())
+            .collect()
+    }
+}
+
+fn agent_with_settings() -> Value {
+    json!({
+        "session": {
+            "modes": {"currentModeId": "ask", "availableModes": [
+                {"id": "ask", "name": "Ask"}, {"id": "code", "name": "Code"},
+            ]},
+            "configOptions": [
+                {"id": "model", "name": "Model", "type": "select", "currentValue": "small",
+                    "options": [{"value": "small", "name": "Small"}, {"value": "large", "name": "Large"}]},
+                {"id": "fast", "name": "Fast", "type": "boolean", "currentValue": false},
+            ],
+        },
+        "prompt_notifications": [
+            {"method": "session/update", "params": {"update": {
+                "sessionUpdate": "tool_call", "toolCallId": "c1", "title": "Look around", "status": "completed",
+            }}},
+            {"method": "session/update", "params": {"update": {
+                "sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "All done."},
+            }}},
+        ],
+    })
+}
+
+/// ACP-V1-SCHEMA-SET-MODE-SHAPE, ACP-V1-MODES-SET-MODE-ID-LISTED: a mode a
+/// client picks reaches the agent, and one the agent does not list never does.
+#[tokio::test]
+async fn sets_only_a_mode_the_agent_lists() {
+    let mut agent = CustomAgent::start(agent_with_settings()).await;
+    assert_eq!(agent.setting("mode"), Some(json!("ask")));
+    let refused = agent.set(json!({"mode": "yolo"})).await;
+    assert!(refused.is_some(), "an unlisted mode is rejected");
+    assert_eq!(agent.set(json!({"mode": "code"})).await, None);
+    eventually(|| !agent.sent("session/set_mode").is_empty()).await;
+    assert_eq!(
+        agent.sent("session/set_mode"),
+        [json!({"sessionId": "s-1", "modeId": "code"})]
+    );
+    assert_eq!(agent.setting("mode"), Some(json!("code")));
+    agent.runtime.shutdown().await;
+}
+
+/// ACP-V1-SCHEMA-SET-CONFIG-OPTION-SHAPE, ACP-V1-CONFIG-SET-VALUE-VALID: an
+/// option is set to a value it lists, or to a boolean when it is one, and to
+/// nothing else.
+#[tokio::test]
+async fn sets_only_a_value_the_option_takes() {
+    let mut agent = CustomAgent::start(agent_with_settings()).await;
+    assert_eq!(agent.setting("model"), Some(json!("small")));
+    for wrong in [
+        json!({"model": "huge"}),
+        json!({"model": true}),
+        json!({"fast": "yes"}),
+        json!({"fast": 1}),
+    ] {
+        let refused = agent.set(wrong.clone()).await;
+        assert!(refused.is_some(), "{wrong} is rejected");
+    }
+    assert_eq!(agent.set(json!({"model": "large"})).await, None);
+    eventually(|| agent.sent("session/set_config_option").len() == 1).await;
+    assert_eq!(agent.set(json!({"fast": true})).await, None);
+    eventually(|| agent.sent("session/set_config_option").len() == 2).await;
+    assert_eq!(
+        agent.sent("session/set_config_option"),
+        [
+            json!({"sessionId": "s-1", "configId": "model", "value": "large"}),
+            json!({"sessionId": "s-1", "configId": "fast", "type": "boolean", "value": true}),
+        ]
+    );
+    assert_eq!(agent.setting("model"), Some(json!("large")));
+    assert_eq!(agent.setting("fast"), Some(json!(true)));
+    agent.runtime.shutdown().await;
+}
+
+/// A custom agent from the client's first message to its answer, through the
+/// real host, store, accounts, mapper and process.
+#[tokio::test]
+async fn a_custom_agent_answers_an_ahp_client() {
+    let mut agent = CustomAgent::start(agent_with_settings()).await;
+    let chat = agent.chat.clone();
+    agent.call("subscribe", json!({"channel": chat})).await;
+    let started = json!({
+        "type": "chat/turnStarted",
+        "turnId": "t1",
+        "startedAt": "2026-12-22T00:00:00Z",
+        "message": {"text": "have a look", "origin": {"kind": "user"}},
+    });
+    assert_eq!(agent.dispatch(&chat, started).await, None);
+    let dispatcher = agent.dispatcher.clone();
+    let turn = || {
+        let state = dispatcher.chat_state(&chat)?;
+        state.active_turn.is_none().then_some(())?;
+        serde_json::to_value(state.turns.first()?).ok()
+    };
+    eventually(|| turn().is_some()).await;
+    let turn = turn().unwrap();
+    assert_eq!(turn["id"], "t1");
+    assert_eq!(turn["state"], "complete");
+    let shown = turn["responseParts"].to_string();
+    assert!(shown.contains("Look around"), "{shown}");
+    assert!(shown.contains("All done."), "{shown}");
+    assert_eq!(
+        agent.sent("session/prompt"),
+        [json!({"sessionId": "s-1", "prompt": [{"type": "text", "text": "have a look"}]})]
+    );
+    assert_eq!(agent.sent("session/new")[0]["cwd"], "/tmp");
+    let closed = agent
+        .call("disposeSession", json!({"channel": CustomAgent::SESSION}))
+        .await;
+    assert!(closed.get("error").is_none(), "{closed}");
+    agent.runtime.shutdown().await;
+}
+
+/// An agent that dies on a message saying "crash", and can load its session.
+const FRAGILE_AGENT: &str = r#"
+import json, os, sys
+out = open(os.environ["MOCK_ACP_TRANSCRIPT"], "a", encoding="utf-8")
+for line in sys.stdin:
+    out.write(json.dumps(line) + "\n")
+    out.flush()
+    message = json.loads(line)
+    method = message.get("method")
+    if "id" not in message or method is None:
+        continue
+    if "crash" in line:
+        sys.exit(3)
+    result = {}
+    if method == "initialize":
+        result = {"protocolVersion": 1, "agentCapabilities": {"loadSession": True}}
+    elif method == "session/new":
+        result = {"sessionId": "s-1"}
+    elif method == "session/prompt":
+        result = {"stopReason": "end_turn"}
+    print(json.dumps({"jsonrpc": "2.0", "id": message["id"], "result": result}), flush=True)
+"#;
+
+/// A session whose agent died takes the next message with a new one.
+#[tokio::test]
+async fn a_session_runs_again_after_its_agent_crashed() {
+    let mut agent = CustomAgent::start_as(FRAGILE_AGENT, json!({})).await;
+    let chat = agent.chat.clone();
+    for (index, (turn, text, state)) in [("t1", "crash", "error"), ("t2", "hello", "complete")]
+        .into_iter()
+        .enumerate()
+    {
+        let started = json!({
+            "type": "chat/turnStarted", "turnId": turn, "startedAt": "2026-12-22T00:00:00Z",
+            "message": {"text": text, "origin": {"kind": "user"}},
+        });
+        assert_eq!(agent.dispatch(&chat, started).await, None);
+        let dispatcher = agent.dispatcher.clone();
+        let ended = || {
+            let chat = dispatcher.chat_state(&chat)?;
+            chat.active_turn.is_none().then_some(())?;
+            serde_json::to_value(chat.turns.get(index)?).ok()
+        };
+        eventually(|| ended().is_some()).await;
+        let ended = ended().unwrap();
+        assert_eq!(ended["state"], state, "{ended}");
+    }
+    assert_eq!(agent.sent("session/load")[0]["sessionId"], "s-1");
+    agent.runtime.shutdown().await;
+}
+
+/// An agent whose options change by themselves right after each change it
+/// takes, in the same write as its answer.
+const RESTLESS_AGENT: &str = r#"
+import json, sys, time
+def options(value):
+    return [{"id": "level", "name": "Level", "type": "select", "currentValue": value,
+        "options": [{"value": v, "name": v} for v in ("low", "high", "auto")]}]
+for line in sys.stdin:
+    message = json.loads(line)
+    method = message.get("method")
+    if "id" not in message or method is None:
+        continue
+    result, after = {}, ""
+    if method == "initialize":
+        result = {"protocolVersion": 1, "agentCapabilities": {}}
+    elif method == "session/new":
+        result = {"sessionId": "s-1", "configOptions": options("low")}
+    elif method == "session/set_config_option":
+        time.sleep(message["params"].get("wait", 0))
+        result = {"configOptions": options(message["params"]["value"])}
+        after = json.dumps({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": "s-1",
+            "update": {"sessionUpdate": "config_option_update", "configOptions": options("auto")}}}) + "\n"
+    answer = json.dumps({"jsonrpc": "2.0", "id": message["id"], "result": result}) + "\n"
+    sys.stdout.write(answer + after)
+    sys.stdout.flush()
+"#;
+
+#[tokio::test]
+async fn an_update_sent_right_after_an_answer_is_the_newer_one() {
+    let mut agent = CustomAgent::start_as(RESTLESS_AGENT, json!({})).await;
+    assert_eq!(agent.set(json!({"level": "high"})).await, None);
+    let dispatcher = agent.dispatcher.clone();
+    let level = || {
+        let config = dispatcher.session_state(CustomAgent::SESSION)?.config?;
+        config.values.get("level").cloned()
+    };
+    // Both have arrived once the agent's own change was kept or undone.
+    eventually(|| level() != Some(json!("high"))).await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(level(), Some(json!("auto")));
+    agent.runtime.shutdown().await;
+}
+
+/// An answer nobody waits for any more holds up nothing the agent sends next.
+#[tokio::test]
+async fn an_answer_whose_asker_is_gone_does_not_stop_the_reader() {
+    let agent = CustomAgent::start_as(RESTLESS_AGENT, json!({})).await;
+    let session = SessionId::new(CustomAgent::SESSION.trim_start_matches("ahp-session:/"));
+    let params = json!({"configId": "level", "value": "high", "wait": 0.3});
+    let asked = agent
+        .runtime
+        .request(&session, "session/set_config_option", params);
+    assert!(
+        tokio::time::timeout(Duration::from_millis(100), asked)
+            .await
+            .is_err()
+    );
+    let dispatcher = agent.dispatcher.clone();
+    eventually(|| {
+        dispatcher
+            .session_state(CustomAgent::SESSION)
+            .and_then(|state| state.config)
+            .is_some_and(|config| config.values.get("level") == Some(&json!("auto")))
+    })
+    .await;
+    agent.runtime.shutdown().await;
 }

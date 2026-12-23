@@ -8,7 +8,7 @@
 //! ownership is Labby's own: every session belongs to one owner and is
 //! invisible to connections of any other owner.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::time::Instant;
 
 use ahp::reducers::{
@@ -27,7 +27,7 @@ use super::dispatchable::{
     self, Env, Kind, client_owner, effective_kind, kind_of, session_id_of, tool_call_id_of, type_of,
 };
 use super::replay::{DedupeWindow, ReplayRing};
-use super::{Job, Limits};
+use super::{Job, Limits, Unset};
 use crate::{OwnerId, ProviderKind, SessionExtras, SessionId, SessionRecord};
 
 /// Bits of `status` that carry activity rather than flags.
@@ -80,6 +80,9 @@ pub(super) struct SessionEntry {
     published: Value,
     /// Whether an adapter currently runs this session.
     pub(super) attached: bool,
+    /// Whether the agent can open this session again after it stops. One that
+    /// cannot is not stopped for being idle: the conversation would be lost.
+    reopens: bool,
     /// How many times this session's adapter has exited, so a start that
     /// raced an exit can tell.
     pub(super) exits: u64,
@@ -88,9 +91,27 @@ pub(super) struct SessionEntry {
     pub(super) last_activity: Instant,
     /// The session's index row, once stored.
     pub(super) record: Option<SessionRecord>,
-    /// What the client added at `createSession`; memory only.
+    /// What the client added at `createSession`, and the settings a restarted
+    /// agent goes back to.
     pub(super) extras: SessionExtras,
+    /// Settings a restarted agent could not go back to. The next message is
+    /// held back to show them.
+    lost: BTreeMap<String, Lost>,
+    /// Why a message was just held back, for the ones sent before it was.
+    held: Option<String>,
+    /// The setting the last start got no answer for, until the agent gives one.
+    unanswered: Option<String>,
     jobs: mpsc::UnboundedSender<Job>,
+}
+
+/// A setting a restarted agent could not go back to.
+struct Lost {
+    wanted: Value,
+    why: String,
+    /// It is not asked for again on the next start.
+    given_up: bool,
+    /// A client's own change of it is on its way to the agent.
+    changing: bool,
 }
 
 struct ChatEntry {
@@ -139,12 +160,15 @@ pub(super) struct Core {
     /// each. `resume_is_free` reads the index outside this lock, and a
     /// disposed session's adapter runs until its dispose job ends, so each
     /// stays until its start fails or its dispose finishes.
-    resumed: HashMap<String, (String, OwnerId)>,
+    resumed: HashMap<(ProviderKind, String), (String, OwnerId)>,
     /// Adapters being stopped; they keep their running slot until stopped.
     stopping: usize,
     /// Bumped on every disposal, so a restore can tell its listing is stale.
     pub(super) disposals: u64,
 }
+
+/// Most settings kept for a session's next start.
+const MAX_KEPT_SETTINGS: usize = 256;
 
 pub(super) fn now() -> String {
     jiff::Timestamp::now().to_string()
@@ -665,11 +689,15 @@ impl Core {
                 subs: HashSet::new(),
                 published: Value::Null,
                 attached: false,
+                reopens: true,
                 exits: 0,
                 detaching: false,
                 last_activity: Instant::now(),
                 record,
                 extras: SessionExtras::default(),
+                lost: BTreeMap::new(),
+                held: None,
+                unanswered: None,
                 jobs,
             },
         );
@@ -716,10 +744,15 @@ impl Core {
             Job::Create { resume, .. } => resume.clone(),
             _ => None,
         };
-        if let Some(id) = resuming.as_deref()
-            && let Some((held, holder)) = self.resumed.get(id)
+        let resuming = resuming.map(|id| (provider, id));
+        if let Some(key) = &resuming
+            && let Some((held, holder)) = self.resumed.get(key)
         {
-            return Err(super::server::resume_refused(id, held, *holder == owner));
+            return Err(super::server::resume_refused(
+                &key.1,
+                held,
+                *holder == owner,
+            ));
         }
         let created_at = now();
         let chat_uri = dispatchable::new_chat_uri();
@@ -732,8 +765,8 @@ impl Core {
             &created_at,
         );
         let modified_at = created_at.clone();
-        if let Some(id) = resuming {
-            self.resumed.insert(id, (uri.to_owned(), owner.clone()));
+        if let Some(key) = resuming {
+            self.resumed.insert(key, (uri.to_owned(), owner.clone()));
         }
         let receiver =
             self.insert_session(uri, owner, provider, state, created_at, modified_at, None);
@@ -806,8 +839,9 @@ impl Core {
         match outcome {
             Ok(record) => {
                 if let Some(entry) = self.sessions.get_mut(uri) {
+                    // `attached` is already right: the agent may have exited
+                    // since it attached, and the next message then resumes it.
                     entry.record = Some(record);
-                    entry.attached = true;
                     entry.last_activity = Instant::now();
                 }
                 self.commit_internal(uri, action(json!({"type": "session/ready"})));
@@ -1109,6 +1143,12 @@ impl Core {
             Some(conn),
         ) {
             Ok(seq) => {
+                // The agent may still have to act on it, so it is not idle.
+                if let Some(uri) = self.session_of(channel)
+                    && let Some(entry) = self.sessions.get_mut(&uri)
+                {
+                    entry.last_activity = Instant::now();
+                }
                 if let Some(key) = self.client_key(conn)
                     && let Some(record) = self.clients.get_mut(&key)
                 {
@@ -1621,13 +1661,240 @@ impl Core {
         Some(record.clone())
     }
 
-    pub(super) fn set_attached(&mut self, uri: &str, record: Option<SessionRecord>) {
+    pub(super) fn set_attached(&mut self, uri: &str, record: Option<SessionRecord>, reopens: bool) {
         if let Some(entry) = self.sessions.get_mut(uri) {
             entry.attached = true;
+            entry.reopens = reopens;
             entry.last_activity = Instant::now();
             if record.is_some() {
                 entry.record = record;
             }
+        }
+    }
+
+    /// Change a session's `_meta` and send it, with no other change between
+    /// the read and the write.
+    pub(super) fn update_meta(
+        &mut self,
+        uri: &str,
+        change: impl FnOnce(&mut Map<String, Value>),
+    ) -> Result<u64, String> {
+        let mut meta = self
+            .sessions
+            .get(uri)
+            .ok_or("unknown channel")?
+            .state
+            .meta
+            .clone()
+            .unwrap_or_default();
+        change(&mut meta);
+        self.dispatch_server(
+            uri,
+            StateAction::SessionMetaChanged(ahp_types::actions::SessionMetaChangedAction {
+                meta: Some(meta),
+            }),
+        )
+    }
+
+    /// Apply actions to a chat with no turn running, all or none. Not to one
+    /// whose last turn can be resumed, since only the last turn can be.
+    pub(super) fn dispatch_if_idle(&mut self, chat: &str, actions: Vec<StateAction>) -> bool {
+        let idle = self.chats.get(chat).is_some_and(|entry| {
+            entry.state.active_turn.is_none()
+                && dispatchable::resumable_turn(&entry.state).is_none()
+                && self
+                    .sessions
+                    .get(&entry.session)
+                    .is_some_and(|s| s.state.lifecycle == SessionLifecycle::Ready)
+        });
+        if idle {
+            for action in actions {
+                if let Err(error) = self.dispatch_server(chat, action) {
+                    tracing::debug!(surface = "agent_host", error, "idle action skipped");
+                }
+            }
+        }
+        idle
+    }
+
+    /// After a restarted agent was asked to go back to `wanted`: keep those for
+    /// its next start too, but not the ones in `lost` it will not take. Nor
+    /// one it gave no answer for twice in a row, returned here: that one may be
+    /// what stops the agent, and the session could never run again.
+    pub(super) fn settle_settings(
+        &mut self,
+        uri: &str,
+        wanted: &Map<String, Value>,
+        lost: &[Unset],
+    ) -> Option<String> {
+        let silent = lost
+            .iter()
+            .find(|unset| !unset.refused)
+            .map(|unset| unset.key.clone());
+        let before = self.sessions.get_mut(uri)?.unanswered.take();
+        let given_up = silent.clone().filter(|_| before == silent);
+        if wanted.is_empty() {
+            return None;
+        }
+        let gone = |key: &str| {
+            given_up.as_deref() == Some(key)
+                || lost.iter().any(|unset| unset.refused && unset.key == key)
+        };
+        let kept: Map<String, Value> = wanted
+            .iter()
+            .filter(|(key, _)| !gone(key))
+            .map(|(key, value)| (key.clone(), value.clone()))
+            .collect();
+        self.forget_settings(uri, gone);
+        self.keep_settings(uri, &kept);
+        if given_up.is_none() {
+            self.sessions.get_mut(uri)?.unanswered = silent;
+        }
+        given_up
+    }
+
+    /// Hold the next message back to show the person `lost`. `asked` is what
+    /// the agent was just asked for, which replaces what an earlier start said.
+    pub(super) fn hold_for_lost(
+        &mut self,
+        uri: &str,
+        asked: &Map<String, Value>,
+        lost: &[Unset],
+        given_up: Option<&str>,
+    ) {
+        let Some(entry) = self.sessions.get_mut(uri) else {
+            return;
+        };
+        entry.lost.retain(|key, _| !asked.contains_key(key));
+        // A change on its way went with the agent that stopped.
+        for lost in entry.lost.values_mut() {
+            lost.changing = false;
+        }
+        entry.lost.extend(lost.iter().map(|unset| {
+            let lost = Lost {
+                wanted: asked.get(&unset.key).cloned().unwrap_or_default(),
+                why: unset.why.clone(),
+                given_up: given_up == Some(&unset.key),
+                changing: false,
+            };
+            (unset.key.clone(), lost)
+        }));
+    }
+
+    /// A client's change of these settings goes to the agent. Until it answers
+    /// there is no loss to show: a message sent now waits for that answer.
+    pub(super) fn change_sent(&mut self, uri: &str, change: &Map<String, Value>) {
+        if let Some(entry) = self.sessions.get_mut(uri) {
+            for (key, lost) in &mut entry.lost {
+                lost.changing |= change.contains_key(key);
+            }
+        }
+    }
+
+    /// The agent answered a client's change of a setting. `settled` when it
+    /// took it, or when the person is told otherwise that it did not.
+    pub(super) fn change_answered(&mut self, uri: &str, key: &str, settled: bool) {
+        if let Some(entry) = self.sessions.get_mut(uri) {
+            if settled {
+                entry.lost.remove(key);
+            } else if let Some(lost) = entry.lost.get_mut(key) {
+                lost.changing = false;
+            }
+        }
+    }
+
+    /// Why a message must not go out now, and whether it is the first held
+    /// back for that: then a [`Job::EndHold`] must follow. `starts` says
+    /// whether the message would start a turn.
+    pub(super) fn hold_back(&mut self, uri: &str, starts: bool) -> Option<(String, bool)> {
+        let entry = self.sessions.get_mut(uri)?;
+        if let Some(why) = &entry.held {
+            return Some((why.clone(), false));
+        }
+        if !starts {
+            return None;
+        }
+        let values = entry.state.config.as_ref().map(|config| &config.values);
+        let mut words = Vec::new();
+        entry.lost.retain(|key, lost| {
+            if lost.changing {
+                return true;
+            }
+            let now = values.and_then(|values| values.get(key));
+            // A late answer can still have brought it back.
+            if now != Some(&lost.wanted) {
+                let now = now.map_or_else(
+                    || "it is not offered now".to_owned(),
+                    |value| format!("it is now {value}"),
+                );
+                let again = if lost.given_up {
+                    " and will not be asked for again"
+                } else {
+                    ""
+                };
+                words.push(format!(
+                    "{key} could not go back to {}: {}; {now}{again}.",
+                    lost.wanted, lost.why
+                ));
+            }
+            false
+        });
+        if words.is_empty() {
+            return None;
+        }
+        let why = format!(
+            "Your message was not sent. The agent restarted and {} Check the settings, then send it again.",
+            words.join(" ")
+        );
+        entry.held = Some(why.clone());
+        Some((why, true))
+    }
+
+    /// See [`Job::EndHold`].
+    pub(super) fn end_hold(&mut self, uri: &str) {
+        if let Some(entry) = self.sessions.get_mut(uri) {
+            entry.held = None;
+        }
+    }
+
+    /// Remember settings the agent confirmed, for its next start.
+    pub(super) fn keep_settings(&mut self, uri: &str, settings: &Map<String, Value>) {
+        if let Some(entry) = self.sessions.get_mut(uri) {
+            // It answers for that one after all.
+            entry.unanswered.take_if(|key| settings.contains_key(key));
+            for (key, value) in settings {
+                if entry.extras.settings.len() < MAX_KEPT_SETTINGS
+                    || entry.extras.settings.contains_key(key)
+                {
+                    entry.extras.settings.insert(key.clone(), value.clone());
+                }
+            }
+            self.enqueue(uri, Job::PersistExtras);
+        }
+    }
+
+    /// Stop keeping the settings `gone` picks for the agent's next start.
+    pub(super) fn forget_settings(&mut self, uri: &str, gone: impl Fn(&str) -> bool) {
+        let Some(entry) = self.sessions.get_mut(uri) else {
+            return;
+        };
+        let before = entry.extras.settings.len();
+        entry.extras.settings.retain(|key, _| !gone(key));
+        if entry.extras.settings.len() != before {
+            self.enqueue(uri, Job::PersistExtras);
+        }
+    }
+
+    /// Set the session config the agent's session result describes. AHP has
+    /// no action that sets a schema, so it lands in the state before the
+    /// session is ready, and subscribers see it in their snapshot.
+    pub(super) fn set_session_config(
+        &mut self,
+        uri: &str,
+        config: ahp_types::state::SessionConfigState,
+    ) {
+        if let Some(entry) = self.sessions.get_mut(uri) {
+            entry.state.config = Some(config);
         }
     }
 
@@ -1670,12 +1937,14 @@ impl Core {
     /// Sessions whose adapter has been idle longer than the limit: attached,
     /// with no active turn and no subscribers. Marks them detached; the
     /// caller closes their adapters.
-    /// Attached, unwatched, with no active turn, and quiet past `timeout`.
+    /// Attached, unwatched, with no active turn, quiet past `timeout`, and
+    /// run by an agent that can open the session again.
     fn is_idle(&self, uri: &str, timeout: std::time::Duration) -> bool {
         let Some(s) = self.sessions.get(uri) else {
             return false;
         };
         s.attached
+            && s.reopens
             && s.subs.is_empty()
             && s.last_activity.elapsed() >= timeout
             && s.state.chats.iter().all(|c| {

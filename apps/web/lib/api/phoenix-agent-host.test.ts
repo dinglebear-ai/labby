@@ -79,7 +79,7 @@ test('text attachments travel as text and images as embedded data', () => {
 })
 
 /** A stand-in host: it answers the handshake and session calls and records dispatches. */
-function fakeHost(lifecycle: 'ready' | 'failed' = 'ready') {
+function fakeHost(lifecycle: 'ready' | 'failed' = 'ready', agents = [{ provider: 'claude', displayName: 'Claude', description: 'Claude Code', models: [] }]) {
   const unsubscribed: string[] = []
   const dispatched: Array<{ channel: string; action: Record<string, unknown> }> = []
   const requests: Array<{ method: string; params: Record<string, unknown> }> = []
@@ -88,7 +88,7 @@ function fakeHost(lifecycle: 'ready' | 'failed' = 'ready') {
   const empty = (async function* () {})()
   const client = {
     connectionState: { status: 'connected' },
-    initialize: async () => ({ protocolVersion: '1.1.0', serverSeq: 0, snapshots: [{ resource: 'ahp-root://', fromSeq: 0, state: { agents: [{ provider: 'claude', displayName: 'Claude', description: 'Claude Code', models: [] }] } }] }),
+    initialize: async () => ({ protocolVersion: '1.1.0', serverSeq: 0, snapshots: [{ resource: 'ahp-root://', fromSeq: 0, state: { agents } }] }),
     subscribe: async (uri: string) => ({
       result: {
         snapshot: uri.startsWith('ahp-chat:')
@@ -173,6 +173,20 @@ test('the agent host counts as available only for agents the caller has an accou
   assert.deepEqual((await none.models()).models, [])
   const codexOnly = new PhoenixAgentHost(async () => host.client, async () => ['codex'])
   assert.equal((await codexOnly.status()).available, false)
+})
+
+test('a configured agent that brings its own login needs no account', async () => {
+  const host = fakeHost('ready', [
+    { provider: 'claude', displayName: 'Claude', description: 'Claude Code', models: [] },
+    { provider: 'happier', displayName: 'Happier', description: 'Happier over ACP', models: [] },
+  ])
+  const noAccounts = new PhoenixAgentHost(async () => host.client, async () => [])
+  assert.equal((await noAccounts.status()).available, true)
+  // It does not count as an account, so Phoenix keeps the Codex App Server.
+  assert.equal(await noAccounts.hasAccountAgent(), false)
+  const withClaude = new PhoenixAgentHost(async () => host.client, async () => ['claude'])
+  await withClaude.status()
+  assert.equal(await withClaude.hasAccountAgent(), true)
 })
 
 test('the context report from the host feeds the context meter', async () => {

@@ -6,21 +6,7 @@ use crate::{AgentHostError, Result};
 
 /// "LAHS": marks the file as a Labby agent host session index.
 const APPLICATION_ID: i64 = 0x4c41_4853;
-const SCHEMA_VERSION: i64 = 2;
-
-const V1: &str = "
-    CREATE TABLE agent_sessions (
-        id TEXT PRIMARY KEY NOT NULL,
-        owner TEXT NOT NULL,
-        provider TEXT NOT NULL CHECK(provider IN ('claude','codex')),
-        account TEXT,
-        provider_session_id TEXT,
-        working_directories TEXT NOT NULL,
-        title TEXT,
-        created_at INTEGER NOT NULL,
-        updated_at INTEGER NOT NULL);
-    CREATE INDEX agent_sessions_owner ON agent_sessions(owner, updated_at DESC, id);
-";
+const SCHEMA_VERSION: i64 = 3;
 
 /// What a client added to a session (its MCP servers and instructions),
 /// sealed with the installation's key.
@@ -30,9 +16,37 @@ const V2: &str = "
         sealed BLOB NOT NULL);
 ";
 
-/// Create the schema in an empty file, bring a version 1 file forward, accept
-/// a file at the current version, and refuse anything else rather than guess
-/// at it.
+/// The session table from version 3 on. Any ACP agent configured under
+/// `[agent_host.<name>]` is a provider, so the name is checked where it is
+/// parsed, not here.
+const SESSIONS_V3: &str = "
+    CREATE TABLE agent_sessions (
+        id TEXT PRIMARY KEY NOT NULL,
+        owner TEXT NOT NULL,
+        provider TEXT NOT NULL CHECK(length(provider) > 0),
+        account TEXT,
+        provider_session_id TEXT,
+        working_directories TEXT NOT NULL,
+        title TEXT,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL);
+    CREATE INDEX agent_sessions_owner ON agent_sessions(owner, updated_at DESC, id);
+";
+
+/// Versions 1 and 2 allowed only Claude and Codex. SQLite cannot drop a CHECK,
+/// so the table is rebuilt with its rows.
+const V2_TO_V3: &str = "
+    ALTER TABLE agent_sessions RENAME TO agent_sessions_v2;
+    DROP INDEX IF EXISTS agent_sessions_owner;
+";
+const V2_TO_V3_ROWS: &str = "
+    INSERT INTO agent_sessions SELECT * FROM agent_sessions_v2;
+    DROP TABLE agent_sessions_v2;
+";
+
+/// Create the schema in an empty file, bring a version 1 or 2 file forward,
+/// accept a file at the current version, and refuse anything else rather than
+/// guess at it.
 pub(super) fn migrate(db: &mut Connection) -> Result<()> {
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let version: i64 = tx.pragma_query_value(None, "user_version", |row| row.get(0))?;
@@ -43,12 +57,17 @@ pub(super) fn migrate(db: &mut Connection) -> Result<()> {
         |row| row.get(0),
     )?;
     if version == 0 && application == 0 && tables == 0 {
-        tx.execute_batch(V1)?;
+        tx.execute_batch(SESSIONS_V3)?;
         tx.execute_batch(V2)?;
         tx.pragma_update(None, "application_id", APPLICATION_ID)?;
         tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
-    } else if application == APPLICATION_ID && version == 1 {
-        tx.execute_batch(V2)?;
+    } else if application == APPLICATION_ID && (version == 1 || version == 2) {
+        if version == 1 {
+            tx.execute_batch(V2)?;
+        }
+        tx.execute_batch(V2_TO_V3)?;
+        tx.execute_batch(SESSIONS_V3)?;
+        tx.execute_batch(V2_TO_V3_ROWS)?;
         tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
     } else if application != APPLICATION_ID || version != SCHEMA_VERSION {
         return Err(AgentHostError::Conflict(format!(

@@ -69,13 +69,36 @@ impl SessionId {
 }
 
 /// Which agent an adapter runs.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum ProviderKind {
     /// Claude Code through `claude-agent-acp`.
     Claude,
     /// Codex through `codex-acp`.
     Codex,
+    /// Any other ACP agent, declared as `[agent_host.<name>]`. It brings its
+    /// own login, so it has no Labby accounts.
+    Custom(CustomProvider),
+}
+
+/// The name of a configured ACP agent. Interned, so the kind stays `Copy`;
+/// there are only as many as the config declares.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct CustomProvider(&'static str);
+
+/// Longest provider name.
+const MAX_PROVIDER_NAME: usize = 32;
+
+/// Every custom agent name in use, kept so a kind stays `Copy`.
+static NAMES: std::sync::Mutex<std::collections::BTreeSet<&'static str>> =
+    std::sync::Mutex::new(std::collections::BTreeSet::new());
+
+/// Whether a custom agent name has been kept.
+#[cfg(test)]
+pub(crate) fn is_interned(name: &str) -> bool {
+    NAMES
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .contains(name)
 }
 
 impl ProviderKind {
@@ -85,7 +108,66 @@ impl ProviderKind {
         match self {
             Self::Claude => "claude",
             Self::Codex => "codex",
+            Self::Custom(CustomProvider(name)) => name,
         }
+    }
+
+    /// The kind a name stands for. Any name other than `claude` and `codex`
+    /// is a custom agent: lowercase letters, digits, `-` and `_`, starting
+    /// with a letter, up to 32 characters. Each new name is kept for the life
+    /// of the process, so a name a client sends is checked against the
+    /// configured agents before it comes here.
+    pub fn from_name(name: &str) -> Result<Self> {
+        match name {
+            "claude" => return Ok(Self::Claude),
+            "codex" => return Ok(Self::Codex),
+            _ => {}
+        }
+        let valid = name.len() <= MAX_PROVIDER_NAME
+            && name.starts_with(|c: char| c.is_ascii_lowercase())
+            && name
+                .chars()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_');
+        if !valid {
+            return Err(crate::AgentHostError::InvalidRequest(format!(
+                "provider name {name:?} must be up to {MAX_PROVIDER_NAME} lowercase letters, digits, - or _, starting with a letter"
+            )));
+        }
+        let mut names = NAMES
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let interned = if let Some(existing) = names.get(name) {
+            *existing
+        } else {
+            let leaked: &'static str = Box::leak(name.to_owned().into_boxed_str());
+            names.insert(leaked);
+            leaked
+        };
+        Ok(Self::Custom(CustomProvider(interned)))
+    }
+
+    /// Whether sessions of this kind run under a Labby account.
+    #[must_use]
+    pub const fn has_accounts(self) -> bool {
+        !matches!(self, Self::Custom(_))
+    }
+}
+
+impl Serialize for ProviderKind {
+    fn serialize<S: serde::Serializer>(
+        &self,
+        serializer: S,
+    ) -> std::result::Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
+impl<'de> Deserialize<'de> for ProviderKind {
+    fn deserialize<D: serde::Deserializer<'de>>(
+        deserializer: D,
+    ) -> std::result::Result<Self, D::Error> {
+        let name = String::deserialize(deserializer)?;
+        Self::from_name(&name).map_err(serde::de::Error::custom)
     }
 }
 
@@ -199,13 +281,16 @@ pub struct SessionExtras {
     /// A prompt has carried the `systemPrompt`'s text to an agent that takes
     /// none, so a restarted host does not send it again.
     pub instructions_delivered: bool,
+    /// Session settings that differ from what the agent started with, as it
+    /// last confirmed them. A restarted agent is set back to them.
+    pub settings: serde_json::Map<String, Value>,
 }
 
 impl SessionExtras {
-    /// Whether the client added anything a restart must keep.
+    /// Whether there is anything a restart must keep.
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.mcp_servers.is_empty() && self.system_prompt.is_none()
+        self.mcp_servers.is_empty() && self.system_prompt.is_none() && self.settings.is_empty()
     }
 }
 
@@ -216,6 +301,7 @@ impl fmt::Debug for SessionExtras {
             .field("mcp_servers", &self.mcp_servers.len())
             .field("system_prompt", &self.system_prompt.is_some())
             .field("instructions_delivered", &self.instructions_delivered)
+            .field("settings", &self.settings.len())
             .finish()
     }
 }
@@ -228,6 +314,8 @@ pub struct StartedSession {
     /// The adapter's `session/new` or `session/resume` result, verbatim
     /// (modes, models, config options).
     pub result: Value,
+    /// Whether the adapter can open the session again after it stops.
+    pub reopens: bool,
 }
 
 /// Something an adapter sent the host, kept as raw ACP JSON-RPC parts.
@@ -267,6 +355,21 @@ pub enum ProviderEvent {
 /// host applies backpressure instead of dropping events.
 pub type ProviderEventSink = tokio::sync::mpsc::Sender<ProviderEvent>;
 
+/// Holds back what an adapter sent after an answer until this is dropped, so
+/// whoever turns the answer into an event can keep the two in order.
+#[derive(Debug, Default)]
+pub struct Turnstile {
+    _open: Option<tokio::sync::oneshot::Sender<()>>,
+}
+
+impl Turnstile {
+    /// One that holds nothing back once the receiver sees it dropped.
+    pub(crate) fn new() -> (Self, tokio::sync::oneshot::Receiver<()>) {
+        let (open, opened) = tokio::sync::oneshot::channel();
+        (Self { _open: Some(open) }, opened)
+    }
+}
+
 /// Drives ACP adapters. Implemented by the provider runtime; the host and
 /// mapper call it. Requests and notifications are raw ACP so that the mapper
 /// owns every translation.
@@ -282,6 +385,19 @@ pub trait ProviderRuntime: Send + Sync {
         method: &str,
         params: Value,
     ) -> impl Future<Output = Result<Value>> + Send;
+
+    /// [`Self::request`], for a caller that puts the answer in line with the
+    /// adapter's events. What the adapter sent after it waits for the
+    /// [`Turnstile`], so drop that once the answer is in line.
+    fn request_in_order(
+        &self,
+        session_id: &SessionId,
+        method: &str,
+        params: Value,
+    ) -> impl Future<Output = (Result<Value>, Turnstile)> + Send {
+        let answer = self.request(session_id, method, params);
+        async move { (answer.await, Turnstile::default()) }
+    }
 
     /// Send an ACP notification for a session (for example `session/cancel`).
     fn notify(
@@ -320,6 +436,15 @@ impl<T: ProviderRuntime + ?Sized> ProviderRuntime for std::sync::Arc<T> {
         params: Value,
     ) -> impl Future<Output = Result<Value>> + Send {
         (**self).request(session_id, method, params)
+    }
+
+    fn request_in_order(
+        &self,
+        session_id: &SessionId,
+        method: &str,
+        params: Value,
+    ) -> impl Future<Output = (Result<Value>, Turnstile)> + Send {
+        (**self).request_in_order(session_id, method, params)
     }
 
     fn notify(
@@ -369,10 +494,12 @@ pub trait SessionStore: Send + Sync {
     /// Remove a session from the index.
     fn delete_session(&self, session_id: &SessionId) -> impl Future<Output = Result<()>> + Send;
 
-    /// The host session, of any owner, that runs the agent session
-    /// `provider_session_id`, if the index holds one.
+    /// The host session, of any owner, that runs this provider's agent session
+    /// `provider_session_id`, if the index holds one. Two providers can use
+    /// the same id.
     fn find_by_provider_session(
         &self,
+        provider: ProviderKind,
         provider_session_id: &str,
     ) -> impl Future<Output = Result<Option<SessionRecord>>> + Send;
 
