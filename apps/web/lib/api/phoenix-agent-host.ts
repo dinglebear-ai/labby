@@ -544,11 +544,11 @@ export class PhoenixAgentHost {
     client.dispatch(chat, action as unknown as StateAction)
   }
 
-  /** Declines a question the agent asked; Phoenix has no form for answers yet. */
-  async declineInput(sessionId: string, requestId: string): Promise<void> {
+  /** Answers a link the agent asked to have opened, or declines any question; Phoenix has no form for answers yet. */
+  async answerInput(sessionId: string, requestId: string, response: 'accept' | 'decline'): Promise<void> {
     const chat = await this.chatOf(sessionId)
     const client = await this.connection()
-    client.dispatch(chat, { type: 'chat/inputCompleted', requestId, response: 'decline' } as unknown as StateAction)
+    client.dispatch(chat, { type: 'chat/inputCompleted', requestId, response } as unknown as StateAction)
   }
 
   async review(): Promise<PhoenixReview> {

@@ -43,8 +43,8 @@ export type PhoenixPendingApproval = {
   options: Array<{ id: string; label: string; kind: 'approve' | 'deny' }>
 }
 
-/** A question the agent asked that waits for an answer. */
-export type PhoenixPendingInput = { requestId: string; message: string }
+/** A question the agent asked that waits for an answer, or a link it wants opened. */
+export type PhoenixPendingInput = { requestId: string; message: string; url?: string }
 
 export type PhoenixChatView = {
   messages: PhoenixMessage[]
@@ -54,6 +54,11 @@ export type PhoenixChatView = {
   running: boolean
   /** The last finished turn's failure, when it ended in an error. */
   error?: string
+}
+
+/** Only web addresses become links: anything else could run in the page. */
+function isWebLink(url: string | undefined): url is string {
+  return url !== undefined && URL.canParse(url) && ['http:', 'https:'].includes(new URL(url).protocol)
 }
 
 function text(value: unknown): string | undefined {
@@ -136,10 +141,10 @@ function projectTurn(turn: TurnLike, index: number, finished: boolean, view: Pho
         })
       }
     } else if (part.kind === 'inputRequest') {
-      const request = part.request as { id: string; message?: string; questions?: Array<{ message?: string }> }
-      const message = request.message ?? request.questions?.map((question) => question.message).filter(Boolean).join('\n') ?? 'The agent asked a question'
+      const request = part.request as { id: string; message?: string; url?: string; questions?: Array<{ message?: string }> }
+      const message = request.message ?? request.questions?.map((question) => question.message).filter(Boolean).join('\n') ?? (request.url ? 'The agent asks you to open a link' : 'The agent asked a question')
       push('item/completed', { item: { type: 'inputRequest', id: request.id, text: message } })
-      if (part.response === undefined && !finished) view.inputs.push({ requestId: request.id, message })
+      if (part.response === undefined && !finished) view.inputs.push({ requestId: request.id, message, ...(isWebLink(request.url) ? { url: request.url } : {}) })
     } else if (part.kind === 'error') {
       push('error', { message: errorText(part) })
     } else if (part.kind === 'systemNotification') {

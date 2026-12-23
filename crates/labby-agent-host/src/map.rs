@@ -97,7 +97,7 @@ struct Parked {
     standalone: bool,
 }
 
-/// A form request waiting for a client's answers.
+/// A form, or a link to open, waiting for a client's answers.
 #[derive(Debug)]
 struct Form {
     turn_id: String,
@@ -1684,9 +1684,8 @@ impl AcpMapper {
             method.as_str(),
             "session/request_permission" | "elicitation/create"
         );
-        let form = method != "elicitation/create" || text(&params, "mode") == Some("form");
         let hold = self.with(session, |live| {
-            (child.is_some() || (asks && form))
+            (child.is_some() || asks)
                 && live.held_requests.len() < MAX_HELD_REQUESTS
                 && live.lane(child).is_some_and(|lane| lane.history.is_some())
         });
@@ -1716,7 +1715,7 @@ impl AcpMapper {
                     .get_mut(id)
                     .is_some_and(|child| child.lane.mapper().is_silenced()),
             });
-        if asks && form && !cancelled {
+        if asks && !cancelled {
             self.open_for_request(dispatcher, session, child);
         }
         let shown = match method.as_str() {
@@ -1839,7 +1838,7 @@ impl AcpMapper {
         let request = self.with(session, |live| {
             let lane = live.lane(child)?;
             let turn_id = lane.mapper().active_turn_id()?.to_owned();
-            let plan = elicitation::plan_form(params, &id)?;
+            let plan = elicitation::plan(params, &id)?;
             let request = plan.request.clone();
             lane.mapper().note_form(true);
             lane.forms.insert(
@@ -1976,10 +1975,11 @@ impl AcpMapper {
                 Folded::Content(content) => {
                     flushed = lane.mapper.as_mut()?.note_form(false);
                     let form = lane.forms.remove(&key)?;
-                    return Some(Ok((
-                        form.request_id,
-                        json!({"action": "accept", "content": content}),
-                    )));
+                    let mut answer = json!({"action": "accept"});
+                    if !form.plan.fields.is_empty() {
+                        answer["content"] = Value::Object(content);
+                    }
+                    return Some(Ok((form.request_id, answer)));
                 }
                 Folded::Missing(field) => format!("The question {field} needs an answer."),
                 Folded::Invalid(problem) => format!("Please fix: {problem}."),

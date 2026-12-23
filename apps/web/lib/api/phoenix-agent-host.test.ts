@@ -59,6 +59,16 @@ test('a running turn exposes its pending approval and question, and no final ans
   assert.deepEqual(view.inputs, [{ requestId: 'q1', message: 'Which branch?' }])
 })
 
+test('only a web address the agent asks to have opened becomes a link', () => {
+  const inputs = (url: string) => projectAgentHostChat({
+    resource: 'ahp-chat:/c1',
+    turns: [],
+    activeTurn: { id: 't1', startedAt, message: { text: 'go' }, usage: undefined, responseParts: [{ kind: 'inputRequest', request: { id: 'q1', message: 'Sign in', url } }] },
+  }).inputs
+  assert.deepEqual(inputs('https://example.com/sign-in'), [{ requestId: 'q1', message: 'Sign in', url: 'https://example.com/sign-in' }])
+  assert.deepEqual(inputs('javascript:alert(1)'), [{ requestId: 'q1', message: 'Sign in' }])
+})
+
 test('a failed turn reports its error', () => {
   const view = projectAgentHostChat({
     resource: 'ahp-chat:/c1',

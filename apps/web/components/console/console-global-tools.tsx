@@ -414,10 +414,10 @@ export function PhoenixAvailability() {
     })
   }
 
-  const declineInput = async (request: PhoenixPendingInput) => {
+  const answerInput = async (request: PhoenixPendingInput, response: 'accept' | 'decline') => {
     if (!agentHost || !sessionId) return
     setInputs((current) => current.filter((entry) => entry.requestId !== request.requestId))
-    await agentHost.declineInput(sessionId, request.requestId).catch((reason: unknown) => {
+    await agentHost.answerInput(sessionId, request.requestId, response).catch((reason: unknown) => {
       setError(reason instanceof Error ? reason.message : 'Phoenix could not answer that question')
     })
   }
@@ -559,10 +559,15 @@ export function PhoenixAvailability() {
           <div className="flex flex-wrap gap-1.5">{approval.options.map((option) => <Button key={option.id} type="button" size="sm" variant={option.kind === 'approve' ? 'default' : 'outline'} onClick={() => void answerApproval(approval, option.id)}>{option.label}</Button>)}</div>
         </section>)}
         {inputs.map((request) => <section key={request.requestId} aria-label="Agent question" data-phoenix-approval="question" className="phoenix-approval">
-          <span className="phoenix-eyebrow">QUESTION</span>
+          <span className="phoenix-eyebrow">{request.url ? 'LINK TO OPEN' : 'QUESTION'}</span>
           <span className="phoenix-approval-action">{request.message}</span>
-          <span className="phoenix-meta">Phoenix can't answer agent questions yet, so the turn waits until you decline it or stop the turn.</span>
-          <div><Button type="button" size="sm" variant="outline" onClick={() => void declineInput(request)}>Decline</Button></div>
+          {request.url
+            ? <a href={request.url} target="_blank" rel="noopener noreferrer" className="phoenix-meta break-all underline">{request.url}</a>
+            : <span className="phoenix-meta">Phoenix can't answer agent questions yet, so the turn waits until you decline it or stop the turn.</span>}
+          <div className="flex flex-wrap gap-1.5">
+            {request.url && <Button type="button" size="sm" onClick={() => void answerInput(request, 'accept')}>I opened it</Button>}
+            <Button type="button" size="sm" variant="outline" onClick={() => void answerInput(request, 'decline')}>Decline</Button>
+          </div>
         </section>)}
         {workflowNotice && <p role="status" className="phoenix-notice">{workflowNotice}</p>}
         {sending && <div role="status" className="flex shrink-0 items-center gap-[9px] text-aurora-accent-pink"><span className="motion-safe:animate-pulse"><PhoenixMark/></span><span className="text-[11.5px] font-bold">Working</span><span className="flex gap-[3px]">{[0, 1, 2].map((dot) => <span key={dot} className="size-1 rounded-full bg-aurora-accent-pink motion-safe:animate-[phoenixDot_1.1s_ease-in-out_infinite]" style={{ animationDelay: `${dot * .18}s` }}/>)}</span></div>}

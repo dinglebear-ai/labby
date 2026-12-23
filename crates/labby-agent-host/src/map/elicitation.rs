@@ -1,5 +1,5 @@
-//! ACP form elicitations as AHP input requests, and AHP answers back as ACP
-//! form content.
+//! ACP elicitations, by form or link, as AHP input requests, and AHP answers
+//! back as ACP form content.
 //!
 //! Ported from hydra-ahp's `src/bridge/elicitation.ts` (MIT, Copyright (c)
 //! 2026 Sam Magnuson, <https://github.com/smagnuso/hydra-ahp>). Length, range
@@ -132,6 +132,33 @@ fn recommend(options: Vec<Value>, preset: &[Value]) -> Vec<Value> {
             option
         })
         .collect()
+}
+
+/// Turns an `elicitation/create` into an AHP input request, or `None` when AHP
+/// has no way to ask it.
+pub(super) fn plan(params: &Value, request_id: &str) -> Option<FormPlan> {
+    match text(params, "mode") {
+        Some("url") => plan_link(params, request_id),
+        _ => plan_form(params, request_id),
+    }
+}
+
+/// A link the person is to open. It asks nothing here, so it has no fields, and
+/// only a web address is one to offer.
+fn plan_link(params: &Value, request_id: &str) -> Option<FormPlan> {
+    let url = text(params, "url")?;
+    let scheme = url.split_once("://")?.0.to_ascii_lowercase();
+    if !matches!(scheme.as_str(), "https" | "http") {
+        return None;
+    }
+    let mut request = json!({"id": request_id, "url": url});
+    if let Some(message) = non_empty(params, "message") {
+        request["message"] = json!(message);
+    }
+    Some(FormPlan {
+        request,
+        fields: Vec::new(),
+    })
 }
 
 /// Turns an `elicitation/create` form into an AHP input request, or `None`

@@ -3837,3 +3837,62 @@ fn turn_texts(f: &Fixture) -> Vec<String> {
     let turns = f.chat_state().turns;
     turns.iter().map(|turn| turn.message.text.clone()).collect()
 }
+
+/// The input requests of the running turn that wait for an answer.
+fn asked(f: &Fixture) -> Vec<Value> {
+    let turn = f.chat_state().active_turn;
+    let parts = turn.map(|turn| turn.response_parts).unwrap_or_default();
+    parts
+        .into_iter()
+        .filter_map(|part| match part {
+            ResponsePart::InputRequest(input) if input.response.is_none() => {
+                Some(serde_json::to_value(&input.request).unwrap())
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn a_link_to_open_is_shown_and_answered() {
+    let mut f = Fixture::new().await;
+    f.start_turn("t1").await;
+    let link = |id: &str, url: &str| {
+        json!({"sessionId": "acp-s1", "mode": "url", "elicitationId": id,
+            "message": "Sign in to go on", "url": url})
+    };
+    let url = "https://example.com/sign-in";
+    f.ask(9, "elicitation/create", link("l1", url)).await;
+    f.ask(10, "elicitation/create", link("l2", url)).await;
+    assert_eq!(
+        asked(&f),
+        [
+            json!({"id": "l1", "message": "Sign in to go on", "url": url}),
+            json!({"id": "l2", "message": "Sign in to go on", "url": url}),
+        ]
+    );
+    for (id, response) in [("l1", "accept"), ("l2", "decline")] {
+        f.dispatch(json!({"type": "chat/inputCompleted", "requestId": id, "response": response}))
+            .await;
+    }
+    f.eventually(|f| f.adapter.calls("respond").len() == 2)
+        .await;
+    assert_eq!(
+        f.adapter.calls("respond"),
+        [
+            json!({"id": 9, "outcome": {"action": "accept"}}),
+            json!({"id": 10, "outcome": {"action": "decline"}}),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_link_that_is_no_web_address_is_not_offered() {
+    let mut f = Fixture::new().await;
+    f.start_turn("t1").await;
+    let params = json!({"sessionId": "acp-s1", "mode": "url", "elicitationId": "l1",
+        "message": "Open me", "url": "javascript://x/%0aalert(1)"});
+    f.ask(9, "elicitation/create", params).await;
+    assert!(asked(&f).is_empty());
+    assert!(f.adapter.calls("respond").is_empty());
+}
