@@ -598,6 +598,11 @@ rollback_offline() {
     VERSION=$prior_requested
     case "$prior_resolved" in *-dev.*) CHANNEL=dev ;; *) CHANNEL=stable ;; esac
     install_binary_atomic "$prior_artifact" "$prior_source" "$prior_resolved" "$prior_identity"
+    # An older binary with Tailcat enabled will not start without the files cached with it.
+    prior_companions="$ARTIFACTS_DIR/$prior_identity/tailcat"
+    if [ -d "$prior_companions" ] && [ ! -e "$INSTALL_DIR/tailcat" ]; then
+        cp -Rp "$prior_companions" "$INSTALL_DIR/tailcat" || fail "cannot restore the companion files of ${prior_resolved}"
+    fi
     say "restored verified installation ${prior_resolved} (${prior_digest}) without network access"
 }
 

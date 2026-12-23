@@ -234,7 +234,7 @@ test_artifact_retention_keeps_only_current_and_rollback() {
 
 test_install_removes_only_retired_tailcat_companions() {
     local case_root="$test_root/retired-companions"
-    local fixtures="$case_root/fixtures" fake_bin="$case_root/fake-bin" home="$case_root/home"
+    local fixtures="$case_root/fixtures" fake_bin="$case_root/fake-bin" home="$case_root/home" artifact
     mkdir -p "$fixtures" "$home/bin/tailcat"
     make_release "$fixtures" v1.0.0 release-v1
     make_fake_tools "$fake_bin" "$fixtures"
@@ -245,6 +245,17 @@ test_install_removes_only_retired_tailcat_companions() {
     printf '{}' > "$home/bin/tailcat/manifest.json"
     run_installer "$home" "$fixtures" "$fake_bin" LABBY_INSTALL_VERSION=v1.0.0 >/dev/null 2>&1
     [ ! -e "$home/bin/tailcat" ] || fail "installer kept retired tailcat companions"
+
+    # A rollback to a release that shipped companions brings them back.
+    artifact=$(find "$home/bin/.labby-install/artifacts" -mindepth 1 -maxdepth 1 -type d)
+    mkdir "$artifact/tailcat"
+    printf '{}' > "$artifact/tailcat/manifest.json"
+    make_release "$fixtures" v2.0.0 release-v2
+    run_installer "$home" "$fixtures" "$fake_bin" LABBY_INSTALL_VERSION=v2.0.0 >/dev/null 2>&1
+    [ ! -e "$home/bin/tailcat" ] || fail "upgrade restored retired tailcat companions"
+    run_installer "$home" "$fixtures" "$fake_bin" LABBY_INSTALL_ROLLBACK=1 >/dev/null 2>&1
+    [ "$("$home/bin/labby")" = release-v1 ] || fail "rollback did not restore the prior binary"
+    [ -f "$home/bin/tailcat/manifest.json" ] || fail "rollback did not restore the prior release's companions"
 }
 
 test_durability_barrier_failure_prevents_activation() {
