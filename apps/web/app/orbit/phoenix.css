@@ -449,7 +449,7 @@
 
 @media (pointer: coarse) {
   .phoenix-agent-button { height: 44px; }
-  .phoenix-choice-row, .phoenix-choice-chips button, .phoenix-choice-search { min-height: 44px; }
+  .phoenix-approval [data-slot="button"], .phoenix-choice-row, .phoenix-choice-chips button, .phoenix-choice-search { min-height: 44px; }
   .phoenix-choice-chips button { border-radius: 22px; }
   .phoenix-agent-field > header > button { position: relative; }
   .phoenix-agent-field > header > button::after { content: ''; position: absolute; inset: -14px -12px; }
