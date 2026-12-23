@@ -341,6 +341,25 @@ const CREDENTIALED_FORBIDDEN_HEADERS: &[&str] = &[
     "x-method-override",
 ];
 
+/// Headers that must not appear beside a multipart `form`, because the client
+/// builds the body and its framing.
+pub const FORM_FORBIDDEN_HEADERS: &[&str] = &[
+    "content-type",
+    "content-encoding",
+    "content-range",
+    "content-digest",
+    "repr-digest",
+];
+
+/// Whether `name` can name a multipart form field without breaking its header.
+#[must_use]
+pub fn is_valid_form_name(name: &str) -> bool {
+    !name.is_empty()
+        && !name
+            .chars()
+            .any(|ch| ch.is_control() || matches!(ch, '"' | '\\'))
+}
+
 /// Check a target's shape and resolve it against `mcp_url`, the issuing
 /// upstream's MCP address.
 ///
@@ -449,16 +468,7 @@ pub fn resolve_target(
                 "the target sets a header the client sets itself",
             ));
         }
-        if raw.form.is_some()
-            && matches!(
-                lower.as_str(),
-                "content-type"
-                    | "content-encoding"
-                    | "content-range"
-                    | "content-digest"
-                    | "repr-digest"
-            )
-        {
+        if raw.form.is_some() && FORM_FORBIDDEN_HEADERS.contains(&lower.as_str()) {
             return Err(TransferError::Refused(
                 "a form target sets a header that conflicts with its form",
             ));
@@ -475,11 +485,9 @@ pub fn resolve_target(
     }
 
     if let Some(form) = raw.form.as_ref() {
-        let valid =
-            |s: &str| !s.is_empty() && !s.contains(['"', '\\']) && !s.chars().any(char::is_control);
-        if !valid(&form.file_field)
+        if !is_valid_form_name(&form.file_field)
             || form.fields.iter().any(|field| {
-                !valid(&field.name)
+                !is_valid_form_name(&field.name)
                     || field.name == form.file_field
                     || field.value.contains(['\r', '\n', '\0'])
             })
