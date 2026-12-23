@@ -1,5 +1,7 @@
 //! The memory limit of one Code Mode engine.
 
+#![deny(unsafe_op_in_unsafe_fn)]
+
 use std::cell::Cell;
 use std::ptr;
 use std::rc::Rc;

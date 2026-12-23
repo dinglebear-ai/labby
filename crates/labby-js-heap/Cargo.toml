@@ -24,4 +24,3 @@ rquickjs.workspace = true
 # `labby-codemode` stays unsafe-free.
 [lints.rust]
 unsafe_code = "allow"
-unsafe_op_in_unsafe_fn = "deny"
