@@ -177,7 +177,6 @@ pub(crate) fn fixtures() -> BTreeMap<String, ServiceFixture> {
         include_str!("../fixtures/e2e_actions/access.json"),
         include_str!("../fixtures/e2e_actions/agents.json"),
         include_str!("../fixtures/e2e_actions/doctor.json"),
-        include_str!("../fixtures/e2e_actions/dev_containers.json"),
         include_str!("../fixtures/e2e_actions/artifact_publish.json"),
         include_str!("../fixtures/e2e_actions/browser.json"),
         include_str!("../fixtures/e2e_actions/fs.json"),
@@ -720,12 +719,6 @@ pub(crate) fn dedicated_contract_accepts_for(
     {
         return error_kind == "forbidden";
     }
-    // Dev Container authority is refused at either of two points on the same
-    // boundary: the operation is denied outright, or the template this caller
-    // may use is not enumerable and reads as an invalid `template_id`.
-    if surface == Surface::Mcp && key.starts_with("dev_containers:") {
-        return matches!(error_kind, "forbidden" | "invalid_param");
-    }
     if key.starts_with("artifacts:") && surface == Surface::Mcp {
         return matches!(error_kind, "forbidden" | "internal_error");
     }
@@ -773,10 +766,7 @@ fn dedicated_contract_for(key: &str, surface: Surface) -> Option<(&'static str, 
         };
     }
     if surface == Surface::Mcp
-        && (key.starts_with("access:")
-            || key.starts_with("agents:")
-            || key.starts_with("tasks:")
-            || key.starts_with("dev_containers:"))
+        && (key.starts_with("access:") || key.starts_with("agents:") || key.starts_with("tasks:"))
     {
         return Some((
             "requires_owner_scope_membership_covered_by_api_journey",

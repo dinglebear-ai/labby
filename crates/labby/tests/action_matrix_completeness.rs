@@ -519,7 +519,6 @@ fn independently_defined_feature_shapes_match_intent_projections() {
     let base = BTreeSet::from([
         "access",
         "agents",
-        "dev_containers",
         "artifact_publish",
         "projects",
         "doctor",
@@ -536,7 +535,6 @@ fn independently_defined_feature_shapes_match_intent_projections() {
         "bundles",
         "artifact_publish",
         "doctor",
-        "dev_containers",
         "gateway",
         "jobs",
         "projects",
@@ -560,7 +558,6 @@ fn independently_defined_feature_shapes_match_intent_projections() {
             BTreeSet::from([
                 "access",
                 "agents",
-                "dev_containers",
                 "artifact_publish",
                 "doctor",
                 "fs",
@@ -580,7 +577,6 @@ fn independently_defined_feature_shapes_match_intent_projections() {
                 "bundles",
                 "artifact_publish",
                 "doctor",
-                "dev_containers",
                 "jobs",
                 "projects",
                 "server_logs",
@@ -597,7 +593,6 @@ fn independently_defined_feature_shapes_match_intent_projections() {
             BTreeSet::from([
                 "access",
                 "agents",
-                "dev_containers",
                 "artifact_publish",
                 "doctor",
                 "lab_admin",
@@ -616,7 +611,6 @@ fn independently_defined_feature_shapes_match_intent_projections() {
                 "agents",
                 "artifact_publish",
                 "doctor",
-                "dev_containers",
                 "fs",
                 "gateway",
                 "lab_admin",

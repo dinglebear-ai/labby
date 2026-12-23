@@ -996,11 +996,7 @@ pub(super) fn canonical_v8_schema() -> AccessStoreResult<Connection> {
     connection
         .execute_batch(&SCHEMA_V2_METADATA.replace("schema_version = 9", "schema_version = 8"))
         .map_err(super::store::map_sqlite_error)?;
-    for schema in [
-        DOMAIN_SCHEMA,
-        TEAM_AUTHORITY_SCHEMA,
-        super::dev_container::DEV_CONTAINER_SCHEMA,
-    ] {
+    for schema in [DOMAIN_SCHEMA, TEAM_AUTHORITY_SCHEMA, DEV_CONTAINER_SCHEMA] {
         connection
             .execute_batch(schema)
             .map_err(super::store::map_sqlite_error)?;
@@ -1040,11 +1036,7 @@ fn canonical_v7_schema() -> AccessStoreResult<Connection> {
     connection
         .execute_batch(&SCHEMA_V2_METADATA.replace("schema_version = 9", "schema_version = 7"))
         .map_err(super::store::map_sqlite_error)?;
-    for schema in [
-        DOMAIN_SCHEMA,
-        TEAM_AUTHORITY_SCHEMA,
-        super::dev_container::DEV_CONTAINER_SCHEMA,
-    ] {
+    for schema in [DOMAIN_SCHEMA, TEAM_AUTHORITY_SCHEMA, DEV_CONTAINER_SCHEMA] {
         connection
             .execute_batch(schema)
             .map_err(super::store::map_sqlite_error)?;
@@ -1682,7 +1674,7 @@ fn install_team_schema_and_seed(connection: &Connection) -> AccessStoreResult<()
 
 fn install_dev_container_schema(connection: &Connection) -> AccessStoreResult<()> {
     connection
-        .execute_batch(super::dev_container::DEV_CONTAINER_SCHEMA)
+        .execute_batch(DEV_CONTAINER_SCHEMA)
         .map_err(super::store::map_sqlite_error)
 }
 
@@ -1950,6 +1942,75 @@ CREATE TABLE agent_task_schedule_attempts (
 CREATE INDEX agent_task_schedule_attempts_due ON agent_task_schedule_attempts(state,next_attempt_at,claim_expires_at);
 "#;
 
+/// Tables of the removed Dev Containers service, part of every v7-v9 store.
+///
+/// Nothing in Labby reads or writes them. They stay because the schema manifest
+/// is compared exactly on open: dropping them needs a new schema version, and
+/// every version crossing costs the operator an approved offline migration.
+pub(super) const DEV_CONTAINER_SCHEMA: &str = "
+CREATE TABLE dev_container_templates (
+    template_id TEXT PRIMARY KEY CHECK(length(trim(template_id)) > 0),
+    image_digest TEXT NOT NULL CHECK(length(image_digest) = 71 AND substr(image_digest,1,7) = 'sha256:' AND substr(image_digest,8) NOT GLOB '*[^0-9a-f]*'),
+    max_active_instances INTEGER NOT NULL CHECK(max_active_instances > 0),
+    cpu_millis INTEGER NOT NULL CHECK(cpu_millis > 0),
+    memory_bytes INTEGER NOT NULL CHECK(memory_bytes > 0),
+    disk_bytes INTEGER NOT NULL CHECK(disk_bytes > 0),
+    max_lifetime_seconds INTEGER NOT NULL CHECK(max_lifetime_seconds > 0),
+    host_capabilities_json TEXT NOT NULL CHECK(json_valid(host_capabilities_json)),
+    status TEXT NOT NULL CHECK(status IN ('approved','revoked')),
+    policy_epoch INTEGER NOT NULL CHECK(policy_epoch > 0),
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+) STRICT;
+
+CREATE TABLE dev_container_owner_quotas (
+    owner_kind TEXT NOT NULL CHECK(owner_kind IN ('installation','team','project','personal')),
+    owner_id TEXT NOT NULL CHECK(length(trim(owner_id)) > 0),
+    max_active_instances INTEGER NOT NULL CHECK(max_active_instances > 0),
+    policy_epoch INTEGER NOT NULL CHECK(policy_epoch > 0),
+    updated_at INTEGER NOT NULL,
+    PRIMARY KEY(owner_kind, owner_id)
+) STRICT;
+
+CREATE TABLE dev_container_instances (
+    instance_id TEXT PRIMARY KEY CHECK(length(trim(instance_id)) > 0),
+    owner_kind TEXT NOT NULL CHECK(owner_kind IN ('installation','team','project','personal')),
+    owner_id TEXT NOT NULL CHECK(length(trim(owner_id)) > 0),
+    template_id TEXT NOT NULL,
+    image_digest TEXT NOT NULL CHECK(length(image_digest) = 71 AND substr(image_digest,1,7) = 'sha256:' AND substr(image_digest,8) NOT GLOB '*[^0-9a-f]*'),
+    lifecycle_nonce TEXT NOT NULL UNIQUE CHECK(length(lifecycle_nonce) BETWEEN 32 AND 128),
+    desired_state TEXT NOT NULL CHECK(desired_state IN ('running','stopped','deleted')),
+    observed_state TEXT NOT NULL CHECK(observed_state IN ('pending','starting','running','stopping','stopped','failed','deleted')),
+    cpu_millis INTEGER NOT NULL CHECK(cpu_millis > 0),
+    memory_bytes INTEGER NOT NULL CHECK(memory_bytes > 0),
+    disk_bytes INTEGER NOT NULL CHECK(disk_bytes > 0),
+    lifetime_seconds INTEGER NOT NULL CHECK(lifetime_seconds > 0),
+    secret_references_json TEXT NOT NULL CHECK(json_valid(secret_references_json)),
+    authority_fingerprint TEXT NOT NULL CHECK(length(trim(authority_fingerprint)) > 0),
+    revision INTEGER NOT NULL CHECK(revision > 0),
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    deleted_at INTEGER,
+    CHECK ((desired_state = 'deleted') = (deleted_at IS NOT NULL)),
+    FOREIGN KEY(template_id) REFERENCES dev_container_templates(template_id) ON DELETE RESTRICT
+) STRICT;
+CREATE INDEX dev_container_instances_owner_state
+    ON dev_container_instances(owner_kind, owner_id, desired_state, observed_state, instance_id);
+
+CREATE TABLE dev_container_ledger (
+    event_id TEXT PRIMARY KEY CHECK(length(trim(event_id)) > 0),
+    instance_id TEXT NOT NULL,
+    lifecycle_nonce TEXT NOT NULL,
+    revision INTEGER NOT NULL CHECK(revision > 0),
+    event_kind TEXT NOT NULL CHECK(event_kind IN ('created','desired_changed','observed_changed','reconciled')),
+    occurred_at INTEGER NOT NULL,
+    detail_json TEXT NOT NULL CHECK(json_valid(detail_json) AND length(detail_json) <= 4096),
+    UNIQUE(instance_id, revision),
+    FOREIGN KEY(instance_id) REFERENCES dev_container_instances(instance_id) ON DELETE RESTRICT
+) STRICT;
+";
+
+/// Dev Container image tables, unused like [`DEV_CONTAINER_SCHEMA`].
 pub(super) const CONTAINER_IMAGE_SCHEMA: &str = r"
 CREATE TABLE dev_container_template_drafts (
     template_id TEXT PRIMARY KEY CHECK(length(trim(template_id)) BETWEEN 1 AND 256),
@@ -2099,7 +2160,7 @@ pub(super) fn canonical_current_schema() -> AccessStoreResult<Connection> {
         SCHEMA_V2_METADATA,
         DOMAIN_SCHEMA,
         TEAM_AUTHORITY_SCHEMA,
-        super::dev_container::DEV_CONTAINER_SCHEMA,
+        DEV_CONTAINER_SCHEMA,
     ] {
         connection
             .execute_batch(schema)

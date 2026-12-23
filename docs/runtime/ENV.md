@@ -59,32 +59,6 @@ A standalone stdio fallback uses its own resolved state root, so
 configure an explicit remote daemon target when stdio must share the daemon's
 project and membership state.
 
-## Dev Container Runtime
-
-Production Dev Containers require one complete restricted Incus HTTPS
-configuration:
-
-```env
-LABBY_DEV_CONTAINER_INCUS_URL=https://tootie:8443
-LABBY_DEV_CONTAINER_INCUS_PROJECT=labby-dev-containers
-LABBY_DEV_CONTAINER_INCUS_CLIENT_CERT=/home/labby/.labby/incus/client.crt
-LABBY_DEV_CONTAINER_INCUS_CLIENT_KEY=/home/labby/.labby/incus/client.key
-LABBY_DEV_CONTAINER_INCUS_SERVER_CERT=/home/labby/.labby/incus/server.crt
-```
-
-The URL must be an HTTPS origin with no credentials, query, fragment, or path.
-The project is always added by Labby and cannot be overridden in the URL. All
-three credential paths must be absolute, regular, non-symlink files of at most
-64 KiB. The client key must have no group or world permissions. Labby disables
-proxy discovery and built-in certificate roots for this client, pins the Incus
-server certificate, and presents the configured client certificate and key.
-
-Leaving all five variables unset makes the runtime unavailable. Setting only a
-subset or supplying invalid values also fails closed; there is no local-socket,
-default-project, or unauthenticated fallback. The test-only deterministic
-runtime remains gated by the `proxy-testkit` feature and
-`LABBY_E2E_DETERMINISTIC_EXECUTORS`.
-
 ## Depot Discovery Credentials
 
 Named Depot discovery providers reference host-managed `LABBY_DEPOT_*_TOKEN`

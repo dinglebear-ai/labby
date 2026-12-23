@@ -635,45 +635,6 @@ impl AccessStore {
         }).await
     }
 
-    pub(crate) async fn list_authorized_dev_containers(
-        &self,
-        after: String,
-        limit: usize,
-        request: super::AuthorityRequest,
-    ) -> AccessStoreResult<Vec<super::RecoveryRecord>> {
-        #[cfg(test)]
-        let transaction_count = Arc::clone(&self.authorization_transactions);
-        self.with_connection(move |connection| {
-            let tx = connection.transaction_with_behavior(TransactionBehavior::Deferred).map_err(map_sqlite_error)?;
-            #[cfg(test)]
-            transaction_count.fetch_add(1, Ordering::Relaxed);
-            let principal = super::read::resolve_principal(&tx, request.identity()).map_err(super::authority::collapse_denial)?;
-            let admin: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM platform_administrators WHERE principal_id=?1 AND status='active')", [&principal.id], |r| r.get(0)).map_err(map_sqlite_error)?;
-            let records = super::dev_container::authorized_recovery_inventory_page(&tx, &after, limit, &principal.id, admin).map_err(|error| match error {
-                super::DevContainerLedgerError::InvalidInput => AccessStoreError::MalformedVocabulary,
-                other => AccessStoreError::Unavailable(other.to_string()),
-            })?;
-            let mut authorized = Vec::with_capacity(records.len());
-            for record in records {
-                use labby_primitives::access::{InstallationId, PrincipalId, ProjectId, TeamId};
-                let owner = match record.owner_kind {
-                    labby_primitives::access::OwnerKind::Installation => labby_primitives::access::OwnerScope::Installation(InstallationId::new(record.owner_id.clone()).map_err(|_| AccessStoreError::MalformedVocabulary)?),
-                    labby_primitives::access::OwnerKind::Team => labby_primitives::access::OwnerScope::Team(TeamId::new(record.owner_id.clone()).map_err(|_| AccessStoreError::MalformedVocabulary)?),
-                    labby_primitives::access::OwnerKind::Project => labby_primitives::access::OwnerScope::Project(ProjectId::new(record.owner_id.clone()).map_err(|_| AccessStoreError::MalformedVocabulary)?),
-                    labby_primitives::access::OwnerKind::Personal => labby_primitives::access::OwnerScope::Personal(PrincipalId::new(record.owner_id.clone()).map_err(|_| AccessStoreError::MalformedVocabulary)?),
-                };
-                let resource = labby_primitives::access::ResourceRef::new(owner, labby_primitives::access::ResourceFamily::DevContainer, labby_primitives::access::ResourceId::new(record.instance_id.clone()).map_err(|_| AccessStoreError::MalformedVocabulary)?);
-                match super::authority::authorize_action_in_transaction(&tx, request.for_resource(resource)) {
-                    Ok(_) => authorized.push(record),
-                    Err(AccessStoreError::NotAuthorized) => {}
-                    Err(error) => return Err(error),
-                }
-            }
-            tx.commit().map_err(map_sqlite_error)?;
-            Ok(authorized)
-        }).await
-    }
-
     pub(crate) async fn set_agent_definition_state(
         &self,
         id: String,

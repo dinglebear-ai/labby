@@ -6,7 +6,7 @@ updated: "2026-10-20"
 
 # Architecture
 
-`labby` is a Rust MCP gateway and operator control plane split between reusable runtime crates, shared product dispatch, and thin surface adapters. In addition to gateway, Code Mode, auth, and the direct stdio proxy, the current product owns access/Projects, Artifacts, Agents/Tasks, browser and development-container lifecycles, and operator services. The [generated service catalog](./generated/service-catalog.md) and [service index](./services/README.md) are authoritative for exact registration and platform/feature exposure.
+`labby` is a Rust MCP gateway and operator control plane split between reusable runtime crates, shared product dispatch, and thin surface adapters. In addition to gateway, Code Mode, auth, and the direct stdio proxy, the current product owns access/Projects, Artifacts, Agents/Tasks, the browser lifecycle, and operator services. The [generated service catalog](./generated/service-catalog.md) and [service index](./services/README.md) are authoritative for exact registration and platform/feature exposure.
 
 ## Core Shape
 
@@ -71,7 +71,7 @@ and extracted runtime crates:
 - backoff/jitter helpers
 - feature-gated pure DTO dependencies
 
-The runtime also owns shared Artifact/Skills, authority, Agent/task, development-container, and usage contracts. Gateway-specific dispatch helpers and transport/spawn guards remain in `labby-gateway`; generic SSRF vocabulary lives in `labby-primitives`. Follow the actual Cargo dependency graph rather than assuming auth or runtime crates do not consume primitives.
+The runtime also owns shared Artifact/Skills, authority, Agent/task, and usage contracts. Gateway-specific dispatch helpers and transport/spawn guards remain in `labby-gateway`; generic SSRF vocabulary lives in `labby-primitives`. Follow the actual Cargo dependency graph rather than assuming auth or runtime crates do not consume primitives.
 
 ### `crates/labby-codemode`
 

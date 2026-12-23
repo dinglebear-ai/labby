@@ -46,7 +46,6 @@ The generated [service catalog](./generated/service-catalog.md) is authoritative
 | agent host (`/v1/agent-host`) | [services/AGENT_HOST.md](./services/AGENT_HOST.md) | AHP host driving Claude and Codex over ACP; accounts and linked-Labby relay (in development) |
 | `browser` | [services/BROWSER.md](./services/BROWSER.md) | Rust-native WebMCP browser bridge, pairing, discovery, consent, and bounded invocation |
 | `artifact_publish` | [services/ARTIFACT_PUBLISH.md](./services/ARTIFACT_PUBLISH.md) | Labby-owned protected archive publication workflow over configured Artifact authority |
-| `dev_containers` | [services/DEV_CONTAINERS.md](./services/DEV_CONTAINERS.md) | Owner-scoped development-container definitions, leases, recovery, and lifecycle |
 | `doctor` | [services/DOCTOR.md](./services/DOCTOR.md) | Always-on system, auth, OAuth relay, and proxy diagnostics |
 | `gateway` | [services/GATEWAY.md](./services/GATEWAY.md) | Upstream catalog, protected routes, virtual servers, OAuth, Code Mode host |
 | upstream proxy runtime | [services/UPSTREAM.md](./services/UPSTREAM.md) | HTTP/Unix/stdio upstream MCP connections, discovery, filtering, health, OAuth, skills |
@@ -89,7 +88,6 @@ registered multi-surface service.
 - [Reverse proxy](./runtime/REVERSE_PROXY.md)
 - [Host gateway runtime](./runtime/HOST_GATEWAY.md)
 - [Incus](./runtime/INCUS.md)
-- [Incus development-container provisioning](./runtime/INCUS_DEV_CONTAINER_PROVISIONING.md)
 - [Unraid plugin](./runtime/UNRAID.md)
 - [GitHub Actions runner](./runtime/ACTIONS_RUNNER.md)
 - [CI/CD](./runtime/CICD.md)

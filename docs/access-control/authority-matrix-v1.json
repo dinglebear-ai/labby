@@ -133,9 +133,6 @@
     "task": {
       "ownerScopes": ["team", "project", "personal"]
     },
-    "dev_container": {
-      "ownerScopes": ["team", "project", "personal"]
-    },
     "project": {
       "ownerScopes": ["team"]
     }
@@ -181,13 +178,6 @@
     {
       "service": "bundles",
       "resourceFamily": "bundle",
-      "readCapability": "scope.read",
-      "operateCapability": "scope.operate",
-      "manageCapability": "scope.manage"
-    },
-    {
-      "service": "dev_containers",
-      "resourceFamily": "dev_container",
       "readCapability": "scope.read",
       "operateCapability": "scope.operate",
       "manageCapability": "scope.manage"

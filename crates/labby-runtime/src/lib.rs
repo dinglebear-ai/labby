@@ -28,12 +28,6 @@ pub mod client_registry;
 pub mod code_mode_app;
 /// Caller-requested Code Mode response budgets for programmatic MCP clients.
 pub mod code_mode_response_budget;
-/// Dev Container admission and lifecycle validation without host execution.
-pub mod dev_container;
-/// Pluggable, recoverable Dev Container image build effects.
-pub mod dev_container_image_runtime;
-/// Pluggable Dev Container execution and restart recovery.
-pub mod dev_container_runtime;
 /// Lossless edits of complete credential assignments using the dotenv parser.
 pub mod dotenv;
 pub mod error;

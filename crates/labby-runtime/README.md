@@ -27,9 +27,6 @@ moving behavior across this boundary.
 | `authority::{AuthorityEpochVector, AuthorityBinding, AuthorityLease}` | Validated authority snapshots and short-lived, resource-bound leases. |
 | `agent_runtime::{AgentAuthority, AgentExecutor, ExecutionGuard}` | Injected authority/execution effects, cancellation, resource bounds, and checks at safe boundaries. |
 | `task_runtime::{TaskLedger, TaskScheduler}` | Owner-scoped scheduling and durable, fenced attempt settlement/recovery. |
-| `dev_container` | Approved-template launch/observation admission checks without executing a host engine. |
-| `dev_container_runtime::ContainerRuntime` | Injected container effects, launch validation, and reconciliation against durable intent. |
-| `dev_container_image_runtime::{ContainerImageRuntime, ApprovedProvisionCatalog}` | Approved image-build recipes, asynchronous effect handles, and wait/recovery seams. |
 | `caller_auth`, `gateway_authority` | Propagated caller facts, upstream restrictions, authority partition keys, and credential-generation bindings. |
 | `error::ToolError`, `agent_error` | Shared typed errors, custom serialization, recovery advice, and side-effect metadata. |
 | `redact`, `path_safety`, `response_body` | Bounded redaction, filesystem policy, and capped decoded HTTP-body buffering. |
@@ -137,16 +134,8 @@ acquisition, fenced settlement, and expired-attempt recovery. The runtime
 revalidates authority before durable success settlement. A valid dispatch-time
 snapshot cannot extend a lease or authorize a later commit after revocation.
 
-Dev Container admission checks approved images, resources, and host capabilities.
-`ContainerRuntime` performs injected engine operations; reconciliation refreshes
-authority/time before inspection and again before mutation. The default disabled
-runtime returns typed failures. `ContainerImageRuntime` separates launch,
-provision, stop, publish, cleanup/discard, and operation waiting; consumers own
-the real engine and durable orchestration around those effects.
-
-See [Agent/Task behavior](../../docs/services/AGENT_TASKS.md),
-[Tasks](../../docs/services/TASKS.md), and
-[Dev Containers](../../docs/services/DEV_CONTAINERS.md) for product composition.
+See [Agent/Task behavior](../../docs/services/AGENT_TASKS.md) and
+[Tasks](../../docs/services/TASKS.md) for product composition.
 
 ## I/O, errors, and platform boundaries
 
@@ -184,7 +173,6 @@ cargo check -p labby-runtime --all-targets
 cargo nextest run -p labby-runtime
 cargo nextest run -p labby-runtime --lib artifacts::
 cargo nextest run -p labby-runtime --lib agent_runtime::
-cargo nextest run -p labby-runtime --lib dev_container_runtime::
 cargo nextest run -p labby-runtime --test artifact_interchange_conformance
 cargo nextest run -p labby-runtime --test skills_contract_conformance --test sep_2640_uri_conformance
 cargo nextest run -p labby-runtime --test agent_error_schema --test phabby_delivery_conformance

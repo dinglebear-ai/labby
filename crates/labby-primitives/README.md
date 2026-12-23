@@ -22,7 +22,7 @@ backend. [`lib.rs`](src/lib.rs) is the public module index; the
 | [`canonical_json`](src/canonical_json.rs), [`digest`](src/digest.rs) | Canonical encoding, fingerprints, and validated SHA-256 digest literals |
 | [`ssrf`](src/ssrf.rs) | Shared static HTTPS/host/IP preflight policy and URL redaction |
 | [`mcp`](src/mcp.rs), [`trace`](src/trace.rs) | Private MCP identifiers, optional-catalog error prefixes, and validated trace/correlation metadata |
-| [`agent`](src/agent.rs), [`task`](src/task.rs), [`dev_container`](src/dev_container.rs) | Revision, session, intent, lifecycle, quota, image, and host-capability contracts |
+| [`agent`](src/agent.rs), [`task`](src/task.rs) | Revision, session, intent, and lifecycle contracts |
 
 ## Metadata and wire compatibility
 
@@ -118,16 +118,14 @@ become tenant, routing, capability, or authentication authority. See the
 Agent definitions pin revisions, digests, capabilities, epochs, and sessions.
 Task contracts describe intents, owner/project consistency, transitions,
 attempt leases, and settlement; these are Agent Tasks rather than Depot jobs.
-Dev Container contracts validate immutable image digests, quotas, explicit
-host-capability policy, lifecycle identity, and secret references. Host access
-is denied by default; constructing a value does not launch a resource or enforce
-a daemon's runtime policy.
+Constructing a value does not launch a resource or enforce a daemon's runtime
+policy.
 
 Callers supply configuration and current state, then persist or execute through
-their owning layers. Random trace IDs and lifecycle nonces use operating-system
-entropy and return typed errors when generation fails. Lexical path helpers use
-the target platform's path semantics. No running gateway, upstream service, or
-container backend is needed for these data/validation contracts.
+their owning layers. Random trace IDs use operating-system entropy
+and return typed errors when generation fails. Lexical path helpers use
+the target platform's path semantics. No running gateway or upstream service is
+needed for these data/validation contracts.
 
 ## Verification
 

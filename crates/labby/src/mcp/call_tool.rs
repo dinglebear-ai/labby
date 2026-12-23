@@ -2332,29 +2332,6 @@ impl LabMcpServer {
                         required_scopes: Vec::new(),
                     }),
                 }
-            } else if service == "dev_containers" {
-                let auth = auth_context_from_extensions(&context.extensions);
-                let identity =
-                    crate::mcp::context::verified_identity_from_extensions(&context.extensions)
-                        .cloned();
-                match (identity, self.caller_ceiling(auth)) {
-                    (Some(identity), Some(ceiling)) => {
-                        crate::dispatch::dev_containers::dispatch(
-                            crate::dispatch::dev_containers::DevContainerDispatchContext {
-                                access_runtime: Arc::clone(&self.access_runtime),
-                                identity,
-                                ceiling,
-                            },
-                            &action,
-                            params,
-                        )
-                        .await
-                    }
-                    _ => Err(ToolError::Forbidden {
-                        message: "Dev Container operation is not authorized".to_owned(),
-                        required_scopes: Vec::new(),
-                    }),
-                }
             } else if service == "artifacts" {
                 #[cfg(feature = "skills")]
                 {

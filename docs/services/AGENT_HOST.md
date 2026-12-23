@@ -320,5 +320,5 @@ so the `ahp-types` crate's own tests cover them. Fixtures for the channel
 kinds the host does not serve (terminals, changesets, canvases, annotations,
 automations) are left out.
 
-Pools of lent logins, sharing with linked Labbys, and agents in Dev Containers
-are later phases and are not part of this contract yet.
+Pools of lent logins and sharing with linked Labbys are later phases and are not
+part of this contract yet.

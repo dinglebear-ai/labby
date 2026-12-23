@@ -220,8 +220,8 @@ impl LiveIdentity {
     /// its transport ceiling admits every capability. The daemon also serves a
     /// static bearer that maps to no principal until
     /// [`Self::provision_stranger_behind_static_bearer`] binds it to a distinct
-    /// non-admin principal. Deterministic executors are enabled so Agent, Task,
-    /// and Dev Container lifecycles run without a real backend.
+    /// non-admin principal. Deterministic executors are enabled so Agent and
+    /// Task lifecycles run without a real backend.
     pub(crate) async fn bootstrap_authority_harness(subject: &str) -> Result<Self, String> {
         Self::bootstrap_with_policy_issuer_and_loadout_and_env(
             subject,

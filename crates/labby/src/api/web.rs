@@ -102,7 +102,6 @@ fn is_web_navigation(path: &str) -> bool {
         "/definitions",
         "/depot",
         "/design-system",
-        "/dev-containers",
         "/devices",
         "/docs",
         "/files",

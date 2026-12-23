@@ -19,7 +19,6 @@ pub(crate) enum ResourceFamily {
     Stash,
     Agent,
     Task,
-    DevContainer,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -134,7 +133,6 @@ pub(crate) fn classify_labby(action: &CatalogAction) -> Option<AuthorityClassifi
         }
         "gateway" => (ResourceFamily::Gateway, GATEWAY_OWNED, true),
         "browser" | "snippets" => (ResourceFamily::Gateway, USER_OWNED, true),
-        "dev_containers" => (ResourceFamily::DevContainer, USER_OWNED, false),
         "jobs" => (ResourceFamily::Task, USER_OWNED, true),
         "projects" => (ResourceFamily::Project, TEAM_OWNED, false),
         "stash" => (ResourceFamily::Stash, USER_OWNED, false),

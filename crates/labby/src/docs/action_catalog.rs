@@ -462,12 +462,6 @@ mod tests {
             ("projects", "projects.get", "scope.read", "project"),
             ("agents", "agents.delete", "scope.delete", "agent"),
             ("tasks", "tasks.result", "scope.read", "task"),
-            (
-                "dev_containers",
-                "dev_containers.reconcile",
-                "scope.operate",
-                "dev_container",
-            ),
         ] {
             let projected = actions
                 .iter()
@@ -606,10 +600,6 @@ pub(crate) fn dispatch_required_capability(
         "agents" => crate::dispatch::agents::required_capability(action),
         "tasks" => crate::dispatch::tasks::required_capability(action),
         "projects" => crate::dispatch::projects::required_capability(action),
-        "dev_containers" => crate::dispatch::dev_containers::required_capability(
-            action,
-            labby_primitives::access::OwnerKind::Personal,
-        ),
         "stash" => crate::dispatch::file_stash::required_capability(action),
         #[cfg(feature = "gateway")]
         "gateway" => {
@@ -644,7 +634,6 @@ fn dispatch_resource_family(service: &str) -> Option<&'static str> {
         "agents" => "agent",
         "tasks" => "task",
         "projects" => "project",
-        "dev_containers" => "dev_container",
         "stash" => "stash",
         "gateway" => "gateway",
         _ => return None,

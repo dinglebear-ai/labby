@@ -74,15 +74,13 @@ each request owns its cancellation handle and generation check.
 
 ## Resource lifecycle integration
 
-Library, Project, Gateway, Stash, Agent, Task, and Dev Container implementations
-all implement the same sequence: create with one typed owner; check owner and
+Library, Project, Gateway, Stash, Agent, and Task implementations all implement the same sequence: create with one typed owner; check owner and
 capability on list/get/use/mutate; increment the correct epoch on policy or
 ownership changes; audit; and revalidate retained work at safe boundaries.
 
 Each family additionally defines its own lifecycle. In particular, Tasks and
-jobs have idempotent settlement, Agents have versioned definitions separate
-from executions, and Dev Containers have durable operation ledgers plus
-instance nonces so a stale stop/delete cannot target a replacement instance.
+jobs have idempotent settlement, and Agents have versioned definitions separate
+from executions.
 
 ## Operations
 

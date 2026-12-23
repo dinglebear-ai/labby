@@ -19,6 +19,11 @@ forbidden_paths=(
   crates/labby-apis/src/device_runtime
   crates/labby-apis/src/deploy.rs
   crates/labby-apis/src/deploy
+  crates/labby/src/access/dev_container.rs
+  crates/labby/src/dispatch/dev_containers.rs
+  crates/labby/src/dispatch/dev_containers
+  crates/labby-runtime/src/dev_container_runtime.rs
+  crates/labby-primitives/src/dev_container.rs
   apps/web/components/registry
   apps/web/lib/api/mcpregistry-client.ts
   apps/web/lib/hooks/use-registry.ts

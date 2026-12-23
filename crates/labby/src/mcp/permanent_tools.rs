@@ -366,9 +366,7 @@ fn builtin_service_annotations(service: &RegisteredService) -> ToolAnnotations {
         "stash" => (false, derived_destructive, false, false),
         "skills" => (true, derived_destructive, true, true),
         "doctor" => (false, derived_destructive, true, true),
-        "access" | "agents" | "tasks" | "dev_containers" | "projects" => {
-            (false, derived_destructive, false, false)
-        }
+        "access" | "agents" | "tasks" | "projects" => (false, derived_destructive, false, false),
         "browser" | "gateway" | "setup" | "snippets" | "artifacts" | "bundles" | "jobs"
         | "sources" | "uploads" | "artifact_publish" | "depot_publish" | "skill_sources" => {
             (false, derived_destructive, false, true)
@@ -1158,7 +1156,6 @@ mod tests {
         // `agents.delete` is destructive, so the tool-level union carries it.
         ("agents", false, true, false, false),
         ("tasks", false, false, false, false),
-        ("dev_containers", false, true, false, false),
         ("projects", false, false, false, false),
         ("doctor", false, false, true, true),
         ("artifact_publish", false, false, false, true),
