@@ -25,18 +25,6 @@ This is a global inventory, not the active runtime exposure. `Admin` and `Requir
 | `access` | `access.team_project.assign` | false | false | false |  | `resource_capability` | `scope.manage` | `platform` | `team_id*: string`<br>`project_id*: string`<br>`role*: string` | `object` | mcp, api |
 | `access` | `help` | true | false | false |  | `transport` | `-` | `-` |  | `HelpPayload` | mcp, api |
 | `access` | `schema` | true | false | false |  | `transport` | `-` | `-` | `action*: string` | `ActionSpec` | mcp, api |
-| `agents` | `agents.create` | false | false | false |  | `resource_capability` | `scope.create` | `agent` | `agent_id*: string`<br>`owner_kind*: string`<br>`owner_id*: string`<br>`instructions*: string`<br>`model: string`<br>`content_digest: string`<br>`repository_digest: string`<br>`image_digest: string`<br>`harness_digest: string`<br>`loadout_digest: string`<br>`catalog_generation: string` | `object` | mcp, api |
-| `agents` | `agents.delete` | false | true | false |  | `resource_capability` | `scope.delete` | `agent` | `agent_id*: string` | `object` | mcp, api |
-| `agents` | `agents.get` | false | false | false |  | `resource_capability` | `scope.read` | `agent` | `agent_id*: string` | `object` | mcp, api |
-| `agents` | `agents.list` | false | false | false |  | `resource_capability` | `scope.read` | `agent` | `cursor: string`<br>`limit: string` | `object` | mcp, api |
-| `agents` | `agents.models.list` | false | false | false |  | `resource_capability` | `scope.read` | `agent` | `owner_kind*: string`<br>`owner_id*: string` | `object` | mcp, api |
-| `agents` | `agents.run` | false | false | false |  | `resource_capability` | `scope.operate` | `agent` | `agent_id*: string`<br>`input: string` | `object` | mcp, api |
-| `agents` | `agents.session.cancel` | false | false | false |  | `resource_capability` | `scope.operate` | `agent` | `agent_id*: string`<br>`session_id*: string` | `object` | mcp, api |
-| `agents` | `agents.session.status` | false | false | false |  | `resource_capability` | `scope.read` | `agent` | `agent_id*: string`<br>`session_id*: string` | `object` | mcp, api |
-| `agents` | `agents.suspend` | false | false | false |  | `resource_capability` | `scope.manage` | `agent` | `agent_id*: string` | `object` | mcp, api |
-| `agents` | `agents.update` | false | false | false |  | `resource_capability` | `scope.manage` | `agent` | `agent_id*: string`<br>`content_digest: string`<br>`repository_digest: string`<br>`image_digest: string`<br>`harness_digest: string`<br>`loadout_digest: string`<br>`catalog_generation: string`<br>`instructions: string`<br>`model: string` | `object` | mcp, api |
-| `agents` | `help` | true | false | false |  | `transport` | `-` | `-` |  | `HelpPayload` | mcp, api |
-| `agents` | `schema` | true | false | false |  | `transport` | `-` | `-` | `action*: string` | `ActionSpec` | mcp, api |
 | `artifact_publish` | `artifacts.publish_skill_archive` | false | false | false |  | `project_artifact_publish` | `-` | `artifact_library` | `filename*: string`<br>`archive_base64*: string`<br>`namespace: string` | `IngestJobReceipt` | mcp |
 | `artifact_publish` | `help` | true | false | false |  | `transport` | `-` | `-` |  | `HelpPayload` | mcp |
 | `artifact_publish` | `schema` | true | false | false |  | `transport` | `-` | `-` | `action*: string` | `ActionSpec` | mcp |
@@ -312,22 +300,6 @@ This is a global inventory, not the active runtime exposure. `Admin` and `Requir
 | `stash` | `stash.save_text` | false | false | false |  | `resource_capability` | `scope.create` | `stash` | `filename*: string`<br>`content*: string`<br>`format: markdown\|text`<br>`folder: string`<br>`owner_kind: personal\|team`<br>`owner_id: string` | `StashFile` | mcp, api |
 | `stash` | `stash.search` | false | false | false |  | `resource_capability` | `scope.read` | `stash` | `folder: string`<br>`query*: string`<br>`cursor: string`<br>`limit: integer`<br>`owner_kind: personal\|team`<br>`owner_id: string` | `FilePage` | mcp, api, web |
 | `stash` | `stash.stats` | false | false | false |  | `resource_capability` | `scope.read` | `stash` | `owner_kind: personal\|team`<br>`owner_id: string` | `StashStats` | mcp, api, web |
-| `tasks` | `help` | true | false | false |  | `transport` | `-` | `-` |  | `HelpPayload` | mcp, api |
-| `tasks` | `schema` | true | false | false |  | `transport` | `-` | `-` | `action*: string` | `ActionSpec` | mcp, api |
-| `tasks` | `tasks.cancel` | false | false | false |  | `resource_capability` | `scope.operate` | `task` | `task_id*: string` | `object` | mcp, api |
-| `tasks` | `tasks.create` | false | false | false |  | `resource_capability` | `scope.create` | `task` | `task_id*: string`<br>`idempotency_key*: string`<br>`owner_kind*: string`<br>`owner_id*: string`<br>`agent_id*: string`<br>`input*: string`<br>`input_digest: string` | `object` | mcp, api |
-| `tasks` | `tasks.get` | false | false | false |  | `resource_capability` | `scope.read` | `task` | `task_id*: string` | `object` | mcp, api |
-| `tasks` | `tasks.list` | false | false | false |  | `resource_capability` | `scope.read` | `task` | `cursor: string`<br>`limit: string` | `object` | mcp, api |
-| `tasks` | `tasks.queue` | false | false | false |  | `resource_capability` | `scope.operate` | `task` | `task_id*: string` | `object` | mcp, api |
-| `tasks` | `tasks.result` | false | false | false |  | `resource_capability` | `scope.read` | `task` | `task_id*: string` | `object` | mcp, api |
-| `tasks` | `tasks.schedule_arm` | false | false | false |  | `resource_capability` | `scope.operate` | `task` | `schedule_id*: string` | `object` | mcp, api |
-| `tasks` | `tasks.schedule_create` | false | false | false |  | `resource_capability` | `scope.create` | `task` | `schedule_id*: string`<br>`name*: string`<br>`owner_kind*: string`<br>`owner_id*: string`<br>`agent_id*: string`<br>`input*: string`<br>`schedule*: string`<br>`project_id: string`<br>`armed: string`<br>`retry_policy: string` | `object` | mcp, api |
-| `tasks` | `tasks.schedule_delete` | false | false | false |  | `resource_capability` | `scope.delete` | `task` | `schedule_id*: string` | `object` | mcp, api |
-| `tasks` | `tasks.schedule_edit` | false | false | false |  | `resource_capability` | `scope.operate` | `task` | `schedule_id*: string`<br>`name: string`<br>`agent_id: string`<br>`input: string`<br>`schedule: string`<br>`retry_policy: string` | `object` | mcp, api |
-| `tasks` | `tasks.schedule_get` | false | false | false |  | `resource_capability` | `scope.read` | `task` | `schedule_id*: string` | `object` | mcp, api |
-| `tasks` | `tasks.schedule_list` | false | false | false |  | `resource_capability` | `scope.read` | `task` | `cursor: string` | `object` | mcp, api |
-| `tasks` | `tasks.schedule_pause` | false | false | false |  | `resource_capability` | `scope.operate` | `task` | `schedule_id*: string` | `object` | mcp, api |
-| `tasks` | `tasks.schedule_run_now` | false | false | false |  | `resource_capability` | `scope.operate` | `task` | `schedule_id*: string`<br>`idempotency_key*: string` | `object` | mcp, api |
 | `uploads` | `help` | true | false | false |  | `transport` | `-` | `-` |  | `HelpPayload` | mcp, api |
 | `uploads` | `schema` | true | false | false |  | `transport` | `-` | `-` | `action*: string` | `ActionSpec` | mcp, api |
 | `uploads` | `uploads.create` | false | false | true | lab:admin | `transport_admin` | `-` | `-` | `connection_id: string`<br>`filename*: string` | `Upload` | mcp, api, web |

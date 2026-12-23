@@ -45,7 +45,7 @@ test('Create renders the prototype head and cards above the composer without ena
   assert.match(html, /<h1 class="orbit-page-title">Create<\/h1>/)
   assert.match(html, />Catalog</)
   assert.match(html, /aria-label="What do you want to make\?"/)
-  for (const title of ['Skill', 'Snippet', 'Loadout', 'Bundle', 'Agent']) assert.match(html, new RegExp(`class="catalog-tile-title">${title}<`))
+  for (const title of ['Skill', 'Snippet', 'Loadout', 'Bundle']) assert.match(html, new RegExp(`class="catalog-tile-title">${title}<`))
   // Snippet, Loadout and Agent open the pages that own them; Skill and Bundle switch the composer.
   for (const href of ['/snippets/', '/loadouts/']) assert.match(html, new RegExp(`href="${href}" class="catalog-tile"`))
   assert.match(html, /aria-label="Creation workspace"/)
