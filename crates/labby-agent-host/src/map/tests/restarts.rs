@@ -535,29 +535,194 @@ async fn a_refused_change_of_a_lost_setting_still_shows_the_loss() {
 #[tokio::test]
 async fn a_late_answer_that_brings_a_setting_back_leaves_no_loss() {
     let mut f = slow_exited_in_plan_mode().await;
-    for start in 0..2 {
-        f.adapter.hold_config(true);
-        // Reads as a loss first: the agent is too slow to take it.
-        f.dispatch_on(
-            SESSION,
-            json!({"type": "session/configChanged", "config": {"model": "sonnet"}}),
-        )
+    f.adapter.hold_config(true);
+    f.dispatch_on(
+        SESSION,
+        json!({"type": "session/configChanged", "config": {"model": "sonnet"}}),
+    )
+    .await;
+    f.eventually(|f| f.adapter.calls("session/set_config_option").len() == 1)
         .await;
-        f.eventually(|f| f.adapter.calls("session/set_config_option").len() == start + 1)
+    assert_eq!(f.setting("mode"), "default");
+    f.adapter.hold_config(false);
+    // One waits for the mode and one for the model.
+    f.adapter.release_config();
+    f.eventually(|f| f.setting("mode") == "plan").await;
+    f.adapter.release_config();
+    f.start_turn("t1").await;
+    assert!(!told(&f, "settingsLost"));
+}
+
+#[tokio::test]
+async fn a_late_answer_means_the_next_slow_start_is_the_first_again() {
+    let mut f = slow_exited_in_plan_mode().await;
+    for id in ["t1", "t2"] {
+        f.adapter.hold_config(true);
+        f.dispatch(turn(id)).await;
+        f.eventually(|f| f.chat_state().turns.iter().any(|turn| turn.id == id))
             .await;
-        assert_eq!(f.setting("mode"), "default");
+        assert!(told(&f, "settingsLost"));
+        assert_eq!(kept(&f)["mode"], "plan");
         f.adapter.hold_config(false);
-        // One waits for the mode and one for the model.
         f.adapter.release_config();
         f.eventually(|f| f.setting("mode") == "plan").await;
-        f.adapter.release_config();
-        f.start_turn(&format!("t{start}")).await;
-        assert!(!told(&f, "settingsLost"));
-        // It did answer, so a second slow start is not its second strike.
-        assert_eq!(kept(&f)["mode"], "plan");
         f.mapper.events.send(exit(&f)).await.unwrap();
-        f.eventually(|f| f.chat_state().active_turn.is_none()).await;
+        f.eventually(|f| f.acp_meta()["exited"] == "crashed").await;
     }
+}
+
+/// [`exited_in_plan_mode`], restarted by a change to `auto` that waits for the
+/// agent, which has refused `plan`.
+async fn changing_after_a_loss() -> Fixture {
+    let mut f = exited_in_plan_mode().await;
+    f.adapter
+        .answer("session/set_mode", json!({"refuse": "not on this plan"}));
+    f.adapter.hold_config(true);
+    f.dispatch_on(SESSION, change("auto")).await;
+    f.eventually(|f| f.adapter.calls("session/set_mode").len() == 2)
+        .await;
+    f.adapter.release_config();
+    f.eventually(|f| f.adapter.calls("session/set_mode").len() == 3)
+        .await;
+    f
+}
+
+fn waits_for_a_change(f: &Fixture) -> bool {
+    f.mapper.lock()[&f.session].deferred.is_some()
+}
+
+#[tokio::test]
+async fn a_message_that_failed_with_its_settings_change_is_not_held_again() {
+    let mut f = changing_after_a_loss().await;
+    f.dispatch(turn("t1")).await;
+    f.eventually(waits_for_a_change).await;
+    f.adapter.hold_config(false);
+    f.adapter.release_config();
+    f.eventually(|f| told(f, "a settings change before it failed"))
+        .await;
+    f.start_turn("t2").await;
+    assert!(!told(&f, "settingsLost"));
+}
+
+#[tokio::test]
+async fn a_change_that_died_with_the_agent_does_not_hide_the_loss() {
+    let mut f = changing_after_a_loss().await;
+    f.mapper.events.send(exit(&f)).await.unwrap();
+    f.eventually(|f| f.acp_meta()["exited"] == "crashed").await;
+    f.adapter.hold_config(false);
+    f.dispatch(turn("t1")).await;
+    f.eventually(|f| told(f, "mode could not go back to")).await;
+    assert_eq!(f.adapter.calls("session/prompt").len(), 0);
+}
+
+#[tokio::test]
+async fn a_refused_change_with_a_newer_one_behind_it_shows_no_loss_yet() {
+    let mut f = changing_after_a_loss().await;
+    f.dispatch_on(SESSION, change("plan")).await;
+    f.eventually(|f| !f.mapper.lock()[&f.session].changes.is_empty())
+        .await;
+    f.adapter.release_config();
+    f.eventually(|f| f.adapter.calls("session/set_mode").len() == 4)
+        .await;
+    f.adapter.answer("session/set_mode", json!({}));
+    f.dispatch(turn("t1")).await;
+    f.eventually(waits_for_a_change).await;
+    f.adapter.release_config();
+    f.eventually(|f| f.adapter.calls("session/prompt").len() == 1)
+        .await;
+    assert_eq!(f.setting("mode"), "plan");
+}
+
+fn steer(words: &str) -> Value {
+    json!({"type": "chat/pendingMessageSet", "kind": "steering", "id": "p1",
+        "message": {"text": words, "origin": {"kind": "user"}}})
+}
+
+/// What reached the agent as a prompt or a steering message.
+fn sent(f: &Fixture) -> String {
+    json!([
+        f.adapter.calls("session/prompt"),
+        f.adapter.calls("_session/steering")
+    ])
+    .to_string()
+}
+
+#[tokio::test]
+async fn a_steering_message_taken_back_or_edited_while_the_agent_starts_does_not_go() {
+    for edit in [false, true] {
+        let mut f = exited_in_plan_mode().await;
+        f.adapter.hold_config(true);
+        f.dispatch(steer("first words")).await;
+        f.eventually(|f| f.adapter.calls("session/set_mode").len() == 2)
+            .await;
+        if edit {
+            f.dispatch(steer("new words")).await;
+        } else {
+            f.dispatch(
+                json!({"type": "chat/pendingMessageRemoved", "kind": "steering", "id": "p1"}),
+            )
+            .await;
+        }
+        f.eventually(|f| {
+            f.chat_state()
+                .steering_message
+                .is_none_or(|now| now.message.text == "new words")
+        })
+        .await;
+        f.adapter.hold_config(false);
+        f.adapter.release_config();
+        if edit {
+            f.eventually(|f| sent(f).contains("new words")).await;
+        } else {
+            f.start_turn("t1").await;
+        }
+        assert!(!sent(&f).contains("first words"), "{}", sent(&f));
+        assert_eq!(f.adapter.calls("session/prompt").len(), 1);
+    }
+}
+
+#[tokio::test]
+async fn two_steering_messages_sent_while_the_agent_starts_both_go() {
+    let mut f = exited_in_plan_mode().await;
+    f.adapter.hold_prompts();
+    f.adapter.hold_config(true);
+    f.dispatch(steer("first words")).await;
+    f.eventually(|f| f.adapter.calls("session/set_mode").len() == 2)
+        .await;
+    let mut second = steer("second words");
+    second["id"] = json!("p2");
+    f.dispatch(second).await;
+    f.eventually(|f| {
+        serde_json::to_string(&f.chat_state())
+            .unwrap()
+            .contains("second words")
+    })
+    .await;
+    f.adapter.hold_config(false);
+    f.adapter.release_config();
+    f.eventually(|f| sent(f).contains("first words") && sent(f).contains("second words"))
+        .await;
+}
+
+#[tokio::test]
+async fn stop_also_stops_a_steering_message_sent_before_it() {
+    let mut f = exited_in_plan_mode().await;
+    f.adapter.hold_prompts();
+    f.adapter.hold_config(true);
+    f.dispatch(turn("t1")).await;
+    f.eventually(|f| f.adapter.calls("session/set_mode").len() == 2)
+        .await;
+    f.dispatch(steer("instead")).await;
+    f.dispatch(json!({"type": "chat/turnCancelled", "turnId": "t1", "duration": 1}))
+        .await;
+    f.eventually(|f| f.chat_state().active_turn.is_none()).await;
+    f.adapter.hold_config(false);
+    f.adapter.release_config();
+    f.eventually(|f| f.adapter.calls("session/cancel").len() == 1)
+        .await;
+    assert_eq!(f.adapter.calls("session/prompt").len(), 1);
+    assert!(sent(&f).contains("instead"));
+    assert_eq!(f.adapter.order().last().unwrap(), "session/cancel");
 }
 
 #[tokio::test]

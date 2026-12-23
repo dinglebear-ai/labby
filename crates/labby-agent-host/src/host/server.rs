@@ -1200,22 +1200,34 @@ where
         StateAction::ChatTurnResume(resume) => Some(&resume.turn_id),
         _ => None,
     };
+    let steer = match action {
+        StateAction::ChatPendingMessageSet(pending)
+            if pending.kind == ahp_types::state::PendingMessageKind::Steering =>
+        {
+            Some(pending)
+        }
+        _ => None,
+    };
     let open_turn = || {
         inner
             .dispatcher
             .chat_state(channel)
             .and_then(|chat| chat.active_turn)
     };
-    // Stopped, or ended with its agent, before it got here.
-    let ended = || turn.is_some_and(|id| open_turn().is_none_or(|open| open.id != *id));
+    // A turn that was stopped, or ended with its agent, before it got here, or
+    // a steering message that was taken back or edited.
+    let ended = || {
+        turn.is_some_and(|id| open_turn().is_none_or(|open| open.id != *id))
+            || steer.is_some_and(|sent| {
+                inner.dispatcher.chat_state(channel).is_none_or(|chat| {
+                    dispatchable::pending(&chat, &sent.id, Some(&sent.kind))
+                        .is_none_or(|now| now.message != sent.message)
+                })
+            })
+    };
     if ended() {
         return false;
     }
-    let steer = matches!(
-        action,
-        StateAction::ChatPendingMessageSet(pending)
-            if pending.kind == ahp_types::state::PendingMessageKind::Steering
-    );
     let change = match action {
         StateAction::SessionConfigChanged(change) => Some(&change.config),
         _ => None,
@@ -1231,7 +1243,9 @@ where
             // config change on a session whose agent was stopped, since only the
             // agent can apply it. A session still being created has no record.
             Some(entry)
-                if turn.is_none() && !steer && !(change.is_some() && entry.record.is_some()) =>
+                if turn.is_none()
+                    && steer.is_none()
+                    && !(change.is_some() && entry.record.is_some()) =>
             {
                 return true;
             }
@@ -1267,7 +1281,7 @@ where
     if let Some(change) = change {
         inner.dispatcher.lock().change_sent(uri, change);
     }
-    if turn.is_none() && !steer {
+    if turn.is_none() && steer.is_none() {
         return true;
     }
     // The agent runs with settings the person did not choose, perhaps one that

@@ -460,7 +460,7 @@ pub(super) fn effective_kind(message: &PendingMessage) -> PendingMessageKind {
     message.kind.unwrap_or(PendingMessageKind::Queued)
 }
 
-fn pending<'a>(
+pub(super) fn pending<'a>(
     chat: &'a ChatState,
     id: &str,
     kind: Option<&PendingMessageKind>,

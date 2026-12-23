@@ -1901,6 +1901,8 @@ async fn an_edited_steering_message_still_reaches_the_agent() {
     f.adapter.hold_prompts();
     f.start_turn("t1").await;
     f.dispatch(pending("steering", "p1", "stop at 3")).await;
+    f.eventually(|f| f.adapter.calls("_session/steering").len() == 1)
+        .await;
     f.dispatch(pending("steering", "p1", "stop at 4")).await;
     f.eventually(|f| f.adapter.calls("_session/steering").len() == 2)
         .await;

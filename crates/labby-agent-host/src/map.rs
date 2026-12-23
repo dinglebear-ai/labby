@@ -926,10 +926,25 @@ impl AcpMapper {
             }
             return;
         }
+        // The setting goes back, and a loss this change was to mend shows again,
+        // before the change is gone, so no message slips out in between.
+        if let Some(error) = error {
+            let failed = self.with(session, |live| {
+                let change = live.changing.as_ref().filter(|change| change.id == id)?;
+                let newer = live.changes.iter().any(|(next, _)| *next == change.key);
+                Some((change.key.clone(), change.done.is_none(), newer))
+            });
+            if let Some((key, clients, newer)) = failed {
+                let method = text(params, "method").unwrap_or_default();
+                self.change_refused(dispatcher, session, &key, method, error, newer);
+                if clients && !newer {
+                    dispatcher.change_answered(&dispatcher.session_uri(session), &key, false);
+                }
+            }
+        }
         let change = self.with(session, |live| {
             let change = live.changing.take_if(|change| change.id == id)?;
-            let newer = live.pending_keys().contains(&change.key);
-            let told = live.deferred.is_some();
+            let told = live.deferred.is_some() && !live.pending_keys().contains(&change.key);
             live.overdue.retain(|_, (key, _)| *key != change.key);
             if params.get("timedOut").is_some() {
                 live.overdue
@@ -945,14 +960,13 @@ impl AcpMapper {
                 }
                 Some(_) => {}
             }
-            Some((change, newer, told))
+            Some((change, told))
         });
         // An adapter that stopped meanwhile was settled then.
         let Some((
             Change {
                 key, value, done, ..
             },
-            newer,
             told,
         )) = change
         else {
@@ -960,15 +974,11 @@ impl AcpMapper {
         };
         match error {
             None => self.change_taken(dispatcher, session, &key, &value, result),
-            Some(error) => {
-                let method = text(params, "method").unwrap_or_default();
-                self.change_refused(dispatcher, session, &key, method, error);
-                // A newer change of it is still to be answered.
-                if done.is_none() && !newer {
-                    let uri = dispatcher.session_uri(session);
-                    dispatcher.change_answered(&uri, &key, told);
-                }
+            // The turn that waited for the change says it failed.
+            Some(_) if done.is_none() && told => {
+                dispatcher.change_answered(&dispatcher.session_uri(session), &key, true);
             }
+            Some(_) => {}
         }
         if let Some(done) = done {
             // A start that was given up on no longer waits.
@@ -1036,7 +1046,8 @@ impl AcpMapper {
     }
 
     /// The agent refused a settings change: the setting goes back to the value
-    /// it last confirmed, and the refusal reaches clients.
+    /// it last confirmed, unless a `newer` change of it waits, and the refusal
+    /// reaches clients.
     fn change_refused(
         &self,
         dispatcher: &Dispatcher,
@@ -1044,14 +1055,10 @@ impl AcpMapper {
         key: &str,
         method: &str,
         error: &str,
+        newer: bool,
     ) {
-        let (previous, newer) = self.with(session, |live| {
-            (
-                live.config.get(key).cloned(),
-                live.pending_keys().contains(key),
-            )
-        });
-        let previous = previous
+        let previous = self
+            .with(session, |live| live.config.get(key).cloned())
             .or_else(|| config::values(&agent_result(dispatcher, session)).remove(key))
             .filter(|_| !newer);
         if let Some(previous) = previous {
