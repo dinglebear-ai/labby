@@ -942,7 +942,6 @@ mod tests {
                 12,
                 None,
                 Some(&before),
-                None,
             )
             .is_err()
         );
@@ -961,7 +960,6 @@ mod tests {
             12,
             None,
             Some(&current),
-            None,
         )
         .unwrap();
         assert_eq!(
