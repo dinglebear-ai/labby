@@ -41,7 +41,7 @@ use serde_json::{Map, Value, json};
 use tokio::sync::oneshot;
 use tokio::time::Instant;
 
-use crate::host::{Dispatcher, MapContext, Mapper};
+use crate::host::{Dispatcher, MapContext, Mapper, Unset};
 use crate::provider::{HISTORY_LOADED_METHOD, HISTORY_STARTED_METHOD, REQUEST_SETTLED_METHOD};
 use crate::{ProviderEvent, ProviderEventSink, ProviderRuntime, SessionId};
 
@@ -96,7 +96,7 @@ struct Change {
     key: String,
     value: Value,
     /// Who waits for the answer, for one set on a just-started agent.
-    done: Option<oneshot::Sender<Result<(), String>>>,
+    done: Option<oneshot::Sender<Result<(), Unsettled>>>,
 }
 
 /// A `session/load` replay being folded into turns.
@@ -398,6 +398,10 @@ impl AcpMapper {
                     if matches!(error, crate::AgentHostError::ProviderExited(_)) {
                         tag["exited"] = json!(true);
                     }
+                    // The agent itself said no.
+                    if matches!(error, crate::AgentHostError::Provider(_)) {
+                        tag["refused"] = json!(true);
+                    }
                     tag["error"] = json!(error.to_string());
                 }
             }
@@ -688,18 +692,25 @@ impl AcpMapper {
         }
         if let Some(values) = config::update_values(update) {
             let pending = self.with(session, |live| {
-                if !live.attached && live.history.is_none() {
+                if live.history.is_some() {
+                    // A replay tells what a setting once was; the session's
+                    // result tells what it is.
+                    return None;
+                }
+                if !live.attached {
                     match update.get("configOptions") {
                         Some(options) => live.early_options = Some(options.clone()),
                         None => live.early_mode = update.get("currentModeId").cloned(),
                     }
                 }
-                live.pending_keys()
+                Some(live.pending_keys())
             });
-            if text(update, "sessionUpdate") == Some("config_option_update") {
-                self.options_listed(dispatcher, session, update, &pending);
+            if let Some(pending) = pending {
+                if text(update, "sessionUpdate") == Some("config_option_update") {
+                    self.options_listed(dispatcher, session, update, &pending);
+                }
+                self.config_confirmed(dispatcher, session, values);
             }
-            self.config_confirmed(dispatcher, session, values);
             // The update's other fields (new choices, names) still reach clients.
             pass_through(
                 dispatcher,
@@ -787,13 +798,22 @@ impl AcpMapper {
 
     /// The agent reported config values: they become the session's, except
     /// where a client's newer change is still on its way to the agent. The ones
-    /// that changed are what a restarted agent goes back to.
+    /// that changed are what a restarted agent goes back to. A value for a
+    /// setting the session does not have, or of the wrong type, is not one.
     fn config_confirmed(
         &self,
         dispatcher: &Dispatcher,
         session: &SessionId,
         mut values: Map<String, Value>,
     ) {
+        let config = dispatcher
+            .session_state(&dispatcher.session_uri(session))
+            .and_then(|state| state.config);
+        values.retain(|key, value| {
+            config
+                .as_ref()
+                .is_some_and(|config| config::fits(config, key, value))
+        });
         let changed = self.with(session, |live| {
             let changed: Map<String, Value> = values
                 .iter()
@@ -933,8 +953,14 @@ impl AcpMapper {
         }
         if let Some(done) = done {
             // A start that was given up on no longer waits.
-            done.send(error.map_or(Ok(()), |error| Err(error.to_owned())))
-                .ok();
+            let refused = params.get("refused").is_some();
+            done.send(error.map_or(Ok(()), |why| {
+                Err(Unsettled {
+                    why: why.to_owned(),
+                    refused,
+                })
+            }))
+            .ok();
         }
         self.next_change(provider, dispatcher, session).await;
         self.start_deferred(provider, dispatcher, session).await;
@@ -1045,7 +1071,7 @@ impl AcpMapper {
         key: &str,
         value: &Value,
         deadline: Instant,
-    ) -> Result<(), String>
+    ) -> Result<(), Unsettled>
     where
         P: ProviderRuntime + Clone + 'static,
     {
@@ -1055,17 +1081,17 @@ impl AcpMapper {
             .and_then(|state| state.config)
             .unwrap_or_else(config::empty);
         if !config.schema.properties.contains_key(key) {
-            return Err(NOT_OFFERED.to_owned());
+            return Err(Unsettled::refused(NOT_OFFERED));
         }
         if let Some(why) = config::refusal(&config, key, value) {
-            return Err(why);
+            return Err(Unsettled::refused(why));
         }
         if self.with(session, |live| live.config.get(key) == Some(value)) {
             return Ok(());
         }
         let left = deadline.saturating_duration_since(Instant::now());
         if left.is_zero() {
-            return Err(NO_ANSWER.to_owned());
+            return Err(Unsettled::no_answer(NO_ANSWER));
         }
         let (method, params) = config::set_request(&agent_result(dispatcher, session), key, value);
         let id = uuid::Uuid::new_v4().to_string();
@@ -1091,7 +1117,7 @@ impl AcpMapper {
         // The sender goes when the agent stops.
         answered
             .await
-            .unwrap_or_else(|_| Err("the agent stopped".to_owned()))
+            .unwrap_or_else(|_| Err(Unsettled::no_answer("the agent stopped")))
     }
 
     /// ACP's session info: the title becomes the session's, and every other
@@ -1339,6 +1365,38 @@ impl AcpMapper {
                 kind = error.kind(),
                 "permission answer not delivered"
             );
+        }
+    }
+}
+
+/// Why one setting of a just-started agent did not take.
+#[derive(Debug)]
+struct Unsettled {
+    why: String,
+    /// The agent will not take it, as [`Unset::refused`].
+    refused: bool,
+}
+
+impl Unsettled {
+    fn refused(why: impl Into<String>) -> Self {
+        Self {
+            why: why.into(),
+            refused: true,
+        }
+    }
+
+    fn no_answer(why: &str) -> Self {
+        Self {
+            why: why.to_owned(),
+            refused: false,
+        }
+    }
+
+    fn of(self, key: String) -> Unset {
+        Unset {
+            key,
+            why: self.why,
+            refused: self.refused,
         }
     }
 }
@@ -1645,7 +1703,7 @@ where
         &self,
         context: MapContext<'_, P>,
         config: &Map<String, Value>,
-    ) -> Vec<(String, String)> {
+    ) -> Vec<Unset> {
         // One limit for them all: Stop and every other action wait behind this.
         let deadline = Instant::now() + self.config_timeout;
         let mut refused = Vec::new();
@@ -1657,8 +1715,8 @@ where
             for (key, value) in std::mem::take(&mut waiting) {
                 match self.set_now(&context, &key, &value, deadline).await {
                     Ok(()) => set.push((key, value)),
-                    Err(why) if why == NOT_OFFERED && !last => waiting.push((key, value)),
-                    Err(why) => refused.push((key, why)),
+                    Err(why) if why.why == NOT_OFFERED && !last => waiting.push((key, value)),
+                    Err(why) => refused.push(why.of(key)),
                 }
             }
             let kept = self.with(context.session, |live| live.config.clone());
@@ -1672,7 +1730,7 @@ where
                         || NOT_OFFERED.to_owned(),
                         |now| format!("the agent set it to {now} instead"),
                     );
-                    (key, now)
+                    Unsettled::refused(now).of(key)
                 }));
             } else {
                 waiting.extend(moved);

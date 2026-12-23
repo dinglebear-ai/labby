@@ -10,9 +10,11 @@ The agent host lets AHP clients start, watch and steer coding agents through
 Labby. It speaks the [Agent Host Protocol](https://github.com/microsoft/agent-host-protocol)
 (AHP) 1.1 to any number of clients over one WebSocket, and drives Claude and
 Codex over ACP v1 through their official adapters (`claude-agent-acp`,
-`codex-acp`), each under one of the owner's accounts. Every client subscribed
-to a session sees the same ordered action stream, and every agent session gets
-a Labby MCP endpoint scoped to its owner, so agents get the owner's tools.
+`codex-acp`), each under one of the owner's accounts, and any other ACP agent
+configured under `[agent_host.<name>]`, which runs with its own login. Every
+client subscribed to a session sees the same ordered action stream, and every
+agent session gets a Labby MCP endpoint scoped to its owner, so agents get the
+owner's tools.
 
 Status: in development. The runtime lives in `crates/labby-agent-host`. The
 host core serves `GET /v1/agent-host` (a WebSocket, `lab:admin`, same-origin
@@ -75,7 +77,7 @@ The limits are fixed in code:
 | --- | --- | --- |
 | Running agents | 20 | `N agents are running, the limit; close a session before starting another` |
 | New sessions | 10 a minute | `N sessions were created in the last 60s; wait before creating more` |
-| Idle stop | 30 minutes, checked every 5 | an adapter with no running turn and no subscribed client is stopped; its next turn reattaches it |
+| Idle stop | 30 minutes, checked every 5 | an adapter with no running turn and no subscribed client is stopped; its next turn reattaches it. An agent that advertises neither `loadSession` nor `sessionCapabilities.resume` cannot open a session again, so it keeps running, and keeps its slot, until the session is disposed |
 | `listSessions` page | 100 sessions | the default and largest page |
 | WebSocket message | 4 MiB | the largest message or frame the route accepts |
 | Client queue | 4,096 messages | a client that falls this far behind is disconnected and must reconnect |
@@ -170,7 +172,7 @@ bridge (MIT). Every state change goes through the `ahp` crate's reducers.
 | `session/configChanged` from a client | `session/set_mode` or `session/set_config_option`, one at a time; a value the agent does not list is rejected, and a change it refuses or does not answer in 30 seconds goes back to its value, with the reason under `_meta.acp`. A message sent after a change waits for it, and is not sent if the change fails |
 | `createSession` `config` | the same calls, before the session is ready; each value that did not take is under `_meta.refusedConfig` with why |
 | `session/configChanged` from the host | `current_mode_update`, `config_option_update`; the latter lists every option, so it also replaces the config schema and `_meta.acpSession.configOptions` |
-| `chat/responsePart` `systemNotification`, severity under `_meta.acp.notice` | `notice` (the host advertises `session.notices`); between turns it shows as a short turn of its own |
+| `chat/responsePart` `systemNotification`, severity under `_meta.acp.notice` | `notice` (the host advertises `session.notices`); between turns it shows as a short turn of its own, or in the next turn when the last one can still be resumed |
 | `chat/turnsLoaded` | the replay of `session/load`, between the provider's `_labby/history_started` and `_labby/history_loaded` |
 | `session/metaChanged` `_meta.acp` | everything else, including URL elicitations and any other agent request, which stays open for a client |
 
@@ -188,7 +190,7 @@ starts an agent when a session needs one.
 | --- | --- |
 | `config.account` | the Labby account the adapter runs under, fixed for the session |
 | `workingDirectories` | the agent's working folder (`file:` URIs on the host). With none, the session runs in its own private folder, `agent-host/workspaces/<session id in hex>/` under the installation root, the same on every start and removed when the session is disposed; a new session with that id discards a folder left behind. Clients get its path under `_meta.acp` (`{"method": "createSession", "workingDirectory", "note"}`). An id over 120 bytes needs a working directory |
-| any other `config` key | never applied: the host offers no session-config schema yet, so once the agent's session is ready each key reaches clients under `_meta.acp` as `{"method": "createSession", "configId", "error": "the agent has no such setting"}` |
+| any other `config` key | the agent's mode or config option of that id, set before the session is ready. One that did not take is under `_meta.refusedConfig` with why, and reaches clients under `_meta.acp` as `{"method": "createSession", "configId", "error"}` |
 | `_meta.acp.sessionId` | `session/load` (or `session/resume`) of that agent session instead of `session/new`, so a session started outside the host continues in it. One that a host session already runs is refused: as not found for another owner, and as a conflict naming that session for its own owner |
 | `_meta.acp.mcpServers` | ACP `McpServer` objects sent after the host's own; stdio always, HTTP and SSE only when the agent advertises them, otherwise the start fails naming the server |
 | `_meta.acp.systemPrompt` | ACP `systemPrompt` when the agent advertises `sessionCapabilities.systemPrompt`; otherwise an `append` prompt's text leads the first prompt the host sends in that session, resumed or not and across an idle stop, and the provider's `_labby/instructions_in_prompt` notice says so |
@@ -243,15 +245,18 @@ reaches `_meta.acp` and the change goes back to the agent's value.
 
 A restarted agent is set back to the settings it had last confirmed before its
 next message goes out. If it no longer takes one, that message is not sent and
-the turn's error says which setting changed. A setting the agent had already
-stopped offering is forgotten. All of a start's settings share one 30 second
+the turn's error says which setting changed. A setting the agent refused or had
+stopped offering is forgotten; one it did not answer for is asked for again on
+its next start. All of a start's settings share one 30 second
 limit, since Stop waits behind them.
 
 An agent under its own `[agent_host.<name>]` runs with its own login, which
 every admin of this Labby shares. Naming an account for one is refused. The
 session index is at version 3 since these agents exist, and an older Labby
-refuses to open it: to go back, move `agent-host/sessions.sqlite3` aside, which
-drops the session list but not the agents' own history.
+refuses to open it, and also refuses a configuration with such a table: to go
+back, remove the `[agent_host.<name>]` tables and move
+`agent-host/sessions.sqlite3` aside, which drops the session list but not the
+agents' own history.
 
 ## Contract
 
@@ -261,7 +266,7 @@ drops the session list but not the agents' own history.
   channel that applies backpressure rather than discarding. Adapter stderr and
   other non-protocol lines are redacted and cut to 2,048 characters. Lines no
   single owner's session may see (written before a session exists, or by a
-  Claude adapter that several owners share) are logged, not forwarded. A
+  Claude or custom adapter that several owners share) are logged, not forwarded. A
   stdout frame over 16 MiB stops the adapter (see
   [Files and limits](#files-and-limits)).
 - **Client actions the agent cannot follow.** `chat/truncated` is refused
@@ -281,7 +286,8 @@ drops the session list but not the agents' own history.
   belong to one principal, and every AHP read and action checks the owner,
   not only listing. The agents themselves share one trust domain: every
   owner's adapters run as Labby's OS user, Claude sessions with the same
-  config folder share one `claude-agent-acp` process, and an agent can read
+  config folder share one `claude-agent-acp` process, all sessions of a custom
+  agent share one process of it, and an agent can read
   any file that user can, including other owners' Codex logins and session
   transcripts. Through the linked-Labby relay, every caller acts on the peer
   as the link token's one identity there. Give `lab:admin` only to principals

@@ -151,6 +151,19 @@ pub(crate) fn empty() -> SessionConfigState {
     }
 }
 
+/// Whether the session has setting `key` and `value` is of its type.
+pub(crate) fn fits(config: &SessionConfigState, key: &str, value: &Value) -> bool {
+    config
+        .schema
+        .properties
+        .get(key)
+        .is_some_and(|property| match property.r#type.as_str() {
+            "boolean" => value.is_boolean(),
+            "string" => value.is_string(),
+            _ => true,
+        })
+}
+
 /// Why `value` cannot be set for `key`, or `None` when the session offers it.
 pub(crate) fn refusal(config: &SessionConfigState, key: &str, value: &Value) -> Option<String> {
     let Some(property) = config.schema.properties.get(key) else {
@@ -161,12 +174,7 @@ pub(crate) fn refusal(config: &SessionConfigState, key: &str, value: &Value) -> 
             "session config property {key:?} is not sessionMutable"
         ));
     }
-    let fits = match property.r#type.as_str() {
-        "boolean" => value.is_boolean(),
-        "string" => value.is_string(),
-        _ => true,
-    };
-    if !fits {
+    if !fits(config, key, value) {
         return Some(format!(
             "session config property {key:?} takes a {}",
             property.r#type

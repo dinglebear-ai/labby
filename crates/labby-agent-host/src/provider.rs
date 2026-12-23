@@ -661,8 +661,16 @@ impl ProviderRuntime for AcpProviderRuntime {
         // Reserve the host id before any await, so two starts of one id can
         // never both open adapter sessions under it.
         {
-            let sessions = lock(&self.sessions);
+            let mut sessions = lock(&self.sessions);
             let mut starting = lock(&self.starting);
+            // An adapter that exited by itself left its sessions here; they
+            // run nothing, so each may start again.
+            if sessions
+                .get(&request.session_id)
+                .is_some_and(|entry| !entry.closing && !entry.process.is_alive())
+            {
+                sessions.remove(&request.session_id);
+            }
             if sessions.contains_key(&request.session_id)
                 || !starting.insert(request.session_id.clone())
             {
@@ -723,6 +731,8 @@ impl ProviderRuntime for AcpProviderRuntime {
                 return Ok(StartedSession {
                     provider_session_id,
                     result,
+                    reopens: process.advertises("/loadSession")
+                        || process.advertises("/sessionCapabilities/resume"),
                 });
             }
         }

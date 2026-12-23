@@ -80,6 +80,9 @@ pub(super) struct SessionEntry {
     published: Value,
     /// Whether an adapter currently runs this session.
     pub(super) attached: bool,
+    /// Whether the agent can open this session again after it stops. One that
+    /// cannot is not stopped for being idle: the conversation would be lost.
+    reopens: bool,
     /// How many times this session's adapter has exited, so a start that
     /// raced an exit can tell.
     pub(super) exits: u64,
@@ -140,7 +143,7 @@ pub(super) struct Core {
     /// each. `resume_is_free` reads the index outside this lock, and a
     /// disposed session's adapter runs until its dispose job ends, so each
     /// stays until its start fails or its dispose finishes.
-    resumed: HashMap<String, (String, OwnerId)>,
+    resumed: HashMap<(ProviderKind, String), (String, OwnerId)>,
     /// Adapters being stopped; they keep their running slot until stopped.
     stopping: usize,
     /// Bumped on every disposal, so a restore can tell its listing is stale.
@@ -669,6 +672,7 @@ impl Core {
                 subs: HashSet::new(),
                 published: Value::Null,
                 attached: false,
+                reopens: true,
                 exits: 0,
                 detaching: false,
                 last_activity: Instant::now(),
@@ -720,10 +724,15 @@ impl Core {
             Job::Create { resume, .. } => resume.clone(),
             _ => None,
         };
-        if let Some(id) = resuming.as_deref()
-            && let Some((held, holder)) = self.resumed.get(id)
+        let resuming = resuming.map(|id| (provider, id));
+        if let Some(key) = &resuming
+            && let Some((held, holder)) = self.resumed.get(key)
         {
-            return Err(super::server::resume_refused(id, held, *holder == owner));
+            return Err(super::server::resume_refused(
+                &key.1,
+                held,
+                *holder == owner,
+            ));
         }
         let created_at = now();
         let chat_uri = dispatchable::new_chat_uri();
@@ -736,8 +745,8 @@ impl Core {
             &created_at,
         );
         let modified_at = created_at.clone();
-        if let Some(id) = resuming {
-            self.resumed.insert(id, (uri.to_owned(), owner.clone()));
+        if let Some(key) = resuming {
+            self.resumed.insert(key, (uri.to_owned(), owner.clone()));
         }
         let receiver =
             self.insert_session(uri, owner, provider, state, created_at, modified_at, None);
@@ -810,8 +819,9 @@ impl Core {
         match outcome {
             Ok(record) => {
                 if let Some(entry) = self.sessions.get_mut(uri) {
+                    // `attached` is already right: the agent may have exited
+                    // since it attached, and the next message then resumes it.
                     entry.record = Some(record);
-                    entry.attached = true;
                     entry.last_activity = Instant::now();
                 }
                 self.commit_internal(uri, action(json!({"type": "session/ready"})));
@@ -1113,6 +1123,12 @@ impl Core {
             Some(conn),
         ) {
             Ok(seq) => {
+                // The agent may still have to act on it, so it is not idle.
+                if let Some(uri) = self.session_of(channel)
+                    && let Some(entry) = self.sessions.get_mut(&uri)
+                {
+                    entry.last_activity = Instant::now();
+                }
                 if let Some(key) = self.client_key(conn)
                     && let Some(record) = self.clients.get_mut(&key)
                 {
@@ -1625,9 +1641,10 @@ impl Core {
         Some(record.clone())
     }
 
-    pub(super) fn set_attached(&mut self, uri: &str, record: Option<SessionRecord>) {
+    pub(super) fn set_attached(&mut self, uri: &str, record: Option<SessionRecord>, reopens: bool) {
         if let Some(entry) = self.sessions.get_mut(uri) {
             entry.attached = true;
+            entry.reopens = reopens;
             entry.last_activity = Instant::now();
             if record.is_some() {
                 entry.record = record;
@@ -1659,10 +1676,12 @@ impl Core {
         )
     }
 
-    /// Apply actions to a chat with no turn running, all or none.
+    /// Apply actions to a chat with no turn running, all or none. Not to one
+    /// whose last turn can be resumed, since only the last turn can be.
     pub(super) fn dispatch_if_idle(&mut self, chat: &str, actions: Vec<StateAction>) -> bool {
         let idle = self.chats.get(chat).is_some_and(|entry| {
             entry.state.active_turn.is_none()
+                && dispatchable::resumable_turn(&entry.state).is_none()
                 && self
                     .sessions
                     .get(&entry.session)
@@ -1676,6 +1695,26 @@ impl Core {
             }
         }
         idle
+    }
+
+    /// After a restarted agent was asked to go back to `wanted`: keep those for
+    /// its next start too, but not the ones it will not take.
+    pub(super) fn settle_settings(
+        &mut self,
+        uri: &str,
+        wanted: &Map<String, Value>,
+        refused: impl Fn(&str) -> bool,
+    ) {
+        if wanted.is_empty() {
+            return;
+        }
+        let kept: Map<String, Value> = wanted
+            .iter()
+            .filter(|(key, _)| !refused(key))
+            .map(|(key, value)| (key.clone(), value.clone()))
+            .collect();
+        self.forget_settings(uri, refused);
+        self.keep_settings(uri, &kept);
     }
 
     /// Remember settings the agent confirmed, for its next start.
@@ -1756,12 +1795,14 @@ impl Core {
     /// Sessions whose adapter has been idle longer than the limit: attached,
     /// with no active turn and no subscribers. Marks them detached; the
     /// caller closes their adapters.
-    /// Attached, unwatched, with no active turn, and quiet past `timeout`.
+    /// Attached, unwatched, with no active turn, quiet past `timeout`, and
+    /// run by an agent that can open the session again.
     fn is_idle(&self, uri: &str, timeout: std::time::Duration) -> bool {
         let Some(s) = self.sessions.get(uri) else {
             return false;
         };
         s.attached
+            && s.reopens
             && s.subs.is_empty()
             && s.last_activity.elapsed() >= timeout
             && s.state.chats.iter().all(|c| {

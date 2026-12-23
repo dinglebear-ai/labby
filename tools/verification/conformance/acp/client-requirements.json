@@ -672,7 +672,7 @@
       "keyword": "SHOULD",
       "text": "If an Agent provides configOptions, Clients SHOULD use them instead of the modes field.",
       "status": "client_application",
-      "reason": "Display and permission choices belong to the AHP client; the host passes the agent's session result and updates through as given."
+      "reason": "The host offers clients both the agent's modes and its config options, and only the option when one has the id mode, because an agent's modes need not be among its options. Which of them to show is the AHP client's choice."
     },
     {
       "id": "ACP-V1-CONFIG-CLIENT-RESPECT-ORDER",
@@ -736,7 +736,7 @@
       "keyword": "SHOULD",
       "text": "Clients that support config options SHOULD use configOptions exclusively and ignore modes",
       "status": "client_application",
-      "reason": "Display and permission choices belong to the AHP client; the host passes the agent's session result and updates through as given."
+      "reason": "The host offers clients both the agent's modes and its config options, and only the option when one has the id mode, because an agent's modes need not be among its options. Which of them to show is the AHP client's choice."
     },
     {
       "id": "ACP-V1-CONFIG-CLIENT-FALLBACK-TO-MODES",
@@ -744,7 +744,7 @@
       "keyword": "SHOULD",
       "text": "Clients that don't support config options SHOULD fall back to modes",
       "status": "client_application",
-      "reason": "Display and permission choices belong to the AHP client; the host passes the agent's session result and updates through as given."
+      "reason": "The host offers clients both the agent's modes and its config options, and only the option when one has the id mode, because an agent's modes need not be among its options. Which of them to show is the AHP client's choice."
     },
     {
       "id": "ACP-V1-EXT-META-TRACE-KEYS-RESERVED",

@@ -29,8 +29,13 @@ const MOCK_AGENT: &str = include_str!("mock_acp_agent.py");
 
 /// The mock agent in `dir`, behaving as `profile` says, and its transcript.
 fn mock_agent(dir: &std::path::Path, profile: &Value) -> (LaunchSpec, PathBuf) {
+    scripted_agent(dir, MOCK_AGENT, profile)
+}
+
+/// An agent that runs `source`, and its transcript.
+fn scripted_agent(dir: &std::path::Path, source: &str, profile: &Value) -> (LaunchSpec, PathBuf) {
     let script = dir.join("mock_acp_agent.py");
-    std::fs::write(&script, MOCK_AGENT).unwrap();
+    std::fs::write(&script, source).unwrap();
     let transcript = dir.join("transcript.jsonl");
     let mut env = BTreeMap::new();
     env.insert("MOCK_ACP_PROFILE".to_owned(), profile.to_string());
@@ -670,8 +675,13 @@ impl CustomAgent {
     const SESSION: &'static str = "ahp-session:/e2e";
 
     async fn start(profile: Value) -> Self {
+        Self::start_as(MOCK_AGENT, profile).await
+    }
+
+    /// [`Self::start`] with another agent's script.
+    async fn start_as(script: &str, profile: Value) -> Self {
         let dir = tempfile::tempdir().unwrap();
-        let (spec, transcript) = mock_agent(dir.path(), &profile);
+        let (spec, transcript) = scripted_agent(dir.path(), script, &profile);
         let provider = ProviderKind::from_name("helper").unwrap();
         let config = ProviderConfig {
             custom: BTreeMap::from([("helper".to_owned(), spec)]),
@@ -907,5 +917,56 @@ async fn a_custom_agent_answers_an_ahp_client() {
         .call("disposeSession", json!({"channel": CustomAgent::SESSION}))
         .await;
     assert!(closed.get("error").is_none(), "{closed}");
+    agent.runtime.shutdown().await;
+}
+
+/// An agent that dies on a message saying "crash", and can load its session.
+const FRAGILE_AGENT: &str = r#"
+import json, os, sys
+out = open(os.environ["MOCK_ACP_TRANSCRIPT"], "a", encoding="utf-8")
+for line in sys.stdin:
+    out.write(json.dumps(line) + "\n")
+    out.flush()
+    message = json.loads(line)
+    method = message.get("method")
+    if "id" not in message or method is None:
+        continue
+    if "crash" in line:
+        sys.exit(3)
+    result = {}
+    if method == "initialize":
+        result = {"protocolVersion": 1, "agentCapabilities": {"loadSession": True}}
+    elif method == "session/new":
+        result = {"sessionId": "s-1"}
+    elif method == "session/prompt":
+        result = {"stopReason": "end_turn"}
+    print(json.dumps({"jsonrpc": "2.0", "id": message["id"], "result": result}), flush=True)
+"#;
+
+/// A session whose agent died takes the next message with a new one.
+#[tokio::test]
+async fn a_session_runs_again_after_its_agent_crashed() {
+    let mut agent = CustomAgent::start_as(FRAGILE_AGENT, json!({})).await;
+    let chat = agent.chat.clone();
+    for (index, (turn, text, state)) in [("t1", "crash", "error"), ("t2", "hello", "complete")]
+        .into_iter()
+        .enumerate()
+    {
+        let started = json!({
+            "type": "chat/turnStarted", "turnId": turn, "startedAt": "2026-12-22T00:00:00Z",
+            "message": {"text": text, "origin": {"kind": "user"}},
+        });
+        assert_eq!(agent.dispatch(&chat, started).await, None);
+        let dispatcher = agent.dispatcher.clone();
+        let ended = || {
+            let chat = dispatcher.chat_state(&chat)?;
+            chat.active_turn.is_none().then_some(())?;
+            serde_json::to_value(chat.turns.get(index)?).ok()
+        };
+        eventually(|| ended().is_some()).await;
+        let ended = ended().unwrap();
+        assert_eq!(ended["state"], state, "{ended}");
+    }
+    assert_eq!(agent.sent("session/load")[0]["sessionId"], "s-1");
     agent.runtime.shutdown().await;
 }

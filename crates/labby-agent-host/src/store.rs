@@ -151,15 +151,16 @@ impl SessionStore for SqliteSessionStore {
 
     async fn find_by_provider_session(
         &self,
+        provider: ProviderKind,
         provider_session_id: &str,
     ) -> Result<Option<SessionRecord>> {
         let id = provider_session_id.to_owned();
         self.run(move |db| {
             db.query_row(
                 &format!(
-                    "SELECT {COLUMNS} FROM agent_sessions WHERE provider_session_id = ?1 LIMIT 1"
+                    "SELECT {COLUMNS} FROM agent_sessions WHERE provider = ?1 AND provider_session_id = ?2 LIMIT 1"
                 ),
-                [id],
+                [provider.as_str(), id.as_str()],
                 raw_row,
             )
             .optional()?

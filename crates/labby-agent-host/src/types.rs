@@ -314,6 +314,8 @@ pub struct StartedSession {
     /// The adapter's `session/new` or `session/resume` result, verbatim
     /// (modes, models, config options).
     pub result: Value,
+    /// Whether the adapter can open the session again after it stops.
+    pub reopens: bool,
 }
 
 /// Something an adapter sent the host, kept as raw ACP JSON-RPC parts.
@@ -455,10 +457,12 @@ pub trait SessionStore: Send + Sync {
     /// Remove a session from the index.
     fn delete_session(&self, session_id: &SessionId) -> impl Future<Output = Result<()>> + Send;
 
-    /// The host session, of any owner, that runs the agent session
-    /// `provider_session_id`, if the index holds one.
+    /// The host session, of any owner, that runs this provider's agent session
+    /// `provider_session_id`, if the index holds one. Two providers can use
+    /// the same id.
     fn find_by_provider_session(
         &self,
+        provider: ProviderKind,
         provider_session_id: &str,
     ) -> impl Future<Output = Result<Option<SessionRecord>>> + Send;
 

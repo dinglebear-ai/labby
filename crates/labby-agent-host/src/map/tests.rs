@@ -1,5 +1,7 @@
 //! The mapper against a real host and a scripted adapter.
 
+mod restarts;
+
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -9,7 +11,7 @@ use serde_json::{Value, json};
 use tokio::sync::mpsc;
 
 use super::{AcpMapper, CONFIG_RESULT_METHOD, PROMPT_RESULT_METHOD, STEER_RESULT_METHOD};
-use crate::host::{Connection, Host, Limits, MapContext, Mapper};
+use crate::host::{Connection, Host, Limits, MapContext, Mapper, Unset};
 use crate::provider::{HISTORY_LOADED_METHOD, HISTORY_STARTED_METHOD};
 use crate::{
     AccountId, AccountLaunch, AccountResolver, OwnerId, ProviderEvent, ProviderKind,
@@ -42,13 +44,17 @@ impl SessionStore for Store {
         self.0.lock().unwrap().remove(id);
         Ok(())
     }
-    async fn find_by_provider_session(&self, id: &str) -> Result<Option<SessionRecord>> {
+    async fn find_by_provider_session(
+        &self,
+        provider: ProviderKind,
+        id: &str,
+    ) -> Result<Option<SessionRecord>> {
         Ok(self
             .0
             .lock()
             .unwrap()
             .values()
-            .find(|r| r.provider_session_id.as_deref() == Some(id))
+            .find(|r| r.provider == provider && r.provider_session_id.as_deref() == Some(id))
             .cloned())
     }
 }
@@ -134,6 +140,7 @@ impl ProviderRuntime for Adapter {
         Ok(StartedSession {
             provider_session_id: format!("acp-{}", request.session_id),
             result: result.unwrap_or(Value::Null),
+            reopens: true,
         })
     }
     async fn request(&self, _: &SessionId, method: &str, params: Value) -> Result<Value> {
@@ -2668,7 +2675,14 @@ async fn starting_settings_share_one_time_limit_and_end_with_the_agent() {
         f.mapper.apply_config(context(), one.as_object().unwrap()),
         stop
     );
-    assert_eq!(refused, [("b".to_owned(), "the agent stopped".to_owned())]);
+    assert_eq!(
+        refused,
+        [Unset {
+            key: "b".to_owned(),
+            why: "the agent stopped".to_owned(),
+            refused: false,
+        }]
+    );
 }
 
 #[tokio::test]
