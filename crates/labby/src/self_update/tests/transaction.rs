@@ -69,6 +69,7 @@ async fn native_mutations_respect_real_shell_transaction_lock() {
         false,
         |_| Ok(()),
     );
+    assert_lock_released(|| acquire_update_lock(dir.path()));
     let automatic = automatic_with_catalog(&binary, false, Some(UpdateChannel::Dev), async {
         Ok(vec![])
     })
