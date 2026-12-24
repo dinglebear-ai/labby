@@ -6427,6 +6427,7 @@
           "action": {
             "type": "string",
             "enum": [
+              "access.whoami",
               "access.team.create",
               "access.team.list",
               "access.team.member.add",

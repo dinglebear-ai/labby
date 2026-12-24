@@ -675,6 +675,8 @@ fn authority_metadata(service: &str, action: &str, requires_admin: bool) -> Auth
             && matches!(action, "access.team.list" | "access.project.effective.list")
         {
             "caller_membership_projection"
+        } else if service == "access" && action == "access.whoami" {
+            "caller_identity_projection"
         } else if service == "projects" && action == "projects.list" {
             "team_project_membership"
         } else {

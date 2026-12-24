@@ -673,6 +673,39 @@
     "scenario_owner": "catalog_governance"
   },
   {
+    "service": "access",
+    "action": "access.whoami",
+    "canonical_action": null,
+    "applicable_surfaces": [
+      "mcp",
+      "api"
+    ],
+    "applicable_features": [
+      "all",
+      "api-docs",
+      "base",
+      "default",
+      "fs",
+      "gateway-host",
+      "lab-admin",
+      "no-default",
+      "skills"
+    ],
+    "scenario_kind": "live_invoke",
+    "scenario_id": "live_invoke::access::access_whoami",
+    "minimum_evidence": "live_success",
+    "api_minimum": "live_success",
+    "setup_ref": "disposable-home",
+    "fixture_params": {
+      "fixture": "isolated_access_workflow",
+      "parameters": {}
+    },
+    "required": true,
+    "exclusion_reason": null,
+    "persistence_class": "none",
+    "scenario_owner": "surface_action_runner"
+  },
+  {
     "service": "agents",
     "action": "agents.create",
     "canonical_action": null,

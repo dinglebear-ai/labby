@@ -173,6 +173,15 @@
       "personal_no_membership": "allow",
       "platform_admin": "allow"
     },
+    "access:access.whoami": {
+      "required_capability": null,
+      "team_member": "allow",
+      "team_admin": "allow",
+      "team_owner": "allow",
+      "other_team_member": "allow",
+      "personal_no_membership": "allow",
+      "platform_admin": "allow"
+    },
     "agents:agents.create": {
       "required_capability": "scope.create",
       "team_member": "allow",

@@ -23,6 +23,7 @@ This is a global inventory, not the active runtime exposure. `Admin` and `Requir
 | `access` | `access.team_invitation.accept` | false | false | false |  | `resource_capability` | `scope.operate` | `platform` | `token*: string` | `object` | mcp, api |
 | `access` | `access.team_invitation.create` | false | false | false |  | `resource_capability` | `membership.manage` | `platform` | `team_id*: string`<br>`principal_id*: string`<br>`role*: string`<br>`token*: string`<br>`ttl_seconds*: integer` | `object` | mcp, api |
 | `access` | `access.team_project.assign` | false | false | false |  | `resource_capability` | `scope.manage` | `platform` | `team_id*: string`<br>`project_id*: string`<br>`role*: string` | `object` | mcp, api |
+| `access` | `access.whoami` | false | false | false |  | `caller_identity_projection` | `-` | `-` |  | `object` | mcp, api |
 | `access` | `help` | true | false | false |  | `transport` | `-` | `-` |  | `HelpPayload` | mcp, api |
 | `access` | `schema` | true | false | false |  | `transport` | `-` | `-` | `action*: string` | `ActionSpec` | mcp, api |
 | `agents` | `agents.create` | false | false | false |  | `resource_capability` | `scope.create` | `agent` | `agent_id*: string`<br>`owner_kind*: string`<br>`owner_id*: string`<br>`instructions*: string`<br>`model: string`<br>`content_digest: string`<br>`repository_digest: string`<br>`image_digest: string`<br>`harness_digest: string`<br>`loadout_digest: string`<br>`catalog_generation: string` | `object` | mcp, api |
