@@ -7,7 +7,7 @@ pub(crate) const EXPECTED_ACTIONS: usize = 207;
 pub(crate) const EXPECTED_CLI_ACTIONS: usize = 67;
 pub(crate) const EXPECTED_MCP_ACTIONS: usize = 201;
 pub(crate) const EXPECTED_API_ACTIONS: usize = 204;
-pub(crate) const EXPECTED_WEB_ACTIONS: usize = 85;
+pub(crate) const EXPECTED_WEB_ACTIONS: usize = 76;
 pub(crate) const EXPECTED_SHARED_CLI_MCP_API_ACTIONS: usize = 67;
 
 const INTENT_JSON: &str = include_str!("../fixtures/action_cases.json");
