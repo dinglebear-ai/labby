@@ -31,6 +31,8 @@ export interface PhoenixSession {
   /** Tool calls and questions that wait for the operator. */
   approvals?: PhoenixPendingApproval[]
   inputs?: PhoenixPendingInput[]
+  /** The agent the session runs. */
+  provider?: string
   /** A turn is running, whether or not this page started it. */
   running?: boolean
 }

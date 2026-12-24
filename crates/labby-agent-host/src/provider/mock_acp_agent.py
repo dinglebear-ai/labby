@@ -6,6 +6,8 @@ JSON string per line), and behaves as the JSON profile in MOCK_ACP_PROFILE
 says:
 
 - "initialize": the initialize result (default: ACP v1, no capabilities);
+- "only_v1": what any other protocol version gets: true for an error, "exit"
+  for none because the agent stops, "silent" for none ever;
 - "prompt_requests": agent-to-client requests sent during session/prompt,
   each {"method", "params"}; their ids are strings, so the host must echo a
   non-integer id;
@@ -86,17 +88,37 @@ def handle(message):
     params = message.get("params") or {}
     if request_id is None:
         return  # A notification: never answered.
-    if method == "initialize":
+    if method in profile.get("on", {}):
+        # {"updates": [...], "result": {...}} or {"error": {...}}, for any method.
+        script = profile["on"][method]
+        for update in script.get("updates", []):
+            send({"jsonrpc": "2.0", "method": "session/update",
+                  "params": {"sessionId": params.get("sessionId"), "update": update}})
+        answer = {"error": script["error"]} if "error" in script else {"result": script["result"]}
+        send({"jsonrpc": "2.0", "id": request_id, **answer})
+    elif method == "initialize" and profile.get("only_v1") and params.get("protocolVersion") != 1:
+        if profile["only_v1"] == "exit":
+            sys.exit(1)
+        if profile["only_v1"] == "silent":
+            print("not a protocol message", flush=True)
+            return
+        send({"jsonrpc": "2.0", "id": request_id,
+              "error": {"code": -32022, "message": "Unsupported protocol version"}})
+    elif method == "initialize":
         ok(request_id, profile.get("initialize", {"protocolVersion": 1, "agentCapabilities": {}}))
     elif method == "session/new":
         sessions += 1
         ok(request_id, {**session, "sessionId": f"s-{sessions}"})
+    elif method == "session/set_mode" and params.get("modeId") in profile.get("refuse_modes", []):
+        send({"jsonrpc": "2.0", "id": request_id, "error": {"code": -32000, "message": "not now"}})
     elif method in ("session/load", "session/resume", "session/close", "session/set_mode"):
         ok(request_id, {})
     elif method == "session/set_config_option" and "configOptions" in session:
         for option in session["configOptions"]:
             if option["id"] == params.get("configId"):
-                option["currentValue"] = params.get("value")
+                value = params.get("value")
+                # An agent can settle on another value than the one asked for.
+                option["currentValue"] = profile.get("settles_on", {}).get(str(value), value)
         ok(request_id, {"configOptions": session["configOptions"]})
     elif method == "session/list":
         ok(request_id, {"sessions": []})

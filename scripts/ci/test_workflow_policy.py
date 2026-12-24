@@ -33,7 +33,12 @@ class WorkflowPolicyTests(unittest.TestCase):
         run = next(step for step in job["steps"] if step.get("name") == "Run bounded hermetic product E2E shards")
         self.assertLess(job["steps"].index(build), job["steps"].index(run))
         self.assertEqual(build["timeout-minutes"], "35")
-        self.assertIn("cargo build -p labby --all-features --bin labby --bin labby-openapi-mcp --locked", build["run"])
+        # `cargo test` already builds both product binaries for these targets.
+        # A separate `cargo build` resolves different features, so it compiles
+        # everything from tokio up a second time.
+        self.assertNotIn("cargo build", build["run"])
+        setup = next(step for step in job["steps"] if step.get("uses") == "./.github/actions/setup-rust-kache")
+        self.assertEqual(setup["with"]["cache-key"], "labby-live-e2e")
         self.assertIn("--no-run", build["run"])
         harness_targets = set(re.findall(r"--test ([a-z_]+)", (root / "scripts/ci/labby-live-e2e.sh").read_text()))
         self.assertTrue(harness_targets)

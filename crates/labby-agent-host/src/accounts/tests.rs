@@ -25,13 +25,13 @@ impl SecretSealer for TestSealer {
     }
 }
 
-fn fixture() -> (tempfile::TempDir, Accounts) {
+pub(super) fn fixture() -> (tempfile::TempDir, Accounts) {
     let dir = tempfile::tempdir().unwrap();
     let accounts = Accounts::memory(dir.path().join("codex"), Arc::new(TestSealer)).unwrap();
     (dir, accounts)
 }
 
-fn owner(name: &str) -> OwnerId {
+pub(super) fn owner(name: &str) -> OwnerId {
     OwnerId::new(name)
 }
 

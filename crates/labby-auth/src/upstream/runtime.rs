@@ -197,6 +197,7 @@ mod tests {
             socket_path: None,
             headers: Default::default(),
             headers_env: Default::default(),
+            agent_host_url: None,
             command: None,
             args: Vec::new(),
             bearer_token_env: None,

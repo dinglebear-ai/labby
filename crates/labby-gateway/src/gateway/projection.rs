@@ -26,6 +26,7 @@ pub(super) fn config_view(
         name: upstream.name.clone(),
         enabled: upstream.enabled,
         url: upstream.url.as_deref().map(redact_url),
+        agent_host_url: upstream.agent_host_url.as_deref().map(redact_url),
         command,
         args,
         bearer_token_env: upstream.bearer_token_env.clone(),
@@ -892,6 +893,18 @@ mod tests {
         assert_eq!(view.args[4], "[redacted]");
     }
 
+    #[test]
+    fn config_view_shows_a_configured_agent_host_address() {
+        let mut upstream = upstream_fixture(None, &[], Some("https://proxy.example/b/mcp/x"));
+        let view = |upstream: &UpstreamConfig| {
+            config_view(upstream, &CodeModeConfig::default()).agent_host_url
+        };
+        assert_eq!(view(&upstream), None);
+        let address = "wss://proxy.example/b/v1/agent-host";
+        upstream.agent_host_url = Some(address.to_string());
+        assert_eq!(view(&upstream).as_deref(), Some(address));
+    }
+
     #[tokio::test]
     async fn closed_global_transport_disconnects_server_and_runtime_views() {
         let pool = crate::upstream::pool::testsupport::static_catalog_pool("fixture").await;
@@ -996,6 +1009,7 @@ mod tests {
             socket_path: None,
             headers: Default::default(),
             headers_env: Default::default(),
+            agent_host_url: None,
             bearer_token_env: None,
             command: command.map(str::to_string),
             args: args.iter().map(|a| a.to_string()).collect(),

@@ -8,7 +8,8 @@
 //! Each test names the roster IDs it checks; the disposition of every client
 //! requirement in that roster is in
 //! `tools/verification/conformance/acp/client-requirements.json`, which
-//! `scripts/ci/test_acp_client_conformance.py` keeps in step with this file.
+//! `scripts/ci/test_acp_client_conformance.py` keeps in step with this file
+//! and `session_tests.rs`.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -25,17 +26,21 @@ use crate::map::AcpMapper;
 use crate::store::SqliteSessionStore;
 use crate::{OwnerId, SecretValue, SessionStore as _};
 
-const MOCK_AGENT: &str = include_str!("mock_acp_agent.py");
+pub(super) const MOCK_AGENT: &str = include_str!("mock_acp_agent.py");
 
 /// The mock agent in `dir`, behaving as `profile` says, and its transcript.
 fn mock_agent(dir: &std::path::Path, profile: &Value) -> (LaunchSpec, PathBuf) {
     scripted_agent(dir, MOCK_AGENT, profile)
 }
 
-/// An agent that runs `source`, and its transcript.
-fn scripted_agent(dir: &std::path::Path, source: &str, profile: &Value) -> (LaunchSpec, PathBuf) {
+/// [`mock_agent`] with another script, which takes the same environment.
+pub(super) fn scripted_agent(
+    dir: &std::path::Path,
+    agent: &str,
+    profile: &Value,
+) -> (LaunchSpec, PathBuf) {
     let script = dir.join("mock_acp_agent.py");
-    std::fs::write(&script, source).unwrap();
+    std::fs::write(&script, agent).unwrap();
     let transcript = dir.join("transcript.jsonl");
     let mut env = BTreeMap::new();
     env.insert("MOCK_ACP_PROFILE".to_owned(), profile.to_string());
@@ -77,6 +82,7 @@ impl Mock {
             custom: Default::default(),
             initialize_timeout: Duration::from_secs(10),
             shutdown_grace: Duration::from_millis(500),
+            acp_v2: false,
         };
         let (sink, events) = mpsc::channel(64);
         Self {
@@ -134,6 +140,7 @@ impl Mock {
                     bearer: SecretValue::new("not-a-real-token"),
                 }],
                 resume: resume.map(str::to_owned),
+                fork: None,
                 extras: crate::SessionExtras::default(),
             })
             .await
@@ -172,7 +179,7 @@ fn capabilities(agent: Value) -> Value {
     json!({ "initialize": { "protocolVersion": 1, "agentCapabilities": agent } })
 }
 
-async fn eventually(mut check: impl FnMut() -> bool) {
+pub(super) async fn eventually(mut check: impl FnMut() -> bool) {
     for _ in 0..100 {
         if check() {
             return;
@@ -242,6 +249,7 @@ async fn refuses_a_relative_working_directory() {
             cwd: PathBuf::from("relative/dir"),
             mcp_servers: Vec::new(),
             resume: None,
+            fork: None,
             extras: crate::SessionExtras::default(),
         })
         .await;
@@ -661,36 +669,106 @@ impl SecretSealer for NoSecrets {
 
 /// The whole host as Labby builds it, serving one custom agent to one AHP
 /// client.
-struct CustomAgent {
+pub(super) struct CustomAgent {
     conn: Connection,
     transcript: PathBuf,
-    runtime: Arc<AcpProviderRuntime>,
-    dispatcher: crate::host::Dispatcher,
-    chat: String,
+    pub(super) runtime: Arc<AcpProviderRuntime>,
+    pub(super) dispatcher: crate::host::Dispatcher,
+    pub(super) chat: String,
     next_id: i64,
     _dir: tempfile::TempDir,
 }
 
 impl CustomAgent {
-    const SESSION: &'static str = "ahp-session:/e2e";
+    pub(super) const SESSION: &'static str = "ahp-session:/e2e";
 
-    async fn start(profile: Value) -> Self {
-        Self::start_as(MOCK_AGENT, profile).await
+    pub(super) async fn start(profile: Value) -> Self {
+        Self::start_as(MOCK_AGENT, profile, false).await
     }
 
-    /// [`Self::start`] with another agent's script.
-    async fn start_as(script: &str, profile: Value) -> Self {
+    /// An agent that runs `script`, on a host that offers ACP v2 or not.
+    pub(super) async fn start_as(script: &str, profile: Value, acp_v2: bool) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let (spec, transcript) = scripted_agent(dir.path(), script, &profile);
-        let custom = BTreeMap::from([("helper".to_owned(), spec)]);
-        let store = SqliteSessionStore::memory().unwrap();
-        let mut agent = connect_over(dir.path(), store, custom, "helper").await;
-        agent.transcript = transcript;
-        agent._dir = dir;
+        Self::run(dir, spec, transcript, acp_v2).await
+    }
+
+    /// [`Self::start_as`] for ACP v2, with a session that brings `acp` of its
+    /// own and an agent that goes back within `limit`.
+    pub(super) async fn start_v2(
+        script: &str,
+        profile: Value,
+        acp: Value,
+        limit: Duration,
+    ) -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let (spec, transcript) = scripted_agent(dir.path(), script, &profile);
+        Self::run_with(dir, spec, transcript, true, acp, limit).await
+    }
+
+    pub(super) async fn run(
+        dir: tempfile::TempDir,
+        spec: LaunchSpec,
+        transcript: PathBuf,
+        acp_v2: bool,
+    ) -> Self {
+        let limit = Duration::from_mins(1);
+        Self::run_with(dir, spec, transcript, acp_v2, json!({}), limit).await
+    }
+
+    async fn run_with(
+        dir: tempfile::TempDir,
+        spec: LaunchSpec,
+        transcript: PathBuf,
+        acp_v2: bool,
+        acp: Value,
+        rewind_timeout: Duration,
+    ) -> Self {
+        let provider = ProviderKind::from_name("helper").unwrap();
+        let config = ProviderConfig {
+            custom: BTreeMap::from([("helper".to_owned(), spec)]),
+            shutdown_grace: Duration::from_millis(500),
+            acp_v2,
+            ..ProviderConfig::default()
+        };
+        let (sink, events) = mpsc::channel(64);
+        let runtime = Arc::new(AcpProviderRuntime::new(config, sink.clone()));
+        let host = Host::with_agents(
+            Limits::default(),
+            agent_info(provider, "Helper", "Helper over ACP")
+                .into_iter()
+                .collect(),
+            SqliteSessionStore::memory().unwrap(),
+            Arc::clone(&runtime),
+            Accounts::memory(dir.path().join("codex"), Arc::new(NoSecrets)).unwrap(),
+            AcpMapper::new(sink).with_rewind_timeout(rewind_timeout),
+        );
+        drop(host.run_provider_events(events));
+        let mut agent = Self {
+            conn: host.connect(OwnerId::new("jake")),
+            transcript,
+            runtime,
+            dispatcher: host.dispatcher(),
+            chat: String::new(),
+            next_id: 0,
+            _dir: dir,
+        };
+        let root = agent
+            .call(
+                "initialize",
+                json!({"channel": "ahp-root://", "protocolVersions": ["1.1.0"], "clientId": "c1",
+                    "initialSubscriptions": ["ahp-root://"]}),
+            )
+            .await;
+        assert!(
+            root.to_string().contains("\"provider\":\"helper\""),
+            "the client is offered the agent: {root}"
+        );
         let created = agent
             .call(
                 "createSession",
-                json!({"channel": Self::SESSION, "provider": "helper", "workingDirectories": ["file:///tmp"]}),
+                json!({"channel": Self::SESSION, "provider": "helper", "workingDirectories": ["file:///tmp"],
+                    "_meta": {"acp": acp}}),
             )
             .await;
         assert!(created.get("error").is_none(), "{created}");
@@ -720,7 +798,7 @@ impl CustomAgent {
         serde_json::from_str(&text).unwrap()
     }
 
-    async fn call(&mut self, method: &str, params: Value) -> Value {
+    pub(super) async fn call(&mut self, method: &str, params: Value) -> Value {
         self.next_id += 1;
         let id = self.next_id;
         let message = json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params});
@@ -734,7 +812,7 @@ impl CustomAgent {
     }
 
     /// Send an action, and return why the host rejected it, if it did.
-    async fn dispatch(&mut self, channel: &str, action: Value) -> Option<String> {
+    pub(super) async fn dispatch(&mut self, channel: &str, action: Value) -> Option<String> {
         self.next_id += 1;
         let seq = self.next_id;
         let params = json!({"channel": channel, "clientSeq": seq, "action": action});
@@ -750,7 +828,7 @@ impl CustomAgent {
         }
     }
 
-    async fn set(&mut self, config: Value) -> Option<String> {
+    pub(super) async fn set(&mut self, config: Value) -> Option<String> {
         self.dispatch(
             Self::SESSION,
             json!({"type": "session/configChanged", "config": config}),
@@ -758,13 +836,17 @@ impl CustomAgent {
         .await
     }
 
-    fn setting(&self, key: &str) -> Option<Value> {
-        let state = self.dispatcher.session_state(Self::SESSION)?;
+    pub(super) fn setting(&self, key: &str) -> Option<Value> {
+        Self::setting_of(&self.dispatcher, key)
+    }
+
+    fn setting_of(dispatcher: &crate::host::Dispatcher, key: &str) -> Option<Value> {
+        let state = dispatcher.session_state(Self::SESSION)?;
         state.config?.values.get(key).cloned()
     }
 
     /// The params of every message with this method, in order.
-    fn sent(&self, method: &str) -> Vec<Value> {
+    pub(super) fn sent(&self, method: &str) -> Vec<Value> {
         recorded(&self.transcript)
             .iter()
             .map(|line| serde_json::from_str::<Value>(line).expect("the host writes JSON"))
@@ -774,18 +856,22 @@ impl CustomAgent {
     }
 }
 
-fn agent_with_settings() -> Value {
+pub(super) fn agent_with_settings() -> Value {
     json!({
         "session": {
             "modes": {"currentModeId": "ask", "availableModes": [
                 {"id": "ask", "name": "Ask"}, {"id": "code", "name": "Code"},
+                {"id": "locked", "name": "Locked"},
             ]},
             "configOptions": [
                 {"id": "model", "name": "Model", "type": "select", "currentValue": "small",
-                    "options": [{"value": "small", "name": "Small"}, {"value": "large", "name": "Large"}]},
+                    "options": [{"value": "small", "name": "Small"}, {"value": "large", "name": "Large"},
+                        {"value": "largest", "name": "Largest"}]},
                 {"id": "fast", "name": "Fast", "type": "boolean", "currentValue": false},
             ],
         },
+        "refuse_modes": ["locked"],
+        "settles_on": {"large": "largest"},
         "prompt_notifications": [
             {"method": "session/update", "params": {"update": {
                 "sessionUpdate": "tool_call", "toolCallId": "c1", "title": "Look around", "status": "completed",
@@ -812,6 +898,11 @@ async fn sets_only_a_mode_the_agent_lists() {
         [json!({"sessionId": "s-1", "modeId": "code"})]
     );
     assert_eq!(agent.setting("mode"), Some(json!("code")));
+    // The agent has the last word: a mode it refuses goes back.
+    assert_eq!(agent.set(json!({"mode": "locked"})).await, None);
+    eventually(|| agent.sent("session/set_mode").len() == 2).await;
+    let dispatcher = agent.dispatcher.clone();
+    eventually(|| CustomAgent::setting_of(&dispatcher, "mode") == Some(json!("code"))).await;
     agent.runtime.shutdown().await;
 }
 
@@ -842,7 +933,9 @@ async fn sets_only_a_value_the_option_takes() {
             json!({"sessionId": "s-1", "configId": "fast", "type": "boolean", "value": true}),
         ]
     );
-    assert_eq!(agent.setting("model"), Some(json!("large")));
+    // It shows what the agent settled on, not what was asked for.
+    let dispatcher = agent.dispatcher.clone();
+    eventually(|| CustomAgent::setting_of(&dispatcher, "model") == Some(json!("largest"))).await;
     assert_eq!(agent.setting("fast"), Some(json!(true)));
     agent.runtime.shutdown().await;
 }
@@ -912,7 +1005,7 @@ for line in sys.stdin:
 /// A session whose agent died takes the next message with a new one.
 #[tokio::test]
 async fn a_session_runs_again_after_its_agent_crashed() {
-    let mut agent = CustomAgent::start_as(FRAGILE_AGENT, json!({})).await;
+    let mut agent = CustomAgent::start_as(FRAGILE_AGENT, json!({}), false).await;
     let chat = agent.chat.clone();
     for (index, (turn, text, state)) in [("t1", "crash", "error"), ("t2", "hello", "complete")]
         .into_iter()
@@ -966,7 +1059,7 @@ for line in sys.stdin:
 
 #[tokio::test]
 async fn an_update_sent_right_after_an_answer_is_the_newer_one() {
-    let mut agent = CustomAgent::start_as(RESTLESS_AGENT, json!({})).await;
+    let mut agent = CustomAgent::start_as(RESTLESS_AGENT, json!({}), false).await;
     assert_eq!(agent.set(json!({"level": "high"})).await, None);
     let dispatcher = agent.dispatcher.clone();
     let level = || {
@@ -983,7 +1076,7 @@ async fn an_update_sent_right_after_an_answer_is_the_newer_one() {
 /// An answer nobody waits for any more holds up nothing the agent sends next.
 #[tokio::test]
 async fn an_answer_whose_asker_is_gone_does_not_stop_the_reader() {
-    let agent = CustomAgent::start_as(RESTLESS_AGENT, json!({})).await;
+    let agent = CustomAgent::start_as(RESTLESS_AGENT, json!({}), false).await;
     let session = SessionId::new(CustomAgent::SESSION.trim_start_matches("ahp-session:/"));
     let params = json!({"configId": "level", "value": "high", "wait": 0.3});
     let asked = agent
@@ -1119,6 +1212,7 @@ fn start_for(session: &str, owner: &str, provider: ProviderKind) -> StartSession
         cwd: PathBuf::from("/tmp"),
         mcp_servers: vec![],
         resume: None,
+        fork: None,
         extras: crate::SessionExtras::default(),
     }
 }
@@ -1322,11 +1416,11 @@ async fn extras_that_could_not_be_read_are_not_written_over() {
     assert!(notice.contains("settings, such as its mode"), "{notice}");
     one_turn(&mut again).await;
     assert_eq!(again.setting("mode"), Some(json!("ask")));
-    assert_eq!(again.set(json!({"model": "large"})).await, None);
+    assert_eq!(again.set(json!({"model": "largest"})).await, None);
     // The change works in this run, and is kept for the agent's next start.
     let dispatcher = again.dispatcher.clone();
     eventually(|| {
-        dispatcher.kept_settings(CustomAgent::SESSION).get("model") == Some(&json!("large"))
+        dispatcher.kept_settings(CustomAgent::SESSION).get("model") == Some(&json!("largest"))
     })
     .await;
     // Time for a write to the store, had one been queued.

@@ -485,6 +485,7 @@ Commands:
   owner      Approve an existing owner identity link while the gateway is stopped
   identity   Move people to another login while the gateway is stopped
   relay      Operate OAuth callback relays and their registry
+  account    Manage your Claude and Codex accounts for agent sessions on the selected server
   provider   Manage credentials shared across upstreams and dependent grants
 
 Options:
@@ -1490,6 +1491,342 @@ Options:
 
       --machine <MACHINE>
 
+
+      --color <COLOR>
+          Control human-readable CLI styling
+
+          [default: auto]
+          [possible values: auto, plain, color]
+
+  -v, --verbose...
+          Include diagnostic events on stderr. Repeat for trace-level detail
+
+  -q, --quiet
+          Suppress console logs, but always report command errors
+
+      --no-input
+          Never prompt for missing input or confirmation
+
+      --context <CONTEXT>
+          Select a saved destination for a daemon-backed command. Never falls back locally
+
+      --server <SERVER>
+          Explicit Labby server URL; uses credentials bound to that destination
+
+      --team-id <TEAM_ID>
+          Select the Team authority context for team-scoped actions (sent as the x-labby-team-id header to the Labby daemon)
+
+  -h, --help
+          Print help
+```
+
+## `labby auth account`
+
+```text
+Manage your Claude and Codex accounts for agent sessions on the selected server
+
+Usage: labby auth account [OPTIONS] <COMMAND>
+
+Commands:
+  list     List your accounts, defaults first. Tokens are never shown
+  add      Add a Claude or Codex account by signing in to it in your browser
+  login    Sign in again to an account you have, such as after its login expired
+  remove   Remove an account with its stored token or Codex login
+  default  Use an account for its provider's sessions that name none
+  check    Check whether a session can start under an account
+
+Options:
+      --json
+          Emit machine-readable JSON. Diagnostics never enter stdout
+
+      --color <COLOR>
+          Control human-readable CLI styling
+
+          [default: auto]
+          [possible values: auto, plain, color]
+
+  -v, --verbose...
+          Include diagnostic events on stderr. Repeat for trace-level detail
+
+  -q, --quiet
+          Suppress console logs, but always report command errors
+
+      --no-input
+          Never prompt for missing input or confirmation
+
+      --context <CONTEXT>
+          Select a saved destination for a daemon-backed command. Never falls back locally
+
+      --server <SERVER>
+          Explicit Labby server URL; uses credentials bound to that destination
+
+      --team-id <TEAM_ID>
+          Select the Team authority context for team-scoped actions (sent as the x-labby-team-id header to the Labby daemon)
+
+  -h, --help
+          Print help
+```
+
+## `labby auth account list`
+
+```text
+List your accounts, defaults first. Tokens are never shown
+
+Usage: labby auth account list [OPTIONS]
+
+Options:
+      --json
+          Emit machine-readable JSON. Diagnostics never enter stdout
+
+      --color <COLOR>
+          Control human-readable CLI styling
+
+          [default: auto]
+          [possible values: auto, plain, color]
+
+  -v, --verbose...
+          Include diagnostic events on stderr. Repeat for trace-level detail
+
+  -q, --quiet
+          Suppress console logs, but always report command errors
+
+      --no-input
+          Never prompt for missing input or confirmation
+
+      --context <CONTEXT>
+          Select a saved destination for a daemon-backed command. Never falls back locally
+
+      --server <SERVER>
+          Explicit Labby server URL; uses credentials bound to that destination
+
+      --team-id <TEAM_ID>
+          Select the Team authority context for team-scoped actions (sent as the x-labby-team-id header to the Labby daemon)
+
+  -h, --help
+          Print help
+```
+
+## `labby auth account add`
+
+```text
+Add a Claude or Codex account by signing in to it in your browser.
+
+Prints a link to open on any device. Claude's page ends with a code to paste here; Codex shows a one-time code to type on its page. The server runs the agent program's own login (`claude setup-token`, `codex login`), so that program must be installed there.
+
+Accounts belong to whoever is signed in, so use the same sign-in here (`labby auth login`) as in the client that starts the sessions.
+
+Usage: labby auth account add [OPTIONS] <PROVIDER> <LABEL>
+
+Arguments:
+  <PROVIDER>
+          Which agent the account signs in to
+
+          [possible values: claude, codex]
+
+  <LABEL>
+          Your name for the account, unique per provider
+
+Options:
+      --json
+          Emit machine-readable JSON. Diagnostics never enter stdout
+
+      --no-browser
+          Skip the browser sign-in. Claude: give a token from `claude setup-token` or an op://vault/item/field reference, typed into a hidden prompt or piped to standard input. Codex: prints the command to run on the server
+
+      --color <COLOR>
+          Control human-readable CLI styling
+
+          [default: auto]
+          [possible values: auto, plain, color]
+
+  -v, --verbose...
+          Include diagnostic events on stderr. Repeat for trace-level detail
+
+  -q, --quiet
+          Suppress console logs, but always report command errors
+
+      --no-input
+          Never prompt for missing input or confirmation
+
+      --context <CONTEXT>
+          Select a saved destination for a daemon-backed command. Never falls back locally
+
+      --server <SERVER>
+          Explicit Labby server URL; uses credentials bound to that destination
+
+      --team-id <TEAM_ID>
+          Select the Team authority context for team-scoped actions (sent as the x-labby-team-id header to the Labby daemon)
+
+  -h, --help
+          Print help (see a summary with '-h')
+```
+
+## `labby auth account login`
+
+```text
+Sign in again to an account you have, such as after its login expired
+
+Usage: labby auth account login [OPTIONS] <ACCOUNT>
+
+Arguments:
+  <ACCOUNT>
+          The account's name or id
+
+Options:
+      --json
+          Emit machine-readable JSON. Diagnostics never enter stdout
+
+      --provider <PROVIDER>
+          Tell apart a Claude and a Codex account with the same name
+
+          [possible values: claude, codex]
+
+      --color <COLOR>
+          Control human-readable CLI styling
+
+          [default: auto]
+          [possible values: auto, plain, color]
+
+  -v, --verbose...
+          Include diagnostic events on stderr. Repeat for trace-level detail
+
+  -q, --quiet
+          Suppress console logs, but always report command errors
+
+      --no-input
+          Never prompt for missing input or confirmation
+
+      --context <CONTEXT>
+          Select a saved destination for a daemon-backed command. Never falls back locally
+
+      --server <SERVER>
+          Explicit Labby server URL; uses credentials bound to that destination
+
+      --team-id <TEAM_ID>
+          Select the Team authority context for team-scoped actions (sent as the x-labby-team-id header to the Labby daemon)
+
+  -h, --help
+          Print help
+```
+
+## `labby auth account remove`
+
+```text
+Remove an account with its stored token or Codex login
+
+Usage: labby auth account remove [OPTIONS] <ACCOUNT>
+
+Arguments:
+  <ACCOUNT>
+          The account's name or id
+
+Options:
+      --json
+          Emit machine-readable JSON. Diagnostics never enter stdout
+
+      --provider <PROVIDER>
+          Tell apart a Claude and a Codex account with the same name
+
+          [possible values: claude, codex]
+
+      --color <COLOR>
+          Control human-readable CLI styling
+
+          [default: auto]
+          [possible values: auto, plain, color]
+
+  -y, --yes
+          Skip the confirmation prompt
+
+  -v, --verbose...
+          Include diagnostic events on stderr. Repeat for trace-level detail
+
+  -q, --quiet
+          Suppress console logs, but always report command errors
+
+      --no-input
+          Never prompt for missing input or confirmation
+
+      --context <CONTEXT>
+          Select a saved destination for a daemon-backed command. Never falls back locally
+
+      --server <SERVER>
+          Explicit Labby server URL; uses credentials bound to that destination
+
+      --team-id <TEAM_ID>
+          Select the Team authority context for team-scoped actions (sent as the x-labby-team-id header to the Labby daemon)
+
+  -h, --help
+          Print help
+```
+
+## `labby auth account default`
+
+```text
+Use an account for its provider's sessions that name none
+
+Usage: labby auth account default [OPTIONS] <ACCOUNT>
+
+Arguments:
+  <ACCOUNT>
+          The account's name or id
+
+Options:
+      --json
+          Emit machine-readable JSON. Diagnostics never enter stdout
+
+      --provider <PROVIDER>
+          Tell apart a Claude and a Codex account with the same name
+
+          [possible values: claude, codex]
+
+      --color <COLOR>
+          Control human-readable CLI styling
+
+          [default: auto]
+          [possible values: auto, plain, color]
+
+  -v, --verbose...
+          Include diagnostic events on stderr. Repeat for trace-level detail
+
+  -q, --quiet
+          Suppress console logs, but always report command errors
+
+      --no-input
+          Never prompt for missing input or confirmation
+
+      --context <CONTEXT>
+          Select a saved destination for a daemon-backed command. Never falls back locally
+
+      --server <SERVER>
+          Explicit Labby server URL; uses credentials bound to that destination
+
+      --team-id <TEAM_ID>
+          Select the Team authority context for team-scoped actions (sent as the x-labby-team-id header to the Labby daemon)
+
+  -h, --help
+          Print help
+```
+
+## `labby auth account check`
+
+```text
+Check whether a session can start under an account
+
+Usage: labby auth account check [OPTIONS] <ACCOUNT>
+
+Arguments:
+  <ACCOUNT>
+          The account's name or id
+
+Options:
+      --json
+          Emit machine-readable JSON. Diagnostics never enter stdout
+
+      --provider <PROVIDER>
+          Tell apart a Claude and a Codex account with the same name
+
+          [possible values: claude, codex]
 
       --color <COLOR>
           Control human-readable CLI styling

@@ -1,0 +1,253 @@
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import React, { act } from 'react'
+
+import { installTestDom } from '@/lib/testing/dom-install'
+
+installTestDom()
+Object.defineProperty(globalThis, 'HTMLInputElement', { configurable: true, value: window.HTMLInputElement })
+Object.defineProperty(globalThis, 'self', { configurable: true, value: window })
+
+const originalFetch = globalThis.fetch
+test.afterEach(() => {
+  globalThis.fetch = originalFetch
+})
+
+const MADE_UP_TOKEN = 'made-up-token-for-tests'
+type Call = { url: string; action: string; params: Record<string, string> }
+type Reply = (call: Call) => Response
+
+const claude = { id: 'id-1', provider: 'claude', label: 'personal', is_default: true, created_at: '2026-12-01T09:00:00Z' }
+const codex = { id: 'id-2', provider: 'codex', label: 'work', is_default: false, created_at: '2026-12-02T09:00:00Z' }
+
+async function open(reply: Reply) {
+  const calls: Call[] = []
+  globalThis.fetch = async (url, init) => {
+    const call = { url: String(url), ...JSON.parse(String(init?.body)) } as Call
+    calls.push(call)
+    return reply(call)
+  }
+  const { renderClient } = await import('@/lib/testing/dom-test-utils')
+  const { AgentAccountsSettingsPage } = await import('./agent-accounts-settings-page')
+  const view = await renderClient(<AgentAccountsSettingsPage />)
+  const settle = () => act(async () => { await new Promise((resolve) => setTimeout(resolve, 20)) })
+  await settle()
+  const button = (name: string) => [...document.querySelectorAll('button')].find((item) => (item.getAttribute('aria-label') ?? item.textContent)?.trim() === name)
+  return {
+    ...view,
+    calls,
+    button,
+    click: async (name: string) => {
+      const found = button(name)
+      assert.ok(found, `no button named ${name}`)
+      await act(async () => found.click())
+      await settle()
+    },
+    type: async (id: string, value: string) => {
+      const input = document.getElementById(id) as HTMLInputElement
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value')!.set!.call(input, value)
+        input.dispatchEvent(new Event('input', { bubbles: true }))
+        input.dispatchEvent(new Event('change', { bubbles: true }))
+      })
+    },
+    submit: async () => {
+      await act(async () => { document.querySelector('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })) })
+      await settle()
+    },
+    token: () => document.getElementById('agent-account-token') as HTMLInputElement,
+  }
+}
+
+test('a Claude token goes to the server once and leaves the page', async () => {
+  let listed: unknown[] = []
+  const page = await open((call) => {
+    if (call.action === 'agent_host.accounts.list') return Response.json(listed)
+    listed = [claude]
+    return Response.json({ account: claude })
+  })
+  try {
+    assert.match(page.container.textContent ?? '', /No accounts yet/)
+    await page.click('Paste a token instead')
+    assert.equal(page.token().type, 'password')
+    assert.equal(page.button('Add account')?.disabled, true)
+    await page.type('agent-account-label', ' personal ')
+    await page.type('agent-account-token', MADE_UP_TOKEN)
+    assert.equal(page.button('Add account')?.disabled, false)
+    await page.submit()
+    const added = page.calls.find((call) => call.action === 'agent_host.accounts.add')
+    assert.match(added?.url ?? '', /\/v1\/agent-host$/)
+    assert.deepEqual(added?.params, { provider: 'claude', label: 'personal', token: MADE_UP_TOKEN })
+    assert.equal(page.token().value, '')
+    assert.doesNotMatch(document.body.innerHTML, new RegExp(MADE_UP_TOKEN))
+    assert.match(page.container.textContent ?? '', /personal Default/)
+  } finally { await page.unmount() }
+})
+
+test('a refused token says why and can be sent again', async () => {
+  const page = await open((call) => call.action === 'agent_host.accounts.list'
+    ? Response.json([])
+    : Response.json({ kind: 'conflict', message: 'you already have a claude account named personal' }, { status: 409 }))
+  try {
+    await page.click('Paste a token instead')
+    await page.type('agent-account-label', 'personal')
+    await page.type('agent-account-token', MADE_UP_TOKEN)
+    await page.submit()
+    assert.match(page.container.querySelector('[role=alert]')?.textContent ?? '', /already have a claude account/)
+    assert.equal(page.button('Add account')?.disabled, false)
+  } finally { await page.unmount() }
+})
+
+const later = new Date(Date.now() + 900_000).toISOString()
+const claudeSignIn = { expires_at: later, sign_in_id: 's-1', provider: 'claude', url: 'https://claude.example/oauth/authorize?x=1', needs_code: true }
+
+test('signing in to Claude opens its page, takes the code once and never shows it', async () => {
+  let listed: unknown[] = []
+  let answers: Response[] = []
+  const page = await open((call) => {
+    if (call.action === 'agent_host.accounts.list') return Response.json(listed)
+    if (call.action === 'agent_host.accounts.sign_in') return Response.json(claudeSignIn)
+    return answers.shift()!
+  })
+  const submitCode = async (code: string) => { await page.type('agent-sign-in-code', code); await page.submit() }
+  try {
+    await page.type('agent-account-label', ' personal ')
+    await page.click('Sign in to Claude')
+    if (!document.getElementById('agent-sign-in-code')) await page.submit()
+    assert.deepEqual(page.calls.find((call) => call.action === 'agent_host.accounts.sign_in')?.params, { provider: 'claude', label: 'personal' })
+    const link = page.container.querySelector<HTMLAnchorElement>('a[target=_blank]')
+    assert.equal(link?.href, claudeSignIn.url)
+    assert.equal(link?.rel, 'noopener noreferrer')
+
+    answers = [Response.json({ kind: 'invalid_param', message: 'that is not the whole code' }, { status: 422 })]
+    await submitCode('half')
+    assert.match(page.container.querySelector('[role=alert]')?.textContent ?? '', /not the whole code/)
+
+    listed = [claude]
+    answers = [Response.json({ status: 'done', account: claude })]
+    await submitCode('half#whole')
+    assert.deepEqual(page.calls.filter((call) => call.action === 'agent_host.accounts.sign_in_finish').map((call) => call.params), [{ sign_in_id: 's-1', code: 'half' }, { sign_in_id: 's-1', code: 'half#whole' }])
+    assert.match(page.container.textContent ?? '', /Signed in to Claude personal/)
+    assert.doesNotMatch(document.body.innerHTML, /half/)
+  } finally { await page.unmount() }
+})
+
+test('signing in to Codex again shows its code and waits until it is approved', async () => {
+  const statuses = [{ status: 'waiting' }, { status: 'done', account: codex }]
+  const page = await open((call) => {
+    if (call.action === 'agent_host.accounts.list') return Response.json([codex])
+    if (call.action === 'agent_host.accounts.sign_in') return Response.json({ expires_at: later, sign_in_id: 's-2', provider: 'codex', url: 'https://codex.example/device', user_code: 'ABCD-12345', needs_code: false })
+    return Response.json(statuses.shift())
+  })
+  try {
+    await page.click('Sign in to Codex work again')
+    assert.deepEqual(page.calls.find((call) => call.action === 'agent_host.accounts.sign_in')?.params, { account_id: 'id-2' })
+    assert.match(page.container.textContent ?? '', /ABCD-12345/)
+    assert.match(page.container.textContent ?? '', /Waiting for you to approve it/)
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 1100)) })
+    assert.match(page.container.textContent ?? '', /Signed in to Codex work/)
+  } finally { await page.unmount() }
+})
+
+test('a dropped wait keeps the sign-in and its code on the page', async () => {
+  const waits: Array<() => Response> = [
+    () => { throw new TypeError('Load failed') },
+    () => new Response('<html>', { status: 504 }),
+    () => Response.json({ status: 'done', account: codex }),
+  ]
+  const page = await open((call) => {
+    if (call.action === 'agent_host.accounts.list') return Response.json([codex])
+    if (call.action === 'agent_host.accounts.sign_in') return Response.json({ expires_at: later, sign_in_id: 's-3', provider: 'codex', url: 'https://codex.example/device', user_code: 'WXYZ-98765', needs_code: false })
+    return waits.shift()!()
+  })
+  const pass = () => act(async () => { await new Promise((resolve) => setTimeout(resolve, 1100)) })
+  try {
+    await page.click('Sign in to Codex work again')
+    await pass()
+    assert.match(page.container.textContent ?? '', /WXYZ-98765/)
+    assert.equal(page.container.querySelector('[role=alert]'), null)
+    await pass()
+    assert.match(page.container.textContent ?? '', /Signed in to Codex work/)
+  } finally { await page.unmount() }
+})
+
+test('a code Claude does not answer can be pasted again', async () => {
+  const page = await open((call) => {
+    if (call.action === 'agent_host.accounts.list') return Response.json([claude])
+    if (call.action === 'agent_host.accounts.sign_in') return Response.json(claudeSignIn)
+    return Response.json({ status: 'waiting' })
+  })
+  try {
+    await page.click('Paste a token instead')
+    await page.type('agent-account-token', MADE_UP_TOKEN)
+    await page.click('Sign in to Claude personal again')
+    await page.type('agent-sign-in-code', 'whole#code')
+    await page.submit()
+    assert.match(page.container.querySelector('[role=alert]')?.textContent ?? '', /Paste the code again/)
+    assert.equal((document.getElementById('agent-sign-in-code') as HTMLInputElement).disabled, false)
+    await page.click('Cancel')
+    await page.type('agent-account-label', 'home')
+    assert.equal(page.button('Add account')?.disabled, true, 'the token went with the form')
+  } finally { await page.unmount() }
+})
+
+test('a sign-in that ends says why, and a cancelled one is stopped on the server', async () => {
+  const page = await open((call) => {
+    if (call.action === 'agent_host.accounts.list') return Response.json([claude])
+    if (call.action === 'agent_host.accounts.sign_in') return Response.json(claudeSignIn)
+    if (call.action === 'agent_host.accounts.sign_in_cancel') return Response.json({ cancelled: true })
+    return Response.json({ kind: 'provider_error', message: 'Claude refused the sign-in' }, { status: 502 })
+  })
+  try {
+    await page.click('Sign in to Claude personal again')
+    await page.click('Cancel')
+    assert.deepEqual(page.calls.find((call) => call.action === 'agent_host.accounts.sign_in_cancel')?.params, { sign_in_id: 's-1' })
+    assert.equal(document.getElementById('agent-sign-in-code'), null)
+
+    await page.click('Sign in to Claude personal again')
+    await page.type('agent-sign-in-code', 'whole#code')
+    await page.submit()
+    assert.match(page.container.querySelector('[role=alert]')?.textContent ?? '', /Claude refused the sign-in/)
+    assert.equal(document.getElementById('agent-sign-in-code'), null)
+  } finally { await page.unmount() }
+})
+
+test('removing an account asks first', async () => {
+  let listed = [claude, codex]
+  const page = await open((call) => {
+    if (call.action === 'agent_host.accounts.list') return Response.json(listed)
+    listed = [claude]
+    return Response.json(codex)
+  })
+  try {
+    await page.click('Remove Codex work')
+    assert.equal(page.calls.some((call) => call.action === 'agent_host.accounts.remove'), false)
+    await page.click('Remove account')
+    assert.deepEqual(page.calls.find((call) => call.action === 'agent_host.accounts.remove')?.params, { account_id: 'id-2' })
+    assert.equal(page.button('Remove Codex work'), undefined)
+    assert.ok(page.button('Remove Claude personal'))
+  } finally { await page.unmount() }
+})
+
+test('checking and choosing a default act on that account', async () => {
+  const page = await open((call) => {
+    if (call.action === 'agent_host.accounts.list') return Response.json([claude, codex])
+    if (call.action === 'agent_host.accounts.check') return Response.json({ account_id: 'id-2', ready: false, message: 'not signed in; run `codex login`' })
+    return Response.json({ ...codex, is_default: true })
+  })
+  try {
+    assert.equal(page.button('Make Claude personal the default'), undefined)
+    await page.click('Check Codex work')
+    assert.match(page.container.querySelector('[role=alert]')?.textContent ?? '', /not signed in/)
+    await page.click('Make Codex work the default')
+    assert.deepEqual(page.calls.find((call) => call.action === 'agent_host.accounts.set_default')?.params, { account_id: 'id-2' })
+  } finally { await page.unmount() }
+})
+
+test('a gateway without agent sessions says so and offers no form', async () => {
+  const page = await open(() => new Response('', { status: 404 }))
+  try {
+    assert.match(page.container.querySelector('[role=alert]')?.textContent ?? '', /does not run agent sessions/)
+    assert.equal(document.querySelector('form'), null)
+  } finally { await page.unmount() }
+})

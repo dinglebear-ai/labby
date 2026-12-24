@@ -10,7 +10,9 @@ use ahp_types::state::{ChatState, ResponsePart, ToolCallState, TurnState};
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
 
-use super::{AcpMapper, CONFIG_RESULT_METHOD, PROMPT_RESULT_METHOD, STEER_RESULT_METHOD};
+use super::{
+    AcpMapper, CONFIG_RESULT_METHOD, PROMPT_RESULT_METHOD, QUIET_METHOD, STEER_RESULT_METHOD,
+};
 use crate::host::{Connection, Host, Limits, MapContext, Mapper, Unset};
 use crate::provider::{HISTORY_LOADED_METHOD, HISTORY_STARTED_METHOD};
 use crate::{
@@ -77,6 +79,8 @@ struct Adapter {
     down: Arc<std::sync::atomic::AtomicBool>,
     /// What the agent still sends while it is closed, or fails to start.
     last_words: Arc<Mutex<Option<(crate::ProviderEventSink, ProviderEvent)>>>,
+    /// Never lets go of an answer to the agent.
+    holding_answers: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl Adapter {
@@ -137,6 +141,12 @@ impl Adapter {
         if let Some((sink, event)) = last {
             sink.send(event).await.unwrap();
         }
+    }
+
+    /// Take no more answers, as an agent that stopped reading does.
+    fn hold_answers(&self) {
+        self.holding_answers
+            .store(true, std::sync::atomic::Ordering::SeqCst);
     }
 
     fn record(&self, method: &str, params: Value) {
@@ -227,6 +237,12 @@ impl ProviderRuntime for Adapter {
             "respond",
             json!({"id": request_id, "outcome": outcome.unwrap_or_default()}),
         );
+        if self
+            .holding_answers
+            .load(std::sync::atomic::Ordering::SeqCst)
+        {
+            std::future::pending::<()>().await;
+        }
         Ok(())
     }
     async fn close(&self, _: &SessionId) -> Result<()> {
@@ -498,6 +514,17 @@ impl Fixture {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
         assert!(check(self), "condition not met in time");
+    }
+
+    /// A client's message, whether or not it reaches the agent.
+    async fn send_turn(&mut self, id: &str) {
+        self.dispatch(json!({
+            "type": "chat/turnStarted",
+            "turnId": id,
+            "startedAt": "2026-12-19T00:00:00Z",
+            "message": {"text": "hi", "origin": {"kind": "user"}},
+        }))
+        .await;
     }
 
     async fn start_turn(&mut self, id: &str) {
@@ -1207,7 +1234,7 @@ async fn modes_and_config_options_become_the_session_config_both_ways() {
         "modes": {"currentModeId": "default", "availableModes": [{"id": "default", "name": "Default"}, {"id": "plan", "name": "Plan"}]},
         "configOptions": [
             {"id": "model", "name": "Model", "type": "select", "currentValue": "opus",
-             "options": [{"value": "opus", "name": "Opus"}, {"group": "older", "name": "Older", "options": [{"value": "sonnet", "name": "Sonnet"}]}]},
+             "options": [{"value": "opus", "name": "Opus", "description": "For hard work"}, {"group": "older", "name": "Older", "options": [{"value": "sonnet", "name": "Sonnet"}]}]},
             {"id": "fast", "name": "Fast", "type": "boolean", "currentValue": false},
         ],
     }))
@@ -1229,6 +1256,11 @@ async fn modes_and_config_options_become_the_session_config_both_ways() {
         schema["properties"]["model"]["enum"],
         json!(["opus", "sonnet"])
     );
+    assert_eq!(
+        schema["properties"]["model"]["enumDescriptions"],
+        json!(["For hard work", ""])
+    );
+    assert!(schema["properties"]["mode"]["enumDescriptions"].is_null());
     assert_eq!(schema["properties"]["fast"]["type"], "boolean");
     assert_eq!(
         serde_json::to_value(&config(&f).values).unwrap(),
@@ -2815,7 +2847,7 @@ fn turn(id: &str) -> Value {
 }
 
 /// Whether a turn that ended says `words`.
-fn told(f: &Fixture, words: &str) -> bool {
+fn ended_with(f: &Fixture, words: &str) -> bool {
     serde_json::to_string(&f.chat_state().turns)
         .unwrap()
         .contains(words)
@@ -2951,7 +2983,7 @@ async fn a_late_answer_to_an_older_change_does_not_hide_a_newer_ones_failure() {
         "method": "session/set_config_option", "result": {}}),
     )
     .await;
-    f.eventually(|f| told(f, "was not sent")).await;
+    f.eventually(|f| ended_with(f, "was not sent")).await;
     assert_eq!(f.adapter.calls("session/prompt").len(), 0);
 }
 
@@ -2994,7 +3026,7 @@ async fn a_message_behind_a_half_refused_change_is_not_sent() {
     f.eventually(|f| f.mapper.lock()[&f.session].deferred.is_some())
         .await;
     f.adapter.release_config();
-    f.eventually(|f| told(f, "was not sent")).await;
+    f.eventually(|f| ended_with(f, "was not sent")).await;
     assert_eq!(f.adapter.calls("session/prompt").len(), 0);
 }
 
@@ -3047,9 +3079,1220 @@ async fn a_setting_the_other_resets_every_time_fails_the_waiting_message() {
         .await;
     f.adapter.hold_config(false);
     f.adapter.release_config();
-    f.eventually(|f| told(f, "the agent set it to \\\"low\\\" instead"))
+    f.eventually(|f| ended_with(f, "the agent set it to \\\"low\\\" instead"))
         .await;
     // Both, and the effort once more.
     assert_eq!(f.adapter.calls("session/set_config_option").len(), 3);
     assert_eq!(f.adapter.calls("session/prompt").len(), 0);
+}
+
+/// The insert text and range of each completion for `text` at `offset`.
+async fn completed(f: &mut Fixture, channel: &str, text: &str, offset: i64) -> Vec<Value> {
+    let answer = f
+        .call(
+            "completions",
+            json!({"channel": channel, "kind": "userMessage", "text": text, "offset": offset}),
+        )
+        .await;
+    let items = answer["result"]["items"].as_array();
+    assert!(items.is_some(), "{answer}");
+    items
+        .into_iter()
+        .flatten()
+        .map(|item| json!([item["insertText"], item["rangeStart"], item["rangeEnd"]]))
+        .collect()
+}
+
+#[tokio::test]
+async fn the_agents_commands_complete_a_leading_slash() {
+    let mut f = Fixture::new().await;
+    let chat = f.chat.clone();
+    assert_eq!(completed(&mut f, &chat, "/", 1).await, Vec::<Value>::new());
+    f.update(
+        json!({"sessionUpdate": "available_commands_update", "availableCommands": [
+            {"name": "web", "description": "Search", "input": {"hint": "query"}},
+            {"name": "Review", "description": "Review the diff"},
+            {"name": "preview", "description": "Open a preview"},
+            {"description": "nameless"},
+        ]}),
+    )
+    .await;
+    // The whole list, on the chat and on its session.
+    let all = [
+        json!(["/web ", 0, 1]),
+        json!(["/Review ", 0, 1]),
+        json!(["/preview ", 0, 1]),
+    ];
+    assert_eq!(completed(&mut f, &chat, "/", 1).await, all);
+    assert_eq!(completed(&mut f, "ahp-session:/s1", "/", 1).await, all);
+    // Names that start with the text come first, whatever their case.
+    assert_eq!(
+        completed(&mut f, &chat, "/re", 3).await,
+        [json!(["/Review ", 0, 3]), json!(["/preview ", 0, 3])]
+    );
+    // Only what is before the cursor narrows the list; the whole word goes.
+    assert_eq!(
+        completed(&mut f, &chat, "/wexyz now", 3).await,
+        [json!(["/web", 0, 6])]
+    );
+    // Not in the input, before the slash, or anywhere but the start.
+    for (text, offset) in [("/web cats", 7), ("/web", 0), ("see /web", 8), ("", 0)] {
+        assert_eq!(
+            completed(&mut f, &chat, text, offset).await,
+            Vec::<Value>::new(),
+            "{text}"
+        );
+    }
+    let answer = f
+        .call(
+            "completions",
+            json!({"channel": chat, "kind": "userMessage", "text": "/w", "offset": 2}),
+        )
+        .await;
+    let attachment = &answer["result"]["items"][0]["attachment"];
+    assert_eq!(attachment["label"], "/web");
+    assert_eq!(attachment["_meta"]["acpCommand"]["input"]["hint"], "query");
+    // The list still passes through, and a new one replaces it.
+    assert_eq!(
+        f.acp_meta()["params"]["update"]["availableCommands"][0]["name"],
+        "web"
+    );
+    f.update(json!({"sessionUpdate": "available_commands_update", "availableCommands": []}))
+        .await;
+    assert_eq!(completed(&mut f, &chat, "/", 1).await, Vec::<Value>::new());
+}
+
+#[tokio::test]
+async fn a_message_with_a_completed_command_sends_only_its_text() {
+    let mut f = Fixture::new().await;
+    f.adapter
+        .answer("session/prompt", json!({"stopReason": "end_turn"}));
+    f.dispatch(json!({
+        "type": "chat/turnStarted",
+        "turnId": "t1",
+        "startedAt": "2026-12-22T00:00:00Z",
+        "message": {
+            "text": "/web cats",
+            "origin": {"kind": "user"},
+            "attachments": [{"type": "simple", "label": "/web", "displayKind": "command", "_meta": {"acpCommand": {"name": "web"}}}],
+        },
+    }))
+    .await;
+    f.eventually(|f| f.adapter.calls("session/prompt").len() == 1)
+        .await;
+    assert_eq!(
+        f.adapter.calls("session/prompt")[0]["prompt"],
+        json!([{"type": "text", "text": "/web cats"}])
+    );
+}
+
+#[tokio::test]
+async fn completions_refuse_a_bad_offset_and_an_unknown_channel() {
+    let mut f = Fixture::new().await;
+    for (channel, text, offset, code) in [
+        ("ahp-session:/s1", "/w", 3, -32602),
+        ("ahp-session:/s1", "/w", -1, -32602),
+        ("ahp-session:/other", "/w", 2, -32008),
+        ("ahp-root://", "/w", 2, -32008),
+    ] {
+        let answer = f
+            .call(
+                "completions",
+                json!({"channel": channel, "kind": "userMessage", "text": text, "offset": offset}),
+            )
+            .await;
+        assert_eq!(answer["error"]["code"], code, "{answer}");
+    }
+}
+
+#[tokio::test]
+async fn prompt_suggestions_stay_until_the_agent_replaces_them() {
+    let f = Fixture::new().await;
+    let shown = |f: &Fixture| {
+        f.host
+            .dispatcher()
+            .session_state("ahp-session:/s1")
+            .and_then(|state| state.meta)
+            .and_then(|meta| meta.get("acpSuggestions").cloned())
+    };
+    let ask = |text: &str| json!({"prompt": [{"type": "text", "text": text}]});
+    f.update(
+        json!({"sessionUpdate": "prompt_suggestions_update", "suggestions": [
+            ask("Run the tests"), {"prompt": []}, ask(&"x".repeat(9_000)), ask("Commit"),
+        ]}),
+    )
+    .await;
+    assert_eq!(
+        shown(&f),
+        Some(json!([ask("Run the tests"), ask("Commit")]))
+    );
+    // Something else that passes through leaves them.
+    f.update(json!({"sessionUpdate": "some_future_update"}))
+        .await;
+    assert_eq!(
+        f.acp_meta()["params"]["update"]["sessionUpdate"],
+        "some_future_update"
+    );
+    assert_eq!(
+        shown(&f),
+        Some(json!([ask("Run the tests"), ask("Commit")]))
+    );
+    f.update(json!({"sessionUpdate": "prompt_suggestions_update", "suggestions": []}))
+        .await;
+    assert_eq!(shown(&f), None);
+}
+
+#[tokio::test]
+async fn a_restarted_agent_starts_with_no_suggestions() {
+    let mut f = Fixture::restored().await;
+    f.adapter
+        .answer("session/prompt", json!({"stopReason": "end_turn"}));
+    let shown = |f: &Fixture| {
+        f.host
+            .dispatcher()
+            .session_state("ahp-session:/s1")
+            .and_then(|state| state.meta)
+            .is_some_and(|meta| meta.contains_key("acpSuggestions"))
+    };
+    f.update(
+        json!({"sessionUpdate": "prompt_suggestions_update", "suggestions": [
+            {"prompt": [{"type": "text", "text": "Commit"}]},
+        ]}),
+    )
+    .await;
+    assert!(shown(&f));
+    f.start_turn("t1").await;
+    f.eventually(|f| f.adapter.calls("start").len() == 1).await;
+    assert!(!shown(&f));
+}
+
+/// Announce subagent `id` of the session, or change what is said of it.
+async fn announce(f: &Fixture, id: &str, fields: Value) {
+    let mut update = json!({"sessionUpdate": "subagent_update", "sessionId": id});
+    update
+        .as_object_mut()
+        .unwrap()
+        .extend(fields.as_object().unwrap().clone());
+    f.update(update).await;
+}
+
+/// Feed an update of subagent `id` itself.
+async fn from_child(f: &Fixture, id: &str, update: Value) {
+    f.notify("session/update", json!({"sessionId": id, "update": update}))
+        .await;
+}
+
+/// The chats of the session but its first.
+fn workers(f: &Fixture) -> Vec<ChatState> {
+    let dispatcher = f.host.dispatcher();
+    let session = dispatcher.session_state("ahp-session:/s1").unwrap();
+    session
+        .chats
+        .iter()
+        .filter(|chat| chat.resource != f.chat)
+        .map(|chat| dispatcher.chat_state(&chat.resource).unwrap())
+        .collect()
+}
+
+fn worker(f: &Fixture) -> ChatState {
+    let mut found = workers(f);
+    assert_eq!(found.len(), 1);
+    found.remove(0)
+}
+
+fn background(f: &Fixture) -> Vec<Value> {
+    f.chat_state()
+        .background_work
+        .iter()
+        .flatten()
+        .map(|work| serde_json::to_value(work).unwrap())
+        .collect()
+}
+
+fn says(text: &str) -> Value {
+    json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": text}})
+}
+
+fn told(id: &str, text: &str) -> Value {
+    json!({
+        "sessionUpdate": "session_message",
+        "messageId": id,
+        "senderSessionId": "acp-s1",
+        "recipientSessionId": "sub-1",
+        "content": [{"type": "text", "text": text}],
+    })
+}
+
+fn markdown(parts: &[ResponsePart]) -> String {
+    parts
+        .iter()
+        .filter_map(|part| match part {
+            ResponsePart::Markdown(part) => Some(part.content.as_str()),
+            _ => None,
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn a_subagent_works_in_a_read_only_chat_of_its_own() {
+    let mut f = Fixture::new().await;
+    f.adapter.hold_prompts();
+    f.start_turn("t1").await;
+    f.update(json!({
+        "sessionUpdate": "tool_call", "toolCallId": "call-1", "title": "Task",
+        "status": "in_progress", "rawInput": {},
+    }))
+    .await;
+    announce(
+        &f,
+        "sub-1",
+        json!({"title": "Investigator", "description": "Looks"}),
+    )
+    .await;
+    f.update(json!({
+        "sessionUpdate": "tool_call_update", "toolCallId": "call-1",
+        "content": [{"type": "session", "sessionId": "sub-1"}],
+    }))
+    .await;
+    from_child(&f, "sub-1", told("m1", "Find the bug.")).await;
+    announce(&f, "sub-1", json!({"state": {"state": "running"}})).await;
+
+    let chat = worker(&f);
+    let shown = serde_json::to_value(&chat).unwrap();
+    assert_eq!(shown["title"], "Investigator");
+    assert_eq!(shown["interactivity"], "read-only");
+    assert_eq!(
+        shown["origin"],
+        json!({"kind": "tool", "chat": f.chat, "toolCallId": "call-1"})
+    );
+    let turn = chat.active_turn.unwrap();
+    assert_eq!(turn.message.text, "Find the bug.");
+    assert_eq!(
+        serde_json::to_value(&turn.message).unwrap()["origin"]["kind"],
+        "agent"
+    );
+
+    // The same tool call id in both is two calls, and the text stays apart.
+    from_child(&f, "sub-1", says("On it")).await;
+    from_child(
+        &f,
+        "sub-1",
+        json!({"sessionUpdate": "tool_call", "toolCallId": "call-1", "title": "grep", "status": "completed"}),
+    )
+    .await;
+    from_child(
+        &f,
+        "sub-1",
+        json!({"sessionUpdate": "session_info_update", "title": "Not the session"}),
+    )
+    .await;
+    announce(
+        &f,
+        "sub-1",
+        json!({"state": {"state": "idle", "stopReason": "end_turn"}}),
+    )
+    .await;
+    let chat = worker(&f);
+    assert!(chat.active_turn.is_none());
+    assert_eq!(chat.turns.len(), 1);
+    assert_eq!(chat.turns[0].state, TurnState::Complete);
+    assert_eq!(markdown(&chat.turns[0].response_parts), "On it");
+
+    let session = f
+        .host
+        .dispatcher()
+        .session_state("ahp-session:/s1")
+        .unwrap();
+    assert_ne!(session.title, "Not the session");
+    let own = f.chat_state().active_turn.unwrap();
+    let own = serde_json::to_value(&own.response_parts).unwrap();
+    assert_eq!(own.as_array().unwrap().len(), 1);
+    assert_eq!(
+        own[0]["toolCall"]["content"],
+        json!([{"type": "subagent", "resource": chat.resource, "title": "Investigator", "description": "Looks"}])
+    );
+    assert!(background(&f).is_empty(), "it stopped inside the turn");
+}
+
+#[tokio::test]
+async fn a_message_to_a_subagent_shows_whole_and_one_from_it_opens_no_turn() {
+    let f = Fixture::new().await;
+    announce(&f, "sub-1", json!({})).await;
+    let chunk = |id: &str, text: &str| json!({"sessionUpdate": "session_message_chunk", "messageId": id, "content": {"type": "text", "text": text}});
+    let mut head = told("m1", "");
+    head.as_object_mut().unwrap().remove("content");
+    from_child(&f, "sub-1", head).await;
+    from_child(&f, "sub-1", chunk("m1", "Look ")).await;
+    from_child(&f, "sub-1", chunk("m1", "here")).await;
+    from_child(&f, "sub-1", says("ok")).await;
+    from_child(
+        &f,
+        "sub-1",
+        json!({"sessionUpdate": "session_message", "messageId": "m2", "senderSessionId": "sub-1",
+            "recipientSessionId": "acp-s1", "content": [{"type": "text", "text": "Done"}]}),
+    )
+    .await;
+    from_child(&f, "sub-1", chunk("m2", " and dusted")).await;
+    let chat = worker(&f);
+    assert_eq!(chat.title, "Subagent");
+    assert_eq!(chat.turns.len(), 0);
+    assert_eq!(chat.active_turn.unwrap().message.text, "Look here");
+    // The next message ends that exchange and starts another.
+    from_child(&f, "sub-1", told("m3", "Now this")).await;
+    announce(&f, "sub-1", json!({"state": {"state": "running"}})).await;
+    let chat = worker(&f);
+    assert_eq!(chat.turns.len(), 1);
+    assert_eq!(chat.active_turn.unwrap().message.text, "Now this");
+}
+
+#[tokio::test]
+async fn a_subagent_that_outlives_the_turn_is_background_work() {
+    let mut f = Fixture::new().await;
+    f.adapter.hold_prompts();
+    f.start_turn("t1").await;
+    announce(
+        &f,
+        "sub-1",
+        json!({"title": "Slow", "state": {"state": "running"}}),
+    )
+    .await;
+    assert_eq!(background(&f).len(), 0);
+    f.adapter.release_prompt();
+    f.feed_answer(PROMPT_RESULT_METHOD).await;
+    let work = background(&f);
+    assert_eq!(work.len(), 1);
+    assert_eq!(work[0]["kind"], "subagent");
+    assert_eq!(work[0]["label"], "Slow");
+    assert_eq!(work[0]["chat"], json!(worker(&f).resource));
+
+    announce(
+        &f,
+        "sub-1",
+        json!({"state": {"state": "idle", "stopReason": "error", "error": {"code": -32000, "message": "Out of quota"}}}),
+    )
+    .await;
+    assert_eq!(background(&f).len(), 0);
+    // A failure with no output still shows.
+    let chat = worker(&f);
+    assert_eq!(chat.turns.len(), 1);
+    assert_eq!(chat.turns[0].state, TurnState::Error);
+    let turn = serde_json::to_value(&chat.turns[0]).unwrap();
+    assert!(turn.to_string().contains("Out of quota"), "{turn}");
+}
+
+#[tokio::test]
+async fn a_subagents_questions_are_asked_and_answered_in_its_chat() {
+    let mut f = Fixture::new().await;
+    announce(&f, "sub-1", json!({"state": {"state": "running"}})).await;
+    f.ask(
+        7,
+        "session/request_permission",
+        json!({"sessionId": "sub-1", "toolCall": {"toolCallId": "c", "title": "Run"},
+            "options": [{"optionId": "yes", "name": "Allow", "kind": "allow_once"}]}),
+    )
+    .await;
+    let chat = worker(&f);
+    let turn = chat.active_turn.unwrap();
+    assert!(f.chat_state().active_turn.is_none());
+    f.dispatch_on(
+        &chat.resource,
+        json!({"type": "chat/toolCallConfirmed", "turnId": turn.id, "toolCallId": "c",
+            "approved": true, "confirmed": "user-action", "selectedOptionId": "yes"}),
+    )
+    .await;
+    f.eventually(|f| f.adapter.calls("respond").len() == 1)
+        .await;
+    assert_eq!(
+        f.adapter.calls("respond")[0],
+        json!({"id": 7, "outcome": {"outcome": {"outcome": "selected", "optionId": "yes"}}})
+    );
+}
+
+#[tokio::test]
+async fn a_client_can_stop_only_a_subagent_that_allows_it_and_never_prompt_one() {
+    let mut f = Fixture::new().await;
+    announce(&f, "sub-1", json!({"state": {"state": "running"}})).await;
+    from_child(&f, "sub-1", says("busy")).await;
+    let chat = worker(&f);
+    let turn = chat.active_turn.unwrap().id;
+    let stop = json!({"type": "chat/turnCancelled", "turnId": turn, "duration": 1});
+    f.dispatch_on(&chat.resource, stop.clone()).await;
+    f.dispatch_on(
+        &chat.resource,
+        json!({"type": "chat/pendingMessageSet", "kind": "queued", "id": "q",
+            "message": {"text": "hi", "origin": {"kind": "user"}}}),
+    )
+    .await;
+    // Answered after both, so they were judged.
+    f.call("listSessions", json!({"channel": "ahp-root://"}))
+        .await;
+    let held = worker(&f);
+    assert_eq!(held.active_turn.unwrap().id, turn);
+    assert!(held.queued_messages.is_none());
+
+    announce(&f, "sub-1", json!({"capabilities": {"cancel": {}}})).await;
+    f.dispatch_on(&chat.resource, stop).await;
+    f.eventually(|f| f.adapter.calls("session/cancel").len() == 1)
+        .await;
+    assert_eq!(
+        f.adapter.calls("session/cancel")[0],
+        json!({"sessionId": "sub-1"})
+    );
+    // What it still sends for that work is dropped, until it is told more.
+    from_child(&f, "sub-1", says("late")).await;
+    announce(
+        &f,
+        "sub-1",
+        json!({"state": {"state": "idle", "stopReason": "cancelled"}}),
+    )
+    .await;
+    let chat = worker(&f);
+    assert_eq!(chat.turns.len(), 1);
+    assert_eq!(chat.turns[0].state, TurnState::Cancelled);
+    from_child(&f, "sub-1", told("m9", "Again")).await;
+    from_child(&f, "sub-1", says("yes")).await;
+    assert_eq!(worker(&f).active_turn.unwrap().message.text, "Again");
+}
+
+#[tokio::test]
+async fn a_subagent_of_a_subagent_shows_under_the_one_that_owns_it() {
+    let f = Fixture::new().await;
+    announce(&f, "sub-1", json!({"title": "One"})).await;
+    from_child(
+        &f,
+        "sub-1",
+        json!({"sessionUpdate": "subagent_update", "sessionId": "sub-2", "title": "Two", "state": {"state": "running"}}),
+    )
+    .await;
+    // Neither a second owner nor the session as its own child changes that.
+    announce(&f, "sub-2", json!({"title": "Stolen"})).await;
+    from_child(
+        &f,
+        "sub-2",
+        json!({"sessionUpdate": "subagent_update", "sessionId": "acp-s1", "title": "Loop"}),
+    )
+    .await;
+    let found = workers(&f);
+    let titles: Vec<&str> = found.iter().map(|chat| chat.title.as_str()).collect();
+    assert_eq!(titles, ["One", "Two"]);
+    let work = serde_json::to_value(&found[0].background_work).unwrap();
+    assert_eq!(work[0]["chat"], json!(found[1].resource));
+    assert_eq!(background(&f).len(), 0);
+    f.update(says("still the session")).await;
+    assert!(f.chat_state().active_turn.is_some());
+}
+
+#[tokio::test]
+async fn a_subagent_the_agent_lost_no_longer_shows_as_working() {
+    let f = Fixture::new().await;
+    announce(&f, "sub-1", json!({"state": {"state": "running"}})).await;
+    from_child(&f, "sub-1", says("busy")).await;
+    assert_eq!(background(&f).len(), 1);
+    announce(&f, "sub-1", json!({"state": {"state": "unknown"}})).await;
+    assert_eq!(background(&f).len(), 0);
+    let chat = worker(&f);
+    assert!(chat.active_turn.is_none());
+    let turn = serde_json::to_value(&chat.turns[0]).unwrap();
+    assert!(turn.to_string().contains("lost track"), "{turn}");
+}
+
+#[tokio::test]
+async fn replayed_subagents_show_their_history_and_nothing_as_working() {
+    let mut f = Fixture::restored().await;
+    f.notify(HISTORY_STARTED_METHOD, json!({})).await;
+    announce(
+        &f,
+        "sub-1",
+        json!({"title": "Old", "capabilities": {"cancel": {}}, "state": {"state": "running"}}),
+    )
+    .await;
+    from_child(&f, "sub-1", told("m1", "First")).await;
+    from_child(&f, "sub-1", says("one")).await;
+    assert!(
+        workers(&f).is_empty(),
+        "nothing shows before the load is over"
+    );
+    f.notify(HISTORY_LOADED_METHOD, json!({})).await;
+    let chat = worker(&f);
+    assert_eq!(chat.title, "Old");
+    assert_eq!(chat.turns.len(), 1);
+    assert_eq!(chat.turns[0].message.text, "First");
+    assert!(chat.active_turn.is_none());
+    assert_eq!(background(&f).len(), 0);
+
+    // Reported again after the load, it is current.
+    announce(&f, "sub-1", json!({"state": {"state": "running"}})).await;
+    assert_eq!(background(&f).len(), 1);
+    from_child(&f, "sub-1", says("two")).await;
+    let turn = worker(&f).active_turn.unwrap().id;
+    f.dispatch_on(
+        &chat.resource,
+        json!({"type": "chat/turnCancelled", "turnId": turn, "duration": 1}),
+    )
+    .await;
+    f.call("listSessions", json!({"channel": "ahp-root://"}))
+        .await;
+    assert!(
+        worker(&f).active_turn.is_some(),
+        "the old capability is gone"
+    );
+}
+
+#[tokio::test]
+async fn a_failed_load_shows_no_subagents() {
+    let f = Fixture::restored().await;
+    f.notify(HISTORY_STARTED_METHOD, json!({})).await;
+    announce(&f, "sub-1", json!({})).await;
+    f.notify(HISTORY_LOADED_METHOD, json!({"failed": true}))
+        .await;
+    assert_eq!(workers(&f).len(), 0);
+}
+
+#[tokio::test]
+async fn an_agent_that_stops_leaves_no_subagent_working_and_reuses_its_chat() {
+    let mut f = Fixture::new().await;
+    f.pump();
+    f.adapter.answer("start", Value::Null);
+    let events = f.mapper.events.clone();
+    let send = |method: &str, params: Value| ProviderEvent::Notification {
+        session_id: SessionId::new("s1"),
+        method: method.to_owned(),
+        params,
+    };
+    let running = json!({"sessionId": "acp-s1", "update": {"sessionUpdate": "subagent_update",
+        "sessionId": "sub-1", "title": "One", "state": {"state": "running"}}});
+    events
+        .send(send("session/update", running.clone()))
+        .await
+        .unwrap();
+    events
+        .send(send(
+            "session/update",
+            json!({"sessionId": "sub-1", "update": says("busy")}),
+        ))
+        .await
+        .unwrap();
+    f.eventually(|f| background(f).len() == 1 && worker(f).active_turn.is_some())
+        .await;
+    events
+        .send(ProviderEvent::Exited {
+            session_id: SessionId::new("s1"),
+            reason: "gone".into(),
+        })
+        .await
+        .unwrap();
+    f.eventually(|f| background(f).is_empty() && worker(f).active_turn.is_none())
+        .await;
+    let before = worker(&f);
+    let turn = serde_json::to_value(&before.turns[0]).unwrap();
+    assert!(!turn.to_string().contains("\"resumable\":true"), "{turn}");
+    events.send(send("session/update", running)).await.unwrap();
+    f.eventually(|f| background(f).len() == 1).await;
+    assert_eq!(worker(&f).resource, before.resource);
+    assert_eq!(worker(&f).turns.len(), 1);
+}
+
+#[tokio::test]
+async fn work_the_agent_starts_after_its_answer_ends_once_quiet() {
+    let mut f = Fixture::new().await;
+    f.mapper.quiet_after = Duration::from_millis(50);
+    f.update(json!({"sessionUpdate": "tool_call", "toolCallId": "c", "title": "Run", "status": "in_progress"}))
+        .await;
+    assert!(f.chat_state().active_turn.is_some());
+    f.feed_answer(QUIET_METHOD).await;
+    assert!(f.chat_state().active_turn.is_some(), "a tool still runs");
+    f.update(
+        json!({"sessionUpdate": "tool_call_update", "toolCallId": "c", "status": "completed"}),
+    )
+    .await;
+    // The first check can come too soon after the tool's end.
+    for _ in 0..3 {
+        if f.chat_state().active_turn.is_some() {
+            f.feed_answer(QUIET_METHOD).await;
+        }
+    }
+    assert!(f.chat_state().active_turn.is_none());
+    assert_eq!(f.chat_state().turns[0].state, TurnState::Complete);
+
+    // A question with no prompt running is asked all the same.
+    f.ask(
+        8,
+        "session/request_permission",
+        json!({"sessionId": "acp-s1", "toolCall": {"toolCallId": "d", "title": "Run"}, "options": []}),
+    )
+    .await;
+    assert!(f.chat_state().active_turn.is_some());
+}
+
+/// The client's turn can come here after the agent that refused has exited.
+#[test]
+fn a_refused_message_stays_refused_when_the_agent_stops() {
+    let mut live = super::Live {
+        refused_turn: Some(("t1".into(), "why".into())),
+        ..super::Live::default()
+    };
+    live.stop();
+    assert_eq!(live.refused_turn, Some(("t1".into(), "why".into())));
+}
+
+/// Orderings that once left a question unseen or a turn open.
+mod edges;
+mod reports;
+
+fn exited(f: &Fixture) -> ProviderEvent {
+    ProviderEvent::Exited {
+        session_id: f.session.clone(),
+        reason: "crashed".into(),
+    }
+}
+
+/// The agent dies while a new session's starting settings are on their way to
+/// it: the session is ready, and its first message starts another.
+#[tokio::test]
+async fn an_agent_that_exits_during_its_starting_settings_leaves_a_session_that_resumes() {
+    let mut f = Fixture::build(Store::default()).await;
+    f.pump();
+    f.adapter.answer("start", agent_with_modes());
+    f.adapter.hold_config(true);
+    f.call(
+        "createSession",
+        json!({"channel": "ahp-session:/s1", "provider": "claude", "workingDirectories": ["file:///tmp/work"],
+            "config": {"mode": "plan"}}),
+    )
+    .await;
+    f.eventually(|f| f.adapter.calls("session/set_mode").len() == 1)
+        .await;
+    f.mapper.events.send(exited(&f)).await.unwrap();
+    f.eventually(|f| {
+        f.host
+            .dispatcher()
+            .session_state("ahp-session:/s1")
+            .is_some_and(|state| state.lifecycle == ahp_types::state::SessionLifecycle::Ready)
+    })
+    .await;
+    f.adapter.hold_config(false);
+    f.watch().await;
+    f.start_turn("t1").await;
+    let starts = f.adapter.calls("start");
+    assert_eq!(starts.len(), 2);
+    assert_eq!(starts[1]["resume"], "acp-s1");
+}
+
+/// A replay tells which mode a session once had; the one it has now is in the
+/// answer to its load.
+#[tokio::test]
+async fn a_replayed_settings_change_is_not_the_setting_now() {
+    let result = json!({
+        "modes": {"currentModeId": "bypass", "availableModes": [
+            {"id": "bypass", "name": "Bypass"}, {"id": "plan", "name": "Plan"},
+        ]},
+        "configOptions": [select("model", "opus", &["opus", "haiku"])],
+    });
+    let f = Fixture::started_with(result).await;
+    f.eventually(|f| f.setting("mode") == "bypass").await;
+    f.notify(HISTORY_STARTED_METHOD, json!({})).await;
+    f.update(json!({"sessionUpdate": "current_mode_update", "currentModeId": "plan"}))
+        .await;
+    f.update(json!({"sessionUpdate": "config_option_update",
+        "configOptions": [select("model", "haiku", &["haiku"])]}))
+        .await;
+    f.notify(HISTORY_LOADED_METHOD, json!({})).await;
+    assert_eq!(f.setting("mode"), "bypass");
+    assert_eq!(f.setting("model"), "opus");
+    assert_eq!(kept(&f), serde_json::Map::new());
+    // One after the replay is news.
+    f.update(json!({"sessionUpdate": "current_mode_update", "currentModeId": "plan"}))
+        .await;
+    assert_eq!(f.setting("mode"), "plan");
+}
+
+/// A client's message waits for a settings change when the agent says that
+/// work of its own failed.
+#[tokio::test]
+async fn a_failure_of_the_agents_own_work_does_not_replace_a_waiting_message() {
+    let mut f = Fixture::started_with(agent_with_modes()).await;
+    f.adapter.hold_config(true);
+    f.dispatch_on(
+        "ahp-session:/s1",
+        json!({"type": "session/configChanged", "config": {"mode": "plan"}}),
+    )
+    .await;
+    f.eventually(|f| f.adapter.calls("session/set_mode").len() == 1)
+        .await;
+    f.send_turn("t1").await;
+    f.eventually(|f| f.chat_state().active_turn.is_some()).await;
+    f.eventually(|f| f.mapper.with(&f.session, |live| live.deferred.is_some()))
+        .await;
+    f.notify(
+        "_labby/agent_state",
+        json!({"state": "idle", "stopReason": "error", "error": {"message": "out of quota"}}),
+    )
+    .await;
+    let active = f.chat_state().active_turn.map(|turn| turn.id);
+    assert_eq!(active.as_deref(), Some("t1"));
+    assert_eq!(f.acp_meta()["params"]["error"]["message"], "out of quota");
+    f.adapter.release_config();
+    f.feed_answer(CONFIG_RESULT_METHOD).await;
+    f.eventually(|f| f.adapter.calls("session/prompt").len() == 1)
+        .await;
+}
+
+/// A turn ends at its start plus its duration, so one that starts at no time
+/// could never end.
+#[tokio::test]
+async fn a_turn_must_start_at_a_time() {
+    let mut f = Fixture::new().await;
+    for wrong in ["yesterday", "", "9999-12-30T00:00:00Z"] {
+        f.dispatch(json!({
+            "type": "chat/turnStarted",
+            "turnId": "t0",
+            "startedAt": wrong,
+            "message": {"text": "hi", "origin": {"kind": "user"}},
+        }))
+        .await;
+    }
+    f.start_turn("t1").await;
+    let active = f.chat_state().active_turn.map(|turn| turn.id);
+    assert_eq!(active.as_deref(), Some("t1"));
+}
+
+#[tokio::test]
+async fn a_late_answer_for_a_disposed_session_keeps_nothing() {
+    let mut f = Fixture::new().await;
+    f.start_turn("t1").await;
+    f.call("disposeSession", json!({"channel": "ahp-session:/s1"}))
+        .await;
+    f.eventually(|f| f.mapper.lock().is_empty()).await;
+    f.feed_answer(PROMPT_RESULT_METHOD).await;
+    f.update(text_chunk("agent_message_chunk", "still here"))
+        .await;
+    assert!(f.mapper.lock().is_empty());
+}
+
+/// A message that never reached the agent is not in its history.
+#[tokio::test]
+async fn a_replay_shows_above_a_message_that_was_never_sent() {
+    let mut f = Fixture::restored().await;
+    f.pump();
+    f.adapter.answer("start", json!({"refuse": "no login"}));
+    f.send_turn("t1").await;
+    f.eventually(|f| f.chat_state().turns.len() == 1).await;
+    f.adapter.answer("start", Value::Null);
+    replay_old(&f).await;
+    assert_eq!(turn_texts(&f), ["an old question", "hi"]);
+}
+
+/// A steer to a session with no agent starts one. When that fails, the message
+/// waits and clients see why.
+#[tokio::test]
+async fn a_steer_that_could_not_be_sent_says_why() {
+    let mut f = Fixture::restored().await;
+    f.adapter.answer("start", json!({"refuse": "no login"}));
+    f.dispatch(pending("steering", "p1", "look here")).await;
+    f.eventually(|f| f.acp_meta()["pendingId"] == "p1").await;
+    let meta = f.acp_meta();
+    assert_eq!(meta["method"], "_session/steering");
+    assert!(meta["error"].as_str().unwrap().contains("no login"));
+    assert!(f.chat_state().steering_message.is_some());
+}
+
+/// An agent that reads nothing holds up its own session, not every session's
+/// events.
+#[tokio::test]
+async fn an_agent_that_takes_no_answer_holds_up_no_events() {
+    let mut f = Fixture::new().await;
+    f.adapter.hold_prompts();
+    f.start_turn("t1").await;
+    f.dispatch(json!({"type": "chat/turnCancelled", "turnId": "t1", "duration": 1}))
+        .await;
+    f.eventually(|f| f.adapter.calls("session/cancel").len() == 1)
+        .await;
+    f.adapter.hold_answers();
+    tokio::time::timeout(
+        Duration::from_secs(2),
+        f.ask(
+            7,
+            "session/request_permission",
+            json!({"sessionId": "acp-s1", "toolCall": {"toolCallId": "c1"}, "options": []}),
+        ),
+    )
+    .await
+    .expect("the next event can be read");
+}
+
+#[tokio::test]
+async fn a_subagents_chat_can_be_marked_read() {
+    let mut f = Fixture::new().await;
+    f.start_turn("t1").await;
+    announce(
+        &f,
+        "child-1",
+        json!({"title": "Look around", "state": {"state": "running"}}),
+    )
+    .await;
+    let chat = worker(&f).resource;
+    let read = |f: &Fixture| worker(f).status & 32 != 0;
+    assert!(!read(&f));
+    f.dispatch_on(&chat, json!({"type": "chat/isReadChanged", "isRead": true}))
+        .await;
+    f.eventually(read).await;
+}
+
+/// Stop pressed while the agent still loads its session keeps the history.
+#[tokio::test]
+async fn a_replay_shows_above_a_message_cancelled_before_it_ended() {
+    let mut f = Fixture::restored().await;
+    f.adapter.hold_prompts();
+    f.start_turn("t1").await;
+    f.dispatch(json!({"type": "chat/turnCancelled", "turnId": "t1", "duration": 1}))
+        .await;
+    f.eventually(|f| f.chat_state().turns.len() == 1).await;
+    replay_old(&f).await;
+    assert_eq!(turn_texts(&f), ["an old question", "hi"]);
+}
+
+/// A resumed message whose turn shows only its first error did reach the agent.
+#[tokio::test]
+async fn a_message_sent_after_an_error_is_not_replayed_above_itself() {
+    let mut f = Fixture::restored().await;
+    f.adapter.answer("start", json!({"refuse": "no login"}));
+    f.send_turn("t1").await;
+    f.eventually(|f| f.chat_state().turns.len() == 1).await;
+    f.adapter.answer("start", Value::Null);
+    f.adapter.hold_prompts();
+    f.dispatch(json!({"type": "chat/turnResume", "turnId": "t1"}))
+        .await;
+    f.eventually(|f| f.adapter.calls("session/prompt").len() == 1)
+        .await;
+    f.dispatch(json!({"type": "chat/turnCancelled", "turnId": "t1", "duration": 1}))
+        .await;
+    f.eventually(|f| f.chat_state().turns.len() == 1).await;
+    f.feed(exited(&f)).await;
+    replay_old(&f).await;
+    assert_eq!(turn_texts(&f), ["hi"]);
+}
+
+/// The agent opens a turn by itself with `words`, which has yet to show.
+fn agent_opens(f: &Fixture, update: &Value) -> Vec<Value> {
+    let opened = f
+        .mapper
+        .with(&f.session, |live| live.mapper().map(update, 0))
+        .unwrap();
+    assert_eq!(opened[0]["type"], "chat/turnStarted");
+    opened
+}
+
+/// A client's turn as the host has it before the mapper starts it.
+fn client_starts(f: &Fixture, id: &str) {
+    let started = serde_json::from_value(json!({
+        "type": "chat/turnStarted", "turnId": id, "startedAt": "2026-12-19T00:00:00Z",
+        "message": {"text": "hi", "origin": {"kind": "user"}},
+    }))
+    .unwrap();
+    f.host.dispatcher().dispatch(&f.chat, started).unwrap();
+}
+
+/// A client's message can come between the agent's first words and the turn
+/// they open. Both show, in the client's turn.
+#[tokio::test]
+async fn a_turn_the_agent_opens_too_late_goes_on_in_the_clients() {
+    for prompt_first in [false, true] {
+        let f = Fixture::new().await;
+        let mut words = text_chunk("agent_message_chunk", "By the way");
+        words["messageId"] = json!("m1");
+        let opened = agent_opens(&f, &words);
+        client_starts(&f, "t1");
+        let begin = || {
+            f.mapper.with(&f.session, |live| {
+                live.mapper().begin_local("t1", 0, super::Shown::default())
+            })
+        };
+        if prompt_first {
+            assert_eq!(begin(), Vec::<Value>::new());
+        }
+        let dispatcher = f.host.dispatcher();
+        f.mapper.publish(&dispatcher, &f.session, opened);
+        if !prompt_first {
+            assert_eq!(begin(), Vec::<Value>::new());
+        }
+        let mut more = text_chunk("agent_message_chunk", ", hello");
+        more["messageId"] = json!("m1");
+        f.update(more).await;
+        let active = f.chat_state().active_turn.unwrap();
+        assert_eq!(active.id, "t1");
+        assert_eq!(markdown(&active.response_parts), "By the way, hello");
+        let anchor = json!({"type": "message", "messageId": "m1"});
+        let shown_in = f
+            .mapper
+            .with(&f.session, |live| live.mapper().place_of(&anchor));
+        assert_eq!(
+            shown_in,
+            Some(("t1".to_owned(), super::turns::Side::Inside))
+        );
+    }
+}
+
+/// A resumed turn has parts already; what the agent adds comes after them.
+#[tokio::test]
+async fn an_agents_turn_goes_on_below_what_a_resumed_turn_shows() {
+    let f = Fixture::new().await;
+    let opened = agent_opens(&f, &text_chunk("agent_message_chunk", "new"));
+    client_starts(&f, "t1");
+    let dispatcher = f.host.dispatcher();
+    for part in ["t1:0", "t1:1"] {
+        let part = serde_json::from_value(json!({
+            "type": "chat/responsePart", "turnId": "t1",
+            "part": {"kind": "markdown", "id": part, "content": "old "},
+        }))
+        .unwrap();
+        dispatcher.dispatch(&f.chat, part).unwrap();
+    }
+    f.mapper.publish(&dispatcher, &f.session, opened);
+    f.update(text_chunk("agent_thought_chunk", "hm")).await;
+    f.update(text_chunk("agent_message_chunk", " words")).await;
+    let parts = f.chat_state().active_turn.unwrap().response_parts;
+    let parts = serde_json::to_value(parts).unwrap();
+    let shown: Vec<&Value> = parts
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|part| &part["content"])
+        .collect();
+    assert_eq!(shown, ["old ", "old ", "new", "hm", " words"]);
+}
+
+/// A client's turn can come while a steer splits the running one. The old
+/// prompt's answer must not end it, and the steer is not sent again.
+#[tokio::test]
+async fn a_split_that_comes_too_late_leaves_the_clients_turn_alone() {
+    let mut f = Fixture::new().await;
+    f.adapter.hold_prompts();
+    f.start_turn("t1").await;
+    let dispatcher = f.host.dispatcher();
+    let steering = serde_json::from_value(pending("steering", "p1", "look here")).unwrap();
+    dispatcher.dispatch(&f.chat, steering).unwrap();
+    let message = json!({"text": "look here", "origin": {"kind": "user"}});
+    let mut split = f.mapper.with(&f.session, |live| {
+        live.mapper().steer("s1", 0, &message, Some("p1"))
+    });
+    let started = split.split_off(1);
+    assert_eq!(started[0]["type"], "chat/turnStarted");
+    f.mapper.publish(&dispatcher, &f.session, split);
+    client_starts(&f, "t2");
+    f.mapper.publish(&dispatcher, &f.session, started);
+    assert!(f.chat_state().steering_message.is_none());
+    let parts = f.chat_state().active_turn.unwrap().response_parts;
+    let parts = serde_json::to_value(parts).unwrap();
+    assert_eq!(parts[0]["content"], "The agent also got: look here");
+    f.mapper.with(&f.session, |live| {
+        live.mapper().begin_local("t2", 0, super::Shown::default())
+    });
+    f.notify(
+        PROMPT_RESULT_METHOD,
+        json!({"turnId": "t1", "result": {"stopReason": "end_turn"}}),
+    )
+    .await;
+    assert_eq!(f.chat_state().active_turn.unwrap().id, "t2");
+}
+
+/// Stop pressed while the agent starts leaves a start behind, which must not
+/// strand a turn the agent opened and showed since.
+#[tokio::test]
+async fn a_stopped_turns_late_start_ends_the_agents_own() {
+    let f = Fixture::new().await;
+    f.update(text_chunk("agent_message_chunk", "By the way"))
+        .await;
+    assert!(f.chat_state().active_turn.is_some());
+    let actions = f.mapper.with(&f.session, |live| {
+        live.mapper().begin_local("t1", 0, super::Shown::default())
+    });
+    f.mapper.publish(&f.host.dispatcher(), &f.session, actions);
+    assert!(f.chat_state().active_turn.is_none());
+}
+
+/// The same start can come before the agent's own turn shows.
+#[tokio::test]
+async fn an_agents_turn_taken_over_by_a_stopped_one_does_not_stay_open() {
+    let f = Fixture::new().await;
+    let opened = agent_opens(&f, &text_chunk("agent_message_chunk", "By the way"));
+    f.mapper.with(&f.session, |live| {
+        live.mapper().begin_local("t1", 0, super::Shown::default())
+    });
+    f.mapper.publish(&f.host.dispatcher(), &f.session, opened);
+    assert!(f.chat_state().active_turn.is_none());
+}
+
+/// An edit a client made while the agent took the first text stays pending.
+#[tokio::test]
+async fn a_taken_steer_leaves_a_later_edit_pending() {
+    let f = Fixture::new().await;
+    let dispatcher = f.host.dispatcher();
+    client_starts(&f, "t1");
+    let edit = serde_json::from_value(pending("steering", "p1", "the edit")).unwrap();
+    dispatcher.dispatch(&f.chat, edit).unwrap();
+    let first = json!({"text": "look here", "origin": {"kind": "user"}});
+    assert!(super::steer_taken(&dispatcher, &f.chat, Some("p1"), &first));
+    let left = f.chat_state().steering_message.unwrap();
+    assert_eq!(left.message.text, "the edit");
+}
+
+/// A steer sent beside the agent's own turn, which then became a client's.
+#[tokio::test]
+async fn a_steer_beside_a_turn_a_client_took_over_goes_out_once() {
+    let f = Fixture::new().await;
+    let opened = agent_opens(&f, &text_chunk("agent_message_chunk", "By the way"));
+    let own = opened[0]["turnId"].clone();
+    let dispatcher = f.host.dispatcher();
+    let steering = serde_json::from_value(pending("steering", "p1", "look here")).unwrap();
+    dispatcher.dispatch(&f.chat, steering).unwrap();
+    let steering = f.chat_state().steering_message.unwrap();
+    let message = serde_json::to_value(&steering.message).unwrap();
+    let context = MapContext {
+        provider: &f.adapter,
+        dispatcher: &dispatcher,
+        session: &f.session,
+    };
+    f.adapter.hold_steering();
+    f.mapper.steer(&context, &f.chat, "p1", &message).await;
+    client_starts(&f, "t1");
+    f.mapper.publish(&dispatcher, &f.session, opened);
+    f.mapper.with(&f.session, |live| {
+        live.mapper().begin_local("t1", 0, super::Shown::default())
+    });
+    f.mapper.send_waiting_steer(&context, &f.chat).await;
+    f.notify(
+        STEER_RESULT_METHOD,
+        json!({"pendingId": "p1", "message": message, "origin": own,
+            "result": {"outcome": "injected"}}),
+    )
+    .await;
+    f.mapper.send_waiting_steer(&context, &f.chat).await;
+    f.eventually(|f| !f.adapter.calls("_session/steering").is_empty())
+        .await;
+    assert_eq!(f.adapter.calls("_session/steering").len(), 1);
+    assert!(f.chat_state().steering_message.is_none());
+    assert_eq!(f.chat_state().active_turn.unwrap().id, "t1");
+}
+
+async fn replay_old(f: &Fixture) {
+    f.notify(HISTORY_STARTED_METHOD, json!({})).await;
+    f.update(text_chunk("user_message_chunk", "an old question"))
+        .await;
+    f.update(text_chunk("agent_message_chunk", "an old answer"))
+        .await;
+    f.notify(HISTORY_LOADED_METHOD, json!({})).await;
+}
+
+fn turn_texts(f: &Fixture) -> Vec<String> {
+    let turns = f.chat_state().turns;
+    turns.iter().map(|turn| turn.message.text.clone()).collect()
+}
+
+/// The input requests of the running turn that wait for an answer.
+fn asked(f: &Fixture) -> Vec<Value> {
+    let turn = f.chat_state().active_turn;
+    let parts = turn.map(|turn| turn.response_parts).unwrap_or_default();
+    parts
+        .into_iter()
+        .filter_map(|part| match part {
+            ResponsePart::InputRequest(input) if input.response.is_none() => {
+                Some(serde_json::to_value(&input.request).unwrap())
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn a_link_to_open_is_shown_and_answered() {
+    let mut f = Fixture::new().await;
+    f.start_turn("t1").await;
+    let link = |id: &str, url: &str| {
+        json!({"sessionId": "acp-s1", "mode": "url", "elicitationId": id,
+            "message": "Sign in to go on", "url": url})
+    };
+    let url = "https://example.com/sign-in";
+    f.ask(9, "elicitation/create", link("l1", url)).await;
+    f.ask(10, "elicitation/create", link("l2", url)).await;
+    assert_eq!(
+        asked(&f),
+        [
+            json!({"id": "l1", "message": "Sign in to go on", "url": url}),
+            json!({"id": "l2", "message": "Sign in to go on", "url": url}),
+        ]
+    );
+    for (id, response) in [("l1", "accept"), ("l2", "decline")] {
+        f.dispatch(json!({"type": "chat/inputCompleted", "requestId": id, "response": response}))
+            .await;
+    }
+    f.eventually(|f| f.adapter.calls("respond").len() == 2)
+        .await;
+    assert_eq!(
+        f.adapter.calls("respond"),
+        [
+            json!({"id": 9, "outcome": {"action": "accept"}}),
+            json!({"id": 10, "outcome": {"action": "decline"}}),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_link_that_is_no_web_address_is_not_offered() {
+    let mut f = Fixture::new().await;
+    f.start_turn("t1").await;
+    let params = json!({"sessionId": "acp-s1", "mode": "url", "elicitationId": "l1",
+        "message": "Open me", "url": "javascript://x/%0aalert(1)"});
+    f.ask(9, "elicitation/create", params.clone()).await;
+    assert_eq!(asked(&f), Vec::<Value>::new());
+    assert_eq!(f.adapter.calls("respond"), Vec::<Value>::new());
+    // The agent waits, so clients at least hear of it.
+    assert_eq!(
+        f.acp_meta(),
+        json!({"method": "elicitation/create", "params": params, "requestId": 9})
+    );
+}
+
+#[tokio::test]
+async fn a_subagents_link_is_shown_and_answered_in_its_chat() {
+    let mut f = Fixture::new().await;
+    announce(&f, "sub-1", json!({"state": {"state": "running"}})).await;
+    let link = json!({"sessionId": "sub-1", "mode": "url", "elicitationId": "l1",
+        "message": "Sign in", "url": "https://example.com/"});
+    f.ask(9, "elicitation/create", link).await;
+    let chat = worker(&f);
+    let turn = serde_json::to_value(chat.active_turn.unwrap()).unwrap();
+    assert!(turn.to_string().contains("https://example.com/"), "{turn}");
+    assert!(f.chat_state().active_turn.is_none());
+    f.dispatch_on(
+        &chat.resource,
+        json!({"type": "chat/inputCompleted", "requestId": "l1", "response": "accept"}),
+    )
+    .await;
+    f.eventually(|f| f.adapter.calls("respond").len() == 1)
+        .await;
+    assert_eq!(
+        f.adapter.calls("respond")[0],
+        json!({"id": 9, "outcome": {"action": "accept"}})
+    );
+}
+
+#[tokio::test]
+async fn a_link_asked_for_during_the_replay_is_offered_after_it() {
+    let mut f = Fixture::new().await;
+    f.notify(HISTORY_STARTED_METHOD, json!({})).await;
+    f.update(text_chunk("user_message_chunk", "before")).await;
+    f.update(text_chunk("agent_message_chunk", "yes")).await;
+    let link = json!({"sessionId": "acp-s1", "mode": "url", "elicitationId": "l1",
+        "message": "Sign in", "url": "https://example.com/"});
+    f.ask(9, "elicitation/create", link).await;
+    f.notify(HISTORY_LOADED_METHOD, json!({})).await;
+    assert_eq!(f.chat_state().turns.len(), 1);
+    assert_eq!(
+        asked(&f),
+        [json!({"id": "l1", "message": "Sign in", "url": "https://example.com/"})]
+    );
+    f.dispatch(json!({"type": "chat/inputCompleted", "requestId": "l1", "response": "accept"}))
+        .await;
+    f.eventually(|f| f.adapter.calls("respond").len() == 1)
+        .await;
 }

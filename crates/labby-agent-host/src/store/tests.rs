@@ -200,6 +200,11 @@ impl SecretSealer for TagSealer {
 
 fn extras() -> SessionExtras {
     SessionExtras {
+        config: serde_json::from_value(serde_json::json!({
+            "schema": {"type": "object", "properties": {"mode": {"type": "string", "title": "Mode", "enum": ["plan"], "sessionMutable": true}}},
+            "values": {"mode": "plan"},
+        }))
+        .unwrap(),
         mcp_servers: vec![
             serde_json::json!({"name": "browser", "command": "agent-browser", "args": [], "env": [{"name": "TOKEN", "value": "made-up-secret"}]}),
         ],
@@ -208,6 +213,9 @@ fn extras() -> SessionExtras {
         ),
         instructions_delivered: true,
         settings: serde_json::Map::from_iter([("mode".to_owned(), serde_json::json!("plan"))]),
+        archived: true,
+        agent_archived: true,
+        replaced_title: Some("Its own".into()),
     }
 }
 

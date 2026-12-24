@@ -179,7 +179,7 @@ test('Phoenix sends a real turn through the agent host and renders the reply', a
     assert.ok(panel.querySelector('button[aria-label="Switch Phoenix thread"]'))
     assert.ok(panel.querySelector('button[aria-label="Phoenix settings"]'))
     assert.equal(panel.querySelector('select'), null)
-    assert.equal(panel.querySelector('button[aria-label="Choose Phoenix model"]')?.textContent, 'AI')
+    assert.ok(panel.querySelector('button[aria-label="Agent settings, GPT"]'), 'the picker names the agent')
     const input = document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Message Phoenix"]')
     assert.ok(input)
     await act(async () => {
@@ -293,6 +293,7 @@ for (const transition of ['close', 'identity', 'unmount'] as const) {
     const originalFetch = globalThis.fetch
     const actions: string[] = []
     let finishRequest: ((response: Response) => void) | undefined
+    const reply = { session_id: 'old', status: 'ready', messages: [{ role: 'assistant', text: 'OLD THREAD RESPONSE' }] }
     const response = (body: unknown) => new Response(JSON.stringify(body), { status: 200 })
     globalThis.fetch = (async (_url: string | URL | Request, init?: RequestInit) => {
       const { action } = JSON.parse(String(init?.body)) as { action: string }
@@ -303,6 +304,8 @@ for (const transition of ['close', 'identity', 'unmount'] as const) {
       if (action === (transition === 'unmount' ? 'phoenix.session.start' : 'phoenix.turn.send')) {
         return new Promise<Response>((resolve) => { finishRequest = resolve })
       }
+      // A reopened panel reads its chat again, which by then has the reply.
+      if (action === 'phoenix.session.read') return response(reply)
       return response({ session_id: 'old', status: 'ready', messages: [] })
     }) as typeof fetch
     const { PhoenixAvailability } = await import('./console-global-tools.tsx')
@@ -332,7 +335,7 @@ for (const transition of ['close', 'identity', 'unmount'] as const) {
         unmounted = true
       }
       await act(async () => {
-        finishRequest?.(response({ session_id: 'old', status: 'ready', messages: [{ role: 'assistant', text: 'OLD THREAD RESPONSE' }] }))
+        finishRequest?.(response(reply))
         await new Promise((resolve) => setTimeout(resolve, 0))
       })
       if (transition === 'unmount') {

@@ -10,9 +10,13 @@
 
 use ahp_types::actions::StateAction;
 use ahp_types::state::{
-    ChatState, PendingMessage, PendingMessageKind, ResponsePart, RootState, SessionLifecycle,
-    SessionState, ToolCallContributor, ToolCallState, TurnState,
+    ChatInteractivity, ChatState, PendingMessage, PendingMessageKind, ResponsePart, RootState,
+    SessionLifecycle, SessionState, ToolCallContributor, ToolCallState, TurnState,
 };
+
+use serde_json::Value;
+
+use crate::map::CURSORS_KEY;
 
 const SESSION_PREFIX: &str = "ahp-session:/";
 const CHAT_PREFIX: &str = "ahp-chat:/";
@@ -96,7 +100,7 @@ pub(super) fn session_uri(id: &str) -> String {
 }
 
 /// A fresh chat URI.
-pub(super) fn new_chat_uri() -> String {
+pub(crate) fn new_chat_uri() -> String {
     format!("{CHAT_PREFIX}{}", uuid::Uuid::new_v4())
 }
 
@@ -180,6 +184,26 @@ pub(super) struct Env<'a> {
     /// The target session, or for a chat action its session.
     pub(super) session: Option<&'a SessionState>,
     pub(super) chat: Option<&'a ChatState>,
+    /// For a subagent's chat, whether the agent lets a client stop its turn.
+    pub(super) cancellable: bool,
+    /// The session's agent is still going back to an earlier point.
+    pub(super) rewinding: bool,
+}
+
+/// The agent's cursor for a cut of `chat` that keeps the turns up to `kept`:
+/// the newest one the session lists for exactly that cut.
+pub(super) fn rewind_point<'a>(
+    session: &'a SessionState,
+    chat: &str,
+    kept: Option<&str>,
+) -> Option<&'a Value> {
+    let cursors = session.meta.as_ref()?.get(CURSORS_KEY)?.as_array()?;
+    cursors.iter().rev().find(|cursor| {
+        cursor.get("chat").and_then(Value::as_str) == Some(chat)
+            && cursor
+                .get("truncate")
+                .is_some_and(|cut| cut.get("turnId").and_then(Value::as_str) == kept)
+    })
 }
 
 /// `None` when the host should accept the action, otherwise the reason it
@@ -261,6 +285,16 @@ fn validate_session(env: &Env<'_>, session: &SessionState, action: &StateAction)
     }
 }
 
+/// Whether a turn can start at this time: an RFC 3339 timestamp that any turn's
+/// duration can be added to. A turn ends at its start plus its duration, so one
+/// with any other start could never end.
+fn is_start_time(started_at: &str) -> bool {
+    const CENTURY: jiff::SignedDuration = jiff::SignedDuration::from_hours(100 * 365 * 24);
+    started_at
+        .parse::<jiff::Timestamp>()
+        .is_ok_and(|start| start.checked_add(CENTURY).is_ok())
+}
+
 /// The chat's last turn, when it ended with an error it can be resumed from.
 pub(super) fn resumable_turn(chat: &ChatState) -> Option<&str> {
     chat.turns
@@ -277,6 +311,25 @@ pub(super) fn resumable_turn(chat: &ChatState) -> Option<&str> {
 
 fn validate_chat(env: &Env<'_>, chat: &ChatState, action: &StateAction) -> Option<String> {
     let active = chat.active_turn.as_ref();
+    if chat.interactivity == Some(ChatInteractivity::ReadOnly) {
+        match action {
+            // Answers to what the subagent asked.
+            StateAction::ChatToolCallConfirmed(_)
+            | StateAction::ChatToolCallResultConfirmed(_)
+            | StateAction::ChatInputAnswerChanged(_)
+            | StateAction::ChatInputCompleted(_)
+            // Having seen it says nothing to the subagent.
+            | StateAction::ChatIsReadChanged(_) => {}
+            StateAction::ChatTurnCancelled(_) if env.cancellable => {}
+            StateAction::ChatTurnCancelled(_) => {
+                return Some(
+                    "this subagent cannot be stopped by itself; stop the chat it works for"
+                        .to_owned(),
+                );
+            }
+            _ => return Some("this chat is a subagent's and takes no input".to_owned()),
+        }
+    }
     match action {
         StateAction::ChatTurnStarted(start) => {
             if let Some(session) = env.session
@@ -286,6 +339,12 @@ fn validate_chat(env: &Env<'_>, chat: &ChatState, action: &StateAction) -> Optio
             }
             if active.is_some() {
                 return Some("a turn is already in progress".to_owned());
+            }
+            if !is_start_time(&start.started_at) {
+                return Some(format!(
+                    "startedAt {:?} is not a usable time",
+                    start.started_at
+                ));
             }
             if start.turn_id.is_empty() {
                 return Some("turnId is required".to_owned());
@@ -383,11 +442,21 @@ fn validate_chat(env: &Env<'_>, chat: &ChatState, action: &StateAction) -> Optio
             .then(|| format!("no open input request {}", change.request_id)),
         StateAction::ChatInputCompleted(complete) => (!open_input(chat, &complete.request_id))
             .then(|| format!("no open input request {}", complete.request_id)),
-        // ACP v1 cannot remove turns from an agent session: the agent would
-        // go on answering with history the chat no longer shows.
-        StateAction::ChatTruncated(_) => {
-            Some("this host cannot truncate an agent's history; start a new chat".to_owned())
+        // Without the agent going back too, it would go on answering with
+        // history the chat no longer shows.
+        StateAction::ChatTruncated(_) if active.is_some() => {
+            Some("a turn is in progress; stop it first".to_owned())
         }
+        StateAction::ChatTruncated(_) if env.rewinding => {
+            Some("the agent is still going back to an earlier point".to_owned())
+        }
+        StateAction::ChatTruncated(cut) => env
+            .session
+            .and_then(|session| rewind_point(session, &chat.resource, cut.turn_id.as_deref()))
+            .is_none()
+            .then(|| {
+                "the agent cannot go back to this point; `_meta.acpCursors` lists where it can, with a `truncate` each".to_owned()
+            }),
         _ => None,
     }
 }
@@ -517,6 +586,8 @@ mod tests {
             root: &root,
             session: None,
             chat: None,
+            cancellable: false,
+            rewinding: false,
         };
         let action: StateAction = serde_json::from_value(
             serde_json::json!({"type":"root/activeSessionsChanged","activeSessions":3}),
@@ -558,6 +629,8 @@ mod tests {
             root: &root,
             session: None,
             chat: Some(&chat),
+            cancellable: false,
+            rewinding: false,
         };
         for truncate in [
             serde_json::json!({"type": "chat/truncated"}),
@@ -566,7 +639,7 @@ mod tests {
             let action: StateAction = serde_json::from_value(truncate).unwrap();
             assert!(
                 validate(Kind::Chat, &env, &action)
-                    .is_some_and(|reason| reason.contains("cannot truncate")),
+                    .is_some_and(|reason| reason.contains("cannot go back")),
                 "{action:?}"
             );
         }

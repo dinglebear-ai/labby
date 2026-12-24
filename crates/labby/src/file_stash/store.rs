@@ -1,5 +1,7 @@
 use super::schema;
+use hmac::{Hmac, KeyInit as _, Mac as _};
 use rusqlite::{Connection, ErrorCode, OpenFlags, OptionalExtension, TransactionBehavior, params};
+use sha2::Sha256;
 use std::{
     collections::HashSet,
     path::{Path, PathBuf},
@@ -89,7 +91,50 @@ pub(crate) struct StashFile {
     pub(crate) created_at: i64,
     pub(crate) updated_at: i64,
     pub(crate) owned: bool,
+    pub(crate) owner_ref: String,
 }
+
+/// Signs the owner codes callers see. The key is this Stash's private snapshot
+/// marker: random per Stash, kept across restarts and matching backups, and
+/// never returned, so a caller who knows principal IDs cannot test one against
+/// a code.
+#[derive(Clone)]
+struct OwnerRefs(Arc<str>);
+
+impl OwnerRefs {
+    /// One owner's code as `viewer` sees it. It is the same on all of that
+    /// owner's files, and differs between viewers so codes cannot be compared
+    /// directly between them.
+    fn owner_ref(&self, viewer: &str, owner: &str) -> String {
+        let mut mac = Hmac::<Sha256>::new_from_slice(self.0.as_bytes())
+            .expect("HMAC accepts keys of any length");
+        mac.update(b"labby-file-stash-owner-ref-v1\0");
+        // The length keeps (viewer, owner) pairs from running into each other.
+        mac.update(&(viewer.len() as u64).to_be_bytes());
+        mac.update(viewer.as_bytes());
+        mac.update(owner.as_bytes());
+        hex::encode(&mac.finalize().into_bytes()[..16])
+    }
+
+    /// Reads a row selected with `FILE_COLUMNS`, as `viewer` sees it.
+    fn file(&self, viewer: &str, row: &rusqlite::Row<'_>) -> rusqlite::Result<StashFile> {
+        let owner: String = row.get(6)?;
+        Ok(StashFile {
+            file_id: row.get(0)?,
+            display_name: row.get(1)?,
+            size_bytes: row.get::<_, i64>(2)? as u64,
+            blob_key: row.get(3)?,
+            created_at: row.get(4)?,
+            updated_at: row.get(5)?,
+            owned: owner == viewer,
+            owner_ref: self.owner_ref(viewer, &owner),
+            folder: row.get(7)?,
+            content_type: row.get(8)?,
+        })
+    }
+}
+
+const FILE_COLUMNS: &str = "f.file_id,f.display_name,f.size_bytes,f.blob_key,f.created_at,f.updated_at,f.owner_principal_id,f.folder,f.content_type";
 
 impl StashFile {
     pub(crate) fn uri(&self) -> String {
@@ -147,6 +192,7 @@ pub(crate) struct FileStashStore {
     queue: Arc<Semaphore>,
     admission_timeout: Duration,
     path: Arc<PathBuf>,
+    owner_refs: OwnerRefs,
 }
 impl FileStashStore {
     pub(crate) async fn begin_recovery(&self) -> Result<String> {
@@ -213,6 +259,7 @@ impl FileStashStore {
         admission_timeout: Duration,
     ) -> Result<Self> {
         let p = path.clone();
+        let owner_refs = OwnerRefs(snapshot_id.as_str().into());
         let connection = tokio::task::spawn_blocking(move || open_connection(&p, &snapshot_id))
             .await
             .map_err(|_| FileStashStoreError::Unavailable)??;
@@ -233,6 +280,7 @@ impl FileStashStore {
             queue: Arc::new(Semaphore::new(queue_capacity)),
             admission_timeout,
             path: Arc::new(path),
+            owner_refs,
         })
     }
     pub(super) async fn with_read_connection<T: Send + 'static>(
@@ -482,25 +530,21 @@ impl FileStashStore {
         limit: usize,
         folder: Option<String>,
     ) -> Result<Vec<StashFile>> {
+        let owner_refs = self.owner_refs.clone();
         self.with_read_connection(move |connection| {
             let (after_created, after_id) = after
                 .map(|cursor| (cursor.created_at, cursor.id))
                 .unwrap_or((i64::MAX, String::new()));
-            let mut statement = connection.prepare(
-                "SELECT f.file_id,f.display_name,f.size_bytes,f.blob_key,f.created_at,f.updated_at,\
-                 CASE WHEN f.owner_principal_id=?1 THEN 1 ELSE 0 END,f.folder,f.content_type \
+            let mut statement = connection.prepare(&format!(
+                "SELECT {FILE_COLUMNS} \
                  FROM files f WHERE f.ready=1 \
                  AND (f.owner_principal_id=?1 OR EXISTS(SELECT 1 FROM grants g WHERE g.file_id=f.file_id AND g.grantee_principal_id=?1 AND g.state='active')) \
                  AND (f.created_at<?2 OR (f.created_at=?2 AND (?3='' OR f.file_id<?3))) \
                  AND (?5 IS NULL OR f.folder=?5) ORDER BY f.created_at DESC,f.file_id DESC LIMIT ?4"
-            ).map_err(FileStashStoreError::sqlite)?;
+            )).map_err(FileStashStoreError::sqlite)?;
             let rows = statement.query_map(
                 params![principal, after_created, after_id, i64::try_from(limit).unwrap_or(i64::MAX),folder],
-                |row| Ok(StashFile {
-                    file_id: row.get(0)?, display_name: row.get(1)?,
-                    size_bytes: row.get::<_, i64>(2)? as u64, blob_key: row.get(3)?,
-                    created_at: row.get(4)?, updated_at: row.get(5)?, owned: row.get::<_, i64>(6)? != 0, folder: row.get(7)?, content_type: row.get(8)?,
-                }),
+                |row| owner_refs.file(&principal, row),
             ).map_err(FileStashStoreError::sqlite)?;
             rows.collect::<std::result::Result<Vec<_>, _>>().map_err(FileStashStoreError::sqlite)
         }).await
@@ -511,11 +555,12 @@ impl FileStashStore {
         principal: String,
         file_id: String,
     ) -> Result<StashFile> {
+        let owner_refs = self.owner_refs.clone();
         self.with_read_connection(move |connection| {
             connection.query_row(
-                "SELECT f.file_id,f.display_name,f.size_bytes,f.blob_key,f.created_at,f.updated_at,CASE WHEN f.owner_principal_id=?1 THEN 1 ELSE 0 END,f.folder,f.content_type FROM files f WHERE f.file_id=?2 AND f.ready=1 AND (f.owner_principal_id=?1 OR EXISTS(SELECT 1 FROM grants g WHERE g.file_id=f.file_id AND g.grantee_principal_id=?1 AND g.state='active'))",
+                &format!("SELECT {FILE_COLUMNS} FROM files f WHERE f.file_id=?2 AND f.ready=1 AND (f.owner_principal_id=?1 OR EXISTS(SELECT 1 FROM grants g WHERE g.file_id=f.file_id AND g.grantee_principal_id=?1 AND g.state='active'))"),
                 params![principal,file_id],
-                |row| Ok(StashFile { file_id:row.get(0)?,display_name:row.get(1)?,size_bytes:row.get::<_,i64>(2)? as u64,blob_key:row.get(3)?,created_at:row.get(4)?,updated_at:row.get(5)?,owned:row.get::<_,i64>(6)? != 0,folder:row.get(7)?,content_type:row.get(8)? }),
+                |row| owner_refs.file(&principal, row),
             ).optional().map_err(FileStashStoreError::sqlite)?.ok_or(FileStashStoreError::NotFound)
         }).await
     }
@@ -531,11 +576,12 @@ impl FileStashStore {
         mutation: MetadataMutation,
         check: impl FnOnce() -> std::result::Result<G, E> + Send + 'static,
     ) -> Result<std::result::Result<MetadataReceipt, E>> {
+        let owner_refs = self.owner_refs.clone();
         self.with_connection(move |connection| {
             let tx = connection
                 .transaction_with_behavior(TransactionBehavior::Immediate)
                 .map_err(FileStashStoreError::sqlite)?;
-            let receipt = stage_metadata_mutation(&tx, &owner, &file_id, mutation)?;
+            let receipt = stage_metadata_mutation(&tx, &owner_refs, &owner, &file_id, mutation)?;
             let authority_guard = match check() {
                 Ok(guard) => guard,
                 Err(error) => return Ok(Err(error)),
@@ -786,6 +832,7 @@ fn unix_now() -> i64 {
 
 fn stage_metadata_mutation(
     c: &Connection,
+    owner_refs: &OwnerRefs,
     owner: &str,
     file_id: &str,
     mutation: MetadataMutation,
@@ -839,7 +886,13 @@ fn stage_metadata_mutation(
             };
         }
     }
-    c.query_row("SELECT file_id,display_name,size_bytes,blob_key,created_at,updated_at,folder,content_type FROM files WHERE file_id=?1", [file_id], |row| Ok(MetadataReceipt::File(StashFile { file_id:row.get(0)?,display_name:row.get(1)?,size_bytes:row.get::<_,i64>(2)? as u64,blob_key:row.get(3)?,created_at:row.get(4)?,updated_at:row.get(5)?,owned:true,folder:row.get(6)?,content_type:row.get(7)? }))).map_err(FileStashStoreError::sqlite)
+    c.query_row(
+        &format!("SELECT {FILE_COLUMNS} FROM files f WHERE f.file_id=?1"),
+        [file_id],
+        |row| owner_refs.file(owner, row),
+    )
+    .map(MetadataReceipt::File)
+    .map_err(FileStashStoreError::sqlite)
 }
 
 fn map_constraint(error: rusqlite::Error) -> FileStashStoreError {
@@ -1306,6 +1359,19 @@ mod tests {
         ));
     }
 
+    #[test]
+    fn owner_refs_depend_on_the_stash_key_and_never_contain_the_owner() {
+        let refs = OwnerRefs("01J00000000000000000000000".into());
+        let code = refs.owner_ref("viewer", "principal-owner");
+        assert_eq!(code, refs.owner_ref("viewer", "principal-owner"));
+        assert_eq!(code.len(), 32);
+        assert!(!code.contains("principal"));
+        let other_stash = OwnerRefs("01J00000000000000000000001".into());
+        assert_ne!(code, other_stash.owner_ref("viewer", "principal-owner"));
+        assert_ne!(code, refs.owner_ref("viewer", "principal-other"));
+        assert_ne!(refs.owner_ref("ab", "c"), refs.owner_ref("a", "bc"));
+    }
+
     #[tokio::test]
     async fn list_search_and_delete_preserve_principal_boundaries() {
         let (_temp, store) = store().await;
@@ -1341,6 +1407,40 @@ mod tests {
         let available = store.list_files("owner".into(), None, 10).await.unwrap();
         assert_eq!(available.len(), 3);
         assert_eq!(available.iter().filter(|file| file.owned).count(), 2);
+        let refs = |owned: bool| {
+            available
+                .iter()
+                .filter(|file| file.owned == owned)
+                .map(|file| file.owner_ref.as_str())
+                .collect::<HashSet<_>>()
+        };
+        assert_eq!(refs(true).len(), 1, "one owner, one code");
+        assert!(refs(true).is_disjoint(&refs(false)));
+        let shared = available.iter().find(|file| !file.owned).unwrap();
+        assert_eq!(
+            store
+                .authorized_file("owner".into(), ids[2].clone())
+                .await
+                .unwrap()
+                .owner_ref,
+            shared.owner_ref
+        );
+        // Another viewer gets another code for the same owner.
+        let own_view = store
+            .authorized_file("other".into(), ids[2].clone())
+            .await
+            .unwrap();
+        assert_ne!(own_view.owner_ref, shared.owner_ref);
+        let renamed = store
+            .rename_file(
+                "other".into(),
+                ids[2].clone(),
+                "Moved.txt".into(),
+                "moved.txt".into(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(renamed.owner_ref, own_view.owner_ref);
         assert!(matches!(
             store.delete_file("other".into(), ids[0].clone()).await,
             Err(FileStashStoreError::NotFound)

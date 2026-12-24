@@ -10,13 +10,30 @@ Phoenix is the conversational surface inside Labby's web UI. It is an AHP client
 of Labby's agent host (`/v1/agent-host`, see [Agent host](AGENT_HOST.md)) and has
 no other backend: it starts sessions of Claude, Codex or any other configured
 agent there, mirrors their state with the protocol's own reducers, and shows each
-tool approval and agent question for the operator to answer, since the host never
-approves by itself. The model picker lists the host's agents, and a session's
-agent is set when it starts. Sessions start in the working folder on the host that
+tool approval for the operator to answer, since the host never
+approves by itself. Sessions start in the working folder on the host that
 the operator sets in Phoenix settings, and Phoenix stops watching a session when
 it leaves it, so the host can stop idle adapters. A dropped connection is reopened
 with a new client id and fresh snapshots, not AHP reconnect replay, and a turn
 being sent when it drops fails.
+
+An agent's question can only be declined there so far. A link that the agent asks
+to have opened shows its whole address and site, and the operator opens it and
+says so, or declines. Phoenix does not open one that is no web address or that
+has a name or password in it.
+
+One button in the composer names the agent and its model, and opens every
+setting that agent offers: account, model, effort, mode and any option of its
+own. The names and choices are the agent's; Phoenix lists none itself.
+
+- **Before a chat**, the choices come from `resolveSessionConfig`. An agent
+  tells the host its settings only when a session starts, so until its first
+  chat there is only the account to choose. A setting left on "Agent's default"
+  is not sent. Phoenix keeps the picks for each agent until the page is closed.
+- **During a chat**, a pick changes the running session. The account can't change
+  there. When the agent refuses a change, the setting goes back to its old value and
+  Phoenix shows the agent's reason. Picking another agent starts a new chat with
+  the next message.
 
 ## When Phoenix is not available
 
@@ -26,7 +43,7 @@ Phoenix never hides why it cannot run. The panel shows one of these reasons:
 | --- | --- |
 | Labby does not run the agent host | Configure API authentication, and use a build with the `gateway` feature |
 | The sign-in lacks `lab:admin` | Sign in as a Labby administrator |
-| The caller has no Claude or Codex account, and no other agent is configured | Add an account with `agent_host.accounts.add`, or configure an agent that brings its own login |
+| The caller has no Claude or Codex account, and no other agent is configured | Add an account under Settings, Agent accounts, or configure an agent that brings its own login |
 | The caller's accounts could not be read | The panel shows the server's error |
 | The host has no agents | Install `claude-agent-acp` or `codex-acp` for the user that runs Labby |
 | The WebSocket was refused while ordinary requests work | Let the proxy in front of Labby pass WebSocket connections |
