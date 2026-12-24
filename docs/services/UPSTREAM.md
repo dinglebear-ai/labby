@@ -328,7 +328,8 @@ up, so a retry after it is not refused by the same hold. A successful connect or
 a changed upstream definition clears the hold. The values are not configurable
 ([`pool/rate_limit.rs`](../../crates/labby-gateway/src/upstream/pool/rate_limit.rs)).
 
-A 429 on a pooled call, on a relayed tool, prompt or resource request, on lazy
+A 429 on a pooled call, on a relayed tool, prompt, resource or extension
+request, on a published prompt or resource, on a catalog listing, on lazy
 connect, on a relay connect, on a heartbeat, on a restart, on an Events call or
 on a pooled extension request records the hold and does not count toward the
 [circuit breaker](#circuit-breaker). A 429 counts whatever its body: one that
