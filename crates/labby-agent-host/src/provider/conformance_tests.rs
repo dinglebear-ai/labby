@@ -1358,40 +1358,43 @@ for line in sys.stdin:
     assert!(!names.contains("CARGO_MANIFEST_DIR"), "{names}");
 }
 
-/// A start that was given up on is answered with the id of an open session:
-/// that session is not the one to close.
-#[tokio::test]
-async fn an_abandoned_start_does_not_close_the_session_that_has_its_id() {
-    const SAME_ID: &str = r#"
+/// What an agent with one open session was sent when the start of a second is
+/// given up on and then answered with the session id `late`.
+async fn sent_after_an_abandoned_start(late: &str) -> String {
+    const LATE_ANSWER: &str = r#"
 import json, os, sys, time
 seen = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "seen"), "a")
 n = 0
 for line in sys.stdin:
     m = json.loads(line); method = m.get("method")
-    print(method, file=seen, flush=True)
+    print(method, m.get("params", {}).get("sessionId", ""), file=seen, flush=True)
     if "id" not in m: continue
     result = {}
     if method == "initialize": result = {"protocolVersion": 1, "agentCapabilities": {"sessionCapabilities": {"close": {}}}}
     elif method == "session/new":
         n += 1
         if n == 2: time.sleep(0.5)
-        result = {"sessionId": "main"}
+        result = {"sessionId": "main" if n == 1 else "LATE"}
     print(json.dumps({"jsonrpc": "2.0", "id": m["id"], "result": result}), flush=True)
 "#;
     let dir = tempfile::tempdir().unwrap();
-    let (runtime, _events) = custom_runtime(dir.path(), SAME_ID);
+    let (runtime, _events) = custom_runtime(dir.path(), &LATE_ANSWER.replace("LATE", late));
     let helper = ProviderKind::from_name("helper").unwrap();
     let alice = SessionId::new("alice-1");
     runtime
         .start(start_for("alice-1", "alice", helper))
         .await
         .unwrap();
-    let second = tokio::time::timeout(
-        Duration::from_millis(200),
-        runtime.start(start_for("bob-1", "bob", helper)),
-    )
-    .await;
-    assert!(second.is_err(), "{second:?}");
+    let seen = || std::fs::read_to_string(dir.path().join("seen")).unwrap();
+    // Given up on once the agent has it, however slow the host is.
+    tokio::select! {
+        second = runtime.start(start_for("bob-1", "bob", helper)) => panic!("{second:?}"),
+        () = async {
+            while seen().matches("session/new").count() < 2 {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        } => {}
+    }
     // Two answers after the abandoned one, so a close is written before them.
     for _ in 0..2 {
         runtime
@@ -1399,7 +1402,26 @@ for line in sys.stdin:
             .await
             .unwrap();
     }
-    let seen = std::fs::read_to_string(dir.path().join("seen")).unwrap();
+    let seen = seen();
     runtime.shutdown().await;
+    assert_eq!(seen.matches("session/new").count(), 2, "{seen}");
+    seen
+}
+
+/// That session is not the one to close.
+#[tokio::test]
+async fn an_abandoned_start_does_not_close_the_session_that_has_its_id() {
+    let seen = sent_after_an_abandoned_start("main").await;
     assert!(!seen.contains("session/close"), "{seen}");
+}
+
+/// Nobody owns the session it made.
+#[tokio::test]
+async fn an_abandoned_start_closes_the_session_it_made() {
+    let seen = sent_after_an_abandoned_start("late").await;
+    let closes: Vec<_> = seen
+        .lines()
+        .filter(|l| l.contains("session/close"))
+        .collect();
+    assert_eq!(closes, ["session/close late"], "{seen}");
 }

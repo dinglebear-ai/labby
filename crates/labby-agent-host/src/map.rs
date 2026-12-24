@@ -145,6 +145,8 @@ struct Live {
     /// The settings changed ahead of the waiting turn that did not take, each
     /// with why. Also those of a change still under way, for a turn that comes.
     refused: BTreeMap<String, String>,
+    /// A client's changes that went with a stopped agent, for the next start.
+    lost: Map<String, Value>,
     /// The host has the agent's session result. An option list or a mode the
     /// agent sends before that is newer than the result.
     attached: bool,
@@ -215,26 +217,33 @@ impl Live {
 
     /// The adapter is gone: what it was asked goes with it. The chat, the
     /// notices held for the next turn and the settings it last confirmed stay
-    /// known. Returns the changes that were lost, and each one's setting with its
-    /// confirmed value if it has one.
-    fn stop(&mut self) -> (Map<String, Value>, Vec<(String, Option<Value>)>) {
+    /// known, and so do the changes a client is still owed. Returns the setting
+    /// of each change that was under way, with its confirmed value if it has one.
+    fn stop(&mut self) -> Vec<(String, Option<Value>)> {
+        let settings = self.pending_keys();
+        // One with `done` is the host's own, which hears that the agent stopped.
+        let clients = self.changing.take().filter(|change| change.done.is_none());
         // One still waiting is newer than the one the agent had.
-        let changing = self
-            .changing
-            .take()
-            .map(|change| (change.key, change.value));
-        let lost: Map<String, Value> = changing.into_iter().chain(self.changes.drain(..)).collect();
+        self.lost.extend(
+            clients
+                .map(|change| (change.key, change.value))
+                .into_iter()
+                .chain(self.changes.drain(..)),
+        );
         *self = Self {
             mapper: self.mapper.take().map(ChatMapper::stopped),
             chat: self.chat.take(),
             config: std::mem::take(&mut self.config),
+            lost: std::mem::take(&mut self.lost),
             ..Self::default()
         };
-        let confirmed = lost
-            .keys()
-            .map(|key| (key.clone(), self.config.get(key).cloned()))
-            .collect();
-        (lost, confirmed)
+        settings
+            .into_iter()
+            .map(|key| {
+                let confirmed = self.config.get(&key).cloned();
+                (key, confirmed)
+            })
+            .collect()
     }
 }
 
@@ -920,6 +929,7 @@ impl AcpMapper {
         self.with(context.session, |live| {
             for (key, value) in in_order(change) {
                 live.changes.retain(|(waiting, _)| *waiting != key);
+                live.lost.remove(&key);
                 live.changes.push_back((key, value));
             }
             if change.len() > 1 {
@@ -1183,17 +1193,15 @@ impl AcpMapper {
     }
 
     /// Forget what the stopped adapter was asked and show the settings it had.
-    /// Returns the changes that were lost with it.
-    fn stop(&self, dispatcher: &Dispatcher, session: &SessionId) -> Map<String, Value> {
-        let (asked, confirmed) = self
+    fn stop(&self, dispatcher: &Dispatcher, session: &SessionId) {
+        let confirmed = self
             .lock()
             .get_mut(session)
             .map(Live::stop)
             .unwrap_or_default();
-        if !asked.is_empty() {
+        if !confirmed.is_empty() {
             self.put_back(dispatcher, session, confirmed);
         }
-        asked
     }
 
     /// Show settings with the values the agent has. For one without a value the
@@ -1859,12 +1867,18 @@ where
     fn session_detached(&self, dispatcher: &Dispatcher, session: &SessionId) -> Map<String, Value> {
         // The closed adapter answers nothing it was asked, so no cancel,
         // deferred turn or question waits on it.
-        self.stop(dispatcher, session)
+        self.stop(dispatcher, session);
+        self.lock()
+            .get(session)
+            .map(|live| live.lost.clone())
+            .unwrap_or_default()
     }
 
     fn session_attached(&self, session: &SessionId, mut result: Value) -> Value {
         self.with(session, |live| {
             live.attached = true;
+            // The host has them from `session_detached` and sets them now.
+            live.lost.clear();
             if let Some(options) = live.early_options.take() {
                 if !result.is_object() {
                     result = json!({});

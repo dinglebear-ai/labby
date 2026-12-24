@@ -1073,6 +1073,50 @@ async fn a_change_lost_to_a_failed_start_is_made_on_the_next_one() {
     assert_eq!(f.setting("mode"), "auto");
 }
 
+/// The person changed the mode before the message, and was not told that the
+/// agent never took it.
+#[tokio::test]
+async fn a_change_lost_to_a_crash_is_made_before_the_message_goes() {
+    let mut f = Fixture::started_with(agent_with_modes()).await;
+    f.pump();
+    f.adapter.hold_config(true);
+    f.dispatch_on(SESSION, change("plan")).await;
+    f.eventually(|f| f.adapter.calls("session/set_mode").len() == 1)
+        .await;
+    f.dispatch(turn("t1")).await;
+    f.eventually(|f| f.mapper.lock()[&f.session].deferred.is_some())
+        .await;
+    f.mapper.events.send(exit(&f)).await.unwrap();
+    f.eventually(|f| f.acp_meta()["exited"] == "crashed").await;
+    assert_eq!(f.setting("mode"), "default");
+    f.adapter.hold_config(false);
+
+    // A start that fails in between does not lose it either.
+    f.adapter.answer(
+        "start",
+        json!({"refuse": "not now", "then": agent_with_modes()}),
+    );
+    let resume = json!({"type": "chat/turnResume", "turnId": "t1"});
+    f.dispatch(resume.clone()).await;
+    f.eventually(|f| told(f, "not now")).await;
+    f.dispatch(resume).await;
+    f.eventually(|f| f.adapter.calls("session/prompt").len() == 1)
+        .await;
+    assert_eq!(
+        f.adapter.order(),
+        [
+            "start",
+            "session/set_mode",
+            "start",
+            "start",
+            "session/set_mode",
+            "session/prompt"
+        ]
+    );
+    assert_eq!(f.adapter.calls("session/set_mode")[1]["modeId"], "plan");
+    assert_eq!(f.setting("mode"), "plan");
+}
+
 /// One part of a change can remove the setting another part set.
 #[tokio::test]
 async fn a_message_behind_a_change_that_removes_its_own_setting_is_not_sent() {
