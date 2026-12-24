@@ -160,43 +160,44 @@ pub(crate) async fn protected_mcp_route_entry(
                 }
                 // The gate at sign-in lets people in when it cannot look them
                 // up, so an approved account may still wait for this one.
-                if let (Some(auth), PrincipalLink::External { issuer, subject }) =
+                let (Some(auth), PrincipalLink::External { issuer, subject }) =
                     (state.oauth_state.as_deref(), identity.principal_link())
+                else {
+                    return team_admission_unavailable("identity_lookup");
+                };
+                let Ok(Some(email)) = auth
+                    .store
+                    .current_verified_inbound_email(issuer, subject)
+                    .await
+                else {
+                    return team_admission_unavailable("identity_lookup");
+                };
+                match state
+                    .access_runtime
+                    .use_identity_move(identity.clone(), email.clone())
+                    .await
                 {
-                    let Ok(Some(email)) = auth
-                        .store
-                        .current_verified_inbound_email(issuer, subject)
-                        .await
-                    else {
-                        return team_admission_unavailable("identity_lookup");
-                    };
-                    match state
-                        .access_runtime
-                        .use_identity_move(identity.clone(), email)
-                        .await
-                    {
-                        Err(_) | Ok(MoveOutcome::Refused(MoveRefusal::Busy)) => {
-                            return team_admission_unavailable("identity_move");
-                        }
-                        Ok(MoveOutcome::Refused(reason)) => {
-                            tracing::warn!(
-                                route = %route.name,
-                                project_id,
-                                %reason,
-                                "an approved identity move is not usable"
-                            );
-                            return auth_error_response_with_challenge(
-                                "invalid bearer token",
-                                &route_resource_metadata_url(&route),
-                                &route.scopes,
-                            );
-                        }
-                        Ok(_) => {}
+                    Err(_) | Ok(MoveOutcome::Refused(MoveRefusal::Busy)) => {
+                        return team_admission_unavailable("identity_move");
                     }
+                    Ok(MoveOutcome::Refused(reason)) => {
+                        tracing::warn!(
+                            route = %route.name,
+                            project_id,
+                            %reason,
+                            "an approved identity move is not usable"
+                        );
+                        return auth_error_response_with_challenge(
+                            "invalid bearer token",
+                            &route_resource_metadata_url(&route),
+                            &route.scopes,
+                        );
+                    }
+                    Ok(_) => {}
                 }
                 if let Err(error) = state
                     .access_runtime
-                    .provision_team_member(identity.clone(), project_id.to_owned())
+                    .provision_team_member(identity.clone(), email, project_id.to_owned())
                     .await
                 {
                     if error == crate::access::TeamMemberProvisionError::Unavailable {

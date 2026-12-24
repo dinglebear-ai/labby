@@ -2035,7 +2035,11 @@ mod tests {
     async fn people_known_by_a_project_alone_are_refused_once_it_ends() {
         let (_directory, store, _) = fixture().await;
         store
-            .provision_team_member(at(NEW, "route"), "bootstrap-default".into())
+            .provision_team_member(
+                at(NEW, "route"),
+                "first@corp.example".into(),
+                "bootstrap-default".into(),
+            )
             .await
             .unwrap();
         let refused = async || refusal(&store, at(NEW, "route"), "route@corp.example").await;
@@ -2052,6 +2056,8 @@ mod tests {
         ] {
             store.execute_test_statement(change).await.unwrap();
             assert_eq!(refused().await, expected, "{change}");
+            let again = refusal(&store, at(NEW, "route-2"), "first@corp.example").await;
+            assert_eq!(again, expected, "a second account: {change}");
         }
     }
 

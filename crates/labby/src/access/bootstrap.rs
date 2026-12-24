@@ -14,6 +14,7 @@ const MAX_DISPLAY_NAME_LENGTH: usize = 128;
 #[derive(Clone, Debug)]
 pub(crate) struct BootstrapOwnerInput {
     identity: VerifiedIdentity,
+    email: Option<String>,
     organization_name: String,
     project_name: String,
 }
@@ -31,9 +32,16 @@ impl BootstrapOwnerInput {
         }
         Ok(Self {
             identity,
+            email: None,
             organization_name,
             project_name,
         })
+    }
+
+    /// The address the login verified for the owner.
+    pub(crate) fn with_email(mut self, email: Option<&str>) -> Self {
+        self.email = email.map(ToOwned::to_owned);
+        self
     }
 }
 
@@ -95,6 +103,9 @@ pub(super) fn bootstrap_owner(
         },
         |_| Ok(()),
     )?;
+    if let Some(email) = &input.email {
+        super::identity_move::remember_admitted_address(&transaction, &input.identity, email)?;
+    }
     transaction
         .commit()
         .map_err(super::store::map_sqlite_error)?;

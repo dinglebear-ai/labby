@@ -34,17 +34,25 @@ fn scoped_fingerprint(
 pub(super) fn provision(
     connection: &mut Connection,
     identity: &VerifiedIdentity,
+    email: &str,
     project_id: &str,
 ) -> AccessStoreResult<TeamMemberProvisionOutcome> {
-    provision_with_role(connection, identity, project_id, InitialRole::Member)
+    provision_with_role(
+        connection,
+        identity,
+        Some(email),
+        project_id,
+        InitialRole::Member,
+    )
 }
 
+/// Viewers are admitted at Google only, where noted addresses are not used.
 pub(super) fn provision_viewer(
     connection: &mut Connection,
     identity: &VerifiedIdentity,
     project_id: &str,
 ) -> AccessStoreResult<TeamMemberProvisionOutcome> {
-    provision_with_role(connection, identity, project_id, InitialRole::Viewer)
+    provision_with_role(connection, identity, None, project_id, InitialRole::Viewer)
 }
 
 const INITIAL_TEAM_ID: &str = "bootstrap-initial-team";
@@ -421,6 +429,7 @@ fn existing_initial_team_member(
 fn provision_with_role(
     connection: &mut Connection,
     identity: &VerifiedIdentity,
+    email: Option<&str>,
     project_id: &str,
     initial_role: InitialRole,
 ) -> AccessStoreResult<TeamMemberProvisionOutcome> {
@@ -430,6 +439,9 @@ fn provision_with_role(
         .map_err(map_sqlite_error)?;
     let (outcome, _, _, _) =
         provision_in_transaction(&transaction, identity, project_id, initial_role, now)?;
+    if let (TeamMemberProvisionOutcome::Created, Some(email)) = (outcome, email) {
+        super::identity_move::remember_admitted_address(&transaction, identity, email)?;
+    }
     transaction.commit().map_err(map_sqlite_error)?;
     Ok(outcome)
 }
@@ -1102,7 +1114,11 @@ mod tests {
         let (_directory, store) = fixture().await;
         let eli = identity("eli-existing");
         store
-            .provision_team_member(eli.clone(), "bootstrap-default".into())
+            .provision_team_member(
+                eli.clone(),
+                "employee@example.com".into(),
+                "bootstrap-default".into(),
+            )
             .await
             .unwrap();
         store
@@ -1202,7 +1218,11 @@ mod tests {
         // The older MCP member admission must not upgrade an existing Viewer.
         assert_eq!(
             store
-                .provision_team_member(employee.clone(), "bootstrap-default".into())
+                .provision_team_member(
+                    employee.clone(),
+                    "employee@example.com".into(),
+                    "bootstrap-default".into()
+                )
                 .await
                 .unwrap(),
             TeamMemberProvisionOutcome::AlreadyActive
@@ -1325,14 +1345,22 @@ mod tests {
         let employee = identity("employee");
         assert_eq!(
             store
-                .provision_team_member(employee.clone(), "bootstrap-default".into())
+                .provision_team_member(
+                    employee.clone(),
+                    "employee@example.com".into(),
+                    "bootstrap-default".into()
+                )
                 .await
                 .unwrap(),
             TeamMemberProvisionOutcome::Created
         );
         assert_eq!(
             store
-                .provision_team_member(employee.clone(), "bootstrap-default".into())
+                .provision_team_member(
+                    employee.clone(),
+                    "employee@example.com".into(),
+                    "bootstrap-default".into()
+                )
                 .await
                 .unwrap(),
             TeamMemberProvisionOutcome::AlreadyActive
@@ -1364,7 +1392,11 @@ mod tests {
         let (_directory, store) = fixture().await;
         let employee = identity("revoked");
         store
-            .provision_team_member(employee.clone(), "bootstrap-default".into())
+            .provision_team_member(
+                employee.clone(),
+                "employee@example.com".into(),
+                "bootstrap-default".into(),
+            )
             .await
             .unwrap();
         store
@@ -1375,7 +1407,11 @@ mod tests {
             .unwrap();
         assert!(
             store
-                .provision_team_member(employee, "bootstrap-default".into())
+                .provision_team_member(
+                    employee,
+                    "employee@example.com".into(),
+                    "bootstrap-default".into()
+                )
                 .await
                 .is_err()
         );
@@ -1394,7 +1430,11 @@ mod tests {
             .unwrap();
         assert!(
             store
-                .provision_team_member(identity("outsider"), "bootstrap-default".into())
+                .provision_team_member(
+                    identity("outsider"),
+                    "employee@example.com".into(),
+                    "bootstrap-default".into()
+                )
                 .await
                 .is_err()
         );
@@ -1415,7 +1455,11 @@ mod tests {
         for project in ["bootstrap-default", "second-project"] {
             assert_eq!(
                 store
-                    .provision_team_member(employee.clone(), project.into())
+                    .provision_team_member(
+                        employee.clone(),
+                        "employee@example.com".into(),
+                        project.into()
+                    )
                     .await
                     .unwrap(),
                 TeamMemberProvisionOutcome::Created

@@ -230,6 +230,7 @@ impl AccessRuntime {
     pub(crate) async fn provision_team_member(
         &self,
         identity: labby_auth::VerifiedIdentity,
+        email: String,
         project_id: String,
     ) -> Result<super::TeamMemberProvisionOutcome, TeamMemberProvisionError> {
         let _writer = self
@@ -239,7 +240,7 @@ impl AccessRuntime {
         self.security_store()
             .await
             .map_err(|_| TeamMemberProvisionError::Unavailable)?
-            .provision_team_member(identity, project_id)
+            .provision_team_member(identity, email, project_id)
             .await
             .map_err(TeamMemberProvisionError::from)
     }
