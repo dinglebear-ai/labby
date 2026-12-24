@@ -1452,6 +1452,7 @@ fn summary(
 fn provenance_source(provider: Option<&str>) -> &'static str {
     match provider {
         None => "local",
+        // Imports from the retired Depot client keep their stored provenance.
         Some("depot") => "depot",
         Some("repository" | "git" | "github") => "repository",
         Some(_) => "imported",

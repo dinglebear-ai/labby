@@ -35,8 +35,6 @@ Keep `AGENTS.md` canonical and preserve those aliases.
 - OAuth setup must reflect the runtime contract: bearer-only, OAuth-only, or
   OAuth + static bearer are valid topologies; OAuth selects exactly one inbound
   provider, Google or Authelia.
-- Codex App Server is an agent/assistant protocol, not an MCP upstream. Do not
-  describe or configure it as one.
 - The checked-in `.mcp.json` statically injects the plugin bearer token and must
   be treated as a bearer convenience. OAuth-oriented Claude clients need a
   native higher-precedence MCP registration without that header plus the

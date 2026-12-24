@@ -50,8 +50,6 @@ const LIVE_TOP_LEVEL_KEYS: &[&str] = &[
     "upstream_pending",
     "loadouts",
     "protected_mcp_routes",
-    "virtual_servers",
-    "quarantined_virtual_servers",
     "gateway",
     // Git skill sources, applied by `skills::git_sources::reconfigure`.
     "skills",
@@ -253,8 +251,8 @@ impl labby_gateway::gateway::manager::FileChangeHost for WatchHost {
         let table = raw
             .parse::<toml::Table>()
             .map_err(|error| format!("config.toml is invalid: {error}"))?;
-        // The reconcile checks virtual servers against the service registry,
-        // so a newly enabled built-in API set must be live before it runs.
+        // The reconcile publishes the service registry, so a newly enabled
+        // built-in API set must be live before it runs.
         let wanted = config.services.built_in_upstream_apis_enabled;
         let current = crate::registry::runtime_built_in_upstream_apis_enabled();
         if wanted != current {

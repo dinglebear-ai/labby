@@ -8,17 +8,13 @@
 //!
 //! Service credentials and instance endpoints belong in `.env`. Non-secret
 //! operator preferences and defaults (logging, CORS, MCP transport, admin
-//! flags and workspace roots belong in `config.toml`.
+//! flags) belong in `config.toml`.
 //!
 //! Multi-instance services follow the `S_<LABEL>_URL` pattern: a service
 //! like `unraid` reads `UNRAID_URL` as the default instance and
 //! `UNRAID_NODE2_URL` as an additional instance labeled `node2`.
 
 pub mod cli;
-pub mod depot;
-#[cfg(test)]
-mod depot_tests;
-pub mod dev_containers;
 pub mod env_merge;
 mod env_writer;
 pub mod host_write;
@@ -28,7 +24,6 @@ pub(crate) mod onepassword;
 mod paths;
 pub(crate) mod secret_files;
 pub mod skill_sources;
-pub mod tailcat;
 #[cfg(feature = "gateway")]
 pub(crate) mod watch;
 
@@ -39,7 +34,6 @@ pub(crate) use paths::{access_db_path, file_stash_root_path, home_dir};
 pub use paths::{
     codemode_journal_db_path, codemode_journal_enabled, config_toml_path, dotenv_path,
     task_routes_db_path, toml_candidates, usage_db_path, usage_telemetry_enabled,
-    workspace_root_for_home, workspace_root_path,
 };
 pub use secret_files::heal_env_file_permissions;
 
@@ -48,8 +42,8 @@ use std::sync::atomic::AtomicU8;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::{
-    collections::BTreeMap,
     collections::HashMap,
+    collections::{BTreeMap, BTreeSet},
     fs::OpenOptions,
     io::Write as _,
     path::{Path, PathBuf},
@@ -187,61 +181,6 @@ static RESOLVED_INSTALL_ANDROID_SDK: AtomicBool = AtomicBool::new(false);
 static RESOLVED_SYMBOLS: OnceLock<Mutex<Option<String>>> = OnceLock::new();
 static RESOLVED_PROTECTED_MCP_TIMEOUT_SECS: OnceLock<Mutex<Option<u64>>> = OnceLock::new();
 static RESOLVED_CATALOG_NOTIFICATION_TIMEOUT_MS: OnceLock<Mutex<Option<u64>>> = OnceLock::new();
-#[derive(Clone)]
-pub(crate) struct ResolvedDevContainerConfig {
-    pub catalog: labby_runtime::dev_container_image_runtime::ApprovedProvisionCatalog,
-    /// Source environment variable of each approved secret reference.
-    secret_sources: BTreeMap<String, String>,
-    /// Source values as configured; one may be an `op://` reference.
-    secret_values: BTreeMap<String, String>,
-}
-
-impl ResolvedDevContainerConfig {
-    /// Values of the sources `references` use, by source name, with `op://`
-    /// references read. Blocks for up to 30 seconds for each of those. One
-    /// that cannot be read is logged and left out, like an unset source.
-    pub(crate) fn read_secrets(&self, references: &[String]) -> BTreeMap<String, String> {
-        let sources: std::collections::BTreeSet<&String> = references
-            .iter()
-            .filter_map(|reference| self.secret_sources.get(reference))
-            .collect();
-        sources
-            .into_iter()
-            .filter_map(|name| {
-                let value = self.secret_values.get(name)?;
-                if !onepassword::is_reference(value) {
-                    return Some((name.clone(), value.clone()));
-                }
-                match onepassword::read(value) {
-                    Ok(value) => Some((name.clone(), value)),
-                    Err(error) => {
-                        tracing::warn!(
-                            source_env = name,
-                            error = %error,
-                            "dev container secret source is unavailable"
-                        );
-                        None
-                    }
-                }
-            })
-            .collect()
-    }
-}
-
-static RESOLVED_DEV_CONTAINER_CONFIG: OnceLock<Mutex<ResolvedDevContainerConfig>> = OnceLock::new();
-#[cfg(test)]
-static DEV_CONTAINER_CONFIG_TEST_LOCK: OnceLock<std::sync::Arc<tokio::sync::Mutex<()>>> =
-    OnceLock::new();
-
-#[cfg(test)]
-pub(crate) async fn dev_container_config_test_guard() -> tokio::sync::OwnedMutexGuard<()> {
-    DEV_CONTAINER_CONFIG_TEST_LOCK
-        .get_or_init(|| std::sync::Arc::new(tokio::sync::Mutex::new(())))
-        .clone()
-        .lock_owned()
-        .await
-}
-
 fn resolved_symbols_cell() -> &'static Mutex<Option<String>> {
     RESOLVED_SYMBOLS.get_or_init(|| Mutex::new(None))
 }
@@ -254,38 +193,10 @@ fn resolved_catalog_notification_timeout_cell() -> &'static Mutex<Option<u64>> {
     RESOLVED_CATALOG_NOTIFICATION_TIMEOUT_MS.get_or_init(|| Mutex::new(None))
 }
 
-fn resolved_dev_container_config_cell() -> &'static Mutex<ResolvedDevContainerConfig> {
-    RESOLVED_DEV_CONTAINER_CONFIG.get_or_init(|| {
-        Mutex::new(ResolvedDevContainerConfig {
-            catalog: labby_runtime::dev_container_image_runtime::ApprovedProvisionCatalog::deny_all(
-            ),
-            secret_sources: BTreeMap::new(),
-            secret_values: BTreeMap::new(),
-        })
-    })
-}
-
-pub(crate) fn resolved_dev_container_build_catalog()
--> labby_runtime::dev_container_image_runtime::ApprovedProvisionCatalog {
-    resolved_dev_container_config_cell()
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .catalog
-        .clone()
-}
-
-pub(crate) fn resolved_dev_container_config() -> ResolvedDevContainerConfig {
-    resolved_dev_container_config_cell()
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .clone()
-}
-
 /// Resolve config.toml + env-var precedence for the small set of
 /// preferences read from call sites without direct config access, and cache
 /// the result process-wide. Call once after `config.toml` and the canonical
-/// `.env` load but before dispatch, so opaque Dev Container secret references
-/// bind to one immutable process snapshot — see `entrypoint.rs`.
+/// `.env` load but before dispatch — see `entrypoint.rs`.
 pub(crate) fn install_resolved_preferences(config: &LabConfig) {
     RESOLVED_SHOW_ALL.store(
         env_flag_enabled("LABBY_SHOW_ALL") || config.mcp.show_all.unwrap_or(false),
@@ -306,29 +217,6 @@ pub(crate) fn install_resolved_preferences(config: &LabConfig) {
             || config.setup.install_android_sdk.unwrap_or(false),
         Ordering::Release,
     );
-    let dev_container_catalog = config
-        .dev_containers
-        .catalog()
-        .expect("LabConfig validation must precede resolved preference installation");
-    let dev_container_secret_values = dev_container_catalog
-        .environment_source_names()
-        .filter_map(|name| {
-            let value = std::env::var(name).ok().filter(|value| !value.is_empty())?;
-            Some((name.to_owned(), value))
-        })
-        .collect();
-    *resolved_dev_container_config_cell()
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner) = ResolvedDevContainerConfig {
-        catalog: dev_container_catalog,
-        secret_sources: config
-            .dev_containers
-            .environment_secrets
-            .iter()
-            .map(|secret| (secret.reference.clone(), secret.source_env.clone()))
-            .collect(),
-        secret_values: dev_container_secret_values,
-    };
     let symbols = std::env::var("LABBY_SYMBOLS")
         .ok()
         .or_else(|| config.output.symbols.clone());
@@ -470,9 +358,9 @@ pub struct LabConfig {
     /// Persisted configuration schema version. Missing legacy values migrate to v1.
     #[serde(default = "current_config_version")]
     pub config_version: u32,
-    /// Instance-shared Depot discovery providers, independent of acquisition.
+    /// Retired; see [`RetiredDepotTable`].
     #[serde(default)]
-    pub depot: depot::DepotPreferences,
+    pub depot: RetiredDepotTable,
     /// Default output format for CLI commands that print tables.
     #[serde(default)]
     pub output: OutputPreferences,
@@ -488,9 +376,6 @@ pub struct LabConfig {
     /// Ephemeral stdio MCP proxy defaults.
     #[serde(default)]
     pub proxy: crate::proxy::config::ProxyPreferences,
-    /// Opt-in native browser transport; contains no credentials.
-    #[serde(default)]
-    pub tailcat: tailcat::TailcatPreferences,
     /// Logging preferences (overridden by `LABBY_LOG` / `LABBY_LOG_FORMAT` env vars).
     #[serde(default)]
     pub log: LogPreferences,
@@ -503,9 +388,6 @@ pub struct LabConfig {
     /// Web UI preferences.
     #[serde(default)]
     pub web: WebPreferences,
-    /// Shared Labby workspace root for the optional filesystem browser.
-    #[serde(default)]
-    pub workspace: WorkspacePreferences,
     /// Principal-scoped durable File Stash storage.
     #[serde(default)]
     pub file_stash: FileStashPreferences,
@@ -542,12 +424,6 @@ pub struct LabConfig {
         skip_serializing_if = "skill_sources::SkillsPreferences::is_empty"
     )]
     pub skills: skill_sources::SkillsPreferences,
-    /// Container-local Codex App Server used by the Phoenix assistant.
-    #[serde(default)]
-    pub phoenix: PhoenixPreferences,
-    /// Operator-approved Dev Container image provisioning and build-network catalog.
-    #[serde(default)]
-    pub dev_containers: dev_containers::DevContainerPreferences,
     /// Maximum time to wait for one proxied upstream MCP tool/resource/prompt response.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub upstream_request_timeout_ms: Option<u64>,
@@ -584,12 +460,6 @@ pub struct LabConfig {
     /// Lab as an OAuth resource server.
     #[serde(default)]
     pub protected_mcp_routes: Vec<ProtectedMcpRouteConfig>,
-    /// Virtual MCP servers backed by canonically configured Lab services.
-    #[serde(default)]
-    pub virtual_servers: Vec<VirtualServerConfig>,
-    /// Virtual servers whose backing service is no longer registered in this binary.
-    #[serde(default)]
-    pub quarantined_virtual_servers: Vec<VirtualServerConfig>,
     /// Canonical public URL model for the app and MCP gateway.
     ///
     /// Use [`LabConfig::public_urls()`] to read resolved values with env-var
@@ -613,78 +483,56 @@ impl Default for LabConfig {
     }
 }
 
-/// Backend used by the Phoenix assistant.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum PhoenixProvider {
-    /// Launch a container-local Codex App Server.
-    #[default]
-    CodexAppServer,
-    /// Use an operator-configured OpenAI-compatible HTTP endpoint.
-    #[serde(rename = "openai_compatible")]
-    OpenAiCompatible,
-}
-
-/// Operator-owned launch boundary for Phoenix.
-///
-/// Every local path is resolved inside the Labby runtime environment. The browser
-/// never supplies an executable, Codex home, workspace path, or provider endpoint.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct PhoenixPreferences {
-    /// Phoenix stays unavailable until an operator explicitly enables it.
-    #[serde(default)]
-    pub enabled: bool,
-    /// Backend selected by the operator.
-    #[serde(default)]
-    pub provider: PhoenixProvider,
-    /// Absolute path to the Codex CLI installed in the Labby container.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub command: Option<PathBuf>,
-    /// Isolated Codex home owned by the Labby container.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub codex_home: Option<PathBuf>,
-    /// Read-only working directory visible to Phoenix.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub workspace_root: Option<PathBuf>,
-    /// Optional pinned model. Omission uses the container's Codex default.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub model: Option<String>,
-}
-
-impl PhoenixPreferences {
-    fn validate(&self) -> Result<(), ConfigError> {
-        if !self.enabled {
-            return Ok(());
-        }
-        if self.provider == PhoenixProvider::CodexAppServer {
-            let paths = [&self.command, &self.codex_home, &self.workspace_root];
-            if paths
-                .iter()
-                .any(|path| path.as_ref().is_none_or(|path| !path.is_absolute()))
-            {
-                return Err(ConfigError::InvalidProxyConfig {
-                    reason: "invalid [phoenix] configuration: enabled Codex App Server provider requires absolute command, codex_home, and workspace_root paths".into(),
-                });
-            }
-        }
-        if self.model.as_ref().is_some_and(|model| {
-            model.is_empty() || model.len() > 128 || model.contains(char::is_whitespace)
-        }) {
-            return Err(ConfigError::InvalidProxyConfig {
-                reason: "invalid [phoenix] configuration: model must be a bounded identifier"
-                    .into(),
-            });
-        }
-        Ok(())
-    }
-}
-
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ArtifactPreferences {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub sources: Vec<ArtifactSourceConfig>,
+    /// Exact private addresses a source endpoint may be pinned to, by host.
+    /// `None` means the table is absent; an empty table grants nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub private_hosts: Option<BTreeMap<String, BTreeSet<std::net::IpAddr>>>,
+}
+
+/// Most exact addresses one Artifact source or private-host grant may list.
+pub(crate) const MAX_ARTIFACT_PINNED_ADDRESSES: usize = 32;
+const MAX_ARTIFACT_PRIVATE_HOSTS: usize = 16;
+
+impl LabConfig {
+    /// Private-address grants from `[artifacts.private_hosts]`, or from the
+    /// retired `[depot.private_hosts]` table when the new one is absent. An
+    /// empty new table revokes every grant.
+    pub(crate) fn artifact_private_hosts(
+        &self,
+    ) -> std::result::Result<&BTreeMap<String, BTreeSet<std::net::IpAddr>>, &'static str> {
+        let hosts = self
+            .artifacts
+            .private_hosts
+            .as_ref()
+            .unwrap_or(&self.depot.private_hosts);
+        if hosts.len() > MAX_ARTIFACT_PRIVATE_HOSTS
+            || hosts.iter().any(|(host, addresses)| {
+                host.is_empty()
+                    || host.len() > 253
+                    || addresses.is_empty()
+                    || addresses.len() > MAX_ARTIFACT_PINNED_ADDRESSES
+            })
+        {
+            return Err("invalid Artifact private host policy");
+        }
+        Ok(hosts)
+    }
+}
+
+/// Leftover `[depot]` table from releases with a built-in Depot client.
+///
+/// Every key is ignored except `private_hosts`, which repository sources used
+/// for their private-address grants before `[artifacts.private_hosts]`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RetiredDepotTable {
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub private_hosts: BTreeMap<String, BTreeSet<std::net::IpAddr>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -694,11 +542,7 @@ pub struct ArtifactSourceConfig {
     pub kind: ArtifactSourceKind,
     /// Exact-revision acquisition endpoint used by `artifacts.import`.
     pub endpoint: String,
-    /// Depot HTTP origin used for curated operations and raw uploads.
-    ///
-    /// This is deliberately separate from `endpoint`: the latter accepts the
-    /// exact-acquisition POST contract, while this value is an origin to which
-    /// Labby appends fixed `/api/operations/...` and `/uploads/...` paths.
+    /// Retired with Depot sources; accepted so existing files load, never used.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub control_plane_url: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -711,6 +555,7 @@ pub struct ArtifactSourceConfig {
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum ArtifactSourceKind {
+    /// Retired: parsed so existing files load, then reported and disabled.
     Depot,
     Repository,
 }
@@ -800,8 +645,6 @@ impl LabConfig {
             upstream_pending: self.upstream_pending.clone(),
             loadouts: self.loadouts.clone(),
             protected_mcp_routes: self.protected_mcp_routes.clone(),
-            virtual_servers: self.virtual_servers.clone(),
-            quarantined_virtual_servers: self.quarantined_virtual_servers.clone(),
             gateway: self.gateway.clone(),
         }
     }
@@ -819,8 +662,6 @@ impl LabConfig {
         self.upstream_pending = gw.upstream_pending.clone();
         self.loadouts = gw.loadouts.clone();
         self.protected_mcp_routes = gw.protected_mcp_routes.clone();
-        self.virtual_servers = gw.virtual_servers.clone();
-        self.quarantined_virtual_servers = gw.quarantined_virtual_servers.clone();
         self.gateway = gw.gateway.clone();
     }
 }
@@ -842,16 +683,10 @@ impl LabConfig {
             });
         }
         self.code_mode.validate()?;
-        self.phoenix.validate()?;
         self.skills
             .validate()
             .map_err(|reason| ConfigError::InvalidProxyConfig {
                 reason: format!("invalid [skills] configuration: {reason}"),
-            })?;
-        self.dev_containers
-            .validate()
-            .map_err(|reason| ConfigError::InvalidProxyConfig {
-                reason: format!("invalid [dev_containers] configuration: {reason}"),
             })?;
         self.file_stash.validate()?;
         self.proxy
@@ -911,17 +746,13 @@ impl LabConfig {
     /// transport killed the response first and discarded a tool call that had
     /// already succeeded.
     ///
-    /// Two more inner deadlines ride on a single hosted request and are covered
+    /// One more inner deadline rides on a single hosted request and is covered
     /// the same way: a Code Mode run (`code_mode.timeout_ms`, carried by the
-    /// `/mcp` request that started it) and a synchronous `agents.run`, which
-    /// holds its request for the fixed Agent runtime bound.
+    /// `/mcp` request that started it).
     pub fn http_request_timeout(&self) -> Duration {
         self.upstream_request_timeout()
             .max(self.upstream_relay_timeout())
             .max(Duration::from_millis(self.code_mode.timeout_ms))
-            .max(Duration::from_millis(
-                labby_runtime::agent_runtime::AGENT_MAX_RUNTIME_MILLIS,
-            ))
             .saturating_add(HTTP_REQUEST_TIMEOUT_MARGIN)
     }
 
@@ -1262,8 +1093,7 @@ pub use labby_runtime::gateway_config::{
     ProtectedGatewaySubsetTarget, ProtectedMcpRouteConfig, ProtectedMcpRouteEffectiveTarget,
     ProtectedMcpRouteTarget, ResolvedPublicUrls, UpstreamConfig, UpstreamImportTombstone,
     UpstreamOauthConfig, UpstreamOauthCredentialSource, UpstreamOauthMode,
-    UpstreamOauthRegistration, VirtualServerConfig, VirtualServerMcpPolicyConfig,
-    VirtualServerSurfacesConfig, WebPreferences, default_mcp_path, default_true,
+    UpstreamOauthRegistration, WebPreferences, default_mcp_path, default_true,
     normalize_protected_backend_url,
 };
 // Re-exported for the public `labby::config` API surface (consumed by the
@@ -2147,16 +1977,6 @@ fn parse_web_ui_auth_disabled_bool(name: &str, value: &str) -> Result<bool> {
     }
 }
 
-/// Shared workspace root for Lab-managed files.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct WorkspacePreferences {
-    /// Root directory used by the supported filesystem browser.
-    /// Defaults to `~/.labby/workspace`.
-    #[serde(default)]
-    pub root: Option<PathBuf>,
-}
-
 /// The ACP adapters the agent host starts. Claude and Codex left out run
 /// the official adapter (`claude-agent-acp`, `codex-acp`) from `PATH`; any
 /// other `[agent_host.<name>]` table adds an ACP agent under that name.
@@ -2470,7 +2290,7 @@ pub struct TailscalePreferences {
 /// `[setup]` preferences: operator toggles for `labby setup --provision`.
 ///
 /// These are non-secret capabilities that provision can install on demand,
-/// kept out of the baked Incus image to slim it. Env overrides still apply.
+/// left out of the default plan to keep it small. Env overrides still apply.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SetupPreferences {
@@ -2514,6 +2334,8 @@ fn load_toml_from_paths(candidates: &[PathBuf]) -> Result<LabConfig> {
                 let raw = lock.read_raw()?;
                 validate_top_level_extension_boundary(&raw)
                     .with_context(|| format!("failed to parse {}", path.display()))?;
+                reject_leftover_virtual_server_limits(&raw)
+                    .with_context(|| format!("invalid config {}", path.display()))?;
                 let mut cfg = toml::from_str::<LabConfig>(&raw)
                     .with_context(|| parse_failure_context(path, &raw))?;
                 cfg.normalize_protected_mcp_routes()
@@ -2599,6 +2421,7 @@ pub(crate) fn load_last_good_config(path: &Path) -> Result<LabConfig> {
 pub(crate) fn parse_snapshot(raw: &str) -> Result<LabConfig> {
     validate_top_level_extension_boundary(raw)
         .map_err(|_| anyhow::anyhow!("Invalid top-level TOML structure in config.toml"))?;
+    reject_leftover_virtual_server_limits(raw)?;
     // The detail names the key, line and column but never the value, which may
     // be a secret.
     let mut config: LabConfig = toml::from_str(raw).map_err(|_| {
@@ -2620,14 +2443,11 @@ pub(crate) const OWNED_TOP_LEVEL_KEYS: &[&str] = &[
     "output",
     "mcp",
     "proxy",
-    "tailcat",
     "log",
     "local_logs",
     "api",
     "web",
-    "workspace",
     "file_stash",
-    "dev_containers",
     "oauth",
     "admin",
     "services",
@@ -2636,7 +2456,6 @@ pub(crate) const OWNED_TOP_LEVEL_KEYS: &[&str] = &[
     "code_mode",
     "mcp_apps",
     "artifacts",
-    "phoenix",
     "skill_library",
     "skills",
     "upstream_request_timeout_ms",
@@ -2647,18 +2466,70 @@ pub(crate) const OWNED_TOP_LEVEL_KEYS: &[&str] = &[
     "gateway_import_mode",
     "loadouts",
     "protected_mcp_routes",
-    "virtual_servers",
-    "quarantined_virtual_servers",
     "public_urls",
     "gateway",
     "openapi",
 ];
 
+/// Top-level names older releases wrote and this one ignores. They are arrays,
+/// so without this list the extension rule below would stop an upgraded
+/// installation from starting. Config writes leave them in the file.
+const RETIRED_TOP_LEVEL_KEYS: &[&str] = &["virtual_servers", "quarantined_virtual_servers"];
+
 fn validate_top_level_extension_boundary(raw: &str) -> Result<()> {
     let table = raw.parse::<toml::Table>()?;
     for (key, value) in table {
-        if !OWNED_TOP_LEVEL_KEYS.contains(&key.as_str()) && !value.is_table() {
+        if !OWNED_TOP_LEVEL_KEYS.contains(&key.as_str())
+            && !RETIRED_TOP_LEVEL_KEYS.contains(&key.as_str())
+            && !value.is_table()
+        {
             anyhow::bail!("unknown top-level scalar `{key}`; extensions must use a named table")
+        }
+    }
+    Ok(())
+}
+
+/// Refuse a leftover `[[virtual_servers]]` entry that limited a built-in
+/// service this build still has. Older releases enforced those limits, so
+/// ignoring one would expose what its operator had hidden.
+///
+/// Entries for services Labby no longer has, and entries that limited nothing,
+/// are ignored. Quarantined entries were never enforced.
+fn reject_leftover_virtual_server_limits(raw: &str) -> Result<()> {
+    let table = raw.parse::<toml::Table>()?;
+    let Some(entries) = table.get("virtual_servers").and_then(toml::Value::as_array) else {
+        return Ok(());
+    };
+    let registry = crate::registry::build_docs_registry();
+    for entry in entries {
+        let name = |key: &str| entry.get(key).and_then(toml::Value::as_str);
+        let Some(service) = [name("service"), name("id")]
+            .into_iter()
+            .flatten()
+            .find(|service| registry.service(service).is_some())
+        else {
+            continue;
+        };
+        let flag = |table: Option<&toml::Value>, key: &str| {
+            table
+                .and_then(|table| table.get(key))
+                .and_then(toml::Value::as_bool)
+                .unwrap_or(false)
+        };
+        let surfaces = entry.get("surfaces");
+        let unlimited = flag(Some(entry), "enabled")
+            && ["cli", "api", "mcp"]
+                .into_iter()
+                .all(|surface| flag(surfaces, surface))
+            && entry
+                .get("mcp_policy")
+                .and_then(|policy| policy.get("allowed_actions"))
+                .and_then(toml::Value::as_array)
+                .is_none_or(Vec::is_empty);
+        if !unlimited {
+            anyhow::bail!(
+                "[[virtual_servers]] limits the built-in service `{service}`, and Labby no longer supports virtual servers; delete that entry to start with `{service}` available"
+            )
         }
     }
     Ok(())
@@ -3053,14 +2924,6 @@ pub(crate) fn config_json_value_for_path(cfg: &LabConfig, path: &str) -> serde_j
                     .map(|path| path.display().to_string())
             )
         }
-        "workspace.root" => {
-            serde_json::json!(
-                cfg.workspace
-                    .root
-                    .as_ref()
-                    .map(|path| path.display().to_string())
-            )
-        }
         "public_urls.app" => {
             serde_json::json!(cfg.public_urls.as_ref().and_then(|value| value.app.clone()))
         }
@@ -3109,11 +2972,6 @@ pub(crate) fn config_json_value_for_path(cfg: &LabConfig, path: &str) -> serde_j
         "protected_mcp_routes" => {
             serde_json::to_value(&cfg.protected_mcp_routes).unwrap_or(serde_json::Value::Null)
         }
-        "virtual_servers" => {
-            serde_json::to_value(&cfg.virtual_servers).unwrap_or(serde_json::Value::Null)
-        }
-        "quarantined_virtual_servers" => serde_json::to_value(&cfg.quarantined_virtual_servers)
-            .unwrap_or(serde_json::Value::Null),
         _ => serde_json::Value::Null,
     }
 }
@@ -3150,8 +3008,7 @@ fn config_lock_path(path: &Path) -> PathBuf {
 /// first `load_dotenv` ran. dotenvy never overrides an existing variable, so
 /// these came from outside `.env` (a service manager, a container spec, the
 /// shell) and win over the file for the lifetime of the process.
-static PROCESS_ENV_KEYS_BEFORE_DOTENV: OnceLock<std::collections::BTreeSet<String>> =
-    OnceLock::new();
+static PROCESS_ENV_KEYS_BEFORE_DOTENV: OnceLock<BTreeSet<String>> = OnceLock::new();
 
 /// Whether `key` was set in the process environment before `.env` was loaded,
 /// so an edit to `.env` cannot change its effective value. False until
@@ -3190,10 +3047,10 @@ pub(crate) fn remove_dotenv_from_child_environment(command: &mut std::process::C
 /// and stays authoritative until restart.
 #[cfg(feature = "gateway")]
 fn gateway_external_credential_keys(
-    external_keys: &std::collections::BTreeSet<String>,
+    external_keys: &BTreeSet<String>,
     dotenv_paths: &[PathBuf],
     process_value: impl Fn(&str) -> Option<String>,
-) -> std::collections::BTreeSet<String> {
+) -> BTreeSet<String> {
     // First occurrence wins, as in dotenv loading and credential resolution.
     let mut file_values: BTreeMap<String, String> = BTreeMap::new();
     for (key, value) in dotenv_paths
@@ -3563,7 +3420,7 @@ oauth = { mode = "authorization_code_pkce", registration = { strategy = "dynamic
             "UPSTREAM_TOKEN=from-file\nOVERRIDDEN_TOKEN=from-file\nDUP_TOKEN=first\nDUP_TOKEN=second\n",
         )
         .unwrap();
-        let external: std::collections::BTreeSet<String> = [
+        let external: BTreeSet<String> = [
             "UPSTREAM_TOKEN",
             "OVERRIDDEN_TOKEN",
             "ONLY_IN_PROCESS",
@@ -3674,6 +3531,57 @@ oauth = { mode = "authorization_code_pkce", registration = { strategy = "dynamic
         validate_top_level_extension_boundary("[vendor.example]\nenabled = true\n").unwrap();
     }
 
+    /// The shape an older release leaves behind: quarantined entries for
+    /// services Labby dropped, and an empty active list.
+    #[test]
+    fn leftover_virtual_server_tables_do_not_block_startup() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        for active in [
+            "virtual_servers = []\n",
+            "[[virtual_servers]]\nid = \"plex\"\nservice = \"plex\"\nenabled = false\n",
+            "[[virtual_servers]]\nid = \"gateway\"\nservice = \"gateway\"\nenabled = true\n[virtual_servers.surfaces]\ncli = true\napi = true\nmcp = true\n",
+        ] {
+            let raw = format!(
+                "{active}\n[[quarantined_virtual_servers]]\nid = \"gateway\"\nservice = \"gateway\"\nenabled = false\n\n[mcp]\nport = 9876\n"
+            );
+            std::fs::write(&path, &raw).unwrap();
+            let config = load_toml_from_paths(std::slice::from_ref(&path)).expect(active);
+            assert_eq!(config.mcp.port, Some(9876), "{active}");
+            parse_snapshot(&raw).expect(active);
+        }
+    }
+
+    #[test]
+    fn leftover_virtual_server_that_hid_a_builtin_blocks_startup() {
+        for limit in [
+            "enabled = false\n[virtual_servers.surfaces]\ncli = true\napi = true\nmcp = true\n",
+            "enabled = true\n[virtual_servers.surfaces]\ncli = true\napi = true\n",
+            "enabled = true\n[virtual_servers.surfaces]\ncli = true\napi = true\nmcp = true\n[virtual_servers.mcp_policy]\nallowed_actions = [\"gateway.list\"]\n",
+        ] {
+            let raw =
+                format!("[[virtual_servers]]\nid = \"primary\"\nservice = \"gateway\"\n{limit}");
+            let error = parse_snapshot(&raw).expect_err(limit).to_string();
+            assert!(error.contains("`gateway`"), "{error}");
+        }
+    }
+
+    #[test]
+    fn leftover_dev_containers_table_does_not_block_startup() {
+        let raw = "[dev_containers]\nenabled = true\n\n[mcp]\nport = 9876\n";
+        validate_top_level_extension_boundary(raw).unwrap();
+        let config: LabConfig = toml::from_str(raw).unwrap();
+        config.validate().unwrap();
+    }
+
+    #[test]
+    fn leftover_tailcat_table_does_not_block_startup() {
+        let raw = "[tailcat]\nenabled = true\n\n[mcp]\nport = 9876\n";
+        validate_top_level_extension_boundary(raw).unwrap();
+        let config: LabConfig = toml::from_str(raw).unwrap();
+        config.validate().unwrap();
+    }
+
     #[test]
     fn missing_config_version_migrates_to_current_and_future_versions_fail() {
         let legacy: LabConfig = toml::from_str("[mcp]\nport = 9876\n").unwrap();
@@ -3685,37 +3593,17 @@ oauth = { mode = "authorization_code_pkce", registration = { strategy = "dynamic
         assert!(error.to_string().contains("config_version 999"));
     }
 
+    /// The backends `[phoenix]` configured are gone; a file that still has the
+    /// table, valid before or not, must load.
     #[test]
-    fn phoenix_requires_operator_owned_absolute_paths_when_enabled() {
-        let disabled: LabConfig = toml::from_str("[phoenix]\nenabled = false\n").unwrap();
-        disabled.validate().unwrap();
-
-        let missing: LabConfig = toml::from_str("[phoenix]\nenabled = true\n").unwrap();
-        assert!(
-            missing
-                .validate()
-                .unwrap_err()
-                .to_string()
-                .contains("[phoenix]")
-        );
-
-        let configured: LabConfig = toml::from_str(
-            "[phoenix]\nenabled = true\ncommand = \"/home/labby/.local/bin/codex\"\ncodex_home = \"/home/labby/.codex\"\nworkspace_root = \"/home/labby\"\nmodel = \"gpt-5.6-sol\"\n",
-        )
-        .unwrap();
-        let mut configured = configured;
-        if cfg!(windows) {
-            configured.phoenix.command = Some("C:/labby/codex.exe".into());
-            configured.phoenix.codex_home = Some("C:/labby/.codex".into());
-            configured.phoenix.workspace_root = Some("C:/labby".into());
+    fn retired_phoenix_table_still_loads() {
+        for table in [
+            "[phoenix]\nenabled = false\n",
+            "[phoenix]\nenabled = true\ncommand = \"/usr/bin/codex\"\ncodex_home = \"/home/labby/.codex\"\nworkspace_root = \"/home/labby\"\nmodel = \"gpt-5.6-sol\"\n",
+            "[phoenix]\nenabled = true\nprovider = \"openai_compatible\"\n",
+        ] {
+            parse_snapshot(table).unwrap();
         }
-        configured.validate().unwrap();
-
-        let openai_compatible: LabConfig = toml::from_str(
-            "[phoenix]\nenabled = true\nprovider = \"openai_compatible\"\nmodel = \"chatgpt-browser-medium\"\n",
-        )
-        .unwrap();
-        openai_compatible.validate().unwrap();
     }
 
     #[test]
@@ -5141,47 +5029,6 @@ assets_dir = "/tmp/labby"
     }
 
     #[test]
-    fn quarantined_virtual_servers_round_trip_through_toml() {
-        let raw = r#"
-[[quarantined_virtual_servers]]
-id = "missing-service"
-service = "missing-service"
-enabled = true
-
-[quarantined_virtual_servers.surfaces]
-mcp = true
-"#;
-        let cfg = toml::from_str::<LabConfig>(raw).expect("quarantine config should parse");
-        assert_eq!(cfg.quarantined_virtual_servers.len(), 1);
-        assert_eq!(cfg.quarantined_virtual_servers[0].id, "missing-service");
-        assert_eq!(
-            cfg.quarantined_virtual_servers[0].service,
-            "missing-service"
-        );
-        assert!(cfg.quarantined_virtual_servers[0].surfaces.mcp);
-
-        let serialized = toml::to_string(&cfg).expect("config should serialize");
-        let reparsed =
-            toml::from_str::<LabConfig>(&serialized).expect("serialized config should parse");
-        assert_eq!(reparsed.quarantined_virtual_servers.len(), 1);
-        assert_eq!(
-            reparsed.quarantined_virtual_servers[0].id,
-            "missing-service"
-        );
-    }
-
-    #[test]
-    fn workspace_root_defaults_under_labby_home() {
-        let cfg = toml::from_str::<LabConfig>("").expect("empty config should parse");
-        let home = Path::new("/tmp/lab-home");
-
-        assert_eq!(
-            workspace_root_for_home(&cfg, home),
-            home.join(".labby").join("workspace")
-        );
-    }
-
-    #[test]
     fn file_stash_defaults_are_bounded_and_invalid_limits_fail_startup_validation() {
         let mut config = LabConfig::default();
         assert_eq!(config.file_stash.max_file_bytes, 104_857_600);
@@ -5271,19 +5118,12 @@ mcp = true
     }
 
     #[test]
-    fn workspace_root_reads_config_toml_value() {
-        let cfg = toml::from_str::<LabConfig>(
-            r#"
-[workspace]
-root = "/srv/labby-workspace"
-"#,
-        )
-        .expect("workspace config should parse");
-
-        assert_eq!(
-            workspace_root_for_home(&cfg, Path::new("/tmp/ignored")),
-            PathBuf::from("/srv/labby-workspace")
-        );
+    fn leftover_workspace_table_does_not_block_startup() {
+        let raw = "[workspace]\nroot = \"~/.labby/stash\"\n\n[mcp]\nport = 9876\n";
+        validate_top_level_extension_boundary(raw).unwrap();
+        let config: LabConfig = toml::from_str(raw).unwrap();
+        config.validate().unwrap();
+        assert_eq!(config.mcp.port, Some(9876));
     }
 
     #[test]
@@ -5808,23 +5648,6 @@ upstream_request_timeout_ms = 60000
             http > Duration::from_millis(cfg.code_mode.timeout_ms),
             "http timeout {http:?} must exceed the Code Mode deadline {} ms",
             cfg.code_mode.timeout_ms
-        );
-    }
-
-    /// A synchronous `agents.run` holds its HTTP request for the whole Agent
-    /// runtime bound, which is fixed product policy rather than configuration.
-    #[test]
-    fn http_request_timeout_covers_the_agent_runtime_bound() {
-        let cfg = toml::from_str::<LabConfig>(
-            "upstream_request_timeout_ms = 60000\nupstream_relay_timeout_ms = 60000\n",
-        )
-        .expect("config parses");
-        cfg.validate().expect("config validates");
-        let bound = Duration::from_millis(labby_runtime::agent_runtime::AGENT_MAX_RUNTIME_MILLIS);
-        assert!(
-            cfg.http_request_timeout() > bound,
-            "http timeout {:?} must exceed the Agent runtime bound {bound:?}",
-            cfg.http_request_timeout()
         );
     }
 

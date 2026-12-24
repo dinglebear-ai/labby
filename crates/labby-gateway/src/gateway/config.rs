@@ -56,8 +56,6 @@ pub(crate) const KNOWN_LAB_CONFIG_KEYS: &[&str] = &[
     "upstream_import_tombstones",
     "upstream_pending",
     "protected_mcp_routes",
-    "virtual_servers",
-    "quarantined_virtual_servers",
     "gateway",
 ];
 

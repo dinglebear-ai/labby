@@ -226,7 +226,6 @@ pub(crate) struct McpRouteRuntime {
     resources: RwLock<CatalogSnapshotStore<Resource>>,
     resource_templates: RwLock<CatalogSnapshotStore<ResourceTemplate>>,
     prompts: RwLock<CatalogSnapshotStore<Prompt>>,
-    depot: std::sync::OnceLock<Arc<crate::dispatch::depot::DepotClient>>,
     /// In-process MCP Task handles for long-running Code Mode calls.
     pub(crate) tool_tasks: super::tool_tasks::ToolTaskRegistry,
     /// Mirrors `api.trust_forwarded_headers` for network-origin attribution.
@@ -250,10 +249,6 @@ impl McpRouteRuntime {
             .get_or_init(|| ulid::Ulid::new().to_string())
     }
 
-    pub(crate) fn configure_depot(&self, depot: Arc<crate::dispatch::depot::DepotClient>) {
-        drop(self.depot.set(depot));
-    }
-
     pub(crate) fn configure_trust_forwarded_headers(&self, trusted: bool) {
         self.trust_forwarded_headers
             .store(trusted, std::sync::atomic::Ordering::Relaxed);
@@ -264,9 +259,6 @@ impl McpRouteRuntime {
             .load(std::sync::atomic::Ordering::Relaxed)
     }
 
-    pub(crate) fn depot(&self) -> Option<&Arc<crate::dispatch::depot::DepotClient>> {
-        self.depot.get()
-    }
     pub(crate) async fn tool_snapshot(
         &self,
         audience: &str,

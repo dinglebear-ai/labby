@@ -13,7 +13,7 @@
 //! calls [`GatewayConfigStore::persist`] to write it back through the host.
 //!
 //! **Consistency invariant.** The gateway-owned config sections (`upstream`,
-//! `virtual_servers`, `code_mode`, …) are only ever mutated through
+//! `loadouts`, `code_mode`, …) are only ever mutated through
 //! `GatewayManager`, which always persists through this store. The host's
 //! `LabConfig` and the manager's `GatewayConfig` therefore stay in sync for
 //! those sections; non-gateway sections and foreign top-level keys are never

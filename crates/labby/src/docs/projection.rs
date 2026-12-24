@@ -190,7 +190,6 @@ fn build_env_reference(services: &[ServiceDoc]) -> Vec<EnvDoc> {
         core_env("LABBY_MCP_GATEWAY_URL", false, false, "https://mcp.example.com", "Canonical public MCP gateway URL"),
         auth_env("LABBY_AUTH_MODE", false, false, "bearer", "Inbound authentication mode: bearer or oauth"),
         auth_env("LABBY_PUBLIC_URL", true, false, "https://lab.example.com", "Canonical public application URL and OAuth issuer"),
-        auth_env("LABBY_AUTH_DESKTOP_ORIGIN", false, false, "https://lab.example.com", "Trusted Control Plane origin for desktop browser-session handoff; defaults to public URL origin"),
         auth_env("LABBY_GOOGLE_CLIENT_ID", true, false, "google-client-id", "Google OAuth client identifier; required when OAuth mode selects Google"),
         auth_env("LABBY_GOOGLE_CLIENT_SECRET", true, true, "<labby_google_client_secret>", "Google OAuth client secret; required when OAuth mode selects Google"),
         auth_env("LABBY_AUTH_PROVIDER", false, false, "authelia", "Inbound identity provider: google, authelia, linear, or oidc; google, authelia, or linear is inferred from credentials when omitted, with exactly one provider configured"),
@@ -226,39 +225,6 @@ fn build_env_reference(services: &[ServiceDoc]) -> Vec<EnvDoc> {
         auth_env("LABBY_AUTH_CODEX_ISSUER_COMPATIBILITY", false, false, "false", "Temporary compatibility switch for clients without RFC 9207 response issuer support"),
         auth_env("LABBY_AUTH_MACHINE_CLIENTS_JSON", false, true, "[]", "Preregistered machine-client definitions"),
         auth_env("LABBY_AUTH_ENTERPRISE_ISSUERS_JSON", false, true, "[]", "Trusted enterprise issuer definitions"),
-        // Agent execution provider. `agents`/`tasks` are caller-bound services
-        // with synthetic registry metadata and no PluginMeta, so the variables
-        // their executor reads are declared here against the code constants.
-        EnvDoc {
-            service: "agents".to_string(),
-            env_var: crate::dispatch::phoenix_openai::PROTOCOL_ENV.to_string(),
-            required: false,
-            secret: false,
-            description: "Built-in Agent provider protocol: openai uses standard models and chat/completions endpoints; phoenix also uses provider session extensions. Omitted retains legacy phoenix behavior; select openai for a standard provider"
-                .to_string(),
-            example: "openai".to_string(),
-            default_port: None,
-        },
-        EnvDoc {
-            service: "agents".to_string(),
-            env_var: crate::dispatch::phoenix_openai::BASE_URL_ENV.to_string(),
-            required: false,
-            secret: false,
-            description: "OpenAI-compatible provider base URL used by Agent and Agent Task execution; must be reachable from the Labby process and carry no credentials, query, or fragment"
-                .to_string(),
-            example: "http://127.0.0.1:43871/v1".to_string(),
-            default_port: None,
-        },
-        EnvDoc {
-            service: "agents".to_string(),
-            env_var: crate::dispatch::phoenix_openai::API_KEY_ENV.to_string(),
-            required: false,
-            secret: true,
-            description: "Bearer credential sent to the OpenAI-compatible Agent execution provider when it requires one"
-                .to_string(),
-            example: "<labby_phoenix_openai_api_key>".to_string(),
-            default_port: None,
-        },
         EnvDoc {
             service: "proxy".to_string(),
             env_var: "LABBY_PROXY_BEARER_TOKEN".to_string(),
@@ -762,7 +728,7 @@ fn classify_lab_feature(
         FeatureClass::BaseCapability
     } else if matches!(
         feature,
-        "gateway" | "marketplace" | "fs" | "deploy" | "acp_registry" | "lab-admin"
+        "gateway" | "marketplace" | "deploy" | "acp_registry" | "lab-admin"
     ) {
         FeatureClass::ProductSlice
     } else if matches!(feature, "node-runtime" | "openapi-mcp") {
@@ -846,24 +812,10 @@ fn service_feature(service: &str, matrix: &FeatureMatrix) -> Option<String> {
 
 pub(super) fn service_surfaces(service: &str) -> SurfaceAvailability {
     SurfaceAvailability {
-        cli: !matches!(
-            service,
-            "fs" | "stash" | "artifact_publish" | "depot_publish"
-        ),
+        cli: service != "stash",
         mcp: true,
         api: service_has_http_surface(service),
-        web_ui: matches!(
-            service,
-            "gateway"
-                | "setup"
-                | "fs"
-                | "artifacts"
-                | "sources"
-                | "jobs"
-                | "uploads"
-                | "bundles"
-                | "stash"
-        ),
+        web_ui: matches!(service, "gateway" | "setup" | "artifacts" | "stash"),
     }
 }
 
@@ -1010,22 +962,6 @@ mod tests {
         assert_eq!(sanitized_example(&env), "<service_api_key>");
     }
 
-    // The fs.preview action only exists in builds with the `fs` feature.
-    #[cfg(feature = "fs")]
-    #[test]
-    fn action_catalog_exposes_fs_preview_as_http_only() {
-        let projection = build_docs_projection(&workspace_root().unwrap()).unwrap();
-        let preview = projection
-            .action_catalog
-            .iter()
-            .find(|action| action.service == "fs" && action.action == "fs.preview")
-            .unwrap();
-        assert!(preview.surface_availability.api);
-        assert!(preview.surface_availability.web_ui);
-        assert!(!preview.surface_availability.mcp);
-        assert!(preview.requires_http_subject);
-    }
-
     #[test]
     fn mcp_help_is_equivalent_to_mcp_action_projection() {
         let projection = build_docs_projection(&workspace_root().unwrap()).unwrap();
@@ -1132,46 +1068,6 @@ mod tests {
         }
     }
 
-    /// Every `LABBY_*` variable the Agent execution provider reads from the
-    /// environment must appear in the generated reference, so operators and
-    /// the settings env schema learn about it from product metadata rather
-    /// than from a service doc alone. Test-only hooks are documented in
-    /// TESTING.md and intentionally excluded here.
-    #[test]
-    fn env_reference_lists_every_labby_env_constant_read_in_source() {
-        let projection = build_docs_projection(&workspace_root().unwrap()).unwrap();
-        let documented = projection
-            .env_reference
-            .iter()
-            .map(|entry| entry.env_var.as_str())
-            .collect::<BTreeSet<_>>();
-        let source = include_str!("../dispatch/phoenix_openai.rs");
-        let constants = labby_env_literals(source);
-        assert!(
-            constants.iter().any(|name| name.contains("PHOENIX")),
-            "scan must find the provider variables: {constants:?}"
-        );
-        for constant in constants {
-            assert!(
-                documented.contains(constant.as_str()),
-                "{constant} is read from the environment but absent from the generated env reference"
-            );
-        }
-    }
-
-    /// `"LABBY_..."` string literals in `source`, in order of appearance.
-    fn labby_env_literals(source: &str) -> Vec<String> {
-        source
-            .match_indices("\"LABBY_")
-            .map(|(start, _)| {
-                source[start + 1..]
-                    .chars()
-                    .take_while(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || *c == '_')
-                    .collect::<String>()
-            })
-            .collect()
-    }
-
     #[test]
     fn env_projection_covers_oauth_runtime_contract() {
         let projection = build_docs_projection(&workspace_root().unwrap()).unwrap();
@@ -1212,7 +1108,6 @@ mod tests {
                 "LABBY_AUTH_AUTHORIZE_REQUESTS_PER_MINUTE",
                 "LABBY_AUTH_CODEX_ISSUER_COMPATIBILITY",
                 "LABBY_AUTH_CODE_TTL_SECS",
-                "LABBY_AUTH_DESKTOP_ORIGIN",
                 "LABBY_AUTH_ENABLE_DYNAMIC_REGISTRATION",
                 "LABBY_AUTH_ENTERPRISE_ISSUERS_JSON",
                 "LABBY_AUTH_KEY_PATH",

@@ -343,11 +343,6 @@ mod tests {
         assert!(Cli::try_parse_from(["lab", "server", "import", "--all", "--yes"]).is_ok());
         assert!(Cli::try_parse_from(["lab", "server", "discover", "--explain"]).is_ok());
         assert!(Cli::try_parse_from(["lab", "server", "import", "--all", "--dry-run"]).is_ok());
-        assert!(Cli::try_parse_from(["lab", "server", "quarantine", "list"]).is_ok());
-        assert!(
-            Cli::try_parse_from(["lab", "server", "quarantine", "restore", "gateway-alpha"])
-                .is_ok()
-        );
         assert!(Cli::try_parse_from(["lab", "gateway", "reload"]).is_ok());
         assert!(
             Cli::try_parse_from(["lab", "server", "auth", "login", "fixture-http", "--wait",])

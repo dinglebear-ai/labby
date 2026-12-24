@@ -1,4 +1,3 @@
-mod agent;
 mod artifact_distribution;
 mod authority;
 mod authorization;
@@ -6,9 +5,6 @@ mod bootstrap;
 mod credential_schema;
 mod credential_store;
 mod credential_verifier;
-mod dev_container;
-mod dev_container_engine;
-mod dev_container_image;
 mod domain;
 mod durable_delegation;
 pub(crate) use durable_delegation::DurableIdentityReference;
@@ -25,12 +21,8 @@ mod integrity;
 mod loadout;
 mod migrations;
 pub(crate) mod offline_migration;
-#[cfg(test)]
-pub(crate) use dev_container_image::DevContainerLaunchManifest;
 pub(crate) use migrations::MigrationEvidenceSource;
-mod outbox;
 #[allow(unused_imports)]
-pub(crate) use outbox::{AuthorityAcknowledgement, OrganizationDelivery, PendingProjection};
 pub(crate) mod owner_link;
 #[cfg(test)]
 pub(crate) mod migration_fixture {
@@ -80,16 +72,7 @@ mod read;
 mod resolver;
 mod runtime;
 mod store;
-#[cfg(all(feature = "tailcat", feature = "gateway", unix))]
-mod tailcat_enrollment;
-#[cfg(all(feature = "tailcat", feature = "gateway", unix))]
-pub(crate) use tailcat_enrollment::TailcatEnrollmentInput;
-mod task;
-pub(crate) mod task_schedule;
-pub(crate) use task::TaskRecord;
-pub(crate) use task_schedule::ScheduleAdmission;
 mod team;
-pub(crate) use team::{ManageTeamProjectInput, ManagedProjectSnapshot};
 mod team_provision;
 #[cfg(test)]
 pub(crate) mod test_support;
@@ -137,12 +120,11 @@ pub(crate) use artifact_distribution::{
 #[allow(unused_imports)]
 pub(crate) use authority::{
     ActionAuthoritySpec, AuthorityCeiling, AuthorityRequest, authorize_action,
-    refresh_agent_authority_epochs, refresh_authority_epochs, resolve_personal_owner,
+    refresh_authority_epochs, resolve_personal_owner,
 };
 #[allow(unused_imports)]
 pub(crate) use authorization::{
-    AuthorizeProjectInput, DepotDelegationAuthoritySnapshot, LibraryAccessSnapshot,
-    ProjectPermissionSnapshot,
+    AuthorizeProjectInput, LibraryAccessSnapshot, ProjectPermissionSnapshot,
 };
 #[allow(unused_imports)]
 pub(crate) use bootstrap::{BootstrapOutcome, BootstrapOwnerInput};
@@ -156,23 +138,6 @@ pub(crate) use credential_verifier::{
     LiveAuthorityFuture, LiveAuthoritySnapshot, ProtectedCredentialRequirements, SecurityAdmission,
     StoredBinding, VerifiedProductBinding, admit_credential_issue_attempt,
     credential_generation_sql, scopes_within,
-};
-#[allow(unused_imports)]
-pub(crate) use dev_container::{
-    DevContainerLedgerError, DevContainerStorageFailure, RecoveryRecord,
-    authorize_and_create_approved_for_store, authorize_and_set_dev_container_desired_state,
-    create_approved_for_store, lookup_dev_container_for_store, recovery_inventory_for_store,
-    set_desired_for_store, set_observed_for_store,
-};
-pub(crate) use dev_container_engine::{
-    DevContainerEngineError, DynDevContainerImageRuntime, configured_dev_container_image_runtime,
-    configured_dev_container_runtime, unavailable_dev_container_image_runtime,
-    unavailable_dev_container_runtime,
-};
-pub(crate) use dev_container_image::{
-    CreateTemplateDraft, DevContainerBuildCatalogSnapshot, DevContainerBuildSource,
-    DevContainerImageBuild, DevContainerLaunchEnvironmentEntry, DevContainerTemplateDraft,
-    EnqueueImageBuild, TemplateEnvironmentEntry, owner_kind_wire,
 };
 #[allow(unused_imports)]
 pub(crate) use domain::{Permission, ProjectRole, TeamRole};

@@ -2,12 +2,12 @@
 // (`/v1/agent-host`). Microsoft's client does the protocol: the handshake,
 // subscriptions, the reducers that apply each action and dispatch. This file
 // only keeps one connection, mirrors the root, session and chat channels, and
-// answers the same calls `phoenixApi` does so Phoenix's screens stay as they are.
+// answers the calls Phoenix's panel makes.
 import { SUPPORTED_PROTOCOL_VERSIONS, chatReducer, type ActionEnvelope, type ChatAction, type ChatState, type Snapshot, type StateAction } from '@microsoft/agent-host-protocol'
 import { AhpClient, AhpStateMirror, type SubscriptionEvent } from '@microsoft/agent-host-protocol/client'
 import { WebSocketTransport } from '@microsoft/agent-host-protocol/ws'
 import { performServiceAction } from './service-action-client.ts'
-import { PhoenixApiError, phoenixApi, type PhoenixAttachment, type PhoenixDiagnostics, type PhoenixModel, type PhoenixReview, type PhoenixSession, type PhoenixSessionList, type PhoenixSessionSummary, type PhoenixStatus, type PhoenixTurnControl } from './phoenix-client.ts'
+import { PhoenixApiError, type PhoenixAttachment, type PhoenixModel, type PhoenixSession, type PhoenixSessionList, type PhoenixSessionSummary, type PhoenixStatus, type PhoenixTurnControl } from './phoenix-client.ts'
 import { projectAgentHostChat, type AgentHostChat, type PhoenixPendingApproval } from './phoenix-agent-host-projection.ts'
 
 const ROOT = 'ahp-root://'
@@ -24,7 +24,7 @@ const ACCOUNT_PROVIDERS = new Set(['claude', 'codex'])
 export type AgentHostAccounts = () => Promise<string[]>
 
 // The host advertises every agent it can run, with or without an account, so
-// Phoenix asks which ones this caller can sign in to before preferring it.
+// Phoenix asks which ones this caller can sign in to.
 async function listAccountProviders(): Promise<string[]> {
   const accounts = await performServiceAction<Array<{ provider?: string }>, PhoenixApiError>({
     action: 'agent_host.accounts.list',
@@ -127,6 +127,7 @@ export class PhoenixAgentHost {
   private failure?: Error
 
   private providers?: Promise<string[]>
+  private accountsFailure?: Error
 
   constructor(private readonly open: AgentHostOpener = openBrowserClient, private readonly accounts: AgentHostAccounts = listAccountProviders) {}
 
@@ -136,17 +137,18 @@ export class PhoenixAgentHost {
    * which brings its own login.
    */
   private async usableAgents() {
-    this.providers ??= this.accounts().catch(() => [])
+    this.providers ??= this.accounts().then(
+      (providers) => { this.accountsFailure = undefined; return providers },
+      (reason: unknown) => { this.accountsFailure = reason instanceof Error ? reason : new Error(String(reason)); return [] },
+    )
     const providers = await this.providers
     return this.mirror.root.agents.filter((agent) => !ACCOUNT_PROVIDERS.has(agent.provider) || providers.includes(agent.provider))
   }
 
-  /**
-   * Whether the caller has an account for one of the host's own agents. A
-   * configured agent alone does not move Phoenix off the Codex App Server.
-   */
-  async hasAccountAgent(): Promise<boolean> {
-    return (await this.usableAgents()).some((agent) => ACCOUNT_PROVIDERS.has(agent.provider))
+  private noAgentReason(): string {
+    if (this.accountsFailure) return `Phoenix could not read your agent accounts: ${this.accountsFailure.message}`
+    if (this.mirror.root.agents.length === 0) return "This Labby's agent host has no agents to run. Install claude-agent-acp or codex-acp for the user that runs Labby, then restart Labby."
+    return "You have no Claude or Codex account on this Labby's agent host yet. Add one with the agent_host.accounts.add action, then reopen Phoenix."
   }
 
   /** Notified after every applied snapshot or action. */
@@ -291,17 +293,14 @@ export class PhoenixAgentHost {
     this.providers = undefined
     const agents = await this.usableAgents()
     return {
-      enabled: true,
       available: agents.length > 0,
-      runtime: 'container_local',
-      service: 'agent-host',
-      sandbox: 'host',
+      ...(agents.length ? {} : { reason: this.noAgentReason() }),
       capabilities: {
         session_lifecycle: ['start', 'read', 'list', 'rename', 'close'],
         turn_lifecycle: ['send', 'interrupt', 'steer'],
         preserved_events: [],
         inputs: ['text', 'image', 'audio'],
-        unsupported: ['review', 'diagnostics'],
+        unsupported: [],
       },
     }
   }
@@ -318,8 +317,6 @@ export class PhoenixAgentHost {
         description: agent.description ?? '',
         isDefault: index === 0,
         inputModalities: ['text', 'image', 'audio'],
-        defaultReasoningEffort: '',
-        supportedReasoningEfforts: [],
       })),
     }
   }
@@ -331,7 +328,7 @@ export class PhoenixAgentHost {
     do {
       const page = await client.request('listSessions', { channel: ROOT, limit: 100, cursor })
       for (const item of page.items) {
-        sessions.push({ session_id: item.resource, title: item.title || 'Phoenix', preview: '', model: item.provider, effort: null, message_count: 0, turn_status: (Number(item.status) & IN_PROGRESS) ? 'in_progress' : 'ready' })
+        sessions.push({ session_id: item.resource, title: item.title || 'Phoenix', preview: '', model: item.provider, message_count: 0, turn_status: (Number(item.status) & IN_PROGRESS) ? 'in_progress' : 'ready' })
       }
       cursor = page.nextCursor
     } while (cursor)
@@ -363,7 +360,7 @@ export class PhoenixAgentHost {
     return this.session(sessionId, await this.chatOf(sessionId))
   }
 
-  /** Starts a turn and resolves when it ends, like `phoenix.turn.send`. */
+  /** Starts a turn and resolves when it ends. */
   async send(sessionId: string, input: string, attachments: PhoenixAttachment[] = []): Promise<PhoenixSession> {
     const chat = await this.chatOf(sessionId)
     const client = await this.connection()
@@ -449,14 +446,6 @@ export class PhoenixAgentHost {
     client.dispatch(chat, { type: 'chat/inputCompleted', requestId, response: 'decline' } as unknown as StateAction)
   }
 
-  async review(): Promise<PhoenixReview> {
-    throw new Error('Reviews run on the Codex App Server only')
-  }
-
-  async diagnostics(): Promise<PhoenixDiagnostics> {
-    throw new Error('Diagnostics run on the Codex App Server only')
-  }
-
   async shutdown(): Promise<void> {
     const client = this.client
     this.client = undefined
@@ -472,16 +461,22 @@ export class PhoenixAgentHost {
   }
 }
 
-/** What Phoenix's panel calls; both the agent host and the Codex App Server answer it. */
-export type PhoenixBackend = typeof phoenixApi
+/** What Phoenix's panel needs from the agent host; tests pass a stand-in. */
+export type PhoenixHost = Pick<PhoenixAgentHost, 'status' | 'models' | 'list' | 'start' | 'read' | 'send' | 'steer' | 'interrupt' | 'rename' | 'close' | 'release' | 'confirm' | 'declineInput'>
 
 let shared: { identity: string; host: PhoenixAgentHost } | undefined
+let testHost: PhoenixHost | undefined
+
+export function __setPhoenixHostForTests(host: PhoenixHost | undefined): void {
+  testHost = host
+}
 
 /**
  * The page's agent host connection for the signed-in identity. Another
  * identity gets a new connection, and the old one is closed with its state.
  */
-export function phoenixAgentHost(identity = ''): PhoenixAgentHost {
+export function phoenixAgentHost(identity = ''): PhoenixHost {
+  if (testHost) return testHost
   if (shared && shared.identity !== identity) {
     void shared.host.shutdown()
     shared = undefined
@@ -490,19 +485,38 @@ export function phoenixAgentHost(identity = ''): PhoenixAgentHost {
   return shared.host
 }
 
-const AGENT_HOST_WAIT_MS = 4_000
+// The first connection starts the host, so it gets longer than a warm one needs.
+const AGENT_HOST_WAIT_MS = 15_000
+
+// A browser hides why a WebSocket was refused, so an ordinary request to the
+// same route says it instead.
+async function unreachableReason(accounts: AgentHostAccounts, cause: unknown): Promise<string> {
+  try {
+    await accounts()
+  } catch (reason) {
+    const status = reason instanceof PhoenixApiError ? reason.status : undefined
+    if (status === 404) return 'This Labby does not run the agent host, which Phoenix needs. It starts when API authentication is configured and the build includes the gateway.'
+    const detail = reason instanceof Error ? reason.message : String(reason)
+    if (status === 401 || status === 403) return `Phoenix needs a Labby administrator sign-in: ${detail}`
+    return `Phoenix could not reach the agent host: ${detail}`
+  }
+  return 'Phoenix could not open its connection to the agent host. If a proxy stands in front of Labby, check that it passes WebSocket connections to /v1/agent-host.' + (cause instanceof Error && cause.message ? ` (${cause.message})` : '')
+}
 
 /**
- * The agent host when this caller can reach it and has an account for one of
- * its agents, otherwise the Codex App Server Phoenix used before. When that is
- * not available, an agent that brings its own login is enough.
+ * The host's status for this caller. When Phoenix cannot run, the status or
+ * the error says why; there is no other backend to fall back to.
  */
-export async function resolvePhoenixBackend(signal?: AbortSignal, host: PhoenixAgentHost = phoenixAgentHost()): Promise<{ api: PhoenixBackend; host?: PhoenixAgentHost; status: PhoenixStatus }> {
-  const timeout = new Promise<undefined>((resolve) => setTimeout(() => resolve(undefined), AGENT_HOST_WAIT_MS))
-  const status = await Promise.race([host.status().catch(() => undefined), timeout])
-  if (status?.available && await host.hasAccountAgent()) return { api: host, host, status }
-  if (!status?.available) return { api: phoenixApi, status: await phoenixApi.status(signal) }
-  const codex = await phoenixApi.status(signal).catch(() => undefined)
-  if (codex?.available) return { api: phoenixApi, status: codex }
-  return { api: host, host, status }
+export async function openPhoenixHost(host: Pick<PhoenixHost, 'status'>, accounts: AgentHostAccounts = listAccountProviders, waitMs = AGENT_HOST_WAIT_MS): Promise<PhoenixStatus> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const slow = new Promise<undefined>((resolve) => { timer = setTimeout(() => resolve(undefined), waitMs) })
+  try {
+    const status = await Promise.race([host.status(), slow])
+    if (status) return status
+  } catch (reason) {
+    throw new Error(await unreachableReason(accounts, reason), { cause: reason })
+  } finally {
+    clearTimeout(timer)
+  }
+  throw new Error(`The agent host did not answer within ${waitMs / 1_000} seconds. Check that it can start in the Labby server's logs, then reopen Phoenix.`)
 }

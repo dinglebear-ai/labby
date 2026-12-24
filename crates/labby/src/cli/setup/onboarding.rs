@@ -1,17 +1,13 @@
 //! Typed first-run onboarding shared by the one-line installer and direct CLI use.
 
-#[cfg(target_os = "linux")]
-use std::io::Read as _;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 
 use anyhow::{Context as _, Result, bail};
-use dialoguer::{Confirm, Input, MultiSelect, Password, Select, theme::ColorfulTheme};
+use dialoguer::{Input, MultiSelect, Password, Select, theme::ColorfulTheme};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-#[cfg(target_os = "linux")]
-use sha2::{Digest as _, Sha256};
 
 use super::{SetupArgs, SetupAuthArg, SetupDeploymentArg, SetupOauthArg, SetupRoleArg};
 use crate::config::env_merge::{self, EnvEntry, MergeRequest};
@@ -64,7 +60,6 @@ struct SetupPlan {
     client_bearer_token: Option<String>,
     #[serde(default)]
     selected_clients: Vec<crate::dispatch::setup::client_registration::ExternalClient>,
-    install_desktop: bool,
     no_browser: bool,
     invoking_home: PathBuf,
     invoking_user: Option<String>,
@@ -80,12 +75,11 @@ struct PreserveDefaults {
 
 pub(super) async fn run(mut args: SetupArgs, format: OutputFormat) -> Result<ExitCode> {
     let interactive = crate::cli::helpers::interactive_allowed() && !args.yes && !format.is_json();
-    if interactive && args.role.is_none() && !args.chatgpt && !args.tailcat {
+    if interactive && args.role.is_none() && !args.chatgpt {
         match Select::with_theme(&ColorfulTheme::default())
             .with_prompt("How would you like to use Labby?")
             .items([
                 "Connect ChatGPT to local sandboxes",
-                "Connect a dashboard through Tailcat",
                 "Connect to an existing Labby gateway",
                 "Install a managed Labby gateway",
             ])
@@ -93,19 +87,12 @@ pub(super) async fn run(mut args: SetupArgs, format: OutputFormat) -> Result<Exi
             .interact()?
         {
             0 => args.chatgpt = true,
-            1 => args.tailcat = true,
-            2 => args.role = Some(SetupRoleArg::Client),
+            1 => args.role = Some(SetupRoleArg::Client),
             _ => {
                 args.role = Some(SetupRoleArg::Server);
                 args.deployment = Some(SetupDeploymentArg::Native);
             }
         }
-    }
-    if args.tailcat {
-        #[cfg(all(feature = "tailcat", feature = "gateway", unix))]
-        return super::tailcat::run(args, interactive, format);
-        #[cfg(not(all(feature = "tailcat", feature = "gateway", unix)))]
-        bail!("Tailcat dashboard setup requires a gateway-enabled Tailcat build on Unix");
     }
     if args.chatgpt {
         #[cfg(feature = "gateway")]
@@ -126,9 +113,6 @@ pub(super) async fn run_standard(
 ) -> Result<ExitCode> {
     // Explicit server configuration is service-free unless a deployment is selected.
     if args.role == Some(SetupRoleArg::Server) && args.deployment.is_none() {
-        if args.desktop {
-            bail!("--desktop with --role server requires an explicit --deployment");
-        }
         args.config_only = true;
     }
     if interactive {
@@ -147,21 +131,8 @@ pub(super) async fn run_standard(
 
     reject_unsupported_privileged_root(&plan)?;
 
-    if plan.install_desktop && is_unix_root() {
-        bail!(
-            "desktop installation must run as the desktop user; run labby setup without sudo so only native service installation elevates"
-        );
-    }
-
     if requires_root(&plan) && !is_unix_root() {
         elevate_and_apply(&plan)?;
-        if plan.install_desktop {
-            // The privileged child already printed the server summary; the
-            // desktop app is the invoking user's, so its outcome is reported
-            // here and never undoes the live server.
-            let desktop = report_desktop_install(&plan, &install_desktop);
-            print(&desktop.summary(&plan), format)?;
-        }
         let handoff = native_browser_handoff(&plan).await;
         let clients = register_selected_clients(&plan).await;
         print(
@@ -186,13 +157,6 @@ pub(super) fn configure_only(args: &SetupArgs, interactive: bool) -> Result<serd
     let mut plan = collect_plan(args, interactive)?;
     let paths = crate::installation::InstallationPaths::resolve()?;
     resolve_existing_native_defaults(&mut plan, paths.root())?;
-    if args.tailcat
-        && (!matches!(resolved_server_auth(&plan), SetupAuthArg::OAuth) || plan.oauth.is_none())
-    {
-        bail!(
-            "Tailcat setup requires OAuth-only server configuration; configure an OAuth provider explicitly before continuing"
-        );
-    }
     let mut outcome = redacted_plan(&plan);
     outcome["config_only"] = json!(true);
     outcome["env_path"] = json!(paths.root().join(".env"));
@@ -437,25 +401,7 @@ fn collect_server_plan(
     invoking_user: Option<String>,
 ) -> Result<SetupPlan> {
     let advanced = interactive && args.advanced;
-    let incus_ready = !args.config_only
-        && cfg!(all(target_os = "linux", target_arch = "x86_64"))
-        && command_ok("incus", &["version"]);
-    let deployment = match args.deployment {
-        Some(value) => value,
-        None if advanced && incus_ready => match Select::with_theme(theme)
-            .with_prompt("Deployment")
-            .items(["Native service — fastest", "Incus container — isolated"])
-            .default(0)
-            .interact()?
-        {
-            0 => SetupDeploymentArg::Native,
-            _ => SetupDeploymentArg::Incus,
-        },
-        None => SetupDeploymentArg::Native,
-    };
-    if matches!(deployment, SetupDeploymentArg::Incus) && !incus_ready {
-        bail!("Incus deployment was selected, but a usable local Incus daemon was not detected");
-    }
+    let deployment = args.deployment.unwrap_or(SetupDeploymentArg::Native);
 
     let host = match args.host.as_deref() {
         Some(value) => validate_host(value)?,
@@ -641,7 +587,6 @@ fn collect_server_plan(
         }
     };
 
-    let install_desktop = !args.config_only && desktop_choice(args, interactive, theme)?;
     Ok(SetupPlan {
         preserve: PreserveDefaults {
             host: !advanced && args.host.is_none(),
@@ -659,7 +604,6 @@ fn collect_server_plan(
         oauth,
         client_auth: None,
         client_bearer_token: None,
-        install_desktop,
         selected_clients: if args.config_only {
             Vec::new()
         } else {
@@ -748,7 +692,6 @@ fn collect_client_plan(
         client_auth: Some(client_auth),
         client_bearer_token,
         selected_clients: collect_selected_clients(args, interactive, theme)?,
-        install_desktop: desktop_choice(args, interactive, theme)?,
         no_browser: args.no_browser,
         invoking_home,
         invoking_user,
@@ -762,46 +705,6 @@ fn validate_client_browser_mode(auth: ClientAuth, no_browser: bool) -> Result<()
         );
     }
     Ok(())
-}
-
-fn desktop_choice(args: &SetupArgs, interactive: bool, theme: &ColorfulTheme) -> Result<bool> {
-    resolve_desktop_choice(args, interactive, desktop_supported(), |default| {
-        Ok(Confirm::with_theme(theme)
-            .with_prompt(
-                "Install the Labby desktop app? (optional; requires a published desktop package)",
-            )
-            .default(default)
-            .interact()?)
-    })
-}
-
-/// Desktop installation is opt-in. The interactive prompt defaults to No
-/// because the desktop package is additive to a release and may not be
-/// published for this platform or version; explicit flags win, and
-/// non-interactive or unsupported hosts never prompt.
-fn resolve_desktop_choice(
-    args: &SetupArgs,
-    interactive: bool,
-    supported: bool,
-    prompt: impl FnOnce(bool) -> Result<bool>,
-) -> Result<bool> {
-    if args.desktop {
-        return Ok(true);
-    }
-    if args.no_desktop {
-        return Ok(false);
-    }
-    if !supported || !interactive {
-        return Ok(false);
-    }
-    prompt(false)
-}
-
-fn desktop_supported() -> bool {
-    cfg!(all(target_os = "macos", target_arch = "aarch64"))
-        || (cfg!(all(target_os = "linux", target_arch = "x86_64"))
-            && (std::env::var_os("DISPLAY").is_some()
-                || std::env::var_os("WAYLAND_DISPLAY").is_some()))
 }
 
 fn required_public_url(
@@ -943,18 +846,11 @@ fn reject_unsupported_privileged_root(plan: &SetupPlan) -> Result<()> {
     Ok(())
 }
 
-fn privileged_plan(plan: &SetupPlan) -> SetupPlan {
-    let mut privileged = plan.clone();
-    privileged.install_desktop = false;
-    privileged
-}
-
 fn elevate_and_apply(plan: &SetupPlan) -> Result<ExitCode> {
     let plan_dir = plan.invoking_home.join(".labby");
     std::fs::create_dir_all(&plan_dir)?;
     let mut plan_file = tempfile::NamedTempFile::new_in(&plan_dir)?;
-    // User application files and gh authentication belong to the original process.
-    serde_json::to_writer(&mut plan_file, &privileged_plan(plan))?;
+    serde_json::to_writer(&mut plan_file, plan)?;
     plan_file.write_all(
         b"
 ",
@@ -995,7 +891,7 @@ async fn apply(mut plan: SetupPlan, format: OutputFormat) -> Result<ExitCode> {
         resolve_existing_native_defaults(&mut plan, &root)?;
     }
     let mut result = match plan.role {
-        SetupRoleArg::Server => apply_server(&plan, format).await?,
+        SetupRoleArg::Server => apply_server(&plan).await?,
         SetupRoleArg::Client => apply_client(&plan).await?,
     };
     let handoff = native_browser_handoff(&plan).await;
@@ -1087,13 +983,12 @@ async fn native_browser_handoff(plan: &SetupPlan) -> &'static str {
     }
 }
 
-async fn apply_server(plan: &SetupPlan, format: OutputFormat) -> Result<serde_json::Value> {
+async fn apply_server(plan: &SetupPlan) -> Result<serde_json::Value> {
     let deployment = plan
         .deployment
         .context("server setup requires a deployment backend")?;
     match deployment {
         SetupDeploymentArg::Native => apply_native_server(plan).await,
-        SetupDeploymentArg::Incus => apply_incus_server(plan, format).await,
     }
 }
 
@@ -1137,25 +1032,20 @@ async fn apply_native_server(plan: &SetupPlan) -> Result<serde_json::Value> {
                 .map_err(|e| anyhow::anyhow!("refresh native owner admission: {e}"))?;
         }
         configure_local_client(plan, token.as_deref())?;
-        let desktop = report_desktop_install(plan, &install_desktop);
-        return Ok(with_desktop_summary(
-            json!({
-                "ok": true,
-                "role": "server",
-                "deployment": "native",
-                "service": outcome.message,
-                "web": advertised_url(plan),
-                "mcp": format!("{}/mcp", advertised_url(plan).trim_end_matches('/')),
-                "client_configured": true,
-                "local_cli_configured": true,
-                "features": "full",
-                "installation_complete": true,
-                "first_use_status": "not_verified",
-                "first_use_checks_required": ["agent_provider", "starter_agent_run", "selected_clients", "discover", "mcp_tool_call"],
-            }),
-            plan,
-            &desktop,
-        ));
+        return Ok(json!({
+            "ok": true,
+            "role": "server",
+            "deployment": "native",
+            "service": outcome.message,
+            "web": advertised_url(plan),
+            "mcp": format!("{}/mcp", advertised_url(plan).trim_end_matches('/')),
+            "client_configured": true,
+            "local_cli_configured": true,
+            "features": "full",
+            "installation_complete": true,
+            "first_use_status": "not_verified",
+            "first_use_checks_required": ["agent_provider", "starter_agent_run", "selected_clients", "discover", "mcp_tool_call"],
+        }));
     }
     #[cfg(target_os = "macos")]
     {
@@ -1171,24 +1061,19 @@ async fn apply_native_server(plan: &SetupPlan) -> Result<serde_json::Value> {
         }
         install_macos_service(plan)?;
         configure_local_client(plan, token.as_deref())?;
-        let desktop = report_desktop_install(plan, &install_desktop);
-        return Ok(with_desktop_summary(
-            json!({
-                "ok": true,
-                "role": "server",
-                "deployment": "native",
-                "persistence": "launch_agent_at_login",
-                "web": advertised_url(plan),
-                "mcp": format!("{}/mcp", advertised_url(plan).trim_end_matches('/')),
-                "features": "full",
-                "local_cli_configured": true,
-                "installation_complete": true,
-                "first_use_status": "not_verified",
-                "first_use_checks_required": ["agent_provider", "starter_agent_run", "selected_clients", "discover", "mcp_tool_call"],
-            }),
-            plan,
-            &desktop,
-        ));
+        return Ok(json!({
+            "ok": true,
+            "role": "server",
+            "deployment": "native",
+            "persistence": "launch_agent_at_login",
+            "web": advertised_url(plan),
+            "mcp": format!("{}/mcp", advertised_url(plan).trim_end_matches('/')),
+            "features": "full",
+            "local_cli_configured": true,
+            "installation_complete": true,
+            "first_use_status": "not_verified",
+            "first_use_checks_required": ["agent_provider", "starter_agent_run", "selected_clients", "discover", "mcp_tool_call"],
+        }));
     }
 }
 
@@ -1197,336 +1082,6 @@ async fn apply_native_server(_plan: &SetupPlan) -> Result<serde_json::Value> {
     bail!(
         "native persistent server installation is not yet supported on this operating system; use client mode"
     )
-}
-
-#[cfg(target_os = "linux")]
-async fn apply_incus_server(plan: &SetupPlan, format: OutputFormat) -> Result<serde_json::Value> {
-    let image = ensure_release_incus_image()?;
-    let args = crate::cli::incus::IncusSetupArgs {
-        image: Some(image),
-        version: Some(format!("v{}", env!("CARGO_PKG_VERSION"))),
-        yes: true,
-        dry_run: false,
-        ..crate::cli::incus::IncusSetupArgs::default()
-    };
-    crate::cli::incus::run_setup(args, format).await?;
-    // The installed release owns the guest's internal :8765 listener. Host
-    // publishing and operator-specific authentication are applied afterwards,
-    // keeping immutable image bytes free of user secrets.
-    let token = configure_incus_server(plan)?;
-    converge_incus_publish("labby", &plan.host, plan.port)?;
-    configure_local_client(plan, token.as_deref())?;
-    let desktop = report_desktop_install(plan, &install_desktop);
-    Ok(with_desktop_summary(
-        json!({
-            "ok": true,
-            "role": "server",
-            "deployment": "incus",
-            "web": advertised_url(plan),
-            "mcp": format!("{}/mcp", advertised_url(plan).trim_end_matches('/')),
-            "features": "full",
-        }),
-        plan,
-        &desktop,
-    ))
-}
-
-#[cfg(not(target_os = "linux"))]
-async fn apply_incus_server(_plan: &SetupPlan, _format: OutputFormat) -> Result<serde_json::Value> {
-    bail!("Incus server deployment is currently supported only on Linux hosts")
-}
-
-#[cfg(target_os = "linux")]
-fn ensure_release_incus_image() -> Result<String> {
-    const IMAGE_ASSET: &str = "labby-incus-x86_64-unknown-linux-gnu.tar.xz";
-    const REPO: &str = "dinglebear-ai/labby";
-    const SIGNER_WORKFLOW: &str = "dinglebear-ai/labby/.github/workflows/build-incus-image.yml";
-
-    if !cfg!(target_arch = "x86_64") {
-        bail!("the prebuilt Labby Incus image is currently published only for x86_64 Linux hosts");
-    }
-    if !command_ok("gh", &["--version"]) {
-        bail!("GitHub CLI (gh) is required to verify the Labby release manifest and Incus image");
-    }
-
-    let pointer = Command::new("gh")
-        .args([
-            "api",
-            "repos/dinglebear-ai/labby/git/ref/tags/labby-incus-latest",
-            "--jq",
-            ".object.sha",
-        ])
-        .output()
-        .context("resolve latest qualified Incus image")?;
-    if !pointer.status.success() {
-        bail!("could not resolve the qualified Incus image pointer");
-    }
-    let commit = String::from_utf8(pointer.stdout)
-        .context("Incus image pointer is not UTF-8")?
-        .trim()
-        .to_string();
-    if commit.len() != 40 || !commit.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-        bail!("Incus image pointer is not a commit SHA");
-    }
-    let tag = format!("incus-{commit}");
-    let temp = tempfile::tempdir().context("create Incus release download directory")?;
-    let temp_path = temp
-        .path()
-        .to_str()
-        .context("Incus release temp path is not UTF-8")?;
-
-    run_status(
-        "gh",
-        &[
-            "release",
-            "download",
-            &tag,
-            "--repo",
-            REPO,
-            "--pattern",
-            "incus-image-manifest.json",
-            "--pattern",
-            IMAGE_ASSET,
-            "--dir",
-            temp_path,
-        ],
-        "download qualified Incus image release",
-    )?;
-    let manifest = temp.path().join("incus-image-manifest.json");
-    let image = temp.path().join(IMAGE_ASSET);
-    if !manifest.is_file() || !image.is_file() {
-        bail!("image release {tag} is missing its immutable manifest or prebuilt Incus image");
-    }
-
-    run_status(
-        "gh",
-        &[
-            "attestation",
-            "verify",
-            manifest
-                .to_str()
-                .context("release manifest path is not UTF-8")?,
-            "--repo",
-            REPO,
-            "--signer-workflow",
-            SIGNER_WORKFLOW,
-            "--source-ref",
-            "refs/heads/main",
-            "--source-digest",
-            &commit,
-            "--deny-self-hosted-runners",
-        ],
-        "verify Incus image manifest provenance",
-    )?;
-    run_status(
-        "gh",
-        &[
-            "attestation",
-            "verify",
-            image.to_str().context("Incus image path is not UTF-8")?,
-            "--repo",
-            REPO,
-            "--signer-workflow",
-            SIGNER_WORKFLOW,
-            "--source-ref",
-            "refs/heads/main",
-            "--source-digest",
-            &commit,
-            "--deny-self-hosted-runners",
-        ],
-        "verify Incus image provenance",
-    )?;
-
-    let manifest_value: serde_json::Value = serde_json::from_reader(
-        std::fs::File::open(&manifest).context("open verified release manifest")?,
-    )
-    .context("parse verified release manifest")?;
-    if manifest_value
-        .get("schema")
-        .and_then(serde_json::Value::as_str)
-        != Some("ai.dinglebear.labby/incus-image-manifest/v1")
-        || manifest_value
-            .get("commit")
-            .and_then(serde_json::Value::as_str)
-            != Some(commit.as_str())
-        || manifest_value
-            .get("tag")
-            .and_then(serde_json::Value::as_str)
-            != Some(tag.as_str())
-    {
-        bail!("Incus image manifest does not match the qualified pointer");
-    }
-    let incus = manifest_value
-        .get("assets")
-        .and_then(serde_json::Value::as_array)
-        .and_then(|assets| {
-            assets.iter().find(|asset| {
-                asset.get("name").and_then(serde_json::Value::as_str) == Some(IMAGE_ASSET)
-            })
-        })
-        .and_then(serde_json::Value::as_object)
-        .context("image manifest is missing the Incus asset")?;
-    let manifest_asset = incus
-        .get("asset")
-        .and_then(serde_json::Value::as_str)
-        .context("image manifest is missing the Incus asset name")?;
-    let expected_sha256 = incus
-        .get("sha256")
-        .and_then(serde_json::Value::as_str)
-        .context("image manifest is missing the Incus SHA-256")?;
-    if manifest_asset != IMAGE_ASSET {
-        bail!(
-            "image manifest Incus asset {manifest_asset:?} does not match the supported asset {IMAGE_ASSET:?}"
-        );
-    }
-    if expected_sha256.len() != 64 || !expected_sha256.bytes().all(|byte| byte.is_ascii_hexdigit())
-    {
-        bail!("image manifest contains an invalid Incus SHA-256");
-    }
-    let actual_sha256 = sha256_file(&image)?;
-    if !actual_sha256.eq_ignore_ascii_case(expected_sha256) {
-        bail!(
-            "prebuilt Incus image digest mismatch: expected {expected_sha256}, got {actual_sha256}"
-        );
-    }
-
-    let alias = format!("labby-image-{}", &actual_sha256[..12]);
-    if command_ok("incus", &["image", "info", &alias]) {
-        return Ok(alias);
-    }
-    run_status(
-        "incus",
-        &[
-            "image",
-            "import",
-            image.to_str().context("Incus image path is not UTF-8")?,
-            "--alias",
-            &alias,
-        ],
-        "import verified Labby Incus image",
-    )?;
-    Ok(alias)
-}
-
-#[cfg(target_os = "linux")]
-fn configure_incus_server(plan: &SetupPlan) -> Result<Option<String>> {
-    const CONTAINER: &str = "labby";
-    const REMOTE_ENV: &str = "/home/labby/.labby/.env";
-
-    let temp = tempfile::tempdir().context("create Incus configuration staging directory")?;
-    let staged_env = temp.path().join("labby.env");
-    let remote = format!("{CONTAINER}{REMOTE_ENV}");
-    let pulled = Command::new("incus")
-        .args(["file", "pull", &remote])
-        .arg(&staged_env)
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .is_ok_and(|status| status.success());
-    if !pulled {
-        crate::dispatch::setup::bootstrap_at(&staged_env)
-            .map_err(|error| anyhow::anyhow!("bootstrap Incus server credentials: {error}"))?;
-    }
-
-    let mut guest_plan = plan.clone();
-    guest_plan.host = DEFAULT_HOST.to_string();
-    guest_plan.port = DEFAULT_PORT;
-    let token = configure_server_env(&staged_env, &guest_plan)?;
-
-    run_status_path(
-        "incus",
-        &["file", "push"],
-        &staged_env,
-        &remote,
-        "install Incus server configuration",
-    )?;
-    run_status(
-        "incus",
-        &["exec", CONTAINER, "--", "chown", "labby:labby", REMOTE_ENV],
-        "set Incus server configuration ownership",
-    )?;
-    run_status(
-        "incus",
-        &["exec", CONTAINER, "--", "chmod", "0600", REMOTE_ENV],
-        "set Incus server configuration permissions",
-    )?;
-    run_status(
-        "incus",
-        &[
-            "exec",
-            CONTAINER,
-            "--",
-            "chmod",
-            "0700",
-            "/home/labby/.labby",
-        ],
-        "protect Incus access state directory",
-    )?;
-    if matches!(resolved_server_auth(plan), SetupAuthArg::Bearer) {
-        run_status(
-            "incus",
-            &[
-                "exec",
-                CONTAINER,
-                "--",
-                "runuser",
-                "-u",
-                "labby",
-                "--",
-                "env",
-                "LABBY_HOME=/home/labby/.labby",
-                "/usr/local/bin/labby",
-                "setup",
-                "--bootstrap-static-owner",
-            ],
-            "bootstrap Incus static bearer owner",
-        )?;
-    }
-    run_status(
-        "incus",
-        &["exec", CONTAINER, "--", "systemctl", "restart", "labby"],
-        "restart Labby inside Incus",
-    )?;
-    run_status(
-        "incus",
-        &[
-            "exec",
-            CONTAINER,
-            "--",
-            "curl",
-            "--fail",
-            "--silent",
-            "--show-error",
-            "--retry",
-            "10",
-            "--retry-connrefused",
-            "--retry-delay",
-            "1",
-            "--retry-max-time",
-            "30",
-            "--max-time",
-            "3",
-            "http://127.0.0.1:8765/ready",
-        ],
-        "verify Labby readiness inside Incus",
-    )?;
-    Ok(token)
-}
-
-#[cfg(target_os = "linux")]
-fn sha256_file(path: &Path) -> Result<String> {
-    let mut file = std::fs::File::open(path)
-        .with_context(|| format!("open {} for SHA-256", path.display()))?;
-    let mut hash = Sha256::new();
-    let mut buffer = [0_u8; 64 * 1024];
-    loop {
-        let read = file.read(&mut buffer)?;
-        if read == 0 {
-            break;
-        }
-        hash.update(&buffer[..read]);
-    }
-    Ok(hex::encode(hash.finalize()))
 }
 
 #[cfg(target_os = "linux")]
@@ -1541,33 +1096,7 @@ fn run_status(program: &str, args: &[&str], action: &str) -> Result<()> {
     Ok(())
 }
 
-#[cfg(target_os = "linux")]
-fn run_status_path(
-    program: &str,
-    prefix: &[&str],
-    path: &Path,
-    suffix: &str,
-    action: &str,
-) -> Result<()> {
-    let mut command = Command::new(program);
-    command.args(prefix).arg(path).arg(suffix);
-    let status = command
-        .status()
-        .with_context(|| format!("{action}: launch {program}"))?;
-    if !status.success() {
-        bail!("{action} failed with {status}");
-    }
-    Ok(())
-}
-
 async fn apply_client(plan: &SetupPlan) -> Result<serde_json::Value> {
-    apply_client_with(plan, &install_desktop).await
-}
-
-async fn apply_client_with(
-    plan: &SetupPlan,
-    installer: DesktopInstaller<'_>,
-) -> Result<serde_json::Value> {
     let server_url = plan
         .server_url
         .as_deref()
@@ -1578,17 +1107,12 @@ async fn apply_client_with(
         let server = crate::oauth::cli_session::server_url(server_url)?;
         crate::oauth::cli_session::login(&server, None).await?;
     }
-    let desktop = report_desktop_install(plan, installer);
-    Ok(with_desktop_summary(
-        json!({
-            "ok": true,
-            "role": "client",
-            "server": server_url,
-            "auth": match plan.client_auth { Some(ClientAuth::Bearer) => "bearer", _ => "oauth" },
-        }),
-        plan,
-        &desktop,
-    ))
+    Ok(json!({
+        "ok": true,
+        "role": "client",
+        "server": server_url,
+        "auth": match plan.client_auth { Some(ClientAuth::Bearer) => "bearer", _ => "oauth" },
+    }))
 }
 
 fn configure_client_env(path: &Path, server_url: &str, bearer: Option<&str>) -> Result<()> {
@@ -1948,139 +1472,6 @@ fn install_macos_service(plan: &SetupPlan) -> Result<()> {
     Ok(())
 }
 
-#[cfg(target_os = "linux")]
-fn converge_incus_publish(name: &str, host: &str, port: u16) -> Result<()> {
-    converge_incus_publish_with(Path::new("incus"), name, host, port)
-}
-
-#[cfg(target_os = "linux")]
-fn converge_incus_publish_with(program: &Path, name: &str, host: &str, port: u16) -> Result<()> {
-    let listen = format!("tcp:{host}:{port}");
-    let exists = Command::new(program)
-        .args(["config", "device", "show", name])
-        .output()
-        .map(|output| {
-            output.status.success()
-                && String::from_utf8_lossy(&output.stdout)
-                    .lines()
-                    .any(|line| line.trim() == "labby-http:")
-        })
-        .unwrap_or(false);
-    let status = if exists {
-        Command::new(program)
-            .args([
-                "config",
-                "device",
-                "set",
-                name,
-                "labby-http",
-                "listen",
-                &listen,
-            ])
-            .status()?
-    } else {
-        Command::new(program)
-            .args([
-                "config",
-                "device",
-                "add",
-                name,
-                "labby-http",
-                "proxy",
-                &format!("listen={listen}"),
-                "connect=tcp:127.0.0.1:8765",
-            ])
-            .status()?
-    };
-    if !status.success() {
-        bail!("failed to publish Incus Labby endpoint on {host}:{port}");
-    }
-    let autostart = Command::new(program)
-        .args(["config", "set", name, "boot.autostart", "true"])
-        .status()?;
-    if !autostart.success() {
-        bail!("failed to enable Incus container autostart");
-    }
-    Ok(())
-}
-
-#[cfg(not(target_os = "linux"))]
-#[allow(dead_code)]
-fn converge_incus_publish(_name: &str, _host: &str, _port: u16) -> Result<()> {
-    bail!("Incus publishing is unavailable")
-}
-
-/// Installs the release-owned desktop app for a completed plan.
-type DesktopInstaller<'a> = &'a (dyn Fn(&SetupPlan) -> Result<()> + Sync);
-
-/// Outcome of the optional desktop installation, reported in every setup
-/// summary as `desktop_requested`, `desktop_installed`, and `desktop_error`.
-struct DesktopOutcome {
-    installed: bool,
-    error: Option<String>,
-}
-
-impl DesktopOutcome {
-    fn summary(&self, plan: &SetupPlan) -> serde_json::Value {
-        with_desktop_summary(json!({ "ok": true }), plan, self)
-    }
-}
-
-fn with_desktop_summary(
-    mut summary: serde_json::Value,
-    plan: &SetupPlan,
-    desktop: &DesktopOutcome,
-) -> serde_json::Value {
-    if let Some(object) = summary.as_object_mut() {
-        object.insert("desktop_requested".into(), json!(plan.install_desktop));
-        object.insert("desktop_installed".into(), json!(desktop.installed));
-        object.insert("desktop_error".into(), json!(desktop.error));
-    }
-    summary
-}
-
-/// Install the optional desktop app once the server or client configuration
-/// is complete. A failure is reported in the summary and on stderr but never
-/// fails setup: the release-owned desktop package is additive and may not be
-/// published for this platform or version, and the configuration it would sit
-/// on top of is already live.
-fn report_desktop_install(plan: &SetupPlan, installer: DesktopInstaller<'_>) -> DesktopOutcome {
-    if !plan.install_desktop {
-        return DesktopOutcome {
-            installed: false,
-            error: None,
-        };
-    }
-    match installer(plan) {
-        Ok(()) => DesktopOutcome {
-            installed: true,
-            error: None,
-        },
-        Err(error) => {
-            let reason = format!("{error:#}");
-            eprintln!(
-                "warning: the Labby desktop app was not installed: {reason}. Labby installation succeeded; first-use checks are still required."
-            );
-            DesktopOutcome {
-                installed: false,
-                error: Some(reason),
-            }
-        }
-    }
-}
-
-fn install_desktop(plan: &SetupPlan) -> Result<()> {
-    // Desktop packaging is release-owned. Setup deliberately refuses to build
-    // Tauri from source; it installs only an already-published package. The
-    // release workflow is responsible for making that package available.
-    let target = plan
-        .server_url
-        .as_deref()
-        .map(str::to_owned)
-        .unwrap_or_else(|| advertised_url(plan));
-    crate::desktop_install::install_release_app(&target)
-}
-
 fn advertised_url(plan: &SetupPlan) -> String {
     if let Some(url) = plan.public_url.as_deref() {
         return url.trim_end_matches('/').to_string();
@@ -2113,15 +1504,6 @@ fn chown_tree(path: &Path, user: &str) -> Result<()> {
     Ok(())
 }
 
-fn command_ok(program: &str, args: &[&str]) -> bool {
-    Command::new(program)
-        .args(args)
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .is_ok_and(|status| status.success())
-}
-
 fn redacted_plan(plan: &SetupPlan) -> serde_json::Value {
     json!({
         "role": plan.role,
@@ -2134,7 +1516,6 @@ fn redacted_plan(plan: &SetupPlan) -> serde_json::Value {
         "oauth": plan.oauth.as_ref().map(|provider| match provider { OAuthConfig::Google { .. } => "google", OAuthConfig::Authelia { .. } => "authelia" }),
         "client_auth": plan.client_auth,
         "selected_clients": plan.selected_clients,
-        "install_desktop": plan.install_desktop,
         "no_browser": plan.no_browser,
     })
 }
@@ -2172,7 +1553,6 @@ mod tests {
             client_auth: None,
             client_bearer_token: None,
             selected_clients: Vec::new(),
-            install_desktop: true,
             no_browser: true,
             invoking_home: home,
             invoking_user: Some("operator".into()),
@@ -2289,46 +1669,8 @@ mod tests {
         );
     }
 
-    #[test]
-    fn elevated_plan_defers_desktop_installation_to_invoking_process() {
-        let plan = server_plan(PathBuf::from("/home/operator"));
-        let elevated = privileged_plan(&plan);
-        assert!(!elevated.install_desktop);
-        assert!(plan.install_desktop);
-        assert_eq!(elevated.invoking_home, plan.invoking_home);
-    }
-
-    #[test]
-    fn desktop_choice_defaults_to_no() {
-        // No release publishes a desktop package for every platform, so the
-        // interactive prompt must default to No; explicit flags, non-interactive
-        // runs, and unsupported hosts never prompt at all.
-        let args = SetupArgs::default();
-        let mut asked = None;
-        let chosen = resolve_desktop_choice(&args, true, true, |default| {
-            asked = Some(default);
-            Ok(default)
-        })
-        .unwrap();
-        assert_eq!(asked, Some(false), "the desktop prompt must default to No");
-        assert!(!chosen);
-        let never = |_: bool| -> Result<bool> { bail!("the desktop prompt must not run") };
-        let explicit = SetupArgs {
-            desktop: true,
-            ..SetupArgs::default()
-        };
-        assert!(resolve_desktop_choice(&explicit, true, true, never).unwrap());
-        let declined = SetupArgs {
-            no_desktop: true,
-            ..SetupArgs::default()
-        };
-        assert!(!resolve_desktop_choice(&declined, true, true, never).unwrap());
-        assert!(!resolve_desktop_choice(&args, false, true, never).unwrap());
-        assert!(!resolve_desktop_choice(&args, true, false, never).unwrap());
-    }
-
     #[tokio::test]
-    async fn desktop_install_failure_is_reported_not_fatal() {
+    async fn client_setup_writes_the_server_url() {
         let home = tempfile::tempdir().unwrap();
         let plan = SetupPlan {
             preserve: PreserveDefaults::default(),
@@ -2343,36 +1685,17 @@ mod tests {
             client_auth: Some(ClientAuth::Bearer),
             client_bearer_token: Some("client-token".into()),
             selected_clients: Vec::new(),
-            install_desktop: true,
             no_browser: true,
             invoking_home: home.path().to_path_buf(),
             invoking_user: None,
         };
-        let failing = |_: &SetupPlan| -> Result<()> {
-            bail!("release v9.9.9 does not contain the expected desktop asset")
-        };
-        let result = apply_client_with(&plan, &failing)
-            .await
-            .expect("client setup completes even though the desktop app did not install");
+        let result = apply_client(&plan).await.unwrap();
         assert_eq!(result["ok"], true);
-        assert_eq!(result["desktop_requested"], true);
-        assert_eq!(result["desktop_installed"], false);
-        assert!(
-            result["desktop_error"]
-                .as_str()
-                .is_some_and(|reason| reason.contains("expected desktop asset")),
-            "desktop_error must carry the installer's reason"
-        );
-        // The client configuration itself is complete.
+        assert_eq!(result["role"], "client");
         assert_eq!(
             read_env(&home.path().join(".labby/.env"), "LABBY_SERVER_URL").as_deref(),
             Some("http://127.0.0.1:8765")
         );
-        let installed = apply_client_with(&plan, &|_: &SetupPlan| Ok(()))
-            .await
-            .unwrap();
-        assert_eq!(installed["desktop_installed"], true);
-        assert!(installed["desktop_error"].is_null());
     }
 
     /// The privileged `--apply-plan` child runs `chown -R` over the invoking
@@ -2747,31 +2070,6 @@ mod tests {
         assert!(bootstrap_static_owner_at(&root).await.is_err());
     }
 
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn incus_publish_accepts_fresh_device_key_value_arguments() {
-        use std::os::unix::fs::PermissionsExt as _;
-        let directory = tempfile::tempdir().unwrap();
-        let executable = directory.path().join("incus");
-        std::fs::write(
-            &executable,
-            r#"#!/bin/sh
-set -eu
-case "$1 $2 $3" in
-  'config device show') exit 0 ;;
-  'config device add')
-    [ "$4" = labby ] && [ "$5" = labby-http ] && [ "$6" = proxy ] &&
-    [ "$7" = listen=tcp:127.0.0.1:9123 ] && [ "$8" = connect=tcp:127.0.0.1:8765 ] ;;
-  'config set labby') [ "$4" = boot.autostart ] && [ "$5" = true ] ;;
-  *) exit 99 ;;
-esac
-"#,
-        )
-        .unwrap();
-        std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o755)).unwrap();
-        converge_incus_publish_with(&executable, "labby", "127.0.0.1", 9123).unwrap();
-    }
-
     #[test]
     fn advertised_url_never_uses_unspecified_address() {
         let plan = SetupPlan {
@@ -2787,7 +2085,6 @@ esac
             client_auth: None,
             client_bearer_token: None,
             selected_clients: Vec::new(),
-            install_desktop: false,
             no_browser: false,
             invoking_home: PathBuf::from("/tmp/user"),
             invoking_user: Some("user".into()),

@@ -5,10 +5,6 @@ export function buildGatewayEndpointPreview(gateway: Gateway): string {
     return gateway.config.url ?? 'Not configured'
   }
 
-  if (gateway.transport === 'in_process') {
-    return `labby mcp --services ${gateway.name}`
-  }
-
   return [gateway.config.command, ...(gateway.config.args ?? [])].filter(Boolean).join(' ')
 }
 

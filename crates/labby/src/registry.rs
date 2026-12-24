@@ -144,7 +144,6 @@ pub enum RegisteredServiceKind {
 pub enum DispatchCapability {
     ContextFree,
     CallerBound,
-    HttpContextOnly,
 }
 
 /// Collection of registered services, built at startup.
@@ -198,12 +197,6 @@ impl ToolRegistry {
     /// identity and therefore must never use the context-free dispatcher.
     pub fn register_caller_bound(&mut self, service: RegisteredService) {
         self.register_with_capability(service, DispatchCapability::CallerBound);
-    }
-
-    /// Register a service whose adapter requires HTTP request state and must
-    /// therefore not be advertised by MCP or an in-process peer.
-    pub fn register_http_context_only(&mut self, service: RegisteredService) {
-        self.register_with_capability(service, DispatchCapability::HttpContextOnly);
     }
 
     fn register_with_capability(
@@ -368,14 +361,6 @@ impl labby_gateway::registry::InProcessServiceRegistry for ToolRegistry {
             // authenticated outer MCP surface instead of being silently
             // downgraded to their context-free fallback.
             .filter(|service| self.supports_context_free_dispatch(service.name))
-            // Route-owned shims such as artifact_publish are registered in
-            // the host registry for protected-route dispatch, but the root
-            // route intentionally never projects them. Starting a root-like
-            // in-process server for one returns zero tools and otherwise
-            // causes the pool's ensure loop to re-register it forever.
-            .filter(|service| {
-                crate::mcp::route_scope::McpRouteScope::Root.allows_service(service.name)
-            })
             .cloned()
             .map(
                 |service| -> Box<dyn labby_gateway::registry::InProcessService> {
@@ -457,9 +442,6 @@ pub fn filter_by_configured_env(registry: &ToolRegistry) -> ToolRegistry {
                 Some(DispatchCapability::CallerBound) => {
                     filtered.register_caller_bound(service.clone())
                 }
-                Some(DispatchCapability::HttpContextOnly) => {
-                    filtered.register_http_context_only(service.clone())
-                }
                 _ => filtered.register(service.clone()),
             }
         }
@@ -521,20 +503,11 @@ pub fn filter_built_in_upstream_apis(registry: ToolRegistry, enabled: bool) -> T
     let mut filtered = ToolRegistry::new();
     for service in registry.services() {
         if service.kind == RegisteredServiceKind::BootstrapOperator {
-            #[cfg(feature = "skills")]
-            let mut service = service.clone();
-            #[cfg(not(feature = "skills"))]
-            let service = service.clone();
-            #[cfg(feature = "skills")]
-            if service.name == "artifacts" {
-                service.actions = &crate::dispatch::skill_library::catalog::LOCAL_ACTIONS;
-            }
             match registry.dispatch_capability(service.name) {
-                Some(DispatchCapability::CallerBound) => filtered.register_caller_bound(service),
-                Some(DispatchCapability::HttpContextOnly) => {
-                    filtered.register_http_context_only(service)
+                Some(DispatchCapability::CallerBound) => {
+                    filtered.register_caller_bound(service.clone());
                 }
-                _ => filtered.register(service),
+                _ => filtered.register(service.clone()),
             }
         }
     }
@@ -580,45 +553,6 @@ fn build_registry(apply_runtime_conditions: bool) -> ToolRegistry {
         dispatch_fn!(crate::dispatch::access::dispatch_unbound),
     ));
 
-    reg.register_caller_bound(RegisteredService::bootstrap_operator(
-        "agents",
-        "Create, manage, and run owner-scoped Agents",
-        "automation",
-        crate::dispatch::agents::ACTIONS,
-        dispatch_fn!(crate::dispatch::agents::dispatch_unbound),
-    ));
-
-    reg.register_caller_bound(RegisteredService::bootstrap_operator(
-        "tasks",
-        "Create and operate owner-scoped Agent Tasks",
-        "automation",
-        crate::dispatch::tasks::ACTIONS,
-        dispatch_fn!(crate::dispatch::tasks::dispatch_unbound),
-    ));
-
-    reg.register_caller_bound(RegisteredService::bootstrap_operator(
-        "dev_containers",
-        "Create and manage isolated development containers",
-        "administration",
-        crate::dispatch::dev_containers::ACTIONS,
-        dispatch_fn!(crate::dispatch::dev_containers::dispatch_unbound),
-    ));
-
-    reg.register_caller_bound(RegisteredService::bootstrap_operator(
-        "projects",
-        "Create and manage Team-owned Projects",
-        "administration",
-        crate::dispatch::projects::ACTIONS,
-        dispatch_fn!(crate::dispatch::projects::dispatch_unbound),
-    ));
-
-    reg.register(RegisteredService::bootstrap_operator(
-        crate::dispatch::depot_publish::SERVICE,
-        "Publish skill archives through a protected Team Artifact authority",
-        "artifacts",
-        crate::dispatch::depot_publish::ACTIONS,
-        dispatch_fn!(crate::dispatch::depot_publish::dispatch),
-    ));
     reg.register(RegisteredService::bootstrap_operator(
         "browser",
         "Bridge browser-native WebMCP tools into Labby",
@@ -670,44 +604,8 @@ fn build_registry(apply_runtime_conditions: bool) -> ToolRegistry {
         crate::dispatch::artifacts::META.name,
         crate::dispatch::artifacts::META.description,
         "bootstrap",
-        &crate::dispatch::artifacts::ACTIONS,
+        crate::dispatch::artifacts::ACTIONS,
         dispatch_fn!(crate::dispatch::artifacts::dispatch),
-    ));
-
-    #[cfg(feature = "skills")]
-    reg.register_http_context_only(RegisteredService::built_in_upstream_api(
-        "bundles",
-        "Curate and publish immutable Artifact bundles",
-        "bootstrap",
-        crate::dispatch::remote_control::BUNDLE_ACTIONS,
-        dispatch_fn!(crate::dispatch::remote_control::dispatch_bundles),
-    ));
-
-    #[cfg(feature = "skills")]
-    reg.register_http_context_only(RegisteredService::built_in_upstream_api(
-        "jobs",
-        "Run and inspect durable Artifact ingestion jobs",
-        "bootstrap",
-        crate::dispatch::remote_control::JOB_ACTIONS,
-        dispatch_fn!(crate::dispatch::remote_control::dispatch_jobs),
-    ));
-
-    #[cfg(feature = "skills")]
-    reg.register_http_context_only(RegisteredService::built_in_upstream_api(
-        "sources",
-        "Manage remote Artifact ingestion sources",
-        "bootstrap",
-        crate::dispatch::remote_control::SOURCE_ACTIONS,
-        dispatch_fn!(crate::dispatch::remote_control::dispatch_sources),
-    ));
-
-    #[cfg(feature = "skills")]
-    reg.register_http_context_only(RegisteredService::built_in_upstream_api(
-        "uploads",
-        "Manage staged Artifact ingestion uploads",
-        "bootstrap",
-        crate::dispatch::remote_control::UPLOAD_ACTIONS,
-        dispatch_fn!(crate::dispatch::remote_control::dispatch_uploads),
     ));
 
     #[cfg(feature = "gateway")]
@@ -758,37 +656,6 @@ fn build_registry(apply_runtime_conditions: bool) -> ToolRegistry {
             dispatch: dispatch_fn!(crate::dispatch::lab_admin::dispatch),
         });
     }
-
-    // fs — workspace filesystem browser. Registered unconditionally when the
-    // `fs` feature is enabled so the catalog and `labby help` stay discoverable;
-    // runtime dispatch returns `workspace_not_configured` per-request when
-    // the configured `workspace.root` cannot be resolved. `cli::serve` logs
-    // invalid configuration as a warning once at boot.
-    //
-    // SECURITY: unlike `/v1/fs` (which refuses to mount when
-    // `LABBY_WEB_UI_AUTH_DISABLED=true`), MCP `fs` registration has no
-    // env-driven refusal. MCP transport auth (`LABBY_MCP_HTTP_TOKEN` /
-    // OAuth, or stdio reachability) is the sole gate. See
-    // `crates/labby/src/mcp/CLAUDE.md` § "Transport auth for fs".
-    //
-    // NOTE: fs has TWO action surfaces. The canonical slice is
-    // `dispatch::fs::catalog::ACTIONS` (includes `fs.preview`); the MCP-filtered
-    // slice `mcp::services::fs::ACTIONS` omits `fs.preview` because preview
-    // streams raw bytes and is HTTP-only for prompt-injection reasons. The
-    // registry uses the MCP slice because all current catalog consumers (MCP
-    // `lab.help`, `lab://catalog`, CLI `labby help`) correctly treat preview as
-    // hidden — MCP must not expose it, and CLI cannot invoke it (no
-    // byte-streaming through clap). A future HTTP `/v1/<service>/actions`
-    // resource should read `dispatch::fs::catalog::ACTIONS` directly, not via
-    // this registry entry.
-    #[cfg(feature = "fs")]
-    reg.register(RegisteredService::bootstrap_operator(
-        "fs",
-        "Workspace filesystem browser (read-only, deny-listed)",
-        "bootstrap",
-        crate::mcp::services::fs::ACTIONS,
-        dispatch_fn!(crate::mcp::services::fs::dispatch),
-    ));
 
     // Static documentation describes every compiled product surface and must
     // not drift with the host that generated it. The live registry remains
@@ -897,7 +764,6 @@ mod tests {
         let mut registry = ToolRegistry::new();
         registry.register(service("ordinary-name"));
         registry.register_caller_bound(service("another-ordinary-name"));
-        registry.register_http_context_only(service("http-only-name"));
         assert!(registry.supports_context_free_dispatch("ordinary-name"));
         assert!(registry.supports_mcp_dispatch("ordinary-name"));
         assert_eq!(
@@ -906,11 +772,6 @@ mod tests {
         );
         assert!(!registry.supports_context_free_dispatch("another-ordinary-name"));
         assert!(registry.supports_mcp_dispatch("another-ordinary-name"));
-        assert_eq!(
-            registry.dispatch_capability("http-only-name"),
-            Some(super::DispatchCapability::HttpContextOnly)
-        );
-        assert!(!registry.supports_mcp_dispatch("http-only-name"));
         #[cfg(feature = "gateway")]
         {
             use labby_gateway::registry::InProcessServiceRegistry as _;
@@ -934,7 +795,6 @@ mod tests {
             "acp",
             "stash",
             "deploy",
-            "fs",
             "lab_admin",
             "loggifly",
         ] {
@@ -979,8 +839,6 @@ mod tests {
         kept_services.push("gateway");
         #[cfg(feature = "gateway")]
         kept_services.push("snippets");
-        #[cfg(feature = "fs")]
-        kept_services.push("fs");
         #[cfg(feature = "lab-admin")]
         if lab_admin_enabled() {
             kept_services.push("lab_admin");
@@ -1045,30 +903,6 @@ mod tests {
         }
     }
 
-    #[cfg(feature = "gateway")]
-    #[test]
-    fn route_owned_publish_shim_is_not_an_in_process_peer() {
-        use labby_gateway::registry::InProcessServiceRegistry as _;
-
-        let registry = build_default_registry();
-        assert!(
-            registry
-                .service(crate::dispatch::depot_publish::SERVICE)
-                .is_some()
-        );
-        let peers = registry.in_process_services();
-        assert!(
-            peers
-                .iter()
-                .any(|service| service.service_name() == "doctor")
-        );
-        assert!(
-            peers.iter().all(|service| {
-                service.service_name() != crate::dispatch::depot_publish::SERVICE
-            })
-        );
-    }
-
     #[cfg(not(feature = "gateway"))]
     #[test]
     fn default_registry_omits_gateway_without_feature() {
@@ -1089,7 +923,20 @@ mod tests {
 
     #[test]
     fn retired_services_never_register() {
-        for retired in ["acp", "device", "deploy", "marketplace"] {
+        for retired in [
+            "acp",
+            "agents",
+            "artifact_publish",
+            "bundles",
+            "deploy",
+            "device",
+            "fs",
+            "jobs",
+            "marketplace",
+            "sources",
+            "tasks",
+            "uploads",
+        ] {
             assert!(
                 !registry_has_service(retired),
                 "{retired} has been retired from the gateway host"
@@ -1111,21 +958,18 @@ mod tests {
         let http_router_services: std::collections::HashSet<&'static str> = {
             let mut s = std::collections::HashSet::new();
             s.insert("access");
-            s.extend(["agents", "tasks", "dev_containers", "projects"]);
             s.insert("browser");
             #[cfg(feature = "gateway")]
             s.insert("gateway");
             #[cfg(feature = "gateway")]
             s.insert("snippets");
             #[cfg(feature = "skills")]
-            s.extend(["artifacts", "bundles", "jobs", "sources", "uploads"]);
+            s.insert("artifacts");
             #[cfg(feature = "skills")]
             s.insert(crate::dispatch::skill_sources::META.name);
             s.insert(crate::dispatch::doctor::META.name); // always-on
             s.insert(crate::dispatch::server_logs::META.name); // always-on
             s.insert(crate::dispatch::setup::META.name); // always-on
-            #[cfg(feature = "fs")]
-            s.insert("fs");
             #[cfg(target_os = "linux")]
             s.insert("stash");
             s
@@ -1138,11 +982,7 @@ mod tests {
         let only_in_registry: Vec<&&str> = registry_services
             .iter()
             // lab_admin is MCP-only: no HTTP route by design (runtime opt-in via LABBY_ADMIN_ENABLED=1).
-            .filter(|n| {
-                !http_router_services.contains(**n)
-                    && **n != "lab_admin"
-                    && **n != crate::dispatch::depot_publish::SERVICE
-            })
+            .filter(|n| !http_router_services.contains(**n) && **n != "lab_admin")
             .collect();
         let only_in_router: Vec<&&str> = http_router_services
             .iter()
@@ -1317,21 +1157,6 @@ mod tests {
             best < Duration::from_millis(5),
             "empty-prefix action completion best-of-32 took {best:?} for {expected} cached actions"
         );
-    }
-
-    #[cfg(feature = "fs")]
-    #[test]
-    fn default_registry_uses_mcp_filtered_fs_actions() {
-        let registry = build_default_registry();
-        let fs = registry
-            .services()
-            .iter()
-            .find(|service| service.name == "fs")
-            .expect("fs registered");
-        let names: Vec<&str> = fs.actions.iter().map(|action| action.name).collect();
-
-        assert!(names.contains(&"fs.list"));
-        assert!(!names.contains(&"fs.preview"));
     }
 
     #[cfg(feature = "gateway")]

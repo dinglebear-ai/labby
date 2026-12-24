@@ -12,8 +12,8 @@ daemon before using it; each operation acquires the same exclusive
 `lifecycle.lock` as the daemon and fails if the daemon is still running.
 
 Before upgrading across database schema changes, retain an offline export of
-the prior state. Rolling back only the executable (including installer,
-host-service, or Incus binary rollback) does not reverse database migrations.
+the prior state. Rolling back only the executable (including installer or
+host-service rollback) does not reverse database migrations.
 To return to the prior release, stop the service, use the compatible exporting
 binary to restore the pre-upgrade bundle, then reactivate the prior executable
 and verify readiness and authenticated work. Restoration returns state to the

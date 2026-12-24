@@ -334,9 +334,7 @@ mod tests {
                 "catalog",
                 "set",
                 "--source",
-                "personal_labby,team_depot",
-                "--source",
-                "public_depot",
+                "personal_labby",
                 "--kind",
                 "skill,command",
                 "--kind",
@@ -362,17 +360,19 @@ mod tests {
                 "catalog",
                 "set",
                 "--source",
-                "public_depot",
+                "personal_labby",
                 "--clear-sources",
             ])
             .is_err()
         );
-        assert!(
-            crate::cli::Cli::try_parse_from([
-                "labby", "code", "catalog", "set", "--source", "unknown",
-            ])
-            .is_err()
-        );
+        for retired in ["unknown", "team_depot", "public_depot"] {
+            assert!(
+                crate::cli::Cli::try_parse_from([
+                    "labby", "code", "catalog", "set", "--source", retired,
+                ])
+                .is_err()
+            );
+        }
     }
 
     #[test]

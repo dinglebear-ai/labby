@@ -792,16 +792,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "bstr"
-version = "1.12.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "63044e1ae8e69f3b5a92c736ca6269b8d12fa7efe39bf34ddb06d102cf0e2cab"
-dependencies = [
- "memchr",
- "serde",
-]
-
-[[package]]
 name = "bumpalo"
 version = "3.20.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2292,19 +2282,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0cc23270f6e1808e30a928bdc84dea0b9b4136a8bc82338574f23baf47bbd280"
 
 [[package]]
-name = "globset"
-version = "0.4.18"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "52dfc19153a48bde0cbd630453615c8151bce3a5adfac7a0aebfbf0a1e1f57e3"
-dependencies = [
- "aho-corasick",
- "bstr",
- "log",
- "regex-automata",
- "regex-syntax",
-]
-
-[[package]]
 name = "granit-parser"
 version = "1.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2562,7 +2539,6 @@ dependencies = [
  "hyper",
  "hyper-util",
  "rustls",
- "rustls-native-certs",
  "tokio",
  "tokio-rustls",
  "tower-service",
@@ -3177,12 +3153,10 @@ dependencies = [
  "flate2",
  "futures",
  "getrandom 0.4.2",
- "globset",
  "hex",
  "hmac",
  "http-body-util",
  "hyper",
- "hyper-rustls",
  "hyper-util",
  "indicatif",
  "jiff 0.2.24",
@@ -3198,7 +3172,6 @@ dependencies = [
  "labby-openapi",
  "labby-primitives",
  "labby-runtime",
- "labby-tailcat",
  "labby-web",
  "labby-winjob",
  "landlock",
@@ -3206,7 +3179,6 @@ dependencies = [
  "notify",
  "oauth2",
  "percent-encoding",
- "process-wrap 9.1.0",
  "proptest",
  "rcgen",
  "reqwest",
@@ -3274,7 +3246,6 @@ dependencies = [
 name = "labby-apis"
 version = "2.11.0"
 dependencies = [
- "futures",
  "jiff 0.2.24",
  "labby-primitives",
  "percent-encoding",
@@ -3332,7 +3303,6 @@ dependencies = [
  "url",
  "uuid",
  "wiremock",
- "zeroize",
 ]
 
 [[package]]
@@ -3521,23 +3491,6 @@ dependencies = [
  "toml",
  "tracing",
  "tracing-subscriber",
- "unicode-normalization",
- "url",
-]
-
-[[package]]
-name = "labby-tailcat"
-version = "2.11.0"
-dependencies = [
- "labby-gateway",
- "libc",
- "process-wrap 9.1.0",
- "serde",
- "serde_json",
- "sha2 0.11.0",
- "tempfile",
- "thiserror 2.0.18",
- "tokio",
  "url",
 ]
 

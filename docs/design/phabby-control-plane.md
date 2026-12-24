@@ -1,11 +1,15 @@
 ---
 title: "Phabby Shared Control Plane"
-status: accepted-target
+status: superseded
 created: "2026-08-22"
-updated: "2026-08-23"
+updated: "2026-12-23"
 ---
 
 # Phabby Shared Control Plane
+
+> **Superseded on 2026-12-23.** This target depended on Labby integrating Depot
+> directly. Labby has no built-in Depot client and no Phabby delivery contract; Depot connects like any other
+> MCP upstream. This record is kept for its history and is not a current target.
 
 Phabby is the accepted target for one open-source Phoenix/OTP human control
 plane shared by personal Labby and hosted Depot. This is a migration target,
@@ -64,7 +68,7 @@ Labby installation
     `-- supervised control-plane work
 ```
 
-Native packages and Incus images version the Rust binary and BEAM release
+Native packages version the Rust binary and BEAM release
 together. The release includes ERTS. Labby and Phabby expose independent
 health, readiness, and logs. CLI, MCP, and API remain usable when Phabby is
 unavailable, and a Phabby failure does not restart the gateway.
@@ -106,16 +110,14 @@ evaluation remain plain modules and data. Supervised processes are reserved for
 persistent state, concurrent work, or fault isolation. External polling is
 centralized and broadcasts tenant-scoped events; it does not run per LiveView.
 
-## Web and native clients
+## Web clients
 
 LiveView is the application architecture. JavaScript hooks or client islands
 remain appropriate for editors, terminals, large trees, graph visualization,
 streaming viewers, drag-and-drop authoring, and other browser-native widgets.
 
-Responsive browser delivery is the first mobile surface. Tauri 2 may provide a
-thin desktop/mobile shell around the same application. Remote content receives
-no native capability by default; every IPC command and origin is explicitly
-allowlisted and narrowly scoped.
+Responsive browser delivery is the mobile surface. There is no desktop or
+mobile app.
 
 ## Hard gates
 

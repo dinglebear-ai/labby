@@ -135,21 +135,10 @@ fn atomic_action_tool_name(service: &RegisteredService, action: &ActionSpec) -> 
 }
 
 #[cfg(feature = "skills")]
-fn skill_action_schema(allowed_actions: Option<&[String]>) -> Arc<Map<String, Value>> {
+fn skill_action_schema() -> Arc<Map<String, Value>> {
     static MANAGEMENT: LazyLock<Arc<Map<String, Value>>> =
-        LazyLock::new(|| action_enum_schema(&crate::dispatch::artifacts::ACTIONS));
-    let Some(allowed) = allowed_actions else {
-        return Arc::clone(&MANAGEMENT);
-    };
-    let actions = crate::dispatch::artifacts::ACTIONS
-        .iter()
-        .filter(|action| {
-            matches!(action.name, "help" | "schema")
-                || allowed.iter().any(|allowed| allowed == action.name)
-        })
-        .copied()
-        .collect::<Vec<_>>();
-    action_enum_schema(&actions)
+        LazyLock::new(|| action_enum_schema(crate::dispatch::artifacts::ACTIONS));
+    Arc::clone(&MANAGEMENT)
 }
 
 #[cfg(feature = "skills")]
@@ -244,16 +233,15 @@ pub(crate) enum PermanentToolId {
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub(crate) enum SkillLibraryDescriptorMode<'a> {
+pub(crate) enum SkillLibraryDescriptorMode {
     #[default]
     Hidden,
     Management {
         app_visible: bool,
-        allowed_actions: Option<&'a [String]>,
     },
 }
 
-impl SkillLibraryDescriptorMode<'_> {
+impl SkillLibraryDescriptorMode {
     pub(super) fn exposes_service(self, service: &str) -> bool {
         service != "artifacts" || matches!(self, Self::Management { .. })
     }
@@ -360,17 +348,14 @@ pub(crate) fn code_mode_full_annotations() -> ToolAnnotations {
 fn builtin_service_annotations(service: &RegisteredService) -> ToolAnnotations {
     let derived_destructive = service.actions.iter().any(|action| action.destructive);
     let (read_only, destructive, idempotent, open_world) = match service.name {
-        "fs" | "lab_admin" => (true, derived_destructive, true, false),
+        "lab_admin" => (true, derived_destructive, true, false),
         // Stash mutates only Labby-owned local state. Its mixed action set is
         // neither read-only nor uniformly idempotent, and delete is destructive.
         "stash" => (false, derived_destructive, false, false),
+        "access" => (false, derived_destructive, false, false),
         "skills" => (true, derived_destructive, true, true),
         "doctor" => (false, derived_destructive, true, true),
-        "access" | "agents" | "tasks" | "dev_containers" | "projects" => {
-            (false, derived_destructive, false, false)
-        }
-        "browser" | "gateway" | "setup" | "snippets" | "artifacts" | "bundles" | "jobs"
-        | "sources" | "uploads" | "artifact_publish" | "depot_publish" | "skill_sources" => {
+        "browser" | "gateway" | "setup" | "snippets" | "artifacts" | "skill_sources" => {
             (false, derived_destructive, false, true)
         }
         // `server_logs` is operationally read-only, but advertising it as such
@@ -523,7 +508,7 @@ impl PermanentToolRegistry {
         &self,
         service: &RegisteredService,
         admin_apps_visible: bool,
-        skill_library_mode: SkillLibraryDescriptorMode<'_>,
+        skill_library_mode: SkillLibraryDescriptorMode,
     ) -> Tool {
         #[cfg(feature = "skills")]
         if service.name == "artifacts" {
@@ -578,21 +563,12 @@ impl PermanentToolRegistry {
     pub(crate) fn skill_library_tool(
         &self,
         service: &RegisteredService,
-        mode: SkillLibraryDescriptorMode<'_>,
+        mode: SkillLibraryDescriptorMode,
     ) -> Tool {
         debug_assert_eq!(service.name, "artifacts");
-        let allowed_actions = match mode {
-            SkillLibraryDescriptorMode::Management {
-                allowed_actions, ..
-            } => allowed_actions,
-            SkillLibraryDescriptorMode::Hidden => None,
-        };
         let app_visible = matches!(
             mode,
-            SkillLibraryDescriptorMode::Management {
-                app_visible: true,
-                ..
-            }
+            SkillLibraryDescriptorMode::Management { app_visible: true }
         );
         let annotations = ToolAnnotations::new()
             .read_only(false)
@@ -602,18 +578,16 @@ impl PermanentToolRegistry {
         let tool = Tool::new(
             service.name,
             skill_library_tool_description(service.description, app_visible),
-            skill_action_schema(allowed_actions),
+            skill_action_schema(),
         )
         .with_annotations(annotations)
         .with_raw_output_schema(dispatch_envelope_output_schema());
         let tool = match mode {
-            SkillLibraryDescriptorMode::Management {
-                app_visible: true, ..
-            } => tool.with_meta(skill_library_tool_meta(service.name)),
+            SkillLibraryDescriptorMode::Management { app_visible: true } => {
+                tool.with_meta(skill_library_tool_meta(service.name))
+            }
             SkillLibraryDescriptorMode::Hidden
-            | SkillLibraryDescriptorMode::Management {
-                app_visible: false, ..
-            } => tool,
+            | SkillLibraryDescriptorMode::Management { app_visible: false } => tool,
         };
         native_tool_with_security(tool)
     }
@@ -1073,7 +1047,7 @@ mod tests {
         // admits `"app"` is callable from any upstream widget the host renders.
         let registry = PermanentToolRegistry::new();
         let model_only = serde_json::json!(["model"]);
-        for name in ["gateway", "setup", "stash", "fs"] {
+        for name in ["gateway", "setup", "stash"] {
             let tool = registry.builtin_service_tool(
                 &service(name),
                 true,
@@ -1155,27 +1129,16 @@ mod tests {
     /// rather than a silent conservative default.
     const EXPECTED_SERVICE_ANNOTATIONS: &[(&str, bool, bool, bool, bool)] = &[
         ("access", false, false, false, false),
-        // `agents.delete` is destructive, so the tool-level union carries it.
-        ("agents", false, true, false, false),
-        ("tasks", false, false, false, false),
-        ("dev_containers", false, true, false, false),
-        ("projects", false, false, false, false),
         ("doctor", false, false, true, true),
-        ("artifact_publish", false, false, false, true),
         ("artifacts", false, true, false, true),
         ("browser", false, true, false, true),
-        ("bundles", false, true, false, true),
-        ("fs", true, false, true, false),
         ("gateway", false, true, false, true),
-        ("jobs", false, false, false, true),
         ("lab_admin", true, false, true, false),
         ("server_logs", false, true, false, false),
         ("skill_sources", false, true, false, true),
         ("setup", false, true, false, true),
         ("snippets", false, true, false, true),
-        ("sources", false, false, false, true),
         ("stash", false, true, false, false),
-        ("uploads", false, false, false, true),
     ];
 
     /// Pinned action sets for services advertising `readOnlyHint: true`.
@@ -1187,10 +1150,8 @@ mod tests {
     /// `doctor` trap: `system.checks` writes a probe file, which is why `doctor`
     /// is deliberately *not* in this list). Pinning the action set forces a
     /// re-audit whenever one is added.
-    const READ_ONLY_SERVICE_ACTIONS: &[(&str, &[&str])] = &[
-        ("fs", &["fs.list"]),
-        ("lab_admin", &["help", "schema", "onboarding.audit"]),
-    ];
+    const READ_ONLY_SERVICE_ACTIONS: &[(&str, &[&str])] =
+        &[("lab_admin", &["help", "schema", "onboarding.audit"])];
 
     fn expected_annotation_row(name: &str) -> Option<(bool, bool, bool, bool)> {
         EXPECTED_SERVICE_ANNOTATIONS
@@ -1265,7 +1226,7 @@ mod tests {
     /// The table→registry direction: a row for a renamed or removed service is
     /// as silent as a missing row. Only meaningful when every service feature is
     /// compiled, which is the authoritative build per the root `CLAUDE.md`.
-    #[cfg(all(feature = "gateway", feature = "fs", feature = "lab-admin"))]
+    #[cfg(all(feature = "gateway", feature = "lab-admin"))]
     #[test]
     fn every_reviewed_hint_row_names_a_live_service() {
         let registry = crate::registry::build_docs_registry();
@@ -1341,20 +1302,14 @@ mod tests {
         let artifacts = service("artifacts");
         let tool = permanent.skill_library_tool(
             &artifacts,
-            SkillLibraryDescriptorMode::Management {
-                app_visible: true,
-                allowed_actions: None,
-            },
+            SkillLibraryDescriptorMode::Management { app_visible: true },
         );
         assert_eq!(
             tool,
             permanent.builtin_service_tool(
                 &artifacts,
                 false,
-                SkillLibraryDescriptorMode::Management {
-                    app_visible: true,
-                    allowed_actions: None,
-                },
+                SkillLibraryDescriptorMode::Management { app_visible: true },
             ),
             "every service-advertisement path must reuse the canonical Skill Library builder"
         );
@@ -1371,7 +1326,7 @@ mod tests {
                 .as_array()
                 .expect("bounded action enum")
                 .len(),
-            41
+            20
         );
         let annotations = tool.annotations.as_ref().expect("mixed-operation hints");
         assert_eq!(annotations.read_only_hint, Some(false));
@@ -1399,10 +1354,7 @@ mod tests {
 
         let hidden_app = permanent.skill_library_tool(
             &artifacts,
-            SkillLibraryDescriptorMode::Management {
-                app_visible: false,
-                allowed_actions: None,
-            },
+            SkillLibraryDescriptorMode::Management { app_visible: false },
         );
         assert!(
             hidden_app
@@ -1444,25 +1396,13 @@ mod tests {
 
         // Reachable by a caller with `can_execute() == false` at hop 2.
         // Arbitrary browser callbacks require execute permission at downstream hops.
-        // `agents` is absent: `agents.delete` is destructive, so the tool's
-        // `destructiveHint` union is true and a downstream hop requires
-        // execute permission for the whole tool. Narrowing this set follows
-        // the shared metadata; only widening it needs a fresh review.
+        // Narrowing this set follows the shared metadata; only widening it
+        // needs a fresh review.
         let expected_callable = [
             "access",
-            "artifact_publish",
             "doctor",
-            "fs",
-            "jobs",
             "lab_admin",
             "mcp_app",
-            // Projects is caller-bound with no destructive or platform-admin
-            // action, so a non-execute caller may reach it and the durable
-            // Team role decides, exactly as for `access` and `tasks`.
-            "projects",
-            "sources",
-            "tasks",
-            "uploads",
             "gateway_status",
             CODE_MODE_READ_TOOL_NAME,
         ];

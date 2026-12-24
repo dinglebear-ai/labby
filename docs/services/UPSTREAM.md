@@ -31,8 +31,7 @@ The authenticated `POST /v1/palette/execute` response includes an
 call, or `labby_action` for a registered Labby action. This identifies the
 launcher dispatch path, not the tool's internal implementation, model usage,
 retry count, or a separate durable audit record. Existing request IDs remain
-correlation identifiers. Older servers may omit this additive field; desktop
-launch history preserves known modes without inventing a mode for old receipts.
+correlation identifiers. Older servers may omit this additive field.
 
 ## What Operators Configure
 

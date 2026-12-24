@@ -8,7 +8,7 @@
 //! [`LabConfigStore`] is injected into `GatewayManager` at construction. It
 //! holds the live `Arc<RwLock<LabConfig>>`, writes the gateway-owned sections
 //! back into it on `persist`, and renders the full `LabConfig` through the
-//! verbatim `toml_edit` merge path (`write_gateway_config`) that preserves
+//! verbatim `toml_edit` merge path (`write_locked`) that preserves
 //! foreign top-level keys byte-for-byte. Env writes go through the host's
 //! canonical [`crate::config::env_merge`] backup-first / atomic merge
 //! primitive (via [`crate::config::write_service_creds`]) and refresh any
@@ -25,11 +25,12 @@ use crate::config::{EnvCredential, LabConfig};
 use crate::dispatch::clients::SharedServiceClients;
 use crate::dispatch::error::ToolError;
 
-// `load_gateway_config` is consumed by the gateway API integration tests;
-// `write_gateway_config` is used by `LabConfigStore::persist`. Allow the
-// bin-target unused-import lint for the test-only re-export.
+// `load_gateway_config` is consumed by the gateway API integration tests.
+// Allow the bin-target unused-import lint for the test-only re-export.
 #[allow(unused_imports)]
-pub use host_config::{load_gateway_config, write_gateway_config};
+pub use host_config::load_gateway_config;
+#[cfg(test)]
+pub(crate) use host_config::write_gateway_config;
 
 /// Host-owned [`GatewayConfigStore`] backed by the live [`LabConfig`].
 pub struct LabConfigStore {
@@ -353,8 +354,6 @@ mod host_config {
         "upstream_pending",
         "loadouts",
         "protected_mcp_routes",
-        "virtual_servers",
-        "quarantined_virtual_servers",
         "gateway",
     ];
 
@@ -390,13 +389,14 @@ mod host_config {
         Ok(cfg)
     }
 
-    /// Render `cfg` into the existing document (preserving foreign keys) and
-    /// atomically replace the file at `path`.
-    pub fn write_gateway_config(path: &Path, cfg: &LabConfig) -> Result<(), ToolError> {
+    #[cfg(test)]
+    pub(crate) fn write_gateway_config(path: &Path, cfg: &LabConfig) -> Result<(), ToolError> {
         let lock = HostConfigLock::acquire(path).map_err(host_error)?;
         write_locked(&lock, cfg)
     }
 
+    /// Render `cfg` into the existing document (preserving foreign keys) and
+    /// atomically replace the locked file.
     pub(super) fn write_locked(lock: &HostConfigLock, cfg: &LabConfig) -> Result<(), ToolError> {
         cfg.validate().map_err(|_| ToolError::Sdk {
             sdk_kind: "invalid_configuration".into(),

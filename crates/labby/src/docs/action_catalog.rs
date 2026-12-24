@@ -109,10 +109,6 @@ const CLI_ACTION_BINDINGS: &[(&str, &str)] = &[
     ("gateway", "gateway.usage.calls"),
     #[cfg(feature = "gateway")]
     ("gateway", "gateway.usage.metrics"),
-    #[cfg(feature = "gateway")]
-    ("gateway", "gateway.virtual_server.quarantine.list"),
-    #[cfg(feature = "gateway")]
-    ("gateway", "gateway.virtual_server.quarantine.restore"),
     ("server_logs", "server_logs.query"),
     ("setup", "check"),
     ("setup", "draft.discard"),
@@ -145,9 +141,6 @@ const WEB_ACTION_CLIENT_SOURCES: &[&str] = &[
     include_str!("../../../../apps/web/lib/api/setup-client.ts"),
     include_str!("../../../../apps/web/lib/api/snippets-client.ts"),
     include_str!("../../../../apps/web/lib/api/skill-library-client.ts"),
-    include_str!("../../../../apps/web/lib/api/artifact-control-client.ts"),
-    include_str!("../../../../apps/web/components/skills/artifact-control-plane.tsx"),
-    include_str!("../../../../apps/web/lib/fs/client.ts"),
 ];
 
 /// Stash uses dedicated REST routes and its caller-bound action endpoint.
@@ -248,10 +241,6 @@ pub(super) fn build_action_catalog(services: &[RegisteredService]) -> Vec<Action
 fn canonical_actions_for_service<'a>(
     service: &'a RegisteredService,
 ) -> &'a [labby_primitives::action::ActionSpec] {
-    #[cfg(feature = "fs")]
-    if service.name == "fs" {
-        return crate::dispatch::fs::catalog::ACTIONS;
-    }
     service.actions
 }
 
@@ -263,11 +252,6 @@ fn action_surfaces(
     let mut surfaces = service_surfaces.clone();
     surfaces.cli = CLI_ACTION_BINDINGS.contains(&(service, action));
     surfaces.web_ui &= web_action_bound(service, action);
-    if service == "fs" && action == "fs.preview" {
-        surfaces.mcp = false;
-        surfaces.api = true;
-        surfaces.web_ui = true;
-    }
     if crate::catalog::http_only_action(service, action) {
         surfaces.mcp = false;
         surfaces.api = true;
@@ -278,11 +262,6 @@ fn action_surfaces(
 fn web_action_bound(service: &str, action: &str) -> bool {
     STASH_WEB_ACTION_BINDINGS.contains(&(service, action))
         || binding_literal_exists(WEB_ACTION_CLIENT_SOURCES, action)
-        || (service == "fs"
-            && action == "fs.preview"
-            && WEB_ACTION_CLIENT_SOURCES.iter().any(|source| {
-                source.contains("'/v1/fs/preview'") || source.contains("\"/v1/fs/preview\"")
-            }))
 }
 
 fn binding_literal_exists(sources: &[&str], action: &str) -> bool {
@@ -349,7 +328,7 @@ mod tests {
     #[cfg(feature = "all")]
     #[test]
     fn all_features_cli_action_denominator_excludes_retired_plugin_management() {
-        assert_eq!(CLI_ACTION_BINDINGS.len(), 69);
+        assert_eq!(CLI_ACTION_BINDINGS.len(), 67);
 
         let retired = BTreeSet::from([
             ("setup", "plugin.install"),
@@ -459,15 +438,6 @@ mod tests {
                 "membership.manage",
                 "platform",
             ),
-            ("projects", "projects.get", "scope.read", "project"),
-            ("agents", "agents.delete", "scope.delete", "agent"),
-            ("tasks", "tasks.result", "scope.read", "task"),
-            (
-                "dev_containers",
-                "dev_containers.reconcile",
-                "scope.operate",
-                "dev_container",
-            ),
         ] {
             let projected = actions
                 .iter()
@@ -545,27 +515,6 @@ mod tests {
             assert_eq!(add.required_capability.as_deref(), Some("platform.manage"));
             assert!(add.requires_admin);
         }
-        let projects = actions
-            .iter()
-            .find(|item| item.service == "projects" && item.action == "projects.archive")
-            .expect("projects.archive");
-        assert_eq!(
-            projects.required_capability.as_deref(),
-            Some("scope.manage")
-        );
-        assert!(
-            !projects.destructive,
-            "archive is reversible through projects.activate"
-        );
-        let activate = actions
-            .iter()
-            .find(|item| item.service == "projects" && item.action == "projects.activate")
-            .expect("projects.activate");
-        assert_eq!(
-            activate.required_capability.as_deref(),
-            Some("scope.manage")
-        );
-        assert!(!activate.destructive);
     }
 }
 
@@ -576,8 +525,6 @@ fn auth_posture(service: &str, action: &str, requires_admin: bool) -> String {
         } else {
             "HTTP-only authenticated personal identity; browser mutations require CSRF; caller-bound evidence grants no access".to_string()
         }
-    } else if service == "fs" && action == "fs.preview" {
-        "HTTP-only admin/browser session path; intentionally unavailable on MCP".to_string()
     } else if service == "gateway" && action == "gateway.oauth.authorize" {
         "requires authenticated personal identity and scope.manage; rejects shared credentials and subject overrides".to_string()
     } else if requires_admin {
@@ -603,13 +550,6 @@ pub(crate) fn dispatch_required_capability(
 ) -> Option<labby_primitives::access::Capability> {
     match service {
         "access" => crate::dispatch::access::required_capability(action),
-        "agents" => crate::dispatch::agents::required_capability(action),
-        "tasks" => crate::dispatch::tasks::required_capability(action),
-        "projects" => crate::dispatch::projects::required_capability(action),
-        "dev_containers" => crate::dispatch::dev_containers::required_capability(
-            action,
-            labby_primitives::access::OwnerKind::Personal,
-        ),
         "stash" => crate::dispatch::file_stash::required_capability(action),
         #[cfg(feature = "gateway")]
         "gateway" => {
@@ -641,10 +581,6 @@ pub(crate) fn dispatch_required_capability(
 fn dispatch_resource_family(service: &str) -> Option<&'static str> {
     Some(match service {
         "access" => "platform",
-        "agents" => "agent",
-        "tasks" => "task",
-        "projects" => "project",
-        "dev_containers" => "dev_container",
         "stash" => "stash",
         "gateway" => "gateway",
         _ => return None,
@@ -652,13 +588,6 @@ fn dispatch_resource_family(service: &str) -> Option<&'static str> {
 }
 
 fn authority_metadata(service: &str, action: &str, requires_admin: bool) -> AuthorityMetadata {
-    if crate::dispatch::depot_publish::is_publish_call(service, action) {
-        return AuthorityMetadata {
-            boundary: "project_artifact_publish",
-            capability: None,
-            resource_family: Some("artifact_library"),
-        };
-    }
     let capability =
         dispatch_required_capability(service, action).map(|capability| capability.as_wire());
     if let Some(capability) = capability {
@@ -677,8 +606,6 @@ fn authority_metadata(service: &str, action: &str, requires_admin: bool) -> Auth
             "caller_membership_projection"
         } else if service == "access" && action == "access.whoami" {
             "caller_identity_projection"
-        } else if service == "projects" && action == "projects.list" {
-            "team_project_membership"
         } else {
             "transport"
         },

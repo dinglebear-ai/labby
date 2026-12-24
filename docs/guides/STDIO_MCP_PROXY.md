@@ -31,7 +31,7 @@ Silicon or Linux with KVM. Verify the selected release includes Funnel proxy sup
    setup requests them:
 
    ```console
-   npx -y @dinglebear/labby setup --role server --auth oauth --oauth google --public-url https://YOUR-NODE.ts.net --no-desktop
+   npx -y @dinglebear/labby setup --role server --auth oauth --oauth google --public-url https://YOUR-NODE.ts.net
    npx -y @dinglebear/labby config proxy set --exposure funnel --auth oauth --port 443 --yes
    ```
 
@@ -95,7 +95,7 @@ as shown.
 
    ```console
    npx -y @dinglebear/labby setup --role server --auth oauth --oauth google \
-     --public-url https://node.example.ts.net --no-desktop
+     --public-url https://node.example.ts.net
    ```
 
    Provide `LABBY_GOOGLE_CLIENT_ID`, `LABBY_GOOGLE_CLIENT_SECRET`, and

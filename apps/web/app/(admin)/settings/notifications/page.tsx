@@ -1,23 +1,16 @@
 'use client'
 
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { AlertCircle, Bell, Loader2, RefreshCw } from 'lucide-react'
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { AlertCircle, Bell, RefreshCw } from 'lucide-react'
 
 import { Button } from '@/components/ui/button'
 import { SettingsCard } from '@/components/settings/SettingsChrome'
 import { SettingsPageHead } from '@/components/orbit/pages/settings/settings-nav'
-import { SettingsScalarSection } from '@/components/settings/SettingsScalarSection'
 import { listNotifications, type LabbyNotification } from '@/lib/api/notifications-client'
-import { setupApi, type SettingsSchemaResponse, type SettingsState } from '@/lib/api/setup-client'
 import { isAbortError } from '@/lib/api/service-action-client'
-import { fieldsForSection } from '@/lib/settings/schema'
 
 export default function NotificationsSettingsPage(): React.ReactElement {
-  const [schema, setSchema] = useState<SettingsSchemaResponse>()
-  const [settings, setSettings] = useState<SettingsState>()
   const [notifications, setNotifications] = useState<LabbyNotification[]>([])
-  const [loading, setLoading] = useState(true)
-  const [error, setError] = useState<string>()
   const [feedError, setFeedError] = useState<string>()
   const feedRequest = useRef<AbortController | undefined>(undefined)
 
@@ -38,27 +31,6 @@ export default function NotificationsSettingsPage(): React.ReactElement {
   }, [])
 
   useEffect(() => {
-    const controller = new AbortController()
-    Promise.all([
-      setupApi.settingsSchema(controller.signal),
-      setupApi.settingsState('notifications', controller.signal),
-    ])
-      .then(([nextSchema, nextSettings]) => {
-        if (controller.signal.aborted) return
-        setSchema(nextSchema)
-        setSettings(nextSettings)
-      })
-      .catch((reason: unknown) => {
-        if (controller.signal.aborted || isAbortError(reason)) return
-        setError(reason instanceof Error ? reason.message : 'notifications settings unavailable')
-      })
-      .finally(() => {
-        if (!controller.signal.aborted) setLoading(false)
-      })
-    return () => controller.abort()
-  }, [])
-
-  useEffect(() => {
     loadNotifications()
     return () => {
       feedRequest.current?.abort()
@@ -66,26 +38,12 @@ export default function NotificationsSettingsPage(): React.ReactElement {
     }
   }, [loadNotifications])
 
-  const fields = useMemo(() => schema ? fieldsForSection(schema.fields, 'notifications') : [], [schema])
-
   return (
     <>
       <SettingsPageHead />
-      {loading ? <p className="flex items-center gap-2 text-xs text-aurora-text-muted"><Loader2 className="size-4 animate-spin" />Loading notification settings…</p> : null}
-      {error ? <p role="alert" className="text-xs text-aurora-error">{error}</p> : null}
-      {settings ? (
-        <SettingsScalarSection
-          title="Delivery"
-          description="Choose which events are stored, how long Labby keeps them, and where alerts are sent. The Apprise key is write-only; leave it empty if your Apprise service accepts alerts without a configuration key. Labby checks Team Depot ingestion runs for new failures using its configured server connection."
-          section="notifications"
-          state={settings}
-          fields={fields}
-          onSaved={setSettings}
-        />
-      ) : null}
       <SettingsCard
         title="Recent notifications"
-        description="Recent events stored by this gateway. They remain after a restart, up to the retention limit above."
+        description="Events this gateway stored earlier. Labby no longer has a monitor that adds new ones."
         action={<Button size="sm" variant="outline" onClick={() => loadNotifications()}><RefreshCw className="size-4" />Refresh</Button>}
       >
         {feedError ? <p role="alert" className="p-4 text-xs text-aurora-error">{feedError}</p> : null}

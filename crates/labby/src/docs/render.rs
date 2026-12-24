@@ -61,7 +61,7 @@ pub fn cli_migration() -> String {
         writeln!(out, "| `labby {old}` | `labby {new}` |").ok();
     }
     out.push_str("\nServer and route names are positional. `server set` and `loadout set` patch fields; `route replace` retains full-replacement semantics and its existing project-preservation rules. `server list` and `server status` keep their distinct result shapes.\n\n");
-    out.push_str("`host update` retains the existing host-and-Incus workflow unless Incus synchronization is explicitly disabled. `host update auto` selects the native schedule operation. `server auth login` opens the browser by default; use `--no-browser` for URL-only authorization. Provider-wide revocation remains separate under `auth provider`.\n\n");
+    out.push_str("`host update` installs the release binary on this host. `host update auto` selects the native schedule operation. `server auth login` opens the browser by default; use `--no-browser` for URL-only authorization. Provider-wide revocation remains separate under `auth provider`.\n\n");
     out.push_str("`logs` now returns a bounded local rolling-log query. `logs journal` explicitly selects the deployment journal, and `--follow` enables streaming. Journal output is raw; use `logs --json` for structured results. Never retry an uncertain Code Mode result by switching targets.\n");
     out
 }

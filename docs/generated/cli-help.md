@@ -23,8 +23,7 @@ Commands:
   doctor       Audit configuration and dependencies without automatically repairing them
   logs         Query bounded local process logs, or explicitly select the deployment journal
   setup        Guide onboarding, check prerequisites, or explicitly repair local setup
-  tailcat      Pair an approved browser with local hardware sandbox tools
-  host         Install, update, or operate the host service and its Incus deployment
+  host         Install, update, or operate the host service
   config       Inspect setup state and manage drafts or proxy defaults
   state        Migrate, export, verify, or restore durable installation state offline
   serve        Run the Labby HTTP runtime in the foreground
@@ -2111,22 +2110,21 @@ Manage upstream MCP servers: configuration, testing, lifecycle, and authenticati
 Usage: labby server [OPTIONS] <COMMAND>
 
 Commands:
-  list        List configured upstream servers and their reported state
-  get         Get one configured upstream server
-  add         Add an upstream server and reconcile runtime state
-  set         Patch only the supplied fields of an existing upstream server
-  remove      Remove an upstream server and reconcile runtime state
-  test        Actively test a configured upstream without saving changes
-  status      Report all upstream runtime states, discovery counts, and stale processes
-  enable      Enable an upstream for new sessions
-  disable     Disable an upstream, optionally cleaning up its processes
-  restart     Reconnect an enabled upstream and clean up its old runtime
-  cleanup     Preview or clean up processes associated with one upstream
-  auth        Authenticate one upstream, not the operator's Labby account
-  discover    Discover MCP configurations from installed editors without importing them
-  import      Import discovered upstreams, disabled by default
-  pending     Approve or reject discovered servers
-  quarantine  Inspect or restore quarantined virtual servers
+  list      List configured upstream servers and their reported state
+  get       Get one configured upstream server
+  add       Add an upstream server and reconcile runtime state
+  set       Patch only the supplied fields of an existing upstream server
+  remove    Remove an upstream server and reconcile runtime state
+  test      Actively test a configured upstream without saving changes
+  status    Report all upstream runtime states, discovery counts, and stale processes
+  enable    Enable an upstream for new sessions
+  disable   Disable an upstream, optionally cleaning up its processes
+  restart   Reconnect an enabled upstream and clean up its old runtime
+  cleanup   Preview or clean up processes associated with one upstream
+  auth      Authenticate one upstream, not the operator's Labby account
+  discover  Discover MCP configurations from installed editors without importing them
+  import    Import discovered upstreams, disabled by default
+  pending   Approve or reject discovered servers
 
 Options:
       --json
@@ -3239,131 +3237,6 @@ Options:
           Print help
 ```
 
-## `labby server quarantine`
-
-```text
-Inspect or restore quarantined virtual servers
-
-Usage: labby server quarantine [OPTIONS] <COMMAND>
-
-Commands:
-  list     List Labby-backed virtual servers quarantined during config migration
-  restore  Restore a quarantined Labby-backed virtual server into the active gateway list
-
-Options:
-      --json
-          Emit machine-readable JSON. Diagnostics never enter stdout
-
-      --color <COLOR>
-          Control human-readable CLI styling
-
-          [default: auto]
-          [possible values: auto, plain, color]
-
-  -v, --verbose...
-          Include diagnostic events on stderr. Repeat for trace-level detail
-
-  -q, --quiet
-          Suppress console logs, but always report command errors
-
-      --no-input
-          Never prompt for missing input or confirmation
-
-      --context <CONTEXT>
-          Select a saved destination for a daemon-backed command. Never falls back locally
-
-      --server <SERVER>
-          Explicit Labby server URL; uses credentials bound to that destination
-
-      --team-id <TEAM_ID>
-          Select the Team authority context for team-scoped actions (sent as the x-labby-team-id header to the Labby daemon)
-
-  -h, --help
-          Print help
-```
-
-## `labby server quarantine list`
-
-```text
-List Labby-backed virtual servers quarantined during config migration
-
-Usage: labby server quarantine list [OPTIONS]
-
-Options:
-      --json
-          Emit machine-readable JSON. Diagnostics never enter stdout
-
-      --color <COLOR>
-          Control human-readable CLI styling
-
-          [default: auto]
-          [possible values: auto, plain, color]
-
-  -v, --verbose...
-          Include diagnostic events on stderr. Repeat for trace-level detail
-
-  -q, --quiet
-          Suppress console logs, but always report command errors
-
-      --no-input
-          Never prompt for missing input or confirmation
-
-      --context <CONTEXT>
-          Select a saved destination for a daemon-backed command. Never falls back locally
-
-      --server <SERVER>
-          Explicit Labby server URL; uses credentials bound to that destination
-
-      --team-id <TEAM_ID>
-          Select the Team authority context for team-scoped actions (sent as the x-labby-team-id header to the Labby daemon)
-
-  -h, --help
-          Print help
-```
-
-## `labby server quarantine restore`
-
-```text
-Restore a quarantined Labby-backed virtual server into the active gateway list
-
-Usage: labby server quarantine restore [OPTIONS] <ID>
-
-Arguments:
-  <ID>
-
-
-Options:
-      --json
-          Emit machine-readable JSON. Diagnostics never enter stdout
-
-      --color <COLOR>
-          Control human-readable CLI styling
-
-          [default: auto]
-          [possible values: auto, plain, color]
-
-  -v, --verbose...
-          Include diagnostic events on stderr. Repeat for trace-level detail
-
-  -q, --quiet
-          Suppress console logs, but always report command errors
-
-      --no-input
-          Never prompt for missing input or confirmation
-
-      --context <CONTEXT>
-          Select a saved destination for a daemon-backed command. Never falls back locally
-
-      --server <SERVER>
-          Explicit Labby server URL; uses credentials bound to that destination
-
-      --team-id <TEAM_ID>
-          Select the Team authority context for team-scoped actions (sent as the x-labby-team-id header to the Labby daemon)
-
-  -h, --help
-          Print help
-```
-
 ## `labby route`
 
 ```text
@@ -4400,7 +4273,7 @@ Options:
       --source <SOURCES>
           Include a search source. Repeat or pass a comma-separated list
 
-          [possible values: personal_labby, team_depot, public_depot]
+          [possible values: personal_labby]
 
       --clear-sources
           Disable every search source
@@ -6339,9 +6212,6 @@ Options:
   -f, --follow
           Stream new journal entries until interrupted. The default is a finite result
 
-      --container <CONTAINER>
-          Select an Incus deployment explicitly; otherwise use existing deployment detection
-
   -v, --verbose...
           Include diagnostic events on stderr. Repeat for trace-level detail
 
@@ -6382,7 +6252,7 @@ Options:
           Emit machine-readable JSON. Diagnostics never enter stdout
 
       --provision
-          Provision this Ubuntu 26.04/Incus box for the Labby gateway
+          Provision this Ubuntu 26.04 machine for the Labby gateway
 
       --color <COLOR>
           Control human-readable CLI styling
@@ -6391,7 +6261,7 @@ Options:
           [possible values: auto, plain, color]
 
       --dry-run
-          Print the default Incus/provisioning plan and do not mutate anything
+          Print the provisioning plan and do not mutate anything
 
   -v, --verbose...
           Include diagnostic events on stderr. Repeat for trace-level detail
@@ -6419,25 +6289,22 @@ Options:
       --context <CONTEXT>
           Select a saved destination for a daemon-backed command. Never falls back locally
 
-      --server <SERVER>
-          Explicit Labby server URL; uses credentials bound to that destination
-
-      --tailcat
-          Prepare native dashboard access through Tailcat without installing a daemon
-
       --advanced
           Ask about deployment, listen address, port, and authentication instead of using local defaults
 
-      --team-id <TEAM_ID>
-          Select the Team authority context for team-scoped actions (sent as the x-labby-team-id header to the Labby daemon)
+      --server <SERVER>
+          Explicit Labby server URL; uses credentials bound to that destination
 
       --config-only
           Prepare server authentication in LABBY_HOME without installing or starting a service
 
-      --deployment <DEPLOYMENT>
-          Install a managed server explicitly: native service or isolated Incus container
+      --team-id <TEAM_ID>
+          Select the Team authority context for team-scoped actions (sent as the x-labby-team-id header to the Labby daemon)
 
-          [possible values: native, incus]
+      --deployment <DEPLOYMENT>
+          Install a managed server explicitly as a native service
+
+          [possible values: native]
 
       --host <HOST>
           Server listen address. Defaults to 127.0.0.1
@@ -6465,12 +6332,6 @@ Options:
           Register selected installed MCP clients through Labby's protected local bridge
 
           [possible values: codex, claude-code]
-
-      --desktop
-          Install the Labby desktop app when a published package is available for this platform
-
-      --no-desktop
-          Do not install the Labby desktop app
 
   -h, --help
           Print help
@@ -6885,216 +6746,17 @@ Options:
           Print help
 ```
 
-## `labby tailcat`
-
-```text
-Pair an approved browser with local hardware sandbox tools
-
-Usage: labby tailcat [OPTIONS] <COMMAND>
-
-Commands:
-  pair    Approve a browser key for the selected sandbox upstream
-  status  Show local native session states without credentials or addresses
-  stop    Stop one local session and retire its credential
-
-Options:
-      --json
-          Emit machine-readable JSON. Diagnostics never enter stdout
-
-      --socket <SOCKET>
-          Explicit same-host control socket; no remote HTTP fallback
-
-      --color <COLOR>
-          Control human-readable CLI styling
-
-          [default: auto]
-          [possible values: auto, plain, color]
-
-  -v, --verbose...
-          Include diagnostic events on stderr. Repeat for trace-level detail
-
-  -q, --quiet
-          Suppress console logs, but always report command errors
-
-      --no-input
-          Never prompt for missing input or confirmation
-
-      --context <CONTEXT>
-          Select a saved destination for a daemon-backed command. Never falls back locally
-
-      --server <SERVER>
-          Explicit Labby server URL; uses credentials bound to that destination
-
-      --team-id <TEAM_ID>
-          Select the Team authority context for team-scoped actions (sent as the x-labby-team-id header to the Labby daemon)
-
-  -h, --help
-          Print help
-```
-
-## `labby tailcat pair`
-
-```text
-Approve a browser key for the selected sandbox upstream
-
-Usage: labby tailcat pair [OPTIONS] --credential-file <PATH>
-
-Options:
-      --json
-          Emit machine-readable JSON. Diagnostics never enter stdout
-
-      --request <PATH>
-          Browser-exported request JSON containing its public key and HTTPS origin
-
-      --socket <SOCKET>
-          Explicit same-host control socket; no remote HTTP fallback
-
-      --color <COLOR>
-          Control human-readable CLI styling
-
-          [default: auto]
-          [possible values: auto, plain, color]
-
-      --rendezvous <RENDEZVOUS>
-          HTTPS dashboard origin; the exchange code is requested privately
-
-      --pairing-id <PAIRING_ID>
-          Public dashboard pairing identifier
-
-  -v, --verbose...
-          Include diagnostic events on stderr. Repeat for trace-level detail
-
-      --pair-code-stdin
-          Read the private exchange code from stdin for noninteractive approval
-
-  -q, --quiet
-          Suppress console logs, but always report command errors
-
-      --credential-file <PATH>
-          Private project credential file, owned by the current user
-
-      --no-input
-          Never prompt for missing input or confirmation
-
-      --context <CONTEXT>
-          Select a saved destination for a daemon-backed command. Never falls back locally
-
-      --output <PATH>
-          New private delivery file to import into the requesting browser
-
-      --server <SERVER>
-          Explicit Labby server URL; uses credentials bound to that destination
-
-  -y, --yes
-          Explicitly approve the reviewed origin, peer key and sandbox upstream
-
-      --team-id <TEAM_ID>
-          Select the Team authority context for team-scoped actions (sent as the x-labby-team-id header to the Labby daemon)
-
-  -h, --help
-          Print help
-```
-
-## `labby tailcat status`
-
-```text
-Show local native session states without credentials or addresses
-
-Usage: labby tailcat status [OPTIONS]
-
-Options:
-      --json
-          Emit machine-readable JSON. Diagnostics never enter stdout
-
-      --socket <SOCKET>
-          Explicit same-host control socket; no remote HTTP fallback
-
-      --color <COLOR>
-          Control human-readable CLI styling
-
-          [default: auto]
-          [possible values: auto, plain, color]
-
-  -v, --verbose...
-          Include diagnostic events on stderr. Repeat for trace-level detail
-
-  -q, --quiet
-          Suppress console logs, but always report command errors
-
-      --no-input
-          Never prompt for missing input or confirmation
-
-      --context <CONTEXT>
-          Select a saved destination for a daemon-backed command. Never falls back locally
-
-      --server <SERVER>
-          Explicit Labby server URL; uses credentials bound to that destination
-
-      --team-id <TEAM_ID>
-          Select the Team authority context for team-scoped actions (sent as the x-labby-team-id header to the Labby daemon)
-
-  -h, --help
-          Print help
-```
-
-## `labby tailcat stop`
-
-```text
-Stop one local session and retire its credential
-
-Usage: labby tailcat stop [OPTIONS] <ID>
-
-Arguments:
-  <ID>
-
-
-Options:
-      --json
-          Emit machine-readable JSON. Diagnostics never enter stdout
-
-      --socket <SOCKET>
-          Explicit same-host control socket; no remote HTTP fallback
-
-      --color <COLOR>
-          Control human-readable CLI styling
-
-          [default: auto]
-          [possible values: auto, plain, color]
-
-  -v, --verbose...
-          Include diagnostic events on stderr. Repeat for trace-level detail
-
-  -q, --quiet
-          Suppress console logs, but always report command errors
-
-      --no-input
-          Never prompt for missing input or confirmation
-
-      --context <CONTEXT>
-          Select a saved destination for a daemon-backed command. Never falls back locally
-
-      --server <SERVER>
-          Explicit Labby server URL; uses credentials bound to that destination
-
-      --team-id <TEAM_ID>
-          Select the Team authority context for team-scoped actions (sent as the x-labby-team-id header to the Labby daemon)
-
-  -h, --help
-          Print help
-```
-
 ## `labby host`
 
 ```text
-Install, update, or operate the host service and its Incus deployment
+Install, update, or operate the host service
 
 Usage: labby host [OPTIONS] <COMMAND>
 
 Commands:
   install  Install this binary into the current user's executable directory
-  update   Update the host binary and, unless disabled, synchronize its Incus deployment
+  update   Update the host binary
   service  Manage the host system service
-  incus    Manage the Incus installation, binary synchronization, backups, and SSH trust
 
 Options:
       --json
@@ -7170,7 +6832,7 @@ Options:
 ## `labby host update`
 
 ```text
-Update the host binary and, unless disabled, synchronize its Incus deployment
+Update the host binary
 
 Usage: labby host update [OPTIONS]
        labby host update <COMMAND>
@@ -7221,32 +6883,14 @@ Options:
       --context <CONTEXT>
           Select a saved destination for a daemon-backed command. Never falls back locally
 
-      --no-incus-sync
-          Do not sync the updated binary into an Incus container
-
-      --no-web-assets
-          Do not update or clear the Incus filesystem web asset directory
+      --dry-run
+          Print what would happen without installing
 
       --server <SERVER>
           Explicit Labby server URL; uses credentials bound to that destination
 
-      --container <CONTAINER>
-          Incus container name for the post-update sync
-
       --team-id <TEAM_ID>
           Select the Team authority context for team-scoped actions (sent as the x-labby-team-id header to the Labby daemon)
-
-      --check-url <CHECK_URL>
-          Optional public or host-bound URL to verify after the Incus sync
-
-      --force-fallback
-          Fall back to `incus stop --force && incus start` if the service restart path fails
-
-      --no-force-fallback
-          Disable the default Incus force-restart fallback after installing the release
-
-      --dry-run
-          Print what would happen without installing or syncing
 
   -h, --help
           Print help
@@ -7730,554 +7374,6 @@ Options:
 
       --team-id <TEAM_ID>
           Select the Team authority context for team-scoped actions (sent as the x-labby-team-id header to the Labby daemon)
-
-  -h, --help
-          Print help
-```
-
-## `labby host incus`
-
-```text
-Manage the Incus installation, binary synchronization, backups, and SSH trust
-
-Usage: labby host incus [OPTIONS] <COMMAND>
-
-Commands:
-  setup   Bootstrap or converge the supported container
-  sync    Synchronize a binary and optional assets, then verify the runtime
-  backup  Validate or apply the container backup policy
-  ssh     Bootstrap or verify container SSH trust
-
-Options:
-      --json
-          Emit machine-readable JSON. Diagnostics never enter stdout
-
-      --color <COLOR>
-          Control human-readable CLI styling
-
-          [default: auto]
-          [possible values: auto, plain, color]
-
-  -v, --verbose...
-          Include diagnostic events on stderr. Repeat for trace-level detail
-
-  -q, --quiet
-          Suppress console logs, but always report command errors
-
-      --no-input
-          Never prompt for missing input or confirmation
-
-      --context <CONTEXT>
-          Select a saved destination for a daemon-backed command. Never falls back locally
-
-      --server <SERVER>
-          Explicit Labby server URL; uses credentials bound to that destination
-
-      --team-id <TEAM_ID>
-          Select the Team authority context for team-scoped actions (sent as the x-labby-team-id header to the Labby daemon)
-
-  -h, --help
-          Print help
-```
-
-## `labby host incus setup`
-
-```text
-Bootstrap or converge the supported container
-
-Usage: labby host incus setup [OPTIONS]
-
-Options:
-      --json
-          Emit machine-readable JSON. Diagnostics never enter stdout
-
-      --name <NAME>
-          Container name (default: labby)
-
-      --color <COLOR>
-          Control human-readable CLI styling
-
-          [default: auto]
-          [possible values: auto, plain, color]
-
-      --image <IMAGE>
-          Incus image alias (default: images:ubuntu/26.04)
-
-      --profile-name <PROFILE_NAME>
-          Incus profile name (default: labby-gateway)
-
-  -v, --verbose...
-          Include diagnostic events on stderr. Repeat for trace-level detail
-
-      --backup-config <BACKUP_CONFIG>
-          Incus snapshot policy YAML path; defaults to the embedded policy
-
-  -q, --quiet
-          Suppress console logs, but always report command errors
-
-      --no-backup-config
-          Do not apply an Incus snapshot policy
-
-      --no-input
-          Never prompt for missing input or confirmation
-
-      --context <CONTEXT>
-          Select a saved destination for a daemon-backed command. Never falls back locally
-
-      --runtime-profile-name <RUNTIME_PROFILE_NAME>
-          Rootless profile for existing containers with a different root pool
-
-      --server <SERVER>
-          Explicit Labby server URL; uses credentials bound to that destination
-
-      --storage-driver <STORAGE_DRIVER>
-          Incus storage driver: zfs, btrfs, or dir
-
-      --storage-pool <STORAGE_POOL>
-          Incus storage pool used by the profile root disk
-
-      --team-id <TEAM_ID>
-          Select the Team authority context for team-scoped actions (sent as the x-labby-team-id header to the Labby daemon)
-
-      --storage-source <STORAGE_SOURCE>
-          Incus storage source path/dataset for the pool
-
-      --version <VERSION>
-          Labby release tag to install. Defaults to latest
-
-          [default: latest]
-
-      --local-binary <LOCAL_BINARY>
-          Push a locally built labby binary instead of downloading a release
-
-      --skip-install
-          Use the labby binary already baked into the selected image
-
-      --dry-run
-          Print bootstrap commands only
-
-      --tailscale-ssh
-          Run tailscale up with --ssh when TS_AUTHKEY is set
-
-      --tailscale-hostname <TAILSCALE_HOSTNAME>
-          Hostname to register with Tailscale; defaults to the Incus container name
-
-      --allow-source-fallback
-          Allow install.sh cargo fallback if the release asset is unavailable
-
-  -y, --yes
-          Confirm bootstrap without prompting
-
-  -h, --help
-          Print help
-```
-
-## `labby host incus sync`
-
-```text
-Synchronize a binary and optional assets, then verify the runtime
-
-Usage: labby host incus sync [OPTIONS]
-
-Options:
-      --container <CONTAINER>
-          Incus container name. Defaults to LABBY_INCUS_CONTAINER, then labby, then a single running labby-* container
-
-      --json
-          Emit machine-readable JSON. Diagnostics never enter stdout
-
-      --binary <BINARY>
-          Local labby binary to install. Defaults to LABBY_INCUS_BINARY, target/debug/labby, then the current executable
-
-      --color <COLOR>
-          Control human-readable CLI styling
-
-          [default: auto]
-          [possible values: auto, plain, color]
-
-  -v, --verbose...
-          Include diagnostic events on stderr. Repeat for trace-level detail
-
-      --web-assets-dir <WEB_ASSETS_DIR>
-          Local static web export to sync. Defaults to LABBY_INCUS_WEB_ASSETS_DIR, then apps/web/out
-
-      --no-web-assets
-          Skip syncing static web assets into the container web asset directory
-
-  -q, --quiet
-          Suppress console logs, but always report command errors
-
-      --check-url <CHECK_URL>
-          Optional public or host-bound URL to verify after the service is ready
-
-      --no-input
-          Never prompt for missing input or confirmation
-
-      --context <CONTEXT>
-          Select a saved destination for a daemon-backed command. Never falls back locally
-
-      --force-fallback
-          Fall back to `incus stop --force && incus start` if the service restart path fails
-
-      --no-force-fallback
-          Disable the default Incus force-restart fallback
-
-      --server <SERVER>
-          Explicit Labby server URL; uses credentials bound to that destination
-
-      --dry-run
-          Print the resolved operation without mutating the container
-
-      --team-id <TEAM_ID>
-          Select the Team authority context for team-scoped actions (sent as the x-labby-team-id header to the Labby daemon)
-
-      --rollback
-          Restore the retained release that preceded the last successful sync
-
-  -h, --help
-          Print help
-```
-
-## `labby host incus backup`
-
-```text
-Validate or apply the container backup policy
-
-Usage: labby host incus backup [OPTIONS] <COMMAND>
-
-Commands:
-  validate  Validate a backup policy YAML without mutating Incus
-  apply     Apply a backup policy YAML to an Incus instance
-
-Options:
-      --json
-          Emit machine-readable JSON. Diagnostics never enter stdout
-
-      --color <COLOR>
-          Control human-readable CLI styling
-
-          [default: auto]
-          [possible values: auto, plain, color]
-
-  -v, --verbose...
-          Include diagnostic events on stderr. Repeat for trace-level detail
-
-  -q, --quiet
-          Suppress console logs, but always report command errors
-
-      --no-input
-          Never prompt for missing input or confirmation
-
-      --context <CONTEXT>
-          Select a saved destination for a daemon-backed command. Never falls back locally
-
-      --server <SERVER>
-          Explicit Labby server URL; uses credentials bound to that destination
-
-      --team-id <TEAM_ID>
-          Select the Team authority context for team-scoped actions (sent as the x-labby-team-id header to the Labby daemon)
-
-  -h, --help
-          Print help
-```
-
-## `labby host incus backup validate`
-
-```text
-Validate a backup policy YAML without mutating Incus
-
-Usage: labby host incus backup validate [OPTIONS]
-
-Options:
-      --config <CONFIG>
-          Backup policy YAML to validate
-
-          [default: .config/incus/labby-backup.yaml]
-
-      --json
-          Emit machine-readable JSON. Diagnostics never enter stdout
-
-      --color <COLOR>
-          Control human-readable CLI styling
-
-          [default: auto]
-          [possible values: auto, plain, color]
-
-  -v, --verbose...
-          Include diagnostic events on stderr. Repeat for trace-level detail
-
-  -q, --quiet
-          Suppress console logs, but always report command errors
-
-      --no-input
-          Never prompt for missing input or confirmation
-
-      --context <CONTEXT>
-          Select a saved destination for a daemon-backed command. Never falls back locally
-
-      --server <SERVER>
-          Explicit Labby server URL; uses credentials bound to that destination
-
-      --team-id <TEAM_ID>
-          Select the Team authority context for team-scoped actions (sent as the x-labby-team-id header to the Labby daemon)
-
-  -h, --help
-          Print help
-```
-
-## `labby host incus backup apply`
-
-```text
-Apply a backup policy YAML to an Incus instance
-
-Usage: labby host incus backup apply [OPTIONS] --name <NAME>
-
-Options:
-      --json
-          Emit machine-readable JSON. Diagnostics never enter stdout
-
-      --name <NAME>
-          Incus container name
-
-      --color <COLOR>
-          Control human-readable CLI styling
-
-          [default: auto]
-          [possible values: auto, plain, color]
-
-      --config <CONFIG>
-          Backup policy YAML to apply
-
-          [default: .config/incus/labby-backup.yaml]
-
-      --dry-run
-          Print the changes without mutating Incus
-
-  -v, --verbose...
-          Include diagnostic events on stderr. Repeat for trace-level detail
-
-  -q, --quiet
-          Suppress console logs, but always report command errors
-
-  -y, --yes
-          Confirm applying the backup policy without prompting
-
-      --no-input
-          Never prompt for missing input or confirmation
-
-      --context <CONTEXT>
-          Select a saved destination for a daemon-backed command. Never falls back locally
-
-      --server <SERVER>
-          Explicit Labby server URL; uses credentials bound to that destination
-
-      --team-id <TEAM_ID>
-          Select the Team authority context for team-scoped actions (sent as the x-labby-team-id header to the Labby daemon)
-
-  -h, --help
-          Print help
-```
-
-## `labby host incus ssh`
-
-```text
-Bootstrap or verify container SSH trust
-
-Usage: labby host incus ssh [OPTIONS] <COMMAND>
-
-Commands:
-  bootstrap  Generate an id_ed25519 key in the container and authorize it on configured hosts
-  verify     Verify container-side SSH access to configured hosts
-
-Options:
-      --json
-          Emit machine-readable JSON. Diagnostics never enter stdout
-
-      --color <COLOR>
-          Control human-readable CLI styling
-
-          [default: auto]
-          [possible values: auto, plain, color]
-
-  -v, --verbose...
-          Include diagnostic events on stderr. Repeat for trace-level detail
-
-  -q, --quiet
-          Suppress console logs, but always report command errors
-
-      --no-input
-          Never prompt for missing input or confirmation
-
-      --context <CONTEXT>
-          Select a saved destination for a daemon-backed command. Never falls back locally
-
-      --server <SERVER>
-          Explicit Labby server URL; uses credentials bound to that destination
-
-      --team-id <TEAM_ID>
-          Select the Team authority context for team-scoped actions (sent as the x-labby-team-id header to the Labby daemon)
-
-  -h, --help
-          Print help
-```
-
-## `labby host incus ssh bootstrap`
-
-```text
-Generate an id_ed25519 key in the container and authorize it on configured hosts
-
-Usage: labby host incus ssh bootstrap [OPTIONS]
-
-Options:
-      --container <CONTAINER>
-          Incus container name
-
-          [default: labby]
-
-      --json
-          Emit machine-readable JSON. Diagnostics never enter stdout
-
-      --color <COLOR>
-          Control human-readable CLI styling
-
-          [default: auto]
-          [possible values: auto, plain, color]
-
-      --user <USER>
-          User inside the Incus container
-
-          [default: labby]
-
-      --ssh-config <SSH_CONFIG>
-          Host SSH config to read
-
-  -v, --verbose...
-          Include diagnostic events on stderr. Repeat for trace-level detail
-
-      --key-path <KEY_PATH>
-          Private key path inside the container
-
-  -q, --quiet
-          Suppress console logs, but always report command errors
-
-      --dry-run
-          Print the plan without mutating the container or remote hosts
-
-      --no-input
-          Never prompt for missing input or confirmation
-
-      --context <CONTEXT>
-          Select a saved destination for a daemon-backed command. Never falls back locally
-
-      --include <INCLUDE>
-          Only process hosts whose alias or HostName matches this filter. Repeatable
-
-      --exclude <EXCLUDE>
-          Skip hosts whose alias or HostName matches this filter. Repeatable
-
-      --server <SERVER>
-          Explicit Labby server URL; uses credentials bound to that destination
-
-      --fail-fast
-          Abort on the first failed host instead of continuing and reporting failures
-
-      --team-id <TEAM_ID>
-          Select the Team authority context for team-scoped actions (sent as the x-labby-team-id header to the Labby daemon)
-
-      --continue-on-error
-          Continue past failed hosts and report them at the end (default)
-
-      --install-config
-          Install a sanitized SSH config into the container. Default for unfiltered runs
-
-      --no-install-config
-          Do not install a sanitized SSH config into the container. Default for filtered runs
-
-      --timeout-seconds <TIMEOUT_SECONDS>
-          SSH connection timeout in seconds
-
-          [default: 10]
-
-  -y, --yes
-          Confirm remote authorized_keys updates
-
-  -h, --help
-          Print help
-```
-
-## `labby host incus ssh verify`
-
-```text
-Verify container-side SSH access to configured hosts
-
-Usage: labby host incus ssh verify [OPTIONS]
-
-Options:
-      --container <CONTAINER>
-          Incus container name
-
-          [default: labby]
-
-      --json
-          Emit machine-readable JSON. Diagnostics never enter stdout
-
-      --color <COLOR>
-          Control human-readable CLI styling
-
-          [default: auto]
-          [possible values: auto, plain, color]
-
-      --user <USER>
-          User inside the Incus container
-
-          [default: labby]
-
-      --ssh-config <SSH_CONFIG>
-          Host SSH config to read
-
-  -v, --verbose...
-          Include diagnostic events on stderr. Repeat for trace-level detail
-
-      --key-path <KEY_PATH>
-          Private key path inside the container
-
-  -q, --quiet
-          Suppress console logs, but always report command errors
-
-      --include <INCLUDE>
-          Only process hosts whose alias or HostName matches this filter. Repeatable
-
-      --no-input
-          Never prompt for missing input or confirmation
-
-      --context <CONTEXT>
-          Select a saved destination for a daemon-backed command. Never falls back locally
-
-      --exclude <EXCLUDE>
-          Skip hosts whose alias or HostName matches this filter. Repeatable
-
-      --fail-fast
-          Abort on the first failed host instead of continuing and reporting failures
-
-      --server <SERVER>
-          Explicit Labby server URL; uses credentials bound to that destination
-
-      --continue-on-error
-          Continue past failed hosts and report them at the end (default)
-
-      --team-id <TEAM_ID>
-          Select the Team authority context for team-scoped actions (sent as the x-labby-team-id header to the Labby daemon)
-
-      --install-config
-          Refresh the sanitized SSH config before verifying. Default for unfiltered runs
-
-      --no-install-config
-          Do not refresh the sanitized SSH config before verifying. Default for filtered runs
-
-      --timeout-seconds <TIMEOUT_SECONDS>
-          SSH connection timeout in seconds
-
-          [default: 10]
 
   -h, --help
           Print help

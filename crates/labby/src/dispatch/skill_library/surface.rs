@@ -49,47 +49,6 @@ pub(crate) async fn dispatch_authorized_action(
     params: Value,
     correlation: &SkillLibraryCorrelationId,
 ) -> Result<Value, ToolError> {
-    if crate::dispatch::remote_control::REMOTE_ARTIFACT_ACTIONS
-        .iter()
-        .any(|candidate| candidate.name == action)
-    {
-        let (mutation, permission) = if action == "artifacts.list_connections" {
-            (false, crate::access::Permission::AssetDiscover)
-        } else {
-            let operation = crate::dispatch::remote_control::operation("artifacts", action)
-                .ok_or_else(|| ToolError::UnknownAction {
-                    message: format!("Unknown action: {action}"),
-                    valid: Vec::new(),
-                    hint: None,
-                })?;
-            (
-                crate::dispatch::artifact_control::operation_is_mutation(operation),
-                crate::dispatch::artifact_control::operation_permission(operation),
-            )
-        };
-        // Remote actions pass the same transport gate as local ones: scope,
-        // audience, and product-credential binding to this Project. Without it
-        // a credential bound to Project A could act under Project B's remote
-        // authority through a header naming B.
-        super::auth::validate_transport_class(&caller, mutation)
-            .map_err(super::map_distribution_authorization_error)?;
-        let authority = crate::dispatch::artifact_control::authorize_authority_context(
-            access_runtime,
-            caller.identity().clone(),
-            project_id,
-            caller.selected_team_id(),
-            permission,
-        )
-        .await?;
-        return crate::dispatch::remote_control::dispatch_with_context(
-            "artifacts",
-            action,
-            params,
-            Some(&authority),
-        )
-        .await;
-    }
-
     if matches!(
         action,
         "artifacts.transfer_options"
@@ -356,11 +315,12 @@ async fn install_managed(
 ) -> Result<Value, ToolError> {
     if mode == ManagedArtifactMirrorMode::Followed
         && update_policy != Some(ArtifactSubscriptionUpdatePolicy::Pinned)
-        && source.depot_connection_id().is_none()
     {
         return Err(ToolError::Sdk {
             sdk_kind: "source_unavailable".to_owned(),
-            message: "Automatic follow observation requires a configured Depot source".to_owned(),
+            message:
+                "No configured source reports new revisions; follow with update_policy `pinned`"
+                    .to_owned(),
         });
     }
     let provider_authority = source.provider_authority();
@@ -658,10 +618,7 @@ async fn acquire_distribution(
     )
     .await
     .map_err(super::map_distribution_authorization_error)?;
-    let acquisition = match imports
-        .acquire_selected_for_distribution(access_runtime, caller, project_id, source)
-        .await
-    {
+    let acquisition = match imports.acquire_selected_for_distribution(source).await {
         Ok(acquisition) => acquisition,
         Err(error) => {
             if action != SkillLibraryAction::TransferOptions {

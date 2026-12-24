@@ -9,7 +9,7 @@ use super::state::AppState;
 
 /// Whether a registry service has any HTTP API surface.
 pub(crate) fn service_has_http_surface(service: &str) -> bool {
-    service != "lab_admin" && !crate::dispatch::depot_publish::is_publish_service(service)
+    service != "lab_admin"
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -452,37 +452,6 @@ pub fn build_route_descriptors() -> Vec<RouteDescriptor> {
             RouteAuth::BrowserSession,
         ),
         RouteDescriptor::new(
-            "POST",
-            "/auth/reauth",
-            "reauth_start",
-            "oauth",
-            RouteAuth::BrowserSession,
-        )
-        .when("mounted only when credential authentication is configured"),
-        RouteDescriptor::new(
-            "GET",
-            "/auth/reauth/{interaction}",
-            "reauth_poll",
-            "oauth",
-            RouteAuth::BrowserSession,
-        )
-        .when("mounted only when credential authentication is configured"),
-        RouteDescriptor::new(
-            "DELETE",
-            "/auth/reauth/{interaction}",
-            "reauth_cancel",
-            "oauth",
-            RouteAuth::BrowserSession,
-        )
-        .when("mounted only when credential authentication is configured"),
-        RouteDescriptor::new(
-            "GET",
-            "/auth/reauth/return",
-            "reauth_return",
-            "oauth",
-            RouteAuth::Public,
-        ),
-        RouteDescriptor::new(
             "GET",
             APPS_LAUNCHER_ROUTE,
             "apps_launcher_page",
@@ -576,10 +545,6 @@ pub fn build_route_descriptors() -> Vec<RouteDescriptor> {
         crate::api::services::doctor::descriptors(),
     ));
     routes.extend(prefixed(
-        "/v1/depot",
-        crate::api::services::depot::descriptors(),
-    ));
-    routes.extend(prefixed(
         "/v1/setup",
         crate::api::services::setup::descriptors(),
     ));
@@ -596,22 +561,6 @@ pub fn build_route_descriptors() -> Vec<RouteDescriptor> {
         crate::api::services::access::descriptors(),
     ));
     routes.extend(prefixed(
-        "/v1/agents",
-        crate::api::services::agents::descriptors(),
-    ));
-    routes.extend(prefixed(
-        "/v1/phoenix",
-        crate::api::services::phoenix::descriptors(),
-    ));
-    routes.extend(prefixed(
-        "/v1/tasks",
-        crate::api::services::tasks::descriptors(),
-    ));
-    routes.extend(prefixed(
-        "/v1/projects",
-        crate::api::services::projects::descriptors(),
-    ));
-    routes.extend(prefixed(
         "/auth/bootstrap",
         crate::api::services::access_bootstrap_proof::descriptors(),
     ));
@@ -624,25 +573,12 @@ pub fn build_route_descriptors() -> Vec<RouteDescriptor> {
         "/v1/access/credentials",
         crate::api::services::access_credentials::descriptors(),
     ));
-    routes.extend(prefixed(
-        "/v1/dev-containers",
-        crate::api::services::dev_containers::descriptors(),
-    ));
 
     #[cfg(feature = "skills")]
     routes.extend(prefixed(
         "/v1/artifacts",
         crate::api::services::skills::descriptors(),
     ));
-    #[cfg(feature = "skills")]
-    for service in ["bundles", "jobs", "sources", "uploads"] {
-        routes.extend(prefixed(
-            &format!("/v1/{service}"),
-            crate::api::services::remote_control::descriptors(service),
-        ));
-    }
-    #[cfg(feature = "fs")]
-    routes.extend(prefixed("/v1/fs", crate::api::services::fs::descriptors()));
     routes.extend(prefixed(
         "/v1/stash",
         crate::api::services::file_stash::descriptors(),
@@ -802,10 +738,6 @@ pub(crate) fn oauth_protocol_routes_for_provider(
                 AuthRouteId::Register => "auth_register",
                 AuthRouteId::Authorize => "auth_authorize",
                 AuthRouteId::BrowserLogin => "auth_browser_login",
-                AuthRouteId::DesktopStart => "auth_desktop_start",
-                AuthRouteId::DesktopAuthorize => "auth_desktop_authorize",
-                AuthRouteId::DesktopPoll => "auth_desktop_poll",
-                AuthRouteId::DesktopRedeem => "auth_desktop_redeem",
                 AuthRouteId::ProviderCallback => "auth_callback",
                 AuthRouteId::NativeCallback => "auth_native_callback",
                 AuthRouteId::NativePoll => "auth_native_poll",
@@ -924,7 +856,6 @@ mod tests {
             paths.contains("/v1/openapi.json"),
             cfg!(feature = "api-docs")
         );
-        assert_eq!(paths.contains("/v1/fs/list"), cfg!(feature = "fs"));
         assert_eq!(paths.contains("/v1/artifacts"), cfg!(feature = "skills"));
         assert_eq!(paths.contains("/v1/gateway"), cfg!(feature = "gateway"));
         assert_eq!(

@@ -77,7 +77,6 @@
      Matches accent family; reads calm, not neon. Added for eixf.3 primitive variants. */
   --aurora-success: #7dd3c7;
   /* Catalog identities: stable type colors shared by Discovery and Library. */
-  --artifact-marketplace: #86d68f;
   --aurora-focus-ring: rgba(41, 182, 246, 0.34);
   --aurora-active-glow: 0 0 0 1px rgba(41, 182, 246, 0.18), 0 0 16px rgba(41, 182, 246, 0.08);
   --aurora-shadow-medium: 0 12px 24px rgba(0, 0, 0, 0.18);
@@ -321,7 +320,6 @@
   --aurora-warn: #8a6914;
   --aurora-error: #9c3545;
   --aurora-success: #2d7d6e;
-  --artifact-marketplace: #337a3d;
   --aurora-focus-ring: rgba(2, 136, 209, 0.34);
   --aurora-active-glow: 0 0 0 1px rgba(2, 136, 209, 0.18), 0 0 16px rgba(2, 136, 209, 0.08);
   --aurora-shadow-medium: 0 12px 24px rgba(0, 0, 0, 0.08);
@@ -948,44 +946,7 @@ nav[data-collapsed='1'] [data-navitem]:hover::after {
   height: 1rem;
 }
 
-[data-library-page] [data-console-hero-main] {
-  padding: 14px 18px 12px !important;
-}
-
-[data-library-page] [data-console-hero-title] {
-  font-size: 24px !important;
-}
-
-[data-library-page] [data-console-hero-stats] {
-  padding: 7px 8px 8px !important;
-}
-
-[data-library-page] [data-console-hero-stat] {
-  gap: 3px !important;
-}
-
-[data-library-page] [data-console-hero-stat-value] {
-  font-size: 18px !important;
-}
-
 @media (max-width: 900px) {
-  [data-lbgrid] {
-    grid-template-columns: minmax(0, 1fr) !important;
-    position: relative;
-  }
-  [data-lbrail] {
-    position: absolute;
-    z-index: 30;
-    top: 48px;
-    right: 8px;
-    width: min(320px, calc(100% - 16px));
-    max-height: min(70vh, 600px);
-    overflow: auto;
-    box-shadow: var(--aurora-shadow-strong);
-  }
-  [data-library-page] [data-mobile-grid2] {
-    grid-template-columns: repeat(5, minmax(0, 1fr)) !important;
-  }
   [data-collapsed-strip='1'] {
     display: none !important;
   }
@@ -1074,9 +1035,6 @@ nav[data-collapsed='1'] [data-navitem]:hover::after {
 }
 
 @media (max-width: 520px) {
-  [data-library-page] [data-mobile-grid2] {
-    grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
-  }
   header[data-topbar]:has([data-actioncluster] > *) {
     height: 104px !important;
     padding-bottom: 48px !important;
@@ -1181,13 +1139,6 @@ nav[data-collapsed='1'] [data-navitem]:hover::after {
 }
 
 @media (max-width: 640px) {
-  /* The Library search takes its own row on narrow phones instead of sharing one with the sort and filter controls. */
-  [data-library-toolbar] > [data-library-search] {
-    flex-basis: 100%;
-    max-width: none;
-    min-width: 0;
-  }
-
   /* Server detail starts as a desktop-dense control surface. On phones, keep
      every datum visible instead of clipping a fixed five-column strip. */
   [data-detail-heading] {
@@ -2204,7 +2155,7 @@ html:not(.light) .orbit-sheet {
    36px title, a muted subtitle and labeled actions on the right, then glass
    cards and the prototype's table rhythm. Scoped to the sheet so the shared
    components keep their markup everywhere else. */
-.orbit-sheet [data-console-hero-variant] {
+.orbit-sheet [data-console-hero] {
   border: 0 !important;
   border-radius: 0 !important;
   background: none !important;
@@ -2614,50 +2565,6 @@ html:not(.light) .orbit-sheet {
 .orbit-timeline .cursor { stroke: var(--aurora-accent-pink); stroke-width: 2; vector-effect: non-scaling-stroke; }
 .orbit-timeline .cursor-dot { fill: var(--aurora-accent-pink); }
 
-/* Discover galaxy */
-.orbit-cluster {
-  position: absolute;
-  transform: translate(-50%, -50%);
-  border-radius: 50%;
-  background: radial-gradient(circle, color-mix(in srgb, currentColor 20%, transparent) 0%, color-mix(in srgb, currentColor 9%, transparent) 62%, transparent 72%);
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, currentColor 10%, transparent);
-  pointer-events: none;
-}
-
-.orbit-cluster-label {
-  position: absolute;
-  top: -6px;
-  left: 50%;
-  transform: translateX(-50%);
-  font: 700 11px/1 var(--font-sans);
-  letter-spacing: 0.2em;
-  text-transform: uppercase;
-  white-space: nowrap;
-}
-
-.orbit-galaxy-search {
-  position: absolute;
-  z-index: 3;
-  top: 140px;
-  right: 28px;
-  width: min(520px, 36vw);
-  display: grid;
-  gap: 4px;
-  padding: 12px 14px;
-  border-radius: var(--radius-3);
-}
-
-.orbit-galaxy-input { display: flex; align-items: center; gap: 12px; padding: 8px 6px 12px; border-bottom: 1px solid var(--aurora-border-default); color: var(--aurora-accent-strong); }
-.orbit-galaxy-input input { flex: 1; min-width: 0; border: 0; background: transparent; color: var(--aurora-text-primary); font: 600 20px/1.2 var(--font-sans); outline: none; }
-.orbit-galaxy-input small { font-size: 12px; color: var(--aurora-text-muted); white-space: nowrap; }
-.orbit-galaxy-results { display: grid; }
-.orbit-galaxy-result { display: flex; align-items: center; gap: 14px; padding: 12px 6px; border: 0; border-radius: 10px; background: transparent; color: inherit; text-align: left; cursor: pointer; }
-.orbit-galaxy-result:hover { background: var(--aurora-hover-bg); }
-.orbit-galaxy-result-text { display: grid; gap: 4px; flex: 1; min-width: 0; }
-.orbit-galaxy-result-text small { font-size: 12px; color: var(--aurora-text-muted); }
-.orbit-galaxy-result-action { font: 600 13px/1 var(--font-sans); color: var(--aurora-text-primary); }
-.orbit-galaxy-sources { margin: 6px 6px 2px; padding-top: 10px; border-top: 1px solid var(--aurora-border-default); font-size: 12px; color: var(--aurora-text-muted); }
-
 .orbit-brand { display: flex; align-items: center; gap: 12px; min-width: 0; }
 .orbit-brand-mark { display: grid; place-items: center; }
 .orbit-brand-text { display: grid; gap: 3px; min-width: 0; }
@@ -2685,8 +2592,7 @@ html:not(.light) .orbit-sheet {
 /* With a sheet open over a map page, the map recedes and stops taking clicks. */
 .orbit-root[data-sheet-open] .orbit-map,
 .orbit-root[data-sheet-open] .orbit-timeline,
-.orbit-root[data-sheet-open] .orbit-map-modes,
-.orbit-root[data-sheet-open] .orbit-galaxy-search {
+.orbit-root[data-sheet-open] .orbit-map-modes {
   opacity: 0.18;
   pointer-events: none;
   transition: opacity 300ms var(--motion-ease-out);

@@ -47,15 +47,6 @@ test("allows release tag override", () => {
   );
 });
 
-test("companion root is anchored beside the npm installed binary", () => {
-  const { binaryPath, companionRoot } = require("../lib/platform");
-  const path = require("node:path");
-  assert.equal(
-    companionRoot(),
-    path.join(path.dirname(binaryPath("linux", "x64")), "tailcat"),
-  );
-});
-
 test("dev exact versions retain the matching immutable dev release tag", () => {
   assert.equal(releaseVersion({ LABBY_VERSION: "2.6.3-dev.10" }), "v2.6.3-dev.10");
   assert.equal(releaseVersion({ LABBY_VERSION: "v2.6.3-dev.2", LABBY_INSTALL_CHANNEL: "dev" }), "v2.6.3-dev.2");

@@ -13,7 +13,7 @@ const gatewayFixtures: Gateway[] = [
     id: 'gw_lab',
     name: 'Lab Core',
     transport: 'stdio',
-    source: 'in_process',
+    source: 'custom_gateway',
     configured: true,
     enabled: true,
     config: { command: 'lab service mcp --stdio --services chrome-dev-tools' },
@@ -91,8 +91,8 @@ test('gateway list view renders the Orbit page head, status chips and primary ac
           ],
         }}
         showToolsView={false}
-        gatewayFilters={{ primaryLens: 'enabled', search: '', status: [], source: [], transport: [] }}
-        toolFilters={{ search: '', gatewayIds: [], exposure: 'all', source: [], transport: [] }}
+        gatewayFilters={{ primaryLens: 'enabled', search: '', status: [], transport: [] }}
+        toolFilters={{ search: '', gatewayIds: [], exposure: 'all', transport: [] }}
         gatewayOptions={gatewayFixtures.map((gateway) => ({ value: gateway.id, label: gateway.name }))}
         activeSearch=""
         mobileSheetOpen={false}
@@ -104,8 +104,7 @@ test('gateway list view renders the Orbit page head, status chips and primary ac
           {
             gatewayId: 'gw_lab',
             gatewayName: 'Lab Core',
-            source: 'in_process',
-            sourceFacet: 'lab',
+            source: 'custom_gateway',
             transport: 'stdio',
             toolName: 'click',
             description: 'Click an element',

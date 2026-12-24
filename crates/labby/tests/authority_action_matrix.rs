@@ -2,8 +2,8 @@
 //!
 //! `fixtures/authority_action_expectations.json` holds one reviewed row per
 //! `service:action` for every catalog action of the capability-evaluated
-//! services (`access`, `agents`, `tasks`, `dev_containers`, `gateway`,
-//! `stash`, `projects`), giving an allow/deny decision for six principals
+//! services (`access`, `gateway`, `stash`), giving an allow/deny decision for
+//! six principals
 //! relative to one Team-owned resource (personal authorization instead targets
 //! each caller's own personal resource):
 //!
@@ -17,7 +17,7 @@
 //!
 //! * NOT live-dispatched. In-process dispatch is not reachable from an
 //!   integration test: `labby::access` is a private module and
-//!   `labby::dispatch::{access,projects,agents,tasks,dev_containers}::dispatch`
+//!   `labby::dispatch::access::dispatch`
 //!   are `pub(crate)`; the only exported entrypoints are the `dispatch_unbound`
 //!   registry fallbacks, which deny every non-probe action without an identity.
 //!   The live-binary harness (`support/live_labby`, `support/live_identity`)
@@ -53,15 +53,7 @@ const EXPECTATIONS: &str = include_str!("fixtures/authority_action_expectations.
 
 /// Services whose actions are authorized through the shared capability
 /// evaluator and therefore need a per-action expectations row.
-const MATRIX_SERVICES: [&str; 7] = [
-    "access",
-    "agents",
-    "tasks",
-    "dev_containers",
-    "gateway",
-    "stash",
-    "projects",
-];
+const MATRIX_SERVICES: [&str; 3] = ["access", "gateway", "stash"];
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq)]
 #[serde(rename_all = "snake_case")]
@@ -302,16 +294,16 @@ fn every_capability_class_is_represented_in_the_matrix() {
 
 #[test]
 fn fixture_rejects_unknown_principals_and_columns() {
-    let bad_principal = r#"{"schema":"labby.authority-action-expectations/v1","resource_under_test":"x","actions":{"agents:agents.get":{"required_capability":"scope.read","team_member":"allow","team_admin":"allow","team_owner":"allow","other_team_member":"deny","personal_no_membership":"deny","platform_admin":"allow","team_viewer":"allow"}}}"#;
+    let bad_principal = r#"{"schema":"labby.authority-action-expectations/v1","resource_under_test":"x","actions":{"projects:projects.get":{"required_capability":"scope.read","team_member":"allow","team_admin":"allow","team_owner":"allow","other_team_member":"deny","personal_no_membership":"deny","platform_admin":"allow","team_viewer":"allow"}}}"#;
     let error = serde_json::from_str::<ExpectationsFixture>(bad_principal)
         .expect_err("unknown principal must fail");
     assert!(error.to_string().contains("team_viewer"), "{error}");
 
-    let missing_principal = r#"{"schema":"labby.authority-action-expectations/v1","resource_under_test":"x","actions":{"agents:agents.get":{"required_capability":"scope.read","team_member":"allow","team_admin":"allow","team_owner":"allow","other_team_member":"deny","personal_no_membership":"deny"}}}"#;
+    let missing_principal = r#"{"schema":"labby.authority-action-expectations/v1","resource_under_test":"x","actions":{"projects:projects.get":{"required_capability":"scope.read","team_member":"allow","team_admin":"allow","team_owner":"allow","other_team_member":"deny","personal_no_membership":"deny"}}}"#;
     let error = serde_json::from_str::<ExpectationsFixture>(missing_principal)
         .expect_err("missing principal must fail");
     assert!(error.to_string().contains("platform_admin"), "{error}");
 
-    let bad_decision = r#"{"schema":"labby.authority-action-expectations/v1","resource_under_test":"x","actions":{"agents:agents.get":{"required_capability":"scope.read","team_member":"maybe","team_admin":"allow","team_owner":"allow","other_team_member":"deny","personal_no_membership":"deny","platform_admin":"allow"}}}"#;
+    let bad_decision = r#"{"schema":"labby.authority-action-expectations/v1","resource_under_test":"x","actions":{"projects:projects.get":{"required_capability":"scope.read","team_member":"maybe","team_admin":"allow","team_owner":"allow","other_team_member":"deny","personal_no_membership":"deny","platform_admin":"allow"}}}"#;
     assert!(serde_json::from_str::<ExpectationsFixture>(bad_decision).is_err());
 }

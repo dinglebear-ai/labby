@@ -59,86 +59,18 @@ A standalone stdio fallback uses its own resolved state root, so
 configure an explicit remote daemon target when stdio must share the daemon's
 project and membership state.
 
-## Dev Container Runtime
-
-Production Dev Containers require one complete restricted Incus HTTPS
-configuration:
-
-```env
-LABBY_DEV_CONTAINER_INCUS_URL=https://tootie:8443
-LABBY_DEV_CONTAINER_INCUS_PROJECT=labby-dev-containers
-LABBY_DEV_CONTAINER_INCUS_CLIENT_CERT=/home/labby/.labby/incus/client.crt
-LABBY_DEV_CONTAINER_INCUS_CLIENT_KEY=/home/labby/.labby/incus/client.key
-LABBY_DEV_CONTAINER_INCUS_SERVER_CERT=/home/labby/.labby/incus/server.crt
-```
-
-The URL must be an HTTPS origin with no credentials, query, fragment, or path.
-The project is always added by Labby and cannot be overridden in the URL. All
-three credential paths must be absolute, regular, non-symlink files of at most
-64 KiB. The client key must have no group or world permissions. Labby disables
-proxy discovery and built-in certificate roots for this client, pins the Incus
-server certificate, and presents the configured client certificate and key.
-
-Leaving all five variables unset makes the runtime unavailable. Setting only a
-subset or supplying invalid values also fails closed; there is no local-socket,
-default-project, or unauthenticated fallback. The test-only deterministic
-runtime remains gated by the `proxy-testkit` feature and
-`LABBY_E2E_DETERMINISTIC_EXECUTORS`.
-
 ## 1Password References
 
 Labby reads an `op://vault/item/field` reference with the 1Password CLI
-(`op read`) in two places: a Claude account's `token` in
-[`agent_host.accounts.add`](../services/AGENT_HOST.md), and a source variable
-named by `dev_containers.environment_secrets`, when a Dev Container that uses
-it is created. Other variables take the text as is.
+(`op read`) in one place: a Claude account's `token` in
+[`agent_host.accounts.add`](../services/AGENT_HOST.md). Other variables take
+the text as is.
 
 - `LABBY_OP_PROGRAM` names the `op` binary to run. Default: `op` on the `PATH`.
 - `op` must be signed in for the OS user that runs Labby. For a service, set
   `OP_SERVICE_ACCOUNT_TOKEN` or a 1Password Connect server in its environment.
   On a workstation the 1Password desktop app also works.
 - Each read may take up to 30 seconds, then fails.
-
-## Depot Discovery Credentials
-
-Named Depot discovery providers reference host-managed `LABBY_DEPOT_*_TOKEN`
-keys from TOML. These keys follow the normal process-over-dotenv precedence;
-their values stay server-side. Public Depot uses its fixed anonymous endpoint
-unless the operator configures `[depot.public_read_binding]`; that binding
-requires a protected read credential and an exact acquisition connection.
-See [Depot discovery configuration](CONFIG.md#depot-discovery-configuration).
-
-The legacy keys are `LABBY_DEPOT_URL`, `LABBY_DEPOT_ENABLED`, and
-`LABBY_DEPOT_TOKEN`. The discovery configuration normalizer distinguishes an
-absent enable flag from explicit disable and requires a token for an enabled
-legacy URL. A persisted migration marker or removal tombstone takes precedence
-over legacy environment normalization. See [CONFIG.md](CONFIG.md#depot-discovery-configuration).
-
-## Operator Notifications
-
-These process settings are editable through Settings → Notifications and use
-the normal selected-installation dotenv loading. Settings changes are marked
-restart-required. They are runtime/settings fields, separate from the generated
-per-service `PluginMeta` inventory.
-
-| Variable | Default | Behavior |
-| --- | --- | --- |
-| `LABBY_NOTIFICATIONS_ENABLED` | `true` | Enables the Depot failure monitor; `0`, `false`, `no`, or `off` disables it. Existing inbox records remain readable. |
-| `LABBY_NOTIFICATION_RETENTION` | `200` | Recent inbox records; clamped to 10–2,000 when opening the persistent store. |
-| `LABBY_DEPOT_MONITOR_INTERVAL_SECONDS` | `30` | Poll interval, clamped to 10–3,600 seconds. |
-| `APPRISE_URL` | unset | Optional HTTP(S) Apprise API base URL; redirects are disabled. |
-| `APPRISE_TOKEN` | unset | Optional secret stateful configuration key appended to `/notify/{KEY}`; without it, delivery uses `/notify`. |
-
-The monitor currently requires the legacy `LABBY_DEPOT_ENABLED=1`,
-`LABBY_DEPOT_URL`, and `LABBY_DEPOT_TOKEN` configuration. It does not iterate
-named discovery providers. `APPRISE_TOKEN` values are never returned by the
-settings API: state reports a configured marker and a process-local opaque
-fingerprint for stale-write protection. Delivery has a three-second connect
-and eight-second total request timeout. See
-[Operations](../OPERATIONS.md#operator-notifications) for persistence, retries,
-and coverage limits, and the
-[settings field definitions](../../crates/labby/src/dispatch/setup/settings.rs)
-for the editable schema.
 
 ## Direct Stdio Proxy
 
@@ -406,31 +338,12 @@ an exhausted watch limit use file metadata checks on admission.
 For values with a `[code_mode]` configuration setting, the environment
 overrides the configured value.
 
-### Agent execution provider
+### Retired provider variables
 
-Product Agents and Agent Tasks execute through one OpenAI-compatible provider
-configured in Labby's private environment file:
-
-```env
-LABBY_AGENT_PROVIDER_PROTOCOL=openai
-LABBY_PHOENIX_OPENAI_BASE_URL=http://127.0.0.1:43871/v1
-# LABBY_PHOENIX_OPENAI_API_KEY=<labby_phoenix_openai_api_key>
-```
-
-- `LABBY_AGENT_PROVIDER_PROTOCOL` selects `openai` for standard `/models` and
-  `/chat/completions`, or `phoenix` for the provider's session extensions.
-  An omitted value retains legacy `phoenix` behavior. Settings supplies both
-  valid choices. This controls built-in Agents, not the Assistant lifecycle.
-- `LABBY_PHOENIX_OPENAI_BASE_URL` must be an absolute `http(s)` URL reachable
-  from the Labby process, with no embedded credentials, query, or fragment. The
-  immutable Agent harness digest is derived from it, so changing the provider
-  changes which revisions may run.
-- `LABBY_PHOENIX_OPENAI_API_KEY` is optional and secret; it is sent as bearer
-  authentication and never logged.
-
-These variables are listed under the `agents` service in the generated
-reference and in the settings environment schema. See
-[AGENT_TASKS.md](../services/AGENT_TASKS.md).
+`LABBY_PHOENIX_OPENAI_BASE_URL`, `LABBY_PHOENIX_OPENAI_API_KEY` and
+`LABBY_AGENT_PROVIDER_PROTOCOL` belonged to the retired OpenAI-compatible
+Phoenix provider and the retired built-in Agents. Values left in an existing
+environment file are ignored.
 
 Supported environment variables are generated from current product metadata.
 Gateway upstream secrets are referenced indirectly by environment-variable name;
@@ -470,33 +383,15 @@ without changing the database. With the daemon stopped, run
 `labby state access migrate` to activate the approved migration under the
 installation lifecycle lock; it does not bootstrap an owner or issue credentials.
 
-### Managed Depot authority secrets
-
-A `labby_managed` Depot pair resolves two secrets from environment variables
-whose *names* are configurable in the Depot preferences; the values are never
-persisted or projected:
-
-| Variable | Default for | Secret |
-| --- | --- | --- |
-| `LABBY_DEPOT_AUTHORITY_TOKEN` | `authority_bearer_token_env` (bearer presented to Depot's authority inbox) | yes |
-| `LABBY_DEPOT_AUTHORITY_SIGNING_KEY` | `authority_signing_key_env` (base64url, no padding, 32-byte Ed25519 seed for projection envelopes and delegated assertions) | yes |
-
-Configured names must stay in the `LABBY_DEPOT_*` namespace and end in
-`_TOKEN` or `_KEY`. Overlapping key rotation registers up to seven additional
-`(key_id, signing_key_env)` pairs under `authority_overlap_signing_keys`; the
-active key stays `authority_key_id` / `authority_signing_key_env`. The seed
-material is zeroized after the key is derived, and a malformed seed fails
-startup fast.
-
 ## Provisioning Environment
 
-`labby setup --provision` and `scripts/incus-bootstrap.sh` also honor:
+`labby setup --provision` also honors:
 
 ```env
 TS_AUTHKEY=tskey-auth-...
 ```
 
-When set, provisioning installs Tailscale and joins the host/container to the
+When set, provisioning installs Tailscale and joins the host to the
 tailnet using `tailscale up --auth-key=file:/run/labby-ts-authkey`. The key is
 written only to a root-owned runtime file for the join, then removed. Leave it
 unset to skip Tailscale join.

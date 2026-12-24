@@ -128,38 +128,6 @@
 # Override with LABBY_WEB_UI_AUTH_DISABLED=true.
 # disable_auth = false                    # default: false
 
-# ── Workspace ────────────────────────────────────────────────────────────────
-
-[workspace]
-# Root directory for the supported filesystem browser.
-# No env var override; config-file only.
-# root = "~/.labby/workspace"              # default: ~/.labby/workspace
-
-# ── Phoenix Assistant ────────────────────────────────────────────────────────
-#
-# Phoenix can launch a container-local Codex App Server (the default) or use
-# an operator-configured OpenAI-compatible HTTP endpoint. Provider endpoints
-# and API keys belong in $LABBY_HOME/.env and are never accepted from the
-# browser. Codex mode forces a read-only sandbox.
-
-[phoenix]
-# enabled = true
-# provider = "codex_app_server"           # default
-# command = "/home/labby/.local/bin/codex"
-# codex_home = "/home/labby/.codex"
-# workspace_root = "/home/labby"
-# model = "gpt-5.6-sol"
-#
-# ExGPT / OpenAI-compatible example:
-# provider = "openai_compatible"
-# model = "chatgpt-browser-medium"
-# Set LABBY_PHOENIX_OPENAI_BASE_URL=http://host:port/v1 in $LABBY_HOME/.env.
-# Full Assistant session lifecycle also requires the provider to expose the ExGPT-style
-# /v1/sessions create, rename, cancel, and close extensions used by this adapter.
-# Set LABBY_PHOENIX_OPENAI_API_KEY there too if the endpoint requires auth.
-# Built-in Agents can use standard OpenAI-compatible providers by selecting
-# LABBY_AGENT_PROVIDER_PROTOCOL=openai in Settings. Omitted or phoenix retains
-# the session extensions; this setting does not change Assistant lifecycle.
 
 # ── Gateway Spawn Guard ───────────────────────────────────────────────────────
 #
@@ -381,8 +349,7 @@
 
 [setup]
 # Operator toggles for `labby setup --provision`. These install optional
-# capabilities on demand — they are NOT baked into the Incus image to keep it
-# slim. Either this table or the matching env var enables a step.
+# capabilities on demand; they are not installed by default. Either this table or the matching env var enables a step.
 
 # Install android-sdk during provision. Only needed by the claude-in-mobile MCP
 # server (it pulls ~300 MiB of JVM + java deps that the gateway core does not
@@ -390,58 +357,32 @@
 # Override: LABBY_ENABLE_ANDROID_SDK=1
 # install_android_sdk = false               # default: false
 
+# ── Artifact Sources ─────────────────────────────────────────────────────────
+#
+# Optional exact-revision repository source for `artifacts.import`. Labby writes
+# verified bytes beneath $LABBY_HOME/artifacts and does not depend on the source
+# afterwards. List every currently accepted endpoint address; a source
+# without a pin is disabled with a startup warning.
+#
+# [[artifacts.sources]]
+# id = "team-repo"
+# kind = "repository"
+# endpoint = "https://repo.internal/api/artifacts/exact"
+# pinned_addresses = ["10.0.0.5"]
+# bearer_token_env = "TEAM_REPO_TOKEN"
+#
+# Private pins need an exact grant: endpoint host name to its private addresses.
+# Public addresses need none. An invalid table stops startup.
+#
+# [artifacts.private_hosts]
+# "repo.internal" = ["10.0.0.5"]
+
 # ── Environment-only credentials ────────────────────────────────────────────
-#
-# Optional exact-revision Depot source for durable Skill Library imports.
-# The endpoint is the authenticated public edge; Labby writes verified bytes
-# beneath $LABBY_HOME/artifacts and does not depend on Depot after import.
-# Resolve and pin every currently accepted public edge address before rollout.
-#
-# [[skill_library.sources]]
-# id = "unraid-team-depot"
-# kind = "depot"
-# endpoint = "https://depot.example.invalid/artifacts/acquire"
-# pinned_addresses = ["203.0.113.10", "2001:db8::10"]
-# bearer_token_env = "UNRAID_TEAM_DEPOT_TOKEN"
 #
 # These MUST be set via environment variables (in ~/.labby/.env), not here:
 #
 #   LABBY_MCP_HTTP_TOKEN       — bearer token for HTTP transport
 #   LABBY_TOKEN_ENCRYPTION_KEY — OAuth provider/refresh-token encryption
 #   LABBY_OAUTH_ENCRYPTION_KEY — native stdio/upstream OAuth encryption
-#   *_URL                     — service base URLs
-#   *_API_KEY                 — service API keys
-#   *_TOKEN                   — service auth tokens
-#   *_USERNAME                — service usernames
-#   *_PASSWORD                — service passwords
+#   any variable named by a `*_env` key above — tokens and client secrets
 # The complete environment-only example is .config/.env.example.
-# Depot discovery is separate from exact-revision acquisition sources.
-# Enabled providers grant instance-shared read access; they do not grant writes.
-[depot]
-public_enabled = true
-
-# When the authoritative catalog runs beside Labby in the same Incus system
-# container, bind the reserved public provider to that loopback service. This
-# replaces the anonymous public catalog; it does not add a second copy whose
-# totals would be summed with the authoritative index.
-# read_project_id = "replace-with-bound-project-id"
-#
-# [depot.public_read_binding]
-# endpoint = "http://127.0.0.1:4101/"
-# bearer_token_env = "LABBY_DEPOT_CATALOG_READ_TOKEN"
-# deployment_id = "catalog-depot"
-#
-# [[artifacts.sources]]
-# id = "public"
-# kind = "depot"
-# endpoint = "https://depot.example.com/api/artifacts/exact"
-# control_plane_url = "https://depot.example.com"
-# bearer_token_env = "LABBY_DEPOT_CATALOG_READ_TOKEN"
-
-# [[depot.providers]]
-# id = "team"
-# name = "Team Depot"
-# endpoint = "https://depot.example.com"
-# enabled = true
-# auth_mode = "bearer"
-# bearer_token_env = "LABBY_DEPOT_TEAM_TOKEN"

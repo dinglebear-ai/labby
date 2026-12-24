@@ -283,8 +283,8 @@ fn clamp_semantic_query_truncates_on_char_boundary() {
 async fn artifact_search_returns_query_backed_entries_outside_injected_catalog() {
     let host = FixtureHost::new(Vec::new()).with_search_entries(vec![CatalogDescriptor::metadata(
         CodeModeCatalogKind::Skill,
-        "public_depot",
-        "depot:skill:fixture",
+        "personal_labby",
+        "library:skill:fixture",
         "fixture skill",
         "query-backed result",
         vec!["skill".to_string()],
@@ -302,12 +302,12 @@ async fn artifact_search_returns_query_backed_entries_outside_injected_catalog()
         .await
         .expect("query-backed search succeeds");
 
-    assert_eq!(value["entries"][0]["id"], "depot:skill:fixture");
+    assert_eq!(value["entries"][0]["id"], "library:skill:fixture");
     assert_eq!(value["entries"][0]["kind"], "skill");
     assert_eq!(value["incompleteSources"], json!([]));
     assert_eq!(
         value["entries"][0]["path"],
-        "skill.public_depot.fixture_skill"
+        "skill.personal_labby.fixture_skill"
     );
 }
 
@@ -317,7 +317,7 @@ async fn artifact_search_returns_one_extra_entry_to_signal_truncation() {
         .map(|index| {
             CatalogDescriptor::metadata(
                 CodeModeCatalogKind::Skill,
-                "public_depot",
+                "personal_labby",
                 &format!("skill-{index}"),
                 &format!("fixture-{index}"),
                 "fixture",

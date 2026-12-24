@@ -170,8 +170,7 @@ The executable allowlist is authoritative and includes, for example:
   setup.
 
 - `gateway → snippets`, `doctor → gateway`, and `setup → gateway` for runtime
-  integration; `skills → skill_library` for library delegation; and
-  `tasks → agents` for pinned Agent execution. The matrix also includes Artifact
+  integration; and `skills → skill_library` for library delegation. The matrix also includes Artifact
   composition edges; do not treat this summary as its complete inventory.
 
 Surface adapters (CLI/MCP/HTTP) must not chain dispatch calls across services

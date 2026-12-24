@@ -17,14 +17,11 @@ export type CatalogTileProps = {
   description?: React.ReactNode
   foot?: [React.ReactNode, React.ReactNode?]
   href?: string
-  pressed?: boolean
   onClick?: () => void
   label?: string
-  /** Stable key a dialog uses to hand focus back to this tile when it closes. */
-  artifactKey?: string
 }
 
-export function CatalogTile({ icon, tone = 'accent', title, badge, description, foot, href, pressed, onClick, label, artifactKey }: CatalogTileProps) {
+export function CatalogTile({ icon, tone = 'accent', title, badge, description, foot, href, onClick, label }: CatalogTileProps) {
   const body = (
     <>
       <span className="catalog-tile-top">
@@ -36,8 +33,8 @@ export function CatalogTile({ icon, tone = 'accent', title, badge, description, 
       {foot ? <span className="catalog-tile-foot"><span>{foot[0]}</span>{foot[1] ? <span>{foot[1]}</span> : null}</span> : null}
     </>
   )
-  if (href) return <a href={href} className="catalog-tile" aria-label={label} data-artifact-key={artifactKey}>{body}</a>
-  return <button type="button" className="catalog-tile" aria-label={label} aria-pressed={pressed} onClick={onClick} data-artifact-key={artifactKey}>{body}</button>
+  if (href) return <a href={href} className="catalog-tile" aria-label={label}>{body}</a>
+  return <button type="button" className="catalog-tile" aria-label={label} onClick={onClick}>{body}</button>
 }
 
 export function CatalogTiles({ children, label }: { children: React.ReactNode; label?: string }) {
@@ -65,4 +62,12 @@ export function catalogAge(value?: string | null, now = Date.now()): string {
   const hours = Math.round(minutes / 60)
   if (hours < 48) return `${hours} h ago`
   return `${Math.round(hours / 24)} d ago`
+}
+
+/** Refresh interval in the largest whole unit it divides into. */
+export function formatCadence(seconds: number): string {
+  if (seconds % 86_400 === 0) return seconds === 86_400 ? 'Daily' : `Every ${seconds / 86_400} d`
+  if (seconds % 3_600 === 0) return seconds === 3_600 ? 'Hourly' : `Every ${seconds / 3_600} h`
+  if (seconds % 60 === 0) return `Every ${seconds / 60} min`
+  return `Every ${seconds} s`
 }

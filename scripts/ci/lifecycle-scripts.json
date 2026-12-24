@@ -3,7 +3,6 @@
     "install.sh",
     "scripts/install.sh",
     "scripts/install-macos-service.sh",
-    "scripts/incus-bootstrap.sh",
     "scripts/with_timeout.sh",
     "scripts/bench-labby-slimming",
     "scripts/build-web.sh",
@@ -12,15 +11,11 @@
     "scripts/tests/smoke-code-mode-state-git.sh",
     "scripts/tests/smoke-code-mode-state-git-v2.sh",
     "scripts/check-feature-slices.sh",
-    "scripts/check-incus-ssh",
     "scripts/check-retired-features.sh",
     "scripts/check-rust-toolchain-sync.sh",
     "scripts/check-version-sync.sh",
     "scripts/kache-gate-selftest.sh",
     "scripts/kache-gate.sh",
-    "scripts/qualify-unified-depot.sh",
-    "scripts/ci/build-incus-image.sh",
-    "scripts/ci/smoke-incus-image.sh",
     "scripts/ci/check-lifecycle-scripts.sh",
     "scripts/ci/install-pinned-cargo-deny.sh",
     "scripts/ci/labby-live-e2e.sh",
@@ -29,13 +24,10 @@
     "scripts/ci/openai-auth-conformance.sh",
     "scripts/ci/run-test-shard.sh",
     "scripts/ci/unraid-plugin-checksums.sh",
-    "scripts/ci/unraid-runtime-tests.sh",
     "scripts/ci/n-minus-one/unix",
     "scripts/ci/n-minus-one/windows",
     "scripts/ci/n-minus-one/macos",
-    "scripts/ci/n-minus-one/incus",
     "scripts/ci/n-minus-one/host-service",
-    "scripts/ci/promote-incus-pointer.sh",
     "scripts/ci/promote-release.sh",
     "scripts/ci/generate-release-sboms.sh",
     "scripts/ci/manage-release-incident.sh",
@@ -54,12 +46,7 @@
     "plugins/scripts/cleanup-leaked-mcp.sh",
     "plugins/scripts/health-check",
     "plugins/scripts/link-claude-mds",
-    "plugins/scripts/protected-mcp-smoke",
-    "scripts/build-tailcat-bridge.sh",
-    "scripts/install-tailcat-depot-assets.sh",
-    "scripts/test-tailcat-bridge.sh",
-    "scripts/package-tailcat-release.sh",
-    "scripts/tests/tailcat-installers.sh"
+    "plugins/scripts/protected-mcp-smoke"
   ],
   "powershell": [
     "scripts/install.ps1"
@@ -71,15 +58,10 @@
     "scripts/tests/installers.sh",
     "scripts/tests/install.ps1.Tests.ps1",
     "scripts/tests/n-minus-one-installers.sh",
-    "scripts/tests/incus-bootstrap-transaction.sh",
-    "scripts/tests/incus-bootstrap-full-fake.py",
-    "scripts/ci/test-incus-contract.py",
     "scripts/ci/test_default_web_build.py",
     "scripts/ci/test_npm_pointer.py",
     "scripts/ci/test_update_safety_oracles.py",
     "scripts/tests/test_timeout.py",
-    "scripts/tests/release-attestation-bundles.sh",
-    "scripts/tests/test_tailcat_release.py",
-    "scripts/tests/tailcat-installers.sh"
+    "scripts/tests/release-attestation-bundles.sh"
   ]
 }

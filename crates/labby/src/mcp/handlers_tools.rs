@@ -324,26 +324,20 @@ impl LabMcpServer {
         };
         #[cfg(feature = "gateway")]
         let add_server_app_visible = admin_app_resources_visible(auth)
-            && self
-                .add_server_app_available_on_mcp_with(mcp_apps_config)
-                .await;
+            && self.add_server_app_available_on_mcp_with(mcp_apps_config);
         #[cfg(feature = "gateway")]
         let gateway_status_app_visible = admin_app_resources_visible(auth)
-            && self
-                .gateway_status_app_available_on_mcp_with(mcp_apps_config)
-                .await;
+            && self.gateway_status_app_available_on_mcp_with(mcp_apps_config);
         #[cfg(feature = "gateway")]
         let settings_app_visible = mcp_apps_config.settings
             && admin_app_resources_visible(auth)
             && self.route_scope.allows_service("setup")
-            && self.service_visible_on_mcp("setup").await;
+            && self.service_visible_on_mcp("setup");
         let mut builtin_names = HashSet::new();
         #[cfg(all(feature = "skills", feature = "gateway"))]
         let skill_library_app_enabled = mcp_apps_config.skill_library;
         #[cfg(all(feature = "skills", not(feature = "gateway")))]
         let skill_library_app_enabled = false;
-        #[cfg(feature = "skills")]
-        let skill_library_allowed_actions = self.allowed_mcp_actions("artifacts").await;
         #[cfg(feature = "skills")]
         let skill_library_mode = if self.skill_library_http_management_visible(&context) {
             let skills_auth = auth_context_from_extensions(&context.extensions);
@@ -351,7 +345,6 @@ impl LabMcpServer {
                 app_visible: skill_library_app_enabled
                     && code_mode_read_scope_allowed(skills_auth)
                     && self.route_scope.exposes_resources(),
-                allowed_actions: skill_library_allowed_actions.as_deref(),
             }
         } else {
             SkillLibraryDescriptorMode::Hidden
@@ -365,7 +358,7 @@ impl LabMcpServer {
                 continue;
             }
             // service_visible_on_mcp already checks route_scope.allows_service.
-            if self.service_visible_on_mcp(svc.name).await {
+            if self.service_visible_on_mcp(svc.name) {
                 #[cfg(feature = "gateway")]
                 if matches!(&project_shadow, ProjectDiscoveryShadow::Bound(_)) {
                     project_shadow_checked_tool_count += 1;
@@ -399,13 +392,7 @@ impl LabMcpServer {
                     }
                 }
                 if tool_projection_mode.includes_atomic() {
-                    let allowed_actions = self.allowed_mcp_actions(svc.name).await;
                     for action in svc.actions {
-                        if allowed_actions.as_ref().is_some_and(|allowed| {
-                            !allowed.iter().any(|candidate| candidate == action.name)
-                        }) {
-                            continue;
-                        }
                         let Some(tool) = self
                             .registry
                             .permanent_tools()

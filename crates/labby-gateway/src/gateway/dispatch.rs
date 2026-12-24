@@ -23,8 +23,7 @@ use super::params::{
     GatewayUsageMetricsParams, LoadoutNameParams, LoadoutPatchParams, LoadoutSpecParams,
     LoadoutUpdateParams, ProtectedRouteNameParams, ProtectedRouteSpecParams,
     ProtectedRouteUpdateParams, ResourceLeaseCreateParams, ResourceLeaseReleaseParams,
-    ResourceLeaseRenewParams, ServiceConfigGetParams, ServiceConfigSetParams,
-    VirtualServerMcpPolicyParams, VirtualServerNameParams, VirtualServerSurfaceParams,
+    ResourceLeaseRenewParams, ServerIdParams, ServiceConfigGetParams, ServiceConfigSetParams,
 };
 use super::types::{
     DiscoveredServerView, DiscoveryExplanationView, ExplainedDiscoveryView, ImportErrorView,
@@ -259,10 +258,6 @@ pub async fn dispatch_with_manager_scoped(
         }
         action if action.starts_with("gateway.protected_route.") => {
             own_dispatch_future(|| handle_protected_route_actions(manager, action, params_value))
-                .await
-        }
-        action if action.starts_with("gateway.virtual_server.") => {
-            own_dispatch_future(|| handle_virtual_server_actions(manager, action, params_value))
                 .await
         }
         action if action.starts_with("gateway.service_") => {
@@ -863,72 +858,6 @@ async fn handle_protected_route_actions(
     }
 }
 
-async fn handle_virtual_server_actions(
-    manager: &GatewayManager,
-    action: &str,
-    params_value: Value,
-) -> Result<Value, ToolError> {
-    match action {
-        "gateway.virtual_server.enable" => {
-            let params: VirtualServerNameParams = parse_params(params_value)?;
-            to_json(manager.enable_virtual_server(&params.id).await?)
-        }
-        "gateway.virtual_server.disable" => {
-            let params: VirtualServerNameParams = parse_params(params_value)?;
-            to_json(manager.disable_virtual_server(&params.id).await?)
-        }
-        "gateway.virtual_server.remove" => {
-            let params: VirtualServerNameParams = parse_params(params_value)?;
-            to_json(manager.remove_virtual_server(&params.id).await?)
-        }
-        "gateway.virtual_server.quarantine.list" => {
-            to_json(manager.list_quarantined_virtual_servers().await?)
-        }
-        "gateway.virtual_server.quarantine.restore" => {
-            let params: VirtualServerNameParams = parse_params(params_value)?;
-            to_json(
-                manager
-                    .restore_quarantined_virtual_server(&params.id)
-                    .await?,
-            )
-        }
-        "gateway.virtual_server.set_surface" => {
-            let params: VirtualServerSurfaceParams = parse_params(params_value)?;
-            to_json(
-                manager
-                    .set_virtual_server_surface(&params.id, &params.surface, params.enabled)
-                    .await?,
-            )
-        }
-        "gateway.virtual_server.get_mcp_policy" => {
-            let params: VirtualServerNameParams = parse_params(params_value)?;
-            to_json(manager.get_virtual_server_mcp_policy(&params.id).await?)
-        }
-        "gateway.virtual_server.set_mcp_policy" => {
-            let params: VirtualServerMcpPolicyParams = parse_params(params_value)?;
-            let service = manager.service_for_virtual_server_id(&params.id).await?;
-            let valid_actions = compiled_service_actions(manager, &service)?;
-            for action in &params.allowed_actions {
-                if !valid_actions
-                    .iter()
-                    .any(|candidate| candidate.name == action.as_str())
-                {
-                    return Err(ToolError::InvalidParam {
-                        message: format!("action `{action}` is not valid for service `{service}`"),
-                        param: "allowed_actions".to_string(),
-                    });
-                }
-            }
-            to_json(
-                manager
-                    .set_virtual_server_mcp_policy(&params.id, &params.allowed_actions)
-                    .await?,
-            )
-        }
-        unknown => unknown_action(unknown),
-    }
-}
-
 async fn handle_service_actions(
     manager: &GatewayManager,
     action: &str,
@@ -968,7 +897,7 @@ async fn handle_gateway_actions(
             to_json(own_dispatch_future(|| manager.list_scoped(&enrichment_scope)).await?)
         }
         "gateway.server.get" => {
-            let params: VirtualServerNameParams = parse_params(params_value)?;
+            let params: ServerIdParams = parse_params(params_value)?;
             enrichment_scope.ensure_visible(&params.id)?;
             to_json(
                 own_dispatch_future(|| manager.get_server_scoped(&params.id, &enrichment_scope))

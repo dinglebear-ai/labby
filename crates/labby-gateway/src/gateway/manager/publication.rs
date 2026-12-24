@@ -4,7 +4,7 @@ use std::future::{Future, ready};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
-use labby_runtime::gateway_config::{GatewayConfig, GatewayLoadoutConfig, VirtualServerConfig};
+use labby_runtime::gateway_config::{GatewayConfig, GatewayLoadoutConfig};
 use labby_runtime::gateway_config::{ProtectedMcpRouteConfig, ProtectedMcpRouteTarget};
 use sha2::{Digest as _, Sha256};
 use tokio::sync::OwnedRwLockReadGuard;
@@ -308,9 +308,8 @@ impl std::error::Error for LoadoutMcpCatalogPublicationError {}
 
 /// Immutable built-in service/action projection for one running Loadout.
 ///
-/// This mirrors current MCP discovery visibility, including virtual-server
-/// enablement, MCP surface policy, and non-empty action allowlists. It remains
-/// observational: it is not a dispatch grant or proof of peer routability.
+/// This mirrors current MCP discovery visibility. It remains observational: it
+/// is not a dispatch grant or proof of peer routability.
 pub struct PublishedLoadoutServiceCatalogSnapshot {
     runtime_config_generation: GatewayRuntimeConfigGeneration,
     service_registry_generation: ServiceRegistryPublicationGeneration,
@@ -625,7 +624,6 @@ struct ManagerPublicationObservation {
 struct McpManagerPublicationObservation {
     runtime_generation: GatewayRuntimeConfigGeneration,
     loadout: Option<GatewayLoadoutConfig>,
-    virtual_servers: Vec<VirtualServerConfig>,
     pool_snapshot: PublishedPoolSnapshot,
 }
 
@@ -633,7 +631,6 @@ impl McpManagerPublicationObservation {
     fn same_publication(&self, other: &Self) -> bool {
         self.runtime_generation == other.runtime_generation
             && self.loadout == other.loadout
-            && self.virtual_servers == other.virtual_servers
             && self.pool_snapshot.generation() == other.pool_snapshot.generation()
             && match (self.pool_snapshot.pool(), other.pool_snapshot.pool()) {
                 (Some(left), Some(right)) => std::sync::Arc::ptr_eq(left, right),
@@ -757,7 +754,6 @@ impl GatewayManager {
                 generation,
                 &config.protected_mcp_routes,
                 &config.loadouts,
-                &config.virtual_servers,
                 route_name,
                 project_id,
                 assigned_loadout_name,
@@ -816,7 +812,6 @@ impl GatewayManager {
                 .iter()
                 .find(|loadout| loadout.name == name)
                 .cloned(),
-            virtual_servers: config.virtual_servers.clone(),
             pool_snapshot: self.runtime.published_pool_snapshot(),
         }
     }
@@ -937,13 +932,9 @@ impl GatewayManager {
                 loadout,
                 &first_tools,
             );
-            let services = build_service_snapshot(
-                first_gateway.runtime_generation,
-                loadout,
-                &first_gateway.virtual_servers,
-                &first_services,
-            )
-            .map_err(|_| LoadoutMcpCatalogPublicationError::CatalogUnavailable)?;
+            let services =
+                build_service_snapshot(first_gateway.runtime_generation, loadout, &first_services)
+                    .map_err(|_| LoadoutMcpCatalogPublicationError::CatalogUnavailable)?;
             let resources = build_resource_snapshot(
                 first_gateway.runtime_generation,
                 first_gateway.pool_snapshot.generation(),
@@ -1032,7 +1023,6 @@ impl GatewayManager {
                 .iter()
                 .find(|loadout| loadout.name == name)
                 .cloned(),
-            virtual_servers: config.virtual_servers.clone(),
         }
     }
 
@@ -1082,7 +1072,6 @@ impl GatewayManager {
             return build_service_snapshot(
                 first_gateway.runtime_generation,
                 loadout,
-                &first_gateway.virtual_servers,
                 &first_catalog,
             );
         }
@@ -1388,14 +1377,11 @@ impl GatewayManager {
 struct ServiceManagerPublicationObservation {
     runtime_generation: GatewayRuntimeConfigGeneration,
     loadout: Option<GatewayLoadoutConfig>,
-    virtual_servers: Vec<VirtualServerConfig>,
 }
 
 impl ServiceManagerPublicationObservation {
     fn same_publication(&self, other: &Self) -> bool {
-        self.runtime_generation == other.runtime_generation
-            && self.loadout == other.loadout
-            && self.virtual_servers == other.virtual_servers
+        self.runtime_generation == other.runtime_generation && self.loadout == other.loadout
     }
 }
 
@@ -1546,7 +1532,6 @@ fn build_prompt_snapshot(
 fn build_service_snapshot(
     runtime_config_generation: GatewayRuntimeConfigGeneration,
     loadout: &GatewayLoadoutConfig,
-    virtual_servers: &[VirtualServerConfig],
     catalog: &PublishedServiceRegistrySnapshot,
 ) -> Result<PublishedLoadoutServiceCatalogSnapshot, LoadoutServiceCatalogPublicationError> {
     let mut selected = std::collections::BTreeMap::new();
@@ -1557,34 +1542,15 @@ fn build_service_snapshot(
             .map(|service| (service.name(), service))
             .collect::<std::collections::BTreeMap<_, _>>();
         for member in &loadout.services {
-            let server = resolve_virtual_server_member(virtual_servers, member);
-            let service_name = server.map_or(member.as_str(), |server| server.service.as_str());
-            let Some(service) = by_name.get(service_name) else {
+            let Some(service) = by_name.get(member.as_str()) else {
                 continue;
-            };
-            let projected = match server {
-                None => (*service).clone(),
-                Some(_) => {
-                    match super::views::mcp_service_policy_for_config(virtual_servers, member) {
-                        super::views::McpServicePolicy::Absent
-                        | super::views::McpServicePolicy::Hidden => continue,
-                        super::views::McpServicePolicy::Unrestricted => (*service).clone(),
-                        super::views::McpServicePolicy::Allowlisted(actions) => {
-                            let allowed = actions
-                                .iter()
-                                .map(String::as_str)
-                                .collect::<std::collections::BTreeSet<_>>();
-                            PublishedService::from_filtered_actions(service, |action| {
-                                matches!(action, "help" | "schema") || allowed.contains(action)
-                            })
-                        }
-                    }
-                }
             };
             if selected
                 .insert(
-                    projected.name().to_string(),
-                    PublishedLoadoutService { service: projected },
+                    service.name().to_string(),
+                    PublishedLoadoutService {
+                        service: (*service).clone(),
+                    },
                 )
                 .is_some()
             {
@@ -1599,13 +1565,6 @@ fn build_service_snapshot(
     })
 }
 
-fn resolve_virtual_server_member<'a>(
-    virtual_servers: &'a [VirtualServerConfig],
-    member: &str,
-) -> Option<&'a VirtualServerConfig> {
-    virtual_servers.iter().find(|server| server.id == member)
-}
-
 struct RoutePublicationObservation {
     generation: GatewayRuntimeConfigGeneration,
     snapshot: Result<PublishedProjectRouteSnapshot, ProjectRoutePublicationError>,
@@ -1615,7 +1574,6 @@ fn project_route_snapshot(
     generation: GatewayRuntimeConfigGeneration,
     routes: &[ProtectedMcpRouteConfig],
     loadouts: &[GatewayLoadoutConfig],
-    virtual_servers: &[VirtualServerConfig],
     route_name: &str,
     project_id: &str,
     assigned_loadout_name: &str,
@@ -1662,10 +1620,8 @@ fn project_route_snapshot(
         .intersect_gateway_subset(target)
         .map_err(|_| ProjectRoutePublicationError::Unavailable)?;
     let mut effective_service_names = std::collections::BTreeSet::new();
-    for member in &effective.services {
-        let service_name = resolve_virtual_server_member(virtual_servers, member)
-            .map_or(member.as_str(), |server| server.service.as_str());
-        if !effective_service_names.insert(service_name.to_string()) {
+    for service_name in &effective.services {
+        if !effective_service_names.insert(service_name.clone()) {
             return Err(ProjectRoutePublicationError::Unavailable);
         }
     }

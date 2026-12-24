@@ -5,10 +5,9 @@ import argparse, hashlib, json, sqlite3
 from pathlib import Path
 from typing import Any
 
-SCHEMA = "labby.multi-user-migration-rehearsal/v2"
+SCHEMA = "labby.multi-user-migration-rehearsal/v3"
 MINIMUM_TABLES = {
     "labby": {"access_metadata", "organizations", "principals", "principal_links", "projects", "access_audit"},
-    "depot": {"skills", "origins", "bundles", "jobs", "uploads", "artifacts"},
 }
 
 def fail(message: str) -> None: raise ValueError(message)
@@ -67,7 +66,7 @@ def validate(document: Any) -> None:
         path = Path(value.get("path", ""))
         if not path.is_absolute() or sha256_file(path) != value.get("sha256"): fail(f"{label} provenance does not match the actual file")
     systems = document.get("systems")
-    if not isinstance(systems, dict) or set(systems) != set(MINIMUM_TABLES): fail("systems must contain exactly labby and depot")
+    if not isinstance(systems, dict) or set(systems) != set(MINIMUM_TABLES): fail("systems must contain exactly labby")
     for system in sorted(MINIMUM_TABLES):
         stages = systems[system]
         if not isinstance(stages, dict) or set(stages) != {"pre", "post"}: fail(f"systems.{system} must contain pre and post")
@@ -84,7 +83,7 @@ def main() -> None:
     root = argparse.ArgumentParser(); commands = root.add_subparsers(dest="command", required=True)
     check = commands.add_parser("verify"); check.add_argument("manifest", type=Path)
     create = commands.add_parser("generate")
-    for flag in ("labby-pre", "labby-post", "depot-pre", "depot-post", "checkpoint", "rollback-checkpoint"): create.add_argument(f"--{flag}", type=Path, required=True)
+    for flag in ("labby-pre", "labby-post", "checkpoint", "rollback-checkpoint"): create.add_argument(f"--{flag}", type=Path, required=True)
     for flag in ("operation-id", "source-commit", "target-commit"): create.add_argument(f"--{flag}", required=True)
     create.add_argument("--output", type=Path, required=True); args = root.parse_args()
     try:

@@ -16,7 +16,6 @@ export async function runGatewayBatch(action: GatewayBatchAction, targets: Gatew
     const gateway = current().find(item => item.id === target.id)
     if (!gateway || gateway.name !== target.name) { reports.push({ ...target, outcome: 'skipped', detail: 'Server is no longer available under the confirmed identity.' }); continue }
     if (action !== 'reload' && (gateway.enabled ?? true) === (action === 'enable')) { reports.push({ ...target, outcome: 'skipped', detail: 'Server already has the requested enabled state.' }); continue }
-    if (action === 'reload' && gateway.transport === 'in_process') { reports.push({ ...target, outcome: 'skipped', detail: 'This server does not support reload.' }); continue }
     try {
       const result = action === 'reload' ? await callbacks.onBatchReload?.(gateway) : await callbacks.onBatchSetEnabled?.(gateway, action === 'enable')
       if (!result) reports.push({ ...target, outcome: 'failed', detail: 'Operation is unavailable.' })

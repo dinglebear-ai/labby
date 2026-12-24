@@ -1,11 +1,10 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 
-import type { ConnectedClient, DiscoveredMcpServer, Gateway, ProtectedMcpRoute } from '../../../../lib/types/gateway.ts'
+import type { ConnectedClient, DiscoveredMcpServer, ProtectedMcpRoute } from '../../../../lib/types/gateway.ts'
 import { setupTargetFor } from './clients-page.tsx'
 import { importStatus } from './imports-page.tsx'
 import { routeTarget } from './routes-page.tsx'
-import { policyLabel, surfaceLabel } from './virtual-servers-page.tsx'
 
 const scanned = (overrides: Partial<DiscoveredMcpServer>): DiscoveredMcpServer => ({
   name: 'notion', source_client: 'claude', source_path: '~/.claude.json', transport: 'http',
@@ -31,14 +30,4 @@ test('protected route target names the Loadout, upstream or backend it serves', 
   assert.equal(routeTarget(route({ target: { kind: 'gateway_subset', loadout: 'ops' } as ProtectedMcpRoute['target'] })), 'Loadout ops')
   assert.equal(routeTarget(route({ upstream: 'github' })), 'Server github')
   assert.equal(routeTarget(route({ backend_url: 'http://backend/mcp' })), 'http://backend/mcp')
-})
-
-test('virtual server surface and policy labels come from real surface and exposure state', () => {
-  const surface = (enabled: boolean) => ({ enabled, connected: enabled })
-  const gateway = { surfaces: { mcp: surface(true), cli: surface(true), api: surface(false), webui: surface(false) }, status: { exposed_tool_count: 3, discovered_tool_count: 5 } } as unknown as Gateway
-  assert.equal(surfaceLabel(gateway), 'MCP · CLI')
-  assert.equal(policyLabel(gateway), 'Allowlist · 3 of 5')
-  assert.equal(policyLabel({ ...gateway, status: { ...gateway.status, exposed_tool_count: 5 } }), 'All actions')
-  assert.equal(policyLabel({ ...gateway, status: { ...gateway.status, exposed_tool_count: 0 } }), 'Hidden')
-  assert.equal(surfaceLabel({ ...gateway, surfaces: undefined }), '—')
 })

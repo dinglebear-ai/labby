@@ -307,7 +307,7 @@ test('a pending import locks cancellation and its source fields until completion
     const input = (label: string) => view.container.querySelector(`input[aria-label="${label}"]`) as HTMLInputElement
     const form = input('Import connection').closest('form')
     assert.ok(form)
-    await setInputValue(input('Import connection'), 'depot')
+    await setInputValue(input('Import connection'), 'team-skills')
     await setInputValue(input('Import artifact ID'), 'artifact-1')
     await setInputValue(input('Import revision ID'), 'revision-1')
     const submit = view.container.querySelector('form button[type="submit"]') as HTMLButtonElement

@@ -204,7 +204,7 @@ mod tests {
                         required_scopes: vec!["lab".into()],
                     });
                 }
-                Ok(vec![router("gateway", false), router("fs", true)])
+                Ok(vec![router("gateway", false), router("doctor", true)])
             })
         }
 
@@ -259,7 +259,7 @@ mod tests {
             .iter()
             .map(|tool| (tool.upstream_name.as_ref(), tool.tool.name.as_ref()))
             .collect::<Vec<_>>();
-        assert_eq!(names, [("labby", "gateway"), ("labby", "fs")]);
+        assert_eq!(names, [("labby", "gateway"), ("labby", "doctor")]);
 
         for (scope, surface) in [
             (ToolScope::default(), CodeModeSurface::Mcp),
@@ -323,7 +323,11 @@ mod tests {
             .await
             .unwrap_err();
         assert_eq!(error.kind, "forbidden");
-        assert!(call("labby::fs", bound_scope().read_only()).await.is_ok());
+        assert!(
+            call("labby::doctor", bound_scope().read_only())
+                .await
+                .is_ok()
+        );
         // An unlisted router is not found, and a namespace allowlist applies.
         let error = call("labby::stash", bound_scope()).await.unwrap_err();
         assert_eq!(error.kind, "not_found");
@@ -336,7 +340,7 @@ mod tests {
         assert_eq!(
             provider.calls.lock().unwrap().len(),
             1,
-            "only labby::fs ran"
+            "only labby::doctor ran"
         );
     }
 

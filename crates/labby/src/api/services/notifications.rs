@@ -40,9 +40,7 @@ async fn list(
             Json(json!({"kind":"forbidden","message":"lab:admin scope required"})),
         ));
     }
-    Ok(Json(
-        json!({"notifications":state.notifications.list().await}),
-    ))
+    Ok(Json(json!({"notifications":state.notifications.list()})))
 }
 #[cfg(feature = "gateway")]
 async fn publish_agent(

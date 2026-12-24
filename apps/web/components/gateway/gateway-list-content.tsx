@@ -32,7 +32,6 @@ import {
   sortToolRows,
   type GatewayFilterState,
   type GatewayPrimaryLens,
-  type GatewaySourceFacet,
   type GatewayStatusFacet,
   type GatewayTransportFacet,
   type ToolFilterState,
@@ -72,7 +71,6 @@ const DEFAULT_TOOL_FILTERS: ToolFilterState = {
   search: '',
   gatewayIds: [],
   exposure: 'all',
-  source: [],
   transport: [],
 }
 
@@ -81,7 +79,6 @@ function buildDefaultGatewayFilters(primaryLens: GatewayPrimaryLens): GatewayFil
     primaryLens,
     search: '',
     status: [],
-    source: [],
     transport: [],
   }
 }
@@ -134,8 +131,8 @@ export interface GatewayListViewProps {
   onBackToGateways: () => void
   onMobileSheetOpenChange: (open: boolean) => void
   onSearchChange: (value: string) => void
-  onGatewayFilterToggle: (group: 'status' | 'source' | 'transport', value: string) => void
-  onToolFilterToggle: (group: 'gatewayIds' | 'source' | 'transport', value: string) => void
+  onGatewayFilterToggle: (group: 'status' | 'transport', value: string) => void
+  onToolFilterToggle: (group: 'gatewayIds' | 'transport', value: string) => void
   onExposureChange: (value: ToolsExposureFilter) => void
   onClearFilters: () => void
   onCreate: () => void
@@ -184,7 +181,7 @@ export function GatewayListContent() {
     true,
     primaryView === 'tools',
   )
-  const { testGateway, reloadGateway, cleanupGateway, removeGateway, removeVirtualServer, createGateway, discoverExternalConfigs, importExternalConfigs, restoreImportTombstone, updateGateway, invalidateGatewayDetail, enableGateway, disableGateway } =
+  const { testGateway, reloadGateway, cleanupGateway, removeGateway, createGateway, discoverExternalConfigs, importExternalConfigs, restoreImportTombstone, updateGateway, invalidateGatewayDetail, enableGateway, disableGateway } =
     useGatewayMutations()
 
   const batchActions = gatewayBatchActions({ enable: enableGateway, disable: disableGateway, reload: reloadGateway })
@@ -320,7 +317,7 @@ export function GatewayListContent() {
   }
 
   const handleGatewayFilterToggle = (
-    group: 'status' | 'source' | 'transport',
+    group: 'status' | 'transport',
     value: string,
   ) => {
     setLastGatewayFilters((current) => {
@@ -328,13 +325,6 @@ export function GatewayListContent() {
         return {
           ...current,
           status: toggleArrayValue(current.status, value as GatewayStatusFacet),
-        }
-      }
-
-      if (group === 'source') {
-        return {
-          ...current,
-          source: toggleArrayValue(current.source, value as GatewaySourceFacet),
         }
       }
 
@@ -346,7 +336,7 @@ export function GatewayListContent() {
   }
 
   const handleToolFilterToggle = (
-    group: 'gatewayIds' | 'source' | 'transport',
+    group: 'gatewayIds' | 'transport',
     value: string,
   ) => {
     setToolFilters((current) => {
@@ -354,13 +344,6 @@ export function GatewayListContent() {
         return {
           ...current,
           gatewayIds: toggleArrayValue(current.gatewayIds, value),
-        }
-      }
-
-      if (group === 'source') {
-        return {
-          ...current,
-          source: toggleArrayValue(current.source, value as GatewaySourceFacet),
         }
       }
 
@@ -385,7 +368,6 @@ export function GatewayListContent() {
       ...current,
       search: '',
       status: [],
-      source: [],
       transport: [],
     }))
   }
@@ -534,13 +516,8 @@ export function GatewayListContent() {
 
   const handleDelete = async (gateway: Gateway) => {
     try {
-      if (gateway.source === 'in_process') {
-        await removeVirtualServer(gateway.id)
-        toast.success('Stale service removed successfully')
-      } else {
-        await removeGateway(gateway.id)
-        toast.success('Server removed successfully')
-      }
+      await removeGateway(gateway.id)
+      toast.success('Server removed successfully')
     } catch (requestError) {
       toast.error(getErrorMessage(requestError, 'Failed to remove server'))
     }
@@ -876,7 +853,6 @@ export function GatewayListView({
                   search={activeSearch}
                   gatewayFilters={{
                     status: gatewayFilters.status,
-                    source: gatewayFilters.source,
                     transport: gatewayFilters.transport,
                   }}
                   toolFilters={toolFilters}

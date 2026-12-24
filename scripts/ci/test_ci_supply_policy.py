@@ -47,7 +47,7 @@ class SupplyPolicyTests(unittest.TestCase):
         self.assertEqual(remaining, [introduced, broken])
         self.assertIn("Pre-existing JavaScript advisory", printed.call_args.args[0])
         # The same advisory in another workspace is new to that workspace.
-        moved = {**existing, "workspace": "apps/tauri"}
+        moved = {**existing, "workspace": "packages/labby-mcp"}
         with mock.patch("builtins.print"):
             self.assertEqual(GATE.drop_baseline_findings([moved], [existing]), [moved])
 

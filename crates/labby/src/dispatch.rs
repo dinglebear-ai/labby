@@ -7,13 +7,8 @@ pub(crate) mod agent_events;
 // sealer shares agent_events' at-rest key handling.
 #[cfg(feature = "gateway")]
 pub mod agent_host;
-pub(crate) mod agent_llm;
 #[cfg(feature = "gateway")]
 pub(crate) mod agent_messages;
-pub(crate) mod agent_payloads;
-pub(crate) mod agents;
-#[cfg(feature = "skills")]
-pub(crate) mod artifact_control;
 #[cfg(feature = "skills")]
 pub(crate) mod artifact_distribution;
 #[cfg(feature = "skills")]
@@ -28,16 +23,11 @@ pub(crate) mod code_mode_authority;
 pub(crate) mod code_mode_search;
 #[cfg(feature = "gateway")]
 pub(crate) mod codemode_notices;
-pub mod depot;
-pub mod depot_publish;
-pub(crate) mod dev_containers;
 pub mod doctor;
 pub mod error;
 #[cfg(feature = "gateway")]
 pub(crate) mod execution_catalog;
 pub mod file_stash;
-pub mod fs;
-pub mod fs_atomic;
 #[cfg(feature = "gateway")]
 pub mod gateway;
 pub mod helpers;
@@ -45,13 +35,7 @@ pub mod lab_admin;
 #[cfg(feature = "gateway")]
 pub mod oauth_subject;
 pub mod path_safety;
-pub(crate) mod phoenix;
-pub(crate) mod phoenix_openai;
-pub(crate) mod phoenix_runtime;
-pub(crate) mod projects;
 pub mod redact;
-#[cfg(feature = "skills")]
-pub mod remote_control;
 pub(crate) mod schema;
 pub mod security;
 pub mod server_logs;
@@ -64,9 +48,5 @@ pub mod skill_sources;
 pub mod skills;
 #[cfg(feature = "gateway")]
 pub mod snippets;
-pub(crate) mod tasks;
 #[cfg(feature = "gateway")]
 pub mod upstream;
-
-#[cfg(all(feature = "gateway", any(feature = "tailcat", test)))]
-pub mod tailcat;

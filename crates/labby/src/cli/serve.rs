@@ -1,174 +1,5 @@
 //! `labby serve` — start the MCP server.
 
-#[cfg(all(feature = "tailcat", unix))]
-mod tailcat {
-    // Compose the opt-in private controller from the hosted gateway authority.
-    use crate::{
-        api::{AppState, tailcat::ControlListener},
-        config::McpPreferences,
-        dispatch::tailcat::{
-            HelperArtifact,
-            manager::{Manager, NativeOwner},
-        },
-    };
-    use anyhow::{Context as _, Result};
-    use std::sync::Arc;
-
-    pub(super) async fn start_control(
-        state: &AppState,
-        auth: Option<&labby_auth::state::AuthState>,
-        mcp: &McpPreferences,
-        notifier: crate::mcp::peers::PeerNotifier,
-    ) -> Result<Option<ControlListener>> {
-        let preferences = &state.config.tailcat;
-        if !preferences.enabled {
-            return Ok(None);
-        }
-        labby_tailcat::ensure_platform_supported().context("Tailcat platform unsupported")?;
-        let auth = auth
-            .filter(|auth| auth.config.mode == labby_auth::config::AuthMode::OAuth)
-            .filter(|_| !state.web_ui_auth_disabled)
-            .ok_or_else(|| {
-                anyhow::anyhow!("Tailcat requires enabled OAuth browser authentication")
-            })?;
-        let key = auth.config.token_encryption_key.clone().ok_or_else(|| {
-            anyhow::anyhow!("Tailcat requires the persistent OAuth encryption key")
-        })?;
-        let adapter = state.access_credential_adapter.clone().ok_or_else(|| {
-            anyhow::anyhow!("Tailcat requires native project credential authority")
-        })?;
-        let gateway = state
-            .gateway_manager
-            .clone()
-            .ok_or_else(|| anyhow::anyhow!("Tailcat requires the hosted gateway"))?;
-        let installation = state
-            .installation_id
-            .as_deref()
-            .ok_or_else(|| anyhow::anyhow!("Tailcat requires an initialized installation"))?
-            .to_owned();
-        let (executable, expected_sha256) =
-            match (&preferences.helper_path, &preferences.helper_sha256) {
-                (Some(path), Some(checksum)) => {
-                    let digest: [u8; 32] = hex::decode(checksum)
-                        .ok()
-                        .and_then(|bytes| bytes.try_into().ok())
-                        .ok_or_else(|| {
-                            anyhow::anyhow!("tailcat.helper_sha256 must be a SHA-256 digest")
-                        })?;
-                    (path.clone(), digest)
-                }
-                (None, None) => {
-                    let root = preferences.bundle_path.clone();
-                    let bundle = tokio::task::spawn_blocking(move || {
-                        crate::dispatch::tailcat::assets::discover(root.as_deref())
-                    })
-                    .await??;
-                    (bundle.helper, bundle.helper_sha256)
-                }
-                _ => anyhow::bail!("configure both tailcat.helper_path and tailcat.helper_sha256"),
-            };
-        let derp_map_url = preferences
-            .derp_map_url
-            .clone()
-            .ok_or_else(|| anyhow::anyhow!("configure an approved HTTPS tailcat.derp_map_url"))?;
-        let state_dir = labby_runtime::lab_home().join("tailcat");
-        crate::installation::secure_file::create_private_dir(&state_dir)
-            .context("initialize private Tailcat helper state directory")?;
-        // Verify artifact and map before publishing even the private control socket.
-        // Actual startup validates another immutable snapshot against this digest.
-        let preflight = labby_tailcat::BridgeConfig {
-            executable: executable.clone(),
-            state_dir: state_dir.clone(),
-            expected_sha256,
-            target: "127.0.0.1:1".parse()?,
-            peer: format!("nodekey:{}", "1".repeat(64)),
-            derp_map_url: derp_map_url.clone(),
-        };
-        tokio::task::spawn_blocking(move || preflight.validate())
-            .await?
-            .context("Tailcat pinned helper validation failed")?;
-        let mut projection_state = state.clone().with_oauth_state(auth.clone());
-        if let Some(routers) = super::build_protected_mcp_routers(&projection_state, mcp, notifier)?
-        {
-            projection_state = projection_state.with_protected_mcp_routers(routers);
-        }
-        let artifact = HelperArtifact {
-            executable,
-            state_dir,
-            expected_sha256,
-            derp_map_url,
-        };
-        let owner = NativeOwner {
-            oauth_enabled: true,
-            runtime: state.access_runtime.clone(),
-            adapter,
-            gateway,
-            installation,
-            key: Arc::new(key),
-            projection: Arc::new(move |authority, route| {
-                crate::api::tailcat::restricted_router(projection_state.clone(), route, authority)
-            }),
-        };
-        let manager = Arc::new(Manager::new(owner, artifact)?);
-        ControlListener::start(preferences.socket_path(), manager)
-            .await
-            .context("publish private Tailcat control socket")
-            .map(Some)
-    }
-
-    #[cfg(test)]
-    mod tests {
-        use super::*;
-        use tower::ServiceExt as _;
-
-        #[tokio::test]
-        async fn disabled_tailcat_preserves_ordinary_authenticated_routes() {
-            let state = AppState::new();
-            assert!(!state.config.tailcat.enabled);
-            let ordinary = crate::api::router::build_router(
-                state.clone(),
-                Some("fixture-token".into()),
-                None,
-                None,
-                &[],
-            );
-            for phase in 0..2 {
-                if phase == 1 {
-                    assert!(
-                        start_control(
-                            &state,
-                            None,
-                            &McpPreferences::default(),
-                            crate::mcp::peers::PeerNotifier::default()
-                        )
-                        .await
-                        .unwrap()
-                        .is_none()
-                    );
-                }
-                for (path, expected) in [
-                    ("/health", axum::http::StatusCode::OK),
-                    ("/v1/setup/actions", axum::http::StatusCode::OK),
-                    ("/tailcat/mcp", axum::http::StatusCode::NOT_FOUND),
-                ] {
-                    let response = ordinary
-                        .clone()
-                        .oneshot(
-                            axum::http::Request::builder()
-                                .uri(path)
-                                .header("authorization", "Bearer fixture-token")
-                                .body(axum::body::Body::empty())
-                                .unwrap(),
-                        )
-                        .await
-                        .unwrap();
-                    assert_eq!(response.status(), expected);
-                }
-            }
-        }
-    }
-}
-
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -363,23 +194,9 @@ fn bootstrap_skill_library(
     let snapshot = store
         .library_snapshot()
         .context("load Skill Library metadata")?;
-    // Admit `[[artifacts.sources]]` once so the import coordinator and the
-    // control plane project exactly the same sources and each disabled source
-    // is warned about exactly once.
-    let sources = crate::dispatch::artifact_sources::admit_host_sources(
-        &config.artifacts,
-        &config.depot,
-        &|name| std::env::var_os(name),
-    );
+    let sources = crate::dispatch::artifact_sources::admit_host_sources(config);
     sources.warn_rejections();
-    let imports = configure_skill_library_imports(&sources, config, &artifacts_root)?;
-    let controls = Arc::new(
-        crate::dispatch::artifact_control::ArtifactControlPlane::from_admitted_sources(
-            &sources,
-            &config.depot,
-        )
-        .map_err(|error| anyhow::anyhow!(error.to_string()))?,
-    );
+    let imports = configure_skill_library_imports(&sources, &artifacts_root)?;
     let blocking = BoundedBlockingExecutor::new(8, Duration::from_secs(2), Duration::from_secs(30))
         .map_err(|_| anyhow::anyhow!("invalid Skill Library blocking executor configuration"))?;
     initialize_first_party_generation_manager(GenerationSeed {
@@ -417,11 +234,8 @@ fn bootstrap_skill_library(
         coordinator,
         projection,
     ));
-    let runtime = Arc::new(crate::dispatch::skill_library::ProcessSkillLibraryRuntime {
-        service,
-        imports,
-        controls,
-    });
+    let runtime =
+        Arc::new(crate::dispatch::skill_library::ProcessSkillLibraryRuntime { service, imports });
     crate::dispatch::skill_library::install_process_runtime(Arc::clone(&runtime))
         .map_err(|_| anyhow::anyhow!("Skill Library runtime was already initialized"))?;
 
@@ -431,12 +245,10 @@ fn bootstrap_skill_library(
 #[cfg(feature = "skills")]
 fn configure_skill_library_imports(
     sources: &crate::dispatch::artifact_sources::HostArtifactSources<'_>,
-    config: &LabConfig,
     artifacts_root: &Path,
 ) -> Result<Arc<crate::dispatch::skill_library::import::ImportCoordinator>> {
     crate::dispatch::skill_library::import::ImportCoordinator::from_admitted_sources(
         sources,
-        config,
         &artifacts_root.join("acquisition"),
         &|name| std::env::var_os(name),
     )
@@ -450,10 +262,7 @@ fn bootstrap_selected_skill_library_with<T>(
     health: &crate::runtime_health::SubsystemHealth,
     bootstrap: impl FnOnce() -> Result<T>,
 ) -> Option<T> {
-    if !["artifacts", "bundles", "jobs", "sources", "uploads"]
-        .iter()
-        .any(|service| registry.service(service).is_some())
-    {
+    if registry.service("artifacts").is_none() {
         return None;
     }
 
@@ -540,9 +349,6 @@ async fn run_server(
 ) -> Result<ExitCode> {
     #[cfg(not(feature = "gateway"))]
     let _ = oauth_theme;
-    if config.tailcat.enabled && !cfg!(all(feature = "tailcat", unix)) {
-        anyhow::bail!("Tailcat requires a macOS/Linux build with the tailcat feature");
-    }
     if args.auto_update {
         crate::self_update::require_macos()?;
         if matches!(args.transport, Some(Transport::Stdio)) || args.command.is_some() {
@@ -734,22 +540,6 @@ async fn run_server(
             Arc::new(AccessRuntime::blocked_unavailable())
         }
     };
-    #[cfg(all(feature = "tailcat", feature = "gateway", unix))]
-    if installation_paths
-        .root()
-        .join("tailcat/enrollments")
-        .try_exists()?
-    {
-        // The daemon lifecycle lock is already held. Reconcile native custody
-        // before publishing HTTP or private control listeners.
-        let _writer = access_runtime.acquire_bootstrap_writer().await?;
-        let store = access_runtime.store().await?;
-        crate::dispatch::setup::tailcat_enrollment::reconcile_pending(&installation_paths, &store)
-            .await
-            .map_err(|_| {
-                anyhow::anyhow!("Tailcat credential custody requires recovery before startup")
-            })?;
-    }
     // Hermetic live-test binaries need a durable principal behind the static bearer so the
     // protected API/MCP/CLI adapters exercise their real authority paths. This hook is compiled
     // out of product builds and only active in test-support (`proxy-testkit`) builds, where it
@@ -772,10 +562,6 @@ async fn run_server(
             .await
             .context("bootstrap live-test static bearer authority")?;
     }
-    let _authority_projection =
-        crate::dispatch::depot::authority_projection::start_managed_projection(&config.depot)
-            .await
-            .context("start managed Depot authority projection")?;
     let file_stash_runtime =
         initialize_selected_file_stash_runtime(&registry, config, capability_health.as_ref()).await;
 
@@ -875,20 +661,8 @@ async fn run_server(
         crate::skills::watch::spawn(move || notify_skills());
     }
     config
-        .depot
-        .validate_public_acquisition_with_env(&config.artifacts, &|name| std::env::var_os(name))
+        .artifact_private_hosts()
         .map_err(anyhow::Error::msg)?;
-    let depot_secrets = crate::dispatch::depot::manager::SecretSnapshot::capture(&config.depot);
-    depot_secrets
-        .validate_local_credentials(&config.depot)
-        .map_err(anyhow::Error::msg)?;
-    let depot_policy =
-        crate::dispatch::depot::manager::host_policy(&config.depot).map_err(anyhow::Error::msg)?;
-    let depot_manager = Arc::new(crate::dispatch::depot::manager::Manager::new(
-        &config.depot,
-        depot_secrets,
-        depot_policy.clone(),
-    ));
     #[cfg(feature = "gateway")]
     let gateway_manager = build_gateway_runtime(
         config,
@@ -901,7 +675,6 @@ async fn run_server(
         notifier.clone(),
         resource_registry.clone(),
         integrated_trusted_host,
-        Arc::clone(&depot_manager),
         oauth_theme,
     )
     .await?;
@@ -1137,7 +910,7 @@ async fn run_server(
             tracing::warn!(
                 subsystem = "notifications",
                 error = %error,
-                "persistent notification inbox unavailable; using in-memory inbox"
+                "stored notification inbox unavailable; showing an empty inbox"
             );
             Arc::new(crate::notifications::NotificationCenter::default())
         }
@@ -1145,16 +918,7 @@ async fn run_server(
 
     let mut state = AppState::from_registry(registry)
         .with_config(config.clone())
-        .with_notification_center(Arc::clone(&notification_center))
-        .with_depot_manager(Arc::clone(&depot_manager), depot_policy)
-        .with_depot_storage(
-            config_path.clone(),
-            dotenv_path().unwrap_or_else(|_| ".env".into()),
-            config_path
-                .parent()
-                .unwrap_or_else(|| Path::new("."))
-                .join("depot-transactions"),
-        )
+        .with_notification_center(notification_center)
         .with_access_runtime(Arc::clone(&access_runtime))
         .with_file_stash_runtime(Arc::clone(&file_stash_runtime))
         .with_http_bind_host(host.clone());
@@ -1341,48 +1105,6 @@ async fn run_server(
         );
     }
 
-    // Wire the configured workspace root into AppState so the fs
-    // service serves `fs.list` / `fs.preview` without re-reading config
-    // per request. Failure is non-fatal: invalid root keeps fs calls on the
-    // structured `workspace_not_configured` path.
-    //
-    // Guarded by `feature = "fs"` so a build without fs cannot report the
-    // service as enabled at startup just because a `[workspace].root` is
-    // configured.
-    #[cfg(feature = "fs")]
-    {
-        let workspace_runtime = crate::workspace::WorkspaceRuntimeBuilder::new(
-            crate::workspace::WorkspaceRuntimeConfig {
-                root: config.workspace.root.clone(),
-                home: workspace_runtime_home(),
-            },
-        )
-        .build();
-        if let Some(root) = workspace_runtime.workspace_root() {
-            tracing::info!(
-                subsystem = "startup",
-                phase = "fs.workspace_root",
-                path = %root.display(),
-                "workspace filesystem browser enabled"
-            );
-            state = state.with_workspace_root(root.to_path_buf());
-        } else {
-            let detail = workspace_runtime
-                .workspace_root_error()
-                .unwrap_or("workspace root is invalid");
-            capability_health.record_degraded(
-                crate::runtime_health::WORKSPACE_UNAVAILABLE,
-                format!("filesystem browser is disabled: {detail}"),
-            );
-            tracing::warn!(
-                subsystem = "startup",
-                phase = "fs.workspace_root",
-                error = detail,
-                "workspace.root invalid; fs service disabled"
-            );
-        }
-    }
-
     if let Some(web_assets_dir) = web_assets_dir {
         tracing::info!(
             subsystem = "web_server",
@@ -1424,11 +1146,6 @@ async fn run_server(
         "startup plan resolved"
     );
 
-    let _depot_notification_monitor = crate::notifications::spawn_depot_failure_monitor(
-        Arc::new(crate::dispatch::depot::DepotClient::from_env()),
-        Arc::clone(&notification_center),
-    );
-
     let result = run_http(
         &host,
         port,
@@ -1447,24 +1164,6 @@ async fn run_server(
     .await;
     file_stash_runtime.shutdown().await;
     result
-}
-
-#[cfg(feature = "fs")]
-fn workspace_runtime_home() -> Option<PathBuf> {
-    workspace_runtime_home_from_env_values(
-        std::env::var_os("HOME"),
-        std::env::var_os("USERPROFILE"),
-    )
-}
-
-#[cfg(feature = "fs")]
-fn workspace_runtime_home_from_env_values(
-    home: Option<std::ffi::OsString>,
-    userprofile: Option<std::ffi::OsString>,
-) -> Option<PathBuf> {
-    home.filter(|value| !value.is_empty())
-        .or_else(|| userprofile.filter(|value| !value.is_empty()))
-        .map(PathBuf::from)
 }
 
 fn resolve_web_assets_dir(web: &crate::config::WebPreferences) -> Option<PathBuf> {
@@ -1817,8 +1516,9 @@ async fn run_http(
     // Bind once before the router captures AppState. Port zero and hostname
     // resolution must use the socket the server will actually serve.
     let (state, tcp_listener) = if matches!(transport, Transport::Http) {
-        let (listener, destination) = bind_http_listener(host, port).await?;
-        (state.with_phoenix_mcp_url(destination), Some(listener))
+        let listener = bind_http_listener(host, port).await?;
+        let host = listener_host(listener.local_addr()?);
+        (state.with_listener_host(host), Some(listener))
     } else {
         (state, None)
     };
@@ -1842,14 +1542,6 @@ async fn run_http(
     let mut effective_mcp_config = mcp_config.clone();
     effective_mcp_config.host = Some(host.to_string());
     effective_mcp_config.port = Some(port);
-    #[cfg(all(feature = "tailcat", unix))]
-    let _tailcat_control = tailcat::start_control(
-        &state,
-        auth_state.as_ref(),
-        &effective_mcp_config,
-        notifier.clone(),
-    )
-    .await?;
     #[cfg(feature = "gateway")]
     let router = build_http_router(
         state,
@@ -2250,7 +1942,7 @@ mod update_shutdown_tests {
     }
 }
 
-async fn bind_http_listener(host: &str, port: u16) -> Result<(tokio::net::TcpListener, String)> {
+async fn bind_http_listener(host: &str, port: u16) -> Result<tokio::net::TcpListener> {
     let addr = bind_addr(host, port);
     tracing::info!(
         subsystem = "api_server",
@@ -2259,33 +1951,35 @@ async fn bind_http_listener(host: &str, port: u16) -> Result<(tokio::net::TcpLis
         transport = "http",
         "binding HTTP listener"
     );
-    let listener = bind_or_reclaim(&addr, port).await?;
-    let destination = crate::dispatch::phoenix::listener_mcp_url(listener.local_addr()?);
-    Ok((listener, destination))
+    bind_or_reclaim(&addr, port).await
+}
+
+/// Host part of the URL that reaches a listener bound to `address`. A wildcard
+/// bind is reached over loopback.
+fn listener_host(address: SocketAddr) -> String {
+    use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+
+    match address.ip() {
+        IpAddr::V4(ip) if ip.is_unspecified() => Ipv4Addr::LOCALHOST.to_string(),
+        IpAddr::V6(ip) if ip.is_unspecified() => format!("[{}]", Ipv6Addr::LOCALHOST),
+        IpAddr::V4(ip) => ip.to_string(),
+        IpAddr::V6(ip) => format!("[{ip}]"),
+    }
 }
 
 #[cfg(test)]
-mod phoenix_listener_binding_tests {
-    #[tokio::test]
-    async fn ephemeral_binding_supplies_a_reachable_phoenix_endpoint() {
-        for host in ["127.0.0.1", "::1"] {
-            let (listener, url) = super::bind_http_listener(host, 0).await.unwrap();
-            let address = listener.local_addr().unwrap();
-            assert_ne!(address.port(), 0);
-            assert_eq!(url, format!("http://{address}/mcp"));
-            let destination = url
-                .strip_prefix("http://")
-                .unwrap()
-                .strip_suffix("/mcp")
-                .unwrap();
-            let stream = tokio::time::timeout(
-                std::time::Duration::from_secs(1),
-                tokio::net::TcpStream::connect(destination),
-            )
-            .await
-            .unwrap()
-            .unwrap();
-            assert_eq!(stream.peer_addr().unwrap(), address);
+mod listener_host_tests {
+    #[test]
+    fn preserves_specific_addresses_and_normalizes_wildcards() {
+        for (address, expected) in [
+            ("127.0.0.1:9123", "127.0.0.1"),
+            ("192.0.2.42:9123", "192.0.2.42"),
+            ("0.0.0.0:9123", "127.0.0.1"),
+            ("[::1]:9123", "[::1]"),
+            ("[2001:db8::42]:9123", "[2001:db8::42]"),
+            ("[::]:9123", "[::1]"),
+        ] {
+            assert_eq!(super::listener_host(address.parse().unwrap()), expected);
         }
     }
 }
@@ -2677,7 +2371,6 @@ async fn build_gateway_runtime(
     notifier: PeerNotifier,
     resource_registry: Option<labby_auth::resource_registry::ResourceRegistry>,
     integrated_trusted_host: bool,
-    depot_manager: Arc<crate::dispatch::depot::manager::Manager>,
     oauth_theme: CliTheme,
 ) -> Result<Arc<GatewayManager>> {
     let gateway_runtime = GatewayRuntimeHandle::default();
@@ -2882,9 +2575,7 @@ async fn build_gateway_runtime(
         crate::skills::code_mode::CanonicalCodeModeSkillProvider,
     ));
     let gateway_manager = gateway_manager.with_code_mode_artifact_search_provider(Arc::new(
-        crate::dispatch::code_mode_search::ProductCodeModeArtifactSearchProvider::production(
-            depot_manager,
-        )?,
+        crate::dispatch::code_mode_search::ProductCodeModeArtifactSearchProvider::production()?,
     ));
     let gateway_manager = gateway_manager.with_code_mode_personal_oauth_provider(Arc::new(
         crate::dispatch::code_mode_authority::CanonicalPersonalOauthProvider,
@@ -3444,9 +3135,9 @@ fn build_mcp_service(
     mcp_config: &crate::config::McpPreferences,
     notifier: PeerNotifier,
 ) -> Result<StreamableHttpService<LabMcpServer, NeverSessionManager>> {
-    // Admit only this bound endpoint for the native Phoenix client. Keep the
-    // additional host scoped to root MCP, not protected upstream routes.
-    let local_host: Vec<_> = state.phoenix_runtime.local_mcp_host().into_iter().collect();
+    // Admit the address this listener is bound to. Keep the additional host
+    // scoped to root MCP, not protected upstream routes.
+    let local_host: Vec<_> = state.listener_host.clone().into_iter().collect();
     build_mcp_service_with_scope(
         state,
         mcp_config,
@@ -3533,7 +3224,6 @@ fn build_mcp_service_with_scope(
     };
     #[cfg(not(feature = "gateway"))]
     let shared_route_runtime: Arc<crate::mcp::runtime::McpRouteRuntime> = Default::default();
-    shared_route_runtime.configure_depot(Arc::clone(&state.depot));
     shared_route_runtime
         .configure_trust_forwarded_headers(state.config.api.trust_forwarded_headers);
     #[cfg(feature = "gateway")]
@@ -3639,14 +3329,6 @@ fn build_protected_mcp_routers(
         routers.insert(route.name, router);
     }
     Ok(Some(routers))
-}
-
-#[cfg(all(test, feature = "gateway", unix))]
-pub(crate) fn tailcat_test_projection(
-    state: &AppState,
-) -> Result<std::collections::HashMap<String, axum::Router>> {
-    build_protected_mcp_routers(state, &state.config.mcp, PeerNotifier::default())?
-        .ok_or_else(|| anyhow::anyhow!("test projection missing"))
 }
 
 /// Build the allowed hosts list for DNS rebinding protection.
@@ -3886,11 +3568,6 @@ fn find_listening_inode(path: &str, hex_port: &str) -> Option<u64> {
 #[cfg(test)]
 #[allow(clippy::panic)]
 mod tests {
-    #[cfg(feature = "fs")]
-    use std::ffi::OsString;
-    #[cfg(feature = "fs")]
-    use std::path::PathBuf;
-
     use axum::body::Body;
     use axum::http::{Request, StatusCode};
     use futures::StreamExt;
@@ -3898,8 +3575,6 @@ mod tests {
 
     #[cfg(feature = "gateway")]
     use super::stdio_guard_degrades_gateway;
-    #[cfg(feature = "fs")]
-    use super::workspace_runtime_home_from_env_values;
     use super::{
         McpArgs, PeerNotifier, ServeCommand, Transport, allowed_hosts, allowed_origins, bind_addr,
         build_http_router, filter_registry, initialize_selected_file_stash_runtime,
@@ -4062,22 +3737,6 @@ mod tests {
 
     #[cfg(feature = "skills")]
     #[test]
-    fn every_artifact_control_service_runs_skill_library_bootstrap_independently() {
-        for service in ["artifacts", "bundles", "jobs", "sources", "uploads"] {
-            let registry =
-                filter_registry(build_default_registry(), &[service.to_owned()]).unwrap();
-            let health = crate::runtime_health::SubsystemHealth::default();
-            let result = bootstrap_selected_skill_library_with(&registry, &health, || Ok(41_u8));
-            assert_eq!(
-                result,
-                Some(41),
-                "{service} must initialize the shared runtime"
-            );
-        }
-    }
-
-    #[cfg(feature = "skills")]
-    #[test]
     fn invalid_import_source_isolated_before_runtime_publication() {
         use crate::config::{ArtifactPreferences, ArtifactSourceConfig, ArtifactSourceKind};
 
@@ -4085,30 +3744,23 @@ mod tests {
         let mut config = LabConfig {
             artifacts: ArtifactPreferences {
                 sources: vec![ArtifactSourceConfig {
-                    id: "depot".to_owned(),
-                    kind: ArtifactSourceKind::Depot,
+                    id: "team-repo".to_owned(),
+                    kind: ArtifactSourceKind::Repository,
                     endpoint: "not a url".to_owned(),
                     control_plane_url: None,
                     pinned_addresses: Vec::new(),
                     bearer_token_env: None,
                 }],
+                ..ArtifactPreferences::default()
             },
             ..LabConfig::default()
         };
-        let sources = crate::dispatch::artifact_sources::admit_host_sources(
-            &config.artifacts,
-            &config.depot,
-            &|_| None,
-        );
-        assert!(configure_skill_library_imports(&sources, &config, root.path()).is_ok());
+        let sources = crate::dispatch::artifact_sources::admit_host_sources(&config);
+        assert!(configure_skill_library_imports(&sources, root.path()).is_ok());
 
         config.artifacts = ArtifactPreferences::default();
-        let sources = crate::dispatch::artifact_sources::admit_host_sources(
-            &config.artifacts,
-            &config.depot,
-            &|_| None,
-        );
-        assert!(configure_skill_library_imports(&sources, &config, root.path()).is_ok());
+        let sources = crate::dispatch::artifact_sources::admit_host_sources(&config);
+        assert!(configure_skill_library_imports(&sources, root.path()).is_ok());
     }
 
     #[test]
@@ -4144,28 +3796,6 @@ mod tests {
         assert!(!resolve_web_ui_auth_disabled(&WebPreferences::default(), true, false).unwrap());
         assert!(!resolve_web_ui_auth_disabled(&WebPreferences::default(), true, true).unwrap());
         assert!(!resolve_web_ui_auth_disabled(&WebPreferences::default(), false, false).unwrap());
-    }
-
-    #[cfg(feature = "fs")]
-    #[test]
-    fn workspace_runtime_home_uses_userprofile_when_home_is_absent() {
-        let resolved = workspace_runtime_home_from_env_values(
-            None,
-            Some(OsString::from("/tmp/lab-userprofile")),
-        );
-
-        assert_eq!(resolved, Some(PathBuf::from("/tmp/lab-userprofile")));
-    }
-
-    #[cfg(feature = "fs")]
-    #[test]
-    fn workspace_runtime_home_uses_userprofile_when_home_is_empty() {
-        let resolved = workspace_runtime_home_from_env_values(
-            Some(OsString::from("")),
-            Some(OsString::from("/tmp/lab-userprofile")),
-        );
-
-        assert_eq!(resolved, Some(PathBuf::from("/tmp/lab-userprofile")));
     }
 
     #[test]
@@ -4383,14 +4013,14 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn phoenix_listener_host_is_admitted_without_other_hosts() {
-        for (url, accepted) in [
-            ("http://192.0.2.42:9123/mcp", "192.0.2.42:9123"),
-            ("http://192.0.2.42:80/mcp", "192.0.2.42"),
-            ("http://192.0.2.42:80/mcp", "192.0.2.42:80"),
-            ("http://[2001:db8::42]:9123/mcp", "[2001:db8::42]:9123"),
+    async fn listener_host_is_admitted_without_other_hosts() {
+        for (listener_host, accepted) in [
+            ("192.0.2.42", "192.0.2.42:9123"),
+            ("192.0.2.42", "192.0.2.42"),
+            ("192.0.2.42", "192.0.2.42:80"),
+            ("[2001:db8::42]", "[2001:db8::42]:9123"),
         ] {
-            let state = AppState::new().with_phoenix_mcp_url(url);
+            let state = AppState::new().with_listener_host(listener_host);
             let service = super::build_mcp_service(
                 &state,
                 &McpPreferences::default(),
@@ -4409,7 +4039,7 @@ mod tests {
                     .header("host", host)
                     .header("content-type", "application/json")
                     .header("accept", "application/json, text/event-stream")
-                    .body(Body::from(r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2026-07-28","capabilities":{},"clientInfo":{"name":"phoenix-host-test","version":"1"}}}"#))
+                    .body(Body::from(r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2026-07-28","capabilities":{},"clientInfo":{"name":"listener-host-test","version":"1"}}}"#))
                     .unwrap()
             ).await.unwrap();
                 assert_eq!(response.status(), expected, "Host {host}");

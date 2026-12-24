@@ -34,15 +34,8 @@ runs:
       run: |
         set -euo pipefail
         # Toolchain prerequisites shared by every Rust job. Deliberately no GTK,
-        # WebKit, or other Tauri/GUI packages: this action runs on 16 jobs and
-        # only one of them (Labby desktop Tauri (Linux)) builds a GUI, and that job
-        # installs its own desktop dependencies. Requiring them here made the
-        # action non-portable across the runner images behind a single pool
-        # label — `libwebkit2gtk-4.1-dev` does not exist on Ubuntu focal, so
-        # any job that landed on a focal runner died in setup, before it
-        # compiled a line of code. Tauri v2 needs 4.1 specifically, so a 4.0
-        # fallback here would have installed the wrong library rather than
-        # fixing anything.
+        # WebKit, or other GUI packages: no job builds a GUI, and they do not
+        # exist on every runner image, so requiring them fails jobs in setup.
         packages="build-essential lld pkg-config libssl-dev libdbus-1-dev libcap-ng-dev"
         need_install=false
         command -v cc >/dev/null 2>&1 || need_install=true

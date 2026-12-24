@@ -389,9 +389,7 @@ mod tests {
     #[cfg(feature = "proxy-testkit")]
     use labby_gateway::upstream::pool::UpstreamPool;
     #[cfg(feature = "proxy-testkit")]
-    use labby_runtime::gateway_config::{
-        GatewayConfig, GatewayLoadoutConfig, VirtualServerConfig, VirtualServerSurfacesConfig,
-    };
+    use labby_runtime::gateway_config::{GatewayConfig, GatewayLoadoutConfig};
 
     use super::*;
     use crate::access::BootstrapOwnerInput;
@@ -630,16 +628,6 @@ mod tests {
                     name: "production".into(),
                     services: vec!["setup".into()],
                     ..Default::default()
-                }],
-                virtual_servers: vec![VirtualServerConfig {
-                    id: "setup".into(),
-                    service: "setup".into(),
-                    enabled: true,
-                    surfaces: VirtualServerSurfacesConfig {
-                        mcp: true,
-                        ..Default::default()
-                    },
-                    mcp_policy: None,
                 }],
                 ..Default::default()
             })

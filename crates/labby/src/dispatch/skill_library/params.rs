@@ -175,11 +175,6 @@ pub(crate) struct ArtifactForkPersonalParams {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum SourceSelector {
-    Depot {
-        connection_id: String,
-        artifact_id: String,
-        revision_id: String,
-    },
     Repository {
         connection_id: String,
         artifact_id: String,
@@ -189,29 +184,18 @@ pub(crate) enum SourceSelector {
 
 impl SourceSelector {
     pub(crate) fn provider_authority(&self) -> String {
-        match self {
-            Self::Depot { connection_id, .. } => format!("depot:{connection_id}"),
-            Self::Repository { connection_id, .. } => format!("repository:{connection_id}"),
-        }
+        let Self::Repository { connection_id, .. } = self;
+        format!("repository:{connection_id}")
     }
 
     pub(crate) fn artifact_id(&self) -> &str {
-        match self {
-            Self::Depot { artifact_id, .. } | Self::Repository { artifact_id, .. } => artifact_id,
-        }
+        let Self::Repository { artifact_id, .. } = self;
+        artifact_id
     }
 
     pub(crate) fn revision_id(&self) -> &str {
-        match self {
-            Self::Depot { revision_id, .. } | Self::Repository { revision_id, .. } => revision_id,
-        }
-    }
-
-    pub(crate) fn depot_connection_id(&self) -> Option<&str> {
-        match self {
-            Self::Depot { connection_id, .. } => Some(connection_id),
-            Self::Repository { .. } => None,
-        }
+        let Self::Repository { revision_id, .. } = self;
+        revision_id
     }
 }
 
@@ -263,7 +247,7 @@ mod tests {
     fn personal_fork_wire_accepts_only_exact_source_and_local_identity_fields() {
         let valid = serde_json::json!({
             "source": {
-                "kind": "depot",
+                "kind": "repository",
                 "connection_id": "primary",
                 "artifact_id": "artifact-a",
                 "revision_id": "sha256:exact"
@@ -285,7 +269,7 @@ mod tests {
         ] {
             let mut value = serde_json::json!({
                 "source": {
-                    "kind": "depot",
+                    "kind": "repository",
                     "connection_id": "primary",
                     "artifact_id": "artifact-a",
                     "revision_id": "sha256:exact"
@@ -305,7 +289,7 @@ mod tests {
     #[test]
     fn import_wire_accepts_only_server_connection_and_exact_selector() {
         let unknown = serde_json::json!({
-            "source": { "kind": "depot", "connection_id": "primary", "artifact_id": "skill", "revision_id": "sha256:exact", "server_path": "/etc" },
+            "source": { "kind": "repository", "connection_id": "primary", "artifact_id": "skill", "revision_id": "sha256:exact", "server_path": "/etc" },
             "expected_library_version": 0,
             "idempotency_key": "request-1"
         });
@@ -317,9 +301,16 @@ mod tests {
         });
         assert!(serde_json::from_value::<ImportParams>(bytes).is_err());
 
+        let retired = serde_json::json!({
+            "source": { "kind": "depot", "connection_id": "primary", "artifact_id": "skill", "revision_id": "sha256:exact" },
+            "expected_library_version": 0,
+            "idempotency_key": "request-1"
+        });
+        assert!(serde_json::from_value::<ImportParams>(retired).is_err());
+
         let batch = serde_json::json!({
             "sources": [
-                { "kind": "depot", "connection_id": "primary", "artifact_id": "one", "revision_id": "sha256:one" },
+                { "kind": "repository", "connection_id": "primary", "artifact_id": "one", "revision_id": "sha256:one" },
                 { "kind": "repository", "connection_id": "repo-1", "artifact_id": "two", "revision_id": "sha256:two" }
             ],
             "expected_library_version": 0,

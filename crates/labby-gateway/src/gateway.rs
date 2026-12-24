@@ -1,5 +1,5 @@
 //! Gateway runtime: `GatewayManager`, catalog/dispatch, OAuth lifecycle,
-//! protected-route projection, virtual-server projection, and the Code Mode
+//! protected-route projection, and the Code Mode
 //! host binding.
 //!
 //! This tree was extracted from Labby's `crate::dispatch::gateway`. It is
@@ -33,7 +33,6 @@ pub mod service_registry;
 pub mod shared;
 pub mod types;
 pub mod view_models;
-mod virtual_servers;
 
 pub use catalog::{ACTIONS, AUTHORITATIVE_RESULT_ACTIONS, requires_authoritative_result};
 pub use client::{current_gateway_manager, install_gateway_manager, require_gateway_manager};

@@ -12,15 +12,6 @@ This document is the authoritative contract for CI, release, and artifact delive
 
 ## CI Path Routing
 
-Tailcat browser/adapter packages, Go bridge sources and locks, native transport
-boundary changes, and bridge packaging/test helpers route the credentialless
-`tailcat-tests` job. It runs both npm safety suites plus native Go race and WASM
-tests on a hosted runner with pinned Node/Go versions. `ci-gate` requires success
-when Tailcat is routed; a skip is legitimate only for unrelated paths. These
-deterministic suites launch no microVM and use no relay or provider credentials;
-the explicitly ignored real-browser/native-VM acceptance remains separate live
-qualification.
-
 The docs-check job also runs the pure-Python Microsandbox implementation skill
 receipt tests and its path-routing regression. Every file under
 `plugins/labby/.apm/skills/implement-in-microsandbox/` routes to that job, including
@@ -102,10 +93,8 @@ Those tests supplement, but do not replace, the real-process evidence lane.
 The shared Linux Rust setup installs `libcap-ng-dev` and probes `libcap-ng`
 through pkg-config so all-feature Microsandbox SDK links have their native
 capability library before compilation.
-The independent Incus builder installs the same development library in its
-custom setup command. Its image package floor includes `libcap-ng0` so the
-all-feature CLI can load the capability library during image smoke and normal
-provisioning.
+The host provisioning package floor includes `libcap-ng0` so the all-feature CLI
+can load the capability library.
 
 `ci.yml` starts with a `changes` job that runs `scripts/ci/changed_paths.py`.
 The classifier runs on every event, including fork pull requests, on
@@ -117,7 +106,7 @@ Independent policy, repository-contract, protected-docs and unconditional
 verification workflows also run.
 That classifier maps the changed file list into stable routing categories:
 `all`, `docs`, `docs_check`, `workflow`, `rust_compile`, `rust_test`, `web`,
-`browser_extension`, `desktop`, `npm`, `incus`, `security`,
+`browser_extension`, `npm`, `security`,
 `javascript_advisories`, `release`, `unraid`, and `verification`. Scheduled and manual runs enable every category so periodic/manual
 validation stays broad.
 
@@ -310,7 +299,7 @@ jobs when their changed-path category is enabled:
 | Browser extension | `browser_extension` | frozen npm install, Node tests, and TypeScript type-check for extension and shared Browser Bridge protocol changes; explicitly aggregated by `ci-gate` |
 | Compile | `rust_compile` | `cargo check --workspace --all-features` |
 | MSRV | `rust_features`, or `extended` with `rust_compile` | `cargo +1.99.1 check --workspace --all-features --all-targets --locked`; the pin is the MSRV, so on ordinary pull requests Clippy's all-target passes compile the same code with the same compiler |
-| Feature slices | `rust_features`, or `extended` with `rust_compile` | required by `ci-gate` when routed; warm `labby` lib/bins at normal concurrency, then run `cargo check -p labby --no-default-features --features <slice> --all-targets --locked` for `gateway`, `gateway-host`, `integrated-gateway`, `fs`, `skills`, and `openapi-mcp` at the same concurrency so the heavy normal library is reused; fs and skills retain focused runtime tests |
+| Feature slices | `rust_features`, or `extended` with `rust_compile` | required by `ci-gate` when routed; warm `labby` lib/bins at normal concurrency, then run `cargo check -p labby --no-default-features --features <slice> --all-targets --locked` for `gateway`, `gateway-host`, `integrated-gateway`, `skills`, and `openapi-mcp` at the same concurrency so the heavy normal library is reused; skills retains focused runtime tests |
 | Gateway-only compile | `rust_compile` | required by `ci-gate`; `cargo check -p labby --no-default-features --features gateway,proxy-testkit --all-targets --locked` after a product-only warm-up |
 | Gateway-only runtime suite | `extended` with `rust_compile` | required by `ci-gate` when routed; four unit partitions and five integration-target shards cover the `gateway,proxy-testkit` suite in parallel; shared embedded harness tests run once in their dedicated target |
 | Extracted crate slices | `rust_features`, or `extended` with `rust_compile` | crate-specific `cargo check` commands for extracted runtime crates |
@@ -320,8 +309,6 @@ jobs when their changed-path category is enabled:
 | Lint | `rust_compile` | warm `labby` lib/bins first (which warms normal gateway dependencies), lint extracted workspace all-targets, then run `cargo clippy -p labby --all-features --all-targets --locked -- -D warnings` at unchanged Cargo concurrency |
 | Deny | `security` | `cargo deny check` on pushes, nightly, and dispatch; on pull requests `check bans licenses sources` plus `check advisories` compared against the base commit by `scripts/ci/cargo_deny_advisory_delta.py` |
 | JavaScript advisories | `javascript_advisories` | lockfile-aware `npm audit`/`pnpm audit` across every committed JavaScript dependency graph, with a checked, expiring exception policy; on pull requests a failing audit is rerun with `--baseline-root` against the base commit so only introduced advisories and audit errors block |
-| Labby desktop shell | `desktop` | frozen install and static loader build |
-| Labby desktop Tauri | `desktop` | required Linux tests and independent lockfile audit |
 | Live E2E | separate push-to-main, weekly, or manual workflow | hermetic browser/product shards and evidence uploads run beside required CI; pull requests do not run it, and a manual dispatch on a branch qualifies one before merge |
 | Rust coverage | separate nightly or manual workflow | LCOV run with project and critical auth/gateway/dispatch/config floors; its own workflow reports failures without delaying the main CI run that triggers Release Please |
 | CodeQL | separate advanced-setup workflow | `actions`, `go`, `javascript-typescript`, and `python` on every pull request and main push; `rust` on main pushes, weekly, and manual dispatch only. Default setup must stay disabled because GitHub rejects advanced-setup uploads while it is enabled |
@@ -332,16 +319,13 @@ jobs when their changed-path category is enabled:
 | macOS updater lifecycle | `installer`, or `extended` with `rust_test` | shell installer contracts plus focused Rust self-update and gateway recovery tests on the native macOS runner; required by `ci-gate` |
 | MCP conformance | `mcp_conformance`, or `extended` with `rust_test` | two lanes, `auth` (Labby auth core, MCP authorization, OpenAI authentication) and `protocol` (specification oracles, dated suites, and the Events, Server Cards and File Uploads extension scenarios); each suite keeps running when another suite in its lane fails. Covers Labby's revision-pinned rmcp authenticated boundary, frozen `2026-07-28` requirements, expanded official suites, legacy transport checks, native Skills server/client scenarios, and the checked MCP/OpenAI auth denominator in `tools/verification/conformance/auth-requirements.json` |
 | MCP upstream drift | weekly/manual separate workflow | compares pinned MCP spec and rmcp commits, maps upstream changes to Labby code and required tests, and opens or updates one actionable issue |
-| Release metadata contract | `release` or `workflow` | required by `ci-gate`; version and Rust toolchain lockstep plus executable release hardening and seeded N-1 fixture permission tests before tagging; release builds do not run in PR CI |
-| Incus source contract | `incus` | runs ShellCheck and validates the Incus supply manifest, image-definition pins, install guidance, and rolling-pointer contract; image-changing PRs also run the separate image build and smoke workflow |
+| Release metadata contract | `release` or `workflow` | required by `ci-gate`; version and Rust toolchain lockstep plus executable release hardening and seeded N-1 fixture permission tests before tagging; also checks the pinned `labby setup --provision` downloads in `.config/provision/`; release builds do not run in PR CI |
 
 Every distributable or deployable Labby binary must include the `skills`
 feature. The Cargo feature graph makes `gateway` depend on `skills`, so the
 default `gateway-host`, the sealed `integrated-gateway`, and `all` profiles all
 include it. Featureless and non-gateway slices exist only to verify dependency
-boundaries. Release binaries run a packaged-artifact smoke. The independent
-Incus image smoke installs a candidate CLI after launch and proves its Skills
-surface works in the container.
+boundaries. Release binaries run a packaged-artifact smoke.
 The standalone Skills job runs the `skills::` test filter, covering shared
 registry/provider behavior as well as MCP adapters without gateway support.
 The `test` shards run every `skills_mcp_e2e` case on pull requests, and the
@@ -613,12 +597,6 @@ A dry run does not change the saved selection. The npm launcher uses its
 package version to select the matching channel and saves that selection with
 the installed binary.
 
-Incus substrate images contain no bundled product binary and have separate
-channel pointers. Automatic main builds use `incus-dev-SHA` and
-`labby-incus-dev`. Manual stable builds use `incus-SHA` and
-`labby-incus-latest`. Neither image channel becomes GitHub Latest.
-`scripts/incus-bootstrap.sh --channel dev --version latest` opts the installed CLI into dev.
-
 ### Stable release qualification
 
 1. Release Please prepares the version/changelog PR after green main CI. If
@@ -632,25 +610,18 @@ channel pointers. Automatic main builds use `incus-dev-SHA` and
    required MCP publisher credential, asserts OIDC publication readiness, and
    resolves the published x86_64/macOS N-1 baselines and the ARM64 published
    or source-bootstrap baseline before starting frontend or native builds.
-   The advisory desktop bundle starts after preflight in parallel with the
-   CLI builds and upgrade qualification; promotion still waits for its result
-   so any successful desktop asset enters the release manifest.
 4. Each platform archive is built, smoke-tested, and attested in its build job.
    The N-1 matrix verifies that exact archive attestation before extraction,
    checks the archive sidecar, and records an archive-to-extracted-binary digest
    binding. It then invokes a platform-owned adapter for Unix on x86_64 and
-   ARM64, macOS, Incus, and host-service deployment. All five legs must pass.
+   ARM64, macOS, and host-service deployment. All four legs must pass.
    Except for the explicit
    first-release ARM64 source bootstrap above, N-1 is the newest published
    (non-draft, non-prerelease) `vX.Y.Z` release that is older than the
    candidate, merged into it, and carries the leg's archive and `.sha256`
    sidecar (`scripts/ci/resolve-n-minus-one-baseline.py`). Newer tags whose
    releases stayed drafts or never received assets are skipped; if no release
-   qualifies, the leg fails closed. Historical Incus baselines may embed mutable
-   dependency installer URLs; bootstrap prepares the checksum-verified pinned
-   Tailscale and ChezMoi versions before running their provisioning plans.
-   ChezMoi installation and its temporary installer participate in bootstrap
-   rollback. The archive installer accepts curl exit 22 or macOS exit 56 only
+   qualifies, the leg fails closed. The archive installer accepts curl exit 22 or macOS exit 56 only
    with an exact HTTP 404 for a missing public bundle, then still requires
    authenticated GitHub attestation verification before activation.
    The authenticated check is a bearer
@@ -741,27 +712,11 @@ than clobbering it. Publishers are idempotent and the aggregate
 incident remains open until observations match the manifest. Never create a
 replacement tag or bump the version merely to hide partial publication.
 
-### Independent Incus image
+Six releases from `v1.17.3` to `v2.3.2` carry an Incus image asset and a release
+manifest. Labby no longer builds one. The reconciler still checks those published assets against
+their manifests.
 
-`incus-image.yml` builds and smokes the image nightly (07:11 UTC) on `main`,
-and on manual dispatch, for example when an external supply source needs
-requalification. It no longer runs per pull request or push: the build takes
-about 45 minutes, and pull requests that change the image definition, pinned
-supply, bootstrap, or image build/smoke/promotion logic still run the
-`incus-contract` lint in CI. A nightly run skips a commit whose
-`incus-dev-<sha>` image is already published, since republishing an immutable
-tag would fail. A successful nightly or manual main run creates an immutable `incus-dev-<full commit SHA>` GitHub prerelease with a
-checksummed image manifest, attests and verifies the artifacts, and advances
-`labby-incus-dev` with a leased rollback-capable pointer update. A manual main
-run with `channel: stable` uses `incus-<full commit SHA>` and
-`labby-incus-latest`. Neither image channel becomes GitHub Latest. The image
-contains the container substrate and toolchains; bootstrap installs the selected
-Labby release. Normal `vX.Y.Z` releases never wait for or publish an image.
-Older version releases with an Incus asset remain covered by the reconciler's
-legacy manifest check.
-
-**Binary release tag formats:** stable `vX.Y.Z`, dev `vX.Y.Z-dev.N`. Independent Incus publication uses
-the distinct tags described above.
+**Binary release tag formats:** stable `vX.Y.Z`, dev `vX.Y.Z-dev.N`.
 
 **Version policy:** single version across the entire workspace. `labby` and
 `labby-apis` always share the same version number.
@@ -871,7 +826,7 @@ artifact. CI and release jobs build it once and pass the export to Rust jobs as
 a workflow artifact. Backend-only source builds remain valid without Node and
 embed an empty asset set; distributable builds must consume the generated
 export so the binary includes the Admin UI. `just web-build` creates the local
-export for full-product source builds and Incus syncs.
+export for full-product source builds.
 
 The Settings browser test builds a fresh static export with static mock data
 disabled before serving it locally and intercepting API responses. Other

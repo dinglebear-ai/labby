@@ -13,7 +13,7 @@ const metadata = {
   frontmatter: {},
 }
 
-test('composes portable Agent Skills frontmatter without leaking Depot catalog tags', () => {
+test('composes portable Agent Skills frontmatter without leaking library tags', () => {
   const source = composeArtifactSource('Skill', metadata, '# Workflow')
   assert.match(source, /^---\nname: "repo-triage"\ndescription: "Triage a repository\."/)
   assert.doesNotMatch(source, /tags:/)

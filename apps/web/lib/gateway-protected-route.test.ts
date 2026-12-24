@@ -76,10 +76,6 @@ test('protectedRouteForGateway returns null for null gateway', () => {
   assert.equal(protectedRouteForGateway(null, [route()], 'mcp.example.com'), null)
 })
 
-test('protectedRouteForGateway returns null for in_process gateway', () => {
-  assert.equal(protectedRouteForGateway(gateway({ source: 'in_process' } as any), [route()], 'mcp.example.com'), null)
-})
-
 test('protectedRouteForGateway ignores disabled routes', () => {
   const found = protectedRouteForGateway(gateway(), [route({ enabled: false })], 'mcp.example.com')
   assert.equal(found, null)

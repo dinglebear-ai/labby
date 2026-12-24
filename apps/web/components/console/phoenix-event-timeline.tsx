@@ -155,19 +155,6 @@ export function formatPhoenixDuration(ms: number): string {
   return ms < 1000 ? String(Math.round(ms)) + ' ms' : (ms / 1000).toFixed(1) + ' s'
 }
 
-/**
- * Approval requests the App Server raised. Phoenix runs with a never-approval
- * policy, so the gateway declines each one and reports it with this event;
- * there is no pending approval for the operator to answer.
- */
-export function phoenixDeclinedApprovals(events: PhoenixEvent[]): Array<{ key: string; method: string }> {
-  return events.flatMap((event, index) => {
-    const params = record(event.params)
-    if (event.method !== 'phoenix/serverRequestDeclined' || params.category !== 'approval') return []
-    return [{ key: String(event.sequence ?? index), method: firstText(params, ['requestMethod']) ?? 'approval request' }]
-  })
-}
-
 function summarize(event: PhoenixEvent): EventView | undefined {
   const params = record(event.params)
   const eventItem = item(event)
@@ -287,15 +274,4 @@ export function PhoenixEventTimeline({ events, className }: { events: PhoenixEve
   return <section aria-label="Phoenix activity" className={cn('inline-flex w-fit max-w-full flex-col gap-0.5 pl-[2px]', className)}>
     {grouped.map((cluster, index) => <EventNode key={cluster.key + '-' + String(index)} cluster={cluster} last={index === grouped.length - 1}/>) }
   </section>
-}
-
-export function PhoenixRuntimeSummary({ mcpConfigured, protocol, runtimeVersion, capabilities, unsupported = [] }: { mcpConfigured?: boolean; protocol?: string; runtimeVersion?: string | null; capabilities?: string[]; unsupported?: string[] }) {
-  const mcpLabel = mcpConfigured === true ? 'Labby MCP' : mcpConfigured === false ? 'MCP unavailable' : 'MCP status unknown'
-  const runtimeTitle = [runtimeVersion, protocol ? 'protocol ' + protocol : ''].filter(Boolean).join(' · ') || undefined
-  const capabilityTitle = capabilities ? 'Available: ' + capabilities.join(', ') + (unsupported.length ? '. Unavailable: ' + unsupported.join(', ') : '') : undefined
-  return <div aria-label="Phoenix runtime capabilities" className="flex min-w-0 items-center gap-1.5 overflow-hidden text-[9.5px] font-semibold text-aurora-text-muted">
-    <span title={runtimeTitle} className="h-5 shrink-0 rounded-md border border-aurora-border-default/60 bg-[var(--gw0-0_45)] px-2 leading-5">{runtimeVersion ?? (protocol ? 'v' + protocol.split('-')[0] : 'App Server')}</span>
-    <span title={mcpConfigured === true ? 'Labby MCP is configured over container loopback' : mcpConfigured === false ? 'Labby MCP loopback is not configured' : 'The server did not report MCP configuration'} className={cn('inline-flex h-5 shrink-0 items-center gap-1 rounded-md border px-2 leading-5', mcpConfigured === true ? 'border-aurora-status-success/25 bg-aurora-status-success/[.08] text-aurora-status-success' : mcpConfigured === false ? 'border-aurora-warn/25 bg-aurora-warn/[.08] text-aurora-warn' : 'border-aurora-border-default/60 bg-[var(--gw0-0_45)] text-aurora-text-muted')}><PlugZap size={10}/>{mcpLabel}</span>
-    {capabilities && <span title={capabilityTitle} className="h-5 shrink-0 rounded-md border border-aurora-border-default/60 bg-[var(--gw0-0_45)] px-2 leading-5">{capabilities.length} capabilities</span>}
-  </div>
 }

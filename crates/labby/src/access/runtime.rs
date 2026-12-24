@@ -216,16 +216,6 @@ pub(crate) struct AccessRuntime {
     path: Arc<PathBuf>,
     state: Arc<Mutex<RuntimeState>>,
     bootstrap_writer: Arc<Semaphore>,
-    dev_container_runtime: Arc<
-        dyn labby_runtime::dev_container_runtime::ContainerRuntime<
-                Error = super::DevContainerEngineError,
-            >,
-    >,
-    dev_container_image_runtime: Arc<
-        dyn labby_runtime::dev_container_image_runtime::ContainerImageRuntime<
-                Error = super::DevContainerEngineError,
-            >,
-    >,
 }
 
 impl AccessRuntime {
@@ -599,8 +589,6 @@ impl AccessRuntime {
                 AccessBlockedReason::Unavailable,
             ))),
             bootstrap_writer: Arc::new(Semaphore::new(1)),
-            dev_container_runtime: super::unavailable_dev_container_runtime(),
-            dev_container_image_runtime: super::unavailable_dev_container_image_runtime(),
         }
     }
 
@@ -634,81 +622,8 @@ impl AccessRuntime {
             path: Arc::new(path),
             state: Arc::new(Mutex::new(state)),
             bootstrap_writer: Arc::new(Semaphore::new(1)),
-            dev_container_runtime: super::configured_dev_container_runtime(),
-            dev_container_image_runtime: super::configured_dev_container_image_runtime(),
         };
-        let recovery_store = {
-            let state = runtime.state.lock().await;
-            match &*state {
-                RuntimeState::Ready { store, .. } => Some(store.clone()),
-                _ => None,
-            }
-        };
-        if let Some(store) = recovery_store {
-            tokio::spawn(
-                crate::dispatch::dev_containers::images::recover_interrupted(
-                    store,
-                    Arc::clone(&runtime.dev_container_image_runtime),
-                ),
-            );
-        }
-        let schedule_state = Arc::downgrade(&runtime.state);
-        crate::dispatch::tasks::schedules::start(move || {
-            let schedule_state = schedule_state.clone();
-            async move {
-                let state = schedule_state.upgrade()?;
-                let state = state.lock().await;
-                Some(match &*state {
-                    RuntimeState::Ready { store, .. } => Some(store.clone()),
-                    _ => None,
-                })
-            }
-        });
         runtime
-    }
-
-    pub(crate) fn with_dev_container_runtime(
-        mut self,
-        runtime: Arc<
-            dyn labby_runtime::dev_container_runtime::ContainerRuntime<
-                    Error = super::DevContainerEngineError,
-                >,
-        >,
-    ) -> Self {
-        self.dev_container_runtime = runtime;
-        self
-    }
-
-    pub(crate) fn dev_container_runtime(
-        &self,
-    ) -> Arc<
-        dyn labby_runtime::dev_container_runtime::ContainerRuntime<
-                Error = super::DevContainerEngineError,
-            >,
-    > {
-        Arc::clone(&self.dev_container_runtime)
-    }
-
-    pub(crate) fn with_dev_container_image_runtime(
-        mut self,
-        runtime: Arc<
-            dyn labby_runtime::dev_container_image_runtime::ContainerImageRuntime<
-                    Error = super::DevContainerEngineError,
-                >,
-        >,
-    ) -> Self {
-        self.dev_container_image_runtime = runtime;
-        self
-    }
-
-    pub(crate) fn dev_container_image_runtime(
-        &self,
-    ) -> Arc<
-        dyn labby_runtime::dev_container_image_runtime::ContainerImageRuntime<
-                Error = super::DevContainerEngineError,
-            >,
-    > {
-        Arc::clone(&self.dev_container_image_runtime)
     }
 
     pub(crate) async fn status(&self) -> AccessRuntimeStatus {
@@ -1299,33 +1214,6 @@ fn credential_runtime_error(error: AccessStoreError) -> CredentialLifecycleError
 mod tests {
     use super::*;
 
-    /// Release-profile guard: without `proxy-testkit` the deterministic Dev
-    /// Container runtime is compiled out, so `LABBY_E2E_DETERMINISTIC_EXECUTORS`
-    /// cannot substitute a fake engine in a product build. The crate forbids
-    /// `unsafe`, so the variable cannot be set from inside the test; run the
-    /// suite with it exported to exercise the guard in both states.
-    #[cfg(not(feature = "proxy-testkit"))]
-    #[tokio::test]
-    async fn dev_container_runtime_hook_is_inert_without_testkit() {
-        use labby_runtime::dev_container_runtime::EngineHandle;
-        let runtime = AccessRuntime::blocked_unavailable();
-        let handle = EngineHandle {
-            instance_id: labby_primitives::dev_container::DevContainerId::new("dc-1").unwrap(),
-            lifecycle_nonce: labby_primitives::dev_container::LifecycleNonce::new(
-                "11111111111111111111111111111111",
-            )
-            .unwrap(),
-        };
-        assert!(
-            runtime
-                .dev_container_runtime()
-                .inspect(&handle)
-                .await
-                .is_err(),
-            "non-owner runtimes must keep an unavailable engine (env set: {})",
-            std::env::var_os("LABBY_E2E_DETERMINISTIC_EXECUTORS").is_some()
-        );
-    }
     use labby_auth::{Authenticator, VerifiedIdentity};
     use labby_primitives::access::{Capability, OwnerScope, TeamId};
 

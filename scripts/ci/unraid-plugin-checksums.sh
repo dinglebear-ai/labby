@@ -98,9 +98,6 @@ check_or_fix rcMD5 "$(md5_of "$src/scripts/rc.labby")" "unraid/source/.../script
 check_or_fix preflightMD5 "$(md5_of "$src/scripts/labby-preflight.sh")" "unraid/source/.../scripts/labby-preflight.sh"
 check_or_fix mountedMD5 "$(md5_of "$src/event/disks_mounted")" "unraid/source/.../event/disks_mounted"
 check_or_fix unmountingMD5 "$(md5_of "$src/event/unmounting_disks")" "unraid/source/.../event/unmounting_disks"
-check_or_fix incusProfileMD5 "$(md5_of "$src/incus/labby-gateway-profile.yaml")" "unraid/source/.../incus/labby-gateway-profile.yaml"
-check_or_fix incusEnvMD5 "$(md5_of "$src/scripts/labby-incus-env.sh")" "unraid/source/.../scripts/labby-incus-env.sh"
-check_or_fix incusInitMD5 "$(md5_of "$src/scripts/labby-incus-init.sh")" "unraid/source/.../scripts/labby-incus-init.sh"
 check_or_fix iconMD5 "$(md5_of "$src/images/labby.png")" "unraid/source/.../images/labby.png"
 check_or_fix tabIconMD5 "$(md5_of "$src/icons/labby.png")" "unraid/source/.../icons/labby.png"
 

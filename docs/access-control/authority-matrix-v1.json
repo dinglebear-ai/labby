@@ -88,9 +88,6 @@
     "browser_runtime": {
       "ownerScopes": ["team", "project", "personal"]
     },
-    "bundle": {
-      "ownerScopes": ["team", "project", "personal"]
-    },
     "diagnostics": {
       "ownerScopes": ["installation"]
     },
@@ -99,9 +96,6 @@
     },
     "gateway": {
       "ownerScopes": ["installation", "team", "project", "personal"]
-    },
-    "job": {
-      "ownerScopes": ["team", "project", "personal"]
     },
     "platform_administration": {
       "ownerScopes": ["installation"]
@@ -118,12 +112,6 @@
     "snippet": {
       "ownerScopes": ["team", "project", "personal"]
     },
-    "source": {
-      "ownerScopes": ["team", "project", "personal"]
-    },
-    "upload": {
-      "ownerScopes": ["team", "project", "personal"]
-    },
     "stash": {
       "ownerScopes": ["team", "project", "personal"]
     },
@@ -131,9 +119,6 @@
       "ownerScopes": ["team", "project", "personal"]
     },
     "task": {
-      "ownerScopes": ["team", "project", "personal"]
-    },
-    "dev_container": {
       "ownerScopes": ["team", "project", "personal"]
     },
     "project": {
@@ -156,15 +141,6 @@
       "manageCapability": "scope.manage"
     },
     {
-      "service": "artifact_publish",
-      "resourceFamily": "artifact_library",
-      "readCapability": "scope.read",
-      "operateCapability": "scope.operate",
-      "manageCapability": "scope.manage",
-      "authorizationBoundary": "project_artifact_publish",
-      "requiredProjectPermission": "ArtifactPublish"
-    },
-    {
       "service": "artifacts",
       "resourceFamily": "artifact_library",
       "readCapability": "scope.read",
@@ -179,29 +155,8 @@
       "manageCapability": "scope.manage"
     },
     {
-      "service": "bundles",
-      "resourceFamily": "bundle",
-      "readCapability": "scope.read",
-      "operateCapability": "scope.operate",
-      "manageCapability": "scope.manage"
-    },
-    {
-      "service": "dev_containers",
-      "resourceFamily": "dev_container",
-      "readCapability": "scope.read",
-      "operateCapability": "scope.operate",
-      "manageCapability": "scope.manage"
-    },
-    {
       "service": "doctor",
       "resourceFamily": "diagnostics",
-      "readCapability": "platform.read",
-      "operateCapability": "platform.manage",
-      "manageCapability": "platform.manage"
-    },
-    {
-      "service": "fs",
-      "resourceFamily": "filesystem",
       "readCapability": "platform.read",
       "operateCapability": "platform.manage",
       "manageCapability": "platform.manage"
@@ -214,25 +169,11 @@
       "manageCapability": "scope.manage"
     },
     {
-      "service": "jobs",
-      "resourceFamily": "job",
-      "readCapability": "scope.read",
-      "operateCapability": "scope.operate",
-      "manageCapability": "scope.manage"
-    },
-    {
       "service": "lab_admin",
       "resourceFamily": "platform_administration",
       "readCapability": "platform.read",
       "operateCapability": "platform.manage",
       "manageCapability": "platform.manage"
-    },
-    {
-      "service": "projects",
-      "resourceFamily": "project",
-      "readCapability": "scope.read",
-      "operateCapability": "scope.manage",
-      "manageCapability": "scope.manage"
     },
     {
       "service": "server_logs",
@@ -263,13 +204,6 @@
       "manageCapability": "scope.manage"
     },
     {
-      "service": "sources",
-      "resourceFamily": "source",
-      "readCapability": "scope.read",
-      "operateCapability": "scope.operate",
-      "manageCapability": "scope.manage"
-    },
-    {
       "service": "stash",
       "resourceFamily": "stash",
       "readCapability": "scope.read",
@@ -279,13 +213,6 @@
     {
       "service": "tasks",
       "resourceFamily": "task",
-      "readCapability": "scope.read",
-      "operateCapability": "scope.operate",
-      "manageCapability": "scope.manage"
-    },
-    {
-      "service": "uploads",
-      "resourceFamily": "upload",
       "readCapability": "scope.read",
       "operateCapability": "scope.operate",
       "manageCapability": "scope.manage"

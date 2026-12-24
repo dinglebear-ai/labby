@@ -1,17 +1,17 @@
 'use client'
 
-import { FormEvent, useEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { FormEvent, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import Link from 'next/link'
-import { Activity, ArrowUp, ArrowUpRight, Bot, Brain, File, Folder, MessageSquareText, MessagesSquare, Paperclip, Send, Settings, Square, Terminal, X } from 'lucide-react'
+import { ArrowUp, ArrowUpRight, Bot, File, Folder, MessageSquareText, MessagesSquare, Paperclip, Send, Settings, Square, Terminal, X } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { getBrowserSessionContextIdentity, useBrowserSession } from '@/lib/auth/session'
 import { getBrowserSessionEpoch, subscribeToBrowserSession } from '@/lib/auth/session-store'
-import { phoenixApi, phoenixSupports, type PhoenixAttachment, type PhoenixEvent, type PhoenixMessage, type PhoenixModel, type PhoenixSession, type PhoenixSessionSummary, type PhoenixStatus } from '@/lib/api/phoenix-client'
-import { agentHostWorkingFolder, phoenixAgentHost, resolvePhoenixBackend, setAgentHostWorkingFolder, type PhoenixAgentHost, type PhoenixBackend } from '@/lib/api/phoenix-agent-host'
+import { phoenixSupports, type PhoenixAttachment, type PhoenixEvent, type PhoenixMessage, type PhoenixModel, type PhoenixSession, type PhoenixSessionSummary, type PhoenixStatus } from '@/lib/api/phoenix-client'
+import { agentHostWorkingFolder, openPhoenixHost, phoenixAgentHost, setAgentHostWorkingFolder } from '@/lib/api/phoenix-agent-host'
 import type { PhoenixPendingApproval, PhoenixPendingInput } from '@/lib/api/phoenix-agent-host-projection'
 import { Textarea } from '@/components/ui/textarea'
 import { Input } from '@/components/ui/input'
-import { PhoenixRuntimeSummary, phoenixContextWindow, phoenixTotalTokens } from './phoenix-event-timeline'
+import { phoenixContextWindow, phoenixTotalTokens } from './phoenix-event-timeline'
 import { PhoenixConversation } from './phoenix-conversation'
 import { useOptionalConsoleShell } from './console-shell-context'
 import { OPEN_PHOENIX_EVENT } from '@/lib/command-palette-events'
@@ -24,7 +24,8 @@ export function PhoenixAvailability() {
   const shell = useOptionalConsoleShell()
   const setPhoenixDocked = shell?.setPhoenixDocked
   const session = useBrowserSession()
-  const sessionEpoch = useSyncExternalStore(subscribeToBrowserSession, getBrowserSessionEpoch, () => 0)
+  // Re-renders on every session change, so the identity below stays current.
+  useSyncExternalStore(subscribeToBrowserSession, getBrowserSessionEpoch, () => 0)
   const identity = getBrowserSessionContextIdentity()
   const [open, setOpen] = useState(false)
   const [status, setStatus] = useState<PhoenixStatus>()
@@ -33,7 +34,6 @@ export function PhoenixAvailability() {
   const [events, setEvents] = useState<PhoenixEvent[]>([])
   const [models, setModels] = useState<PhoenixModel[]>([])
   const [model, setModel] = useState('')
-  const [effort, setEffort] = useState('')
   const [attachments, setAttachments] = useState<PhoenixAttachment[]>([])
   const [input, setInput] = useState('')
   const [error, setError] = useState<string>()
@@ -41,20 +41,15 @@ export function PhoenixAvailability() {
   const [interrupting, setInterrupting] = useState(false)
   const [steering, setSteering] = useState(false)
   const [workflowNotice, setWorkflowNotice] = useState<string>()
-  const [diagnosticsEpoch, setDiagnosticsEpoch] = useState<number>()
-  const loadingDiagnostics = diagnosticsEpoch === sessionEpoch
   const [copiedIndex, setCopiedIndex] = useState<number>()
   const [newThreadOnSend, setNewThreadOnSend] = useState(false)
   const [title, setTitle] = useState('Phoenix')
   const [editingTitle, setEditingTitle] = useState(false)
   const [modelMenuOpen, setModelMenuOpen] = useState(false)
-  const [reasoningMenuOpen, setReasoningMenuOpen] = useState(false)
   const [threadMenuOpen, setThreadMenuOpen] = useState(false)
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [threadHistory, setThreadHistory] = useState<PhoenixSessionSummary[]>([])
-  const [backend, setBackend] = useState<{ api: PhoenixBackend; host?: PhoenixAgentHost }>()
-  const api = backend?.api ?? phoenixApi
-  const agentHost = backend?.host
+  const agentHost = useMemo(() => phoenixAgentHost(String(identity ?? '')), [identity])
   const [approvals, setApprovals] = useState<PhoenixPendingApproval[]>([])
   const [inputs, setInputs] = useState<PhoenixPendingInput[]>([])
   const [hostFolder, setHostFolder] = useState(agentHostWorkingFolder)
@@ -71,7 +66,6 @@ export function PhoenixAvailability() {
   // The session whose turn this page is sending, so another thread's poll never ends it.
   const pendingSendRef = useRef<string | undefined>(undefined)
   const requestGenerationRef = useRef(0)
-  const diagnosticsRequestRef = useRef<{ epoch: number } | undefined>(undefined)
 
   // Phoenix docks as a left column; the shell moves the sheet, pill and dock aside.
   useEffect(() => {
@@ -93,9 +87,7 @@ export function PhoenixAvailability() {
 
   useEffect(() => {
     requestGenerationRef.current += 1
-    diagnosticsRequestRef.current = undefined
     setStatus(undefined)
-    setBackend(undefined)
     setApprovals([])
     setInputs([])
     setSessionId(undefined)
@@ -103,7 +95,6 @@ export function PhoenixAvailability() {
     setEvents([])
     setModels([])
     setModel('')
-    setEffort('')
     setAttachments([])
     setInput('')
     setError(undefined)
@@ -117,11 +108,9 @@ export function PhoenixAvailability() {
     setEditingTitle(false)
     setThreadMenuOpen(false)
     setNewThreadOnSend(false)
-    setDiagnosticsEpoch(undefined)
     // Identity changes and unmount revoke pending work; layout changes do not.
     return () => {
       requestGenerationRef.current += 1
-      diagnosticsRequestRef.current = undefined
     }
   }, [identity])
 
@@ -129,42 +118,38 @@ export function PhoenixAvailability() {
     if (!open || session.status !== 'authenticated') return
     const controller = new AbortController()
     setError(undefined)
-    void resolvePhoenixBackend(controller.signal, phoenixAgentHost(String(identity ?? ''))).then(async (chosen) => {
+    void openPhoenixHost(agentHost).then(async (nextStatus) => {
       if (controller.signal.aborted) return
-      const nextStatus = chosen.status
-      const current = sessionIdRef.current
-      if (current && current.startsWith('ahp-session:') !== Boolean(chosen.host)) startNewThread()
-      setBackend({ api: chosen.api, host: chosen.host })
       setStatus(nextStatus)
       if (!nextStatus.available) return
-      const catalog = await chosen.api.models(controller.signal)
+      const catalog = await agentHost.models()
       if (controller.signal.aborted) return
       const availableModels = catalog.models ?? []
       setModels(availableModels)
       const selected = availableModels.find((entry) => entry.isDefault) ?? availableModels[0]
-      if (selected) { setModel(selected.model); setEffort(selected.defaultReasoningEffort) }
+      if (selected) setModel(selected.model)
     }).catch((reason: unknown) => {
       if (!controller.signal.aborted) setError(reason instanceof Error ? reason.message : 'Phoenix status is unavailable')
     })
     return () => controller.abort()
-  }, [identity, open, session.status])
+  }, [agentHost, identity, open, session.status])
 
   useEffect(() => {
     if (!open || session.status !== 'authenticated' || status?.available !== true) return
     const controller = new AbortController()
-    void api.list(controller.signal).then((result) => {
+    void agentHost.list().then((result) => {
       if (!controller.signal.aborted && identity === getBrowserSessionContextIdentity()) setThreadHistory(result.sessions ?? [])
     }, () => undefined)
     return () => controller.abort()
-  }, [api, identity, open, session.status, status?.available])
+  }, [agentHost, identity, open, session.status, status?.available])
 
   useEffect(() => { sessionIdRef.current = sessionId }, [sessionId])
   // A read or start that a newer navigation superseded still subscribed on the host; let it go.
-  const abandon = (id: string) => { if (agentHost && id !== sessionIdRef.current) void agentHost.release(id) }
+  const abandon = (id: string) => { if (id !== sessionIdRef.current) void agentHost.release(id) }
 
   // Stop watching a host session once Phoenix leaves it, so its adapter can idle out.
   useEffect(() => {
-    if (!open || !sessionId || !agentHost) return
+    if (!open || !sessionId) return
     const watched = sessionId
     return () => { void agentHost.release(watched) }
   }, [agentHost, open, sessionId])
@@ -181,9 +166,9 @@ export function PhoenixAvailability() {
       if (reading) return
       reading = true
       try {
-        const current = await api.read(sessionId, controller.signal)
+        const current = await agentHost.read(sessionId)
         if (controller.signal.aborted) {
-          if (agentHost && sessionId !== sessionIdRef.current) void agentHost.release(sessionId)
+          if (sessionId !== sessionIdRef.current) void agentHost.release(sessionId)
         } else {
           showSession(current)
           if (current.running === false && pendingSendRef.current !== sessionId) setSending(false)
@@ -196,7 +181,7 @@ export function PhoenixAvailability() {
     }
     const timer = window.setInterval(() => { void refresh() }, 400)
     return () => { controller.abort(); window.clearInterval(timer) }
-  }, [agentHost, api, sending, sessionId])
+  }, [agentHost, sending, sessionId])
 
   const sendTurn = async (draft: string, forceNewThread = false) => {
     const text = draft.trim()
@@ -215,18 +200,18 @@ export function PhoenixAvailability() {
     try {
       let activeSessionId = forceNewThread || newThreadOnSend ? undefined : sessionId
       if (!activeSessionId) {
-        const started = await api.start(model || undefined, effort || undefined)
+        const started = await agentHost.start(model || undefined)
         if (requestGeneration !== requestGenerationRef.current) {
           abandon(started.session_id)
           return
         }
         activeSessionId = started.session_id
         setSessionId(activeSessionId)
-        setThreadHistory((current) => current.some((thread) => thread.session_id === started.session_id) ? current : [{ session_id: started.session_id, title: displayText.slice(0, 54), preview: displayText, model: model || null, effort: effort || null, message_count: 1, turn_status: 'in_progress' }, ...current])
+        setThreadHistory((current) => current.some((thread) => thread.session_id === started.session_id) ? current : [{ session_id: started.session_id, title: displayText.slice(0, 54), preview: displayText, model: model || null, message_count: 1, turn_status: 'in_progress' }, ...current])
       }
       sentOn = activeSessionId
       pendingSendRef.current = activeSessionId
-      const updated = await api.send(activeSessionId, text, outgoingAttachments)
+      const updated = await agentHost.send(activeSessionId, text, outgoingAttachments)
       if (requestGeneration !== requestGenerationRef.current) return
       setNewThreadOnSend(false)
       showSession(updated)
@@ -243,7 +228,7 @@ export function PhoenixAvailability() {
         const closing = closeAfterTurnRef.current
         if (closing) {
           closeAfterTurnRef.current = undefined
-          await api.close(closing).catch(() => undefined)
+          await agentHost.close(closing).catch(() => undefined)
           setSessionId(undefined)
         }
       }
@@ -269,9 +254,9 @@ export function PhoenixAvailability() {
     setAttachments([])
     setMessages((current) => [...current, { role: 'user', text: displayText }])
     try {
-      const updated = await api.steer(sessionId, text, outgoingAttachments)
+      const updated = await agentHost.steer(sessionId, text, outgoingAttachments)
       if (!isCurrent()) return
-      const refreshed = await api.read(sessionId).catch(() => undefined)
+      const refreshed = await agentHost.read(sessionId).catch(() => undefined)
       if (!isCurrent()) return
       if (refreshed) showSession(refreshed)
       setWorkflowNotice(updated.status === 'steered' ? 'Guidance added to the active turn' : undefined)
@@ -283,29 +268,6 @@ export function PhoenixAvailability() {
       setError(reason instanceof Error ? reason.message : 'Phoenix could not steer the active turn')
     } finally {
       if (isCurrent()) setSteering(false)
-    }
-  }
-
-  const readDiagnostics = async () => {
-    const epoch = getBrowserSessionEpoch()
-    if (diagnosticsRequestRef.current?.epoch === epoch) return
-    const request = { epoch }
-    diagnosticsRequestRef.current = request
-    const isCurrent = () => diagnosticsRequestRef.current === request && epoch === getBrowserSessionEpoch() && identity === getBrowserSessionContextIdentity()
-    setDiagnosticsEpoch(epoch)
-    setError(undefined)
-    try {
-      const result = await api.diagnostics()
-      if (!isCurrent()) return
-      const available = Object.entries(result).filter(([, value]) => value !== null && value !== undefined).map(([key]) => key.replaceAll('_', ' '))
-      setWorkflowNotice(available.length ? `Diagnostics ready: ${available.join(', ')}` : 'No diagnostics were reported')
-    } catch (reason) {
-      if (isCurrent()) setError(reason instanceof Error ? reason.message : 'Phoenix diagnostics are unavailable')
-    } finally {
-      if (isCurrent()) {
-        diagnosticsRequestRef.current = undefined
-        setDiagnosticsEpoch(undefined)
-      }
     }
   }
 
@@ -322,7 +284,7 @@ export function PhoenixAvailability() {
       if (textLike(file) && file.size <= 512 * 1024) return 'text'
     }
     const accepted = selected.map((file) => ({ file, type: classify(file) })).filter((entry): entry is { file: File; type: PhoenixAttachment['type'] } => Boolean(entry.type))
-    if (accepted.length !== selected.length) setError('Phoenix accepts PNG/JPEG/WebP images, supported audio, and UTF-8 text/code files up to 512 KiB. Binary files are not supported by Codex App Server input.')
+    if (accepted.length !== selected.length) setError('Phoenix accepts PNG/JPEG/WebP images, supported audio, and UTF-8 text/code files up to 512 KiB. Binary files are not supported.')
     try {
       const encoded = await Promise.all(accepted.map(({ file, type }) => new Promise<PhoenixAttachment>((resolve, reject) => {
         const reader = new FileReader()
@@ -352,7 +314,7 @@ export function PhoenixAvailability() {
     const isCurrent = () => requestGeneration === requestGenerationRef.current && epoch === getBrowserSessionEpoch() && identity === getBrowserSessionContextIdentity()
     setError(undefined)
     try {
-      await api.close(id)
+      await agentHost.close(id)
       if (!isCurrent()) return
       setThreadHistory((current) => current.filter((thread) => thread.session_id !== id))
       if (id === sessionId) startNewThread()
@@ -368,7 +330,7 @@ export function PhoenixAvailability() {
     setInterrupting(true)
     setError(undefined)
     try {
-      const updated = await api.interrupt(sessionId)
+      const updated = await agentHost.interrupt(sessionId)
       if (!isCurrent()) return
       setWorkflowNotice(updated.status === 'interrupting' ? 'Stopping the active turn' : undefined)
     } catch (reason) {
@@ -381,7 +343,7 @@ export function PhoenixAvailability() {
 
   // The agent host never approves on its own; the operator answers here.
   const answerApproval = async (approval: PhoenixPendingApproval, optionId: string) => {
-    if (!agentHost || !sessionId) return
+    if (!sessionId) return
     setApprovals((current) => current.filter((entry) => entry.toolCallId !== approval.toolCallId))
     await agentHost.confirm(sessionId, approval, optionId).catch((reason: unknown) => {
       setError(reason instanceof Error ? reason.message : 'Phoenix could not answer that approval')
@@ -389,7 +351,7 @@ export function PhoenixAvailability() {
   }
 
   const declineInput = async (request: PhoenixPendingInput) => {
-    if (!agentHost || !sessionId) return
+    if (!sessionId) return
     setInputs((current) => current.filter((entry) => entry.requestId !== request.requestId))
     await agentHost.declineInput(sessionId, request.requestId).catch((reason: unknown) => {
       setError(reason instanceof Error ? reason.message : 'Phoenix could not answer that question')
@@ -421,7 +383,7 @@ export function PhoenixAvailability() {
     setWorkflowNotice(undefined)
     setError(undefined)
     try {
-      const thread = await api.read(id)
+      const thread = await agentHost.read(id)
       if (requestGeneration !== requestGenerationRef.current) {
         abandon(id)
         return
@@ -464,7 +426,7 @@ export function PhoenixAvailability() {
     setEditingTitle(false)
     if (!activeSessionId) return
     try {
-      const renamed = await api.rename(activeSessionId, nextTitle)
+      const renamed = await agentHost.rename(activeSessionId, nextTitle)
       if (!isCurrent()) return
       setThreadHistory((current) => current.map((thread) => thread.session_id === activeSessionId ? renamed : thread))
     } catch (reason) {
@@ -477,7 +439,6 @@ export function PhoenixAvailability() {
   const available = session.status === 'authenticated' && status?.available === true
   const canInterrupt = status?.capabilities?.turn_lifecycle?.includes('interrupt') === true
   const canSteer = phoenixSupports(status, 'steer')
-  const canReadDiagnostics = Boolean(status?.capabilities?.diagnostics?.length)
   const connecting = session.status === 'authenticated' && status === undefined && error === undefined
   const suggestions = ['Summarise gateway health', 'What changed in the last hour?', 'Which servers are offline?']
   const selectedModel = models.find((entry) => entry.model === model)
@@ -486,9 +447,6 @@ export function PhoenixAvailability() {
   const contextWindow = phoenixContextWindow(events) ?? selectedModel?.contextWindow
   const contextUsage = usedTokens !== undefined && contextWindow ? Math.min(100, Math.max(0, Math.round(usedTokens / contextWindow * 100))) : undefined
   const contextLabel = contextUsage === undefined ? undefined : `Context usage ${contextUsage}% (${usedTokens?.toLocaleString()} / ${contextWindow?.toLocaleString()} tokens)`
-  // What Phoenix can reach: the Labby MCP server the runtime is wired to, and its sandbox.
-  const sees = status?.mcp?.configured ? status.mcp.name : undefined
-  const accessLabel = [status?.sandbox === 'read-only' ? 'Read-only' : status?.sandbox === 'remote' ? 'Remote' : status?.sandbox === 'host' ? 'Agent host' : undefined, status?.mcp?.configured ? 'Labby MCP' : undefined].filter(Boolean).join(' · ')
   const slashMatch = input.match(/(?:^|\s)\/[\w-]*$/)
   const mentionMatch = input.match(/(?:^|\s)@[\w./-]*$/)
   const completions = slashMatch ? [
@@ -497,18 +455,11 @@ export function PhoenixAvailability() {
     ['src/gateway/reconcile.rs', 'src/gateway/', 'FILE'], ['src/gateway/probe.rs', 'src/gateway/', 'FILE'], ['docs/', 'docs/', 'FOLDER'], ['rust-reviewer', 'Labby artifact', 'AGENT'], ['repo-triage', 'Labby artifact', 'SKILL'],
   ] : []
   const insertCompletion = (value: string) => setInput((current) => current.replace(/(?:\/|@)[\w./-]*$/, `${slashMatch ? '' : '@'}${value} `))
-  const advertisedCapabilities = status?.capabilities ? [
-    ...(status.capabilities.session_lifecycle ?? []),
-    ...(status.capabilities.turn_lifecycle ?? []),
-    ...(status.capabilities.inputs ?? []),
-    ...(status.capabilities.operations ?? []),
-    ...(status.capabilities.diagnostics ?? []),
-  ].filter((value, index, values) => values.indexOf(value) === index && !status.capabilities?.unsupported?.includes(value)) : undefined
   if (!open) return null
-  return <aside ref={panelRef} tabIndex={-1} data-phoenix-panel aria-label="Phoenix session" className="orbit-glass phoenix-panel outline-none" onKeyDown={(event) => { if (event.key === 'Escape' && !event.defaultPrevented) { event.preventDefault(); if (threadMenuOpen || settingsOpen || modelMenuOpen || reasoningMenuOpen) { setThreadMenuOpen(false); setSettingsOpen(false); setModelMenuOpen(false); setReasoningMenuOpen(false) } else void closePanel() } }}>
+  return <aside ref={panelRef} tabIndex={-1} data-phoenix-panel aria-label="Phoenix session" className="orbit-glass phoenix-panel outline-none" onKeyDown={(event) => { if (event.key === 'Escape' && !event.defaultPrevented) { event.preventDefault(); if (threadMenuOpen || settingsOpen || modelMenuOpen) { setThreadMenuOpen(false); setSettingsOpen(false); setModelMenuOpen(false) } else void closePanel() } }}>
     <header className="phoenix-head">
       <span className="orbit-icon-box phoenix-icon-box"><MessageSquareText aria-hidden/><span aria-label={available ? 'Phoenix available' : 'Phoenix unavailable'} data-available={available} className="phoenix-status-dot"/></span>
-      <div className="min-w-0 flex-1">{editingTitle ? <input autoFocus aria-label="Conversation title" value={title} onChange={(event) => setTitle(event.target.value)} onBlur={() => void commitTitle()} onKeyDown={(event) => { if (event.key === 'Enter') event.currentTarget.blur(); if (event.key === 'Escape') { event.preventDefault(); setEditingTitle(false) } }} className="phoenix-title-input"/> : <h2 onClick={() => setEditingTitle(true)} title="Click to rename" className="phoenix-title">{title}</h2>}{sees ? <span data-phoenix-sees className="phoenix-meta phoenix-subtitle">Sees {sees}</span> : null}</div>
+      <div className="min-w-0 flex-1">{editingTitle ? <input autoFocus aria-label="Conversation title" value={title} onChange={(event) => setTitle(event.target.value)} onBlur={() => void commitTitle()} onKeyDown={(event) => { if (event.key === 'Enter') event.currentTarget.blur(); if (event.key === 'Escape') { event.preventDefault(); setEditingTitle(false) } }} className="phoenix-title-input"/> : <h2 onClick={() => setEditingTitle(true)} title="Click to rename" className="phoenix-title">{title}</h2>}</div>
       {contextUsage !== undefined ? <span aria-label={contextLabel} title={contextLabel} className="phoenix-meta phoenix-ctx-meter"><span className="phoenix-ctx"><span style={{ width: `${contextUsage}%` }}/></span>{contextUsage}%</span> : null}
       <div className="phoenix-head-actions">
         <button type="button" aria-expanded={threadMenuOpen} aria-label="Switch Phoenix thread" title="Threads" onClick={() => { setThreadMenuOpen(!threadMenuOpen); setSettingsOpen(false) }} className="orbit-icon-btn"><MessagesSquare size={15}/></button>
@@ -517,10 +468,10 @@ export function PhoenixAvailability() {
       </div>
     </header>
     {threadMenuOpen && <section aria-label="Phoenix threads" className="phoenix-menu"><div className="flex items-center justify-between px-2 py-1.5"><h3 className="text-[10px] font-bold uppercase tracking-[.14em] text-aurora-text-muted">Threads</h3><button type="button" onClick={startNewThread} className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-[10.5px] font-bold text-aurora-accent-strong hover:bg-aurora-hover-bg"><span aria-hidden>+</span>New</button></div><div className="max-h-56 overflow-y-auto">{threadHistory.length === 0 ? <p className="px-2 py-5 text-center text-xs text-aurora-text-muted">No previous Phoenix threads</p> : threadHistory.map((thread) => <div key={thread.session_id} className="group/thread flex items-center rounded-lg hover:bg-aurora-hover-bg"><button type="button" aria-current={thread.session_id === sessionId ? 'true' : undefined} onClick={() => void switchThread(thread.session_id)} className="flex min-w-0 flex-1 items-center gap-2 rounded-lg px-2.5 py-2 text-left aria-[current=true]:bg-aurora-accent-pink/10"><span className="grid size-7 shrink-0 place-items-center rounded-lg border border-aurora-accent-pink/30 text-aurora-accent-pink"><PhoenixMark/></span><span className="min-w-0 flex-1 truncate text-xs font-semibold">{thread.title}</span></button><button type="button" aria-label={`Close ${thread.title}`} title="Close thread" disabled={sending && thread.session_id === sessionId} onClick={() => void closeThread(thread.session_id)} className="mr-1 grid size-7 place-items-center rounded-lg text-aurora-text-muted opacity-0 hover:bg-aurora-hover-bg hover:text-aurora-status-error group-hover/thread:opacity-100 focus-visible:opacity-100 disabled:opacity-30"><X size={13}/></button></div>)}</div></section>}
-    {settingsOpen && <section aria-label="Phoenix settings menu" className="phoenix-menu p-3"><h3 className="mb-2 text-[10px] font-bold uppercase tracking-[.14em] text-aurora-text-muted">Phoenix settings</h3><div className="space-y-2 text-xs"><div className="flex justify-between gap-4"><span className="text-aurora-text-muted">Runtime</span><strong>{status?.service === 'agent-host' ? 'Labby agent host' : 'Container-local Codex'}</strong></div><div className="flex justify-between gap-4"><span className="text-aurora-text-muted">Labby MCP</span><strong className={status?.mcp?.configured ? 'text-aurora-status-success' : 'text-aurora-warn'}>{status?.mcp?.configured ? 'Connected' : 'Unavailable'}</strong></div><div className="flex justify-between gap-4"><span className="text-aurora-text-muted">Access</span><strong>{status?.service === 'agent-host' ? 'Asks before tools' : 'Read only'}</strong></div>{status?.service === 'agent-host' && <label className="flex flex-col gap-1"><span className="text-aurora-text-muted">Working folder on the host</span><Input aria-label="Working folder on the host" placeholder="/path/to/project" value={hostFolder} onChange={(event) => { setHostFolder(event.target.value); setAgentHostWorkingFolder(event.target.value) }}/></label>}</div>{canReadDiagnostics && <button type="button" aria-label="Read Phoenix diagnostics" disabled={loadingDiagnostics} onClick={() => void readDiagnostics()} className="mt-3 flex w-full items-center justify-center gap-1.5 rounded-lg border border-aurora-border-default bg-aurora-control-surface px-3 py-2 text-xs font-bold hover:border-aurora-accent-primary"><Activity size={13}/>{loadingDiagnostics ? 'Reading…' : 'Read diagnostics'}</button>}<PhoenixRuntimeSummary mcpConfigured={status?.mcp?.configured} protocol={status?.protocol?.schema} runtimeVersion={status?.protocol?.runtime_version} capabilities={advertisedCapabilities} unsupported={status?.capabilities?.unsupported}/><Link href="/settings/" onClick={() => setSettingsOpen(false)} className="mt-3 inline-flex w-full items-center justify-center gap-1.5 rounded-lg border border-aurora-border-default bg-aurora-control-surface px-3 py-2 text-xs font-bold text-aurora-text-primary hover:border-aurora-accent-primary"><Settings size={13}/>Open Labby settings</Link></section>}
+    {settingsOpen && <section aria-label="Phoenix settings menu" className="phoenix-menu p-3"><h3 className="mb-2 text-[10px] font-bold uppercase tracking-[.14em] text-aurora-text-muted">Phoenix settings</h3><div className="space-y-2 text-xs"><div className="flex justify-between gap-4"><span className="text-aurora-text-muted">Runtime</span><strong>Labby agent host</strong></div><div className="flex justify-between gap-4"><span className="text-aurora-text-muted">Access</span><strong>Asks before tools</strong></div><label className="flex flex-col gap-1"><span className="text-aurora-text-muted">Working folder on the host</span><Input aria-label="Working folder on the host" placeholder="/path/to/project" value={hostFolder} onChange={(event) => { setHostFolder(event.target.value); setAgentHostWorkingFolder(event.target.value) }}/></label></div><Link href="/settings/" onClick={() => setSettingsOpen(false)} className="mt-3 inline-flex w-full items-center justify-center gap-1.5 rounded-lg border border-aurora-border-default bg-aurora-control-surface px-3 py-2 text-xs font-bold text-aurora-text-primary hover:border-aurora-accent-primary"><Settings size={13}/>Open Labby settings</Link></section>}
     {connecting ? <div role="status" className="m-auto flex items-center gap-2 rounded-[11px] border border-aurora-accent-pink/30 bg-aurora-accent-pink/[.06] px-4 py-3 text-[11.5px] font-bold text-aurora-accent-pink"><span className="motion-safe:animate-pulse"><PhoenixMark/></span>Connecting to Phoenix</div> : available ? <>
       <div ref={scrollRef} role="log" aria-live="polite" className="aurora-scrollbar phoenix-chat">
-        {messages.length === 0 && <p className="phoenix-meta">Attached to the container-local session. Ask a question, or start with a suggestion below.</p>}
+        {messages.length === 0 && <p className="phoenix-meta">Connected to this Labby's agent host. Ask a question, or start with a suggestion below.</p>}
         <PhoenixConversation messages={messages} events={events} copiedIndex={copiedIndex} onRetry={retryFrom} onCopy={(text, index) => { void copyMessage(text, index) }} onEdit={(index, text) => { setInput(text); setMessages(messages.slice(0, index)); setNewThreadOnSend(true) }}/>
         {approvals.map((approval) => <section key={approval.toolCallId} aria-label="Approval request" data-phoenix-approval="pending" className="phoenix-approval">
           <span className="phoenix-eyebrow">APPROVAL NEEDED</span>
@@ -545,17 +496,16 @@ export function PhoenixAvailability() {
         <Textarea aria-label="Message Phoenix" value={input} onChange={(event) => setInput(event.target.value)} onPaste={(event) => { if (event.clipboardData.files.length) { event.preventDefault(); void addAttachments(event.clipboardData.files) } }} onKeyDown={(event) => { if (event.key === 'Escape' && completions.length) { event.preventDefault(); setInput((current) => current.replace(/(?:\/|@)[\w./-]*$/, '')) } else if (event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); if (completions[0]) insertCompletion(completions[0][0]); else event.currentTarget.form?.requestSubmit() } }} placeholder={sending ? 'Message Phoenix while it works…' : 'Ask a follow-up, / for commands, @ for a server'}/>
         <div className="phoenix-composer-bar">
           <label title="Attach image or file" className="orbit-icon-btn"><Paperclip size={14}/><input aria-label="Attach image or file" type="file" accept="image/png,image/jpeg,image/webp,audio/mpeg,audio/wav,audio/mp4,audio/webm,text/*,application/json,application/javascript,application/xml,application/yaml,.md,.jsonl,.toml,.yaml,.yml,.ts,.tsx,.js,.jsx,.rs,.py,.go,.java,.kt,.sh,.sql,.graphql" multiple className="sr-only" onChange={(event) => { void addAttachments(event.target.files); event.currentTarget.value = '' }}/></label>
-          <span className="phoenix-meta">{accessLabel}</span>
-          {models.length > 0 && <><button type="button" aria-label="Choose Phoenix model" title={selectedModel?.displayName ?? 'Choose model'} aria-expanded={modelMenuOpen} onClick={() => { setModelMenuOpen(!modelMenuOpen); setReasoningMenuOpen(false) }} className="orbit-icon-btn text-[11px] font-extrabold">AI</button><button type="button" aria-label="Choose Phoenix reasoning" title={effort || 'Choose reasoning'} aria-expanded={reasoningMenuOpen} onClick={() => { setReasoningMenuOpen(!reasoningMenuOpen); setModelMenuOpen(false) }} className="orbit-icon-btn"><Brain size={14}/></button></>}
-          {modelMenuOpen && <div role="menu" aria-label="Phoenix models" className="absolute bottom-9 right-10 z-40 w-64 rounded-xl border border-aurora-border-strong bg-aurora-panel-strong p-1.5 shadow-2xl">{models.map((entry) => <button type="button" role="menuitemradio" aria-checked={entry.model === model} key={entry.id} onClick={() => { setModel(entry.model); setEffort(entry.defaultReasoningEffort); setNewThreadOnSend(Boolean(sessionId)); setModelMenuOpen(false) }} className="flex w-full gap-3 rounded-lg px-3 py-2 text-left hover:bg-aurora-hover-bg aria-[checked=true]:bg-aurora-accent-pink/10"><span className="pt-0.5 text-sm font-extrabold">AI</span><span><strong className={entry.model === model ? 'text-aurora-accent-pink' : 'text-aurora-text-primary'}>{entry.displayName}</strong><small className="block text-[11px] text-aurora-text-muted">{entry.description}</small></span></button>)}</div>}
-          {reasoningMenuOpen && <div role="menu" aria-label="Phoenix reasoning efforts" className="absolute bottom-9 right-0 z-40 w-56 rounded-xl border border-aurora-border-strong bg-aurora-panel-strong p-1.5 shadow-2xl">{selectedModel?.supportedReasoningEfforts.map((option) => <button type="button" role="menuitemradio" aria-checked={option.reasoningEffort === effort} key={option.reasoningEffort} onClick={() => { setEffort(option.reasoningEffort); setNewThreadOnSend(Boolean(sessionId)); setReasoningMenuOpen(false) }} className="block w-full rounded-lg px-3 py-2 text-left hover:bg-aurora-hover-bg aria-[checked=true]:bg-aurora-accent-pink/10"><strong className={option.reasoningEffort === effort ? 'text-aurora-accent-pink' : 'text-aurora-text-primary'}>{option.reasoningEffort}</strong><small className="block text-[11px] text-aurora-text-muted">{option.description}</small></button>)}</div>}
+          <span className="phoenix-meta">Agent host</span>
+          {models.length > 0 && <button type="button" aria-label="Choose Phoenix model" title={selectedModel?.displayName ?? 'Choose model'} aria-expanded={modelMenuOpen} onClick={() => { setModelMenuOpen(!modelMenuOpen) }} className="orbit-icon-btn text-[11px] font-extrabold">AI</button>}
+          {modelMenuOpen && <div role="menu" aria-label="Phoenix models" className="absolute bottom-9 right-10 z-40 w-64 rounded-xl border border-aurora-border-strong bg-aurora-panel-strong p-1.5 shadow-2xl">{models.map((entry) => <button type="button" role="menuitemradio" aria-checked={entry.model === model} key={entry.id} onClick={() => { setModel(entry.model); setNewThreadOnSend(Boolean(sessionId)); setModelMenuOpen(false) }} className="flex w-full gap-3 rounded-lg px-3 py-2 text-left hover:bg-aurora-hover-bg aria-[checked=true]:bg-aurora-accent-pink/10"><span className="pt-0.5 text-sm font-extrabold">AI</span><span><strong className={entry.model === model ? 'text-aurora-accent-pink' : 'text-aurora-text-primary'}>{entry.displayName}</strong><small className="block text-[11px] text-aurora-text-muted">{entry.description}</small></span></button>)}</div>}
           {sending && canSteer && <button type="submit" data-variant="steer" aria-label="Steer Phoenix" disabled={(!input.trim() && attachments.length === 0) || steering} className="phoenix-send"><Send size={14}/></button>}
           {sending && canInterrupt ? <button type="button" className="phoenix-send" disabled={!sessionId || interrupting} aria-label={interrupting ? 'Stopping Phoenix' : 'Stop Phoenix'} onClick={() => void interruptTurn()}><Square size={12} fill="currentColor"/></button> : <button type="submit" className="phoenix-send" disabled={sending || (!input.trim() && attachments.length === 0)} aria-label="Send message"><ArrowUp size={16}/></button>}
         </div>
       </form>
     </> : <>
-      <div className="phoenix-unavailable"><h3>Session execution is unavailable</h3><p>{error ?? 'Phoenix needs the container-local Codex App Server and its isolated account to be configured by an operator.'}</p><Link href="/agents" onClick={() => setOpen(false)} className="inline-flex items-center gap-1 self-start rounded-md py-1 text-xs font-semibold text-aurora-accent-strong hover:underline focus-visible:ring-2 focus-visible:ring-aurora-accent-primary">View agents<ArrowUpRight size={13}/></Link></div>
-      <div className="phoenix-composer"><p className="phoenix-meta">Messaging becomes available when the in-container service is connected.</p></div>
+      <div className="phoenix-unavailable"><h3>Session execution is unavailable</h3><p>{error ?? status?.reason ?? "Phoenix runs on this Labby's agent host. Sign in as an administrator to use it."}</p><Link href="/agents" onClick={() => setOpen(false)} className="inline-flex items-center gap-1 self-start rounded-md py-1 text-xs font-semibold text-aurora-accent-strong hover:underline focus-visible:ring-2 focus-visible:ring-aurora-accent-primary">View agents<ArrowUpRight size={13}/></Link></div>
+      <div className="phoenix-composer"><p className="phoenix-meta">Messaging becomes available when the agent host is connected.</p></div>
     </>}
   </aside>
 }

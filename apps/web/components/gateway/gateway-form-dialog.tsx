@@ -29,13 +29,10 @@ import { Label } from '@/components/ui/label'
 import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Switch } from '@/components/ui/switch'
-import { Tabs, TabsContent } from '@/components/ui/tabs'
 import { FieldGroup, Field, FieldLabel, FieldDescription } from '@/components/ui/field'
 import {
   useGatewayMutations,
   useProtectedMcpRoutes,
-  useServiceConfig,
-  useSupportedServices,
 } from '@/lib/hooks/use-gateways'
 import type {
   Gateway,
@@ -64,9 +61,7 @@ import { useUpstreamOauthStatus } from '@/lib/hooks/use-upstream-oauth'
 import type { OAuthConnectState } from '@/lib/types/upstream-oauth'
 import { formatStdioCommandLine, parseStdioCommandLine } from '@/lib/stdio-command'
 import { Badge } from '@/components/ui/badge'
-import {
-  SERVICE_ENV_PREFIXES,
-} from '@/lib/branding/service-brands'
+import { SERVICE_ENV_PREFIXES } from '@/lib/service-env-prefixes'
 import {
   gatewayFormUiReducer,
   initialGatewayFormUiState,
@@ -79,10 +74,8 @@ import {
   runGatewaySaveTransaction,
   type GatewaySaveRollback,
 } from './gateway-save-transaction'
-import { serviceFields } from './gateway-service-fields'
 import { GatewayCustomConnectionForm } from './gateway-custom-connection-form'
 import { emptyAdapterDraft, GatewayAdapterFields, registrationAdapter } from './gateway-adapter-fields'
-import { GatewayLabServiceForm } from './gateway-lab-service-form'
 
 export type { GatewaySaveRollback } from './gateway-save-transaction'
 
@@ -95,7 +88,6 @@ interface GatewayFormDialogProps {
   onSave: (input: CreateGatewayInput | UpdateGatewayInput) => Promise<GatewaySaveRollback | void>
 }
 
-type FormMode = 'custom' | 'lab'
 type GatewayAuthSource = 'paste' | 'env'
 
 const PROTECTED_MCP_PUBLIC_HOST = process.env.NEXT_PUBLIC_PROTECTED_MCP_HOST?.trim() ?? ''
@@ -103,10 +95,6 @@ const PROTECTED_MCP_PUBLIC_HOST_LABEL = PROTECTED_MCP_PUBLIC_HOST || 'protected 
 const PROTECTED_ROUTE_SCOPES = ['mcp:read', 'mcp:write']
 const gatewayInputClassName =
   'border-aurora-border-strong bg-aurora-page-bg/80 shadow-[var(--aurora-highlight-medium)] placeholder:text-aurora-text-muted/70 hover:border-aurora-accent-primary/35 focus-visible:bg-aurora-control-surface'
-
-function valuePreview(fieldName: string, preview?: string | null) {
-  return preview ?? (fieldName.endsWith('_URL') ? 'http://localhost' : '')
-}
 
 export function parseEnvText(text: string): { pairs: Record<string, string>; detectedServices: string[] } {
   const pairs: Record<string, string> = {}
@@ -227,7 +215,6 @@ export function GatewayFormDialog({
   onSave,
 }: GatewayFormDialogProps) {
   const isEditing = !!gateway
-  const isLabGateway = gateway?.source === 'in_process'
   const prevOpenRef = useRef(false)
   const abortControllerRef = useRef<AbortController | null>(null)
   const probeInfoRef = useRef<{ registration_strategy: string; scopes?: string[] } | null>(null)
@@ -238,12 +225,9 @@ export function GatewayFormDialog({
   const oauthConnectGenerationRef = useRef(0)
   const protectedRouteHydratedForRef = useRef<string | null>(null)
   const protectedRouteTouchedRef = useRef(false)
-  const { data: supportedServices } = useSupportedServices()
   const { data: protectedRoutes = [] } = useProtectedMcpRoutes()
-  const { testGateway, saveServiceConfig, enableVirtualServer, disableVirtualServer } =
-    useGatewayMutations()
+  const { testGateway } = useGatewayMutations()
 
-  const [mode, setMode] = useState<FormMode>('custom')
   const [transport, setTransport] = useState<TransportType>('http')
   const [adapterKind, setAdapterKind] = useState<GatewayRegistrationAdapter['kind'] | null>(null)
   const [adapterDraft, setAdapterDraft] = useState(emptyAdapterDraft)
@@ -299,10 +283,6 @@ export function GatewayFormDialog({
   const syncingRef = useRef(false)
   const [envText, setEnvText] = useState('')
 
-  const [selectedService, setSelectedService] = useState('')
-  const [serviceValues, setServiceValues] = useState<Record<string, string>>({})
-  const [enableServer, setEnableServer] = useState(true)
-
   const setIsSaving = useCallback((value: boolean) => setUi('isSaving', value), [setUi])
   const setIsTesting = useCallback((value: boolean) => setUi('isTesting', value), [setUi])
   const setSaveError = useCallback((value: string | null) => setUi('saveError', value), [setUi])
@@ -320,7 +300,7 @@ export function GatewayFormDialog({
   )
   const setIsProbing = useCallback((value: boolean) => setUi('isProbing', value), [setUi])
 
-  const committingAdapter = mode === 'custom' && adapterKind !== null && isSaving && !isVerifyingAdapter
+  const committingAdapter = adapterKind !== null && isSaving && !isVerifyingAdapter
   const keepSavedAdapterNotice = useCallback(() => {
     const id = adapterVerificationToastRef.current
     if (id === null) return
@@ -344,11 +324,6 @@ export function GatewayFormDialog({
     onOpenChange(nextOpen)
   }
 
-  const serviceMeta = useMemo(
-    () => supportedServices?.find((service) => service.key === selectedService) ?? null,
-    [selectedService, supportedServices],
-  )
-  const serviceEnvFields = useMemo(() => serviceFields(serviceMeta), [serviceMeta])
   const existingProtectedRoute = useMemo(
     () => protectedRouteForGateway(gateway, protectedRoutes, PROTECTED_MCP_PUBLIC_HOST),
     [gateway, protectedRoutes],
@@ -365,7 +340,6 @@ export function GatewayFormDialog({
       })
       .sort((left, right) => left.localeCompare(right))
   }, [protectedRoutes])
-  const { data: serviceConfig } = useServiceConfig(mode === 'lab' && selectedService ? selectedService : null)
 
   const oauthUpstream = oauthState.kind === 'authorizing'
     || oauthState.kind === 'connected'
@@ -543,77 +517,66 @@ export function GatewayFormDialog({
     setSaveError(null)
 
     if (gateway) {
-      if (gateway.source === 'in_process') {
-        setMode('lab')
-        setSelectedService(gateway.id)
-        setEnableServer(gateway.enabled ?? true)
+      setTransport(gateway.transport)
+      setName(gateway.name)
+      setDisplayName(gateway.display_name ?? '')
+      const protectedRoute = protectedRouteForGateway(gateway, protectedRoutes, PROTECTED_MCP_PUBLIC_HOST)
+      const protectedPath = protectedRoutePathInputValue(protectedRoute)
+      const initialAuthMode = initialGatewayAuthMode(gateway, protectedRoute)
+      protectedRouteHydratedForRef.current = protectedRoute ? gateway.id : null
+      protectedRouteTouchedRef.current = false
+      skipUrlOauthResetRef.current = initialAuthMode === 'oauth'
+      setUrl(gateway.config.url || '')
+      setProtectedPublicPath(protectedPath)
+      setCommand(formatStdioCommandLine(gateway.config.command, gateway.config.args))
+      setStdioEnv(gateway.config.env ?? {})
+      setAuthMode(initialAuthMode)
+      if (gateway.config.oauth_enabled) {
+        setOauthState({ kind: 'connected', upstream: gateway.name, registration_strategy: 'preregistered', scopes: undefined })
+        setOauthProbed({ oauth_discovered: true, upstream: gateway.name })
       } else {
-        setMode('custom')
-        setTransport(gateway.transport === 'in_process' ? 'http' : gateway.transport)
-        setName(gateway.name)
-        setDisplayName(gateway.display_name ?? '')
-        const protectedRoute = protectedRouteForGateway(gateway, protectedRoutes, PROTECTED_MCP_PUBLIC_HOST)
-        const protectedPath = protectedRoutePathInputValue(protectedRoute)
-        const initialAuthMode = initialGatewayAuthMode(gateway, protectedRoute)
-        protectedRouteHydratedForRef.current = protectedRoute ? gateway.id : null
-        protectedRouteTouchedRef.current = false
-        skipUrlOauthResetRef.current = initialAuthMode === 'oauth'
-        setUrl(gateway.config.url || '')
-        setProtectedPublicPath(protectedPath)
-        setCommand(formatStdioCommandLine(gateway.config.command, gateway.config.args))
-        setStdioEnv(gateway.config.env ?? {})
-        setAuthMode(initialAuthMode)
-        if (gateway.config.oauth_enabled) {
-          setOauthState({ kind: 'connected', upstream: gateway.name, registration_strategy: 'preregistered', scopes: undefined })
-          setOauthProbed({ oauth_discovered: true, upstream: gateway.name })
-        } else {
-          setOauthState({ kind: 'idle' })
-          setOauthProbed(null)
-        }
-        setAuthSource(gateway.config.bearer_token_env ? 'env' : 'paste')
-        setBearerTokenEnv(gateway.config.bearer_token_env || '')
-        setBearerTokenValue('')
-        setProxyResources(gateway.config.proxy_resources ?? true)
-        setProxyPrompts(gateway.config.proxy_prompts ?? true)
-        setProxySkills(gateway.config.proxy_skills ?? false)
-        setExposeAllSkills(gateway.config.expose_skills == null)
-        setSkillPatternsText(formatSkillPatterns(gateway.config.expose_skills))
-        setProxyApps(gateway.config.proxy_apps ?? false)
-        setProxySkills(gateway.config.proxy_skills ?? false)
+        setOauthState({ kind: 'idle' })
+        setOauthProbed(null)
       }
-      } else {
-        setMode('custom')
-        setTransport(emptyCustomState.transport)
-        setName(emptyCustomState.name)
-        setUrl(emptyCustomState.url)
-        setProtectedPublicPath('')
-        protectedRouteHydratedForRef.current = null
-        protectedRouteTouchedRef.current = false
-        autoOauthAttemptedForRef.current = null
-        setCommand(emptyCustomState.command)
-        setStdioEnv({})
-        setAuthMode('none')
-        setAuthSource('paste')
-        setBearerTokenEnv(emptyCustomState.bearerTokenEnv)
-        setBearerTokenValue('')
-        setProxyResources(emptyCustomState.proxyResources)
-        setProxyPrompts(emptyCustomState.proxyPrompts)
-        setProxySkills(emptyCustomState.proxySkills)
-        setExposeAllSkills(emptyCustomState.exposeAllSkills)
-        setSkillPatternsText('')
-        setProxyApps(emptyCustomState.proxyApps)
-        setProxySkills(emptyCustomState.proxySkills)
-        setSelectedService('')
-        setServiceValues({})
-        setEnableServer(true)
-        setDisplayName('')
-        nameAutoRef.current = false
-      }
+      setAuthSource(gateway.config.bearer_token_env ? 'env' : 'paste')
+      setBearerTokenEnv(gateway.config.bearer_token_env || '')
+      setBearerTokenValue('')
+      setProxyResources(gateway.config.proxy_resources ?? true)
+      setProxyPrompts(gateway.config.proxy_prompts ?? true)
+      setProxySkills(gateway.config.proxy_skills ?? false)
+      setExposeAllSkills(gateway.config.expose_skills == null)
+      setSkillPatternsText(formatSkillPatterns(gateway.config.expose_skills))
+      setProxyApps(gateway.config.proxy_apps ?? false)
+      setProxySkills(gateway.config.proxy_skills ?? false)
+    } else {
+      setTransport(emptyCustomState.transport)
+      setName(emptyCustomState.name)
+      setUrl(emptyCustomState.url)
+      setProtectedPublicPath('')
+      protectedRouteHydratedForRef.current = null
+      protectedRouteTouchedRef.current = false
+      autoOauthAttemptedForRef.current = null
+      setCommand(emptyCustomState.command)
+      setStdioEnv({})
+      setAuthMode('none')
+      setAuthSource('paste')
+      setBearerTokenEnv(emptyCustomState.bearerTokenEnv)
+      setBearerTokenValue('')
+      setProxyResources(emptyCustomState.proxyResources)
+      setProxyPrompts(emptyCustomState.proxyPrompts)
+      setProxySkills(emptyCustomState.proxySkills)
+      setExposeAllSkills(emptyCustomState.exposeAllSkills)
+      setSkillPatternsText('')
+      setProxyApps(emptyCustomState.proxyApps)
+      setProxySkills(emptyCustomState.proxySkills)
+      setDisplayName('')
+      nameAutoRef.current = false
+    }
     setErrors({})
   }, [open, gateway, protectedRoutes, setAuthMode, setErrors, setJsonDrawerOpen, setOauthProbed, setOauthState, setSaveError])
 
   useEffect(() => {
-    if (!open || !gateway || gateway.source === 'in_process') return
+    if (!open || !gateway) return
     if (protectedRouteHydratedForRef.current === gateway.id) return
     if (protectedRouteTouchedRef.current) return
     const protectedRoute = existingProtectedRoute
@@ -623,10 +586,6 @@ export function GatewayFormDialog({
     setProtectedPublicPath(protectedRoutePathInputValue(protectedRoute))
     setAuthMode((current) => (current === 'bearer' ? current : 'oauth'))
   }, [existingProtectedRoute, gateway, open, setAuthMode])
-
-  useEffect(() => {
-    setServiceValues({})
-  }, [selectedService])
 
   useEffect(() => {
     if (skipUrlOauthResetRef.current) {
@@ -658,17 +617,6 @@ export function GatewayFormDialog({
     setBearerTokenEnv('')
     setBearerTokenValue('')
   }, [protectedPublicPath, setAuthMode, setOauthProbed, setOauthState, transport])
-
-  useEffect(() => {
-    if (!serviceMeta || !serviceConfig) return
-
-    const nextValues: Record<string, string> = {}
-    for (const field of serviceEnvFields) {
-      const configField = serviceConfig.fields.find((item) => item.name === field.name)
-      nextValues[field.name] = valuePreview(field.name, configField?.value_preview)
-    }
-    setServiceValues(nextValues)
-  }, [serviceConfig, serviceEnvFields, serviceMeta])
 
   const validateCustom = () => {
     const newErrors: Record<string, string> = {}
@@ -752,22 +700,6 @@ export function GatewayFormDialog({
       }
     }
 
-    setErrors(newErrors)
-    return Object.keys(newErrors).length === 0
-  }
-
-  const validateLab = () => {
-    const newErrors: Record<string, string> = {}
-    if (!selectedService) {
-      newErrors.service = 'Choose a Lab service'
-    }
-    for (const field of serviceMeta?.required_env ?? []) {
-      const configField = serviceConfig?.fields.find((item) => item.name === field.name)
-      const keepExistingSecret = field.secret && configField?.present && !serviceValues[field.name]?.trim()
-      if (!keepExistingSecret && !serviceValues[field.name]?.trim()) {
-        newErrors[field.name] = `${field.name} is required`
-      }
-    }
     setErrors(newErrors)
     return Object.keys(newErrors).length === 0
   }
@@ -864,7 +796,7 @@ export function GatewayFormDialog({
 
   const handleTest = async () => {
     if (isSaving) return
-    if (!gateway || gateway.source === 'in_process') {
+    if (!gateway) {
       toast.info('Save and enable the server first, then test from the detail page.')
       return
     }
@@ -897,28 +829,6 @@ export function GatewayFormDialog({
     }
   }
 
-  const handleSaveLab = async (): Promise<boolean> => {
-    if (!validateLab() || !selectedService) return false
-
-    const values = Object.fromEntries(
-      Object.entries(serviceValues).filter(([field, value]) => {
-        const configField = serviceConfig?.fields.find((item) => item.name === field)
-        if (configField?.secret && configField.present && !value.trim()) {
-          return false
-        }
-        return true
-      }),
-    )
-
-    await saveServiceConfig(selectedService, values)
-    if (enableServer) {
-      await enableVirtualServer(selectedService)
-    } else {
-      await disableVirtualServer(selectedService)
-    }
-    return true
-  }
-
   const handleSave = async () => {
     if (isTesting) return
 
@@ -927,17 +837,6 @@ export function GatewayFormDialog({
 
     setIsSaving(true)
     try {
-      if (mode === 'lab') {
-        const saved = await handleSaveLab()
-        if (controller.signal.aborted) return
-        if (!saved) {
-          return
-        }
-        toast.success(isEditing ? 'Lab server updated successfully' : 'Lab server configured successfully')
-        requestOpenChange(false)
-        return
-      }
-
       if (adapterKind) {
         const id = name.trim()
         if (!adapter || validateGatewayName(id)) return
@@ -1023,9 +922,7 @@ export function GatewayFormDialog({
         setSaveError(error.message)
         return
       }
-      const message = getErrorMessage(error, mode === 'lab'
-        ? 'Failed to save Lab server'
-        : isEditing ? 'Failed to update server' : 'Failed to create server')
+      const message = getErrorMessage(error, isEditing ? 'Failed to update server' : 'Failed to create server')
       setSaveError(message)
       toast.error(message)
     } finally {
@@ -1049,7 +946,6 @@ export function GatewayFormDialog({
     const detected = detectedServices[0]
     if (!detected) return Object.keys(pairs).length > 0
     const prefix = Object.entries(SERVICE_ENV_PREFIXES).find(([, key]) => key === detected)?.[0]
-    setMode('custom')
     if (prefix) {
       setTransport('http')
       setName(detected)
@@ -1122,9 +1018,9 @@ export function GatewayFormDialog({
   useEffect(() => { onFormChange() }, [onFormChange])
 
   useEffect(() => {
-    if (syncingRef.current || !open || mode !== 'custom') return
+    if (syncingRef.current || !open) return
     setEnvText(buildEnvTextFromGatewayForm({ name, transport, url, stdioEnv }))
-  }, [mode, name, open, stdioEnv, transport, url])
+  }, [name, open, stdioEnv, transport, url])
 
   const parseJsonToForm = (text: string) => {
     if (syncingRef.current) return
@@ -1202,15 +1098,13 @@ export function GatewayFormDialog({
               <DialogDescription>
                 {isEditing
                   ? 'Edit server settings.'
-                  : mode === 'lab'
-                    ? 'Connect a built-in Lab service.'
-                    : 'Connect an upstream MCP server.'}
+                  : 'Connect an upstream MCP server.'}
               </DialogDescription>
             </div>
             <div
               className={cn(
                 'flex shrink-0 items-center gap-1.5 sm:mr-8',
-                mode === 'custom' && !adapterKind ? 'visible' : 'invisible pointer-events-none',
+                !adapterKind ? 'visible' : 'invisible pointer-events-none',
               )}
             >
               <Button
@@ -1232,26 +1126,7 @@ export function GatewayFormDialog({
         </DialogHeader>
 
         <div className="flex-1 min-h-0 overflow-y-auto aurora-scrollbar -mx-6 px-6 pb-24 sm:pb-6">
-        <Tabs
-          value={mode}
-          className="space-y-4"
-        >
-          <TabsContent value="lab" className="space-y-6">
-            <GatewayLabServiceForm
-              supportedServices={supportedServices ?? []}
-              selectedService={selectedService}
-              onSelectService={setSelectedService}
-              serviceFields={serviceEnvFields}
-              serviceConfig={serviceConfig}
-              serviceValues={serviceValues}
-              onServiceValuesChange={setServiceValues}
-              errors={errors}
-              enableServer={enableServer}
-              onEnableServerChange={setEnableServer}
-            />
-          </TabsContent>
-
-          <TabsContent value="custom" className="flex flex-col gap-4">
+          <div className="flex flex-col gap-4">
             <GatewayCustomConnectionForm
               key={`${gateway?.id ?? 'new'}-${open}`}
               transport={transport}
@@ -1738,8 +1613,7 @@ export function GatewayFormDialog({
               </div>
             </details>
             </>}
-          </TabsContent>
-        </Tabs>
+          </div>
         </div>
 
         {/* JSON drawer */}
@@ -1885,7 +1759,7 @@ export function GatewayFormDialog({
           </div>
         )}
         <DialogFooter className="shrink-0 gap-2 sm:gap-0">
-          {isEditing && !isLabGateway && (
+          {isEditing && (
             <Button
               type="button"
               variant="outline"
@@ -1906,13 +1780,7 @@ export function GatewayFormDialog({
           </Button>
           <Button onClick={handleSave} disabled={isSaving || isTesting || Boolean(adapterKind && (!adapter || validateGatewayName(name.trim())))}>
             {isSaving && <Loader2 className="size-4 mr-2 animate-spin" />}
-            {mode === 'lab'
-              ? isEditing
-                ? 'Save service'
-                : 'Configure service'
-              : isEditing
-                ? 'Save changes'
-                : 'Add server'}
+            {isEditing ? 'Save changes' : 'Add server'}
           </Button>
         </DialogFooter>
       </DialogContent>

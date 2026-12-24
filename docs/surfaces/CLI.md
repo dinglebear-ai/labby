@@ -1,7 +1,7 @@
 ---
 title: "CLI Surface"
 created: "2026-07-30"
-updated: "2026-09-20"
+updated: "2026-12-23"
 ---
 
 # CLI Surface
@@ -32,7 +32,7 @@ Help and completion work without a running gateway, a valid configuration file, 
 | --- | --- |
 | `context` | Save and select non-secret connection destinations in the existing host configuration. |
 | `gateway` | Selected Labby daemon: status, reload, sessions, URLs, and usage. |
-| `server` | Upstream MCP server configuration, testing, lifecycle, discovery/import, quarantine, and per-upstream authentication. |
+| `server` | Upstream MCP server configuration, testing, lifecycle, discovery/import, and per-upstream authentication. |
 | `route` | Protected MCP route configuration; `replace` is a full replacement operation. |
 | `loadout` | Reusable capability selections; `set` patches only supplied fields. |
 | `auth` | Operator login, offline bootstrap, owner linking, moving people to another login, callback relays, and explicitly separate shared-provider revocation. |
@@ -42,13 +42,13 @@ Help and completion work without a running gateway, a valid configuration file, 
 | `doctor` | Configuration, environment, authentication, proxy, and relay diagnosis. |
 | `logs` | Bounded local rolling process-log queries; explicit deployment journal access. |
 | `setup` | Guided first-run onboarding, prerequisite checking, and explicit repair. |
-| `host` | Binary installation/update, native update schedule, system service, and Incus deployment. |
+| `host` | Binary installation/update, native update schedule, and system service. |
 | `plugin` | Plugin listing, installation, synchronization, export, hooks, and connectivity checks. |
 | `config` | Redacted host snapshot inspection and validation, setup state, draft discard, and direct-proxy defaults. |
 | `state` | Offline access migration and durable-state export, verification, and restore. |
 | `serve`, `mcp`, `proxy` | HTTP runtime, stdio MCP runtime, and explicitly selected ephemeral upstream proxy. |
 
-Feature-gated groups reflect the compiled binary. The optional `fs` capability remains an MCP/API/web service, not a standalone CLI tree.
+Feature-gated groups reflect the compiled binary.
 
 ```bash
 labby server add docs --url https://example.invalid/mcp
@@ -61,7 +61,7 @@ labby server auth status docs
 labby route list
 labby loadout list
 labby host service status
-labby host incus backup validate --help
+labby host update --dry-run
 ```
 
 `server list` preserves the configured-upstream view. `server status` preserves the detailed runtime-state view. `gateway status` contacts the authoritative daemon and reports reachability with its upstream state; it does not claim every configured upstream is healthy merely because the daemon responded.
@@ -97,7 +97,7 @@ Code Mode selects its target before executing. Once a remote execution is attemp
 ```bash
 labby code search "oauth" --limit 10
 labby code catalog status
-labby code catalog set --source public_depot --source team_depot --kind skill
+labby code catalog set --source personal_labby --kind skill --kind command
 labby code describe example.tool
 labby code run --file ./task.js
 labby code run --file - < ./task.js
@@ -180,7 +180,7 @@ Destructive actions retain shared `ActionSpec.destructive` policy and existing e
 
 Old command prefixes are rejected with migration advice, not retained as executable hidden aliases. Update scripts, copied commands, installed completion files, and native update schedules before treating the migration as deployed.
 
-The host updater still performs its existing host-binary and Incus workflow unless synchronization is explicitly disabled. Native schedule configuration is now `labby host update auto enable|disable|status`; newly generated launchd jobs invoke `labby host update --automatic`. Existing jobs created by older releases must be refreshed with `labby host update auto enable` as part of rollout. This branch does not silently change installed schedules.
+The host updater installs the release binary on this host. Native schedule configuration is now `labby host update auto enable|disable|status`; newly generated launchd jobs invoke `labby host update --automatic`. Existing jobs created by older releases must be refreshed with `labby host update auto enable` as part of rollout. This branch does not silently change installed schedules.
 
 The N-minus-one qualification driver selects the installed binary's grammar using a read-only help probe before performing an operation. That historical test compatibility is not a public command alias and never retries a failed mutation under another spelling.
 

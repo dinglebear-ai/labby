@@ -3,12 +3,12 @@ use std::sync::OnceLock;
 
 use serde::Deserialize;
 
-pub(crate) const EXPECTED_ACTIONS: usize = 328;
-pub(crate) const EXPECTED_CLI_ACTIONS: usize = 69;
-pub(crate) const EXPECTED_MCP_ACTIONS: usize = 321;
-pub(crate) const EXPECTED_API_ACTIONS: usize = 322;
-pub(crate) const EXPECTED_WEB_ACTIONS: usize = 124;
-pub(crate) const EXPECTED_SHARED_CLI_MCP_API_ACTIONS: usize = 69;
+pub(crate) const EXPECTED_ACTIONS: usize = 208;
+pub(crate) const EXPECTED_CLI_ACTIONS: usize = 67;
+pub(crate) const EXPECTED_MCP_ACTIONS: usize = 202;
+pub(crate) const EXPECTED_API_ACTIONS: usize = 205;
+pub(crate) const EXPECTED_WEB_ACTIONS: usize = 76;
+pub(crate) const EXPECTED_SHARED_CLI_MCP_API_ACTIONS: usize = 67;
 
 const INTENT_JSON: &str = include_str!("../fixtures/action_cases.json");
 const MULTI_USER_INTENT_JSON: &str = include_str!("../fixtures/multi_user_action_cases.json");
@@ -177,8 +177,6 @@ pub(crate) fn compiled_shape() -> &'static str {
         "all"
     } else if cfg!(feature = "gateway") {
         "gateway-host"
-    } else if cfg!(feature = "fs") {
-        "fs"
     } else if cfg!(feature = "skills") {
         "skills"
     } else if cfg!(feature = "lab-admin") {
@@ -384,21 +382,11 @@ pub(crate) fn validate_intent_shape(intent: &CaseIntent) -> Vec<String> {
             "{key}: only optional external cases may use synthetic external state"
         ));
     }
-    if intent.fixture_params.fixture == "fs_browser_subject"
-        && !(intent.service == "fs" && intent.action == "fs.preview")
-    {
-        errors.push(format!(
-            "{key}: browser-subject fixture is limited to fs.preview"
-        ));
-    }
     errors
 }
 
 fn approved_fixture(name: &str) -> bool {
-    if matches!(
-        name,
-        "catalog_metadata" | "fs_browser_subject" | "synthetic_external"
-    ) {
+    if matches!(name, "catalog_metadata" | "synthetic_external") {
         return true;
     }
     let Some(rest) = name.strip_prefix("isolated_") else {
@@ -411,25 +399,16 @@ fn approved_fixture(name: &str) -> bool {
         service,
         "artifacts"
             | "access"
-            | "agents"
             | "browser"
-            | "bundles"
             | "doctor"
-            | "dev_containers"
-            | "fs"
             | "gateway"
-            | "jobs"
             | "lab_admin"
-            | "projects"
             | "server_logs"
             | "setup"
             | "skill_sources"
             | "skills"
             | "snippets"
-            | "sources"
             | "stash"
-            | "tasks"
-            | "uploads"
     ) && matches!(purpose, "readonly" | "workflow" | "destructive")
 }
 

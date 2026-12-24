@@ -1,7 +1,7 @@
 ---
 title: "Code Mode"
 created: "2026-07-30"
-updated: "2026-12-22"
+updated: "2026-12-23"
 ---
 
 # Code Mode
@@ -586,21 +586,11 @@ not grant access, request approval, or replace the live descriptor and policy
 checks immediately before dispatch. When a schema is missing or too complex for
 the TypeScript emitter, generated signatures fall back to `unknown`.
 
-Query-backed Skill search uses Depot's indexed API for selected, caller-visible
-Depot providers. To avoid listing the same catalog through a separate MCP
-hostname, bind its Skill proxy upstream in `[code_mode.search.depot_skill_upstreams]`
-with an upstream name as the key and Depot provider ID as the value (for example,
-`public-depot = "public"`). An MCP URL exactly matching the provider's `/mcp`
-endpoint is also recognized. Unbound aliases remain searchable as ordinary MCP
-Skill upstreams. A disabled or unauthorized indexed source does not suppress its
-MCP Skill proxy. Labby-owned Skills and other route-visible MCP Skill upstreams
-remain searchable. Personal and Depot sources run concurrently; once Depot
-completes, a still-running personal scan gets a short grace period. Successful
-hits are returned when another source fails or exceeds that period, with
-`incomplete: true` and `incompleteSources` naming the affected source. Native
+Query-backed Skill search covers Labby-owned Skills and the Skills of
+route-visible MCP upstreams. The whole search has a two-second deadline. When an
+upstream misses it or cannot be reached, the matches already found are returned
+with `incomplete: true` and `incompleteSources` naming `personal_labby`. Native
 `skills/list` remains the caller-facing listing surface.
-Depot admission and provider requests have separate short deadlines; completed
-provider buckets remain in the response when another bucket exceeds its deadline.
 
 ### Authenticated Web tool browser
 
@@ -1330,9 +1320,9 @@ runner binary and the guest image. Host-service install/restart performs an
 additional pre-stop image preflight: legacy mutable aliases are resolved from
 the service user's existing cache, registered under the canonical immutable OCI
 reference, persisted, and re-verified before systemd is allowed to restart the
-service. A hardened Incus deployment must explicitly pass `/dev/kvm` into the
-guest and install `msb`/`libkrunfw`; Labby does not weaken the container or
-install runtime dependencies at request time.
+service. A gateway inside a container needs `/dev/kvm` passed through and
+`msb`/`libkrunfw` installed; Labby does not weaken the container or install
+runtime dependencies at request time.
 
   The conservative default (`size = 2`) keeps idle memory bounded while absorbing
   typical `codemode` bursts. The security invariants (`env_clear`,

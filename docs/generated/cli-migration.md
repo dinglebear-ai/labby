@@ -38,13 +38,9 @@ This is a breaking command-grammar migration. Old command paths are rejected wit
 | `labby gateway add` | `labby server add` |
 | `labby gateway remove` | `labby server remove` |
 | `labby gateway pending` | `labby server pending` |
-| `labby gateway quarantine` | `labby server quarantine` |
 | `labby gateway discover` | `labby server discover` |
 | `labby gateway import` | `labby server import` |
 | `labby setup host-service` | `labby host service` |
-| `labby setup incusbackup` | `labby host incus backup` |
-| `labby setup incus-backup` | `labby host incus backup` |
-| `labby setup incus-ssh` | `labby host incus ssh` |
 | `labby setup access-bootstrap` | `labby auth bootstrap` |
 | `labby setup owner-link-prepare` | `labby auth owner link` |
 | `labby setup draft` | `labby config draft` |
@@ -59,13 +55,12 @@ This is a breaking command-grammar migration. Old command paths are rejected wit
 | `labby snippets create` | `labby snippet add` |
 | `labby snippets` | `labby snippet` |
 | `labby skills` | `labby skill` |
-| `labby incus` | `labby host incus` |
 | `labby login` | `labby auth login` |
 | `labby update` | `labby host update` |
 | `labby health` | `labby gateway status` |
 
 Server and route names are positional. `server set` and `loadout set` patch fields; `route replace` retains full-replacement semantics and its existing project-preservation rules. `server list` and `server status` keep their distinct result shapes.
 
-`host update` retains the existing host-and-Incus workflow unless Incus synchronization is explicitly disabled. `host update auto` selects the native schedule operation. `server auth login` opens the browser by default; use `--no-browser` for URL-only authorization. Provider-wide revocation remains separate under `auth provider`.
+`host update` installs the release binary on this host. `host update auto` selects the native schedule operation. `server auth login` opens the browser by default; use `--no-browser` for URL-only authorization. Provider-wide revocation remains separate under `auth provider`.
 
 `logs` now returns a bounded local rolling-log query. `logs journal` explicitly selects the deployment journal, and `--follow` enables streaming. Journal output is raw; use `logs --json` for structured results. Never retry an uncertain Code Mode result by switching targets.

@@ -1,7 +1,6 @@
 import type { Gateway } from '../types/gateway'
 
 export const GATEWAY_DEGRADED_WARNING_CODES = [
-  'unknown_service',
   'service_catalog_unavailable',
   'gateway_discovery_tools_unavailable',
   'gateway_discovery_resources_unavailable',

@@ -1,8 +1,7 @@
 use labby_primitives::action::{ActionSpec, ParamSpec};
-use std::sync::LazyLock;
 
 #[cfg(test)]
-pub(crate) const LOCAL_ACTION_NAMES: &[&str] = &[
+pub(crate) const ACTION_NAMES: &[&str] = &[
     "artifacts.search",
     "artifacts.list",
     "artifacts.get",
@@ -113,7 +112,7 @@ const UPDATE_POLICY: ParamSpec = ParamSpec {
     name: "update_policy",
     ty: "string",
     required: true,
-    description: "Follow policy: notify, auto_approved, or pinned",
+    description: "Follow policy. Only pinned is accepted",
 };
 const IMPORT_PARAMS: &[ParamSpec] = &[SOURCE, VERSION, IDEM];
 const IMPORT_BATCH_PARAMS: &[ParamSpec] = &[SOURCES, VERSION, IDEM];
@@ -151,7 +150,7 @@ const HISTORY_PARAMS: &[ParamSpec] = &[
     },
 ];
 
-pub(crate) const LOCAL_ACTIONS: [ActionSpec; 20] = [
+pub(crate) const ACTIONS: &[ActionSpec] = &[
     spec(
         "artifacts.search",
         "Search caller-visible stored Artifacts by indexed identity, description, tags, and provenance metadata",
@@ -361,15 +360,6 @@ pub(crate) const LOCAL_ACTIONS: [ActionSpec; 20] = [
     ),
 ];
 
-/// Skill Library callback catalog. Remote discovery specs are borrowed from the canonical remote
-/// catalog rather than redeclared here; the broader `artifacts` service composes every remote spec.
-pub(crate) static ACTIONS: LazyLock<Vec<ActionSpec>> = LazyLock::new(|| {
-    LOCAL_ACTIONS
-        .into_iter()
-        .chain(crate::dispatch::artifact_control::CALLBACK_REMOTE_ACTIONS)
-        .collect()
-});
-
 const fn spec(
     name: &'static str,
     description: &'static str,
@@ -396,29 +386,9 @@ mod tests {
     fn names_and_destructive_policy_are_stable() {
         assert_eq!(
             ACTIONS.iter().map(|a| a.name).collect::<Vec<_>>(),
-            LOCAL_ACTION_NAMES
-                .iter()
-                .copied()
-                .chain(
-                    crate::dispatch::artifact_control::CALLBACK_REMOTE_ACTIONS
-                        .iter()
-                        .map(|action| action.name),
-                )
-                .collect::<Vec<_>>()
+            ACTION_NAMES
         );
         assert!(ACTIONS.iter().all(|a| !a.destructive));
-        assert!(
-            ACTIONS
-                .iter()
-                .filter(|a| a.name != "artifacts.list_candidates")
-                .all(|a| !a.requires_admin)
-        );
-        assert!(
-            ACTIONS
-                .iter()
-                .find(|a| a.name == "artifacts.list_candidates")
-                .unwrap()
-                .requires_admin
-        );
+        assert!(ACTIONS.iter().all(|a| !a.requires_admin));
     }
 }

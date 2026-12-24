@@ -25,16 +25,14 @@
 #   LABBY_INSTALL_ROLLBACK restore the previous verified binary offline (default: 0)
 #   LABBY_INSTALL_LOCAL_BINARY install an exact local candidate (requires SHA-256)
 #   LABBY_INSTALL_LOCAL_SHA256 expected digest for LABBY_INSTALL_LOCAL_BINARY
-#   LABBY_INSTALL_LOCAL_COMPANIONS version-matched Tailcat directory for a local candidate
 #   LABBY_INSTALL_NO_SETUP skip first-run setup after install (default: 0)
 #   LABBY_SETUP_ROLE      noninteractive role: server|client
-#   LABBY_SETUP_DEPLOYMENT server backend: native|incus
+#   LABBY_SETUP_DEPLOYMENT server backend: native
 #   LABBY_SETUP_HOST / LABBY_SETUP_PORT server listen address / port
 #   LABBY_SETUP_SERVER_URL client server URL
 #   LABBY_SETUP_PUBLIC_URL public browser/OAuth URL
 #   LABBY_SETUP_AUTH      bearer|oauth|both
 #   LABBY_SETUP_OAUTH     none|google|authelia
-#   LABBY_SETUP_DESKTOP   1 install desktop, 0 skip it
 #   LABBY_SETUP_NO_BROWSER 1 avoid opening a browser
 
 set -eu
@@ -50,7 +48,6 @@ EXPECTED_VERSION="${LABBY_INSTALL_EXPECTED_VERSION:-}"
 EXPECTED_CHANNEL="${LABBY_INSTALL_EXPECTED_CHANNEL:-}"
 LOCAL_BINARY="${LABBY_INSTALL_LOCAL_BINARY:-}"
 LOCAL_SHA256="${LABBY_INSTALL_LOCAL_SHA256:-}"
-LOCAL_COMPANIONS="${LABBY_INSTALL_LOCAL_COMPANIONS:-}"
 NO_SETUP="${LABBY_INSTALL_NO_SETUP:-${LABBY_SKIP_SETUP:-0}}"
 SETUP_ROLE="${LABBY_SETUP_ROLE:-}"
 SETUP_DEPLOYMENT="${LABBY_SETUP_DEPLOYMENT:-}"
@@ -383,37 +380,6 @@ binary_sha256() (
     printf '%s\n' "$checksum_output" | awk '{print $1}'
 )
 
-# Pin the complete companion inventory when caching the verified release. This
-# receipt is outside the bundle, so rollback can detect modified cached files.
-companion_inventory() (
-    cd "$1" || exit 1
-    [ -z "$(find . -type l -print -quit)" ] || exit 1
-    # Reject names the line-oriented receipt cannot represent before hashing.
-    find . -exec sh -c '
-        for companion_path do
-            case "$companion_path" in *"
-"*) exit 1 ;; esac
-        done
-    ' sh {} + || exit 1
-    find . -type d -print | LC_ALL=C sort
-    find . -type f -print | LC_ALL=C sort | while IFS= read -r companion_file; do
-        companion_digest=$(binary_sha256 "$companion_file") || exit 1
-        printf '%s %s\n' "$companion_digest" "$companion_file"
-    done
-)
-
-verify_cached_companions() {
-    [ -f "$1/tailcat.inventory" ] && [ ! -L "$1/tailcat.inventory" ] ||
-        fail "cached Tailcat inventory receipt is unavailable; reinstall the verified release"
-    companion_check=$(mktemp "$1/.inventory-check.XXXXXX")
-    companion_inventory "$1/tailcat" >"$companion_check" || fail "invalid cached Tailcat inventory"
-    cmp "$1/tailcat.inventory" "$companion_check" >/dev/null || {
-        rm -f "$companion_check"
-        fail "cached Tailcat companions differ from their verified inventory"
-    }
-    rm -f "$companion_check"
-}
-
 receipt_value() {
     # Receipt values are deliberately a restricted, non-executable format.
     case "$1" in
@@ -462,12 +428,6 @@ recover_activation() {
     fi
     say "recovering interrupted installation transaction"
     recovery_failed=0
-    if [ -f "$ACTIVATION_JOURNAL/companions-managed" ]; then
-        rm -rf "$INSTALL_DIR/tailcat" || recovery_failed=1
-        if [ -f "$ACTIVATION_JOURNAL/old-tailcat.present" ]; then
-            cp -Rp "$ACTIVATION_JOURNAL/old-tailcat" "$INSTALL_DIR/tailcat" || recovery_failed=1
-        fi
-    fi
     for recovery_name in binary receipt previous channel; do
         [ "$recovery_name" != channel ] || [ -f "$ACTIVATION_JOURNAL/channel-managed" ] || continue
         case "$recovery_name" in
@@ -530,17 +490,24 @@ prune_unreferenced_artifacts() {
     durability_barrier
 }
 
+# Releases through 2.11 unpacked a tailcat/ directory beside the binary. Nothing
+# reads it now. Its manifest marks it as ours; leave anything else alone.
+remove_retired_companions() {
+    retired_companions="$INSTALL_DIR/tailcat"
+    [ -d "$retired_companions" ] && [ ! -L "$retired_companions" ] && [ -f "$retired_companions/manifest.json" ] || return 0
+    rm -rf "$retired_companions" || say "could not remove unused files at $retired_companions"
+}
+
 install_binary_atomic() {
     # $1 = source binary, $2 = provenance, $3 = resolved version.
     source_binary=$1
     install_source=$2
     resolved_version=$3
-    source_companions=${4:-}
     mkdir -p "$INSTALL_DIR" "$ARTIFACTS_DIR"
     chmod 700 "$INSTALL_METADATA_DIR" "$ARTIFACTS_DIR"
     recover_activation || fail "activation recovery FAILED; journal retained at $ACTIVATION_JOURNAL"
     digest=$(binary_sha256 "$source_binary")
-    artifact_identity=${5:-$digest}
+    artifact_identity=${4:-$digest}
     [ "${#artifact_identity}" -eq 64 ] || fail "invalid artifact identity"
     case "$artifact_identity" in *[!0-9a-f]*) fail "invalid artifact identity" ;; esac
     artifact_dir="$ARTIFACTS_DIR/$artifact_identity"
@@ -555,30 +522,6 @@ install_binary_atomic() {
     elif [ "$(binary_sha256 "$artifact")" != "$digest" ]; then
         fail "cached artifact digest does not match its content: $digest"
     fi
-    if [ -n "$source_companions" ]; then
-        [ -d "$source_companions" ] && [ ! -L "$source_companions" ] && [ -f "$source_companions/manifest.json" ] && [ ! -L "$source_companions/manifest.json" ] || fail "Tailcat companions have no regular manifest"
-        [ -z "$(find "$source_companions" -type l -print -quit)" ] || fail "Tailcat companions contain symlinks"
-        if [ -d "$artifact_dir/tailcat" ]; then
-            verify_cached_companions "$artifact_dir"
-            cmp "$source_companions/manifest.json" "$artifact_dir/tailcat/manifest.json" >/dev/null || fail "binary artifact already has different Tailcat companions"
-        else
-            companion_tmp=$(mktemp -d "$artifact_dir/.tailcat.XXXXXX")
-            cp -Rp "$source_companions/." "$companion_tmp/"
-            companion_inventory_tmp=$(mktemp "$artifact_dir/.tailcat-inventory.XXXXXX")
-            companion_inventory "$companion_tmp" >"$companion_inventory_tmp" || fail "invalid Tailcat inventory"
-            chmod 600 "$companion_inventory_tmp"
-            durability_barrier
-            # Publish the complete receipt before the directory that marks this
-            # cache usable. A stopped install can then retry the same artifact;
-            # an existing companion directory always has its pinned inventory.
-            mv "$companion_inventory_tmp" "$artifact_dir/tailcat.inventory"
-            durability_barrier
-            mv "$companion_tmp" "$artifact_dir/tailcat"
-            durability_barrier
-        fi
-    elif [ -d "$artifact_dir/tailcat" ]; then
-        fail "binary artifact already has Tailcat companions; refusing unmatched activation"
-    fi
     activation_dir="$ACTIVATION_JOURNAL"
     mkdir "$activation_dir"
     chmod 700 "$activation_dir"
@@ -591,13 +534,6 @@ install_binary_atomic() {
     if [ -f "$INSTALL_DIR/labby" ]; then cp "$INSTALL_DIR/labby" "$activation_dir/old-binary"; : >"$activation_dir/old-binary.present"; fi
     if [ -f "$RECEIPT_PATH" ]; then cp "$RECEIPT_PATH" "$activation_dir/old-receipt"; : >"$activation_dir/old-receipt.present"; fi
     if [ -f "$PREVIOUS_RECEIPT_PATH" ]; then cp "$PREVIOUS_RECEIPT_PATH" "$activation_dir/old-previous"; : >"$activation_dir/old-previous.present"; fi
-    : >"$activation_dir/companions-managed"
-    if [ -e "$INSTALL_DIR/tailcat" ]; then
-        [ -d "$INSTALL_DIR/tailcat" ] && [ ! -L "$INSTALL_DIR/tailcat" ] || fail "installed Tailcat companions must be a regular directory"
-        cp -Rp "$INSTALL_DIR/tailcat" "$activation_dir/old-tailcat"
-        : >"$activation_dir/old-tailcat.present"
-    fi
-    if [ -n "$source_companions" ]; then cp -Rp "$artifact_dir/tailcat" "$activation_dir/new-tailcat"; fi
     : >"$activation_dir/channel-managed"
     if [ -e "$CHANNEL_PATH" ] || [ -L "$CHANNEL_PATH" ]; then
         [ -f "$CHANNEL_PATH" ] && [ ! -L "$CHANNEL_PATH" ] || fail "update channel marker must be a regular file"
@@ -611,9 +547,6 @@ install_binary_atomic() {
     if ! (
         mv -f "$activation_dir/new-binary" "$INSTALL_DIR/labby" &&
         write_activation_state binary-activated &&
-        rm -rf "$INSTALL_DIR/tailcat" &&
-        { [ ! -d "$activation_dir/new-tailcat" ] || mv "$activation_dir/new-tailcat" "$INSTALL_DIR/tailcat"; } &&
-        write_activation_state companions-activated &&
         { [ ! -f "$activation_dir/new-previous" ] || mv -f "$activation_dir/new-previous" "$PREVIOUS_RECEIPT_PATH"; } &&
         write_activation_state previous-receipt-activated &&
         mv -f "$activation_dir/new-channel" "$CHANNEL_PATH" &&
@@ -630,6 +563,7 @@ install_binary_atomic() {
     rm -rf "$ACTIVATION_JOURNAL"
     durability_barrier
     prune_unreferenced_artifacts
+    remove_retired_companions
 }
 
 install_local_binary() {
@@ -641,7 +575,7 @@ install_local_binary() {
     install -m 755 "$LOCAL_BINARY" "$local_staged"
     local_actual=$(binary_sha256 "$local_staged")
     [ "$local_actual" = "$LOCAL_SHA256" ] || fail "local candidate checksum verification FAILED"
-    install_binary_atomic "$local_staged" local "$VERSION" "$LOCAL_COMPANIONS"
+    install_binary_atomic "$local_staged" local "$VERSION"
 }
 
 rollback_offline() {
@@ -662,9 +596,12 @@ rollback_offline() {
 
     VERSION=$prior_requested
     case "$prior_resolved" in *-dev.*) CHANNEL=dev ;; *) CHANNEL=stable ;; esac
-    prior_companions=
-    [ ! -d "$ARTIFACTS_DIR/$prior_identity/tailcat" ] || prior_companions="$ARTIFACTS_DIR/$prior_identity/tailcat"
-    install_binary_atomic "$prior_artifact" "$prior_source" "$prior_resolved" "$prior_companions" "$prior_identity"
+    install_binary_atomic "$prior_artifact" "$prior_source" "$prior_resolved" "$prior_identity"
+    # An older binary with Tailcat enabled will not start without the files cached with it.
+    prior_companions="$ARTIFACTS_DIR/$prior_identity/tailcat"
+    if [ -d "$prior_companions" ] && [ ! -e "$INSTALL_DIR/tailcat" ]; then
+        cp -Rp "$prior_companions" "$INSTALL_DIR/tailcat" || fail "cannot restore the companion files of ${prior_resolved}"
+    fi
     say "restored verified installation ${prior_resolved} (${prior_digest}) without network access"
 }
 
@@ -725,9 +662,7 @@ install_from_release() {
     bin="$tmp/labby"
     [ -f "$bin" ] && [ ! -L "$bin" ] || fail "archive $asset did not contain a 'labby' binary"
 
-    companions=
-    if [ -d "$tmp/tailcat" ]; then companions="$tmp/tailcat"; fi
-    install_binary_atomic "$bin" release "${resolved_version:-$VERSION}" "$companions" "$(binary_sha256 "$tmp/$asset")"
+    install_binary_atomic "$bin" release "${resolved_version:-$VERSION}" "$(binary_sha256 "$tmp/$asset")"
 }
 
 run_first_run_setup() {
@@ -755,9 +690,8 @@ run_first_run_setup() {
         [ -z "$SETUP_AUTH" ] || set -- "$@" --auth "$SETUP_AUTH"
         [ -z "$SETUP_OAUTH" ] || set -- "$@" --oauth "$SETUP_OAUTH"
         case "$SETUP_DESKTOP" in
-            1|true|yes) set -- "$@" --desktop ;;
-            0|false|no|'') set -- "$@" --no-desktop ;;
-            *) fail "LABBY_SETUP_DESKTOP must be 1/0, true/false, or yes/no" ;;
+            ''|0|false|no) ;;
+            *) printf '%s\n' 'Ignoring LABBY_SETUP_DESKTOP: Labby no longer ships a desktop app.' >&2 ;;
         esac
         [ "$SETUP_NO_BROWSER" != "1" ] || set -- "$@" --no-browser
         "$setup_binary" "$@"
@@ -794,7 +728,6 @@ install_from_source() {
         cargo install --git "https://github.com/${REPO}" --tag "$VERSION" labby --bin labby --all-features --root "$cargo_root"
         source_identity="$VERSION"
     fi
-    say "Source fallback installs the binary only; Tailcat companion assets require a matching prebuilt release."
     install_binary_atomic "$cargo_root/bin/labby" source "$source_identity"
 }
 

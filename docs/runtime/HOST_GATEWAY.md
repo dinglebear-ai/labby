@@ -6,30 +6,18 @@ updated: "2026-07-30"
 
 # Labby Gateway Runtime
 
-The recommended self-hosted Labby gateway deployment is the **amd64 Ubuntu 26.04
-Incus system container** described in [INCUS.md](./INCUS.md). Bare metal is the
-secondary supported shape when Labby owns a dedicated host or VM. Labby does
-not ship a Docker image or Compose deployment.
+Run the self-hosted Labby gateway on a dedicated amd64 Ubuntu 26.04 host or VM.
+Labby does not ship a Docker image or Compose deployment.
 
 Labby launches stdio MCP servers and agent CLIs at runtime, so the gateway needs
 a persistent system environment with normal package installation, systemd, SSH,
-user caches, and runtime-managed tools. Incus provides that shape without
-running Labby directly on the host.
-
-## Recommended Paths
-
-| Path | Use when | Entry point |
-|------|----------|-------------|
-| Incus system container | Normal self-hosted gateway deployment | `labby setup` (select server, then Incus) or `labby host incus setup --version vX.Y.Z` |
-| Bare metal / dedicated VM | The host itself is the gateway appliance | `labby setup --provision --yes` |
-
-See [INCUS.md](./INCUS.md) for the full Incus runbook, bare-metal variant,
-Tailscale setup, rollback, and dependency diagnostics.
+user caches, and runtime-managed tools. A system container that you manage
+yourself works the same way: treat it as the host and run every command below
+inside it.
 
 ## In-Box Provisioning
 
-Inside the container, `labby setup --provision` owns the bounded environment
-floor:
+`labby setup --provision` owns the bounded environment floor:
 
 ```bash
 labby setup --provision --dry-run
@@ -57,10 +45,10 @@ Tailscale installation/join, cache cleanup, and the optional Android package
 step. User-space actions run as `labby` and install Node v24.x, `uv` plus
 Python, Rust/Go, `claude`, `codex`, `gemini`, mise, chezmoi, and crgx.
 The plan and pinned action bodies come from
-`crates/labby/src/dispatch/setup/provision.rs` and `.config/incus/labby-image.yaml`.
+`crates/labby/src/dispatch/setup/provision.rs` and `.config/provision/labby-host.yaml`.
 
-Provisioning does not install or initialize Incus, install the optional Android
-SDK or `adb` by default, or expose root package/user/systemd mutation through
+Provisioning does not install the optional Android SDK or `adb` by default, or
+expose root package/user/systemd mutation through
 MCP, HTTP, Code Mode, or remote admin actions.
 
 Supply-chain trust is intentionally explicit: the Labby release install path
@@ -70,8 +58,8 @@ checksum. Node downloads are verified against
 the upstream SHA256 manifest. `uv`, Tailscale, and the agent CLIs still trust
 their upstream installer/package channels (`astral.sh`, `tailscale.com`, and
 npm) during provisioning. Use this path only when those upstreams are acceptable
-for the container boundary; otherwise pre-bake those runtimes into a controlled
-image and run `labby setup --provision --yes --skip-deps`.
+for the gateway host; otherwise install those runtimes from a controlled source
+and run `labby setup --provision --yes --skip-deps`.
 
 ## System Service
 
@@ -161,9 +149,9 @@ degraded deploys checks `status == "ready"`. For the cause, run
 After bootstrap or provisioning:
 
 ```bash
-incus exec labby -- systemctl status labby --no-pager
-incus exec labby -- curl -fsS http://127.0.0.1:8765/ready
-incus exec labby -- su - labby
+systemctl status labby --no-pager
+curl -fsS http://127.0.0.1:8765/ready
+sudo su - labby
 ```
 
 Then run the interactive agent logins inside that `labby` shell:
@@ -177,45 +165,31 @@ gemini
 When Tailscale is enabled:
 
 ```bash
-incus exec labby -- tailscale ip -4
+tailscale ip -4
 ```
 
-## Container SSH Trust
+## Update The Service
 
-If the Incus host already has passwordless SSH access to the machines listed in
-the operator's `~/.ssh/config`, Labby can bootstrap the gateway container with a
-separate Ed25519 key and authorize that key on the same reachable hosts:
+`labby host update` installs a verified release into `~/.local/bin` (or
+`--install-dir`). It does not replace the `/usr/local/bin/labby` that the system
+service runs. Update the service in two steps on the gateway host:
 
 ```bash
-labby host incus ssh bootstrap --dry-run
-labby host incus ssh bootstrap --yes
-labby host incus ssh verify
+labby host update
+sudo "$HOME/.local/bin/labby" host service restart --install-self --yes
 ```
 
-The bootstrap command:
-
-- generates `/home/labby/.ssh/id_ed25519` inside the container if it is absent
-- ignores wildcard hosts and any host whose alias or `HostName` contains
-  `github`
-- supports repeatable `--include` and `--exclude` filters
-- continues past failed hosts by default and reports them at the end
-- accepts `--fail-fast` when debugging one host
-- accepts `--timeout-seconds N` for slow networks
-- installs a sanitized `/home/labby/.ssh/config` for full, unfiltered runs
-
-Filtered runs such as `--include host-a` do not overwrite the container SSH
-config unless `--install-config` is provided. Pass `--no-install-config` on a
-full run when only `authorized_keys` updates are desired.
-
-Use `--json` with either `bootstrap` or `verify` for automation-friendly fields
-including `authorized`, `verified`, `failed`, `skipped_github`,
-`skipped_wildcard`, `skipped_excluded`, and `skipped_not_included`.
+Add `--channel dev` to the first command for the dev channel. The second command
+copies that binary to `/usr/local/bin/labby`, restarts the service, waits for
+`/ready`, and restores the previous binary and unit if any step fails. After a
+successful update, `sudo labby host service rollback --yes` returns to the
+retained previous release.
 
 ## Local Development Shortcut
 
 For source checkouts, a local host service can still be useful while iterating,
-but it now uses the same system-unit semantics as the Incus runtime. Build and
-install the binary into `/usr/local/bin`, then restart the service:
+but it uses the same system unit. Build and install the binary into
+`/usr/local/bin`, then restart the service:
 
 ```bash
 cargo build --workspace --features labby/product --bin labby
@@ -226,29 +200,8 @@ sudo labby host service restart -y
 Do not rely on `systemd --user`, linger, or `XDG_RUNTIME_DIR` for the supported
 self-hosted runtime.
 
-For an Incus staging container, use the sync command with its own gateway URL.
-For production, use the release workflow and retain a verified pre-upgrade state export. A sync to the default production container also takes an Incus snapshot before changing its files. The staging command updates the binary and the filesystem web assets served by `labby serve`.
-
-```bash
-just web-build
-cargo build --workspace --features labby/product --profile release-fast --bin labby
-target/release-fast/labby host incus sync --binary target/release-fast/labby \
-  --container labby-qa --check-url https://labby-qa.example.test/gateways/
-```
-
-The web asset target is `/home/labby/.labby/web-assets`. Pass
-`--no-web-assets` only when intentionally doing a binary-only sync. If no local
-web export exists, sync moves the remote filesystem export aside so the
-updated binary's embedded assets are used.
-
-## Rollback And Runtime Recovery
-
-Roll back the most recent successful Incus sync through its retained,
-transactional prior-release snapshot:
-
-```bash
-labby host incus sync --container labby --rollback
-```
+For production, use the release workflow and retain a verified pre-upgrade state
+export.
 
 ## Dependency Diagnostics
 

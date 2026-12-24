@@ -403,198 +403,47 @@ test('normalizeServerView maps unified server rows into list-friendly gateway ca
   const gateway = normalizeServerView({
     id: 'gateway_beta',
     name: 'gateway_beta',
-    source: 'in_process',
+    source: 'custom_gateway',
     configured: true,
     enabled: false,
     connected: false,
     warnings: [],
     config_summary: {
-      transport: 'in_process',
-      target: 'gateway_beta',
+      transport: 'http',
+      target: 'https://beta.example/mcp',
     },
   })
 
   assert.equal(gateway.id, 'gateway_beta')
-  assert.equal(gateway.transport, 'in_process')
-  assert.equal(gateway.source, 'in_process')
+  assert.equal(gateway.transport, 'http')
+  assert.equal(gateway.source, 'custom_gateway')
   assert.equal(gateway.enabled, false)
   assert.equal(gateway.surfaces?.mcp.enabled, false)
   assert.equal(gateway.status.connected, false)
-  assert.equal(gateway.config.url, undefined)
+  assert.equal(gateway.config.url, 'https://beta.example/mcp')
   assert.equal(gateway.config.command, undefined)
 })
 
-test('normalizeServerView can include compiled lab-service tools', () => {
-  const gateway = normalizeServerView(
-    {
-      id: 'gateway_beta',
-      name: 'gateway_beta',
-      source: 'in_process',
-      configured: true,
-      enabled: true,
-      connected: true,
-      warnings: [],
-      config_summary: {
-        transport: 'in_process',
-        target: 'gateway_beta',
-      },
+test('normalizeServerView preserves backend capability counts', () => {
+  const gateway = normalizeServerView({
+    id: 'noxa',
+    name: 'noxa',
+    source: 'custom_gateway',
+    configured: true,
+    enabled: true,
+    connected: true,
+    discovered_tool_count: 5,
+    exposed_tool_count: 3,
+    discovered_resource_count: 4,
+    exposed_resource_count: 2,
+    discovered_prompt_count: 6,
+    exposed_prompt_count: 6,
+    warnings: [],
+    config_summary: {
+      transport: 'stdio',
+      target: 'noxa',
     },
-    {
-      tools: [
-        { name: 'server.info', description: 'Show server metadata', destructive: false },
-        { name: 'library.list', description: 'List available libraries', destructive: false },
-      ],
-    }
-  )
-
-  assert.equal(gateway.status.discovered_tool_count, 2)
-  assert.equal(gateway.status.exposed_tool_count, 2)
-  assert.deepEqual(
-    gateway.discovery.tools.map((tool) => ({
-      name: tool.name,
-      description: tool.description,
-      exposed: tool.exposed,
-      matched_by: tool.matched_by,
-    })),
-    [
-      {
-        name: 'server.info',
-        description: 'Show server metadata',
-        exposed: true,
-        matched_by: '*',
-      },
-      {
-        name: 'library.list',
-        description: 'List available libraries',
-        exposed: true,
-        matched_by: '*',
-      },
-    ]
-  )
-})
-
-test('normalizeServerView applies virtual-server MCP policy to lab-service tools', () => {
-  const gateway = normalizeServerView(
-    {
-      id: 'github-chat',
-      name: 'github-chat',
-      source: 'in_process',
-      configured: true,
-      enabled: true,
-      connected: true,
-      discovered_tool_count: 2,
-      exposed_tool_count: 1,
-      surfaces: {
-        cli: { enabled: false, connected: false },
-        api: { enabled: false, connected: false },
-        mcp: { enabled: true, connected: true },
-        webui: { enabled: false, connected: false },
-      },
-      warnings: [],
-      config_summary: {
-        transport: 'in_process',
-        target: 'github-chat',
-      },
-    },
-    {
-      tools: [
-        { name: 'index_repository', description: 'Index a GitHub repository', destructive: false },
-        { name: 'query_repository', description: 'Query a GitHub repository', destructive: false },
-      ],
-      allowed_actions: ['query_repository'],
-    }
-  )
-
-  assert.equal(gateway.status.discovered_tool_count, 2)
-  assert.equal(gateway.status.exposed_tool_count, 1)
-  assert.deepEqual(
-    gateway.discovery.tools.map((tool) => ({
-      name: tool.name,
-      exposed: tool.exposed,
-      matched_by: tool.matched_by,
-    })),
-    [
-      {
-        name: 'index_repository',
-        exposed: false,
-        matched_by: null,
-      },
-      {
-        name: 'query_repository',
-        exposed: true,
-        matched_by: 'query_repository',
-      },
-    ]
-  )
-})
-
-test('normalizeServerView hides lab-service tools when MCP surface is disabled', () => {
-  const gateway = normalizeServerView(
-    {
-      id: 'github-chat',
-      name: 'github-chat',
-      source: 'in_process',
-      configured: true,
-      enabled: true,
-      connected: false,
-      discovered_tool_count: 2,
-      exposed_tool_count: 0,
-      surfaces: {
-        cli: { enabled: false, connected: false },
-        api: { enabled: false, connected: false },
-        mcp: { enabled: false, connected: false },
-        webui: { enabled: false, connected: false },
-      },
-      warnings: [],
-      config_summary: {
-        transport: 'in_process',
-        target: 'github-chat',
-      },
-    },
-    {
-      tools: [
-        { name: 'index_repository', description: 'Index a GitHub repository', destructive: false },
-        { name: 'query_repository', description: 'Query a GitHub repository', destructive: false },
-      ],
-      allowed_actions: [],
-    }
-  )
-
-  assert.deepEqual(
-    gateway.discovery.tools.map((tool) => tool.exposed),
-    [false, false]
-  )
-})
-
-test('normalizeServerView can include discovered custom-gateway tools for summary counts', () => {
-  const gateway = normalizeServerView(
-    {
-      id: 'noxa',
-      name: 'noxa',
-      source: 'custom_gateway',
-      configured: true,
-      enabled: true,
-      connected: true,
-      discovered_tool_count: 5,
-      exposed_tool_count: 3,
-      discovered_resource_count: 4,
-      exposed_resource_count: 2,
-      discovered_prompt_count: 6,
-      exposed_prompt_count: 6,
-      warnings: [],
-      config_summary: {
-        transport: 'stdio',
-        target: 'noxa',
-      },
-    },
-    {
-      tools: [
-        { name: 'scrape', description: 'Fetch a single page as markdown', destructive: false },
-        { name: 'crawl', description: 'Recursively crawl a site', destructive: false },
-        { name: 'search', description: 'Search the web', destructive: false },
-      ],
-    }
-  )
+  })
 
   assert.equal(gateway.status.discovered_tool_count, 5)
   assert.equal(gateway.status.exposed_tool_count, 3)
@@ -602,17 +451,6 @@ test('normalizeServerView can include discovered custom-gateway tools for summar
   assert.equal(gateway.status.exposed_resource_count, 2)
   assert.equal(gateway.status.discovered_prompt_count, 6)
   assert.equal(gateway.status.exposed_prompt_count, 6)
-  assert.deepEqual(
-    gateway.discovery.tools.map((tool) => ({
-      name: tool.name,
-      description: tool.description,
-    })),
-    [
-      { name: 'scrape', description: 'Fetch a single page as markdown' },
-      { name: 'crawl', description: 'Recursively crawl a site' },
-      { name: 'search', description: 'Search the web' },
-    ]
-  )
 })
 
 test('gatewayInputToSpec converts UI input into backend spec payload', () => {
@@ -1090,7 +928,7 @@ test('normalizeServerView does not fabricate created_at or updated_at when backe
   const gateway = normalizeServerView({
     id: 'my-service',
     name: 'my-service',
-    source: 'in_process',
+    source: 'custom_gateway',
     configured: true,
     enabled: true,
     connected: true,

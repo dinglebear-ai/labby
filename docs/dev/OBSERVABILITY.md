@@ -1,7 +1,7 @@
 ---
 title: "Observability"
 created: "2026-07-30"
-updated: "2026-10-21"
+updated: "2026-12-23"
 ---
 
 # Observability
@@ -597,38 +597,12 @@ signals for diagnosing a host that retained old widget metadata.
 
 ## Operator notifications
 
-`crates/labby/src/notifications.rs` implements a bounded operator feed and
-Depot ingestion-failure monitor. `GET /v1/notifications` returns
-`{ "notifications": [...] }` and requires `lab:admin`. This feed is separate
-from MCP catalog notifications and the server-log stream.
-
-The monitor starts with `labby serve` when Depot is configured and
-`LABBY_NOTIFICATIONS_ENABLED` is enabled (the default). Disabling it prevents
-monitor startup; it does not remove the read route or erase retained records.
-`LABBY_DEPOT_MONITOR_INTERVAL_SECONDS` defaults to 30 and clamps to 10–3600.
-`LABBY_NOTIFICATION_RETENTION` defaults to 200 and clamps to 10–2000 records.
-Records, source cursors, and pending Apprise deliveries persist in
-`notifications.json` under the selected installation root; failure to open it
-logs a warning and falls back to an in-memory center.
-
-Optional `APPRISE_URL` delivery posts beneath the configured base path to
-`/notify`, or `/notify/{KEY}` when `APPRISE_TOKEN` supplies a configuration key.
-The token is a path key, not a bearer header. Delivery disables redirects and
-uses a 3-second connect timeout and 8-second request timeout. Pending deliveries
-are retried on later polls, with at most four attempts per poll; the queue is
-bounded to 2000 entries and logs overflow when it drops the oldest. A failing
-endpoint logs one WARN when an outage starts, DEBUG on each retry, and one INFO
-when delivery recovers. A record the endpoint refuses while it delivers others
-warns once and then retries at DEBUG. Unset `APPRISE_URL` to turn delivery off. Settings
-metadata is owned by `dispatch/setup/settings.rs`; runtime and setup documentation
-own the full configuration contract.
-
-Monitor and delivery diagnostics use `subsystem = "notifications"`, including
-`source = "depot"`, `"depot_ingest"`, or `"apprise"` where supplied. Delivery
-errors omit the endpoint URL so the configuration key cannot leak into logs.
-The retained notification body is bounded to 2000 characters, but this module
-does not redact the Depot source label or ingestion error text before storing
-and forwarding it. Do not treat the body-length cap as secret redaction.
+`crates/labby/src/notifications.rs` serves the read-only operator inbox.
+`GET /v1/notifications` returns `{ "notifications": [...] }` and requires
+`lab:admin`. Records come from `notifications.json` under the selected
+installation root; nothing writes to it. Failure to read it logs a warning with
+an empty inbox. This feed is separate from MCP catalog notifications, the
+[agent inbox](AGENT_NOTIFICATIONS.md), and the server-log stream.
 
 ## Required Fields
 

@@ -120,10 +120,10 @@ resolved credentials changed.
 | Applies on reload | Needs a restart |
 | --- | --- |
 | `[[upstream]]`, pending and tombstoned imports | `[mcp]`, `[api]`, `[web]`, `[auth]`, `[admin]`, `[oauth]` |
-| `upstream_request_timeout_ms`, `upstream_relay_timeout_ms` | `[public_urls]`, `[proxy]`, `[workspace]`, `[phoenix]` |
+| `upstream_request_timeout_ms`, `upstream_relay_timeout_ms` | `[public_urls]`, `[proxy]` |
 | `[code_mode]`, `[mcp_apps]` | `[log]` other than `filter`, `[local_logs]` |
 | `[gateway]`, including `upstream_max_response_bytes`, `upstream_stderr_level` and `upstream_discovery_concurrency` | `[services]` other than `built_in_upstream_apis_enabled` |
-| `[[virtual_servers]]`, loadouts and protected routes not bound to a gateway subset | `[[openapi.specs]]`, `[depot]`, `[artifacts]`, `[tailcat]`, `gateway_import_mode` |
+| Loadouts and protected routes not bound to a gateway subset | `[[openapi.specs]]`, `[artifacts]`, `gateway_import_mode` |
 | `[log].filter`, unless `LABBY_LOG` or `--log` set the filter | Gateway-subset protected routes and the loadouts they mount |
 | `[services].built_in_upstream_apis_enabled` | Credentials overridden by the external process environment |
 
@@ -151,8 +151,6 @@ environment is an external override and stays authoritative until restart.
   child-environment inheritance, and shutdown preference.
 - `[api]`: CORS preferences and the explicit trusted-forwarded-authority opt-in.
 - `[web]`: exported asset location and development-only auth bypass.
-- `[workspace]`: root for the optional filesystem browser. Default:
-  `~/.labby/workspace`.
 - `[gateway]`: upstream recovery, stdio spawn guard, and extra allowed commands.
 - `[code_mode]`: sandbox execution and result-envelope limits, plus
   `task_promotion` (default `true`) and `task_after_ms` (default `2000`) for
@@ -172,14 +170,11 @@ environment is an external override and stays authoritative until restart.
 - `[services]`: supported per-service preference overrides.
 - `[[upstream]]`: proxied MCP upstreams.
 - `[[protected_mcp_routes]]`: route-scoped OAuth resource servers.
-- `[[virtual_servers]]`: virtual servers backed by registered Labby services.
 - `[public_urls]`: canonical external URLs.
 - `[[artifacts.sources]]`: server-owned exact Artifact acquisition
   connections used by durable Skill Library imports.
 - `[[skills.sources]]`: git repositories whose skills Labby serves and keeps
   in sync. See [Git skill sources](#git-skill-sources).
-- `[phoenix]`: enablement, provider selection, and launch preferences for the
-  Phoenix assistant.
 - `[agent_host.claude]` and `[agent_host.codex]`: the ACP adapter the
   [agent host](../services/AGENT_HOST.md) starts for each provider, as
   `command`, optional `args` and optional `env`. A provider left out runs
@@ -191,8 +186,14 @@ environment is an external override and stays authoritative until restart.
   the host starts, on the first agent-host connection, so a change needs a
   restart.
 
-Top-level gateway timeouts, import mode, tombstones, pending imports, and
-quarantined virtual servers are serialized alongside those sections.
+Top-level gateway timeouts, import mode, tombstones, and pending imports are
+serialized alongside those sections.
+
+Labby no longer has virtual servers. Leftover `[[virtual_servers]]` and
+`[[quarantined_virtual_servers]]` entries are ignored and stay in the file. The
+one exception is a `[[virtual_servers]]` entry that hid a built-in service, or
+some of its surfaces or actions: Labby refuses to load the file until you delete
+the entry, because ignoring it would expose what it hid.
 
 ## Git skill sources
 
@@ -229,205 +230,65 @@ Admins can also manage sources through the `skill_sources` service (MCP tool,
 skills, and last sync result; `skill_sources.sync` fetches now;
 `skill_sources.add` and `skill_sources.remove` edit `config.toml` in place.
 
-## Notification settings
-
-Settings → Notifications exposes environment-backed fields for the Depot
-failure monitor, local inbox retention, and optional Apprise delivery. There
-is no `[notifications]` TOML section. Changes use the shared settings validation
-and stale-write checks and are marked restart-required. Secret Apprise keys
-are write-only; settings reads return configured/opaque fingerprint markers.
-See [Environment](ENV.md#operator-notifications) for the exact fields and
-[Operations](../OPERATIONS.md#operator-notifications) for the implemented feed
-and its legacy Depot configuration requirement.
-
 ## Phoenix Assistant
 
-Phoenix is disabled by default. Its default `provider = "codex_app_server"`
-requires absolute `command`, `codex_home`, and `workspace_root` paths when
-enabled. Those paths resolve in
-the Labby runtime environment and must point to the Codex executable, its
-isolated account/configuration directory, and a container-owned workspace.
-Phoenix starts Codex through `codex app-server --stdio`, performs the versioned
-initialize handshake, and uses `thread/start` followed by
-`turn/start`. It forces `approvalPolicy = "never"` and `sandbox = "read-only"`;
-App Server requests that need interactive approval are rejected instead of
-being forwarded to the browser.
+Phoenix runs on the [agent host](../services/AGENT_HOST.md) and has no
+configuration section of its own. `[phoenix]` configured the retired Codex App
+Server and OpenAI-compatible backends; a config file that still has the table
+loads, and Labby ignores it.
 
-The HTTP surface is `POST /v1/phoenix`. It requires a verified Labby identity,
-uses the browser session CSRF token for session and turn mutations, and maps
-opaque Phoenix session IDs to Codex thread IDs on the server. Codex paths,
-credentials, and thread IDs are never returned to the browser. Each Codex
-session owns a persistent App Server child. The opaque browser-to-thread
-mapping and session state are process scoped and reset when Labby restarts;
-the current adapter does not restore them through `thread/resume`.
+## Artifact Sources
 
-Provision the Codex binary and authenticate the isolated `codex_home` inside
-the Incus container before setting `enabled = true`. Do not point this section
-at a mounted developer home or a remote App Server. The annotated example in
-[../../.config/config.example.toml](../../.config/config.example.toml) uses the
-Codex binary and home already provisioned by the supported Incus image.
-
-The alternative `provider = "openai_compatible"` uses the operator-configured
-`LABBY_PHOENIX_OPENAI_BASE_URL` and optional secret
-`LABBY_PHOENIX_OPENAI_API_KEY`. It does not require Codex launch paths.
-`model` is an optional bounded identifier shared by the provider selection.
-The App Server process and sandbox behavior above applies to the Codex provider.
-
-## Depot Discovery Configuration
-
-`[depot]` defines discovery preferences independently of acquisition sources.
-`public_enabled` defaults to `true`; the built-in provider identity is `public`,
-its display name is Public Depot, and its fixed endpoint is
-`https://depot.dinglebear.ai`. Configuration resolution performs no network I/O.
-
-For authenticated access to a self-hosted catalog while retaining the built-in
-`public` identity, configure a trusted read binding and a matching exact acquisition
-connection. This is host configuration; the provider API cannot create or edit it.
+`[[artifacts.sources]]` names the exact-revision repositories that
+`artifacts.import` may read. Requests select a source by `id`; they never supply
+an endpoint, address, or credential.
 
 ```toml
-[depot]
-read_project_id = "catalog-project"
-public_enabled = true
-
-[depot.public_read_binding]
-endpoint = "http://127.0.0.1:4101/"
-bearer_token_env = "LABBY_DEPOT_CATALOG_READ_TOKEN"
-deployment_id = "catalog-depot"
-
 [[artifacts.sources]]
-id = "public"
-kind = "depot"
-endpoint = "https://catalog.example/api/artifacts/exact"
-control_plane_url = "https://catalog.example"
-bearer_token_env = "LABBY_DEPOT_CATALOG_READ_TOKEN"
+id = "team-repo"
+kind = "repository"
+endpoint = "https://repo.internal/api/artifacts/exact"
+pinned_addresses = ["10.0.0.5"]
+bearer_token_env = "TEAM_REPO_TOKEN"
+
+[artifacts.private_hosts]
+"repo.internal" = ["10.0.0.5"]
 ```
 
-The required project must already exist. Browser discovery and details require a
-verified authenticated member with `AssetDiscover`; revocation also invalidates
-cached continuations. The internal endpoint accepts only an explicit loopback
-HTTP origin, and the protected credential must exist at startup. Invalid bindings
-fail closed. There is no anonymous fallback, duplicate catalog entry, or browser
-credential exposure. `public_enabled` still controls whether this provider participates.
-Without `public_read_binding`, Public Depot retains its existing anonymous behavior.
-External Depot anonymous publication policy is unchanged.
+`kind` is `repository`. `endpoint` is an HTTPS URL that accepts the
+exact-acquisition request. `pinned_addresses` is required: Labby connects only
+to those addresses, so list every address the endpoint currently resolves to.
+`bearer_token_env` is optional and names a variable in `$LABBY_HOME/.env` or the
+process environment; the secret itself never belongs in TOML. Source changes
+apply after a restart.
 
-The `public` acquisition source must use Depot's exact endpoint and the same
-credential reference. Before and after acquisition, Labby checks that its internal
-and public HTTPS routes have the configured deployment ID and matching deployment
-and authority epochs. A missing connection, mismatched catalog, or changed authority
-fails the import. Acquisition retains exact Artifact/revision validation and its
-separate `AssetUse` permission; discovery access alone does not grant import or publish.
-Protected catalog imports must target the configured `read_project_id`. Labby checks
-`AssetUse` in that project before fetching any bytes, after acquisition, and at the
-existing import commit boundary. This also applies to every item in a batch; an
-unrelated destination project cannot authorize use of the protected catalog bearer.
-Binding and credential changes replace discovery runtimes and invalidate old cursors;
-restart the gateway to apply host acquisition configuration or credentials.
+Public addresses need no further policy. A private pin needs an exact grant in
+`[artifacts.private_hosts]`, which maps an endpoint host name to its allowed
+private IP addresses, with at most 16 hosts and 32 addresses per host. A grant
+cannot permit loopback, link-local, cloud metadata, or IPv4-mapped IPv6
+addresses. TLS hostname verification still applies.
 
-Named providers use `[[depot.providers]]` with `id`, `name`, `endpoint`,
-`enabled`, and `auth_mode` (`anonymous` or `bearer`). Bearer providers reference
-a server-held `LABBY_DEPOT_*_TOKEN` key through `bearer_token_env`; secret values
-do not belong in TOML. HTTPS endpoints cannot contain credentials, queries, or
-fragments. Enabling a provider represents instance-shared read access, not
-acquisition or upstream mutation authority.
+Each source is checked once at startup. A source with an invalid or duplicate
+`id`, an unsupported `kind`, an invalid endpoint, an unauthorized address, or a
+missing credential is disabled and logged once with the reason; other sources
+and the local library keep working. An invalid `private_hosts` table stops
+startup. `labby setup check` reports rejected sources and an invalid table.
 
-For a gateway whose Depot services run on the same host, use host-owned local
-providers instead of weakening HTTPS or private-address policy:
+### Upgrading from a built-in Depot client
 
-```toml
-[depot]
-read_project_id = "team-project"
-public_enabled = false
+Labby has no built-in Depot client. Configuration written for one still loads:
 
-[[depot.local_providers]]
-id = "team-local"
-name = "Team Library"
-endpoint = "http://127.0.0.1:4100/"
-bearer_token_env = "LABBY_DEPOT_TEAM_READ_TOKEN"
-```
-
-`read_project_id` selects one project for browser catalog reads, including
-cached discovery continuations; it is not selected by browser input. Every
-active member of that project, including Viewers, may read its catalog. Local
-providers require this explicit nonempty project binding and a nonempty,
-server-held **read-only** bearer token. Missing credentials or invalid local
-bindings prevent server startup. The host operator must provision the token's
-read-only authority in Depot; Labby never broadens it.
-
-Local entries accept only `id`, `name`, `endpoint`, and `bearer_token_env`, and
-are always enabled while configured. Endpoints must be exactly HTTP with
-literal `127.0.0.1` or `[::1]`, an explicit nonzero decimal port, and no path
-other than an optional `/`. Hostnames, alternate IP encodings, credentials,
-queries and fragments are rejected before URL normalization. This transport
-uses direct literal sockets without DNS, proxy discovery, redirects or public
-fallback, and retains the ordinary bounded HTTP response parser and deadlines.
-
-Local provider IDs and token references are reserved against browser edits,
-probes, replacement and removal. Status reports their actual local endpoints
-and `hostManaged: true`; tokens and token-reference names are not exposed.
-Changing a local provider's project, endpoint or credential replaces its
-immutable runtime and invalidates prior continuations. Configure at most 14
-local providers, reserving the Public and possible legacy slots within the
-overall limit of 16. Local and browser-editable entries cannot share IDs or
-credential references. Other providers still require HTTPS and the existing
-SSRF policy.
-
-Browser uploads have a separate, explicit server-owned target:
-
-```toml
-[depot.publish]
-route_id = "team-publish"
-project_id = "team-project"
-```
-
-There is no default publish target. The named protected route must be enabled,
-bound to that project and its currently assigned loadout, and expose Depot
-publishing. The browser cannot choose a different project or route. Every
-active project membership (including Viewer) may upload a new artifact through
-the narrow `ArtifactPublish` permission. This does not grant Viewer execution,
-project management, deletion, or owner-link authority. Existing Google session
-admission and the durable membership are revalidated before each upload/ingest
-operation. Owner-link approval remains a separate, administrator-only setup
-flow; already linked members do not need owner approval to publish.
-
-There are at most 16 provider slots including Public and legacy configuration.
-IDs are lowercase ASCII slugs of 1–64 bytes; `public`, `all`, and `legacy` are
-reserved. Names contain 1–128 Unicode characters. Invalid entries and every
-entry with a duplicate ID are quarantined without preventing healthy siblings
-from resolving. Diagnostics expose bounded indices and error kinds, not raw
-values. Raw entries and unknown nested fields remain in the disk model for
-targeted editing. Malformed TOML remains a whole-file configuration error.
-Tombstones permanently reserve removed IDs, with a maximum of 4096 records.
-
-Legacy normalization keeps Public separate. A legacy URL with no explicit
-enable flag is enabled, but requires its bearer credential; it never becomes
-anonymous because a token is absent. Explicit disable preserves a disabled
-entry. A token or enable flag without a URL is invalid. `legacy_migrated` or a
-`legacy` tombstone suppresses legacy normalization to prevent resurrection.
-
-The server captures discovery credentials after effective configuration and
-environment precedence are resolved. Provider status is local; qualification
-is lazy and never gates readiness. Authentication and incompatible-contract
-failures require an explicit probe or a configuration change before retry.
-Transient failures use a cooldown of at most 30 seconds.
-
-Host administrators may configure `[depot.private_hosts]` with exact hostname
-keys and arrays of private IP address strings. Grants are bounded to 16 hosts
-and 32 addresses per host and cannot permit loopback, link-local, metadata, or
-mapped IPv6 addresses. TLS hostname verification still applies. This policy is
-host-file configuration; browser provider edits cannot change it.
-
-Every `[[artifacts.sources]]` entry is admitted once at startup under one
-shared rule for both the exact-acquisition path (`artifacts.import`) and the
-control-plane path (`artifacts.list`, curated operations, uploads). A source's
-`pinned_addresses` must be authorized for its `endpoint` host and, when it
-names a `control_plane_url`, for that host too; a private pin needs the exact
-`[depot.private_hosts]` grant for each host it is used with. A source other
-than `public` may not authenticate with the Public Depot read credential: the
-check compares the variable names and, when both variables are set, the
-resolved values by digest, so the same token under a second name is refused
-too. A source that fails any check is disabled on both paths and logged once
-with the reason; credential values are never logged.
+- A leftover `[depot]` table is ignored, except that `[depot.private_hosts]`
+  still grants private addresses to repository sources when
+  `[artifacts.private_hosts]` is absent. An empty new table grants nothing. Move
+  those grants and delete the old table.
+- An `[[artifacts.sources]]` entry with `kind = "depot"` is disabled with a
+  startup warning, and `control_plane_url` is ignored. To keep using that Depot,
+  add its `/mcp` URL as an ordinary [`[[upstream]]`](#gateway-upstreams) and
+  remove the entry.
+- The Code Mode search sources `team_depot` and `public_depot`, and the
+  `[code_mode.search.depot_skill_upstreams]` table, are dropped on load. A
+  source list that named only those falls back to `personal_labby`.
 
 ## Inbound OAuth configuration
 
@@ -455,7 +316,7 @@ For any other OpenID Connect login, `[auth]` accepts `provider = "oidc"`,
 [changing the login](OAUTH.md#changing-the-login) before switching a gateway
 that people already use.
 
-## Durable Depot Skill Imports
+## Durable Artifact Imports
 
 Local Artifact persistence flushes file contents before atomic publication.
 On Unix it also synchronizes the containing directories. Windows validates
@@ -464,33 +325,16 @@ the equivalent Unix directory-entry crash-durability guarantee. Transaction
 journals and recovery checks remain active on both platforms.
 
 `proxy_skills` is live MCP catalog federation; it does not install anything.
-To make a Depot Skill survive a Depot outage or Labby restart, configure an
-exact acquisition source and call `artifacts.import`, followed by the
+To make a remote Skill survive a source outage or Labby restart, configure an
+[artifact source](#artifact-sources) and call `artifacts.import`, followed by the
 separate `artifacts.activate` mutation.
 
-```toml
-[[artifacts.sources]]
-id = "unraid-team-depot"
-kind = "depot"
-endpoint = "https://depot.example.invalid/artifacts/acquire"
-pinned_addresses = ["203.0.113.10", "2001:db8::10"]
-bearer_token_env = "UNRAID_TEAM_DEPOT_TOKEN"
-```
-
-The `id` must exactly match Depot's configured Artifact source identity. The
-endpoint and IP addresses are operator configuration, not request parameters.
-Resolve the deployed hostname immediately before configuration and include its
-accepted public A/AAAA addresses; Labby pins the connection to those addresses
-and rejects redirects, private peers, DNS rebinding, cross-origin component
-URLs, digest mismatches, and oversized responses. Put the bearer value in
-`$LABBY_HOME/.env`:
-
-```sh
-UNRAID_TEAM_DEPOT_TOKEN=replace-with-the-worker-machine-token
-```
+The source `id` must exactly match the repository identity in the Artifact's
+provenance. The connection rejects redirects, addresses outside the pin,
+cross-origin component URLs, digest mismatches, and oversized responses.
 
 With a Labby OAuth or configured static bearer identity, call `artifacts.list`
-to obtain its current `library_version`. Then submit the immutable Depot Artifact
+to obtain its current `library_version`. Then submit the immutable Artifact
 and `sha256:` revision through `POST /v1/artifacts`, including both required request
 headers:
 
@@ -504,8 +348,8 @@ curl --request POST https://labby.example.invalid/v1/artifacts \
 
 `LABBY_PROJECT_ID` must name a project that the inbound caller is authorized to
 access. The bearer above is the inbound caller credential, not
-`UNRAID_TEAM_DEPOT_TOKEN`; the latter remains server-held and is used only for
-Labby-to-Depot acquisition. A project product credential is bound to its
+`TEAM_REPO_TOKEN`; the latter remains server-held and is used only to
+acquire from the source. A project product credential is bound to its
 configured protected MCP resource and therefore must invoke the same
 `artifacts.import` tool through that protected MCP route, not through the
 generic `/v1/artifacts` endpoint.
@@ -545,13 +389,13 @@ activation, and other mutations require `lab` or `lab:admin`.
   "action": "artifacts.import",
   "params": {
     "source": {
-      "kind": "depot",
-      "connection_id": "unraid-team-depot",
+      "kind": "repository",
+      "connection_id": "team-repo",
       "artifact_id": "art_skill_team_example",
       "revision_id": "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
     },
     "expected_library_version": 0,
-    "idempotency_key": "depot-import-art_skill_team_example-v1"
+    "idempotency_key": "import-art_skill_team_example-v1"
   }
 }
 ```
