@@ -13,11 +13,16 @@ mod transaction;
 // The child briefly inherits the open-file description until exec/exit, so
 // closing the parent's descriptor need not make flock immediately available.
 // Bound that lifecycle window without retrying unrelated filesystem errors.
+// The probe's own descriptor can be inherited the same way, so unlock it
+// explicitly: that frees the lock for the caller's next step immediately.
 fn assert_lock_released(mut acquire: impl FnMut() -> Result<fs::File>) {
     let deadline = std::time::Instant::now() + Duration::from_secs(2);
     loop {
         match acquire() {
-            Ok(_lock) => break,
+            Ok(lock) => {
+                lock.unlock().unwrap();
+                break;
+            }
             Err(error)
                 if matches!(
                     error.downcast_ref::<fs::TryLockError>(),
@@ -665,6 +670,7 @@ fn schedule_selection_tracks_later_manual_channel_changes() {
     persist_channel(dir.path(), UpdateChannel::Stable).unwrap();
     assert!(!fs::read_to_string(&plist).unwrap().contains("--channel"));
     assert_eq!(selected_channel(dir.path()).unwrap(), UpdateChannel::Stable);
+    assert_lock_released(|| acquire_update_lock(dir.path()));
     // Re-enabling without an explicit channel preserves the current selection.
     assert_eq!(
         replace_schedule_channel(&binary, &plist, content.as_bytes(), None, true, |_| Ok(()))
