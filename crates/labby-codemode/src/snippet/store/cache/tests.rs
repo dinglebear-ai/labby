@@ -134,6 +134,13 @@ fn scanning_beyond_capacity_preserves_reusable_metadata() {
         .filter(|entry| entry.0.parse::<usize>().unwrap() < MAX_ENTRIES)
         .count();
     assert_eq!(first_scan_hits, MAX_ENTRIES - 1);
+
+    // Nor does the rest of a scan displace a check that took too long.
+    let slow = Err(crate::snippet_check::took_too_long(Duration::from_secs(10)));
+    cache.insert("slow".into(), "revision".into(), false, slow);
+    cache.insert("next".into(), "revision".into(), false, entry(8));
+    let now = Instant::now();
+    assert!(cache.get("slow", "revision", false, now).is_some());
 }
 
 /// The caller cannot tell them apart, but only one may pass next time.

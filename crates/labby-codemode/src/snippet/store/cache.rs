@@ -144,8 +144,11 @@ impl Cache {
             .as_ref()
             .is_err_and(may_pass_next_time)
             .then(|| Instant::now() + SLOW_CHECK_KEPT);
+        // Checking a slow one again costs every listing the full wait, so the
+        // rest of the scan must not displace it.
+        let keep = previous.is_some() || until.is_some();
         let entry = (name, digest, builtin, metadata, charge, until);
-        if previous.is_some() {
+        if keep {
             self.entries.push_back(entry);
         } else {
             // Admit a first sighting at the eviction end. A catalog scan larger
