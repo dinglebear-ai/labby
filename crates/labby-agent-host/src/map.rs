@@ -104,6 +104,9 @@ struct Parked {
     options: Vec<Value>,
     /// The call only stands for the question, so its answer ends it.
     standalone: bool,
+    /// Later requests about the same call, asked once this one is over. A chat
+    /// shows one at a time.
+    next: Vec<HeldRequest>,
 }
 
 /// A form, or a link to open, waiting for a client's answers.
@@ -130,8 +133,8 @@ struct Deferred {
     after: HashSet<String>,
 }
 
-/// A question asked while the session's history was replaying. No chat can
-/// show it until that is over.
+/// A question no chat can show yet: the session's history was replaying, or
+/// another question about the same tool call is open.
 #[derive(Debug)]
 struct HeldRequest {
     request_id: Value,
@@ -2094,6 +2097,17 @@ impl AcpMapper {
             let lane = live.lane(child)?;
             text(tool_call, "toolCallId")?;
             let turn_id = lane.mapper().active_turn_id()?.to_owned();
+            if let Some(open) = lane.parked.get_mut(call_id)
+                && open.turn_id == turn_id
+                && open.next.len() < MAX_HELD_REQUESTS
+            {
+                open.next.push(HeldRequest {
+                    request_id: request_id.clone(),
+                    method: "session/request_permission".to_owned(),
+                    params: params.clone(),
+                });
+                return Some(None);
+            }
             let shown = prompt::confirmation_options(&options);
             lane.parked.insert(
                 call_id.to_owned(),
@@ -2102,12 +2116,17 @@ impl AcpMapper {
                     request_id: request_id.clone(),
                     options,
                     standalone,
+                    next: Vec::new(),
                 },
             );
-            Some(lane.mapper().confirmation_ready(tool_call, shown, asked))
+            Some(Some(
+                lane.mapper().confirmation_ready(tool_call, shown, asked),
+            ))
         });
-        let Some(actions) = actions else {
-            return false;
+        let actions = match actions {
+            None => return false,
+            Some(None) => return true,
+            Some(Some(actions)) => actions,
         };
         let shown = self.publish_in(dispatcher, session, child, actions);
         if !shown {
@@ -2138,6 +2157,16 @@ impl AcpMapper {
             },
             str::to_owned,
         );
+        // Each request needs an answer of its own, also under an id in use.
+        let taken = self.with(session, |live| {
+            live.lane(child)
+                .is_some_and(|lane| lane.forms.contains_key(&id))
+        });
+        let id = if taken {
+            format!("{id}-{request_id}")
+        } else {
+            id
+        };
         let request = self.with(session, |live| {
             let lane = live.lane(child)?;
             let turn_id = lane.mapper().active_turn_id()?.to_owned();
@@ -2177,7 +2206,14 @@ impl AcpMapper {
     }
 
     /// The runtime answered a request itself, so no client can any more.
-    fn request_settled(&self, dispatcher: &Dispatcher, session: &SessionId, id: &Value) {
+    /// Returns the requests that waited for it, to ask now.
+    fn request_settled(
+        &self,
+        dispatcher: &Dispatcher,
+        session: &SessionId,
+        id: &Value,
+    ) -> Vec<HeldRequest> {
+        let mut next = Vec::new();
         let flushed = self.with(session, |live| {
             live.held_requests.retain(|held| held.request_id != *id);
             let children = live
@@ -2187,7 +2223,14 @@ impl AcpMapper {
             std::iter::once((None, &mut live.root))
                 .chain(children)
                 .map(|(child, lane)| {
-                    lane.parked.retain(|_, parked| parked.request_id != *id);
+                    lane.parked.retain(|_, parked| {
+                        parked.next.retain(|held| held.request_id != *id);
+                        let open = parked.request_id != *id;
+                        if !open {
+                            next.append(&mut parked.next);
+                        }
+                        open
+                    });
                     let before = lane.forms.len();
                     lane.forms.retain(|_, form| form.request_id != *id);
                     let mut flushed = Vec::new();
@@ -2200,6 +2243,18 @@ impl AcpMapper {
         });
         for (child, actions) in flushed {
             self.publish_in(dispatcher, session, child.as_deref(), actions);
+        }
+        next
+    }
+
+    /// Ask what waited for another question to be over.
+    async fn ask_next<P>(&self, context: &MapContext<'_, P>, next: Vec<HeldRequest>)
+    where
+        P: ProviderRuntime + Clone + 'static,
+    {
+        for held in next {
+            self.agent_request(context, held.request_id, held.method, held.params)
+                .await;
         }
     }
 
@@ -2323,7 +2378,7 @@ impl AcpMapper {
         }
     }
 
-    async fn confirm<P: ProviderRuntime>(
+    async fn confirm<P: ProviderRuntime + Clone + 'static>(
         &self,
         context: &MapContext<'_, P>,
         chat: &str,
@@ -2372,6 +2427,7 @@ impl AcpMapper {
                 "permission answer not delivered"
             );
         }
+        self.ask_next(context, parked.next).await;
     }
 }
 
@@ -3080,7 +3136,9 @@ impl AcpMapper {
                         self.request_withdrawn(dispatcher, session, field(&params, "requestId"));
                     }
                     if method == REQUEST_SETTLED_METHOD {
-                        self.request_settled(dispatcher, session, field(&params, "requestId"));
+                        let id = field(&params, "requestId");
+                        let next = self.request_settled(dispatcher, session, id);
+                        self.ask_next(context, next).await;
                     }
                     pass_through(
                         dispatcher,

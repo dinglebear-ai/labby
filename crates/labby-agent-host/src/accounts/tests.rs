@@ -234,6 +234,28 @@ async fn codex_check_asks_codex_login_status() {
     assert!(health.ready, "{}", health.message);
 }
 
+/// Labby's environment can hold its own secrets, or a key that makes Codex
+/// answer for another login.
+#[cfg(unix)]
+#[tokio::test]
+async fn codex_check_does_not_hand_over_labbys_environment() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let (dir, accounts) = fixture();
+    let fake = dir.path().join("fake-codex");
+    // Cargo sets this for the tests, so it stands for any variable of Labby's.
+    assert!(std::env::var_os("CARGO_MANIFEST_DIR").is_some());
+    std::fs::write(&fake, "#!/bin/sh\n[ -z \"$CARGO_MANIFEST_DIR\" ]\n").unwrap();
+    std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let accounts = accounts.with_codex_program(&fake);
+    let jake = owner("user-jake");
+    let (account, login) = accounts.add_codex(&jake, "work").await.unwrap();
+    std::fs::write(login.codex_home.join("auth.json"), "{}").unwrap();
+
+    let health = accounts.check(&jake, &account.id).await.unwrap();
+    assert!(health.ready, "{}", health.message);
+}
+
 /// Codex reads `.codex/config.toml` in its working folder as project config,
 /// so a folder Labby itself runs in can fail the check (an unreadable one did
 /// on a sandboxed install). The check runs in the account's own home.

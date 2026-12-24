@@ -244,6 +244,8 @@ const FAKE_ADAPTER: &str = r#"
 echo "adapter starting with token=sk-ant-notreal-123456 in /home/alice/work" >&2
 if [ -n "${LABBY_FAKE_PIDFILE:-}" ]; then sleep 300 & echo $! > "$LABBY_FAKE_PIDFILE"; fi
 n=0
+archive=
+if [ -n "${LABBY_FAKE_ARCHIVE:-}" ]; then archive=',"archive":{},"status":{}'; fi
 id_of() { printf '%s' "$1" | sed -n 's/^{[^}]*"id":\([0-9][0-9]*\).*/\1/p'; }
 method_of() { printf '%s' "$1" | sed -n 's/^{[^}]*"method":"\([^"]*\)".*/\1/p'; }
 sid_of() { printf '%s' "$1" | sed -n 's/.*"sessionId":"\([^"]*\)".*/\1/p'; }
@@ -252,7 +254,7 @@ while IFS= read -r line; do
   id=$(id_of "$line"); method=$(method_of "$line")
   case "$method" in
     initialize)
-      ok "$id" "{\"protocolVersion\":1,\"agentCapabilities\":{\"loadSession\":true,\"mcpCapabilities\":{\"http\":true},\"sessionCapabilities\":{\"close\":{},\"list\":{}${LABBY_FAKE_ARCHIVE:+,\"archive\":{\},\"status\":{\}}}},\"_meta\":{\"pid\":$$,\"codexHome\":\"${CODEX_HOME:-}\",\"cwd\":\"$PWD\"}}" ;;
+      ok "$id" "{\"protocolVersion\":1,\"agentCapabilities\":{\"loadSession\":true,\"mcpCapabilities\":{\"http\":true},\"sessionCapabilities\":{\"close\":{},\"list\":{}$archive}},\"_meta\":{\"pid\":$$,\"codexHome\":\"${CODEX_HOME:-}\",\"cwd\":\"$PWD\"}}" ;;
     session/new)
       n=$((n+1))
       ok "$id" "{\"sessionId\":\"s-$n\"}"

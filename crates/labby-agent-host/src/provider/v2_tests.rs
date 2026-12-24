@@ -635,6 +635,14 @@ fn a_diff_shows_its_patch_or_what_changed() {
         ),
         json!({"type": "diff", "path": "/w/a", "newText": "one\ntwo\n"})
     );
+    // The file's own line endings stay.
+    assert_eq!(
+        shown(
+            json!({"type": "diff", "changes": [{"operation": "add", "path": "/w/a"}],
+            "patch": patch("--- /dev/null\n+++ b/a\n@@ -0,0 +1,2 @@\n+one\r\n+two\r\n\\ No newline at end of file\n")})
+        )["newText"],
+        "one\r\ntwo\r"
+    );
     let edit = "--- a/a\n+++ b/a\n@@ -1 +1 @@\n-one\n+two\n";
     assert_eq!(
         shown(

@@ -1601,6 +1601,76 @@ async fn a_tool_asked_again_holds_a_steer_until_its_second_answer() {
     f.eventually(|f| f.chat_state().turns.len() == 1).await;
 }
 
+/// A chat shows one approval per tool call, so the next one waits for the
+/// answer to the first instead of taking its place.
+#[tokio::test]
+async fn two_asks_about_one_call_are_answered_in_turn() {
+    let mut f = Fixture::new().await;
+    f.start_turn("t1").await;
+    let ask = |option: &str| {
+        json!({
+            "sessionId": "acp-s1",
+            "toolCall": {"toolCallId": "call-1", "title": "Run it"},
+            "options": [{"optionId": option, "name": "Allow", "kind": "allow_once"}],
+        })
+    };
+    for (id, option) in [(7, "first"), (8, "second"), (9, "third")] {
+        f.ask(id, "session/request_permission", ask(option)).await;
+    }
+    // The agent withdraws one that no client has seen.
+    f.notify(
+        crate::provider::REQUEST_SETTLED_METHOD,
+        json!({"requestId": 8, "method": "session/request_permission", "withdrawn": true}),
+    )
+    .await;
+    for answered in 1..=2 {
+        let active = f.chat_state().active_turn.unwrap();
+        assert!(matches!(
+            tool_states(&active.response_parts)[0],
+            ToolCallState::PendingConfirmation(_)
+        ));
+        f.dispatch(json!({
+            "type": "chat/toolCallConfirmed", "turnId": "t1", "toolCallId": "call-1",
+            "approved": true,
+        }))
+        .await;
+        f.eventually(|f| f.adapter.calls("respond").len() == answered)
+            .await;
+    }
+    let chosen = |id: u64, option: &str| json!({"id": id, "outcome": {"outcome": {"outcome": "selected", "optionId": option}}});
+    assert_eq!(
+        f.adapter.calls("respond"),
+        [chosen(7, "first"), chosen(9, "third")]
+    );
+}
+
+/// The next approval also comes up when the open one is withdrawn.
+#[tokio::test]
+async fn a_withdrawn_ask_makes_way_for_the_next_about_its_call() {
+    let mut f = Fixture::new().await;
+    f.start_turn("t1").await;
+    let params = json!({
+        "sessionId": "acp-s1",
+        "toolCall": {"toolCallId": "call-1", "title": "Run it"},
+        "options": [{"optionId": "yes", "name": "Allow", "kind": "allow_once"}],
+    });
+    f.ask(7, "session/request_permission", params.clone()).await;
+    f.ask(8, "session/request_permission", params).await;
+    f.notify(
+        crate::provider::REQUEST_SETTLED_METHOD,
+        json!({"requestId": 7, "method": "session/request_permission", "withdrawn": true}),
+    )
+    .await;
+    f.dispatch(json!({
+        "type": "chat/toolCallConfirmed", "turnId": "t1", "toolCallId": "call-1",
+        "approved": true,
+    }))
+    .await;
+    f.eventually(|f| f.adapter.calls("respond").len() == 1)
+        .await;
+    assert_eq!(f.adapter.calls("respond")[0]["id"], 8);
+}
+
 #[tokio::test]
 async fn a_steered_prompts_usage_keeps_the_new_turns_context() {
     let mut f = Fixture::new().await;
@@ -4259,6 +4329,27 @@ async fn a_link_to_open_is_shown_and_answered() {
             json!({"id": 10, "outcome": {"action": "decline"}}),
         ]
     );
+}
+
+/// The agent waits for an answer to each request, whatever it calls them.
+#[tokio::test]
+async fn two_links_under_one_id_are_both_answered() {
+    let mut f = Fixture::new().await;
+    f.start_turn("t1").await;
+    let link = json!({"sessionId": "acp-s1", "mode": "url", "elicitationId": "l1",
+        "message": "Sign in", "url": "https://example.com/"});
+    f.ask(9, "elicitation/create", link.clone()).await;
+    f.ask(10, "elicitation/create", link).await;
+    let ids: Vec<Value> = asked(&f).iter().map(|one| one["id"].clone()).collect();
+    assert_eq!(ids.len(), 2, "{ids:?}");
+    for id in ids {
+        f.dispatch(json!({"type": "chat/inputCompleted", "requestId": id, "response": "accept"}))
+            .await;
+    }
+    f.eventually(|f| f.adapter.calls("respond").len() == 2)
+        .await;
+    assert_eq!(f.adapter.calls("respond")[0]["id"], 9);
+    assert_eq!(f.adapter.calls("respond")[1]["id"], 10);
 }
 
 #[tokio::test]

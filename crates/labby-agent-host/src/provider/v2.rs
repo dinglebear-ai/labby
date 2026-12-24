@@ -955,7 +955,8 @@ fn diff(block: &Value) -> Value {
 fn added_text(patch: &str) -> String {
     let mut body = String::new();
     let mut in_hunk = false;
-    for line in patch.lines() {
+    // Not `lines`, which would drop the `\r` of a file that has them.
+    for line in patch.split_terminator('\n') {
         if line.starts_with("@@") {
             in_hunk = true;
         } else if in_hunk && let Some(added) = line.strip_prefix('+') {
