@@ -1,6 +1,7 @@
 //! Refreshing a sign-in that came through the operator's Linear MCP upstream.
 //! All identities and tokens here are made up.
 
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -52,6 +53,9 @@ struct Answers {
 }
 
 struct Fixture {
+    /// Its own, because renewals of one grant wait for each other throughout
+    /// the process.
+    upstream: String,
     state: AuthState,
     answers: Arc<Mutex<Answers>>,
     manager: Arc<Mutex<Option<UpstreamOauthManager>>>,
@@ -87,7 +91,10 @@ impl Fixture {
         if scope.contains("lab:admin") {
             config.admin_emails.push(EMAIL.into());
         }
-        let provider = mock_provider(&worker.uri(), WORKSPACE);
+        static FIXTURES: AtomicUsize = AtomicUsize::new(0);
+        let upstream = format!("linear-qa-{}", FIXTURES.fetch_add(1, Ordering::Relaxed));
+        let mut provider = mock_provider(&worker.uri(), WORKSPACE);
+        provider.mcp.as_mut().unwrap().upstream = upstream.clone();
         provider
             .mcp
             .as_ref()
@@ -136,6 +143,7 @@ impl Fixture {
             .await
             .unwrap();
         let fixture = Self {
+            upstream,
             state,
             answers,
             manager: Arc::default(),
@@ -145,15 +153,17 @@ impl Fixture {
         fixture
     }
 
-    /// Give the auth state the gateway's manager for `linear-qa`.
+    /// Give the auth state the gateway's manager for this upstream.
     fn with_gateway(self) -> Self {
         self.restart_gateway();
         let manager = Arc::clone(&self.manager);
+        let upstream = self.upstream.clone();
         assert!(
             self.state
                 .set_upstream_oauth_managers(Arc::new(move |name, _subject| {
                     let found = manager.lock().unwrap().clone();
-                    Box::pin(async move { Ok(found.filter(|_| name == "linear-qa")) })
+                    let found = found.filter(|_| name == upstream);
+                    Box::pin(async move { Ok(found) })
                 }))
         );
         self
@@ -166,7 +176,7 @@ impl Fixture {
 
     fn restart_gateway_with_upstream_at(&self, path: &str) {
         let upstream = serde_json::from_value(serde_json::json!({
-            "name": "linear-qa",
+            "name": self.upstream,
             "url": format!("{}{path}", self.worker.uri()),
             "oauth": {
                 "mode": "authorization_code_pkce",

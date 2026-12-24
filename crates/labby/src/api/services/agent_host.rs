@@ -183,12 +183,12 @@ async fn upgrade(
             required_scopes: Vec::new(),
         }));
     }
+    let identity = identity.map(|Extension(identity)| identity);
+    let owner = agent_owner(&state.access_runtime, &auth.sub, identity).await?;
     let (connector, tokens) =
         accounts::installation_host(&state.config.agent_host, state.oauth_state.as_ref())
             .await
             .map_err(ApiError::new)?;
-    let identity = identity.map(|Extension(identity)| identity);
-    let owner = agent_owner(&state.access_runtime, &auth.sub, identity).await?;
     if let Some(tokens) = tokens {
         // A Labby OAuth token is the one sign-in an agent's token can stand in
         // for; the agent's own token never gets here, having no `lab:admin`.
@@ -296,10 +296,8 @@ mod tests {
         map
     }
 
-    /// The identity has to reach the lookup: without it a moved person would
-    /// silently get an empty agent host.
-    #[tokio::test]
-    async fn an_action_asks_whose_accounts_these_are() {
+    /// A host that cannot look anybody up, and an administrator who signs in.
+    fn unreadable() -> (AppState, AuthContext) {
         let access = AccessRuntime::blocked_for_test(crate::access::AccessBlockedReason::Locked);
         let state = AppState::new().with_access_runtime(std::sync::Arc::new(access));
         let auth = AuthContext {
@@ -311,6 +309,40 @@ mod tests {
             csrf_token: None,
             email: None,
         };
+        (state, auth)
+    }
+
+    /// Chats go through the socket, which has to ask as well.
+    #[tokio::test]
+    async fn the_socket_asks_whose_chats_these_are() {
+        use tokio_tungstenite::tungstenite::Error;
+
+        let (state, auth) = unreadable();
+        let router = axum::Router::new()
+            .route("/", get(upgrade))
+            .layer(Extension(auth))
+            .layer(Extension(crate::access::test_support::browser(
+                "owner-subject",
+            )))
+            .with_state(state);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move { axum::serve(listener, router).await });
+        let refused = tokio_tungstenite::connect_async(format!("ws://{address}/")).await;
+        server.abort();
+        let Err(Error::Http(response)) = refused else {
+            panic!("the socket opened without knowing whose chats to show");
+        };
+        assert_eq!(response.status(), 503);
+        let body = String::from_utf8(response.into_body().unwrap()).unwrap();
+        assert!(body.contains("service_unavailable"), "{body}");
+    }
+
+    /// The identity has to reach the lookup: without it a moved person would
+    /// silently get an empty agent host.
+    #[tokio::test]
+    async fn an_action_asks_whose_accounts_these_are() {
+        let (state, auth) = unreadable();
         let request = serde_json::from_value(serde_json::json!({
             "action": "agent_host.accounts.list", "params": {}
         }))

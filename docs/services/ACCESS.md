@@ -307,8 +307,8 @@ also refused when their address belongs to a refused Principal
 fingerprint) that the operator did not
 skip, and as long as a refused Principal of an earlier login has no link here and
 was in no confirmed run (an approval, a deny or an `access.identity_move.list`
-row). The last of these does not end a
-grant at renewal; it only delays it. The
+row). Neither the last of these nor a store that cannot be read
+ends a grant at renewal; they only delay it. The
 other providers let the
 sign-in through when the store cannot be read, and leave suspension to the checks
 on each request.
@@ -327,7 +327,9 @@ Situations and what to do:
 
 - **The owner's IdP account changes or is lost.** The owner Principal is bound
   to issuer plus subject, not email. Link the replacement account with
-  [owner identity link](#owner-identity-link). Because consume requires the
+  [owner identity link](#owner-identity-link) (Google only; with another login,
+  use [labby auth identity move](../runtime/OAUTH.md): skip the owner, then name
+  the owner with the new address). Because consume requires the
   configured admin email, set `LABBY_AUTH_ADMIN_EMAIL` to the replacement
   account's verified email first (and restart) if it differs.
 - **`LABBY_AUTH_ADMIN_EMAIL` was changed after bootstrap.** Changing it moves

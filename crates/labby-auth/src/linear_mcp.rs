@@ -41,7 +41,7 @@ const GATEWAY_SUBJECT: &str = "gateway";
 
 #[derive(Clone, Debug)]
 pub(crate) struct McpLogin {
-    upstream: String,
+    pub(crate) upstream: String,
     url: Url,
     redirect_uri: Url,
     key: EncryptionKey,

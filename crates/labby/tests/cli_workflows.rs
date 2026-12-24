@@ -56,6 +56,61 @@ fn success(output: &Output) -> Value {
     serde_json::from_slice(&output.stdout).expect("one JSON result")
 }
 
+/// The command edits both databases, so it never runs beside a gateway, and a
+/// script has to notice when it wrote nothing.
+#[tokio::test]
+async fn identity_move_needs_a_stopped_gateway_and_fails_when_it_is_blocked() {
+    use labby::installation::{InstallationLifecycleLock, InstallationPaths};
+
+    let home = tempfile::tempdir().unwrap();
+    let paths = InstallationPaths::from_root(home.path().join(".labby")).unwrap();
+    let daemon = InstallationLifecycleLock::acquire_daemon(&paths).unwrap();
+    labby_auth::sqlite::SqliteStore::open(paths.root().join("auth.db"))
+        .await
+        .unwrap();
+    let move_identities = async || {
+        let args = [
+            "--json",
+            "auth",
+            "identity",
+            "move",
+            "--confirm",
+            "--skip",
+            "nobody",
+        ];
+        let mut command = command(home.path(), &args);
+        command.envs([
+            ("LABBY_AUTH_MODE", "oauth"),
+            ("LABBY_AUTH_PROVIDER", "oidc"),
+            ("LABBY_PUBLIC_URL", "https://lab.example.test"),
+            ("LABBY_AUTH_ADMIN_EMAIL", "admin@corp.example"),
+            ("LABBY_OIDC_ISSUER_URL", "https://login.example.test"),
+            ("LABBY_OIDC_CLIENT_ID", "labby"),
+            (
+                "LABBY_TOKEN_ENCRYPTION_KEY",
+                "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+            ),
+        ]);
+        tokio::time::timeout(Duration::from_secs(30), command.output())
+            .await
+            .expect("command must terminate")
+            .unwrap()
+    };
+
+    let running = move_identities().await;
+    let stderr = String::from_utf8_lossy(&running.stderr);
+    assert!(!running.status.success());
+    assert!(stderr.contains("stop the gateway"), "{stderr}");
+
+    drop(daemon);
+    let blocked = move_identities().await;
+    let stderr = String::from_utf8_lossy(&blocked.stderr);
+    assert!(!blocked.status.success(), "{stderr}");
+    let report: Value = serde_json::from_slice(&blocked.stdout).expect("one JSON report");
+    assert_eq!(report["applied"], false);
+    assert_eq!(report["unknown_principals"], json!(["nobody"]));
+}
+
 #[tokio::test]
 async fn context_name_completion_only_suggests_names_at_valid_operand_positions() {
     let home = tempfile::tempdir().unwrap();

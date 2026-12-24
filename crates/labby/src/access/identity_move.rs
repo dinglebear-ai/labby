@@ -795,18 +795,19 @@ fn undecided_principals(
     connection: &Connection,
     issuer: &str,
 ) -> AccessStoreResult<BTreeSet<String>> {
+    // Neither subquery may depend on `p`: reading every approval again for each
+    // account takes seconds at some thousands of accounts.
     let mut statement = connection
         .prepare(&format!(
             "SELECT p.principal_id FROM principals p
              JOIN principal_links l ON l.principal_id=p.principal_id
              WHERE p.kind='user' AND l.link_kind='external'
-               AND NOT EXISTS(SELECT 1 FROM principal_links n
-                 WHERE n.principal_id=p.principal_id AND n.link_kind='external' AND n.issuer=?1)
-               AND NOT EXISTS(SELECT 1 FROM access_audit a
+               AND p.principal_id NOT IN (SELECT n.principal_id FROM principal_links n
+                 WHERE n.link_kind='external' AND n.issuer=?1)
+               AND p.principal_id NOT IN (SELECT s.principal_id FROM access_audit a
                  JOIN principal_links s ON s.link_id=a.metadata_json->>'$.source_link_id'
                  WHERE a.event_id GLOB 'identity-move-*' AND a.action IN (?2,?3)
-                   AND a.metadata_json->>'$.to_issuer'=?1
-                   AND s.principal_id=p.principal_id)
+                   AND a.metadata_json->>'$.to_issuer'=?1)
              GROUP BY p.principal_id HAVING min({BLOCKED})"
         ))
         .map_err(map_sqlite_error)?;
@@ -2029,6 +2030,49 @@ mod tests {
         );
     }
 
+    /// A protected route admits people to a Project and to no Team.
+    #[tokio::test]
+    async fn people_known_by_a_project_alone_are_refused_once_it_ends() {
+        let (_directory, store, _) = fixture().await;
+        store
+            .provision_team_member(at(NEW, "route"), "bootstrap-default".into())
+            .await
+            .unwrap();
+        let refused = async || refusal(&store, at(NEW, "route"), "route@corp.example").await;
+        assert_eq!(refused().await, None);
+        for (change, expected) in [
+            (
+                "UPDATE project_memberships SET status='disabled' WHERE principal_id LIKE 'team-member-%'",
+                Some(MoveRefusal::Blocked),
+            ),
+            (
+                "UPDATE project_memberships SET status='active' WHERE principal_id LIKE 'team-member-%'",
+                None,
+            ),
+        ] {
+            store.execute_test_statement(change).await.unwrap();
+            assert_eq!(refused().await, expected, "{change}");
+        }
+    }
+
+    /// The old login's own record says which address a Viewer has.
+    #[tokio::test]
+    async fn a_viewer_admitted_by_their_domain_moves_by_address() {
+        let (_directory, store, _) = fixture().await;
+        store
+            .provision_team_viewer(browser("vic-old"), "bootstrap-default".into())
+            .await
+            .unwrap();
+        let viewer = principal(&store, browser("vic-old")).await.unwrap();
+        let plan = apply(&store, everyone(vec![known("vic-old", "vic@corp.example")])).await;
+        assert_eq!(plan.moves[0].principal_id, viewer);
+        assert_eq!(
+            sign_in(&store, "vic-new", "vic@corp.example").await,
+            MoveOutcome::Linked
+        );
+        assert_eq!(principal(&store, at(NEW, "vic-new")).await.unwrap(), viewer);
+    }
+
     /// Agent accounts are filed under the bare subject, so the same one from
     /// another login would open somebody else's.
     #[tokio::test]
@@ -2371,6 +2415,40 @@ mod tests {
         // Undone, the other account is back as it was.
         apply(&store, skipped("bootstrap-owner")).await;
         assert_eq!(principal(&store, at(NEW, "owner-new")).await.unwrap(), new);
+    }
+
+    /// Usually the administrator tries a new login first, and is admitted there
+    /// as an administrator before their own account was approved.
+    #[tokio::test]
+    async fn an_administrators_account_made_by_mistake_gives_way_to_their_own() {
+        let (_directory, store, _) = fixture().await;
+        store
+            .provision_allowlisted(
+                at(NEW, "owner-new"),
+                "owner@corp.example".into(),
+                AllowedUserRole::Admin,
+                AllowlistAdmission::ConfiguredAdminEmail,
+            )
+            .await
+            .unwrap();
+        let request = MoveRequest {
+            arrived: vec![KnownInboundIdentity {
+                issuer: NEW.into(),
+                ..known("owner-new", "owner@corp.example")
+            }],
+            ..only_named("bootstrap-owner", "owner@corp.example")
+        };
+        let plan = apply(&store, request).await;
+        assert!(!plan.is_blocked(), "{plan:?}");
+        assert_eq!(plan.signed_out, ["owner-new"]);
+        assert_eq!(
+            sign_in(&store, "owner-new", "owner@corp.example").await,
+            MoveOutcome::Linked
+        );
+        assert_eq!(
+            principal(&store, at(NEW, "owner-new")).await.unwrap(),
+            "bootstrap-owner"
+        );
     }
 
     /// Whoever suspended the replaced account meant it.

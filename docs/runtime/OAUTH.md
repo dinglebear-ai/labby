@@ -122,7 +122,7 @@ vouched for the user:
   passed. Labby calls `get_user` with a grant the user's own sign-in left, and
   extends the sign-in only when the answer names the same user and their email
   still passes admission. An access token that the upstream rejects with a 401
-  bearer challenge before it expires is renewed once through the same grant, and
+  before it expires is renewed once through the same grant, and
   Labby asks again. If the upstream has ended the grant, or no longer
   answers for that user, the 24-hour limit applies and the user signs in again.
   If it does not answer at all, refreshes past the limit issue nothing and fail
@@ -249,6 +249,10 @@ approves the move:
      keep. Nothing to do.
 4. Run it again with `--confirm`. This approves the moves and ends every
    sign-in, which the gateway requires before it starts with another login.
+   While `conflicts`, `blocked_without_address` or `unknown_principals` (a name
+   in `--person` or `--skip` that has nothing to move) lists anything, it changes
+   nothing and the command fails. Go on only when the report says
+   `applied: true`.
    Access tokens already issued last until they expire, one hour by default.
 5. Start Labby. Everybody signs in once at the new login.
 

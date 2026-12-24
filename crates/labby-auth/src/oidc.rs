@@ -556,7 +556,12 @@ fn validate_claims(
     if claims.iss != issuer {
         return Err(invalid("issuer"));
     }
-    if claims.sub.is_empty() || claims.sub.len() > 255 {
+    // Labby files its own credentials under these names, and a person's under
+    // their bare subject.
+    let reserved = claims.sub == "gateway"
+        || claims.sub == crate::static_session::STATIC_BEARER_SUBJECT
+        || claims.sub.starts_with("team:");
+    if claims.sub.is_empty() || claims.sub.len() > 255 || reserved {
         return Err(invalid("subject"));
     }
     if expected_nonce.is_some() && claims.nonce.as_deref() != expected_nonce {

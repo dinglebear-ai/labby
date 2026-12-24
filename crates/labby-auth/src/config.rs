@@ -1953,6 +1953,54 @@ mod tests {
         assert!(err.to_string().contains("login_path"));
     }
 
+    /// Installed gateways refuse to start when their login's fingerprint
+    /// changes, so what goes into it stays byte-for-byte the same.
+    #[test]
+    fn provider_fingerprints_stay_what_installed_gateways_stored() {
+        for (provider, settings, input) in [
+            (
+                "google",
+                &[
+                    ("LAB_GOOGLE_CLIENT_ID", "client"),
+                    ("LAB_GOOGLE_CLIENT_SECRET", "secret"),
+                ][..],
+                "google\0https://accounts.google.com\0client\0/auth/google/callback",
+            ),
+            (
+                "authelia",
+                &[
+                    ("LAB_AUTHELIA_ISSUER_URL", "https://auth.example.com/"),
+                    ("LAB_AUTHELIA_CLIENT_ID", "client"),
+                    ("LAB_AUTHELIA_CLIENT_SECRET", "secret"),
+                ],
+                "authelia\0https://auth.example.com\0client\0/auth/oidc/callback",
+            ),
+            (
+                "oidc",
+                &[
+                    ("LAB_OIDC_ISSUER_URL", "https://login.example.com/"),
+                    ("LAB_OIDC_CLIENT_ID", "client"),
+                ],
+                "oidc\0https://login.example.com\0client\0/login",
+            ),
+        ] {
+            let env = [
+                ("LAB_AUTH_MODE", "oauth"),
+                ("LAB_AUTH_PROVIDER", provider),
+                ("LAB_PUBLIC_URL", "https://lab.example.com"),
+                ("LAB_AUTH_ADMIN_EMAIL", "admin@example.com"),
+                ("LAB_TOKEN_ENCRYPTION_KEY", TEST_ENCRYPTION_KEY),
+            ];
+            let env = env.iter().chain(settings).copied();
+            let config = AuthConfig::from_sources(env.map(|(k, v)| (k.into(), v.into()))).unwrap();
+            assert_eq!(
+                config.inbound_provider_fingerprint().unwrap(),
+                crate::util::fingerprint(input),
+                "{provider}"
+            );
+        }
+    }
+
     #[test]
     fn linear_requires_a_workspace_uuid_and_explicit_email_policy() {
         let env = [

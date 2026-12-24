@@ -279,6 +279,37 @@ mod tests {
         assert!(!can_switch(&sign_ins).await);
     }
 
+    /// The sign-ins that are left are what stops the gateway from starting at
+    /// the new login without the approvals.
+    #[tokio::test]
+    async fn approvals_that_could_not_be_stored_sign_nobody_out() {
+        let (_directory, paths, sign_ins) = installation().await;
+        let accounts = rusqlite::Connection::open(paths.access_db()).unwrap();
+        // Takes the id of the first approval, which only the real run writes.
+        accounts
+            .execute_batch(
+                "INSERT INTO access_audit(event_id,occurred_at,actor_principal_id,organization_id,
+                    action,target_kind,target_fingerprint,decision,reason_code,policy_epoch,metadata_json)
+                 SELECT 'identity-move-prepare:'||(m.global_revision+1)||':0',1,p.principal_id,
+                    p.organization_id,'test.occupied','principal_link','test','allow','test',1,'{}'
+                 FROM access_metadata m, principals p WHERE p.principal_id='bootstrap-owner'",
+            )
+            .unwrap();
+        move_identities(&paths, &auth(&paths), confirmed())
+            .await
+            .unwrap_err();
+        assert!(!can_switch(&sign_ins).await);
+
+        accounts
+            .execute_batch("UPDATE access_metadata SET global_revision=global_revision+1")
+            .unwrap();
+        let moved = move_identities(&paths, &auth(&paths), confirmed())
+            .await
+            .unwrap();
+        assert!(moved.applied);
+        assert!(can_switch(&sign_ins).await);
+    }
+
     /// Fixing one person's address later must not sign everyone out again.
     #[tokio::test]
     async fn approving_one_more_person_after_the_switch_keeps_sign_ins() {

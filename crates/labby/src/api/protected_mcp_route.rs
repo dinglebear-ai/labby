@@ -10,6 +10,7 @@ mod proxy;
 mod server_card;
 
 use super::{is_public_relay_reserved_path, protected_route_metadata_response, request_host};
+use crate::access::identity_move::{MoveOutcome, MoveRefusal};
 use crate::api::{error::ApiError, state::AppState};
 use crate::config::ProtectedMcpRouteEffectiveTarget;
 use crate::dispatch::error::ToolError;
@@ -21,6 +22,7 @@ use axum::{
     middleware::Next,
     response::IntoResponse,
 };
+use labby_auth::PrincipalLink;
 use proxy::proxy_protected_mcp_route;
 use tower::ServiceExt;
 
@@ -155,6 +157,42 @@ pub(crate) async fn protected_mcp_route_entry(
                         &route_resource_metadata_url(&route),
                         &route.scopes,
                     );
+                }
+                // The gate at sign-in lets people in when it cannot look them
+                // up, so an approved account may still wait for this one.
+                if let (Some(auth), PrincipalLink::External { issuer, subject }) =
+                    (state.oauth_state.as_deref(), identity.principal_link())
+                {
+                    let Ok(Some(email)) = auth
+                        .store
+                        .current_verified_inbound_email(issuer, subject)
+                        .await
+                    else {
+                        return team_admission_unavailable("identity_lookup");
+                    };
+                    match state
+                        .access_runtime
+                        .use_identity_move(identity.clone(), email)
+                        .await
+                    {
+                        Err(_) | Ok(MoveOutcome::Refused(MoveRefusal::Busy)) => {
+                            return team_admission_unavailable("identity_move");
+                        }
+                        Ok(MoveOutcome::Refused(reason)) => {
+                            tracing::warn!(
+                                route = %route.name,
+                                project_id,
+                                %reason,
+                                "an approved identity move is not usable"
+                            );
+                            return auth_error_response_with_challenge(
+                                "invalid bearer token",
+                                &route_resource_metadata_url(&route),
+                                &route.scopes,
+                            );
+                        }
+                        Ok(_) => {}
+                    }
                 }
                 if let Err(error) = state
                     .access_runtime

@@ -722,6 +722,20 @@ async fn only_a_verified_company_address_gets_in() {
     }
 }
 
+/// Labby's own credentials are filed where a person's are: by the subject.
+#[tokio::test]
+async fn a_subject_labby_uses_itself_never_gets_in() {
+    for subject in ["gateway", "static-bearer", "team:one"] {
+        let login = Login::answering(json!({"sub": subject})).await;
+        login.refuses().await;
+        let known = login.state.store.known_inbound_identities().await.unwrap();
+        assert!(known.is_empty(), "{subject} was recorded as verified");
+    }
+    let login = Login::answering(json!({"sub": "gateway-fan"})).await;
+    assert!(login.oauth("lab").await.contains_key("code"));
+    login.browser().await.unwrap();
+}
+
 #[tokio::test]
 async fn without_a_company_domain_only_listed_people_get_in() {
     let login = Login::answering(json!({})).await;
