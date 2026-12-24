@@ -486,6 +486,22 @@ async fn assert_mcp_transition_readback(
             );
             true
         }
+        // Removing an unknown source fails, so success plus absence is a change.
+        "skill_sources:skill_sources.remove" => {
+            let (ok, text) =
+                read("skill_sources", "skill_sources.list", serde_json::json!({})).await;
+            assert!(ok, "{key} readback: {text}");
+            let list = mcp_action_data(&text, "skill_sources", "skill_sources.list");
+            assert!(
+                list["sources"]
+                    .as_array()
+                    .expect("source rows")
+                    .iter()
+                    .all(|source| source["name"] != "matrix-source"),
+                "{key} absence proof: {text}"
+            );
+            true
+        }
         "setup:draft.set" => {
             let (ok, text) = read("setup", "draft.get", serde_json::json!({})).await;
             assert!(ok && text.contains("LABBY_LOG"), "{key} readback: {text}");
