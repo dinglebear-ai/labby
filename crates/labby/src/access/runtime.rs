@@ -211,12 +211,24 @@ enum RuntimeState {
 /// bootstrap operation is allowed to initialize persistence and promote the runtime to `Ready`.
 #[derive(Clone)]
 pub(crate) struct AccessRuntime {
+    /// Verified sign-ins, bound once when OAuth is mounted; empty without it.
+    sign_ins: Arc<std::sync::OnceLock<labby_auth::sqlite::SqliteStore>>,
     path: Arc<PathBuf>,
     state: Arc<Mutex<RuntimeState>>,
     bootstrap_writer: Arc<Semaphore>,
 }
 
 impl AccessRuntime {
+    /// Let `access.whoami` read the address a login verified. Every state this
+    /// process builds from one OAuth setup shares its store, so the first stays.
+    pub(crate) fn bind_sign_ins(&self, store: labby_auth::sqlite::SqliteStore) {
+        self.sign_ins.get_or_init(|| store);
+    }
+
+    pub(crate) fn sign_ins(&self) -> Option<labby_auth::sqlite::SqliteStore> {
+        self.sign_ins.get().cloned()
+    }
+
     pub(crate) async fn provision_team_member(
         &self,
         identity: labby_auth::VerifiedIdentity,
@@ -569,6 +581,7 @@ impl AccessRuntime {
     /// lifecycle owners. Production serve wiring must replace this with `initialize`.
     pub(crate) fn blocked_unavailable() -> Self {
         Self {
+            sign_ins: Arc::default(),
             // A blocked non-owner can never open or bootstrap this path. Keeping
             // the sentinel internal avoids platform-specific fake absolute paths.
             path: Arc::new(PathBuf::new()),
@@ -605,6 +618,7 @@ impl AccessRuntime {
             state = RuntimeState::Blocked(reason);
         }
         let runtime = Self {
+            sign_ins: Arc::default(),
             path: Arc::new(path),
             state: Arc::new(Mutex::new(state)),
             bootstrap_writer: Arc::new(Semaphore::new(1)),

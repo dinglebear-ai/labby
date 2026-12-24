@@ -9,6 +9,15 @@
       "requires_http_subject": false,
       "actions": [
         {
+          "name": "access.whoami",
+          "description": "Name the caller's Labby account and the email address their login verified",
+          "destructive": false,
+          "requires_admin": false,
+          "required_scopes": [],
+          "params": [],
+          "returns": "object"
+        },
+        {
           "name": "access.team.create",
           "description": "Create a team",
           "destructive": false,

@@ -39,14 +39,15 @@ table here. In summary:
 | Team membership | `access.team.member.add`, `.remove`, `.role.set`, `.suspend`; `access.team.suspend`, `access.team.activate`; `access.team_invitation.create` | `membership.manage` |
 | Invitation accept | `access.team_invitation.accept` | `scope.operate` |
 | Team resources | `access.team_project.assign`, `access.gateway_credential.bind`, `access.gateway_credential.revoke` | `scope.manage` |
+| Caller identity | `access.whoami` | none: the caller's own account |
 | Reads | `access.team.list`, `access.project.effective.list`, `access.gateway_credential.list` | caller projection / `scope.read` |
 
 Surfaces: the `access` MCP tool and `POST /v1/access/admin`, both with the
 shared `action` plus `params` envelope. There is no CLI projection. Browser
 sessions must send `X-CSRF-Token` for every action except `help`, `schema`,
-`access.team.list`, and `access.project.effective.list`. Every action runs as
-the verified caller; `principal_id` and `team_id` parameters select a target
-and never establish authority.
+`access.whoami`, `access.team.list`, and `access.project.effective.list`. Every
+action runs as the verified caller; `principal_id` and `team_id` parameters
+select a target and never establish authority.
 
 ```http
 POST /v1/access/admin
@@ -59,6 +60,18 @@ X-CSRF-Token: <browser-session token>
 
 Over MCP, call the `access` tool with the same body:
 `{"action": "access.team.list", "params": {}}`.
+
+`access.whoami` tells a client who it is signed in as, without asking an
+upstream. The answer has the same shape for every login:
+
+```json
+{"account_id": "<principal>", "email": "person@example.com"}
+```
+
+`account_id` is the Labby account. It stays the same when the account moves to
+another login. `email` is the address that login verified, and `null` when none
+was verified, as with the static bearer token. Labby keeps no personal name from
+a login, so the answer has none.
 
 Team roles are `owner`, `admin`, and `member`. A Team role does not by itself
 grant Project authority; `access.team_project.assign` gives the Team an explicit

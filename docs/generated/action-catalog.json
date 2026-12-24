@@ -599,6 +599,29 @@
   },
   {
     "service": "access",
+    "action": "access.whoami",
+    "description": "Name the caller's Labby account and the email address their login verified",
+    "destructive": false,
+    "requires_admin": false,
+    "required_scopes": [],
+    "authorization_boundary": "caller_identity_projection",
+    "required_capability": null,
+    "resource_family": null,
+    "params": [],
+    "returns": "object",
+    "surface_availability": {
+      "cli": false,
+      "mcp": true,
+      "api": true,
+      "web_ui": false
+    },
+    "requires_http_subject": false,
+    "auth_posture": "uses the selected transport auth and gateway visibility policy",
+    "inventory_scope": "global_inventory_not_active_runtime_exposure",
+    "builtin": false
+  },
+  {
+    "service": "access",
     "action": "help",
     "description": "Show service actions",
     "destructive": false,

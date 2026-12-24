@@ -2,7 +2,7 @@
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use labby_auth::VerifiedIdentity;
+use labby_auth::{PrincipalLink, VerifiedIdentity};
 use labby_primitives::{
     access::{
         ActionRef, Capability, InstallationId, OwnerScope, ResourceFamily, ResourceId, ResourceRef,
@@ -28,6 +28,11 @@ use crate::{
 macro_rules! access_actions {
     ($($gateway_only:expr),* $(,)?) => {
         &[
+            action(
+                "access.whoami",
+                "Name the caller's Labby account and the email address their login verified",
+                &[],
+            ),
             admin_action(
                 "access.team.create",
                 "Create a team",
@@ -132,14 +137,14 @@ pub const ACTIONS: &[ActionSpec] = access_actions!(
 pub const ACTIONS: &[ActionSpec] = access_actions!();
 
 /// Exact capability the shared evaluator demands for `action`, or `None` for
-/// the two caller-membership projections (`access.team.list`,
-/// `access.project.effective.list`) whose visibility is filtered inside the
-/// store. Surface policy (`requires_admin`) and the generated action catalog
-/// derive from this single table; `requires_admin` is true exactly when the
-/// capability is platform-scoped.
+/// the caller's own identity (`access.whoami`) and the two caller-membership
+/// projections (`access.team.list`, `access.project.effective.list`) whose
+/// visibility is filtered inside the store. Surface policy (`requires_admin`)
+/// and the generated action catalog derive from this single table;
+/// `requires_admin` is true exactly when the capability is platform-scoped.
 pub(crate) fn required_capability(action: &str) -> Option<Capability> {
     Some(match action {
-        "access.team.list" | "access.project.effective.list" => return None,
+        "access.whoami" | "access.team.list" | "access.project.effective.list" => return None,
         "access.team.create" | "access.platform_admin.grant" | "access.platform_admin.revoke" => {
             Capability::PlatformManage
         }
@@ -211,6 +216,8 @@ const fn admin_action(
 #[derive(Clone)]
 pub(crate) struct AccessDispatchContext {
     pub(crate) store: crate::access::AccessStore,
+    /// Where logins record the address they verified; `None` without OAuth.
+    pub(crate) sign_ins: Option<labby_auth::sqlite::SqliteStore>,
     pub(crate) identity: VerifiedIdentity,
     pub(crate) ceiling: AuthorityCeiling,
     pub(crate) installation_id: String,
@@ -237,13 +244,27 @@ pub(crate) async fn dispatch(
         return Err(unknown_action(action_name));
     }
 
-    // Filtered list operations derive visibility inside AccessStore. Every mutation is
-    // additionally checked through the exact evaluator.
-    if action_name != "access.team.list" && action_name != "access.project.effective.list" {
+    // The caller's own identity needs no authority, and filtered list operations derive
+    // visibility inside AccessStore. Everything else is checked through the exact evaluator.
+    if !matches!(
+        action_name,
+        "access.whoami" | "access.team.list" | "access.project.effective.list"
+    ) {
         authorize_administration(&context, action_name, &params).await?;
     }
 
     let result = match action_name {
+        "access.whoami" => {
+            let account = context
+                .store
+                .resolve_file_stash_principal(context.identity.clone())
+                .await
+                .map_err(map_access_error)?;
+            json!({
+                "account_id": account.as_str(),
+                "email": verified_email(&context).await?,
+            })
+        }
         "access.team.create" => {
             let input = CreateTeamInput::new(
                 context.identity,
@@ -455,6 +476,29 @@ pub(crate) async fn dispatch(
         _ => return Err(unknown_action(action_name)),
     };
     Ok(result)
+}
+
+/// The address the caller's current login verified. A token without a login
+/// behind it, such as the static bearer token, has none.
+async fn verified_email(context: &AccessDispatchContext) -> Result<Option<String>, ToolError> {
+    let (Some(sign_ins), PrincipalLink::External { issuer, subject }) =
+        (&context.sign_ins, context.identity.principal_link())
+    else {
+        return Ok(None);
+    };
+    sign_ins
+        .current_verified_inbound_email(issuer, subject)
+        .await
+        .map_err(|error| {
+            tracing::warn!(
+                service = "access",
+                action = "access.whoami",
+                kind = "service_unavailable",
+                %error,
+                "verified sign-in address could not be read"
+            );
+            unavailable()
+        })
 }
 
 #[cfg(feature = "gateway")]
@@ -692,7 +736,7 @@ mod tests {
     fn catalog_registers_only_canonical_access_actions() {
         assert_eq!(
             ACTIONS.len(),
-            if cfg!(feature = "gateway") { 17 } else { 14 }
+            if cfg!(feature = "gateway") { 18 } else { 15 }
         );
         assert!(ACTIONS.iter().all(|spec| spec.name.starts_with("access.")));
         assert!(ACTIONS.iter().all(|spec| !spec.destructive));
@@ -715,6 +759,7 @@ mod tests {
                 spec.name
             );
         }
+        assert_eq!(required_capability("access.whoami"), None);
         assert_eq!(required_capability("access.team.list"), None);
         assert_eq!(required_capability("access.bogus"), None);
         assert_eq!(
@@ -767,5 +812,84 @@ mod tests {
             .await
             .unwrap_err();
         assert_eq!(error.kind(), "forbidden");
+    }
+
+    const GOOGLE: &str = "https://accounts.google.com";
+    const UNRAID: &str = "https://login.example.test";
+
+    async fn whoami(
+        store: &crate::access::AccessStore,
+        sign_ins: Option<&labby_auth::sqlite::SqliteStore>,
+        identity: VerifiedIdentity,
+    ) -> Result<Value, ToolError> {
+        let context = AccessDispatchContext {
+            store: store.clone(),
+            sign_ins: sign_ins.cloned(),
+            identity,
+            // A caller with no scopes at all still learns who they are.
+            ceiling: AuthorityCeiling::from_auth_context(&labby_auth::AuthContext {
+                sub: "caller".into(),
+                actor_key: None,
+                scopes: Vec::new(),
+                issuer: "labby-jwt".into(),
+                via_session: false,
+                csrf_token: None,
+                email: None,
+            }),
+            installation_id: String::new(),
+            #[cfg(feature = "gateway")]
+            gateway_manager: None,
+        };
+        dispatch(context, "access.whoami", json!({})).await
+    }
+
+    #[tokio::test]
+    async fn whoami_names_the_account_and_the_address_its_login_verified() {
+        use crate::access::test_support::{browser, fixture, signed_in_at};
+
+        let (directory, store, owner) = fixture().await;
+        let sign_ins = labby_auth::sqlite::SqliteStore::open(directory.path().join("auth.db"))
+            .await
+            .unwrap();
+        sign_ins
+            .activate_inbound_provider_checked("google", GOOGLE, "google", None, 1)
+            .await
+            .unwrap();
+        // Signed in, but no address was proven: the account alone.
+        assert_eq!(
+            whoami(&store, Some(&sign_ins), owner.clone())
+                .await
+                .unwrap(),
+            json!({"account_id": "bootstrap-owner", "email": null})
+        );
+        for (issuer, subject, email) in [
+            (GOOGLE, "owner-subject", "Owner@Corp.example"),
+            (GOOGLE, "someone-else", "else@corp.example"),
+            (UNRAID, "owner-subject", "other-login@corp.example"),
+        ] {
+            sign_ins
+                .upsert_verified_inbound_identity(issuer, subject, email, 1)
+                .await
+                .unwrap();
+        }
+        assert_eq!(
+            whoami(&store, Some(&sign_ins), owner.clone())
+                .await
+                .unwrap(),
+            json!({"account_id": "bootstrap-owner", "email": "owner@corp.example"})
+        );
+        // Without OAuth nothing verified an address.
+        assert_eq!(
+            whoami(&store, None, owner).await.unwrap(),
+            json!({"account_id": "bootstrap-owner", "email": null})
+        );
+        // Signing in is not enough: someone without an account here has none to name.
+        for stranger in [
+            browser("someone-else"),
+            signed_in_at(UNRAID, "owner-subject"),
+        ] {
+            let error = whoami(&store, Some(&sign_ins), stranger).await.unwrap_err();
+            assert_eq!(error.kind(), "forbidden");
+        }
     }
 }

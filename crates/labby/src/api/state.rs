@@ -332,6 +332,7 @@ impl AppState {
 
     #[must_use]
     pub fn with_oauth_state(mut self, auth_state: labby_auth::state::AuthState) -> Self {
+        self.access_runtime.bind_sign_ins(auth_state.store.clone());
         self.oauth_state = Some(Arc::new(auth_state));
         self
     }
