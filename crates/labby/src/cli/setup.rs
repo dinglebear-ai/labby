@@ -204,8 +204,8 @@ pub enum SetupCommand {
 #[derive(Debug, Args)]
 pub struct IdentityMoveArgs {
     /// Approve the moves. A change of login signs everyone out; a later
-    /// correction, only the people it affects. Without it, only show who would
-    /// move.
+    /// correction, only the people it affects. While anything is undecided it
+    /// changes nothing and fails. Without it, only show who would move.
     #[arg(long)]
     pub confirm: bool,
     /// The address a person has at the new login, when it is unknown or
