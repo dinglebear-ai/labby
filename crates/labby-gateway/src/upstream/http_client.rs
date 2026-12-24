@@ -168,6 +168,12 @@ pub(super) fn same_origin_redirect_policy() -> reqwest::redirect::Policy {
 
 const COMPATIBILITY_MARKER_SCAN_BYTES: usize = 8 * 1024;
 
+/// A transport failure without the upstream's URL: a reconnecting caller is told
+/// the reason, and may not know the address or a key in the query.
+fn client_error(error: reqwest::Error) -> StreamableHttpError<reqwest::Error> {
+    StreamableHttpError::Client(error.without_url())
+}
+
 fn sanitized_transport_error(status: reqwest::StatusCode, body: &[u8]) -> String {
     compatibility_marker(body).map_or_else(
         || format!("HTTP {status}"),
@@ -178,10 +184,7 @@ fn sanitized_transport_error(status: reqwest::StatusCode, body: &[u8]) -> String
 /// The delay-seconds form of a 429's `Retry-After`, as `; retry after N s` for
 /// the pool's rate-limit hold to read. An HTTP-date or other value is dropped:
 /// the hold then picks its own wait.
-fn retry_after_suffix(status: reqwest::StatusCode, headers: &reqwest::header::HeaderMap) -> String {
-    if status != reqwest::StatusCode::TOO_MANY_REQUESTS {
-        return String::new();
-    }
+fn retry_after_suffix(headers: &reqwest::header::HeaderMap) -> String {
     headers
         .get(reqwest::header::RETRY_AFTER)
         .and_then(|value| value.to_str().ok())
@@ -521,7 +524,7 @@ async fn read_body_capped(
     let mut stream = response.bytes_stream();
     let mut count: u64 = 0;
     while let Some(chunk) = stream.next().await {
-        let chunk = chunk.map_err(StreamableHttpError::Client)?;
+        let chunk = chunk.map_err(client_error)?;
         count = count.saturating_add(chunk.len() as u64);
         if count > max_u64 {
             return Err(StreamableHttpError::UnexpectedServerResponse(Cow::Owned(
@@ -847,17 +850,12 @@ impl StreamableHttpClient for BodyCappedHttpClient {
             request_builder = request_builder.bearer_auth(auth_header);
         }
         request_builder = apply_custom_headers(request_builder, custom_headers)?;
-        let response = request_builder
-            .send()
-            .await
-            .map_err(StreamableHttpError::Client)?;
+        let response = request_builder.send().await.map_err(client_error)?;
         self.observe_scope_challenge(&response);
         if response.status() == reqwest::StatusCode::METHOD_NOT_ALLOWED {
             return Err(StreamableHttpError::ServerDoesNotSupportSse);
         }
-        let response = response
-            .error_for_status()
-            .map_err(StreamableHttpError::Client)?;
+        let response = response.error_for_status().map_err(client_error)?;
         match response.headers().get(reqwest::header::CONTENT_TYPE) {
             Some(ct) => {
                 if !ct.as_bytes().starts_with(EVENT_STREAM_MIME_TYPE.as_bytes())
@@ -895,14 +893,12 @@ impl StreamableHttpClient for BodyCappedHttpClient {
             request = request.bearer_auth(auth_header);
         }
         request = apply_custom_headers(request, custom_headers)?;
-        let response = request.send().await.map_err(StreamableHttpError::Client)?;
+        let response = request.send().await.map_err(client_error)?;
         self.observe_scope_challenge(&response);
         if response.status() == reqwest::StatusCode::METHOD_NOT_ALLOWED {
             return Ok(());
         }
-        response
-            .error_for_status()
-            .map_err(StreamableHttpError::Client)?;
+        response.error_for_status().map_err(client_error)?;
         Ok(())
     }
 
@@ -950,11 +946,7 @@ impl StreamableHttpClient for BodyCappedHttpClient {
         if let Some(session_id) = session_id {
             request = request.header(HEADER_SESSION_ID, session_id.as_ref());
         }
-        let response = request
-            .json(&message)
-            .send()
-            .await
-            .map_err(StreamableHttpError::Client)?;
+        let response = request.json(&message).send().await.map_err(client_error)?;
         self.observe_scope_challenge(&response);
         if matches!(
             response.status(),
@@ -1007,21 +999,21 @@ impl StreamableHttpClient for BodyCappedHttpClient {
         }
         // Non-success: read body with cap so a hostile error response can't OOM.
         if !status.is_success() {
-            let retry_after = retry_after_suffix(status, response.headers());
+            // A 429 is a rate limit for every method. Its status says it all:
+            // read as the body's JSON-RPC error it would hold nothing, and a
+            // body that stalls or finds the budget full would hide it.
+            if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
+                return Err(StreamableHttpError::UnexpectedServerResponse(Cow::Owned(
+                    format!("HTTP {status}{}", retry_after_suffix(response.headers())),
+                )));
+            }
             let _permit = self.acquire_response_budget().await?;
-            let body_bytes = match read_body_capped(response, self.max_bytes).await {
-                // Its status says it all, so an unreadable body hides nothing.
-                Err(_) if status == reqwest::StatusCode::TOO_MANY_REQUESTS => Vec::new(),
-                body => body?,
-            };
-            // A 429 is a rate limit for every method: read as the body's
-            // JSON-RPC error, it would hold nothing and lose `Retry-After`.
-            let status_must_not_downgrade = status == reqwest::StatusCode::TOO_MANY_REQUESTS
-                || (is_discover_request
-                    && (matches!(
-                        status,
-                        reqwest::StatusCode::UNAUTHORIZED | reqwest::StatusCode::FORBIDDEN
-                    ) || status.is_server_error()));
+            let body_bytes = read_body_capped(response, self.max_bytes).await?;
+            let status_must_not_downgrade = is_discover_request
+                && (matches!(
+                    status,
+                    reqwest::StatusCode::UNAUTHORIZED | reqwest::StatusCode::FORBIDDEN
+                ) || status.is_server_error());
             if !status_must_not_downgrade
                 && content_type
                     .as_deref()
@@ -1055,10 +1047,7 @@ impl StreamableHttpClient for BodyCappedHttpClient {
             // structured rejection message; every other transport failure
             // exposes stable metadata, never raw body text.
             return Err(StreamableHttpError::UnexpectedServerResponse(Cow::Owned(
-                format!(
-                    "{}{retry_after}",
-                    sanitized_transport_error(status, &body_bytes)
-                ),
+                sanitized_transport_error(status, &body_bytes),
             )));
         }
         match content_type.as_deref() {
@@ -2265,6 +2254,94 @@ mod tests {
             error.contains("HTTP 429") && error.contains("42"),
             "{error}"
         );
+    }
+
+    /// The status is the answer, so a 429 waits for neither the rest of its
+    /// body nor a share of the response budget.
+    #[tokio::test]
+    async fn rate_limit_is_kept_when_its_body_stalls_and_the_budget_is_full() {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+        drop(rustls::crypto::ring::default_provider().install_default());
+        for permits in [AGGREGATE_RESPONSE_BUDGET_BYTES / 1024, 0] {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let address = listener.local_addr().unwrap();
+            let server = tokio::spawn(async move {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                assert!(stream.read(&mut [0_u8; 4096]).await.unwrap() > 0);
+                stream
+                    .write_all(b"HTTP/1.1 429 Too Many Requests\r\nRetry-After: 42\r\nContent-Length: 100\r\n\r\n")
+                    .await
+                    .unwrap();
+                std::future::pending::<()>().await;
+            });
+            let client = BodyCappedHttpClient::with_response_budget(
+                reqwest::Client::new(),
+                1024,
+                Arc::new(tokio::sync::Semaphore::new(permits)),
+            );
+            let error = tokio::time::timeout(
+                std::time::Duration::from_secs(5),
+                client.post_message(
+                    format!("http://{address}/mcp").into(),
+                    jsonrpc_request_with_method("tools/call"),
+                    None,
+                    None,
+                    HashMap::new(),
+                ),
+            )
+            .await
+            .expect("answers without the body")
+            .expect_err("a 429 is an error");
+            assert_eq!(
+                error.to_string(),
+                "unexpected server response: HTTP 429 Too Many Requests; retry after 42 s",
+                "{permits} permits"
+            );
+            server.abort();
+        }
+    }
+
+    #[tokio::test]
+    async fn transport_errors_do_not_name_the_upstream_url() {
+        let closed = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = closed.local_addr().unwrap();
+        drop(closed);
+        let failing = MockServer::start().await;
+        Mock::given(wiremock::matchers::any())
+            .respond_with(ResponseTemplate::new(500))
+            .mount(&failing)
+            .await;
+        let client = build(1024);
+        for base in [format!("http://{address}"), failing.uri()] {
+            let url: Arc<str> = format!("{base}/mcp?api_key=made-up").into();
+            let post = client
+                .post_message(
+                    url.clone(),
+                    jsonrpc_request_with_method("tools/call"),
+                    None,
+                    None,
+                    HashMap::new(),
+                )
+                .await
+                .err()
+                .expect("post fails");
+            let get = client
+                .get_stream(url.clone(), None, None, None, HashMap::new())
+                .await
+                .err()
+                .expect("get fails");
+            let delete = client
+                .delete_session(url, "s".into(), None, HashMap::new())
+                .await
+                .expect_err("delete fails");
+            for error in [post, get, delete] {
+                let text = format!("{error} {error:?}");
+                assert!(
+                    !text.contains("made-up") && !text.contains("/mcp"),
+                    "{text}"
+                );
+            }
+        }
     }
 
     #[tokio::test]

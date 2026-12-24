@@ -176,6 +176,17 @@ impl UpstreamPool {
                         "upstream does not implement prompts/list — capability absent"
                     );
                 }
+                Err(e) if e.is_rate_limit() => {
+                    let error_text = e.bounded_text();
+                    self.hold_observed_after_call_rate_limit(&observed, &error_text)
+                        .await;
+                    tracing::warn!(
+                        upstream = %name,
+                        kind = "rate_limited",
+                        error = %error_text,
+                        "upstream rate limited prompts/list; keeping its catalog"
+                    );
+                }
                 Err(e) => {
                     let error_text = e.bounded_text();
                     let applied = self

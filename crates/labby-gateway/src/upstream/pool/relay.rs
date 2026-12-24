@@ -4884,7 +4884,7 @@ mod tests {
     async fn a_relayed_request_429_holds_the_next_relay_connect() {
         use wiremock::{Request, ResponseTemplate};
 
-        for kind in ["tools/call", "prompts/get", "resources/read"] {
+        for kind in ["tools/call", "prompts/get", "resources/read", "example/do"] {
             let (server, pool, mut config, gw_server) = relay_pool_with(|request: &Request| {
                 let body: serde_json::Value =
                     serde_json::from_slice(&request.body).expect("JSON-RPC body");
@@ -4896,7 +4896,7 @@ mod tests {
                         "ttlMs": 0, "cacheScope": "private"
                     }),
                     "tools/list" => serde_json::json!({"tools": []}),
-                    "tools/call" | "prompts/get" | "resources/read" => {
+                    "tools/call" | "prompts/get" | "resources/read" | "example/do" => {
                         return ResponseTemplate::new(429).insert_header("retry-after", "40");
                     }
                     other if other.starts_with("notifications/") => {
@@ -4949,6 +4949,18 @@ mod tests {
                                 session,
                                 capabilities,
                                 None,
+                            )
+                            .await
+                            .map(|result| result.map(drop)),
+                        "example/do" => pool
+                            .custom_request_relayed(
+                                config,
+                                rmcp::model::CustomRequest::new("example/do", None),
+                                downstream,
+                                id,
+                                cancel,
+                                session,
+                                capabilities,
                             )
                             .await
                             .map(|result| result.map(drop)),

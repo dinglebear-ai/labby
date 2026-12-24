@@ -750,8 +750,11 @@ impl LabMcpServer {
             }
             raw_resolved = Some(current.map(|tool| (upstream_name.clone(), tool, *route)));
         }
+        // A tool that was resolved for the caller is that upstream's or none:
+        // the lookups below could find its name on another upstream, which the
+        // widget policy never allowed.
         if let Some(Err(err)) = &raw_resolved
-            && !matches!(err.kind(), "unknown_tool" | "not_found")
+            && (widget_resolved || !matches!(err.kind(), "unknown_tool" | "not_found"))
         {
             let elapsed_ms = start.elapsed().as_millis();
             let kind = canonical_kind(err.kind());
@@ -2306,11 +2309,22 @@ mod tests {
         #[tokio::test]
         async fn pooled_call_after_a_failed_restart_reconnects() {
             for (resolved, scope) in [(true, None), (false, None), (false, Some("lab:read"))] {
-                let result =
-                    pooled_call_across_a_failed_restart(resolved, scope, false, true).await;
+                let result = pooled_call_across_a_failed_restart(
+                    resolved,
+                    scope,
+                    [Offered::ReadOnly; 2],
+                    true,
+                )
+                .await;
                 assert_ne!(result.is_error, Some(true), "{result:?}");
                 // One that is still down is reported as that.
-                let down = pooled_call_across_a_failed_restart(resolved, scope, false, false).await;
+                let down = pooled_call_across_a_failed_restart(
+                    resolved,
+                    scope,
+                    [Offered::ReadOnly; 2],
+                    false,
+                )
+                .await;
                 assert_eq!(down.is_error, Some(true), "{down:?}");
                 let error = &down.structured_content.unwrap()["error"];
                 assert_eq!(error["kind"], "upstream_connect_error", "{error}");
@@ -2321,9 +2335,10 @@ mod tests {
         /// caller may run is decided on that one, not on the retained one.
         #[tokio::test]
         async fn a_tool_that_reconnects_as_mutating_needs_an_execute_scope() {
+            let changed = [Offered::ReadOnly, Offered::Mutating];
             for resolved in [true, false] {
                 let denied =
-                    pooled_call_across_a_failed_restart(resolved, Some("lab:read"), true, true)
+                    pooled_call_across_a_failed_restart(resolved, Some("lab:read"), changed, true)
                         .await;
                 assert_eq!(denied.is_error, Some(true), "{denied:?}");
                 assert_eq!(
@@ -2331,17 +2346,60 @@ mod tests {
                     "forbidden"
                 );
                 let allowed =
-                    pooled_call_across_a_failed_restart(resolved, Some("lab"), true, true).await;
+                    pooled_call_across_a_failed_restart(resolved, Some("lab"), changed, true).await;
                 assert_ne!(allowed.is_error, Some(true), "{allowed:?}");
             }
         }
 
-        /// Call a tool that was read-only before its upstream's restart failed.
+        /// The widget policy lets a reader run an MCP App tool that declares
+        /// nothing, and an unchanged definition keeps that answer.
+        #[tokio::test]
+        async fn an_unchanged_app_tool_stays_open_to_a_reader() {
+            for (resolved, reached) in [(true, true), (false, false)] {
+                let result = pooled_call_across_a_failed_restart(
+                    resolved,
+                    Some("lab:read"),
+                    [Offered::Unannotated; 2],
+                    true,
+                )
+                .await;
+                assert_eq!(result.is_error != Some(true), reached, "{result:?}");
+            }
+        }
+
+        /// A tool resolved for a widget is that upstream's or none: another
+        /// upstream's tool of the same name was never allowed.
+        #[tokio::test]
+        async fn an_app_tool_gone_after_the_reconnect_is_not_looked_up_elsewhere() {
+            let gone = pooled_call_across_a_failed_restart(
+                true,
+                Some("lab:read"),
+                [Offered::ReadOnly, Offered::Gone],
+                true,
+            )
+            .await;
+            assert_eq!(gone.is_error, Some(true), "{gone:?}");
+            let error = &gone.structured_content.unwrap()["error"];
+            assert_eq!(error["kind"], "not_found", "{error}");
+            assert!(error.to_string().contains(UPSTREAM_NAME), "{error}");
+        }
+
+        /// How the upstream declares its one tool.
+        #[derive(Clone, Copy, PartialEq)]
+        enum Offered {
+            ReadOnly,
+            Mutating,
+            Unannotated,
+            Gone,
+        }
+
+        /// Call a tool across its upstream's failed restart, offered as given
+        /// before and after it. When it is gone, an OAuth upstream has its name.
         /// `resolved` passes it already resolved, as an MCP App callback does.
         async fn pooled_call_across_a_failed_restart(
             resolved: bool,
             scope: Option<&str>,
-            becomes_mutating: bool,
+            offered: [Offered; 2],
             recovers: bool,
         ) -> CallToolResult {
             use rmcp::transport::streamable_http_server::{
@@ -2351,7 +2409,7 @@ mod tests {
             use std::sync::atomic::{AtomicBool, Ordering};
 
             #[derive(Clone)]
-            struct OneTool(Arc<AtomicBool>);
+            struct OneTool(Arc<Mutex<Offered>>);
             impl ServerHandler for OneTool {
                 fn get_info(&self) -> ServerConfig {
                     ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
@@ -2361,13 +2419,17 @@ mod tests {
                     _: Option<rmcp::model::PaginatedRequestParams>,
                     _: rmcp::service::RequestContext<RoleServer>,
                 ) -> Result<rmcp::model::ListToolsResult, ErrorData> {
-                    Ok(rmcp::model::ListToolsResult::with_all_items(vec![
-                        Tool::new(TOOL_NAME, "Probe tool", Arc::new(serde_json::Map::new()))
-                            .with_annotations(
-                                rmcp::model::ToolAnnotations::new()
-                                    .read_only(!self.0.load(Ordering::SeqCst)),
-                            ),
-                    ]))
+                    let offered = *self.0.lock().unwrap();
+                    let tool = Tool::new(TOOL_NAME, "Probe tool", Arc::new(serde_json::Map::new()));
+                    let read_only =
+                        rmcp::model::ToolAnnotations::new().read_only(offered == Offered::ReadOnly);
+                    Ok(rmcp::model::ListToolsResult::with_all_items(
+                        match offered {
+                            Offered::Gone => Vec::new(),
+                            Offered::Unannotated => vec![tool],
+                            _ => vec![tool.with_annotations(read_only)],
+                        },
+                    ))
                 }
                 async fn call_tool(
                     &self,
@@ -2380,8 +2442,8 @@ mod tests {
 
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
             let address = listener.local_addr().unwrap();
-            let mutating = Arc::new(AtomicBool::new(false));
-            let upstream_server = OneTool(Arc::clone(&mutating));
+            let offers = Arc::new(Mutex::new(offered[0]));
+            let upstream_server = OneTool(Arc::clone(&offers));
             let service = StreamableHttpService::new(
                 move || Ok(upstream_server.clone()),
                 Arc::new(NeverSessionManager::default()),
@@ -2419,8 +2481,26 @@ mod tests {
                     "env": {"MCP_UPSTREAM_RELAY_MODE": "pooled"}
                 }))
                 .unwrap(),
+                serde_json::from_value(json!({
+                    "name": "sibling", "url": "http://127.0.0.1:1/mcp",
+                    "oauth": {"mode": "authorization_code_pkce",
+                        "registration": {"strategy": "preregistered", "client_id": "fixture"}}
+                }))
+                .unwrap(),
             ];
             let upstream = config.upstream[0].clone();
+            if offered[1] == Offered::Gone {
+                pool.install_test_subject_tools_for_upstream(
+                    &config.upstream[1],
+                    "caller",
+                    vec![Tool::new(
+                        TOOL_NAME,
+                        "Same name",
+                        Arc::new(serde_json::Map::new()),
+                    )],
+                )
+                .await;
+            }
             pool.seed_lazy_upstreams(&config.upstream).await;
             manager.seed_config_unchecked_for_tests(config).await;
             pool.ensure_tools_for_upstream(&upstream, None, None)
@@ -2434,7 +2514,7 @@ mod tests {
                 .reconnect
                 .expect_err("the replacement cannot connect");
             failing.store(!recovers, Ordering::SeqCst);
-            mutating.store(becomes_mutating, Ordering::SeqCst);
+            *offers.lock().unwrap() = offered[1];
 
             let resolved = if resolved {
                 Some(PreResolvedUpstreamTool {

@@ -24,9 +24,8 @@ const MOST_HOLDS: usize = 1024;
 /// HTTP transport writes, or a hold's own `held_message`. Callers only pass
 /// errors from HTTP upstreams (see `hold_after_connect_rate_limit`), so a
 /// stdio child's stderr is never read as one. The status must follow the
-/// transport's `unexpected server response:` prefix: a Unix-socket error
-/// quotes the response body after it, and an upstream's JSON-RPC error
-/// message is free text, so "HTTP 429" elsewhere in either is not a 429.
+/// transport's `unexpected server response:` prefix: an upstream's JSON-RPC
+/// error message is free text, so "HTTP 429" elsewhere is not a 429.
 pub(super) fn is_rate_limited(error: &str) -> bool {
     let lower = error.to_ascii_lowercase();
     lower.contains("unexpected server response: http 429")
@@ -370,6 +369,21 @@ impl super::UpstreamPool {
         })
         .await
         .flatten()
+    }
+
+    /// Hold connects after a request on OBSERVED's kept connection answered a
+    /// 429 whose text is ERROR, unless that connection was replaced meanwhile.
+    pub(super) async fn hold_observed_after_call_rate_limit(
+        &self,
+        observed: &super::incarnation::ObservedConnectionCatalogEntry,
+        error: &str,
+    ) {
+        self.apply_to_observed_entry(observed, |_| {
+            let upstream = observed.upstream();
+            let epoch = self.rate_limit_holds.epoch(upstream);
+            self.hold_after_call_rate_limit(upstream, "", error, epoch);
+        })
+        .await;
     }
 
     /// When ERROR, a call's transport failure on UPSTREAM, is a 429, hold new

@@ -25,7 +25,7 @@ For implementation rationale and a source map, consult [Upstream Runtime Mainten
 - Every caller-attributed RPC uses the upstream bulkhead and downstream cancellation token. Fan-out discovery has separate concurrency/deadline limits and explicit partial-result diagnostics. Do not add bypass paths or duplicate cancellable APIs.
 - Keep biased cancellation selection: an already-cancelled caller must not dispatch. Propagate pooled/relay cancellation and bound detached delivery/cleanup; dropping a local await alone does not stop remote execution. Cancellation is not a breaker failure; actual timeouts still are.
 - HEADER_MISMATCH recovery is typed, pre-dispatch, exact-peer, and single-shot under the original deadline. Refresh that peer's schema before replay. Keep relay recovery boxed to avoid nested-future stack growth. Do not retry arbitrary failures or synthesize parameter headers from arbitrary arguments.
-- Unix-socket transport remains a thin policy wrapper around rmcp's client. RPC and cancellation must share framing, auth, header, SSE, and response-budget behavior. Preserve SSRF and spawn guards; the basename-only executable allowlist relies on trusted admin configuration, not executable identity verification.
+- Unix-socket upstreams use the shared `BodyCappedHttpClient`; only the connection differs. RPC and cancellation must share framing, auth, header, SSE, and response-budget behavior. Preserve SSRF and spawn guards; the basename-only executable allowlist relies on trusted admin configuration, not executable identity verification.
 - Keep environment reads in the existing helpers/connect boundaries. New pool files should stay below the existing 500-line target, including tests; legacy oversized modules are not a precedent.
 
 ## Verification

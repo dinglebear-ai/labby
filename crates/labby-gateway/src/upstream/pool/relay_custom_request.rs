@@ -122,6 +122,7 @@ impl UpstreamPool {
             .with_transport(upstream_transport(config));
         log_upstream_request_start(event);
         let downstream_for_request = downstream.clone();
+        let hold_epoch = self.rate_limit_holds.epoch(&config.name);
         let connection = tokio::select! {
             biased;
             () = downstream_cancel.cancelled() => {
@@ -244,6 +245,7 @@ impl UpstreamPool {
                     "relayed upstream `{method}` failed: {}",
                     bounded_service_error_text(&error)
                 );
+                self.hold_after_service_error(&config.name, None, &error, &message, hold_epoch);
                 Some(Err(failure(error, message)))
             }
         }

@@ -171,6 +171,15 @@ impl UpstreamPool {
                                     entry,
                                     UpstreamCapability::Resources,
                                 );
+                                // Read here, where the connection is still the live one.
+                                let epoch = self.rate_limit_holds.epoch(&upstream_name);
+                                self.hold_after_service_error(
+                                    &upstream_name,
+                                    None,
+                                    &error,
+                                    &message,
+                                    epoch,
+                                );
                             }
                         },
                     )

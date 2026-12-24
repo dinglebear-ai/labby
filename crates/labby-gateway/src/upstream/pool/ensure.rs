@@ -22,8 +22,7 @@ use super::catalog_pagination;
 use super::connect::connect_upstream_with_client;
 use super::entries::{lazy_upstream_entry, resolve_upstream_exposure_policies};
 use super::helpers::{
-    cached_upstream_tool, upstream_discovery_timeout, upstream_name_is_uri_safe,
-    upstream_target_redacted, upstream_transport,
+    cached_upstream_tool, upstream_discovery_timeout, upstream_name_is_uri_safe, upstream_transport,
 };
 use super::resources_list::catalog_listing_timeout;
 use super::skills_list::peer_declares_skills;
@@ -360,10 +359,9 @@ impl UpstreamPool {
                 }
                 Err(_) => {
                     let error = anyhow::anyhow!(
-                        "lazy upstream connect timed out after {}s waiting for {} MCP list_tools response from {}",
+                        "lazy upstream connect timed out after {}s waiting for its {} MCP list_tools response",
                         discovery_timeout.as_secs(),
-                        upstream_transport(config),
-                        upstream_target_redacted(config)
+                        upstream_transport(config)
                     );
                     self.record_failure_for(
                         &config.name,
@@ -920,6 +918,27 @@ mod tests {
                 .await
                 .is_none_or(|health| health.is_routable())
         );
+    }
+
+    /// Callers who may not know the upstream's address are told why it is down.
+    #[tokio::test]
+    async fn a_failed_connect_does_not_name_the_address() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let mut config = test_upstream_config();
+        config.command = None;
+        config.url = Some(format!("http://{address}/mcp?api_key=made-up"));
+        let pool = UpstreamPool::new();
+        // First a port that accepts and says nothing, then a closed one.
+        let quiet = Box::pin(pool.ensure_tools_for_upstream(&config, None, None)).await;
+        drop(listener);
+        let closed = Box::pin(pool.ensure_tools_for_upstream(&config, None, None)).await;
+        for error in [quiet, closed].map(|result| result.expect_err("down").to_string()) {
+            assert!(
+                !error.contains("127.0.0.1") && !error.contains("made-up"),
+                "{error}"
+            );
+        }
     }
 
     #[tokio::test]

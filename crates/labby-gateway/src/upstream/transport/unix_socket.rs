@@ -35,6 +35,8 @@ pub(crate) fn client(config: &UpstreamConfig) -> anyhow::Result<(reqwest::Client
         .unix_socket(address)
         .connect_timeout(super::super::pool::DEFAULT_REQUEST_TIMEOUT)
         .redirect(reqwest::redirect::Policy::none())
+        // The connection never uses a proxy, but its credentials would be sent.
+        .no_proxy()
         .build()?;
     Ok((client, url.into()))
 }
@@ -164,6 +166,61 @@ mod tests {
             "http://cortex.internal/mcp?tenant=infra"
         );
         assert_eq!(url("https://cortex.internal"), "http://cortex.internal/");
+    }
+
+    /// Runs in a child process, because the proxy comes from the environment.
+    #[tokio::test]
+    async fn a_redirect_is_not_followed_and_no_proxy_credentials_are_sent() {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+        const CHILD: &str = "LABBY_TEST_UNIX_SOCKET_PROXY_CHILD";
+        if std::env::var_os(CHILD).is_none() {
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "upstream::transport::unix_socket::tests::a_redirect_is_not_followed_and_no_proxy_credentials_are_sent"])
+                .env(CHILD, "1")
+                .env("HTTP_PROXY", "http://made-up:made-up@127.0.0.1:9")
+                .env("ALL_PROXY", "http://made-up:made-up@127.0.0.1:9")
+                .env_remove("NO_PROXY")
+                .env_remove("no_proxy")
+                .status()
+                .unwrap();
+            assert!(status.success());
+            return;
+        }
+        let directory = tempfile::tempdir_in("/tmp").unwrap();
+        let socket = directory.path().join("mcp.sock");
+        let listener = tokio::net::UnixListener::bind(&socket).unwrap();
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut request = vec![0_u8; 4096];
+            let read = stream.read(&mut request).await.unwrap();
+            stream
+                .write_all(b"HTTP/1.1 307 Temporary Redirect\r\nLocation: http://local.test/other\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                .await
+                .unwrap();
+            let again =
+                tokio::time::timeout(std::time::Duration::from_millis(500), listener.accept())
+                    .await;
+            assert!(again.is_err(), "the redirect was followed");
+            String::from_utf8_lossy(&request[..read]).to_ascii_lowercase()
+        });
+        let error = capped(&socket, 1024)
+            .post_message(
+                "http://local.test/mcp".into(),
+                serde_json::from_value(
+                    serde_json::json!({"jsonrpc":"2.0","id":1,"method":"tools/list"}),
+                )
+                .unwrap(),
+                None,
+                None,
+                HashMap::new(),
+            )
+            .await
+            .err()
+            .expect("a redirect is no answer");
+        assert!(error.to_string().contains("HTTP 307"), "{error}");
+        let request = server.await.unwrap();
+        assert!(request.starts_with("post /mcp "), "{request}");
+        assert!(!request.contains("proxy-authorization"), "{request}");
     }
 
     #[tokio::test]

@@ -539,7 +539,9 @@ async fn upstream_limiting(
             let result = match name {
                 "server/discover" => json!({
                     "resultType": "complete", "supportedVersions": ["2026-07-28"],
-                    "capabilities": {"tools": {}, "prompts": {}, "completions": {}},
+                    "capabilities": {
+                        "tools": {}, "prompts": {}, "resources": {}, "completions": {}
+                    },
                     "serverInfo": {"name": "made-up-tracker", "version": "1"},
                     "ttlMs": 0, "cacheScope": "private"
                 }),
@@ -552,6 +554,9 @@ async fn upstream_limiting(
                     "inputSchema": {"type": "object"}
                 }]}),
                 "prompts/list" => json!({"prompts": [{"name": "summary"}]}),
+                "resources/list" => {
+                    json!({"resources": [{"uri": "file:///notes", "name": "notes"}]})
+                }
                 other if other.starts_with("notifications/") => return ResponseTemplate::new(202),
                 _ => return ResponseTemplate::new(500),
             };
@@ -798,6 +803,152 @@ async fn a_429_on_a_published_completion_holds_and_says_so() {
         .expect_err("the upstream answers 429");
     assert!(error.to_string().contains("HTTP 429"), "{error}");
     assert!(holds_for_the_named_wait(&pool, &config.name));
+}
+
+#[tokio::test]
+async fn a_429_on_a_published_prompt_or_resource_holds() {
+    use super::super::super::types::UpstreamCapability::{Prompts, Resources};
+    for (method, capability) in [("prompts/get", Prompts), ("resources/read", Resources)] {
+        let (_server, _, mut config) = upstream_limiting(method, json_rpc_429).await;
+        config.proxy_prompts = true;
+        config.proxy_resources = true;
+        let pool = super::super::UpstreamPool::new();
+        pool.seed_lazy_upstreams(std::slice::from_ref(&config))
+            .await;
+        pool.ensure_tools_for_upstream(&config, None, None)
+            .await
+            .expect("connects");
+        assert!(
+            pool.refresh_resources_after_list_changed(&config.name)
+                .await
+        );
+        for _ in 0..4 {
+            let failed = if method == "prompts/get" {
+                let prompts = pool.published_prompt_catalog().await.unwrap();
+                pool.get_published_prompt_exact(
+                    &config.name,
+                    "summary",
+                    prompts.generation(),
+                    rmcp::model::GetPromptRequestParams::new("summary"),
+                )
+                .await
+                .map(drop)
+                .map_err(|error| error.to_string())
+            } else {
+                let resources = pool.published_resource_catalog().await.unwrap();
+                pool.read_published_resource_exact(
+                    &config.name,
+                    "file:///notes",
+                    resources.generation(),
+                    rmcp::model::ReadResourceRequestParams::new("file:///notes"),
+                )
+                .await
+                .map(drop)
+                .map_err(|error| error.to_string())
+            };
+            let error = failed.expect_err("the upstream answers 429");
+            assert!(error.contains("failed"), "{method}: {error}");
+        }
+        assert!(holds_for_the_named_wait(&pool, &config.name), "{method}");
+        assert_eq!(
+            pool.upstream_capability_health(&config.name, capability)
+                .await,
+            Some(super::super::super::types::UpstreamHealth::Healthy)
+        );
+    }
+}
+
+/// A 429 on a catalog listing of a kept connection is a rate limit too: the
+/// catalog listed before stays, and no breaker counts it.
+#[tokio::test]
+async fn a_429_on_a_listing_keeps_the_catalog() {
+    use super::super::super::types::UpstreamCapability::{Prompts, Resources, Tools};
+    use super::super::list_changed_refresh::ListChangedKinds;
+    use serde_json::json;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    for (method, capability, listed) in [
+        (
+            "tools/list",
+            Tools,
+            json!({"tools": [{"name": "made_up_read", "inputSchema": {"type": "object"}}]}),
+        ),
+        (
+            "prompts/list",
+            Prompts,
+            json!({"prompts": [{"name": "summary"}]}),
+        ),
+        (
+            "resources/list",
+            Resources,
+            json!({"resources": [{"uri": "file:///notes", "name": "notes"}]}),
+        ),
+        (
+            "resources/templates/list",
+            Resources,
+            json!({"resourceTemplates": [{"uriTemplate": "file:///{made_up}", "name": "any"}]}),
+        ),
+    ] {
+        let limiting = Arc::new(AtomicBool::new(false));
+        let flag = Arc::clone(&limiting);
+        let (_server, _, mut config) = upstream_limiting(method, move |id| {
+            if flag.load(Ordering::SeqCst) {
+                return json_rpc_429(id);
+            }
+            wiremock::ResponseTemplate::new(200)
+                .set_body_json(json!({"jsonrpc": "2.0", "id": id, "result": listed}))
+        })
+        .await;
+        config.proxy_prompts = true;
+        config.proxy_resources = true;
+        let pool = super::super::UpstreamPool::new();
+        pool.seed_lazy_upstreams(std::slice::from_ref(&config))
+            .await;
+        pool.ensure_tools_for_upstream(&config, None, None)
+            .await
+            .expect("connects");
+        let list = async || {
+            if method == "resources/templates/list" {
+                pool.list_upstream_resource_templates_allowed(None).await;
+            } else {
+                let kinds = ListChangedKinds {
+                    tools: capability == Tools,
+                    prompts: capability == Prompts,
+                    resources: capability == Resources,
+                };
+                pool.refresh_after_list_changed(&config.name, kinds).await;
+            }
+        };
+        let catalog = async || {
+            (
+                pool.published_tool_catalog().await.unwrap().generation(),
+                pool.published_prompt_catalog().await.unwrap().generation(),
+                pool.published_resource_catalog()
+                    .await
+                    .unwrap()
+                    .generation(),
+                pool.published_resource_template_catalog()
+                    .await
+                    .unwrap()
+                    .generation(),
+            )
+        };
+        list().await;
+        let before = catalog().await;
+        limiting.store(true, Ordering::SeqCst);
+        for _ in 0..4 {
+            list().await;
+        }
+        assert!(holds_for_the_named_wait(&pool, &config.name), "{method}");
+        assert_eq!(catalog().await, before, "{method}");
+        assert_eq!(
+            pool.upstream_capability_health(&config.name, capability)
+                .await,
+            Some(super::super::super::types::UpstreamHealth::Healthy),
+            "{method}"
+        );
+    }
 }
 
 /// The wait `json_rpc_429` names.
